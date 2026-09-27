@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "leaf-access-foundation",
+  "version": "0.1.0",
+  "description": "Server-side LEAF identity, encrypted session, access snapshot, and scope adapter.",
+  "author": {
+    "name": "LEAF / River Chat integration"
+  },
+  "keywords": ["leaf", "identity", "access", "scope", "adapter"]
+}
