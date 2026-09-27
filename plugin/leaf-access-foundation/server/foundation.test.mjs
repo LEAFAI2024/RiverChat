@@ -79,7 +79,7 @@ function createFoundation(options = {}) {
     foundation: new LeafFoundation({
       store,
       apiClient: fakeApi({ leafUserId: options.leafUserId }),
-      accessSource: options.accessSource ?? accessSource(),
+      accessSource: Object.hasOwn(options, 'accessSource') ? options.accessSource : accessSource(),
       lockerKey: key,
       sessionTtlMs: options.sessionTtlMs ?? 60_000,
       scopeTtlMs: options.scopeTtlMs ?? 60_000,
@@ -89,8 +89,14 @@ function createFoundation(options = {}) {
   };
 }
 
-async function login(foundation, tenantId = 'tenant-1', riverChatUserId = 'river-1') {
+async function identityLogin(foundation, tenantId = 'tenant-1', riverChatUserId = 'river-1') {
   return foundation.login({ tenantId, riverChatUserId, userEmail: 'user@example.com', userPassword: 'password' });
+}
+
+async function login(foundation, tenantId = 'tenant-1', riverChatUserId = 'river-1') {
+  const identity = await identityLogin(foundation, tenantId, riverChatUserId);
+  const access = await foundation.refreshAccess({ tenantId, riverChatUserId });
+  return { ...identity, ...access };
 }
 
 test('encrypts tokens and never returns plaintext from locker metadata', () => {
@@ -157,6 +163,19 @@ test('login binds identity, persists group snapshots, and does not expose token'
   assert.equal(stored.users['tenant-1:river-1'].snapshots['group-a'].positionCode, 'manager');
 });
 
+test('identity bootstrap succeeds with access pending until refresh', async () => {
+  const setup = createFoundation();
+  const result = await identityLogin(setup.foundation);
+  assert.equal(result.identity.leafUserId, 'leaf-1');
+  assert.equal(result.access.status, 'pending');
+  assert.equal(result.snapshots.length, 0);
+  assert.equal((await setup.foundation.status({ tenantId: 'tenant-1', riverChatUserId: 'river-1' })).access.status, 'pending');
+  await assert.rejects(() => setup.foundation.selectScope({ tenantId: 'tenant-1', riverChatUserId: 'river-1', selectedGroupIds: ['group-a'] }), (error) => error.code === 'ACCESS_NOT_READY');
+  const refreshed = await setup.foundation.refreshAccess({ tenantId: 'tenant-1', riverChatUserId: 'river-1' });
+  assert.equal(refreshed.access.status, 'ready');
+  assert.equal(refreshed.snapshots.length, 2);
+});
+
 test('requires explicit scope and isolates groups', async () => {
   const setup = createFoundation();
   await login(setup.foundation);
@@ -201,6 +220,33 @@ test('session expiry denies authorization even when scope TTL is longer', async 
   assert.equal(stored.audit.some((entry) => entry.action === 'token_expired'), true);
 });
 
+test('expired session during access refresh persists expiry and pending access', async () => {
+  const setup = createFoundation({ sessionTtlMs: 1000, scopeTtlMs: 60_000 });
+  await login(setup.foundation);
+  const context = await setup.foundation.selectScope({ tenantId: 'tenant-1', riverChatUserId: 'river-1', selectedGroupIds: ['group-a'] });
+  setup.time.advance(1001);
+
+  await assert.rejects(() => setup.foundation.refreshAccess({ tenantId: 'tenant-1', riverChatUserId: 'river-1' }), (error) => error.code === 'SESSION_EXPIRED');
+  const status = await setup.foundation.status({ tenantId: 'tenant-1', riverChatUserId: 'river-1' });
+  assert.equal(status.identity.bindingStatus, 'active');
+  assert.equal(status.session.tokenStatus, 'expired');
+  assert.equal(status.access.status, 'pending');
+  assert.equal(status.access.reasonCode, 'SESSION_EXPIRED');
+  assert.equal(status.contexts[0].status, 'revoked');
+
+  const state = await setup.store.load();
+  const storedUser = state.users['tenant-1:river-1'];
+  assert.equal(storedUser.sessions['leaf-1'].tokenStatus, 'expired');
+  assert.equal(storedUser.sessions['leaf-1'].encryptedSessionToken, undefined);
+  assert.deepEqual(storedUser.snapshots, {});
+  assert.equal(state.audit.some((entry) => entry.action === 'token_expired'), true);
+  assert.equal(state.audit.some((entry) => entry.action === 'access_pending' && entry.reasonCode === 'SESSION_EXPIRED'), true);
+
+  await assert.rejects(() => setup.foundation.selectScope({ tenantId: 'tenant-1', riverChatUserId: 'river-1', selectedGroupIds: ['group-a'] }), (error) => error.code === 'SESSION_NOT_ACTIVE');
+  const decision = await setup.foundation.authorize({ contextId: context.contextId, tenantId: 'tenant-1', riverChatUserId: 'river-1', leafGroupId: 'group-a', capabilityType: 'tool', capabilityClass: 'read', capabilityKey: 'task.read' });
+  assert.equal(decision.allowed, false);
+});
+
 test('fails closed on stale snapshots, missing context, reset, and logout', async () => {
   const setup = createFoundation({ maxSnapshotAgeMs: 100 });
   await login(setup.foundation);
@@ -208,6 +254,7 @@ test('fails closed on stale snapshots, missing context, reset, and logout', asyn
   setup.time.advance(101);
   const stale = await setup.foundation.authorize({ contextId: context.contextId, tenantId: 'tenant-1', riverChatUserId: 'river-1', leafGroupId: 'group-a', capabilityType: 'action', capabilityClass: 'execute', capabilityKey: 'task.submit' });
   assert.equal(stale.reasonCode, 'snapshot_stale');
+  assert.equal((await setup.foundation.status({ tenantId: 'tenant-1', riverChatUserId: 'river-1' })).access.reasonCode, 'SNAPSHOT_STALE');
   await assert.rejects(() => setup.foundation.getScopeContext({ contextId: 'missing', tenantId: 'tenant-1', riverChatUserId: 'river-1' }), (error) => error instanceof FoundationError && error.code === 'CONTEXT_MISSING');
   await setup.foundation.resetToken({ tenantId: 'tenant-1', riverChatUserId: 'river-1' });
   await setup.foundation.logout({ tenantId: 'tenant-1', riverChatUserId: 'river-1' });
@@ -275,14 +322,25 @@ test('concurrent expiry and logout preserve revoke state and both audit paths', 
   }
 });
 
-test('missing Access Right adapter or class policy blocks login', async () => {
+test('missing Access Right adapter or class policy keeps identity pending and blocks scope', async () => {
+  const unconfigured = createFoundation({ accessSource: undefined });
+  await identityLogin(unconfigured.foundation);
+  assert.equal((await unconfigured.foundation.status({ tenantId: 'tenant-1', riverChatUserId: 'river-1' })).access.reasonCode, 'ACCESS_SOURCE_UNAVAILABLE');
+  await assert.rejects(() => unconfigured.foundation.refreshAccess({ tenantId: 'tenant-1', riverChatUserId: 'river-1' }), (error) => error.code === 'ACCESS_SOURCE_NOT_CONFIGURED');
+
   const missingAdapter = createFoundation({ accessSource: { getGroupAccess: async () => { throw new FoundationError('ACCESS_SOURCE_NOT_CONFIGURED', 'not configured'); } } });
-  await assert.rejects(() => login(missingAdapter.foundation), (error) => error.code === 'ACCESS_SOURCE_NOT_CONFIGURED');
+  await identityLogin(missingAdapter.foundation);
+  assert.equal((await missingAdapter.foundation.status({ tenantId: 'tenant-1', riverChatUserId: 'river-1' })).access.status, 'pending');
+  await assert.rejects(() => missingAdapter.foundation.refreshAccess({ tenantId: 'tenant-1', riverChatUserId: 'river-1' }), (error) => error.code === 'ACCESS_SOURCE_NOT_CONFIGURED');
+  await assert.rejects(() => missingAdapter.foundation.selectScope({ tenantId: 'tenant-1', riverChatUserId: 'river-1', selectedGroupIds: ['group-a'] }), (error) => error.code === 'ACCESS_NOT_READY');
+
   const missingPolicy = createFoundation({ accessSource: { getGroupAccess: async () => ({ positionCode: 'manager', snapshotVersion: 'snapshot-1', sourceUpdatedAt: new Date() }) } });
-  await assert.rejects(() => login(missingPolicy.foundation), (error) => error.code === 'ACCESS_POLICY_MISSING');
+  await identityLogin(missingPolicy.foundation);
+  await assert.rejects(() => missingPolicy.foundation.refreshAccess({ tenantId: 'tenant-1', riverChatUserId: 'river-1' }), (error) => error.code === 'ACCESS_POLICY_MISSING');
+  assert.equal((await missingPolicy.foundation.status({ tenantId: 'tenant-1', riverChatUserId: 'river-1' })).access.status, 'pending');
 });
 
-test('failed multi-group login does not commit partial identity, session, or snapshots', async () => {
+test('failed multi-group access refresh keeps identity but commits no partial snapshots', async () => {
   const baseSource = accessSource();
   const setup = createFoundation({
     accessSource: {
@@ -295,15 +353,40 @@ test('failed multi-group login does not commit partial identity, session, or sna
     },
   });
 
-  await assert.rejects(() => login(setup.foundation), (error) => error.code === 'ACCESS_SOURCE_FAILED');
+  await identityLogin(setup.foundation);
+  await assert.rejects(() => setup.foundation.refreshAccess({ tenantId: 'tenant-1', riverChatUserId: 'river-1' }), (error) => error.code === 'ACCESS_SOURCE_FAILED');
   const status = await setup.foundation.status({ tenantId: 'tenant-1', riverChatUserId: 'river-1' });
-  assert.equal(status.identity, undefined);
-  assert.equal(status.session, undefined);
+  assert.equal(status.identity.leafUserId, 'leaf-1');
+  assert.equal(status.session.tokenStatus, 'active');
+  assert.equal(status.access.status, 'pending');
   assert.deepEqual(status.contexts, []);
   const state = await setup.store.load();
-  assert.deepEqual(state.users, {});
-  assert.equal(state.audit.some((entry) => entry.action === 'login_failed' && entry.reasonCode === 'ACCESS_SOURCE_FAILED'), true);
-  assert.equal(state.audit.some((entry) => entry.action === 'session_revoked' && entry.reasonCode === 'LOGIN_ROLLBACK'), true);
+  assert.deepEqual(state.users['tenant-1:river-1'].snapshots, {});
+  assert.equal(state.audit.some((entry) => entry.action === 'access_refresh_failed' && entry.reasonCode === 'ACCESS_SOURCE_FAILED'), true);
+});
+
+test('failed access refresh clears previously ready snapshots atomically', async () => {
+  const baseSource = accessSource();
+  let failSecondGroup = false;
+  const setup = createFoundation({
+    accessSource: {
+      async getGroupAccess(args) {
+        if (failSecondGroup && args.group.leafGroupId === 'group-b') {
+          throw new FoundationError('ACCESS_SOURCE_FAILED', 'second group access lookup failed');
+        }
+        return baseSource.getGroupAccess(args);
+      },
+    },
+  });
+
+  await login(setup.foundation);
+  const readyState = await setup.store.load();
+  assert.equal(Object.keys(readyState.users['tenant-1:river-1'].snapshots).length, 2);
+  failSecondGroup = true;
+  await assert.rejects(() => setup.foundation.refreshAccess({ tenantId: 'tenant-1', riverChatUserId: 'river-1' }), (error) => error.code === 'ACCESS_SOURCE_FAILED');
+  const failedState = await setup.store.load();
+  assert.deepEqual(failedState.users['tenant-1:river-1'].snapshots, {});
+  assert.equal(failedState.users['tenant-1:river-1'].access.status, 'pending');
 });
 
 test('app-shared MCP health contains no user or tenant metadata', () => {

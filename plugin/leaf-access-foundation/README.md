@@ -10,7 +10,7 @@ The plugin receives `PLUGIN_ROOT` and `PLUGIN_DATA` from the Agent Plugin runtim
 
 Foundation state is namespaced by the pair `tenantId + riverChatUserId`. Every scope lookup and authorization check also verifies the active identity binding and session TTL. A session expiry expires all of that namespace's active scopes before returning a denial. Access snapshots must provide an explicit policy for every capability class and capability type; a flattened allowlist cannot authorize a class mismatch.
 
-Login validation stages the encrypted session, verified identity, memberships, and all group snapshots outside the store transaction. The active binding is committed only after every group succeeds; a partial failure leaves no active identity/session/snapshot and records a failure audit.
+Login validation stages the encrypted session, verified identity, and memberships outside the store transaction. It commits an active identity with `access.status = "pending"`; `refreshAccess` then validates every group before atomically replacing all snapshots and marking access `ready`. Missing, malformed, stale, or partially failed Access Right data clears snapshots, revokes scopes, records an audit, and remains fail-closed.
 
 All foundation mutations use the store transaction API, which serializes load/mutate/atomic-save and rejects stale revisions. The file store uses a unique temporary path for each atomic rename. This implementation is process-local: one plugin process must exclusively own one `PLUGIN_DATA` directory. Sharing the same directory across worker processes or replicas is unsupported; set `LEAF_FOUNDATION_MULTI_PROCESS=true` to fail startup closed until a cross-process store is provided.
 

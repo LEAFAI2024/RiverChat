@@ -16,7 +16,7 @@ function userKey(tenantId, riverChatUserId) {
 }
 
 function createUserState() {
-  return { identity: undefined, sessions: {}, memberships: {}, snapshots: {} };
+  return { identity: undefined, sessions: {}, memberships: {}, snapshots: {}, access: undefined };
 }
 
 function getUserState(state, tenantId, riverChatUserId, create = false) {
@@ -59,6 +59,10 @@ function safeSession(session) {
   return clone(metadata);
 }
 
+function safeAccess(access) {
+  return access ? clone(access) : undefined;
+}
+
 function safeContext(context) {
   return context ? clone(context) : undefined;
 }
@@ -76,7 +80,7 @@ function deny(request, reasonCode, snapshotVersion) {
   };
 }
 
-function revokeUserContexts(state, tenantId, riverChatUserId, status, occurredAt) {
+function revokeUserContexts(state, tenantId, riverChatUserId, status, occurredAt, reasonCode) {
   for (const context of Object.values(state.contexts)) {
     if (context.tenantId !== tenantId || context.riverChatUserId !== riverChatUserId || context.status !== 'active') {
       continue;
@@ -89,10 +93,25 @@ function revokeUserContexts(state, tenantId, riverChatUserId, status, occurredAt
       contextId: context.contextId,
       action: 'scope_expired',
       outcome: 'recorded',
-      reasonCode: status === 'expired' ? 'SESSION_EXPIRED' : 'SESSION_REVOKED',
+      reasonCode: reasonCode ?? (status === 'expired' ? 'SESSION_EXPIRED' : 'SESSION_REVOKED'),
       occurredAt,
     });
   }
+}
+
+function markAccessPending(state, userState, tenantId, riverChatUserId, reasonCode, occurredAt) {
+  userState.snapshots = {};
+  userState.access = { status: 'pending', reasonCode, updatedAt: occurredAt };
+  revokeUserContexts(state, tenantId, riverChatUserId, 'revoked', occurredAt, reasonCode);
+  state.audit.push({
+    tenantId,
+    ...(userState.identity?.leafUserId ? { leafUserId: userState.identity.leafUserId } : {}),
+    riverChatUserId,
+    action: 'access_pending',
+    outcome: 'recorded',
+    reasonCode,
+    occurredAt,
+  });
 }
 
 function recordDenial(state, request, decision, context, now) {
@@ -120,9 +139,6 @@ export class LeafFoundation {
     }
     if (!apiClient || typeof apiClient.login !== 'function') {
       throw new FoundationError('LEAF_API_UNAVAILABLE', 'LEAF API client is required');
-    }
-    if (!accessSource || typeof accessSource.getGroupAccess !== 'function') {
-      throw new FoundationError('ACCESS_SOURCE_UNAVAILABLE', 'access source is required');
     }
     this.store = store;
     this.apiClient = apiClient;
@@ -181,6 +197,39 @@ export class LeafFoundation {
     });
   }
 
+  async recordAccessRefreshFailure({ tenantId, riverChatUserId, leafUserId, error }) {
+    await this.store.transact((state) => {
+      const userState = getUserState(state, tenantId, riverChatUserId);
+      if (userState?.identity?.leafUserId === leafUserId) {
+        markAccessPending(state, userState, tenantId, riverChatUserId, error?.code ?? 'ACCESS_REFRESH_FAILED', nowIso(this.now()));
+      }
+      state.audit.push({
+        tenantId,
+        ...(leafUserId ? { leafUserId } : {}),
+        riverChatUserId,
+        action: 'access_refresh_failed',
+        outcome: 'denied',
+        reasonCode: error?.code ?? 'ACCESS_REFRESH_FAILED',
+        occurredAt: nowIso(this.now()),
+      });
+    });
+  }
+
+  async persistExpiredRefreshState({ tenantId, riverChatUserId }) {
+    await this.store.transact((state) => {
+      const userState = getUserState(state, tenantId, riverChatUserId);
+      const identity = userState?.identity;
+      const session = identity ? userState.sessions[identity.leafUserId] : undefined;
+      if (!identity || !session || session.tokenStatus !== 'active' || new Date(session.expiresAt) > this.now()) {
+        return;
+      }
+      this.locker.invalidate(userState, identity.leafUserId, 'expired');
+      const occurredAt = nowIso(this.now());
+      state.audit.push({ tenantId, leafUserId: identity.leafUserId, riverChatUserId, action: 'token_expired', outcome: 'recorded', occurredAt });
+      markAccessPending(state, userState, tenantId, riverChatUserId, 'SESSION_EXPIRED', occurredAt);
+    });
+  }
+
   async login({ tenantId, riverChatUserId, userEmail, userPassword }) {
     const tenant = requireString(tenantId, 'tenantId');
     const riverUser = requireString(riverChatUserId, 'riverChatUserId');
@@ -215,12 +264,95 @@ export class LeafFoundation {
         if (!roles || roles.length === 0) {
           throw new FoundationError('ROLE_CONTEXT_MISSING', `LEAF role context is missing for group ${group.leafGroupId}`);
         }
-        const source = await this.accessSource.getGroupAccess({
+        const roleCodes = requireStringArray(roles, `roleCodes.${group.leafGroupId}`);
+        stagedUserState.memberships[group.leafGroupId] = {
           tenantId: tenant,
           leafUserId: auth.leafUserId,
+          leafGroupId: group.leafGroupId,
+          groupName: group.groupName,
+          membershipStatus: 'active',
+          effectiveFrom: group.effectiveFrom.toISOString(),
+          ...(group.sourceUpdatedAt ? { sourceUpdatedAt: group.sourceUpdatedAt.toISOString() } : {}),
+          roleCodes,
+        };
+      }
+      stagedUserState.access = {
+        status: 'pending',
+        reasonCode: this.accessSource ? 'ACCESS_REFRESH_REQUIRED' : 'ACCESS_SOURCE_UNAVAILABLE',
+        updatedAt: nowIso(this.now()),
+      };
+
+      return await this.store.transact((state) => {
+        assertBindingAvailable(state, namespace, tenant, riverUser, auth.leafUserId);
+        state.users[namespace] = stagedUserState;
+        revokeUserContexts(state, tenant, riverUser, 'revoked', nowIso(this.now()));
+        const occurredAt = nowIso(this.now());
+        state.audit.push(
+          { tenantId: tenant, leafUserId: auth.leafUserId, riverChatUserId: riverUser, action: 'login_validated', outcome: 'recorded', occurredAt },
+          { tenantId: tenant, leafUserId: auth.leafUserId, riverChatUserId: riverUser, action: 'binding_created', outcome: 'recorded', occurredAt },
+          { tenantId: tenant, leafUserId: auth.leafUserId, riverChatUserId: riverUser, action: 'membership_refreshed', outcome: 'recorded', leafGroupIds: Object.keys(stagedUserState.memberships), occurredAt },
+          { tenantId: tenant, leafUserId: auth.leafUserId, riverChatUserId: riverUser, action: 'access_pending', outcome: 'recorded', reasonCode: stagedUserState.access.reasonCode, occurredAt },
+        );
+        return { identity: safeIdentity(stagedUserState.identity), session: safeSession(stagedUserState.sessions[auth.leafUserId]), memberships: clone(Object.values(stagedUserState.memberships)), snapshots: [], access: safeAccess(stagedUserState.access) };
+      });
+    } catch (error) {
+      if (stagedUserState && auth?.leafUserId) {
+        this.locker.invalidate(stagedUserState, auth.leafUserId, 'revoked');
+      }
+      try {
+        await this.recordLoginFailure({ tenantId: tenant, riverChatUserId: riverUser, leafUserId: auth?.leafUserId, error, stagedSession: Boolean(stagedUserState) });
+      } catch (auditError) {
+        const auditFailure = new FoundationError('LOGIN_FAILURE_AUDIT_FAILED', 'login failure audit could not be recorded');
+        auditFailure.cause = auditError;
+        throw auditFailure;
+      }
+      throw error;
+    }
+  }
+
+  async refreshAccess({ tenantId, riverChatUserId }) {
+    const tenant = requireString(tenantId, 'tenantId');
+    const riverUser = requireString(riverChatUserId, 'riverChatUserId');
+    const state = await this.store.load();
+    let active;
+    try {
+      active = this.requireActiveUser(state, tenant, riverUser);
+    } catch (error) {
+      if (error.code === 'SESSION_EXPIRED') {
+        await this.persistExpiredRefreshState({ tenantId: tenant, riverChatUserId: riverUser });
+      }
+      throw error;
+    }
+    const { userState, identity } = active;
+    if (!this.accessSource || typeof this.accessSource.getGroupAccess !== 'function') {
+      const error = new FoundationError('ACCESS_SOURCE_NOT_CONFIGURED', 'Access Right MCP adapter is not configured');
+      await this.recordAccessRefreshFailure({ tenantId: tenant, riverChatUserId: riverUser, leafUserId: identity.leafUserId, error });
+      throw error;
+    }
+
+    const stagedSnapshots = {};
+    try {
+      const memberships = Object.values(userState.memberships);
+      if (memberships.length === 0) {
+        throw new FoundationError('GROUP_MEMBERSHIP_MISSING', 'LEAF identity has no group membership');
+      }
+      for (const membership of memberships) {
+        if (membership.membershipStatus !== 'active') {
+          throw new FoundationError('GROUP_OUT_OF_SCOPE', `group ${membership.leafGroupId} is not an active membership`);
+        }
+        const roleCodes = requireStringArray(membership.roleCodes, `roleCodes.${membership.leafGroupId}`);
+        const group = {
+          leafGroupId: membership.leafGroupId,
+          groupName: membership.groupName,
+          effectiveFrom: requireDate(membership.effectiveFrom, `effectiveFrom.${membership.leafGroupId}`),
+          ...(membership.sourceUpdatedAt ? { sourceUpdatedAt: requireDate(membership.sourceUpdatedAt, `sourceUpdatedAt.${membership.leafGroupId}`) } : {}),
+        };
+        const source = await this.accessSource.getGroupAccess({
+          tenantId: tenant,
+          leafUserId: identity.leafUserId,
           group,
-          roleCodes: roles,
-          withSessionToken: (callback) => this.locker.withToken(stagedUserState, auth.leafUserId, callback),
+          roleCodes,
+          withSessionToken: (callback) => this.locker.withToken(userState, identity.leafUserId, callback),
         });
         const capturedAt = this.now();
         if (!source || typeof source !== 'object') {
@@ -230,21 +362,11 @@ export class LeafFoundation {
         const snapshotVersion = requireString(source.snapshotVersion, `snapshotVersion.${group.leafGroupId}`);
         const sourceUpdatedAt = requireDate(source.sourceUpdatedAt, `sourceUpdatedAt.${group.leafGroupId}`);
         const capabilityPolicies = requireCapabilityPolicies(source.capabilityPolicies, `capabilityPolicies.${group.leafGroupId}`);
-        stagedUserState.memberships[group.leafGroupId] = {
+        stagedSnapshots[group.leafGroupId] = {
           tenantId: tenant,
-          leafUserId: auth.leafUserId,
+          leafUserId: identity.leafUserId,
           leafGroupId: group.leafGroupId,
-          groupName: group.groupName,
-          membershipStatus: 'active',
-          effectiveFrom: group.effectiveFrom.toISOString(),
-          ...(group.sourceUpdatedAt ? { sourceUpdatedAt: group.sourceUpdatedAt.toISOString() } : {}),
-          snapshotVersion,
-        };
-        stagedUserState.snapshots[group.leafGroupId] = {
-          tenantId: tenant,
-          leafUserId: auth.leafUserId,
-          leafGroupId: group.leafGroupId,
-          roleCodes: requireStringArray(roles, `roleCodes.${group.leafGroupId}`),
+          roleCodes,
           positionCode,
           allowedModules: optionalStringArray(source.allowedModules, `allowedModules.${group.leafGroupId}`),
           allowedTools: optionalStringArray(source.allowedTools, `allowedTools.${group.leafGroupId}`),
@@ -258,29 +380,29 @@ export class LeafFoundation {
           freshnessStatus: 'fresh',
         };
       }
+    } catch (error) {
+      await this.recordAccessRefreshFailure({ tenantId: tenant, riverChatUserId: riverUser, leafUserId: identity.leafUserId, error });
+      throw error;
+    }
 
-      return await this.store.transact((state) => {
-        assertBindingAvailable(state, namespace, tenant, riverUser, auth.leafUserId);
-        state.users[namespace] = stagedUserState;
-        revokeUserContexts(state, tenant, riverUser, 'revoked', nowIso(this.now()));
+    try {
+      return await this.store.transact((currentState) => {
+        const current = this.requireActiveUser(currentState, tenant, riverUser);
+        if (current.identity.leafUserId !== identity.leafUserId) {
+          throw new FoundationError('BINDING_CONFLICT', 'LEAF identity changed during access refresh');
+        }
+        current.userState.snapshots = stagedSnapshots;
+        current.userState.access = { status: 'ready', reasonCode: 'ACCESS_READY', updatedAt: nowIso(this.now()) };
+        revokeUserContexts(currentState, tenant, riverUser, 'revoked', nowIso(this.now()), 'ACCESS_REFRESHED');
         const occurredAt = nowIso(this.now());
-        state.audit.push(
-          { tenantId: tenant, leafUserId: auth.leafUserId, riverChatUserId: riverUser, action: 'login_validated', outcome: 'recorded', occurredAt },
-          { tenantId: tenant, leafUserId: auth.leafUserId, riverChatUserId: riverUser, action: 'binding_created', outcome: 'recorded', occurredAt },
-          { tenantId: tenant, leafUserId: auth.leafUserId, riverChatUserId: riverUser, action: 'membership_refreshed', outcome: 'recorded', leafGroupIds: Object.keys(stagedUserState.memberships), occurredAt },
-          { tenantId: tenant, leafUserId: auth.leafUserId, riverChatUserId: riverUser, action: 'snapshot_refreshed', outcome: 'recorded', leafGroupIds: Object.keys(stagedUserState.snapshots), snapshotVersions: Object.fromEntries(Object.entries(stagedUserState.snapshots).map(([id, snapshot]) => [id, snapshot.snapshotVersion])), occurredAt },
+        currentState.audit.push(
+          { tenantId: tenant, leafUserId: identity.leafUserId, riverChatUserId: riverUser, action: 'access_refreshed', outcome: 'recorded', occurredAt },
+          { tenantId: tenant, leafUserId: identity.leafUserId, riverChatUserId: riverUser, action: 'snapshot_refreshed', outcome: 'recorded', leafGroupIds: Object.keys(stagedSnapshots), snapshotVersions: Object.fromEntries(Object.entries(stagedSnapshots).map(([id, snapshot]) => [id, snapshot.snapshotVersion])), occurredAt },
         );
-        return { identity: safeIdentity(stagedUserState.identity), session: safeSession(stagedUserState.sessions[auth.leafUserId]), memberships: clone(Object.values(stagedUserState.memberships)), snapshots: clone(Object.values(stagedUserState.snapshots)) };
+        return { access: safeAccess(current.userState.access), snapshots: clone(Object.values(stagedSnapshots)) };
       });
     } catch (error) {
-      if (stagedUserState && auth?.leafUserId) {
-        this.locker.invalidate(stagedUserState, auth.leafUserId, 'revoked');
-      }
-      try {
-        await this.recordLoginFailure({ tenantId: tenant, riverChatUserId: riverUser, leafUserId: auth?.leafUserId, error, stagedSession: Boolean(stagedUserState) });
-      } catch (auditError) {
-        error.loginFailureAuditCode = auditError?.code ?? 'LOGIN_FAILURE_AUDIT_FAILED';
-      }
+      await this.recordAccessRefreshFailure({ tenantId: tenant, riverChatUserId: riverUser, leafUserId: identity.leafUserId, error });
       throw error;
     }
   }
@@ -291,6 +413,9 @@ export class LeafFoundation {
     const groups = requireStringArray(selectedGroupIds, 'selectedGroupIds');
     return this.store.transact(async (state) => {
     const { userState, identity } = this.requireActiveUser(state, tenant, riverUser);
+    if (userState.access?.status !== 'ready') {
+      throw new FoundationError('ACCESS_NOT_READY', 'Access Right snapshot is not ready');
+    }
     const selectedRoleContext = groups.map((leafGroupId) => {
       const snapshot = userState.snapshots[leafGroupId];
       const membership = userState.memberships[leafGroupId];
@@ -298,6 +423,9 @@ export class LeafFoundation {
         throw new FoundationError('GROUP_OUT_OF_SCOPE', `group ${leafGroupId} is not an active membership`);
       }
       if (!snapshot || !isFresh(snapshot, this.now(), this.maxSnapshotAgeMs)) {
+        if (snapshot) {
+          markAccessPending(state, userState, tenant, riverUser, 'SNAPSHOT_STALE', nowIso(this.now()));
+        }
         throw new FoundationError('SNAPSHOT_STALE', `group ${leafGroupId} does not have a fresh access snapshot`);
       }
       return { leafGroupId, roleCodes: clone(snapshot.roleCodes), positionCode: snapshot.positionCode, snapshotVersion: snapshot.snapshotVersion };
@@ -355,6 +483,11 @@ export class LeafFoundation {
       return decision;
     }
     const userState = getUserState(state, context.tenantId, context.riverChatUserId);
+    if (userState?.access?.status !== 'ready') {
+      const decision = deny(request, 'access_not_ready');
+      recordDenial(state, request, decision, context, this.now());
+      return decision;
+    }
     if (!context.selectedGroupIds.includes(request.leafGroupId)) {
       const decision = deny(request, 'group_out_of_scope');
       recordDenial(state, request, decision, context, this.now());
@@ -366,9 +499,10 @@ export class LeafFoundation {
       recordDenial(state, request, decision, context, this.now());
       return decision;
     }
-    const freshRequired = request.requireFreshSnapshot === true || (request.requireFreshSnapshot === undefined && ['submit', 'approve', 'execute'].includes(request.capabilityClass));
-    if (freshRequired && !isFresh(snapshot, this.now(), this.maxSnapshotAgeMs)) {
-      const decision = deny(request, 'snapshot_stale', snapshot.snapshotVersion);
+    if (!isFresh(snapshot, this.now(), this.maxSnapshotAgeMs)) {
+      const snapshotVersion = snapshot.snapshotVersion;
+      markAccessPending(state, userState, context.tenantId, context.riverChatUserId, 'SNAPSHOT_STALE', nowIso(this.now()));
+      const decision = deny(request, 'snapshot_stale', snapshotVersion);
       recordDenial(state, request, decision, context, this.now());
       return decision;
     }
@@ -429,8 +563,11 @@ export class LeafFoundation {
     const userState = getUserState(state, tenant, riverUser);
     const identity = safeIdentity(userState?.identity);
     const session = identity ? safeSession(userState.sessions[identity.leafUserId]) : undefined;
+    const access = userState?.access?.status === 'ready' && Object.values(userState.snapshots).some((snapshot) => !isFresh(snapshot, this.now(), this.maxSnapshotAgeMs))
+      ? { ...safeAccess(userState.access), status: 'pending', reasonCode: 'SNAPSHOT_STALE', updatedAt: nowIso(this.now()) }
+      : safeAccess(userState?.access);
     const contexts = Object.values(state.contexts).filter((context) => context.tenantId === tenant && context.riverChatUserId === riverUser).map(safeContext);
-    return { identity, session, contexts };
+    return { identity, session, access, contexts };
   }
 }
 
