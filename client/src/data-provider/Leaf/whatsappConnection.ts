@@ -1,0 +1,201 @@
+import { useEffect, useMemo } from 'react';
+import { z } from 'zod';
+import { apiBaseUrl, request } from 'librechat-data-provider';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  WhatsAppConnectionCreateInput,
+  WhatsAppConnectionCreateResponse,
+  WhatsAppConnectionResponse,
+} from 'librechat-data-provider';
+import type { LeafSessionLifetime } from './session';
+import { isLeafSessionCurrent, subscribeLeafSession } from './session';
+import { useWhatsAppSession } from './whatsapp';
+
+export const whatsappBase = () => `${apiBaseUrl()}/api/auth/leaf/whatsapp`;
+export const whatsappAccountUrl = (id: string) =>
+  `${whatsappBase()}/accounts/${encodeURIComponent(id)}`;
+const featuresSchema = z
+  .object({ connections: z.boolean(), dailySummary: z.boolean(), manualSend: z.boolean() })
+  .strict();
+const date = z.string().datetime({ offset: true });
+export const connectionSchema = z
+  .object({
+    accountId: z.string().min(1),
+    phase: z.enum([
+      'idle',
+      'pairing',
+      'connected',
+      'reconnecting',
+      'stopping',
+      'stopped',
+      'expired',
+      'failed',
+    ]),
+    desiredRunning: z.boolean(),
+    verifiedConnected: z.boolean(),
+    qrCode: z.string().min(1).max(4096).optional(),
+    qrExpiresAt: date.optional(),
+    lastConnectedAt: date.optional(),
+    errorCode: z.string().min(1).optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      (!value.verifiedConnected || (value.phase === 'connected' && value.desiredRunning)) &&
+      ((value.qrCode === undefined && value.qrExpiresAt === undefined) ||
+        (value.phase === 'pairing' &&
+          value.qrCode !== undefined &&
+          value.qrExpiresAt !== undefined)),
+  );
+
+export function useWhatsAppOwnerScope(userId: string, accountId?: string) {
+  const queryClient = useQueryClient();
+  const { session, active } = useWhatsAppSession(userId);
+  useEffect(
+    () => subscribeLeafSession(() => queryClient.removeQueries(['leaf-whatsapp', userId])),
+    [queryClient, userId],
+  );
+  const check = () => {
+    if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+  };
+  return {
+    session,
+    active,
+    queryClient,
+    check,
+    key: ['leaf-whatsapp', userId, session.generation, accountId],
+  };
+}
+
+export function useWhatsAppFeatures(userId: string) {
+  const scope = useWhatsAppOwnerScope(userId);
+  const query = useQuery(
+    [...scope.key, 'features'],
+    async () => {
+      scope.check();
+      const result = featuresSchema.parse(await request.get(`${whatsappBase()}/features`));
+      scope.check();
+      return result;
+    },
+    { enabled: scope.active, retry: false, cacheTime: 0, refetchOnWindowFocus: false },
+  );
+  return { ...query, data: scope.active ? query.data : undefined };
+}
+
+export function useWhatsAppConnection(userId: string, accountId: string, enabled = true) {
+  const scope = useWhatsAppOwnerScope(userId, accountId);
+  const generation = scope.session.generation;
+  const queryKey = useMemo(
+    () => ['leaf-whatsapp', userId, generation, accountId, 'connection'],
+    [userId, generation, accountId],
+  );
+  const readable = scope.active && !!accountId && enabled;
+  const query = useQuery(
+    queryKey,
+    async ({ signal }) => {
+      const check = () => {
+        scope.check();
+        if (!readable || signal?.aborted) throw new Error('WHATSAPP_READ_RETIRED');
+      };
+      check();
+      const result = z
+        .object({ connection: connectionSchema })
+        .strict()
+        .parse(await request.get(`${whatsappAccountUrl(accountId)}/connection`, { signal }));
+      if (result.connection.accountId !== accountId)
+        throw new Error('WHATSAPP_CONNECTION_RESPONSE_INVALID');
+      check();
+      return result.connection;
+    },
+    {
+      enabled: readable,
+      retry: false,
+      cacheTime: 0,
+      refetchOnWindowFocus: false,
+      refetchIntervalInBackground: false,
+      refetchInterval: (_data, query) => (query.state.status === 'error' ? false : 2000),
+    },
+  );
+  const { queryClient } = scope;
+  useEffect(() => {
+    if (!readable) void queryClient.cancelQueries(queryKey, { exact: true });
+  }, [queryClient, queryKey, readable]);
+  return {
+    ...query,
+    data: readable && !query.isError ? query.data : undefined,
+    active: scope.active,
+  };
+}
+
+type ConnectionAction =
+  { kind: 'create'; input: WhatsAppConnectionCreateInput } | { kind: 'start' | 'stop' };
+
+export function useWhatsAppConnectionAction(userId: string, accountId: string) {
+  const scope = useWhatsAppOwnerScope(userId, accountId);
+  const mutation = useMutation<
+    {
+      result: WhatsAppConnectionCreateResponse | WhatsAppConnectionResponse;
+      session: LeafSessionLifetime;
+    },
+    Error,
+    ConnectionAction
+  >(
+    async (action) => {
+      scope.check();
+      const actionPath = action.kind === 'start' ? 'connect' : 'disconnect';
+      const url =
+        action.kind === 'create'
+          ? `${whatsappBase()}/connections`
+          : `${whatsappAccountUrl(accountId)}/${actionPath}`;
+      let body: WhatsAppConnectionCreateInput | { consent: true } | object = {};
+      if (action.kind === 'create') body = action.input;
+      if (action.kind === 'start') body = { consent: true };
+      const response = await request.post(url, body);
+      scope.check();
+      let result: WhatsAppConnectionCreateResponse | WhatsAppConnectionResponse;
+      if (action.kind === 'create') {
+        const created = z
+          .object({
+            account: z
+              .object({
+                id: z.string().uuid(),
+                label: z.string().min(1),
+                timeZone: z.string().min(1),
+              })
+              .strict(),
+            connection: connectionSchema,
+          })
+          .strict()
+          .parse(response);
+        if (
+          created.account.id !== created.connection.accountId ||
+          created.account.label !== action.input.label ||
+          created.account.timeZone !== action.input.timeZone
+        )
+          throw new Error('WHATSAPP_CONNECTION_RESPONSE_INVALID');
+        result = created;
+      } else {
+        result = z.object({ connection: connectionSchema }).strict().parse(response);
+        if (result.connection.accountId !== accountId)
+          throw new Error('WHATSAPP_CONNECTION_RESPONSE_INVALID');
+      }
+      await scope.queryClient.invalidateQueries([
+        'leaf-whatsapp',
+        userId,
+        scope.session.generation,
+      ]);
+      scope.check();
+      return { result, session: scope.session };
+    },
+    { retry: false },
+  );
+  const { reset } = mutation;
+  useEffect(() => reset(), [reset, userId, accountId, scope.session.generation]);
+  return {
+    ...mutation,
+    data:
+      mutation.data && isLeafSessionCurrent(mutation.data.session)
+        ? mutation.data.result
+        : undefined,
+  };
+}

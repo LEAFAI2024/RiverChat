@@ -1,0 +1,143 @@
+import { useState } from 'react';
+import { Button, Dialog, DialogContent, DialogHeader, DialogTitle } from '@librechat/client';
+import type { WhatsAppMessage } from 'librechat-data-provider';
+import useLocalize from '~/hooks/useLocalize';
+import Media from './Media';
+import Text from './Text';
+
+interface PhotoAlbumProps {
+  messages: WhatsAppMessage[];
+  userId: string;
+  accountId: string;
+}
+
+export default function PhotoAlbum({ messages, userId, accountId }: PhotoAlbumProps) {
+  const localize = useLocalize();
+  const [selection, setSelection] = useState<{
+    userId: string;
+    accountId: string;
+    chatId: string;
+    messageId: string;
+  }>();
+  const selectedIndex =
+    selection?.userId === userId && selection.accountId === accountId
+      ? messages.findIndex(
+          (message) => message.id === selection.messageId && message.chatId === selection.chatId,
+        )
+      : -1;
+  const selected = selectedIndex >= 0 ? messages[selectedIndex] : undefined;
+  const open = (message: WhatsAppMessage) =>
+    setSelection({ userId, accountId, chatId: message.chatId, messageId: message.id });
+
+  return (
+    <Dialog
+      open={selected !== undefined}
+      onOpenChange={(isOpen) => !isOpen && setSelection(undefined)}
+    >
+      <div
+        role="group"
+        aria-label={localize('com_ui_whatsapp_album', { count: messages.length })}
+        className="grid w-72 max-w-full grid-cols-2 gap-1"
+      >
+        {messages.slice(0, 4).map((message, index) => (
+          <div
+            key={message.id}
+            data-message-id={message.id}
+            className="relative aspect-square min-w-0 overflow-hidden rounded-theme-control"
+          >
+            <Media
+              userId={userId}
+              accountId={accountId}
+              chatId={message.chatId}
+              messageId={message.id}
+              mediaType="image"
+              compact
+              onOpen={() => open(message)}
+            />
+            {index === 3 && messages.length > 4 && (
+              <Button
+                variant="secondary"
+                className="absolute inset-0 h-full w-full bg-surface-primary/90 text-text-primary"
+                aria-label={localize('com_ui_whatsapp_album_open', { count: messages.length })}
+                onClick={() => open(message)}
+              >
+                +{messages.length - 4}
+              </Button>
+            )}
+          </div>
+        ))}
+      </div>
+      {messages.slice(1).some((message) => message.text || message.media?.caption) && (
+        <details className="text-xs">
+          <summary className="cursor-pointer">{localize('com_ui_whatsapp_photo_captions')}</summary>
+          <ul className="space-y-2 pt-2">
+            {messages.slice(1).map((message) => (
+              <li key={message.id}>
+                {message.text !== undefined && <Text text={message.text} />}
+                {message.media?.caption !== undefined && message.media.caption !== message.text && (
+                  <Text text={message.media.caption} />
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {selected && (
+        <DialogContent
+          data-message-id={selected.id}
+          aria-describedby={undefined}
+          className="max-h-[90vh] max-w-3xl overflow-y-auto"
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {localize('com_ui_whatsapp_album', { count: messages.length })}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="min-w-0 space-y-3 px-6">
+            <Media
+              key={JSON.stringify([userId, accountId, selected.chatId, selected.id])}
+              userId={userId}
+              accountId={accountId}
+              chatId={selected.chatId}
+              messageId={selected.id}
+              mediaType="image"
+              expanded
+            />
+            {selected.text !== undefined && <Text text={selected.text} />}
+            {selected.media?.caption !== undefined && selected.media.caption !== selected.text && (
+              <Text text={selected.media.caption} />
+            )}
+            <time
+              dateTime={selected.timestamp}
+              title={selected.timestamp}
+              className="block text-xs text-text-secondary"
+            >
+              {new Date(selected.timestamp).toLocaleString()}
+            </time>
+            <div className="flex items-center justify-between gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={selectedIndex === 0}
+                onClick={() => open(messages[selectedIndex - 1])}
+              >
+                {localize('com_ui_whatsapp_media_previous')}
+              </Button>
+              <span aria-live="polite" className="text-sm text-text-secondary">
+                {selectedIndex + 1} / {messages.length}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={selectedIndex === messages.length - 1}
+                onClick={() => open(messages[selectedIndex + 1])}
+              >
+                {localize('com_ui_whatsapp_media_next')}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      )}
+    </Dialog>
+  );
+}

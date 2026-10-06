@@ -51,6 +51,10 @@ import EditBadges from './EditBadges';
 import BadgeRow from './BadgeRow';
 import Mention from './Mention';
 import store from '~/store';
+import {
+  LeafComposerScopeRecovery,
+  useLeafComposerReady,
+} from '~/data-provider/Leaf/composer-provider';
 
 interface ChatFormProps {
   index: number;
@@ -84,6 +88,7 @@ const ChatForm = memo(function ChatForm({
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
   useFocusChatEffect(textAreaRef);
   const localize = useLocalize();
+  const composerReady = useLeafComposerReady();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [, setIsScrollable] = useState(false);
@@ -147,10 +152,6 @@ const ChatForm = memo(function ChatForm({
         !assistantMap?.[endpoint ?? '']?.[conversation?.assistant_id ?? '']),
     [conversation?.assistant_id, endpoint, assistantMap],
   );
-  const disableInputs = useMemo(
-    () => requiresKey || invalidAssistant,
-    [requiresKey, invalidAssistant],
-  );
 
   const handleContainerClick = useCallback(() => {
     /** Check if the device is a touchscreen */
@@ -184,7 +185,7 @@ const ChatForm = memo(function ChatForm({
    *  collapsed batch is neither — it hands the composer back to the thread. */
   const composerReserved = answerMode.composerAnswers || answerMode.composerLocked;
 
-  useAutoSave({
+  const composerLease = useAutoSave({
     index,
     files,
     setFiles,
@@ -196,6 +197,8 @@ const ChatForm = memo(function ChatForm({
     // when the question resolves.
     draftId: answerMode.draftId,
   });
+  const composerUnavailable = !composerReady || composerLease === null;
+  const disableInputs = requiresKey || invalidAssistant || composerUnavailable;
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
 
@@ -203,7 +206,8 @@ const ChatForm = memo(function ChatForm({
    *  (possibly empty) overrides stop `ask` from vacuuming quotes or skill
    *  picks the user has staged in the composer for their NEXT message. */
   const sendNow = useCallback(
-    (text: string, overrideFiles?: TMessage['files'], context?: QueuedMessageContext) =>
+    (text: string, overrideFiles?: TMessage['files'], context?: QueuedMessageContext) => {
+      if (composerUnavailable) return;
       submitMessage({
         text,
         overrideFiles,
@@ -213,8 +217,9 @@ const ChatForm = memo(function ChatForm({
         overrideRecoverySteerId: context?.recoverySteerId,
         overrideExpectedPredecessorCreatedAt: context?.expectedPredecessorCreatedAt,
         overrideQueuedMessageOrigin: context?.queuedMessageOrigin,
-      }),
-    [submitMessage],
+      });
+    },
+    [submitMessage, composerUnavailable],
   );
   /** Chip "Edit message" restore: quote chips + skill picks merge back into
    *  their compose-time atoms (the chips above the textarea re-render them). */
@@ -240,6 +245,7 @@ const ChatForm = memo(function ChatForm({
    *  they restore as completed entries — same shape as draft recovery). */
   const editToComposer = useCallback(
     (text: string, chipFiles?: TMessage['files'], context?: QueuedMessageContext) => {
+      if (composerUnavailable) return;
       methods.setValue('text', text, { shouldDirty: true });
       if (chipFiles != null && chipFiles.length > 0) {
         setFiles((prev) => {
@@ -266,7 +272,7 @@ const ChatForm = memo(function ChatForm({
       restoreComposerContext(context);
       textAreaRef.current?.focus();
     },
-    [methods, setFiles, restoreComposerContext],
+    [methods, setFiles, restoreComposerContext, composerUnavailable],
   );
   const steering = useSteering({
     index,
@@ -363,6 +369,7 @@ const ChatForm = memo(function ChatForm({
    *  steer (keeps it) — all counterparts of Enter's `submitDuringRun`. */
   const handleDuringRunModifier = useCallback(
     (kind: 'other' | 'interrupt' | 'preempt') => {
+      if (composerUnavailable) return;
       const text = methods.getValues('text');
       let consumed = false;
       if (kind === 'interrupt') {
@@ -378,7 +385,7 @@ const ChatForm = memo(function ChatForm({
         methods.reset();
       }
     },
-    [methods, steering],
+    [methods, steering, composerUnavailable],
   );
 
   const handleKeyUp = useHandleKeyUp({
@@ -395,7 +402,8 @@ const ChatForm = memo(function ChatForm({
     textAreaRef,
     submitButtonRef,
     setIsScrollable,
-    disabled: disableInputs,
+    disabled: requiresKey || invalidAssistant,
+    preparing: !composerReady,
     // The composer IS the free-form answer box while a question pause is live.
     placeholder: composerReserved ? answerPlaceholder : placeholder,
     // Enter stays live during a run when it can steer/queue instead of send.
@@ -404,7 +412,7 @@ const ChatForm = memo(function ChatForm({
     answerModeActive: answerMode.composerAnswers,
   });
 
-  useQueryParams({ textAreaRef });
+  useQueryParams({ textAreaRef, enabled: !composerUnavailable });
 
   /** Attachments stand in for text only on the normal send path. Answer mode
    *  hands the composer text straight to the paused run, which answers with
@@ -464,7 +472,7 @@ const ChatForm = memo(function ChatForm({
           steering={steering}
           getText={() => methods.getValues('text')}
           onConsumed={() => methods.reset()}
-          disabled={filesLoading}
+          disabled={filesLoading || composerUnavailable}
         />
       );
     }
@@ -487,6 +495,7 @@ const ChatForm = memo(function ChatForm({
   return (
     <form
       onSubmit={methods.handleSubmit((data) => {
+        if (composerUnavailable) return;
         // Answer mode: composer text answers the paused run instead of
         // starting a new turn (submitText resets the composer itself).
         // Dismissing the popover — or collapsing a batch, which answers in its
@@ -546,7 +555,13 @@ const ChatForm = memo(function ChatForm({
               newConversation={newConversation}
               textAreaRef={textAreaRef}
             />
-            <PromptsCommand index={index} textAreaRef={textAreaRef} submitPrompt={submitPrompt} />
+            <PromptsCommand
+              index={index}
+              textAreaRef={textAreaRef}
+              submitPrompt={(...args) => {
+                if (!composerUnavailable) return submitPrompt(...args);
+              }}
+            />
             {index === 0 && (
               <AskUserQuestionPopover conversationId={conversationId} textAreaRef={textAreaRef} />
             )}
@@ -590,6 +605,12 @@ const ChatForm = memo(function ChatForm({
                 files={files}
                 setFiles={setFiles}
                 setFilesLoading={setFilesLoading}
+              />
+              <LeafComposerScopeRecovery
+                conversationId={conversationId}
+                index={index}
+                isSubmitting={isSubmitting}
+                draftId={answerMode.draftId}
               />
               {endpoint && (
                 <div className={cn('flex', isRTL ? 'flex-row-reverse' : 'flex-row')}>
@@ -699,7 +720,7 @@ const ChatForm = memo(function ChatForm({
                         steering={steering}
                         getText={() => methods.getValues('text')}
                         onConsumed={() => methods.reset()}
-                        disabled={filesLoading}
+                        disabled={filesLoading || composerUnavailable}
                       />
                     </div>
                   )}

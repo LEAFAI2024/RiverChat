@@ -1,0 +1,568 @@
+import { webcrypto } from 'node:crypto';
+import { TextEncoder, TextDecoder } from 'node:util';
+import { serialize, deserialize } from 'node:v8';
+import { AxiosError, AxiosHeaders } from 'axios';
+import type {
+  LeafComposerRecord,
+  LeafComposerTarget,
+  LeafComposerMutation,
+} from '../../../../packages/data-provider/src/leaf-composer';
+import {
+  canonicalComposerTarget,
+  composerTargetKey,
+} from '../../../../packages/data-provider/src/leaf-composer';
+import { LeafCache } from './cache';
+import type { CachedLeafContext } from './cache';
+import { beginLeafSession, lockActiveLeafSession } from './session';
+import { LeafComposerController } from './composer';
+import type { ComposerTransport } from './composer';
+
+Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+Object.defineProperty(globalThis, 'TextEncoder', { value: TextEncoder });
+Object.defineProperty(globalThis, 'TextDecoder', { value: TextDecoder });
+Object.defineProperty(globalThis, 'structuredClone', {
+  value: (value: unknown) => deserialize(serialize(value)),
+  configurable: true,
+});
+
+const target: LeafComposerTarget = {
+  room: { type: 'single', groupIds: ['1'] },
+  slot: { kind: 'new', index: 0 },
+};
+const state = {
+  text: 'Synthetic private candidate',
+  files: {
+    fileIds: ['paste'],
+    pendingPastes: { paste: { text: 'Synthetic private paste', selectionStart: 0 } },
+  },
+};
+const context = (accountId: string): CachedLeafContext => ({
+  accountId,
+  room: { ...target.room, state: 'READY', updatedAt: new Date().toISOString() },
+  cacheMaxAgeMs: 72 * 3600000,
+  sessionExpiresAt: new Date(Date.now() + 86400000).toISOString(),
+  servedAt: new Date().toISOString(),
+  groups: [
+    {
+      groupId: '1',
+      name: 'Synthetic group',
+      roles: [],
+      state: 'FRESH',
+      lastError: null,
+      snapshot: {
+        version: 'synthetic',
+        payloadHash: 'synthetic',
+        payload: '{}',
+        capturedAt: new Date().toISOString(),
+      },
+    },
+  ],
+});
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}
+function serverFixture() {
+  const rows = new Map<string, LeafComposerRecord>();
+  const save = jest.fn(async (input: LeafComposerMutation) => {
+    const record = {
+      ...canonicalComposerTarget(input),
+      revision: input.expectedRevision + 1,
+      state: input.state,
+    };
+    rows.set(composerTargetKey(input), record);
+    return { operationId: input.operationId, records: [record] };
+  });
+  const transport: ComposerTransport = {
+    list: jest.fn(async () => [...rows.values()]),
+    save,
+    move: jest.fn(async (input) => ({
+      operationId: input.operationId,
+      records: [
+        {
+          ...canonicalComposerTarget(input.from),
+          revision: input.from.expectedRevision + 1,
+          state: { text: '', files: { fileIds: [], pendingPastes: {} } },
+        },
+        {
+          ...canonicalComposerTarget(input.to),
+          revision: input.to.expectedRevision + 1,
+          state: rows.get(composerTargetKey(input.from))!.state,
+        },
+      ],
+    })),
+  };
+  return { transport, save };
+}
+describe('hydrated native composer persistence with real AES cache and session registry', () => {
+  const keyA = Buffer.from(webcrypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  const keyB = Buffer.from(webcrypto.getRandomValues(new Uint8Array(32))).toString('base64');
+  let cache: LeafCache;
+  beforeEach(() => {
+    localStorage.clear();
+    cache = new LeafCache(localStorage, webcrypto as Crypto);
+  });
+  afterEach(() => {
+    lockActiveLeafSession();
+    cache.lock();
+  });
+  async function login(id = 'A') {
+    beginLeafSession(id);
+    await cache.unlock(id, id === 'A' ? keyA : keyB);
+  }
+
+  function rejection(status = 409, code = 'COMPOSER_REVISION_CONFLICT') {
+    return new AxiosError('Synthetic rejected operation', undefined, undefined, undefined, {
+      status,
+      statusText: 'Rejected',
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+      data: { error_code: code },
+    });
+  }
+
+  async function conflictingSave(cloudRevision = 2, sameState = false) {
+    await login();
+    const candidate: LeafComposerRecord = { ...target, revision: 1, state };
+    const operation = {
+      kind: 'save' as const,
+      input: { ...target, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+    };
+    const cloud = {
+      ...candidate,
+      revision: cloudRevision,
+      state: sameState ? state : { ...state, text: 'Synthetic cloud draft' },
+    };
+    await cache.write('A', 'composer-v1', {
+      version: 1,
+      records: [candidate],
+      operations: [operation],
+    });
+    const fixture = serverFixture();
+    fixture.transport.list = jest.fn(async () => [cloud]);
+    fixture.save.mockRejectedValue(rejection());
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    return { controller, fixture, candidate, operation, cloud };
+  }
+
+  test('a stale save blocks only its target, retains its complete operation, and admits another scoped chat', async () => {
+    const { controller, operation, candidate } = await conflictingSave();
+    expect(controller.getStatus()).toBe('conflict');
+    expect(() => controller.capture(target)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+    const other = { ...target, slot: { kind: 'conversation' as const, id: crypto.randomUUID() } };
+    expect(controller.isCurrent(controller.capture(other))).toBe(true);
+    const envelope = await cache.read<{
+      records: LeafComposerRecord[];
+      operations: (typeof operation)[];
+    }>('A', 'composer-v1');
+    expect(envelope?.operations).toEqual([operation]);
+    expect(envelope?.records).toContainEqual(candidate);
+  });
+
+  test('matching state at expected revision plus one is never guessed to be an idempotent acknowledgement', async () => {
+    const { controller, fixture, operation } = await conflictingSave(1, true);
+    expect(controller.getStatus()).toBe('conflict');
+    expect(fixture.save).toHaveBeenCalledWith(operation.input);
+    expect(
+      (await cache.read<{ operations: (typeof operation)[] }>('A', 'composer-v1'))?.operations,
+    ).toEqual([operation]);
+  });
+
+  test('a genuine idempotent ACK retires only its operation without rolling back a newer authenticated cloud revision', async () => {
+    await login();
+    const operation = {
+      kind: 'save',
+      input: { ...target, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+    };
+    const candidate = { ...target, state, revision: 1 };
+    const cloud = {
+      ...candidate,
+      revision: 3,
+      state: { ...state, text: 'Synthetic newer cloud draft' },
+    };
+    await cache.write('A', 'composer-v1', {
+      version: 1,
+      records: [candidate],
+      operations: [operation],
+    });
+    const fixture = serverFixture();
+    fixture.transport.list = jest.fn(async () => [cloud]);
+    fixture.save.mockResolvedValueOnce({
+      operationId: operation.input.operationId,
+      records: [candidate],
+    });
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    const lease = controller.capture(target);
+    expect(controller.read(lease)).toEqual(cloud.state);
+    expect(
+      (await cache.read<{ operations: (typeof operation)[] }>('A', 'composer-v1'))?.operations,
+    ).toEqual([]);
+    await controller.write(lease, { ...state, text: 'Synthetic next edit' });
+    expect(fixture.save.mock.calls[1][0].expectedRevision).toBe(3);
+  });
+
+  test('an explicit cloud choice retains all original pending data and survives reinitialization without cloud writes', async () => {
+    const { controller, fixture, operation, candidate, cloud } = await conflictingSave();
+    await controller.recoverConflict(operation.input.operationId, 'cloud');
+    expect(controller.read(controller.capture(target))).toEqual(cloud.state);
+    const envelope = await cache.read<{
+      operations: (typeof operation)[];
+      recoveries: { choice: string; candidates: LeafComposerRecord[] }[];
+    }>('A', 'composer-v1');
+    expect(envelope?.operations).toEqual([operation]);
+    expect(envelope?.recoveries[0].candidates).toEqual([candidate]);
+    expect(envelope?.recoveries[0].choice).toBe('cloud');
+    controller.lock();
+    await controller.initialize(context('A'));
+    expect(controller.read(controller.capture(target))).toEqual(cloud.state);
+    expect(fixture.save).toHaveBeenCalledTimes(1);
+  });
+
+  test('an explicit local choice edits only its encrypted branch and retains the original cloud and pending data', async () => {
+    const { controller, fixture, operation, candidate, cloud } = await conflictingSave();
+    await controller.recoverConflict(operation.input.operationId, 'local');
+    const lease = controller.capture(target);
+    const edited = { ...state, text: 'Synthetic local branch edit' };
+    await controller.write(lease, edited);
+    expect(controller.read(lease)).toEqual(edited);
+    expect(controller.getStatus()).toBe('local');
+    await expect(
+      controller.move(
+        lease,
+        controller.capture({ ...target, slot: { kind: 'pending', index: 0 } }),
+      ),
+    ).rejects.toThrow('LEAF_COMPOSER_LOCAL_MOVE_BLOCKED');
+    const envelope = await cache.read<{
+      operations: (typeof operation)[];
+      recoveries: { candidates: LeafComposerRecord[]; cloud: LeafComposerRecord[] }[];
+    }>('A', 'composer-v1');
+    expect(envelope?.operations).toEqual([operation]);
+    expect(envelope?.recoveries[0].candidates).toEqual([candidate]);
+    expect(envelope?.recoveries[0].cloud).toEqual([cloud]);
+    controller.lock();
+    await controller.initialize(context('A'));
+    expect(controller.read(controller.capture(target))).toEqual(edited);
+    expect(fixture.save).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(localStorage)).not.toContain(edited.text);
+  });
+
+  test('a failed encrypted recovery write does not publish a cloud choice or retire the conflict', async () => {
+    const { controller, operation, candidate } = await conflictingSave();
+    const write = jest.spyOn(cache, 'write').mockRejectedValueOnce(new Error('QuotaExceededError'));
+    await expect(controller.recoverConflict(operation.input.operationId, 'cloud')).rejects.toThrow(
+      'QuotaExceededError',
+    );
+    write.mockRestore();
+    expect(() => controller.capture(target)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+    expect(
+      (await cache.read<{ records: LeafComposerRecord[] }>('A', 'composer-v1'))?.records,
+    ).toContainEqual(candidate);
+  });
+
+  test.each([
+    [403, 'SESSION_INVALID'],
+    [409, 'IDEMPOTENCY_CONFLICT'],
+  ])(
+    'HTTP %s %s during replay cannot use target-level conflict admission',
+    async (status, code) => {
+      await login();
+      const operation = {
+        kind: 'save',
+        input: { ...target, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+      };
+      await cache.write('A', 'composer-v1', {
+        version: 1,
+        records: [{ ...target, state, revision: 1 }],
+        operations: [operation],
+      });
+      const fixture = serverFixture();
+      fixture.save.mockRejectedValue(rejection(Number(status), String(code)));
+      const controller = new LeafComposerController(cache, fixture.transport);
+      await expect(controller.initialize(context('A'))).rejects.toThrow();
+      expect(() => controller.capture(target)).toThrow();
+      expect(controller.getConflicts()).toEqual([]);
+    },
+  );
+
+  test('a conflicting move blocks every linked pending target while preserving both drafts and admitting an unrelated pane', async () => {
+    await login();
+    const destination = {
+      ...target,
+      slot: { kind: 'conversation' as const, id: crypto.randomUUID() },
+    };
+    const operation = {
+      kind: 'move',
+      input: {
+        operationId: crypto.randomUUID(),
+        from: { ...target, expectedRevision: 1 },
+        to: { ...destination, expectedRevision: 0 },
+      },
+    };
+    const records = [
+      { ...target, state, revision: 1 },
+      { ...destination, state: { ...state, text: 'Synthetic destination draft' }, revision: 0 },
+    ];
+    await cache.write('A', 'composer-v1', { version: 1, records, operations: [operation] });
+    const fixture = serverFixture();
+    fixture.transport.list = jest.fn(async () => [
+      { ...records[0], revision: 2 },
+      { ...records[1], revision: 1 },
+    ]);
+    fixture.transport.move = jest.fn(async () => {
+      throw rejection();
+    });
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    expect(() => controller.capture(target)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+    expect(() => controller.capture(destination)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+    expect(
+      controller.isCurrent(controller.capture({ ...target, slot: { kind: 'new', index: 1 } })),
+    ).toBe(true);
+    expect(await cache.read('A', 'composer-v1')).toEqual({
+      version: 1,
+      records,
+      operations: [operation],
+    });
+  });
+
+  test('rotated key preserves exact unreadable ciphertext before valid cloud recovery', async () => {
+    await login();
+    const original = {
+      version: 1,
+      records: [{ ...target, revision: 1, state }],
+      operations: [
+        {
+          kind: 'save',
+          input: { ...target, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+        },
+      ],
+    };
+    await cache.write('A', 'composer-v1', original);
+    const storageKey = 'leaf:v1:A:composer-v1';
+    const ciphertext = localStorage.getItem(storageKey);
+    await cache.unlock('A', keyB);
+    const { transport } = serverFixture();
+    const controller = new LeafComposerController(cache, transport);
+    await controller.initialize(context('A'));
+    expect(controller.getStatus()).toBe('cloud-confirmed');
+    expect(transport.list).toHaveBeenCalledTimes(1);
+    expect(transport.save).not.toHaveBeenCalled();
+    expect(transport.move).not.toHaveBeenCalled();
+    expect(cache.hasPreserved('A', 'composer-v1')).toBe(true);
+    const archiveKey = cache.names('A', 'composer-v1:preserved:')[0];
+    expect(JSON.parse(localStorage.getItem(`leaf:v1:A:${archiveKey}`)!)).toEqual({
+      storageKey,
+      serialized: ciphertext,
+    });
+    expect(await cache.read('A', 'composer-v1')).toEqual({
+      version: 1,
+      records: [],
+      operations: [],
+    });
+    // The retained bytes remain decryptable with the original key and original AES additional data.
+    localStorage.setItem(storageKey, ciphertext!);
+    await cache.unlock('A', keyA);
+    expect(await cache.read('A', 'composer-v1')).toEqual(original);
+    await cache.unlock('B', keyB);
+    expect(() => cache.hasPreserved('A', 'composer-v1')).toThrow('LEAF_CACHE_LOCKED');
+  });
+
+  test('unreadable local cache is untouched when cloud explicitly rejects recovery', async () => {
+    await login();
+    await cache.write('A', 'composer-v1', { version: 1, records: [], operations: [] });
+    const ciphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+    await cache.unlock('A', keyB);
+    const { transport } = serverFixture();
+    transport.list = jest.fn(async () => {
+      throw new AxiosError('Denied', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 403,
+      } as never);
+    });
+    const controller = new LeafComposerController(cache, transport);
+    await expect(controller.initialize(context('A'))).rejects.toThrow('Denied');
+    expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+    expect(cache.names('A', 'composer-v1:preserved:')).toEqual([]);
+  });
+
+  test('failed preservation never replaces unreadable ciphertext', async () => {
+    await login();
+    await cache.write('A', 'composer-v1', { version: 1, records: [], operations: [] });
+    const ciphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+    await cache.unlock('A', keyB);
+    const { transport } = serverFixture();
+    jest.spyOn(cache, 'preserveUnreadable').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    const controller = new LeafComposerController(cache, transport);
+    await expect(controller.initialize(context('A'))).rejects.toThrow('QuotaExceededError');
+    expect(controller.getStatus()).toBe('failed');
+    expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+  });
+
+  test('requires hydration and excludes ownerless legacy data', async () => {
+    await login();
+    localStorage.setItem('text_draftnew', 'unowned legacy text');
+    const { transport } = serverFixture();
+    const controller = new LeafComposerController(cache, transport);
+    expect(() => controller.capture(target)).toThrow();
+    await controller.initialize(context('A'));
+    expect(controller.read(controller.capture(target)).text).toBe('');
+    expect(localStorage.getItem('text_draftnew')).toBe('unowned legacy text');
+  });
+  test('encrypts complete state, separates B and restores A on transport-only outage', async () => {
+    await login();
+    const a = serverFixture();
+    const controller = new LeafComposerController(cache, a.transport);
+    await controller.initialize(context('A'));
+    await controller.write(controller.capture(target), state);
+    expect(controller.getStatus()).toBe('cloud-confirmed');
+    expect(JSON.stringify(localStorage)).not.toContain(state.text);
+    expect(JSON.stringify(localStorage)).not.toContain(state.files.pendingPastes.paste.text);
+    controller.lock();
+    await login('B');
+    const b = new LeafComposerController(cache, serverFixture().transport);
+    await b.initialize(context('B'));
+    expect(b.read(b.capture(target)).text).toBe('');
+    await b.write(b.capture(target), { ...state, text: 'Synthetic B text' });
+    b.lock();
+    await login();
+    a.transport.list = jest.fn(async () => {
+      throw new AxiosError('Synthetic transport outage');
+    });
+    await controller.initialize(context('A'));
+    expect(controller.getStatus()).toBe('local');
+    expect(controller.read(controller.capture(target))).toEqual(state);
+  });
+  test('retains operation identity for offline replay and never says cloud-confirmed before ACK', async () => {
+    await login();
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    fixture.save.mockRejectedValueOnce(new AxiosError('Synthetic transport outage'));
+    await expect(controller.write(controller.capture(target), state)).rejects.toThrow();
+    const operationId = fixture.save.mock.calls[0][0].operationId;
+    expect(controller.getStatus()).toBe('local');
+    await controller.replay();
+    expect(fixture.save.mock.calls[1][0].operationId).toBe(operationId);
+    expect(controller.getStatus()).toBe('cloud-confirmed');
+  });
+  test('terminal clear retires a previously captured delayed autosave lease', async () => {
+    await login();
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    const delayed = controller.capture(target);
+    await controller.write(delayed, { text: '', files: { fileIds: [], pendingPastes: {} } }, true);
+    await expect(controller.write(delayed, state)).rejects.toThrow('LEAF_COMPOSER_RETIRED');
+    expect(controller.read(controller.capture(target)).text).toBe('');
+    expect(fixture.save).toHaveBeenCalledTimes(1);
+  });
+  test('old deferred A acknowledgement cannot publish into B or a later A lifetime', async () => {
+    await login();
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    const pending = deferred<Awaited<ReturnType<ComposerTransport['save']>>>();
+    fixture.save.mockImplementationOnce(() => pending.promise);
+    const write = controller.write(controller.capture(target), state);
+    while (fixture.save.mock.calls.length === 0)
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    const input = fixture.save.mock.calls[0][0];
+    lockActiveLeafSession();
+    controller.lock();
+    await login('B');
+    await controller.initialize(context('B'));
+    controller.lock();
+    await login();
+    await controller.initialize(context('A'));
+    const status = controller.getStatus();
+    pending.resolve({
+      operationId: input.operationId,
+      records: [{ ...canonicalComposerTarget(input), revision: 1, state }],
+    });
+    await expect(write).rejects.toThrow('LEAF_COMPOSER_RETIRED');
+    expect(controller.getStatus()).toBe(status);
+  });
+  test('failed move keeps source available, with strict revision conflict state', async () => {
+    await login();
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    await controller.write(controller.capture(target), state);
+    fixture.transport.move = jest.fn(async () => {
+      throw new AxiosError('Synthetic conflict', undefined, undefined, undefined, {
+        status: 409,
+      } as never);
+    });
+    await expect(
+      controller.move(
+        controller.capture(target),
+        controller.capture({ ...target, slot: { kind: 'pending', index: 0 } }),
+      ),
+    ).rejects.toThrow();
+    expect(controller.getStatus()).toBe('conflict');
+    expect(controller.read(controller.capture(target))).toEqual(state);
+  });
+  test('real AES hydration interrupted by ordinary context key rotation retries in the same authenticated lifetime', async () => {
+    await login();
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    const gate = deferred<void>();
+    const encrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+    let entered = false;
+    const spy = jest.spyOn(webcrypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
+      entered = true;
+      await gate.promise;
+      return encrypt(...args);
+    });
+    try {
+      const initializing = controller.initialize(context('A'));
+      while (!entered) await new Promise((resolve) => setTimeout(resolve, 1));
+      await cache.unlock('A', keyA);
+      controller.updateContext(context('A'));
+      gate.resolve();
+      await initializing;
+      expect(controller.getStatus()).toBe('cloud-confirmed');
+      expect(await cache.read('A', 'composer-v1')).toEqual({
+        version: 1,
+        records: [],
+        operations: [],
+      });
+    } finally {
+      gate.resolve();
+      spy.mockRestore();
+    }
+  });
+  test('a lock during delayed real AES hydration cannot use the benign-rotation retry', async () => {
+    await login();
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    const gate = deferred<void>();
+    const encrypt = webcrypto.subtle.encrypt.bind(webcrypto.subtle);
+    let entered = false;
+    const spy = jest.spyOn(webcrypto.subtle, 'encrypt').mockImplementationOnce(async (...args) => {
+      entered = true;
+      await gate.promise;
+      return encrypt(...args);
+    });
+    try {
+      const initializing = controller.initialize(context('A'));
+      while (!entered) await new Promise((resolve) => setTimeout(resolve, 1));
+      lockActiveLeafSession();
+      cache.lock();
+      gate.resolve();
+      await expect(initializing).rejects.toThrow('LEAF_CACHE_LOCKED');
+      expect(() => controller.capture(target)).toThrow('LEAF_COMPOSER_RETIRED');
+      expect(fixture.save).not.toHaveBeenCalled();
+      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBeNull();
+    } finally {
+      gate.resolve();
+      spy.mockRestore();
+    }
+  });
+});

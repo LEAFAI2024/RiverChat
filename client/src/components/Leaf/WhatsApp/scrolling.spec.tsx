@@ -1,0 +1,450 @@
+import axios from 'axios';
+import i18next from 'i18next';
+import userEvent from '@testing-library/user-event';
+import { I18nextProvider } from 'react-i18next';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+import type { WhatsAppMessage, WhatsAppPage } from 'librechat-data-provider';
+import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import translation from '~/locales/en/translation.json';
+import Conversation from './Conversation';
+
+jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
+jest.mock('~/utils', () => jest.requireActual('../../../../../packages/client/src/utils/utils'));
+jest.mock('~/hooks', () => ({
+  useMediaQuery: jest.requireActual('../../../../../packages/client/src/hooks/useMediaQuery')
+    .default,
+}));
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('../../../../../packages/client/src/components/Button'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Input'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Label'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Dialog'),
+  ...jest.requireActual('../../../../../packages/client/src/svgs'),
+}));
+
+const userId = 'synthetic-scroll-owner';
+const accountId = 'synthetic-scroll-account';
+const chatId = 'synthetic-chat@s.whatsapp.net';
+const i18n = i18next.createInstance();
+const clients: QueryClient[] = [];
+let head: WhatsAppPage<WhatsAppMessage>;
+let older: WhatsAppPage<WhatsAppMessage>;
+
+function message(index: number, room = chatId): WhatsAppMessage {
+  return {
+    id: `synthetic-${room}-${index}`,
+    chatId: room,
+    timestamp: new Date(Date.UTC(2026, 9, 6, 0, index)).toISOString(),
+    fromMe: false,
+    text: `Synthetic ${room} message ${index}`,
+  };
+}
+function rows(start: number, count: number, room = chatId) {
+  return Array.from({ length: count }, (_, offset) => message(start + offset, room));
+}
+function isViewport(element: Element) {
+  return element instanceof HTMLDivElement && element.style.overflowAnchor === 'none';
+}
+function geometry(element: Element): DOMRect {
+  let top = 0;
+  if (element instanceof HTMLLIElement && element.dataset.messageId) {
+    const viewport = element.closest('div[style]');
+    if (!viewport || !isViewport(viewport)) throw new Error('MISSING_SCROLL_VIEWPORT');
+    const siblings = Array.from(viewport.querySelectorAll('li[data-message-id]'));
+    top = siblings.indexOf(element) * 100 - viewport.scrollTop;
+  }
+  const height = isViewport(element) ? 400 : 100;
+  return {
+    x: 0,
+    y: top,
+    top,
+    bottom: top + height,
+    left: 0,
+    right: 320,
+    width: 320,
+    height,
+    toJSON: () => ({}),
+  };
+}
+
+beforeAll(async () => {
+  await i18n.init({
+    lng: 'en',
+    resources: { en: { translation } },
+    interpolation: { escapeValue: false },
+  });
+});
+beforeEach(() => {
+  beginLeafSession(userId);
+  head = { items: rows(10, 12), nextCursor: 'synthetic-older-cursor' };
+  older = { items: rows(0, 10), nextCursor: null };
+  jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+    return isViewport(this) ? this.querySelectorAll('li[data-message-id]').length * 100 : 0;
+  });
+  jest.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+    return isViewport(this) ? 400 : 0;
+  });
+  jest.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: Element,
+  ) {
+    return geometry(this);
+  });
+  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (url.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (url.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId,
+            phase: 'connected',
+            desiredRunning: true,
+            verifiedConnected: true,
+          },
+        },
+      };
+    if (url.includes('/messages?cursor=')) return { data: older };
+    if (url.endsWith('/messages')) return { data: head };
+    throw new Error(`UNEXPECTED_HTTP:${url}`);
+  });
+});
+afterEach(() => {
+  act(() => lockActiveLeafSession());
+  clients.forEach((client) => client.clear());
+  clients.length = 0;
+  jest.restoreAllMocks();
+});
+
+function mount(room = chatId, account = accountId, live = true, mediaEnabled = false) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.push(client);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </I18nextProvider>
+  );
+  const content = (roomId: string, ownerAccount: string) => (
+    <Conversation
+      key={`${ownerAccount}:${roomId}`}
+      userId={userId}
+      accountId={ownerAccount}
+      live={live}
+      mediaEnabled={mediaEnabled}
+      chat={{
+        id: roomId,
+        title: 'Synthetic scrolling chat',
+        mode: null,
+        lastMessageAt: '2026-10-06T02:00:00Z',
+      }}
+      back={() => undefined}
+    />
+  );
+  const view = render(content(room, account), { wrapper });
+  const viewport = () => {
+    const element = view.container.querySelector<HTMLDivElement>(
+      'div[style="overflow-anchor: none;"]',
+    );
+    if (!element) throw new Error('MISSING_SCROLL_VIEWPORT');
+    return element;
+  };
+  return {
+    client,
+    viewport,
+    switchTo: (nextRoom: string, nextAccount = account) =>
+      view.rerender(content(nextRoom, nextAccount)),
+  };
+}
+async function ready(view: ReturnType<typeof mount>) {
+  await screen.findByText(message(21).text!);
+  await waitFor(() => expect(view.viewport().scrollTop).toBe(800));
+}
+function scroll(view: ReturnType<typeof mount>, top: number) {
+  view.viewport().scrollTop = top;
+  fireEvent.scroll(view.viewport());
+}
+async function refresh(view: ReturnType<typeof mount>) {
+  await act(async () => {
+    await view.client.refetchQueries({
+      predicate: (query) => query.queryKey.includes('messages'),
+    });
+  });
+}
+
+test('opening a chat waits for captured messages then starts at the newest message', async () => {
+  const view = mount();
+  await ready(view);
+  expect(screen.queryByRole('button', { name: translation.com_ui_scroll_to_bottom })).toBeNull();
+});
+
+test('receiving OFF keeps captured history readable and supports loading earlier messages', async () => {
+  const view = mount(chatId, accountId, false);
+  await ready(view);
+  scroll(view, 200);
+  await userEvent.click(
+    screen.getByRole('button', { name: translation.com_ui_whatsapp_more_messages }),
+  );
+  await screen.findByText(message(0).text!);
+  expect(view.viewport().querySelectorAll('li[data-message-id]')).toHaveLength(22);
+  expect(view.viewport().scrollTop).toBe(1200);
+});
+
+test('an older photo merging into the first photo group preserves the saved reading anchor', async () => {
+  head.items[0] = { ...head.items[0], senderId: 'synthetic-sender', media: { type: 'image' } };
+  older.items[9] = { ...older.items[9], senderId: 'synthetic-sender', media: { type: 'image' } };
+  const view = mount(chatId, accountId, false, true);
+  await ready(view);
+  scroll(view, 20);
+  await userEvent.click(
+    screen.getByRole('button', { name: translation.com_ui_whatsapp_more_messages }),
+  );
+  await screen.findByText(message(0).text!);
+  const group = view
+    .viewport()
+    .querySelector<HTMLLIElement>(`li[data-message-id="${message(9).id}"]`);
+  expect(JSON.parse(group!.dataset.messageIds!)).toEqual([message(9).id, message(10).id]);
+  expect(view.viewport().querySelectorAll('li[data-message-id]')).toHaveLength(21);
+  expect(view.viewport().scrollTop).toBe(920);
+  expect(group!.getBoundingClientRect().top).toBe(-20);
+});
+
+test.each([50, 80])(
+  'incoming captures follow when the reader is %ipx from the bottom',
+  async (distance) => {
+    const view = mount();
+    await ready(view);
+    scroll(view, 800 - distance);
+    head = { ...head, items: [...head.items, message(22)] };
+    await refresh(view);
+    await screen.findByText(message(22).text!);
+    expect(view.viewport().scrollTop).toBe(900);
+    expect(screen.queryByRole('button', { name: translation.com_ui_scroll_to_bottom })).toBeNull();
+  },
+);
+
+test('a reader beyond the near-bottom boundary stays in place on an incoming capture', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 719);
+  head = { ...head, items: [...head.items, message(22)] };
+  await refresh(view);
+  await screen.findByText(message(22).text!);
+  expect(view.viewport().scrollTop).toBe(719);
+});
+
+test.each([
+  { top: 750, expected: 900, unread: false },
+  { top: 200, expected: 200, unread: true },
+])(
+  'same-timestamp arrivals respect a reader at $top even when the final ID stays unchanged',
+  async ({ top, expected, unread }) => {
+    const view = mount();
+    await ready(view);
+    scroll(view, top);
+    const arrival = {
+      ...message(22),
+      id: 'same-second-arrival-a',
+      timestamp: message(21).timestamp,
+    };
+    head = { ...head, items: [arrival, ...head.items] };
+    await refresh(view);
+    await screen.findByText(arrival.text!);
+    expect(view.viewport().querySelector('li[data-message-id]:last-child')).toHaveAttribute(
+      'data-message-id',
+      message(21).id,
+    );
+    expect(view.viewport().scrollTop).toBe(expected);
+    const jump = screen.queryByRole('button', { name: translation.com_ui_whatsapp_new_messages });
+    if (unread) expect(jump).toBeInTheDocument();
+    else expect(jump).toBeNull();
+  },
+);
+
+test('equal timestamps use stable binary ID order even when server head order changes', async () => {
+  const first = { ...message(21), id: 'A', text: 'Synthetic tie A' };
+  const second = { ...message(21), id: 'a', text: 'Synthetic tie a' };
+  head = { ...head, items: [...head.items, second, first] };
+  const view = mount();
+  await screen.findByText(first.text);
+  await waitFor(() => expect(view.viewport().scrollTop).toBe(1000));
+  const equalTimestampIds = () =>
+    Array.from(view.viewport().querySelectorAll<HTMLLIElement>('li[data-message-id]'))
+      .slice(-3)
+      .map((row) => row.dataset.messageId);
+  expect(equalTimestampIds()).toEqual(['A', 'a', message(21).id]);
+  scroll(view, 200);
+  head = { ...head, items: [...head.items].reverse() };
+  await refresh(view);
+  await waitFor(() => expect(view.client.isFetching()).toBe(0));
+  expect(equalTimestampIds()).toEqual(['A', 'a', message(21).id]);
+  expect(view.viewport().scrollTop).toBe(200);
+  expect(
+    screen.queryByRole('button', { name: translation.com_ui_whatsapp_new_messages }),
+  ).toBeNull();
+});
+
+test.each([200, 750])(
+  'older-page messages sharing the latest timestamp do not signal arrivals at $top',
+  async (top) => {
+    const view = mount();
+    await ready(view);
+    scroll(view, top);
+    const historical = {
+      ...message(21),
+      id: 'same-second-older-page',
+      text: 'Synthetic historical tie',
+    };
+    older = { items: [historical, ...older.items], nextCursor: null };
+    const anchor = screen.getByText(message(top === 200 ? 12 : 17).text!).closest('li')!;
+    const offset = anchor.getBoundingClientRect().top;
+    await userEvent.click(
+      screen.getByRole('button', { name: translation.com_ui_whatsapp_more_messages }),
+    );
+    await screen.findByText(historical.text);
+    expect(view.viewport().scrollTop).toBe(top + 1000);
+    expect(anchor.getBoundingClientRect().top).toBe(offset);
+    expect(
+      screen.queryByRole('button', { name: translation.com_ui_whatsapp_new_messages }),
+    ).toBeNull();
+  },
+);
+
+test('typing does not append an optimistic message or move the history', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 200);
+  const input = screen.getByRole('textbox', { name: translation.com_ui_whatsapp_message });
+  await waitFor(() => expect(input).toBeEnabled());
+  const post = jest.spyOn(axios, 'post');
+  await userEvent.type(input, 'Synthetic unsent draft');
+  expect(view.viewport().scrollTop).toBe(200);
+  expect(view.viewport().querySelectorAll('li[data-message-id]')).toHaveLength(12);
+  expect(post).not.toHaveBeenCalled();
+});
+
+test('reading older messages preserves position and offers an explicit new-message jump', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 200);
+  head = { ...head, items: [...head.items, message(22)] };
+  await refresh(view);
+  await screen.findByText(message(22).text!);
+  expect(view.viewport().scrollTop).toBe(200);
+  const jump = screen.getByRole('button', { name: 'New messages · Jump to latest' });
+  await userEvent.click(jump);
+  expect(view.viewport().scrollTop).toBe(900);
+  expect(jump).not.toBeInTheDocument();
+});
+
+test('the ordinary jump control works without a new message', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 100);
+  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_scroll_to_bottom }));
+  expect(view.viewport().scrollTop).toBe(800);
+});
+
+test('prepending an older cursor page preserves the visible message and its pixel offset', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 250);
+  const anchor = screen.getByText(message(12).text!).closest('li')!;
+  const offset = anchor.getBoundingClientRect().top;
+  await userEvent.click(
+    screen.getByRole('button', { name: translation.com_ui_whatsapp_more_messages }),
+  );
+  await screen.findByText(message(0).text!);
+  expect(view.viewport().scrollTop).toBe(1250);
+  expect(anchor.getBoundingClientRect().top).toBe(offset);
+  expect(axios.get).toHaveBeenCalledWith(
+    expect.stringContaining('cursor=synthetic-older-cursor'),
+    expect.anything(),
+  );
+});
+
+test('connection status refetch does not move history or fabricate a new message', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 200);
+  await act(async () => {
+    await view.client.refetchQueries({
+      predicate: (query) => query.queryKey.includes('connection'),
+    });
+  });
+  expect(view.viewport().scrollTop).toBe(200);
+  expect(view.viewport().querySelectorAll('li[data-message-id]')).toHaveLength(12);
+  expect(screen.queryByRole('button', { name: 'New messages · Jump to latest' })).toBeNull();
+});
+
+test('unchanged message refetch does not force a reader back to the bottom', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 200);
+  await refresh(view);
+  expect(view.viewport().scrollTop).toBe(200);
+  expect(screen.queryByRole('button', { name: 'New messages · Jump to latest' })).toBeNull();
+});
+
+test('a pending background message poll does not insert a loading row or move the reader', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 200);
+  let finish!: (response: { data: WhatsAppPage<WhatsAppMessage> }) => void;
+  const response = new Promise<{ data: WhatsAppPage<WhatsAppMessage> }>((resolve) => {
+    finish = resolve;
+  });
+  jest.mocked(axios.get).mockImplementationOnce(() => response);
+  let pending: Promise<void> | undefined;
+  act(() => {
+    pending = view.client.refetchQueries({
+      predicate: (query) => query.queryKey.includes('messages'),
+    });
+  });
+  await waitFor(() =>
+    expect(
+      view.client
+        .getQueriesData(['leaf-whatsapp', userId])
+        .some(
+          ([key]) =>
+            key.includes('messages') && view.client.getQueryState(key)?.fetchStatus === 'fetching',
+        ),
+    ).toBe(true),
+  );
+  expect(view.viewport().querySelector('[role="status"]')).toBeNull();
+  expect(view.viewport().scrollTop).toBe(200);
+  await act(async () => {
+    finish({ data: head });
+    await pending;
+  });
+  expect(view.viewport().scrollTop).toBe(200);
+});
+
+test('failed message refresh keeps the reader position and exposes the real failure', async () => {
+  const view = mount();
+  await ready(view);
+  scroll(view, 200);
+  const get = jest.mocked(axios.get);
+  get.mockRejectedValueOnce(new Error('SYNTHETIC_MESSAGE_HTTP_FAILURE'));
+  await refresh(view);
+  expect(view.viewport().scrollTop).toBe(200);
+  expect(await screen.findByRole('alert')).toHaveTextContent('SYNTHETIC_MESSAGE_HTTP_FAILURE');
+});
+
+test.each(['chat', 'account'])(
+  'switching %s resets the scroll state at the newest capture',
+  async (kind) => {
+    const view = mount();
+    await ready(view);
+    scroll(view, 200);
+    const room = kind === 'chat' ? 'synthetic-second-chat@s.whatsapp.net' : chatId;
+    head = { items: rows(10, 12, room), nextCursor: null };
+    view.switchTo(room, kind === 'account' ? 'synthetic-second-account' : accountId);
+    await waitFor(() => expect(view.viewport().scrollTop).toBe(800));
+    expect(screen.queryByRole('button', { name: translation.com_ui_scroll_to_bottom })).toBeNull();
+  },
+);
