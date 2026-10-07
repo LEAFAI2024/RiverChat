@@ -268,6 +268,8 @@ test('six photos mount only four offscreen media and retrieve only those four wh
     expect(get.mock.calls.filter(([requested]) => requested === url)).toHaveLength(2);
     expect(post).toHaveBeenCalledWith(url, '{}', {
       headers: { 'Content-Type': 'application/json' },
+      timeout: 50_000,
+      signal: expect.any(AbortSignal),
     });
   }
   expect(get.mock.calls.filter(([url]) => url === connectionUrl)).toHaveLength(4);
