@@ -777,3 +777,32 @@ removed; Network and Runtime CDP domains disabled. No agent-created browser
 process or tab was launched. The user's existing tab remains open.
 WhatsApp received the active runtime identity and may stop waiting on Main.
 Remaining performance and live-feature acceptance are explicitly unfinished.
+
+## WhatsApp style candidate and single deployment ownership
+
+Main verified the incoming `bg-surface-tertiary` revision with the actual client
+Jest configuration: `components.spec.tsx` passed 51 tests, exit 0. An initial
+root-directory invocation failed module resolution before running any tests;
+the successful invocation ran from `client`, without changing source or mocks.
+
+The isolated `.codex-temp/leaf-whatsapp-style-frontend-v8-20261008` candidate
+built successfully with a 3072 MiB Vite child heap limit. Its report records
+source stability, 283 output files and 579 resolved local JavaScript imports.
+Index SHA256: `F319DDFDB63A24FE0065B72673E43995F09914C901E563BA5E2CB2E0C96C0D05`.
+Entry: `index--DihQWSB.js`. This is build evidence, not deployment evidence.
+
+The WhatsApp window subsequently reported direct user authorization to own
+deployment and a newer visual requirement: a lightly tinted conversation
+background with white incoming bubbles. Main handed over the completed test
+and build evidence and did not change either canonical startup path or activate
+this older style candidate. One window owns activation to prevent simultaneous
+restarts. The newer requirement is not present in Main's v8 candidate.
+
+Main also ran `ChatRoute.readiness.spec.tsx` from `client`: 18 tests passed,
+exit 0. Source inspection confirms that existing-conversation initialization
+and rendering still depend on the model catalog. `useNewConvo` defaults
+`buildDefault` to true, so removing the route gate alone is not a verified fix:
+restoration and send readiness must be separated without rebuilding a stored
+conversation from guessed defaults. No route source was modified in this turn.
+These regression tests do not establish the 500 ms browser target, successful
+deployment, long-duration authentication stability, or complete product QA.
