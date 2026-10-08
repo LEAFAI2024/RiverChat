@@ -18,16 +18,14 @@
 - [x] Add owner-aware live captured-message refresh and stable latest/older-message scrolling; complete-cache and same-timestamp QC findings corrected and independently retested. Source evidence is recorded in `live-refresh-pairing-20261006.md`; real phone reception remains unchecked above.
 - [x] Implement Settings > Connections self-service personal WhatsApp setup: basic account label and genuine per-user QR pairing, with owner isolation and truthful pairing/session states; no fabricated QR or simulated connection. Source/provider-boundary tests only; actual QR scan remains unverified.
   - [x] Add the Connections settings destination for existing owner-bound accounts and real participation preferences, with explicit QR-unavailable and phone-unverified states.
-- [ ] Connect and verify image/audio retrieval, transcription and image understanding.
-## 4. AI and work reporting
-- [x] Register and independently verify three owner-scoped, server-bound agent read tools for captured accounts/chats/messages; this is not a standalone MCP server. The pinned candidate containing these tools is now supervisor-activated; this does not claim a new live LLM/tool invocation acceptance test.
-- [ ] Add later draft/send tools only after their execution paths and safety checks exist; do not advertise unavailable operations.
-- [ ] Integrate a durable debounce worker and private draft generation.
-- [ ] Verify human takeover, new-message invalidation, restart recovery and send acknowledgement handling.
-- [ ] Enable Auto reply only after those checks; keep it unavailable beforehand.
-- [ ] Add verified Task/Subtask/Work Order relations and original-message references.
-- [x] Implement durable 22:00 daily summaries and offline catch-up with separate opt-in. Actual PostgreSQL/model-boundary tests pass; no real private summary generated for acceptance.
+- [ ] Complete remaining visible-browser original-media and on-demand audio verification; automatic media retrieval is implemented. AI image understanding is deferred outside the current scope.
+## 4. Optional AI foundations (workflow deferred)
+- [x] Remove WhatsApp account/chat/message agent-query tools and their runtime registration; do not expose a message-selection handoff to AI or Task.
+- [x] Keep daily summaries as an optional base capability, disabled by default per account and conversation; only explicitly selected conversations may enter the summary snapshot.
+- [x] Keep on-demand speech transcription as an optional base capability, disabled by default per WhatsApp account and started only by the user.
+- [x] Defer AI drafts, automatic replies, WhatsApp-to-AI message handoff and WhatsApp-to-Task relations until their real workflow is agreed; these are not current implementation tasks.
 - [x] Implement manual text sending with durable attempt ledger, strict official acknowledgement, uncertain-result handling and explicit pre-dispatch retry proof. No actual external message sent for acceptance.
+- [ ] Verify a configured speech provider only after the feature is configured and an explicitly labelled test is run; no fabricated transcript or success state.
 - [ ] Prepare authorized-work report drafts; headquarters transport remains deferred.
 ## 5. Acceptance
 - [x] Verify the compact composer on the actual desktop and 390px mobile browser, direct Connections settings, retained login and disappearance of the feature-route 404 after canonical v2 activation. See `ui-v2-acceptance-20261006.md`; real phone/send/summary acceptance remains separate.
