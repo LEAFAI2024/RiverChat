@@ -68,3 +68,31 @@ test('malformed credential values cannot pass and are not disclosed', () => {
     assert.ok(errors.includes(`CREDENTIAL_FORMAT_INVALID_${name}`));
   assert.doesNotMatch(JSON.stringify(errors), /private-invalid-iv|not-a-key/);
 });
+
+test('published HTTP Access MCP is accepted without weakening other service URLs', () => {
+  const errors = validateConfiguration(
+    {},
+    {
+      LEAF_ACCESS_MCP_URL: 'http://18.140.20.20/api/mcp',
+      LEAF_LOGIN_API_BASE: 'http://login.example.test',
+      LEAF_WORK_MCP_URL: 'http://work.example.test',
+    },
+  );
+  assert.ok(!errors.includes('OFFICIAL_SERVICE_URL_INVALID_LEAF_ACCESS_MCP_URL'));
+  for (const name of ['LEAF_LOGIN_API_BASE', 'LEAF_WORK_MCP_URL'])
+    assert.ok(errors.includes(`OFFICIAL_SERVICE_URL_INVALID_${name}`));
+});
+
+test('Access MCP rejects credentials, query strings, fragments and incorrect paths', () => {
+  for (const endpoint of [
+    'http://user:secret@access.example.test/api/mcp',
+    'http://access.example.test/api/mcp?token=secret',
+    'http://access.example.test/api/mcp#fragment',
+    'http://access.example.test/other',
+    'ftp://access.example.test/api/mcp',
+  ]) {
+    const errors = validateConfiguration({}, { LEAF_ACCESS_MCP_URL: endpoint });
+    assert.ok(errors.includes('OFFICIAL_SERVICE_URL_INVALID_LEAF_ACCESS_MCP_URL'));
+    assert.doesNotMatch(JSON.stringify(errors), /secret|access.example/);
+  }
+});

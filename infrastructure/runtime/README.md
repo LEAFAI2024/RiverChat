@@ -67,6 +67,20 @@ MCP configuration, provider credentials and WhatsApp bindings/settings.
 Do not generate replacement keys during consolidation. Do not require test
 user lists or read another project's `.env` at service startup.
 
+`scripts/prepare-native-runtime.ps1 -CheckOnly` currently verifies preserved
+credential sources in memory without publishing files or rotating keys. It is
+an incomplete migration preparation tool, not the startup path. Publication
+is blocked until source ACLs, atomic publication and WhatsApp relocation are
+verified. Multiple bindings must be processed individually; no Windows store
+path may be treated as migrated merely by substituting a Linux path.
+
+The published Access Right MCP currently uses HTTP at `/api/mcp`. Preflight
+accepts its existing client's HTTP/HTTPS contract, without changing the source
+endpoint. Login and work service URLs still require HTTPS. Access credentials
+on this HTTP transport are not encrypted; this risk remains unresolved and
+must not be described as secure transport. SOP persistent configuration is not
+verified; do not substitute the Access token or claim SOP acceptance.
+
 Run `node infrastructure/runtime/preflight.cjs` before Compose validation. It
 does not start services or authorize migration; missing/invalid configuration
 returns failure codes without printing secrets. Native startup requires all

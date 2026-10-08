@@ -61,6 +61,42 @@ Run the full visible, all-module subagent QC after cutover,
 then repeat after stop/start. Do not physically delete the current startup until
 the replacement is proven; deletion remains unfinished.
 
+## Preserved configuration and backup pass (2026-10-08)
+
+- Actual backup execution produced eight private logical dump artifacts: both
+  retained application Mongo databases, all five non-template PostgreSQL
+  databases and PostgreSQL globals. Hashes and exact mappings are stored in the
+  private manifest. No source database writes or live service restarts occurred.
+- Dump creation is verified; isolated restore verification is being performed
+  separately. The set is not a cross-system point-in-time snapshot. Active
+  WhatsApp SQLite/WAL/media are not backed up by this script.
+- Configuration source inspection passed without file publication or key
+  generation. The published Access MCP HTTP endpoint was incorrectly rejected
+  by the new HTTPS-only preflight; that rule now matches the Access client's
+  published HTTP/HTTPS contract and `/api/mcp` path validation. Login/work
+  service HTTPS checks remain. HTTP credential transport remains a security risk.
+- The preparer's multi-binding parser now iterates the actual JSON array and
+  rejects invalid fields, duplicates and unknown timezones. Its host-path
+  detector no longer incorrectly recognizes `https://` as a Windows path.
+- Independent review found missing source ACL assurance, non-atomic output and
+  unverified WhatsApp path relocation. Unsafe publication code was removed;
+  publication currently fails explicitly. This tool is not a finished exporter
+  or a runtime dependency. Persistent SOP configuration is not verified.
+- The current retained ADMIN and USER role records contain no LEAF permission
+  blocks. New strict feature gates would deny them at cutover. No grants or
+  access bypasses were applied; the intended migration policy is under review.
+- Focused configuration/preflight/backup tests: **23 passed, zero skipped**.
+  Actual read-only backup plan and in-memory preserved-source inspection passed.
+  These are not full application, Compose round-trip or visible acceptance tests.
+- Static source closure now lists 167 referenced untracked production modules
+  and four detached modules. Source inventory does not certify their semantics
+  or prove the existing image came from a reproducible committed checkout.
+
+Release remains blocked by source/image integration, private configuration
+publication, role migration policy, restore verification, consistent WhatsApp
+relocation and final visible all-module QC. The existing live runtime remains
+unchanged; no browser process was launched by this pass.
+
 ## Code Integrity Compliance Report
 
 - Skill: code-integrity-no-fabrication.
@@ -68,7 +104,8 @@ the replacement is proven; deletion remains unfinished.
 - Files Changed: runtime compose, nginx, README, compose/preflight tests and
   preflight tool; credentials source/tests; WhatsApp inventory source/tests;
   pinned musl build recipe and its private-context exclusion; QC matrix and
-  this progress record. Independently owned fixes are not included
+  this progress record; preserved-source preparation/tests and bounded logical
+  backup/tests/plan; static source-closure inventory. Independently owned fixes are not included
   in this report's test claim.
 - Fabrication Risk Removed: no live data or keys generated to satisfy migration.
 - Hidden Fallback Removed: native credential mode forbids temporary replacement keys.
@@ -87,6 +124,8 @@ the replacement is proven; deletion remains unfinished.
   credential handling, file size policy, source account references, leases and
   mutation/process APIs. Existing active temporary startup remains a blocker.
 - Tests Added / Updated: image/credential/callback/upload/configuration gates;
+  actual multi-binding/literal parsing and published Access endpoint validation;
+  backup inventory/ownership/failure checks;
   inventory invariants. Counts above distinguish pure tests from live evidence.
 - Blocking Issues: complete source/release pairing, preserved private config,
   restore evidence, path migration, Linux compatibility and final all-module QC.

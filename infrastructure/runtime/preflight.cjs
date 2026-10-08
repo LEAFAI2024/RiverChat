@@ -159,7 +159,19 @@ function validateConfiguration(release, api) {
   for (const name of ['LEAF_LOGIN_API_BASE', 'LEAF_ACCESS_MCP_URL', 'LEAF_WORK_MCP_URL']) {
     try {
       const url = new URL(api[name]);
-      if (url.protocol !== 'https:' || url.username || url.password) throw new Error();
+      const accessEndpoint = name === 'LEAF_ACCESS_MCP_URL';
+      const protocolAllowed = accessEndpoint
+        ? ['http:', 'https:'].includes(url.protocol)
+        : url.protocol === 'https:';
+      if (
+        !protocolAllowed ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        url.search ||
+        (accessEndpoint && url.pathname !== '/api/mcp')
+      )
+        throw new Error();
     } catch {
       errors.push(`OFFICIAL_SERVICE_URL_INVALID_${name}`);
     }
