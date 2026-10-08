@@ -80,17 +80,24 @@ class VisibilityObserver implements IntersectionObserver {
     return [];
   }
 
-  show() {
+  show(visibleMessageIds?: ReadonlySet<string>) {
     this.callback(
-      Array.from(this.targets, (target) => ({
-        target,
-        isIntersecting: true,
-        intersectionRatio: 1,
-        time: performance.now(),
-        boundingClientRect: target.getBoundingClientRect(),
-        intersectionRect: target.getBoundingClientRect(),
-        rootBounds: null,
-      })),
+      Array.from(this.targets, (target) => {
+        const isIntersecting =
+          visibleMessageIds === undefined ||
+          visibleMessageIds.has(
+            target.closest('[data-message-id]')?.getAttribute('data-message-id') ?? '',
+          );
+        return {
+          target,
+          isIntersecting,
+          intersectionRatio: isIntersecting ? 1 : 0,
+          time: performance.now(),
+          boundingClientRect: target.getBoundingClientRect(),
+          intersectionRect: target.getBoundingClientRect(),
+          rootBounds: null,
+        };
+      }),
       this,
     );
   }
@@ -189,9 +196,10 @@ function mount() {
   return { ...view, client, changeOwner: (props: typeof owner) => view.rerender(tree(props)) };
 }
 
-function showVisibleMedia() {
+function showVisibleMedia(messageIds?: string[]) {
+  const visibleMessageIds = messageIds === undefined ? undefined : new Set(messageIds);
   act(() => {
-    for (const observer of observers) observer.show();
+    for (const observer of observers) observer.show(visibleMessageIds);
   });
 }
 
@@ -260,7 +268,18 @@ test('six photos mount only four offscreen media and retrieve only those four wh
   expect(observers.size).toBe(4);
   expect(get).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
-  const group = await thumbnails();
+  const group = screen.getByRole('group', { name: 'Photo album' });
+  showVisibleMedia([messages[0].id]);
+  await waitFor(() => expect(within(group).getAllByRole('img')).toHaveLength(1));
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledWith(mediaUrls[0], '{}', {
+    headers: { 'Content-Type': 'application/json' },
+    timeout: 50_000,
+    signal: expect.any(AbortSignal),
+  });
+  expect(get.mock.calls.some(([url]) => mediaUrls.slice(1).includes(url))).toBe(false);
+  showVisibleMedia();
+  await waitFor(() => expect(within(group).getAllByRole('img')).toHaveLength(4));
   expect(group.querySelectorAll('[data-message-id]')).toHaveLength(4);
   expect(within(group).getByRole('button', { name: 'View 6 photos' })).toHaveTextContent('+2');
   expect(post.mock.calls.map(([url]) => url).sort()).toEqual(mediaUrls.slice(0, 4).sort());
@@ -355,7 +374,7 @@ test('collapsed captions and viewer navigation preserve literal text, captions a
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
 });
 
-test.each(['account', 'user'])(
+test.each(['account', 'user', 'session'])(
   '%s retirement closes the selected viewer and removes old Blob URLs',
   async (retirement) => {
     const { get, post } = provider();
@@ -368,7 +387,8 @@ test.each(['account', 'user'])(
     if (retirement === 'user') {
       act(() => beginLeafSession('other-user'));
       view.changeOwner({ ...owner, userId: 'other-user' });
-    } else view.changeOwner({ ...owner, accountId: 'personal/b' });
+    } else if (retirement === 'session') act(() => beginLeafSession(owner.userId));
+    else view.changeOwner({ ...owner, accountId: 'personal/b' });
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(activeUrls.has(oldUrl!)).toBe(false);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith(oldUrl);

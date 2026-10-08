@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle } from '@librechat/client';
 import type { WhatsAppMessage } from 'librechat-data-provider';
 import useLocalize from '~/hooks/useLocalize';
+import { useWhatsAppOwnerScope } from '~/data-provider/Leaf/whatsappConnection';
 import Media from './Media';
 import Text from './Text';
 
@@ -13,21 +14,32 @@ interface PhotoAlbumProps {
 
 export default function PhotoAlbum({ messages, userId, accountId }: PhotoAlbumProps) {
   const localize = useLocalize();
+  const scope = useWhatsAppOwnerScope(userId, accountId);
   const [selection, setSelection] = useState<{
     userId: string;
     accountId: string;
+    generation: number;
     chatId: string;
     messageId: string;
   }>();
   const selectedIndex =
-    selection?.userId === userId && selection.accountId === accountId
+    scope.active &&
+    selection?.userId === userId &&
+    selection.accountId === accountId &&
+    selection.generation === scope.session.generation
       ? messages.findIndex(
           (message) => message.id === selection.messageId && message.chatId === selection.chatId,
         )
       : -1;
   const selected = selectedIndex >= 0 ? messages[selectedIndex] : undefined;
   const open = (message: WhatsAppMessage) =>
-    setSelection({ userId, accountId, chatId: message.chatId, messageId: message.id });
+    setSelection({
+      userId,
+      accountId,
+      generation: scope.session.generation,
+      chatId: message.chatId,
+      messageId: message.id,
+    });
 
   return (
     <Dialog
