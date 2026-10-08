@@ -1,0 +1,10 @@
+# Environment fixture only. Its test creates but never starts the container.
+services:
+  parser:
+    image: ${RUNTIME_LITERAL_TEST_IMAGE:?explicit local immutable image required}
+    network_mode: none
+    read_only: true
+    mem_limit: 128m
+    cpus: 1
+    env_file:
+      - literal.env

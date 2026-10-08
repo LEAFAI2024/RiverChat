@@ -68,7 +68,12 @@ the replacement is proven; deletion remains unfinished.
   databases and PostgreSQL globals. Hashes and exact mappings are stored in the
   private manifest. No source database writes or live service restarts occurred.
 - Dump creation is verified; isolated restore verification is being performed
-  separately. The set is not a cross-system point-in-time snapshot. Active
+  separately. Follow-up actual restore passed for both Mongo databases, all
+  five PostgreSQL databases and globals using isolated exact-source images.
+  Main independently checked the final private evidence and exact created
+  container IDs' absence. One earlier attempt failed during PostgreSQL restore;
+  it was retained as failed evidence, and subsequent complete runs passed.
+  The set is not a cross-system point-in-time snapshot. Active
   WhatsApp SQLite/WAL/media are not backed up by this script.
 - Configuration source inspection passed without file publication or key
   generation. The published Access MCP HTTP endpoint was incorrectly rejected
@@ -98,6 +103,19 @@ the replacement is proven; deletion remains unfinished.
 - Focused configuration/preflight/backup tests: **23 passed, zero skipped**.
   Actual read-only backup plan and in-memory preserved-source inspection passed.
   These are not full application, Compose round-trip or visible acceptance tests.
+- Follow-up official `npm run build:data-provider` succeeded. The previous
+  local compiled provider omitted LEAF enums/schema exports; feature/readiness
+  tests initially had 16 failures and 60 passes. After the normal rebuild,
+  those same four suites passed **76/76**, without changing their assertions.
+- Compose literal handling was checked against a created, never-started
+  network-disabled container using the immutable local API image. Its actual
+  environment preserved the single literal dollar/comment characters. The
+  container had no mounts and was removed with exact identity verification.
+  This is literal-value evidence, not acceptance of real deployment secrets.
+- The combined deployment/configuration/backup/restore/relocation/literal
+  command subsequently passed **52 tests, zero skipped**. It includes source
+  contract checks as well as focused actual parsers; do not interpret all 52
+  as live integration tests. The separate actual restore result is above.
 - Static source closure now lists 167 referenced untracked production modules
   and four detached modules. Source inventory does not certify their semantics
   or prove the existing image came from a reproducible committed checkout.
@@ -115,7 +133,8 @@ unchanged; no browser process was launched by this pass.
   preflight tool; credentials source/tests; WhatsApp inventory source/tests;
   pinned musl build recipe and its private-context exclusion; QC matrix and
   this progress record; preserved-source preparation/tests and bounded logical
-  backup/tests/plan; static source-closure inventory. Independently owned fixes are not included
+  backup/tests/plan, isolated restore verifier/tests and Compose literal-value
+  fixture/test; static source-closure inventory. Independently owned fixes are not included
   in this report's test claim.
 - Fabrication Risk Removed: no live data or keys generated to satisfy migration.
 - Hidden Fallback Removed: native credential mode forbids temporary replacement keys.
