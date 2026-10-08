@@ -10,7 +10,8 @@ the sole active API/WhatsApp writer. No service was restarted in this pass.
   confirmed, but the complete working integration source is not yet committed.
 - The QC matrix covers 43 checks. Those checks remain UNVERIFIED; the matrix is
   a plan, not evidence that the application works.
-- The deployment/configuration/WhatsApp inventory unit suite passed 28 tests.
+- The deployment/configuration/WhatsApp inventory unit suite passed 29 tests,
+  including the fixed official-source musl build contract.
 - Both new native credential tests passed. The full credential suite returned
   seven passes and one failure: Windows reports mode 0666 rather than the POSIX
   0600 expected by the existing temporary-key persistence test. That test was
@@ -44,7 +45,19 @@ verify preserved private configuration, backup/restore retained databases and
 stores, migrate checked WhatsApp path identities with no concurrent writers,
 and verify official Linux executable/store compatibility before cutover.
 Required initialization readiness and transcription-permission fixes are being
-reviewed separately. Run the full visible, all-module subagent QC after cutover,
+reviewed separately. The readiness fix now passes 12 focused tests (one DB
+integration test remains skipped); WhatsApp transcription feature denial now
+returns 403 rather than 503, with 15 focused tests passed. Neither fix has been
+deployed. The official Linux v0.20.0 amd64 archive was independently verified
+as glibc-linked, so an official-source pinned musl build was started using
+`wacli.Dockerfile`. Its build/CLI outcome must be recorded before release.
+The pinned musl build subsequently completed. Its exported executable SHA256 is
+`2dcc7ae280ff0a5e574bdd000c93f6df09a5b07b18ec13d6ddce9c9eab274f2f`.
+CLI `--help` passed inside `riverchat:native-20261008`, with network disabled,
+read-only filesystem and only the executable mounted. No WhatsApp account or
+session store was mounted. The temporary container used `--rm`. This proves
+loading in the actual Alpine API image, not account migration or messaging.
+Run the full visible, all-module subagent QC after cutover,
 then repeat after stop/start. Do not physically delete the current startup until
 the replacement is proven; deletion remains unfinished.
 
@@ -54,7 +67,8 @@ the replacement is proven; deletion remains unfinished.
 - Task Summary: correct deployment risks and perform real read-only migration inventory.
 - Files Changed: runtime compose, nginx, README, compose/preflight tests and
   preflight tool; credentials source/tests; WhatsApp inventory source/tests;
-  QC matrix and this progress record. Independently owned fixes are not included
+  pinned musl build recipe and its private-context exclusion; QC matrix and
+  this progress record. Independently owned fixes are not included
   in this report's test claim.
 - Fabrication Risk Removed: no live data or keys generated to satisfy migration.
 - Hidden Fallback Removed: native credential mode forbids temporary replacement keys.

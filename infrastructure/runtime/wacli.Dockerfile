@@ -1,0 +1,15 @@
+FROM golang:1.27.1-alpine@sha256:8a5910f31396cd4d89662f56c68b3ae31d374308270a1c3bd96672ee5ed43414 AS build
+RUN apk add --no-cache build-base ca-certificates git
+WORKDIR /src
+RUN git init && \
+    git remote add origin https://github.com/openclaw/wacli.git && \
+    git fetch --depth 1 origin a4f23eef7395473931e3a44c93eacd6ebebdc313 && \
+    git checkout --detach FETCH_HEAD && \
+    test "$(git rev-parse HEAD)" = a4f23eef7395473931e3a44c93eacd6ebebdc313
+ENV GOMAXPROCS=2
+RUN go mod download
+RUN CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" GOOS=linux \
+    go build -p 2 -tags sqlite_fts5 -trimpath -ldflags="-s -w" -o /out/wacli ./cmd/wacli
+
+FROM scratch AS artifact
+COPY --from=build /out/wacli /wacli

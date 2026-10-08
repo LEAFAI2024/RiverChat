@@ -75,6 +75,15 @@ test('native Docker build cannot hide a failed frontend build', () => {
   assert.match(dockerfile, /COPY.*packages\/client\/package.json/);
 });
 
+test('WhatsApp musl build uses the fixed official source, CGO and SQLite FTS5', () => {
+  const source = readFileSync(join(__dirname, 'wacli.Dockerfile'), 'utf8');
+  assert.match(source, /golang:1\.27\.1-alpine@sha256:[a-f0-9]{64}/);
+  assert.match(source, /git fetch --depth 1 origin a4f23eef7395473931e3a44c93eacd6ebebdc313/);
+  assert.match(source, /CGO_ENABLED=1/);
+  assert.match(source, /-tags sqlite_fts5/);
+  assert.match(source, /GOMAXPROCS=2/);
+});
+
 test('missing preserved directories cannot be silently replaced by empty bind mounts', () => {
   for (const mount of compose.services.api.volumes) {
     assert.equal(mount.type, 'bind');

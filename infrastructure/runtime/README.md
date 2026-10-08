@@ -39,6 +39,20 @@ the verified Linux `private/wacli` executable. These files are excluded from
 Git and Docker build context. Do not print `docker compose config` with resolved
 secrets. Use `config --quiet` for private validation.
 
+The official v0.20.0 Linux/amd64 download is glibc-linked and is not the
+executable for this Alpine runtime. Build the fixed official source using
+`wacli.Dockerfile`, which follows the
+[official CGO/SQLite FTS5 Alpine recipe](https://github.com/openclaw/wacli/blob/v0.20.0/Dockerfile):
+
+```powershell
+docker build -f infrastructure/runtime/wacli.Dockerfile --target artifact --output type=local,dest=infrastructure/runtime/private infrastructure/runtime
+```
+
+Before exporting, ensure the destination does not already contain a different
+release binary. Record its SHA256 and verify it inside the paired API image
+with network disabled and no account/store mounts. CLI help is binary loading
+evidence only; it is not session-migration or messaging acceptance.
+
 `release.env` must provide the required substitutions declared in compose:
 immutable application/admin image digests, public origin, application database
 name, administration public origin, LEAF PostgreSQL DSN/user/password, preserved administration session
