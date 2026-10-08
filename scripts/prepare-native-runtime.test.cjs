@@ -93,5 +93,7 @@ test('unverified relocation cannot publish a native configuration', () => {
   const source = readFileSync(scriptPath, 'utf8');
   assert.match(source, /throw 'WHATSAPP_RELOCATION_AND_ATOMIC_PUBLICATION_UNVERIFIED'/);
   assert.match(source, /native_configuration_ready = \$false/);
+  assert.match(source, /source_acl_verified = \$false/);
+  assert.doesNotMatch(source, /storePath = '\/app\/data\/whatsapp\/'/);
   assert.doesNotMatch(source, /Write-Output[^\r\n]*Exception|Write-Output[^\r\n]*\.Message/);
 });

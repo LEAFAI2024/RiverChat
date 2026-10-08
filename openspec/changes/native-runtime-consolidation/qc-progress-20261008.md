@@ -82,9 +82,19 @@ the replacement is proven; deletion remains unfinished.
   unverified WhatsApp path relocation. Unsafe publication code was removed;
   publication currently fails explicitly. This tool is not a finished exporter
   or a runtime dependency. Persistent SOP configuration is not verified.
+- Follow-up review removed even the in-memory guessed Linux binding paths;
+  source paths now remain unchanged. Output explicitly marks source ACLs and
+  complete configuration verification false. An actual non-CheckOnly execution
+  returned the publication-denial code; neither private API env nor YAML was
+  created. The eight dump hashes/lengths and protected backup-directory ACL
+  were independently rechecked successfully (2.91 MiB total dump data).
 - The current retained ADMIN and USER role records contain no LEAF permission
   blocks. New strict feature gates would deny them at cutover. No grants or
-  access bypasses were applied; the intended migration policy is under review.
+  access bypasses were applied. The user subsequently authorized preserving
+  existing functionality while allowing administration to revoke individual
+  features. A source migration and role-cache fix is being implemented with
+  explicit-deny preservation, no Calendar/Email/custom-role grants and no
+  removal of LEAF Group or ownership authorization. No live role write yet.
 - Focused configuration/preflight/backup tests: **23 passed, zero skipped**.
   Actual read-only backup plan and in-memory preserved-source inspection passed.
   These are not full application, Compose round-trip or visible acceptance tests.

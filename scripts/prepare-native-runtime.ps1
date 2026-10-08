@@ -129,22 +129,6 @@ try {
   $bindingsPath = Join-Path $sourceRoot "secrets/$tenantId/personal-whatsapp-bindings.json"
   Assert-RegularSource $bindingsPath
   $bindings = Read-PreservedBindings ([IO.File]::ReadAllText($bindingsPath))
-  $targetBindings = @()
-  $accountIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-  foreach ($binding in $bindings) {
-    if ($binding.tenantId -cne $tenantId -or
-      $binding.accountId -cnotmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' -or
-      [string]::IsNullOrWhiteSpace($binding.riverUserId) -or
-      [string]::IsNullOrWhiteSpace($binding.label) -or
-      [string]::IsNullOrWhiteSpace($binding.timeZone) -or
-      -not [IO.Path]::IsPathRooted($binding.storePath) -or
-      -not $accountIds.Add($binding.accountId)) { throw 'PRESERVED_BINDING_INVALID' }
-    $targetBindings += [ordered]@{
-      tenantId = $binding.tenantId; riverUserId = $binding.riverUserId
-      accountId = $binding.accountId; label = $binding.label
-      storePath = '/app/data/whatsapp/' + $binding.accountId; timeZone = $binding.timeZone
-    }
-  }
   $stage = 'preserved-credentials'
   $values = [ordered]@{
     JWT_SECRET = Read-PreservedKey 'jwt-access'
@@ -160,7 +144,7 @@ try {
     LEAF_WORK_MCP_URL = 'https://kpidashboard.leaf.com.my/pms/mcp/ai-tools'
     LEAF_SESSION_TTL_MS = '604800000'
     LEAF_WHATSAPP_MAX_RECEIVERS = '8'
-    LEAF_WHATSAPP_BINDINGS = ConvertTo-Json -InputObject $targetBindings -Depth 5 -Compress
+    LEAF_WHATSAPP_BINDINGS = ConvertTo-Json -InputObject $bindings -Depth 5 -Compress
     LEAF_WORK_ASSISTANT_TOOLS = 'true'
     LEAF_ALL_MCP_TOOLS = 'true'
     SCHEDULES_SINGLE_PROCESS = 'true'
@@ -188,12 +172,14 @@ try {
     throw 'WHATSAPP_RELOCATION_AND_ATOMIC_PUBLICATION_UNVERIFIED'
   }
   [pscustomobject]@{
-    configuration_sources_verified = $true
+    configuration_sources_verified = $false
+    preserved_sources_parsed = $true
+    source_acl_verified = $false
     native_configuration_ready = $false
     private_api_config_written = -not [bool]$CheckOnly
     keys_generated = $false; database_changed = $false
     whatsapp_paths_migrated = $false; deployment_verified = $false
-    operator_bindings_preserved = $targetBindings.Count
+    operator_bindings_preserved = $bindings.Count
   } | ConvertTo-Json -Compress
 } catch {
   [pscustomobject]@{
