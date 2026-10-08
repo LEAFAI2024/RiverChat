@@ -144,6 +144,50 @@ export const roleDefaults = defaultRolesSchema.parse({
   [SystemRoles.ADMIN]: {
     name: SystemRoles.ADMIN,
     permissions: {
+      [PermissionTypes.LEAF_CALENDAR]: {},
+      [PermissionTypes.LEAF_EMAIL]: {},
+      [PermissionTypes.LEAF_TASKS]: {
+        [Permissions.USE]: true,
+        [Permissions.READ]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.UPDATE]: true,
+        [Permissions.DELETE]: true,
+      },
+      [PermissionTypes.LEAF_WORK_ORDERS]: {
+        [Permissions.USE]: true,
+        [Permissions.READ]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.UPDATE]: true,
+        [Permissions.DELETE]: true,
+      },
+      [PermissionTypes.LEAF_TODOS]: {
+        [Permissions.USE]: true,
+        [Permissions.READ]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.UPDATE]: true,
+        [Permissions.DELETE]: true,
+      },
+      [PermissionTypes.LEAF_NOTEBOOK]: {
+        [Permissions.USE]: true,
+        [Permissions.READ]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.UPDATE]: true,
+        [Permissions.DELETE]: true,
+      },
+      [PermissionTypes.LEAF_WHATSAPP]: {
+        [Permissions.USE]: true,
+        [Permissions.READ]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.UPDATE]: true,
+        [Permissions.DELETE]: true,
+      },
+      [PermissionTypes.LEAF_CONTACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.READ]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.UPDATE]: true,
+        [Permissions.DELETE]: true,
+      },
       [PermissionTypes.PROMPTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
@@ -225,6 +269,14 @@ export const roleDefaults = defaultRolesSchema.parse({
   [SystemRoles.USER]: {
     name: SystemRoles.USER,
     permissions: {
+      [PermissionTypes.LEAF_TASKS]: {},
+      [PermissionTypes.LEAF_WORK_ORDERS]: {},
+      [PermissionTypes.LEAF_TODOS]: {},
+      [PermissionTypes.LEAF_NOTEBOOK]: {},
+      [PermissionTypes.LEAF_WHATSAPP]: {},
+      [PermissionTypes.LEAF_CONTACTS]: {},
+      [PermissionTypes.LEAF_CALENDAR]: {},
+      [PermissionTypes.LEAF_EMAIL]: {},
       [PermissionTypes.PROMPTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,

@@ -1,6 +1,8 @@
 import {
   AUTH_USER_DOC_BY_ID_PREFIX,
   CacheKeys,
+  Permissions,
+  PermissionTypes,
   SystemRoles,
   roleDefaults,
   permissionsSchema,
@@ -13,6 +15,49 @@ import { escapeRegExp } from '~/utils/string';
 import logger from '~/config/winston';
 
 const systemRoleValues = new Set<string>(Object.values(SystemRoles));
+
+/** Existing USER roles retain implemented operations only when the stored feature block is absent.
+ * Task CREATE/DELETE manage local captures/conversation links, never upstream Task mutations. */
+const legacyUserFeatureActions = {
+  [PermissionTypes.LEAF_TASKS]: [
+    Permissions.USE,
+    Permissions.READ,
+    Permissions.CREATE,
+    Permissions.DELETE,
+  ],
+  [PermissionTypes.LEAF_WORK_ORDERS]: [
+    Permissions.USE,
+    Permissions.READ,
+    Permissions.CREATE,
+    Permissions.UPDATE,
+  ],
+  [PermissionTypes.LEAF_TODOS]: [
+    Permissions.USE,
+    Permissions.READ,
+    Permissions.CREATE,
+    Permissions.UPDATE,
+  ],
+  [PermissionTypes.LEAF_NOTEBOOK]: [
+    Permissions.USE,
+    Permissions.READ,
+    Permissions.CREATE,
+    Permissions.UPDATE,
+    Permissions.DELETE,
+  ],
+  [PermissionTypes.LEAF_WHATSAPP]: [
+    Permissions.USE,
+    Permissions.READ,
+    Permissions.CREATE,
+    Permissions.UPDATE,
+    Permissions.DELETE,
+  ],
+  [PermissionTypes.LEAF_CONTACTS]: [
+    Permissions.USE,
+    Permissions.READ,
+    Permissions.CREATE,
+    Permissions.UPDATE,
+  ],
+} satisfies Partial<Record<PermissionTypes, Permissions[]>>;
 
 /** Case-insensitive check — the legacy roles route uppercases params. */
 function isSystemRoleName(name: string): boolean {
@@ -102,6 +147,13 @@ export function createRoleMethods(
         }
       }
       let role = await Role.findOne({ name: roleName });
+      const userLegacyDoc =
+        roleName === SystemRoles.USER && role
+          ? legacyDoc?._id.equals(role._id)
+            ? legacyDoc
+            : await Role.collection.findOne({ _id: role._id })
+          : undefined;
+      const rawUserPermissions = userLegacyDoc?.permissions;
       const defaultPerms = roleDefaults[roleName].permissions;
 
       if (!role) {
@@ -117,7 +169,21 @@ export function createRoleMethods(
             string,
             unknown
           >;
-          const existingBlock = permissions[permType] as Record<string, unknown> | null | undefined;
+          const retainedActions = userLegacyDoc
+            ? legacyUserFeatureActions[permType as keyof typeof legacyUserFeatureActions]
+            : undefined;
+          if (
+            retainedActions &&
+            !Object.prototype.hasOwnProperty.call(rawUserPermissions ?? {}, permType)
+          ) {
+            const retainedBlock = { ...defaultBlock };
+            for (const action of retainedActions) retainedBlock[action] = true;
+            role.permissions[permType] = retainedBlock;
+            continue;
+          }
+          const existingBlock = (
+            retainedActions ? rawUserPermissions?.[permType] : permissions[permType]
+          ) as Record<string, unknown> | null | undefined;
           if (existingBlock == null) {
             role.permissions[permType] = defaultBlock;
             continue;
@@ -132,6 +198,10 @@ export function createRoleMethods(
         }
       }
       await role.save();
+      const cache = deps.getCache?.(CacheKeys.ROLES);
+      if (cache) {
+        await cache.set(scopedCacheKey(roleName), role.toObject());
+      }
     }
   }
 

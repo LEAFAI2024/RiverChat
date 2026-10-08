@@ -7,6 +7,62 @@ import type { IRole } from '~/types';
  */
 const rolePermissionsSchema = new Schema(
   {
+    [PermissionTypes.LEAF_TASKS]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
+    [PermissionTypes.LEAF_WORK_ORDERS]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
+    [PermissionTypes.LEAF_TODOS]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
+    [PermissionTypes.LEAF_NOTEBOOK]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
+    [PermissionTypes.LEAF_WHATSAPP]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
+    [PermissionTypes.LEAF_CONTACTS]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
+    [PermissionTypes.LEAF_CALENDAR]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
+    [PermissionTypes.LEAF_EMAIL]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
     [PermissionTypes.BOOKMARKS]: {
       [Permissions.USE]: { type: Boolean },
     },

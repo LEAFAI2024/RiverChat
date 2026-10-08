@@ -108,8 +108,10 @@ not the chat origin (local 33090). The gateway permits the native default
 4. Verify Linux wacli v0.20.0, architecture, executable digest, store locking,
    receiver/send behavior and media handling. Windows `.exe` is not a Linux
    deployment artifact. Never allow Windows and Linux writers simultaneously.
-5. Validate the paired release and intended existing role grants. USER feature
-   gates in the new build default false; do not blanket-grant them for testing.
+5. Validate the paired release and intended role grants. Fresh-install USER
+   feature defaults remain false. The user-authorized existing USER migration
+   preserves supported operations for wholly absent blocks only; preserve
+   explicit denials and verify scoped cache refresh. See the admin-panel policy.
 6. Stop only the proven owned API/frontend/WhatsApp receivers and retained
    database containers. Do not stop other projects or delete their volumes.
    Reattach the existing data volumes to Compose; never create empty replacement

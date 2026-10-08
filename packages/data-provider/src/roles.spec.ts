@@ -14,6 +14,14 @@ const RESOURCE_MANAGEMENT_FIELDS: Permissions[] = [
  * Add new types here if they gate shared/multi-user resources.
  */
 const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
+  PermissionTypes.LEAF_TASKS,
+  PermissionTypes.LEAF_WORK_ORDERS,
+  PermissionTypes.LEAF_TODOS,
+  PermissionTypes.LEAF_NOTEBOOK,
+  PermissionTypes.LEAF_WHATSAPP,
+  PermissionTypes.LEAF_CONTACTS,
+  PermissionTypes.LEAF_CALENDAR,
+  PermissionTypes.LEAF_EMAIL,
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
 ];

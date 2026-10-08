@@ -100,6 +100,12 @@ the replacement is proven; deletion remains unfinished.
   features. A source migration and role-cache fix is being implemented with
   explicit-deny preservation, no Calendar/Email/custom-role grants and no
   removal of LEAF Group or ownership authorization. No live role write yet.
+- That role migration and scoped cache refresh are now implemented and main
+  reran the isolated Mongo suite: **83/83 passed**. Migration affects the
+  existing USER role and thus its present/future members; a fresh installation
+  retains closed USER defaults. Empty/partial blocks and explicit revocations
+  are preserved. Cache refresh failures reject initialization rather than
+  reporting success after a failed cache update. Live grants remain unchanged.
 - Focused configuration/preflight/backup tests: **23 passed, zero skipped**.
   Actual read-only backup plan and in-memory preserved-source inspection passed.
   These are not full application, Compose round-trip or visible acceptance tests.
@@ -116,6 +122,13 @@ the replacement is proven; deletion remains unfinished.
   command subsequently passed **52 tests, zero skipped**. It includes source
   contract checks as well as focused actual parsers; do not interpret all 52
   as live integration tests. The separate actual restore result is above.
+- Full data-schemas source typecheck passed in independent review. A Notebook
+  schema annotation corrected TS9010 without changing generated JavaScript or
+  validators. Main rebuilt the data-schemas package through its normal npm
+  script, then full API `tsc --noEmit` passed with a 4096 MiB heap limit. The
+  previously reported nine API diagnostics were stale declaration mismatches,
+  not nine application fixes. Main reran role and Notebook schema tests:
+  **87 passed**; provider role-policy tests separately passed **8/8**.
 - Static source closure now lists 167 referenced untracked production modules
   and four detached modules. Source inventory does not certify their semantics
   or prove the existing image came from a reproducible committed checkout.
@@ -158,6 +171,8 @@ unchanged; no browser process was launched by this pass.
   inventory invariants. Counts above distinguish pure tests from live evidence.
 - Blocking Issues: complete source/release pairing, preserved private config,
   restore evidence, path migration, Linux compatibility and final all-module QC.
-- Remaining Risks: Windows ACL and SQLite/media integrity are not proven by
+- Remaining Risks: permission migration is tested but not live; newly submitted
+  Contacts resident source is not certified by the earlier closure fingerprint.
+  Windows ACL and SQLite/media integrity are not proven by
   filesystem metadata; active leases must be quiesced before migration.
 - Release Decision: **blocked**.

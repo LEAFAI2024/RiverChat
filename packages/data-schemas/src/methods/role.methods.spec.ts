@@ -10,7 +10,7 @@ import {
 } from 'librechat-data-provider';
 import type { IRole, IUser, RolePermissions } from '..';
 import { _resetStrictCache } from '../models/plugins/tenantIsolation';
-import { tenantStorage } from '~/config/tenantContext';
+import { scopedCacheKey, tenantStorage } from '~/config/tenantContext';
 import { createRoleMethods } from './role';
 import { createModels } from '../models';
 
@@ -45,6 +45,37 @@ let updateRoleByName: ReturnType<typeof createRoleMethods>['updateRoleByName'];
 let listRoles: ReturnType<typeof createRoleMethods>['listRoles'];
 let countRoles: ReturnType<typeof createRoleMethods>['countRoles'];
 let mongoServer: MongoMemoryServer;
+
+describe('RiverChat feature role persistence', () => {
+  it('seeds missing feature blocks but preserves explicit revocation across restarts', async () => {
+    await initializeRoles();
+    const admin = await Role.findOne({ name: SystemRoles.ADMIN }).lean().exec();
+    const user = await Role.findOne({ name: SystemRoles.USER }).lean().exec();
+    expect(admin?.permissions.LEAF_TASKS?.USE).toBe(true);
+    expect(user?.permissions.LEAF_TASKS?.USE).toBe(false);
+    expect(admin?.permissions.LEAF_CALENDAR?.USE).toBe(false);
+    await updateAccessPermissions(SystemRoles.ADMIN, { LEAF_TASKS: { USE: false, READ: false } });
+    await initializeRoles();
+    const restarted = await Role.findOne({ name: SystemRoles.ADMIN }).lean().exec();
+    expect(restarted?.permissions.LEAF_TASKS?.USE).toBe(false);
+    expect(restarted?.permissions.LEAF_TASKS?.READ).toBe(false);
+  });
+
+  it('persists a read-only Notebook block without granting other features', async () => {
+    const permissions = { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false };
+    await createRoleByName({
+      name: 'notebook-reader',
+      permissions: { LEAF_NOTEBOOK: permissions },
+    });
+    const role = await Role.findOne({ name: 'notebook-reader' }).lean().exec();
+    expect(role?.permissions.LEAF_NOTEBOOK).toEqual(permissions);
+    expect(role?.permissions.LEAF_WORK_ORDERS?.USE).not.toBe(true);
+    await updateAccessPermissions('notebook-reader', { LEAF_NOTEBOOK: { READ: false } });
+    const changed = await Role.findOne({ name: 'notebook-reader' }).lean().exec();
+    expect(changed?.permissions.LEAF_NOTEBOOK?.READ).toBe(false);
+    expect(changed?.permissions.LEAF_NOTEBOOK?.CREATE).toBe(false);
+  });
+});
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
@@ -490,6 +521,226 @@ describe('updateAccessPermissions', () => {
 describe('initializeRoles', () => {
   beforeEach(async () => {
     await Role.deleteMany({});
+  });
+
+  function useRoleCache() {
+    const roles = new Map<string, IRole>();
+    mockCache.get.mockImplementation(async (key: string) => roles.get(key));
+    mockCache.set.mockImplementation(async (key: string, role: IRole) => {
+      roles.set(key, role);
+    });
+    return roles;
+  }
+
+  const legacyUserPermissions = {
+    LEAF_TASKS: { USE: true, READ: true, CREATE: true, UPDATE: false, DELETE: true },
+    LEAF_WORK_ORDERS: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: false },
+    LEAF_TODOS: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: false },
+    LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: true },
+    LEAF_WHATSAPP: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: true },
+    LEAF_CONTACTS: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: false },
+  };
+  const closedPermissions = {
+    USE: false,
+    READ: false,
+    CREATE: false,
+    UPDATE: false,
+    DELETE: false,
+  };
+
+  it('retains only supported operations for an existing USER whose raw feature blocks are missing', async () => {
+    useRoleCache();
+    await Role.collection.insertOne({ name: SystemRoles.USER, permissions: {} });
+    await getRoleByName(SystemRoles.USER);
+
+    await initializeRoles();
+
+    const user = await getRoleByName(SystemRoles.USER);
+    for (const [feature, permissions] of Object.entries(legacyUserPermissions)) {
+      expect(user.permissions[feature as PermissionTypes]).toEqual(permissions);
+    }
+    expect(user.permissions.LEAF_CALENDAR).toEqual(closedPermissions);
+    expect(user.permissions.LEAF_EMAIL).toEqual(closedPermissions);
+    expect(user).toEqual(await Role.findOne({ name: SystemRoles.USER }).lean().exec());
+  });
+
+  it('preserves raw partial blocks and explicit denials instead of treating them as missing', async () => {
+    useRoleCache();
+    await Role.collection.insertOne({
+      name: SystemRoles.USER,
+      permissions: {
+        LEAF_TASKS: { USE: false, READ: true, CREATE: false },
+        LEAF_NOTEBOOK: {},
+        LEAF_WHATSAPP: { USE: true, READ: false, UPDATE: true },
+      },
+    });
+
+    await initializeRoles();
+
+    const user = await getRoleByName(SystemRoles.USER);
+    expect(user.permissions.LEAF_TASKS).toEqual({ ...closedPermissions, READ: true });
+    expect(user.permissions.LEAF_NOTEBOOK).toEqual(closedPermissions);
+    expect(user.permissions.LEAF_WHATSAPP).toEqual({
+      ...closedPermissions,
+      USE: true,
+      UPDATE: true,
+    });
+    expect(user.permissions.LEAF_WORK_ORDERS).toEqual(legacyUserPermissions.LEAF_WORK_ORDERS);
+  });
+
+  it('does not restore compatibility grants after an administrator explicitly revokes them', async () => {
+    useRoleCache();
+    await Role.collection.insertOne({ name: SystemRoles.USER, permissions: {} });
+    await initializeRoles();
+    expect((await getRoleByName(SystemRoles.USER)).permissions.LEAF_NOTEBOOK?.USE).toBe(true);
+    await updateAccessPermissions(SystemRoles.USER, {
+      LEAF_NOTEBOOK: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
+      LEAF_TASKS: { READ: false },
+    });
+
+    await initializeRoles();
+    await initializeRoles();
+
+    const user = await getRoleByName(SystemRoles.USER);
+    expect(user.permissions.LEAF_NOTEBOOK).toEqual(closedPermissions);
+    expect(user.permissions.LEAF_TASKS).toEqual({
+      ...legacyUserPermissions.LEAF_TASKS,
+      READ: false,
+    });
+    expect(user).toEqual(await Role.findOne({ name: SystemRoles.USER }).lean().exec());
+  });
+
+  it('uses the matching tenant USER raw document without overriding its explicit denials', async () => {
+    useRoleCache();
+    await Role.collection.insertOne({ name: SystemRoles.USER, permissions: {} });
+    const base = await Role.findOne({ name: SystemRoles.USER }).lean().exec();
+
+    await tenantStorage.run({ tenantId: 'legacy-user-tenant' }, async () => {
+      await Role.create({
+        name: SystemRoles.USER,
+        permissions: { LEAF_NOTEBOOK: { USE: false, READ: true } },
+      });
+      await getRoleByName(SystemRoles.USER);
+
+      await initializeRoles();
+
+      const user = await getRoleByName(SystemRoles.USER);
+      expect(user.permissions.LEAF_NOTEBOOK).toEqual({ ...closedPermissions, READ: true });
+      expect(user.permissions.LEAF_TASKS).toEqual(legacyUserPermissions.LEAF_TASKS);
+      expect(user).toEqual(await Role.findOne({ name: SystemRoles.USER }).lean().exec());
+    });
+
+    expect(await Role.findOne({ name: SystemRoles.USER }).lean().exec()).toEqual(base);
+  });
+
+  it('keeps newly installed USER feature defaults closed on the first and repeated seeds', async () => {
+    useRoleCache();
+    await initializeRoles();
+    await initializeRoles();
+
+    const user = await getRoleByName(SystemRoles.USER);
+    for (const feature of [
+      ...Object.keys(legacyUserPermissions),
+      PermissionTypes.LEAF_CALENDAR,
+      PermissionTypes.LEAF_EMAIL,
+    ]) {
+      expect(user.permissions[feature as PermissionTypes]).toEqual(closedPermissions);
+      expect(roleDefaults[SystemRoles.USER].permissions[feature as PermissionTypes]).toEqual(
+        closedPermissions,
+      );
+    }
+  });
+
+  it('does not migrate custom roles or their members', async () => {
+    await Role.collection.insertOne({ name: 'custom-leaf-role', permissions: {} });
+    const before = await Role.findOne({ name: 'custom-leaf-role' }).lean().exec();
+
+    await initializeRoles();
+
+    expect(await Role.findOne({ name: 'custom-leaf-role' }).lean().exec()).toEqual(before);
+    expect(await User.countDocuments()).toBe(0);
+  });
+
+  it('replaces cached roles missing feature blocks with persisted seeded permissions', async () => {
+    useRoleCache();
+    await Role.create([
+      { name: SystemRoles.ADMIN, permissions: {} },
+      { name: SystemRoles.USER, permissions: {} },
+    ]);
+    for (const name of [SystemRoles.ADMIN, SystemRoles.USER]) {
+      expect((await getRoleByName(name)).permissions?.LEAF_TASKS?.USE).toBeUndefined();
+    }
+
+    await initializeRoles();
+
+    for (const name of [SystemRoles.ADMIN, SystemRoles.USER]) {
+      const stored = await Role.findOne({ name }).lean().exec();
+      expect(await getRoleByName(name)).toEqual(stored);
+    }
+    expect((await getRoleByName(SystemRoles.ADMIN)).permissions.LEAF_TASKS?.USE).toBe(true);
+    expect((await getRoleByName(SystemRoles.USER)).permissions.LEAF_TASKS?.USE).toBe(true);
+    expect(mockGetCache).toHaveBeenCalledWith(CacheKeys.ROLES);
+    expect(mockGetCache).not.toHaveBeenCalledWith(CacheKeys.AUTH_USER_DOC);
+  });
+
+  it('replaces stale cached grants without undoing persisted explicit revocations', async () => {
+    useRoleCache();
+    await Role.create(roleDefaults[SystemRoles.ADMIN]);
+    expect((await getRoleByName(SystemRoles.ADMIN)).permissions.LEAF_TASKS?.USE).toBe(true);
+    await Role.updateOne(
+      { name: SystemRoles.ADMIN },
+      { $set: { 'permissions.LEAF_TASKS.USE': false, 'permissions.LEAF_TASKS.READ': false } },
+    );
+
+    await initializeRoles();
+    await initializeRoles();
+
+    const cached = await getRoleByName(SystemRoles.ADMIN);
+    expect(cached.permissions.LEAF_TASKS?.USE).toBe(false);
+    expect(cached.permissions.LEAF_TASKS?.READ).toBe(false);
+    expect(cached).toEqual(await Role.findOne({ name: SystemRoles.ADMIN }).lean().exec());
+  });
+
+  it('refreshes only the active tenant-scoped keys', async () => {
+    const roles = useRoleCache();
+    await Role.create({ name: SystemRoles.ADMIN, permissions: {} });
+    const stale = await getRoleByName(SystemRoles.ADMIN);
+    roles.set(`${SystemRoles.ADMIN}:other-tenant`, stale);
+
+    await tenantStorage.run({ tenantId: 'role-cache-test' }, async () => {
+      roles.set(scopedCacheKey(SystemRoles.ADMIN), stale);
+      await initializeRoles();
+      expect((await getRoleByName(SystemRoles.ADMIN)).permissions.LEAF_TASKS?.USE).toBe(true);
+      expect(mockCache.set).toHaveBeenCalledWith(
+        scopedCacheKey(SystemRoles.ADMIN),
+        expect.objectContaining({ name: SystemRoles.ADMIN }),
+      );
+      expect(mockCache.set).toHaveBeenCalledWith(
+        scopedCacheKey(SystemRoles.USER),
+        expect.objectContaining({ name: SystemRoles.USER }),
+      );
+    });
+
+    expect(roles.get(`${SystemRoles.ADMIN}:other-tenant`)).toBe(stale);
+    expect(roles.get(SystemRoles.ADMIN)).toBe(stale);
+  });
+
+  it('seeds roles when no cache is injected', async () => {
+    await createRoleMethods(mongoose).initializeRoles();
+    expect(await Role.countDocuments()).toBe(2);
+    expect(mockGetCache).not.toHaveBeenCalled();
+  });
+
+  it('rejects cache publication failure instead of reporting successful initialization', async () => {
+    const failure = new Error('role cache write failed');
+    mockCache.set.mockRejectedValueOnce(failure);
+
+    await expect(initializeRoles()).rejects.toBe(failure);
+
+    const saved = await Role.findOne({ name: SystemRoles.ADMIN }).lean().exec();
+    expect(saved?.permissions.LEAF_TASKS?.USE).toBe(true);
+    expect(await Role.findOne({ name: SystemRoles.USER }).lean().exec()).toBeNull();
+    expect(mockCache.set).toHaveBeenCalledTimes(1);
   });
 
   it('should create default roles if they do not exist', async () => {

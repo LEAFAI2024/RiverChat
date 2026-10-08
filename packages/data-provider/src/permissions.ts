@@ -4,6 +4,14 @@ import { z } from 'zod';
  * Enum for Permission Types
  */
 export enum PermissionTypes {
+  LEAF_TASKS = 'LEAF_TASKS',
+  LEAF_WORK_ORDERS = 'LEAF_WORK_ORDERS',
+  LEAF_TODOS = 'LEAF_TODOS',
+  LEAF_NOTEBOOK = 'LEAF_NOTEBOOK',
+  LEAF_WHATSAPP = 'LEAF_WHATSAPP',
+  LEAF_CONTACTS = 'LEAF_CONTACTS',
+  LEAF_CALENDAR = 'LEAF_CALENDAR',
+  LEAF_EMAIL = 'LEAF_EMAIL',
   /**
    * Type for Prompt Permissions
    */
@@ -80,6 +88,14 @@ export enum PermissionTypes {
  * and must NOT be overridden via DB config (use the role permissions editor instead).
  */
 export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> = {
+  [PermissionTypes.LEAF_TASKS]: 'leafTasks',
+  [PermissionTypes.LEAF_WORK_ORDERS]: 'leafWorkOrders',
+  [PermissionTypes.LEAF_TODOS]: 'leafTodos',
+  [PermissionTypes.LEAF_NOTEBOOK]: 'leafNotebook',
+  [PermissionTypes.LEAF_WHATSAPP]: 'leafWhatsApp',
+  [PermissionTypes.LEAF_CONTACTS]: 'leafContacts',
+  [PermissionTypes.LEAF_CALENDAR]: 'leafCalendar',
+  [PermissionTypes.LEAF_EMAIL]: 'leafEmail',
   [PermissionTypes.PROMPTS]: 'prompts',
   [PermissionTypes.AGENTS]: 'agents',
   [PermissionTypes.BOOKMARKS]: 'bookmarks',
@@ -141,6 +157,7 @@ export const PERMISSION_SUB_KEYS = new Set([
  * Enum for Role-Based Access Control Constants
  */
 export enum Permissions {
+  DELETE = 'DELETE',
   USE = 'USE',
   CREATE = 'CREATE',
   UPDATE = 'UPDATE',
@@ -273,7 +290,35 @@ export const sharedLinksPermissionsSchema = z.object({
 export type TSharedLinksPermissions = z.infer<typeof sharedLinksPermissionsSchema>;
 
 // Define a single permissions schema that holds all permission types.
+export const leafFeaturePermissionTypes = [
+  PermissionTypes.LEAF_TASKS,
+  PermissionTypes.LEAF_WORK_ORDERS,
+  PermissionTypes.LEAF_TODOS,
+  PermissionTypes.LEAF_NOTEBOOK,
+  PermissionTypes.LEAF_WHATSAPP,
+  PermissionTypes.LEAF_CONTACTS,
+  PermissionTypes.LEAF_CALENDAR,
+  PermissionTypes.LEAF_EMAIL,
+] as const;
+export type LeafFeaturePermissionType = (typeof leafFeaturePermissionTypes)[number];
+export const leafFeaturePermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(false),
+  [Permissions.READ]: z.boolean().default(false),
+  [Permissions.CREATE]: z.boolean().default(false),
+  [Permissions.UPDATE]: z.boolean().default(false),
+  [Permissions.DELETE]: z.boolean().default(false),
+});
+export type TLeafFeaturePermissions = z.infer<typeof leafFeaturePermissionsSchema>;
+export const leafFeaturePermissionPatchSchema = leafFeaturePermissionsSchema.partial().strict();
 export const permissionsSchema = z.object({
+  [PermissionTypes.LEAF_TASKS]: leafFeaturePermissionsSchema,
+  [PermissionTypes.LEAF_WORK_ORDERS]: leafFeaturePermissionsSchema,
+  [PermissionTypes.LEAF_TODOS]: leafFeaturePermissionsSchema,
+  [PermissionTypes.LEAF_NOTEBOOK]: leafFeaturePermissionsSchema,
+  [PermissionTypes.LEAF_WHATSAPP]: leafFeaturePermissionsSchema,
+  [PermissionTypes.LEAF_CONTACTS]: leafFeaturePermissionsSchema,
+  [PermissionTypes.LEAF_CALENDAR]: leafFeaturePermissionsSchema,
+  [PermissionTypes.LEAF_EMAIL]: leafFeaturePermissionsSchema,
   [PermissionTypes.PROMPTS]: promptPermissionsSchema,
   [PermissionTypes.BOOKMARKS]: bookmarkPermissionsSchema,
   [PermissionTypes.MEMORIES]: memoryPermissionsSchema,
