@@ -41,9 +41,9 @@ secrets. Use `config --quiet` for private validation.
 
 `release.env` must provide the required substitutions declared in compose:
 immutable application/admin image digests, public origin, application database
-name, LEAF PostgreSQL DSN/user/password, preserved administration session
+name, administration public origin, LEAF PostgreSQL DSN/user/password, preserved administration session
 secret and its HTTP/HTTPS cookie setting, existing Mongo/config/PostgreSQL
-volume names, application data/upload/Skill/log directories and Linux wacli
+volume names, application data/upload/image/Skill/log directories and Linux wacli
 SHA256. The DSN must use the `leaf-postgres` service name and the preserved
 database, not localhost or a remote PMS database.
 
@@ -52,6 +52,15 @@ keys, tenant ID, LEAF Login API/app secret, Access Right MCP URL/key, work/SOP
 MCP configuration, provider credentials and WhatsApp bindings/settings.
 Do not generate replacement keys during consolidation. Do not require test
 user lists or read another project's `.env` at service startup.
+
+Run `node infrastructure/runtime/preflight.cjs` before Compose validation. It
+does not start services or authorize migration; missing/invalid configuration
+returns failure codes without printing secrets. Native startup requires all
+four configured credential keys and does not generate replacements. The image
+directory is mounted separately so avatar/image uploads survive recreation.
+Administration callbacks use the explicit administration origin (local 3050),
+not the chat origin (local 33090). The gateway permits the native default
+512 MiB file size; the API's configured file policy still enforces its own limits.
 
 ## Required cutover sequence
 

@@ -8,10 +8,18 @@ const text = readFileSync(join(__dirname, 'compose.yaml'), 'utf8');
 const compose = YAML.parse(text);
 
 test('one API owns the web and administration paths', () => {
-  assert.deepEqual(Object.keys(compose.services).sort(),
-    ['admin-panel', 'api', 'leaf-postgres', 'mongodb', 'web']);
+  assert.deepEqual(Object.keys(compose.services).sort(), [
+    'admin-panel',
+    'api',
+    'leaf-postgres',
+    'mongodb',
+    'web',
+  ]);
   assert.equal(compose.services['admin-panel'].environment.API_SERVER_URL, 'http://api:33080');
-  assert.match(readFileSync(join(__dirname, 'nginx.conf'), 'utf8'), /proxy_pass http:\/\/api:33080;/);
+  assert.match(
+    readFileSync(join(__dirname, 'nginx.conf'), 'utf8'),
+    /proxy_pass http:\/\/api:33080;/,
+  );
 });
 
 test('API waits for both authoritative databases', () => {
@@ -20,6 +28,24 @@ test('API waits for both authoritative databases', () => {
     'leaf-postgres': { condition: 'service_healthy' },
   });
   assert.equal(compose.services.api.init, true);
+});
+
+test('native startup requires permanent keys and preserves local images', () => {
+  assert.equal(compose.services.api.environment.LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS, 'true');
+  const images = compose.services.api.volumes.find(
+    (mount) => mount.target === '/app/client/public/images',
+  );
+  assert.ok(images);
+  assert.equal(images.bind.create_host_path, false);
+  assert.match(compose.services.api.environment.ADMIN_PANEL_URL, /RIVERCHAT_ADMIN_ORIGIN/);
+});
+
+test('gateway accepts the native default file size while API validation remains authoritative', () => {
+  assert.match(readFileSync(join(__dirname, 'nginx.conf'), 'utf8'), /client_max_body_size 512M;/);
+  assert.match(
+    readFileSync(join(__dirname, '../../packages/data-provider/src/file-config.ts'), 'utf8'),
+    /const defaultSizeLimit = mbToBytes\(512\)/,
+  );
 });
 
 test('existing database volumes must exist, never silently create empty datasets', () => {
@@ -37,8 +63,10 @@ test('no historical resolver or host bridge in the container contract', () => {
 });
 
 test('only the three approved local ports are exposed', () => {
-  assert.deepEqual(Object.values(compose.services).flatMap(service => service.ports || []),
-    ['127.0.0.1:33080:33080', '127.0.0.1:33090:80', '127.0.0.1:3050:3000']);
+  assert.deepEqual(
+    Object.values(compose.services).flatMap((service) => service.ports || []),
+    ['127.0.0.1:33080:33080', '127.0.0.1:33090:80', '127.0.0.1:3050:3000'],
+  );
 });
 
 test('native Docker build cannot hide a failed frontend build', () => {
@@ -58,6 +86,14 @@ test('missing preserved directories cannot be silently replaced by empty bind mo
 
 test('runtime data and acceptance artifacts are excluded from the image context', () => {
   const patterns = readFileSync(join(__dirname, '../../.dockerignore'), 'utf8').split(/\r?\n/);
-  for (const path of ['data', 'uploads', 'logs', 'infrastructure/code-interpreter/data',
-    'infrastructure/runtime/private', '**/.codex-temp', '**/dist']) assert.ok(patterns.includes(path));
+  for (const path of [
+    'data',
+    'uploads',
+    'logs',
+    'infrastructure/code-interpreter/data',
+    'infrastructure/runtime/private',
+    '**/.codex-temp',
+    '**/dist',
+  ])
+    assert.ok(patterns.includes(path));
 });

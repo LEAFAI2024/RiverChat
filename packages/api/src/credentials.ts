@@ -260,6 +260,14 @@ function adoptCredentialFile(
 }
 
 export function bootstrapCredentials(): CredentialRuntimeState {
+  if (process.env.LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS === 'true') {
+    const invalid = credentialNames.filter(
+      (name) => !isUsableTemporaryCredential(name, process.env[name]),
+    );
+    if (invalid.length > 0) {
+      throw new Error(`CONFIGURED_CREDENTIALS_REQUIRED:${invalid.join(',')}`);
+    }
+  }
   const existingState = getRuntimeState();
   if (existingState) {
     return existingState;

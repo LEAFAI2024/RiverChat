@@ -12,6 +12,7 @@ services:
       PORT: "33080"
       NODE_ENV: production
       NODE_OPTIONS: --max-old-space-size=4096
+      LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS: "true"
       LEAF_LOGIN_ENABLED: "true"
       LEAF_WHATSAPP_CONNECTIONS_ENABLED: "true"
       CONFIG_PATH: /app/librechat.yaml
@@ -20,6 +21,7 @@ services:
       LEAF_PUBLIC_ORIGIN: ${RIVERCHAT_PUBLIC_ORIGIN:?Set the browser origin}
       DOMAIN_CLIENT: ${RIVERCHAT_PUBLIC_ORIGIN}
       DOMAIN_SERVER: ${RIVERCHAT_PUBLIC_ORIGIN}
+      ADMIN_PANEL_URL: ${RIVERCHAT_ADMIN_ORIGIN:?Set the administration browser origin}
       LEAF_WHATSAPP_EXECUTABLE_PATH: /opt/wacli/wacli
       LEAF_WHATSAPP_EXECUTABLE_SHA256: ${WACLI_LINUX_SHA256:?Verify the Linux executable digest}
       LEAF_WHATSAPP_STORE_ROOT: /app/data/whatsapp
@@ -44,6 +46,10 @@ services:
       - type: bind
         source: ${RIVERCHAT_UPLOAD_ROOT:?Set the preserved application upload root}
         target: /app/uploads
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${RIVERCHAT_IMAGE_ROOT:?Set the preserved local image root}
+        target: /app/client/public/images
         bind: { create_host_path: false }
       - type: bind
         source: ${RIVERCHAT_SKILL_ROOT:?Set the governed Skill root}

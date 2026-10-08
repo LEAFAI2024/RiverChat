@@ -62,6 +62,29 @@ describe('credentials', () => {
     );
   });
 
+  it('blocks native startup without configured keys and never writes temporary keys', () => {
+    process.env.LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS = 'true';
+    expect(() => bootstrapCredentials()).toThrow('CONFIGURED_CREDENTIALS_REQUIRED:');
+    expect(fs.existsSync(tempFile)).toBe(false);
+    for (const name of credentialNames) expect(process.env[name]).toBeUndefined();
+  });
+
+  it('uses valid configured native keys unchanged without a temporary file', () => {
+    process.env.LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS = 'true';
+    const values = {
+      CREDS_KEY: 'a'.repeat(64),
+      CREDS_IV: 'b'.repeat(32),
+      JWT_SECRET: 'c'.repeat(64),
+      JWT_REFRESH_SECRET: 'd'.repeat(64),
+    };
+    Object.assign(process.env, values);
+    const state = bootstrapCredentials();
+    expect(state.generated).toEqual([]);
+    expect(state.loadedFromFile).toEqual([]);
+    expect(fs.existsSync(tempFile)).toBe(false);
+    for (const name of credentialNames) expect(process.env[name]).toBe(values[name]);
+  });
+
   it('reuses persisted credentials on the next startup', () => {
     bootstrapCredentials();
     const originalValues = Object.fromEntries(

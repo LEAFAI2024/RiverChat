@@ -1,0 +1,81 @@
+# Native runtime QC progress - 8 October 2026
+
+Status: **not deployed, not accepted**. The Windows acceptance runtime is still
+the sole active API/WhatsApp writer. No service was restarted in this pass.
+
+## Verified checks
+
+- The independent deployment review found four P1 and three P2 risks. The
+  retained-data contract, loopback publishing and fail-fast frontend build were
+  confirmed, but the complete working integration source is not yet committed.
+- The QC matrix covers 43 checks. Those checks remain UNVERIFIED; the matrix is
+  a plan, not evidence that the application works.
+- The deployment/configuration/WhatsApp inventory unit suite passed 28 tests.
+- Both new native credential tests passed. The full credential suite returned
+  seven passes and one failure: Windows reports mode 0666 rather than the POSIX
+  0600 expected by the existing temporary-key persistence test. That test was
+  not weakened or marked passed.
+- Compose parsed without resolving private environment values. This does not
+  prove deployable configuration, database restoration or live readiness.
+- Live read-only WhatsApp inventory completed: two accounts, two connections,
+  no staged uploads, one running receiver, one active lease and one advisory
+  receiver lock. Two stores have SQLite/WAL/SHM/session artifacts. Ten path
+  references require cross-platform translation. No raw identifiers, paths,
+  messages or credentials were printed by the inventory tool.
+
+## Corrections made in the working source
+
+- Added an explicit persistent local-image mount. Missing directories may not
+  silently become empty bind mounts.
+- Required the administration public origin and mapped it to ADMIN_PANEL_URL.
+- Added write-free private-configuration validation, including immutable image
+  references, database identity, formal storage roots, credential formats,
+  session-key format and Linux executable digest.
+- Native startup now rejects missing/invalid configured credential keys before
+  touching temporary-key storage. Existing configured keys remain unchanged.
+- Increased nginx's file ceiling to the native 512 MiB default. API policy
+  remains authoritative and may impose smaller limits.
+
+## Remaining release gates
+
+The existing image predates this pass and is not the release artifact. Commit
+the reviewed complete integration, rebuild at its exact revision, prepare and
+verify preserved private configuration, backup/restore retained databases and
+stores, migrate checked WhatsApp path identities with no concurrent writers,
+and verify official Linux executable/store compatibility before cutover.
+Required initialization readiness and transcription-permission fixes are being
+reviewed separately. Run the full visible, all-module subagent QC after cutover,
+then repeat after stop/start. Do not physically delete the current startup until
+the replacement is proven; deletion remains unfinished.
+
+## Code Integrity Compliance Report
+
+- Skill: code-integrity-no-fabrication.
+- Task Summary: correct deployment risks and perform real read-only migration inventory.
+- Files Changed: runtime compose, nginx, README, compose/preflight tests and
+  preflight tool; credentials source/tests; WhatsApp inventory source/tests;
+  QC matrix and this progress record. Independently owned fixes are not included
+  in this report's test claim.
+- Fabrication Risk Removed: no live data or keys generated to satisfy migration.
+- Hidden Fallback Removed: native credential mode forbids temporary replacement keys.
+- Silent Error Handling Removed: invalid private configuration returns fixed failure codes.
+- Cosmetic Reframing / Euphemistic Wrapping Removed: inventory completion does not authorize relocation.
+- Required Field Handling: absent keys, invalid identities and missing directories fail closed.
+- Source Evidence Handling: checked Compose, credential bootstrap, file paths,
+  native file policy and actual PG/store inventory.
+- Fail-Closed Behavior: migration permission remains false; native credential
+  failure occurs before temporary-file reads/writes.
+- Physical Deletion Evidence: none; active acceptance launchers are not retired yet.
+- Source-Code/Content Inspection Evidence: credential bootstrap and tests,
+  API image path configuration, native file policy, Compose mounts, nginx,
+  WhatsApp registry/ownership/SQL contracts and inventory implementation.
+- Search Evidence: scoped searches for temporary preload paths, missing
+  credential handling, file size policy, source account references, leases and
+  mutation/process APIs. Existing active temporary startup remains a blocker.
+- Tests Added / Updated: image/credential/callback/upload/configuration gates;
+  inventory invariants. Counts above distinguish pure tests from live evidence.
+- Blocking Issues: complete source/release pairing, preserved private config,
+  restore evidence, path migration, Linux compatibility and final all-module QC.
+- Remaining Risks: Windows ACL and SQLite/media integrity are not proven by
+  filesystem metadata; active leases must be quiesced before migration.
+- Release Decision: **blocked**.
