@@ -1,0 +1,132 @@
+name: riverchat
+
+services:
+  api:
+    image: ${RIVERCHAT_IMAGE:?Set an immutable paired application image}
+    init: true
+    restart: unless-stopped
+    env_file:
+      - ./private/api.env
+    environment:
+      HOST: 0.0.0.0
+      PORT: "33080"
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=4096
+      LEAF_LOGIN_ENABLED: "true"
+      LEAF_WHATSAPP_CONNECTIONS_ENABLED: "true"
+      CONFIG_PATH: /app/librechat.yaml
+      MONGO_URI: mongodb://mongodb:27017/${RIVERCHAT_DATABASE:?Preserve the application database name}
+      LEAF_DATABASE_URL: ${LEAF_DATABASE_URL:?Set the preserved LEAF database DSN using leaf-postgres}
+      LEAF_PUBLIC_ORIGIN: ${RIVERCHAT_PUBLIC_ORIGIN:?Set the browser origin}
+      DOMAIN_CLIENT: ${RIVERCHAT_PUBLIC_ORIGIN}
+      DOMAIN_SERVER: ${RIVERCHAT_PUBLIC_ORIGIN}
+      LEAF_WHATSAPP_EXECUTABLE_PATH: /opt/wacli/wacli
+      LEAF_WHATSAPP_EXECUTABLE_SHA256: ${WACLI_LINUX_SHA256:?Verify the Linux executable digest}
+      LEAF_WHATSAPP_STORE_ROOT: /app/data/whatsapp
+      LEAF_WHATSAPP_UPLOAD_ROOT: /app/data/whatsapp-uploads
+    ports:
+      - "127.0.0.1:33080:33080"
+    volumes:
+      - type: bind
+        source: ./private/librechat.yaml
+        target: /app/librechat.yaml
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ./private/wacli
+        target: /opt/wacli/wacli
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${RIVERCHAT_DATA_ROOT:?Set the migrated application data root}
+        target: /app/data
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${RIVERCHAT_UPLOAD_ROOT:?Set the preserved application upload root}
+        target: /app/uploads
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${RIVERCHAT_SKILL_ROOT:?Set the governed Skill root}
+        target: /app/skill
+        read_only: true
+        bind: { create_host_path: false }
+      - type: bind
+        source: ${RIVERCHAT_LOG_ROOT:?Set the application log root}
+        target: /app/logs
+        bind: { create_host_path: false }
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      leaf-postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:33080/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    stop_grace_period: 30s
+
+  web:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:33090:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+
+  admin-panel:
+    image: ${RIVERCHAT_ADMIN_IMAGE:?Set the paired admin image digest}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3050:3000"
+    environment:
+      PORT: "3000"
+      SESSION_SECRET: ${ADMIN_PANEL_SESSION_SECRET:?Preserve the administration session secret}
+      API_SERVER_URL: http://api:33080
+      VITE_API_BASE_URL: ${RIVERCHAT_PUBLIC_ORIGIN}
+      SESSION_COOKIE_SECURE: ${ADMIN_PANEL_SESSION_COOKIE_SECURE:?Set according to HTTP or HTTPS deployment}
+    depends_on:
+      api:
+        condition: service_healthy
+
+  mongodb:
+    image: mongo:8.0.20
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+      - mongo-config:/data/configdb
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok === 1 ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  leaf-postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${RIVERCHAT_DATABASE}
+      POSTGRES_USER: ${LEAF_POSTGRES_USER:?Preserve the existing database user}
+      POSTGRES_PASSWORD: ${LEAF_POSTGRES_PASSWORD:?Preserve the existing database password}
+    volumes:
+      - leaf-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  mongo-data:
+    external: true
+    name: ${RIVERCHAT_MONGO_VOLUME:?Use the verified preserved volume}
+  mongo-config:
+    external: true
+    name: ${RIVERCHAT_MONGO_CONFIG_VOLUME:?Use the verified preserved volume}
+  leaf-postgres-data:
+    external: true
+    name: ${RIVERCHAT_POSTGRES_VOLUME:?Use the verified preserved volume}

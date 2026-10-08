@@ -1,0 +1,63 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const YAML = require('yaml');
+
+const text = readFileSync(join(__dirname, 'compose.yaml'), 'utf8');
+const compose = YAML.parse(text);
+
+test('one API owns the web and administration paths', () => {
+  assert.deepEqual(Object.keys(compose.services).sort(),
+    ['admin-panel', 'api', 'leaf-postgres', 'mongodb', 'web']);
+  assert.equal(compose.services['admin-panel'].environment.API_SERVER_URL, 'http://api:33080');
+  assert.match(readFileSync(join(__dirname, 'nginx.conf'), 'utf8'), /proxy_pass http:\/\/api:33080;/);
+});
+
+test('API waits for both authoritative databases', () => {
+  assert.deepEqual(compose.services.api.depends_on, {
+    mongodb: { condition: 'service_healthy' },
+    'leaf-postgres': { condition: 'service_healthy' },
+  });
+  assert.equal(compose.services.api.init, true);
+});
+
+test('existing database volumes must exist, never silently create empty datasets', () => {
+  for (const volume of Object.values(compose.volumes)) {
+    assert.equal(volume.external, true);
+    assert.match(volume.name, /\$\{[^}]+:\?[^}]+\}/);
+  }
+});
+
+test('no historical resolver or host bridge in the container contract', () => {
+  assert.doesNotMatch(text, /\.codex-temp|host\.docker\.internal|\b(?:3080|3090|55439|55440)\b/);
+  assert.equal(compose.services.api.command, undefined);
+  assert.match(compose.services.api.environment.LEAF_DATABASE_URL, /:\?/);
+  assert.equal(compose.services.api.environment.LEAF_WHATSAPP_EXECUTABLE_PATH, '/opt/wacli/wacli');
+});
+
+test('only the three approved local ports are exposed', () => {
+  assert.deepEqual(Object.values(compose.services).flatMap(service => service.ports || []),
+    ['127.0.0.1:33080:33080', '127.0.0.1:33090:80', '127.0.0.1:3050:3000']);
+});
+
+test('native Docker build cannot hide a failed frontend build', () => {
+  const dockerfile = readFileSync(join(__dirname, '../../Dockerfile'), 'utf8');
+  assert.match(dockerfile, /RUN set -eu; \\\r?\n\s+# React client build/);
+  assert.match(dockerfile, /COPY.*packages\/client\/package.json/);
+});
+
+test('missing preserved directories cannot be silently replaced by empty bind mounts', () => {
+  for (const mount of compose.services.api.volumes) {
+    assert.equal(mount.type, 'bind');
+    assert.equal(mount.bind.create_host_path, false);
+  }
+  assert.equal(compose.services.api.environment.LEAF_LOGIN_ENABLED, 'true');
+  assert.equal(compose.services.api.environment.LEAF_WHATSAPP_CONNECTIONS_ENABLED, 'true');
+});
+
+test('runtime data and acceptance artifacts are excluded from the image context', () => {
+  const patterns = readFileSync(join(__dirname, '../../.dockerignore'), 'utf8').split(/\r?\n/);
+  for (const path of ['data', 'uploads', 'logs', 'infrastructure/code-interpreter/data',
+    'infrastructure/runtime/private', '**/.codex-temp', '**/dist']) assert.ok(patterns.includes(path));
+});

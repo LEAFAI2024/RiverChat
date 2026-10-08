@@ -15,7 +15,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.9.5-python3.12-alpine /usr/local/bin/uv /usr/
 RUN uv --version
 
 # Set configurable max-old-space-size with default
-ARG NODE_MAX_OLD_SPACE_SIZE=6144
+ARG NODE_MAX_OLD_SPACE_SIZE=4096
 ARG NPM_CI_TIMEOUT_SECONDS=1500
 ARG NPM_CI_ATTEMPTS=2
 
@@ -30,6 +30,7 @@ COPY --chown=node:node client/package.json ./client/package.json
 COPY --chown=node:node packages/data-provider/package.json ./packages/data-provider/package.json
 COPY --chown=node:node packages/data-schemas/package.json ./packages/data-schemas/package.json
 COPY --chown=node:node packages/api/package.json ./packages/api/package.json
+COPY --chown=node:node packages/client/package.json ./packages/client/package.json
 
 RUN \
     # Allow mounting of these files, which have no default
@@ -54,7 +55,16 @@ RUN \
 
 COPY --chown=node:node . .
 
-RUN \
+USER root
+RUN chown node:node /app/api /app/client /app/packages \
+    /app/packages/api /app/packages/client \
+    /app/packages/data-provider /app/packages/data-schemas && \
+    chmod u+w /app/api /app/client /app/packages \
+    /app/packages/api /app/packages/client \
+    /app/packages/data-provider /app/packages/data-schemas
+USER node
+
+RUN set -eu; \
     # React client build with configurable memory
     NODE_OPTIONS="--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE}" npm run frontend; \
     npm prune --production; \
@@ -73,7 +83,7 @@ ENV BUILD_BRANCH=${BUILD_BRANCH}
 ENV BUILD_DATE=${BUILD_DATE}
 
 # Node API setup
-EXPOSE 3080
+EXPOSE 33080
 ENV HOST=0.0.0.0
 CMD ["npm", "run", "backend"]
 

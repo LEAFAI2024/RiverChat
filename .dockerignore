@@ -12,6 +12,17 @@ meili_data*
 librechat*
 Dockerfile*
 docs
+infrastructure/runtime/private
+uploads
+logs
+data
+images
+output
+tmp
+deliverables
+infrastructure/code-interpreter/data
+**/.codex-temp
+**/dist
 
 # Ignore all hidden files
 .*

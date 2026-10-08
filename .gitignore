@@ -189,3 +189,4 @@ CLAUDE.md
 .gsd
 codedb.snapshot
 scripts/activity-labels/results/
+/infrastructure/runtime/private/
