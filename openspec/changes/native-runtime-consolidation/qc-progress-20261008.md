@@ -134,9 +134,42 @@ the replacement is proven; deletion remains unfinished.
   or prove the existing image came from a reproducible committed checkout.
 
 Release remains blocked by source/image integration, private configuration
-publication, role migration policy, restore verification, consistent WhatsApp
-relocation and final visible all-module QC. The existing live runtime remains
+publication, consistent WhatsApp relocation and final visible all-module QC.
+The role migration policy is authorized and tested, but has not been applied
+to the live database. Isolated database restore verification passed as recorded
+above; it does not cover WhatsApp stores. The existing live runtime remains
 unchanged; no browser process was launched by this pass.
+
+## Updated candidate build and package QC
+
+- Ordinary root Docker build completed with exit 0 for
+  `riverchat:native-20261008-qc2`, image ID
+  `sha256:057ea86b7d59720dd1740749cf72a6fd801ae5d99e43f99ad4b12c34a4a40b4e`.
+  This is a shared dirty-source candidate, not an exact committed release.
+- Package-export checks passed for all eight LEAF feature types, feature
+  permission schema, normal data-schema model factory and API exports. Frontend
+  index and service worker exist. Temporary launch directory, private runtime
+  directory and Git directory are absent from the image.
+- The first smoke check incorrectly required `.env` to be absent. Source
+  inspection confirmed the Dockerfile explicitly creates an empty mount file;
+  the corrected check verified its size is exactly zero, not merely its name.
+  The second attempt failed with EROFS when package imports opened application
+  logs under a read-only root. The final attempt supplied a disposable 16 MiB
+  writable log tmpfs, matching the formal writable log requirement, and passed
+  with exit 0. No assertions about package exports or secret content were removed.
+- All smoke containers used `--network none`, no account/data mounts and exact
+  identity cleanup; their absence was checked after removal. No browser launched.
+- A six-file source-hash comparison found the candidate's
+  `packages/api/src/leaf/contacts/residents.ts` does **not** match the current
+  source. The other five compared Contacts caller/UI/provider files match.
+  Therefore this candidate cannot certify the latest resident parser correction
+  or be released as the current full source. A frozen paired rebuild is required.
+  Main separately reran the current resident parser and HTTP suites: 2 suites,
+  16 tests passed. This is focused source evidence, not visible resident acceptance.
+- Build output also reported unmatched PWA icon precache globs and 49 production
+  dependency audit findings (6 low, 20 moderate, 22 high, 1 critical). Neither is
+  waived by a successful build; independent source review is pending. The audit
+  count alone does not establish exploitability or remediation scope.
 
 ## Code Integrity Compliance Report
 
