@@ -1165,8 +1165,13 @@ test('chat and message load-more buttons follow real cursors and disappear at th
   await userEvent.click(screen.getByRole('button', { name: /Source chat/ }));
   await userEvent.click(await screen.findByRole('button', { name: 'Load earlier messages' }));
   expect(await screen.findByText('Earlier source message')).toBeInTheDocument();
-  expect(screen.getByRole('article', { name: 'Outgoing' })).toHaveClass('ml-auto');
-  expect(screen.getByRole('article', { name: 'Incoming' })).toHaveClass('mr-auto');
+  const incoming = screen.getByRole('article', { name: 'Incoming' });
+  expect(incoming.closest('ol')?.parentElement).toHaveClass('bg-surface-primary-alt');
+  expect(screen.getByRole('article', { name: 'Outgoing' })).toHaveClass(
+    'ml-auto',
+    'bg-accent-primary/15',
+  );
+  expect(incoming).toHaveClass('mr-auto', 'bg-surface-primary');
   expect(screen.getByText('5 Oct 2026')).toBeInTheDocument();
   expect(screen.getByText('6 Oct 2026')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Load earlier messages' })).not.toBeInTheDocument();

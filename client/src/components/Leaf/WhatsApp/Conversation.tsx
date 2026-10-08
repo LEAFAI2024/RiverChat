@@ -386,7 +386,7 @@ export default function Conversation({
         ref={viewport}
         onScroll={rememberPosition}
         style={{ overflowAnchor: 'none' }}
-        className="min-h-0 flex-1 overflow-y-auto bg-surface-tertiary px-3 sm:px-5"
+        className="min-h-0 flex-1 overflow-y-auto bg-surface-primary-alt px-3 sm:px-5"
       >
         <Status
           loading={messages.isLoading && messages.isFetching}
