@@ -7,6 +7,7 @@ export {
   rollOverWhatsAppCompanyLineIdentity,
   verifyWhatsAppCompanyLineIdentity,
 } from './domain';
+export { parseWacliPhoneIdentityObservation } from './providerIdentity';
 export { WhatsAppCompanyLineError } from './types';
 export type {
   IdentifiedWhatsAppCompanyLine,
@@ -21,3 +22,4 @@ export type {
   WhatsAppCompanyLine,
   WhatsAppCompanyLineErrorCode,
 } from './types';
+export type { WhatsAppPhoneIdentityObservation } from './providerIdentity';
