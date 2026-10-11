@@ -1,6 +1,6 @@
 ## 1. Identity and access model
-- [ ] Verify the pinned WhatsApp provider exposes a trustworthy connected-account phone identity without inspecting or logging private message content or session secrets.
-- [ ] Define tenant-owned WhatsApp line, identity generation, staff profile, and assignment/audit contracts.
+- [x] Verify the pinned WhatsApp provider exposes a trustworthy connected-account phone identity without inspecting or logging private message content or session secrets.
+- [x] Define tenant-owned WhatsApp line, identity generation, staff profile, and assignment/audit contracts.
 - [ ] Add administrative user/staff and WhatsApp line views with manual maintenance and assignment.
 - [ ] Enforce line-scoped tenant authorization independently of employee assignment; revoke old assignee access on handover.
 

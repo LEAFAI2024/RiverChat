@@ -71,7 +71,7 @@ Task assignee and WhatsApp sending line are separate fields. Reassigning a compl
 
 ## Risks and Open Questions
 
-- The pinned provider version's trustworthy connected-number field must be verified before schema migration. Current app connection types do not expose one.
+- Pinned wacli v0.20.0 source exposes `linked_jid` in `auth status --json`; the read-only auth-status path reads only the linked-device JID from `session.db`, not message bodies or session secrets ([auth command](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth.go), [read-only status](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth_status_readonly.go)). The current app does not yet integrate this path. A future adapter must accept a phone identity only for a validated `@s.whatsapp.net` JID; the provider's convenience `phone` field alone is insufficient because it is derived without checking the JID server.
 - Decide which existing WhatsApp account(s) are company-managed lines and which legacy personal archives remain personal/isolated; no automatic classification is safe.
 - Define the initial admin permission roles, approval requirements for handover, and who may access an unassigned line.
 - Define analysis output/work queue contract and backup retention/RPO/RTO in their owning specs. Their continuity is required here, but detailed product behavior is not invented by this proposal.
