@@ -8,6 +8,8 @@ export {
   verifyWhatsAppCompanyLineIdentity,
 } from './domain';
 export { parseWacliPhoneIdentityObservation } from './providerIdentity';
+export { bootstrapWhatsAppCompanyLineSchema } from './postgres';
+export type { PostgresPool } from './postgres';
 export { WhatsAppCompanyLineError } from './types';
 export type {
   IdentifiedWhatsAppCompanyLine,
