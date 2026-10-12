@@ -2,7 +2,7 @@
 
 This patch targets ClickHouse/librechat-admin-panel commit
 `64bc4b6151894b080694f5953f7b31aa99bc2cc4`, the revision reported by the installed
-admin-panel image on 2026-10-08. It includes both new test files.
+admin-panel image on 2026-10-08. The patches include their source tests.
 
 ## Scope
 
@@ -16,14 +16,87 @@ This is an application feature gate, not a replacement for LEAF Login,
 Group membership, Access Right, document ownership, or account ownership.
 Both checks must pass before accessing LEAF data.
 
+The Voice page exposes Engine URL and service-key entry, save and connection
+test, alongside the existing global and exact Group ID settings. The service key
+is submitted to the authenticated backend, cleared from the input, and never
+returned by a read endpoint. Configuration is saved server-side and read by the
+runtime without manual environment-file editing or a service restart.
+A saved configuration or visible enabled switch is not proof that the separate Voice Engine
+is reachable or that a live media session has passed acceptance. Failed writes
+must remain visible and the page must read back the persisted state.
+
 ## Reproducible preparation
 
-Clone the official repository into a dedicated build directory, check out the
-exact revision above, then apply `riverchat-features.patch` using `git apply`.
-Use its pinned Bun version and frozen lockfile as specified by its Dockerfile.
-Run the two included Vitest suites, TypeScript checks and the production build
-before creating a paired admin/backend/frontend release. Do not use an
-unversioned `latest` image as proof that this patch is present.
+The rebuild authority is the pinned upstream commit plus the four patches in
+this directory, not a `.codex-temp` checkout. Apply `riverchat-features.patch`
+first, then `url-configuration.patch`, `voice-settings.patch`, and finally
+`whatsapp-company-lines.patch`. The URL patch removes the old local API default
+and the server-to-browser URL fallback. The voice patch adds an administrator
+page for Engine configuration and the global and exact LEAF Group ID switches;
+it calls the API rather than creating another policy store. The WhatsApp patch
+adds staff-directory and company-line assignment screens, backed by the
+tenant-scoped API at `/api/admin/whatsapp-company-lines`; it must be built with
+the matching API source. The configuration API contract is GET/PUT
+`/api/admin/voice/engine` and POST `/api/admin/voice/engine/test`. The intended
+pages are `/voice` and `/whatsapp` on the administration service; neither is
+available until the paired API and admin release is deployed and verified.
+
+In an existing dedicated build checkout of
+`https://github.com/ClickHouse/librechat-admin-panel.git`, use the following
+PowerShell commands. Start from a clean checkout; do not reset a shared dirty
+checkout. Use Bun 1.3.11, as pinned by the upstream Dockerfile.
+
+```powershell
+$adminPatchRoot = 'D:\LIN_RD\LEAF\LibreChat\infrastructure\admin-panel'
+$adminBuildStatus = git status --porcelain
+if ($LASTEXITCODE -ne 0) { throw 'Build checkout status failed' }
+if ($adminBuildStatus) { throw 'Build checkout must be clean' }
+git checkout --detach 64bc4b6151894b080694f5953f7b31aa99bc2cc4
+if ($LASTEXITCODE -ne 0) { throw 'Pinned checkout failed' }
+git apply --check "$adminPatchRoot\riverchat-features.patch"
+if ($LASTEXITCODE -ne 0) { throw 'Feature patch check failed' }
+git apply "$adminPatchRoot\riverchat-features.patch"
+if ($LASTEXITCODE -ne 0) { throw 'Feature patch failed' }
+git apply --check "$adminPatchRoot\url-configuration.patch"
+if ($LASTEXITCODE -ne 0) { throw 'URL patch check failed' }
+git apply "$adminPatchRoot\url-configuration.patch"
+if ($LASTEXITCODE -ne 0) { throw 'URL patch failed' }
+git apply --check "$adminPatchRoot\voice-settings.patch"
+if ($LASTEXITCODE -ne 0) { throw 'Voice patch check failed' }
+git apply "$adminPatchRoot\voice-settings.patch"
+if ($LASTEXITCODE -ne 0) { throw 'Voice patch failed' }
+git apply --check "$adminPatchRoot\whatsapp-company-lines.patch"
+if ($LASTEXITCODE -ne 0) { throw 'WhatsApp company-lines patch check failed' }
+git apply "$adminPatchRoot\whatsapp-company-lines.patch"
+if ($LASTEXITCODE -ne 0) { throw 'WhatsApp company-lines patch failed' }
+bun install --frozen-lockfile
+if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+bun run test --maxWorkers=1
+if ($LASTEXITCODE -ne 0) { throw 'Admin tests failed' }
+bun run build
+if ($LASTEXITCODE -ne 0) { throw 'Production build failed' }
+bun run node_modules/typescript/bin/tsc --noEmit
+if ($LASTEXITCODE -ne 0) { throw 'TypeScript check failed' }
+docker build --tag riverchat-admin:whatsapp-company-lines .
+if ($LASTEXITCODE -ne 0) { throw 'Image build failed' }
+```
+
+These commands build only; they do not deploy or restart services. Record the
+resulting immutable image identity and pass it through the formal paired-release
+process. An unversioned `latest` image is not proof that the patches are present.
+
+Both URL settings are required independently when their helpers are called:
+`API_SERVER_URL=http://api:33080` for server calls and
+`VITE_API_BASE_URL=http://127.0.0.1:33090` for browser-facing routing in the current
+formal stack. Supply the public Vite URL at build time if a browser bundle uses
+the helper, and supply both values to the admin server at runtime. Missing or
+empty values fail with `ADMIN_<setting>_REQUIRED`; malformed URLs, credentials,
+query strings, fragments or surrounding whitespace fail with
+`ADMIN_<setting>_INVALID`. Errors do not echo configuration values. Preserve the
+existing session secret; this patch does not rotate credentials.
+
+Source tests and patch checks are not image-build or live acceptance evidence.
+The deployed image remains unchanged until the release owner rebuilds and deploys.
 
 ## Deployment gate
 

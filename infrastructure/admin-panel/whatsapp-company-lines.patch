@@ -1,0 +1,1865 @@
+diff --git a/src/components/Sidebar.tsx b/src/components/Sidebar.tsx
+index ce99c1e..5a10d29 100644
+--- a/src/components/Sidebar.tsx
++++ b/src/components/Sidebar.tsx
+@@ -33,8 +33,14 @@ const navItems: t.NavItem[] = [
+   { labelKey: 'com_nav_grants', path: '/grants', icon: 'lock' },
+   {
+     labelKey: 'com_nav_voice',
+     path: '/voice',
+     icon: 'settings',
+     capability: SystemCapabilities.MANAGE_CONFIGS,
+   },
++  {
++    labelKey: 'com_nav_whatsapp',
++    path: '/whatsapp',
++    icon: 'users',
++    capability: SystemCapabilities.READ_USERS,
++  },
+   { labelKey: 'com_nav_help', path: '/help', icon: 'question' },
+ ];
+diff --git a/src/components/whatsapp/StaffProfileDialog.tsx b/src/components/whatsapp/StaffProfileDialog.tsx
+new file mode 100644
+index 0000000..f2c74db
+--- /dev/null
++++ b/src/components/whatsapp/StaffProfileDialog.tsx
+@@ -0,0 +1,241 @@
++import { useEffect, useState } from 'react';
++import type { FormEvent, KeyboardEvent } from 'react';
++import { Button, Dialog } from '@clickhouse/click-ui';
++import { useMutation, useQuery } from '@tanstack/react-query';
++import type { WhatsAppPlatformUser, WhatsAppStaffProfile } from '@/server';
++import { saveWhatsAppStaffProfileFn, whatsappPlatformUsersQueryOptions } from '@/server';
++import { useLocalize } from '@/hooks';
++
++const fieldClass =
++  'w-full rounded-md border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2 text-sm text-(--cui-color-text-default) outline-none focus-visible:border-(--cui-color-stroke-intense) disabled:cursor-not-allowed disabled:opacity-60';
++
++interface StaffProfileDialogProps {
++  open: boolean;
++  profile: WhatsAppStaffProfile | null;
++  onClose: () => void;
++  onSaved: () => Promise<void>;
++}
++
++export function StaffProfileDialog({ open, profile, onClose, onSaved }: StaffProfileDialogProps) {
++  const localize = useLocalize();
++  const [search, setSearch] = useState('');
++  const [displayName, setDisplayName] = useState('');
++  const [platformUserId, setPlatformUserId] = useState('');
++  const [status, setStatus] = useState<WhatsAppStaffProfile['status']>('active');
++  const [reason, setReason] = useState('');
++  const [formError, setFormError] = useState('');
++  const usersQuery = useQuery({
++    ...whatsappPlatformUsersQueryOptions(search),
++    enabled: open,
++  });
++
++  useEffect(() => {
++    if (!open) return;
++    setSearch(profile?.displayName ?? '');
++    setDisplayName(profile?.displayName ?? '');
++    setPlatformUserId(profile?.platformUserId ?? '');
++    setStatus(profile?.status ?? 'active');
++    setReason('');
++    setFormError('');
++  }, [open, profile]);
++
++  const mutation = useMutation({
++    mutationFn: (input: {
++      staffProfileId: string;
++      displayName: string;
++      platformUserId: string | null;
++      status: WhatsAppStaffProfile['status'];
++      reason: string;
++    }) => saveWhatsAppStaffProfileFn({ data: input }),
++    onSuccess: async () => {
++      await onSaved();
++      setReason('');
++      onClose();
++    },
++    onError: (error: Error) => setFormError(error.message),
++  });
++
++  const handleSave = () => {
++    setFormError('');
++    const trimmedName = displayName.trim();
++    const trimmedReason = reason.trim();
++    if (!trimmedName) {
++      setFormError(localize('com_whatsapp_staff_name_required'));
++      return;
++    }
++    if (!platformUserId) {
++      setFormError(localize('com_whatsapp_platform_user_required'));
++      return;
++    }
++    if (!trimmedReason) {
++      setFormError(localize('com_whatsapp_reason_required'));
++      return;
++    }
++    const staffProfileId = profile?.staffProfileId ?? globalThis.crypto?.randomUUID();
++    if (!staffProfileId) {
++      setFormError(localize('com_whatsapp_profile_id_unavailable'));
++      return;
++    }
++    mutation.mutate({
++      staffProfileId,
++      displayName: trimmedName,
++      platformUserId,
++      status,
++      reason: trimmedReason,
++    });
++  };
++
++  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
++    event.preventDefault();
++    handleSave();
++  };
++
++  const handleKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
++    if (event.key === 'Enter' && event.target instanceof HTMLInputElement) {
++      event.preventDefault();
++      if (event.target.type === 'search') return;
++      handleSave();
++    }
++  };
++
++  const users = usersQuery.data?.users ?? [];
++  const linkedUserExists = users.some(
++    (user: WhatsAppPlatformUser) => user.platformUserId === platformUserId,
++  );
++
++  return (
++    <Dialog
++      open={open}
++      onOpenChange={(isOpen) => {
++        if (!isOpen && !mutation.isPending) onClose();
++      }}
++    >
++      <Dialog.Content
++        title={localize(profile ? 'com_whatsapp_edit_staff' : 'com_whatsapp_add_staff')}
++        showClose
++        onClose={onClose}
++        className="modal-frost max-w-2xl!"
++      >
++        <form onSubmit={handleSubmit} onKeyDown={handleKeyDown} className="flex flex-col gap-4">
++          <label className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)">
++            {localize('com_whatsapp_platform_user')}
++            <input
++              className={fieldClass}
++              type="search"
++              value={search}
++              placeholder={localize('com_whatsapp_platform_user_search')}
++              disabled={mutation.isPending}
++              onChange={(event) => setSearch(event.currentTarget.value)}
++            />
++            <select
++              className={fieldClass}
++              value={platformUserId}
++              required
++              disabled={mutation.isPending || usersQuery.isLoading || usersQuery.isError}
++              onChange={(event) => setPlatformUserId(event.currentTarget.value)}
++            >
++              <option value="">{localize('com_whatsapp_select_platform_user')}</option>
++              {platformUserId && !linkedUserExists && (
++                <option value={platformUserId}>
++                  {localize('com_whatsapp_current_platform_user', { userId: platformUserId })}
++                </option>
++              )}
++              {users.map((user) => (
++                <option key={user.platformUserId} value={user.platformUserId}>
++                  {user.displayName} · {user.platformUserId}
++                </option>
++              ))}
++            </select>
++            {usersQuery.isLoading && (
++              <span className="text-xs font-normal text-(--cui-color-text-muted)">
++                {localize('com_ui_loading')}
++              </span>
++            )}
++            {usersQuery.isError && (
++              <span role="alert" className="text-xs font-normal text-(--cui-color-text-danger)">
++                {localize('com_whatsapp_platform_users_load_failed', {
++                  error: usersQuery.error.message,
++                })}
++                <button
++                  type="button"
++                  className="ml-2 cursor-pointer underline"
++                  onClick={() => void usersQuery.refetch()}
++                >
++                  {localize('com_ui_retry')}
++                </button>
++              </span>
++            )}
++          </label>
++
++          <label className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)">
++            {localize('com_whatsapp_staff_name')}
++            <input
++              className={fieldClass}
++              value={displayName}
++              maxLength={200}
++              required
++              disabled={mutation.isPending}
++              onChange={(event) => setDisplayName(event.currentTarget.value)}
++            />
++          </label>
++
++          <label className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)">
++            {localize('com_whatsapp_status')}
++            <select
++              className={fieldClass}
++              value={status}
++              disabled={mutation.isPending}
++              onChange={(event) =>
++                setStatus(event.currentTarget.value as WhatsAppStaffProfile['status'])
++              }
++            >
++              <option value="active">{localize('com_whatsapp_lifecycle_active')}</option>
++              <option value="inactive">{localize('com_whatsapp_lifecycle_inactive')}</option>
++            </select>
++          </label>
++
++          {profile?.status === 'active' && status === 'inactive' && (
++            <p className="rounded-md bg-(--cui-color-background-secondary) px-3 py-2 text-sm text-(--cui-color-accent-warning)">
++              {localize('com_whatsapp_deactivation_notice')}
++            </p>
++          )}
++
++          <label className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)">
++            {localize('com_whatsapp_reason')}
++            <textarea
++              className={`${fieldClass} min-h-20 resize-y`}
++              value={reason}
++              maxLength={2000}
++              required
++              disabled={mutation.isPending}
++              placeholder={localize('com_whatsapp_reason_placeholder')}
++              onChange={(event) => setReason(event.currentTarget.value)}
++            />
++          </label>
++
++          {formError && (
++            <p role="alert" className="text-sm text-(--cui-color-text-danger)">
++              {formError}
++            </p>
++          )}
++          <div className="flex justify-end gap-2">
++            <Button
++              type="secondary"
++              label={localize('com_ui_cancel')}
++              onClick={(event) => {
++                event.preventDefault();
++                onClose();
++              }}
++              disabled={mutation.isPending}
++            />
++            <Button
++              type="primary"
++              label={mutation.isPending ? localize('com_ui_loading') : localize('com_ui_save')}
++              disabled={mutation.isPending || usersQuery.isError || usersQuery.isLoading}
++            />
++          </div>
++        </form>
++      </Dialog.Content>
++    </Dialog>
++  );
++}
+diff --git a/src/components/whatsapp/WhatsAppPage.tsx b/src/components/whatsapp/WhatsAppPage.tsx
+new file mode 100644
+index 0000000..fba6fc8
+--- /dev/null
++++ b/src/components/whatsapp/WhatsAppPage.tsx
+@@ -0,0 +1,772 @@
++import { useEffect, useMemo, useState } from 'react';
++import type { FormEvent } from 'react';
++import { Button, Dialog, Icon } from '@clickhouse/click-ui';
++import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
++import { EmptyState, LoadingState } from '@/components/shared';
++import {
++  confirmWhatsAppLineIdentityFn,
++  createWhatsAppCompanyLineFn,
++  updateWhatsAppLineAssignmentFn,
++  whatsappCompanyLinesQueryOptions,
++  whatsappProviderAccountsQueryOptions,
++  whatsappStaffProfilesQueryOptions,
++} from '@/server';
++import type { WhatsAppCompanyLineSummary, WhatsAppStaffProfile } from '@/server';
++import { useCapabilities, useLocalize } from '@/hooks';
++import { SystemCapabilities } from '@/constants';
++import { cn } from '@/utils';
++import { StaffProfileDialog } from './StaffProfileDialog';
++
++const lifecycleLabelKeys = {
++  active: 'com_whatsapp_lifecycle_active',
++  disconnected: 'com_whatsapp_lifecycle_disconnected',
++  pending_verification: 'com_whatsapp_lifecycle_pending',
++  retired: 'com_whatsapp_lifecycle_retired',
++} as const;
++
++function lifecycleClass(lifecycle: WhatsAppCompanyLineSummary['line']['lifecycle']): string {
++  if (lifecycle === 'active') {
++    return 'bg-(--cui-color-background-secondary) text-(--cui-color-accent-success)';
++  }
++  if (lifecycle === 'disconnected') {
++    return 'bg-(--cui-color-background-secondary) text-(--cui-color-accent-warning)';
++  }
++  return 'bg-(--cui-color-background-secondary) text-(--cui-color-text-muted)';
++}
++
++interface CompanyLineIdentityDialogProps {
++  open: boolean;
++  lineId: string;
++  onClose: () => void;
++}
++
++const identityFieldClass =
++  'w-full rounded-md border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2 text-sm text-(--cui-color-text-default) outline-none focus-visible:border-(--cui-color-stroke-intense) disabled:cursor-not-allowed disabled:opacity-60';
++
++export function CompanyLineIdentityDialog({
++  open,
++  lineId,
++  onClose,
++}: CompanyLineIdentityDialogProps) {
++  const localize = useLocalize();
++  const queryClient = useQueryClient();
++  const [providerAccountId, setProviderAccountId] = useState('');
++  const [confirmedPhoneNumber, setConfirmedPhoneNumber] = useState('');
++  const [reason, setReason] = useState('');
++  const accountsQuery = useQuery({
++    ...whatsappProviderAccountsQueryOptions,
++    enabled: open,
++  });
++  const accounts = accountsQuery.isError ? [] : (accountsQuery.data?.accounts ?? []);
++  const selectedAccount = accounts.find((account) => account.accountId === providerAccountId);
++
++  useEffect(() => {
++    if (!open) return;
++    setProviderAccountId('');
++    setConfirmedPhoneNumber('');
++    setReason('');
++  }, [lineId, open]);
++
++  const mutation = useMutation({
++    mutationFn: () =>
++      confirmWhatsAppLineIdentityFn({
++        data: {
++          lineId,
++          providerAccountId,
++          confirmedPhoneNumber: confirmedPhoneNumber.trim(),
++          reason: reason.trim(),
++        },
++      }),
++    onSuccess: async () => {
++      await queryClient.invalidateQueries({ queryKey: ['whatsappCompanyLines'] });
++      onClose();
++    },
++  });
++
++  const phoneIsValid = /^\+[1-9]\d{1,14}$/.test(confirmedPhoneNumber.trim());
++  const canSubmit = Boolean(selectedAccount) && phoneIsValid && Boolean(reason.trim());
++
++  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
++    event.preventDefault();
++    if (!canSubmit || mutation.isPending) return;
++    mutation.mutate();
++  };
++
++  let submitLabel = localize('com_whatsapp_confirm_identity');
++  if (mutation.isPending) submitLabel = localize('com_ui_loading');
++
++  return (
++    <Dialog
++      open={open}
++      onOpenChange={(isOpen) => {
++        if (!isOpen && !mutation.isPending) onClose();
++      }}
++    >
++      <Dialog.Content
++        title={localize('com_whatsapp_confirm_identity_title')}
++        showClose={!mutation.isPending}
++        onClose={onClose}
++        className="modal-frost max-w-2xl!"
++      >
++        <form onSubmit={handleSubmit} className="flex flex-col gap-4">
++          <p className="text-sm text-(--cui-color-text-muted)">
++            {localize('com_whatsapp_identity_confirmation_description')}
++          </p>
++          {accountsQuery.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
++          {accountsQuery.isError && (
++            <div
++              role="alert"
++              className="flex flex-wrap items-center gap-3 text-sm text-(--cui-color-text-danger)"
++            >
++              <span>{localize('com_whatsapp_provider_accounts_load_failed')}</span>
++              <Button
++                type="secondary"
++                label={localize('com_ui_retry')}
++                onClick={() => void accountsQuery.refetch()}
++              />
++            </div>
++          )}
++          {!accountsQuery.isLoading && !accountsQuery.isError && accounts.length === 0 && (
++            <p role="status" className="text-sm text-(--cui-color-text-muted)">
++              {localize('com_whatsapp_no_provider_accounts')}
++            </p>
++          )}
++          {!accountsQuery.isError && accounts.length > 0 && (
++            <>
++              <label
++                htmlFor={`provider-account-${lineId}`}
++                className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)"
++              >
++                {localize('com_whatsapp_provider_account')}
++                <select
++                  id={`provider-account-${lineId}`}
++                  className={identityFieldClass}
++                  value={providerAccountId}
++                  required
++                  disabled={mutation.isPending}
++                  onChange={(event) => {
++                    setProviderAccountId(event.currentTarget.value);
++                    setConfirmedPhoneNumber('');
++                  }}
++                >
++                  <option value="">{localize('com_whatsapp_select_provider_account')}</option>
++                  {accounts.map((account) => (
++                    <option key={account.accountId} value={account.accountId}>
++                      {account.label}
++                    </option>
++                  ))}
++                </select>
++              </label>
++              {selectedAccount && (
++                <>
++                  <label
++                    htmlFor={`confirmed-phone-${lineId}`}
++                    className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)"
++                  >
++                    {localize('com_whatsapp_confirmed_phone')}
++                    <input
++                      id={`confirmed-phone-${lineId}`}
++                      className={identityFieldClass}
++                      type="tel"
++                      inputMode="tel"
++                      autoComplete="off"
++                      value={confirmedPhoneNumber}
++                      required
++                      pattern="\+[1-9]\d{1,14}"
++                      maxLength={16}
++                      disabled={mutation.isPending}
++                      onChange={(event) => setConfirmedPhoneNumber(event.currentTarget.value)}
++                    />
++                  </label>
++                  <label
++                    htmlFor={`identity-reason-${lineId}`}
++                    className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)"
++                  >
++                    {localize('com_whatsapp_reason')}
++                    <textarea
++                      id={`identity-reason-${lineId}`}
++                      className={`${identityFieldClass} min-h-16 resize-y`}
++                      value={reason}
++                      required
++                      maxLength={2000}
++                      disabled={mutation.isPending}
++                      placeholder={localize('com_whatsapp_identity_reason_placeholder')}
++                      onChange={(event) => setReason(event.currentTarget.value)}
++                    />
++                  </label>
++                </>
++              )}
++            </>
++          )}
++          {mutation.isError && (
++            <p role="alert" className="text-sm text-(--cui-color-text-danger)">
++              {mutation.error.message}
++            </p>
++          )}
++          <div className="flex justify-end gap-2">
++            <Button
++              type="secondary"
++              label={localize('com_ui_cancel')}
++              disabled={mutation.isPending}
++              onClick={onClose}
++            />
++            <Button
++              type="primary"
++              label={submitLabel}
++              disabled={!canSubmit || mutation.isPending || accountsQuery.isError}
++            />
++          </div>
++        </form>
++      </Dialog.Content>
++    </Dialog>
++  );
++}
++
++const fieldClass =
++  'w-full rounded-md border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2 text-sm text-(--cui-color-text-default) outline-none focus-visible:border-(--cui-color-stroke-intense) disabled:cursor-not-allowed disabled:opacity-60';
++
++function CompanyLineRow({
++  line,
++  staffProfiles,
++  canManage,
++}: {
++  line: WhatsAppCompanyLineSummary;
++  staffProfiles: WhatsAppStaffProfile[];
++  canManage: boolean;
++}) {
++  const localize = useLocalize();
++  const queryClient = useQueryClient();
++  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
++  const [reason, setReason] = useState('');
++  const [feedback, setFeedback] = useState('');
++  const [identityDialogOpen, setIdentityDialogOpen] = useState(false);
++  const activeProfiles = staffProfiles.filter((profile) => profile.status === 'active');
++  const currentProfileId = line.assignedStaffProfileId ?? '';
++  const selectedValue = selectedProfileId ?? currentProfileId;
++  const isAssignmentAllowed = line.line.lifecycle === 'active';
++  const isPendingIdentity = line.line.lifecycle === 'pending_verification';
++  const isChanged = selectedValue !== currentProfileId;
++
++  const mutation = useMutation({
++    mutationFn: () =>
++      updateWhatsAppLineAssignmentFn({
++        data: {
++          lineId: line.line.lineId,
++          staffProfileId: selectedValue || null,
++          reason: reason.trim(),
++        },
++      }),
++    onSuccess: () => {
++      setReason('');
++      setSelectedProfileId(null);
++      setFeedback(localize('com_whatsapp_assignment_saved'));
++      queryClient.invalidateQueries({ queryKey: ['whatsappCompanyLines'] });
++      queryClient.invalidateQueries({ queryKey: ['whatsappStaffProfiles'] });
++    },
++    onError: (error: Error) => {
++      setFeedback(error.message);
++    },
++  });
++
++  const saveAssignment = () => {
++    setFeedback('');
++    if (!canManage || !isAssignmentAllowed || !isChanged || !reason.trim()) return;
++    mutation.mutate();
++  };
++
++  const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
++    event.preventDefault();
++    saveAssignment();
++  };
++
++  let assignmentButtonLabel = localize('com_whatsapp_unassign');
++  if (mutation.isPending) {
++    assignmentButtonLabel = localize('com_ui_loading');
++  } else if (selectedValue) {
++    assignmentButtonLabel = localize('com_whatsapp_save_assignment');
++  }
++
++  const phoneNumber = line.line.phoneIdentity?.e164PhoneNumber;
++  const currentProfile = staffProfiles.find(
++    (profile) => profile.staffProfileId === currentProfileId,
++  );
++
++  return (
++    <tr className="border-b border-(--cui-color-stroke-default) align-top last:border-b-0">
++      <td className="min-w-52 px-4 py-3">
++        <div className="font-medium text-(--cui-color-text-default)">
++          {line.displayName ?? localize('com_whatsapp_line_unnamed')}
++        </div>
++        <div className="mt-1 font-mono text-xs text-(--cui-color-text-muted)">
++          {phoneNumber ?? localize('com_whatsapp_phone_unverified')}
++        </div>
++        <div className="mt-1 text-xs text-(--cui-color-text-muted)">
++          {localize('com_whatsapp_generation', { generation: line.line.identityGeneration })}
++        </div>
++      </td>
++      <td className="px-4 py-3">
++        <span
++          className={cn(
++            'inline-flex rounded-full px-2.5 py-1 text-xs font-medium',
++            lifecycleClass(line.line.lifecycle),
++          )}
++        >
++          {localize(lifecycleLabelKeys[line.line.lifecycle])}
++        </span>
++      </td>
++      <td className="min-w-64 px-4 py-3">
++        {isPendingIdentity && canManage && (
++          <Button
++            type="secondary"
++            label={localize('com_whatsapp_confirm_identity')}
++            onClick={() => setIdentityDialogOpen(true)}
++          />
++        )}
++        {isPendingIdentity && !canManage && (
++          <span className="text-sm text-(--cui-color-text-muted)">
++            {localize('com_whatsapp_read_only')}
++          </span>
++        )}
++        {!isPendingIdentity && (
++          <span className="text-sm text-(--cui-color-text-muted)">
++            {localize('com_whatsapp_identity_confirmed')}
++          </span>
++        )}
++        <CompanyLineIdentityDialog
++          open={identityDialogOpen}
++          lineId={line.line.lineId}
++          onClose={() => setIdentityDialogOpen(false)}
++        />
++      </td>
++      <td className="min-w-44 px-4 py-3">
++        <div className="font-medium text-(--cui-color-text-default)">
++          {line.assignedStaffDisplayName ?? localize('com_whatsapp_unassigned')}
++        </div>
++        {line.assignedStaffProfileId && (
++          <div className="mt-1 font-mono text-xs text-(--cui-color-text-muted)">
++            {currentProfile?.platformUserId ?? localize('com_whatsapp_staff_unlinked')}
++          </div>
++        )}
++      </td>
++      <td className="min-w-80 px-4 py-3">
++        {!canManage && (
++          <span className="text-sm text-(--cui-color-text-muted)">
++            {localize('com_whatsapp_read_only')}
++          </span>
++        )}
++        {canManage && !isAssignmentAllowed && (
++          <span className="text-sm text-(--cui-color-text-muted)">
++            {localize('com_whatsapp_assignment_active_only')}
++          </span>
++        )}
++        {canManage && isAssignmentAllowed && (
++          <form onSubmit={handleSubmit} className="flex min-w-72 flex-col gap-2">
++            <label className="sr-only" htmlFor={`staff-${line.line.lineId}`}>
++              {localize('com_whatsapp_assign_to')}
++            </label>
++            <select
++              id={`staff-${line.line.lineId}`}
++              className={fieldClass}
++              value={selectedValue}
++              disabled={mutation.isPending}
++              onChange={(event) => {
++                setSelectedProfileId(event.currentTarget.value);
++                setFeedback('');
++              }}
++            >
++              <option value="">{localize('com_whatsapp_unassigned')}</option>
++              {currentProfile && currentProfile.status !== 'active' && (
++                <option value={currentProfile.staffProfileId}>
++                  {currentProfile.displayName} — {localize('com_whatsapp_lifecycle_inactive')}
++                </option>
++              )}
++              {activeProfiles.map((profile) => (
++                <option key={profile.staffProfileId} value={profile.staffProfileId}>
++                  {profile.displayName}
++                </option>
++              ))}
++            </select>
++            <label className="sr-only" htmlFor={`reason-${line.line.lineId}`}>
++              {localize('com_whatsapp_reason')}
++            </label>
++            <textarea
++              id={`reason-${line.line.lineId}`}
++              className={cn(fieldClass, 'min-h-16 resize-y')}
++              value={reason}
++              maxLength={2000}
++              required
++              disabled={mutation.isPending}
++              placeholder={localize('com_whatsapp_reason_placeholder')}
++              onChange={(event) => {
++                setReason(event.currentTarget.value);
++                setFeedback('');
++              }}
++            />
++            <Button
++              type="primary"
++              label={assignmentButtonLabel}
++              disabled={!isChanged || !reason.trim() || mutation.isPending}
++            />
++            {feedback && (
++              <p
++                role={mutation.isError ? 'alert' : 'status'}
++                className="text-xs text-(--cui-color-text-muted)"
++              >
++                {feedback}
++              </p>
++            )}
++          </form>
++        )}
++      </td>
++    </tr>
++  );
++}
++
++export function WhatsAppPage() {
++  const localize = useLocalize();
++  const { hasCapability } = useCapabilities();
++  const queryClient = useQueryClient();
++  const [editingProfile, setEditingProfile] = useState<WhatsAppStaffProfile | null>(null);
++  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
++  const [createLineDialogOpen, setCreateLineDialogOpen] = useState(false);
++  const [lineDisplayName, setLineDisplayName] = useState('');
++  const [lineCreationReason, setLineCreationReason] = useState('');
++  const canManage = hasCapability(SystemCapabilities.MANAGE_USERS);
++  const linesQuery = useQuery(whatsappCompanyLinesQueryOptions);
++  const staffQuery = useQuery(whatsappStaffProfilesQueryOptions);
++  const createLineMutation = useMutation({
++    mutationFn: () =>
++      createWhatsAppCompanyLineFn({
++        data: {
++          displayName: lineDisplayName.trim() || undefined,
++          reason: lineCreationReason.trim(),
++        },
++      }),
++    onSuccess: async () => {
++      await queryClient.invalidateQueries({ queryKey: ['whatsappCompanyLines'] });
++      setLineDisplayName('');
++      setLineCreationReason('');
++      setCreateLineDialogOpen(false);
++    },
++  });
++
++  const assignmentCounts = useMemo(() => {
++    const counts = new Map<string, number>();
++    for (const line of linesQuery.data ?? []) {
++      if (line.assignedStaffProfileId) {
++        counts.set(line.assignedStaffProfileId, (counts.get(line.assignedStaffProfileId) ?? 0) + 1);
++      }
++    }
++    return counts;
++  }, [linesQuery.data]);
++
++  const refresh = async () => {
++    await Promise.all([linesQuery.refetch(), staffQuery.refetch()]);
++  };
++
++  const openNewProfile = () => {
++    setEditingProfile(null);
++    setProfileDialogOpen(true);
++  };
++
++  return (
++    <main className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-4">
++      <section aria-labelledby="whatsapp-lines-title" className="flex flex-col gap-4">
++        <div className="flex flex-wrap items-start justify-between gap-3">
++          <div className="max-w-3xl">
++            <h2
++              id="whatsapp-lines-title"
++              className="text-lg font-semibold text-(--cui-color-title-default)"
++            >
++              {localize('com_whatsapp_lines_heading')}
++            </h2>
++            <p className="mt-1 text-sm text-(--cui-color-text-muted)">
++              {localize('com_whatsapp_lines_description')}
++            </p>
++          </div>
++          <div className="flex gap-2">
++            {canManage && (
++              <Button
++                type="primary"
++                label={localize('com_whatsapp_create_line')}
++                onClick={() => setCreateLineDialogOpen(true)}
++              />
++            )}
++            <Button
++              type="secondary"
++              label={localize('com_whatsapp_refresh')}
++              onClick={refresh}
++              disabled={linesQuery.isFetching || staffQuery.isFetching}
++            />
++          </div>
++        </div>
++
++        {linesQuery.isLoading && <LoadingState />}
++        {linesQuery.isError && (
++          <div
++            role="alert"
++            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-(--cui-color-accent-danger) bg-(--cui-color-background-secondary) px-4 py-3 text-sm text-(--cui-color-text-danger)"
++          >
++            <span>
++              {localize('com_whatsapp_lines_load_failed', { error: linesQuery.error.message })}
++            </span>
++            <Button
++              type="secondary"
++              label={localize('com_ui_retry')}
++              onClick={() => void linesQuery.refetch()}
++            />
++          </div>
++        )}
++        {!linesQuery.isLoading && !linesQuery.isError && linesQuery.data?.length === 0 && (
++          <EmptyState
++            message={localize('com_whatsapp_lines_empty')}
++            className="rounded-lg border border-dashed border-(--cui-color-stroke-default) px-4 py-10 text-center text-sm text-(--cui-color-text-muted)"
++          />
++        )}
++        {!linesQuery.isLoading && !linesQuery.isError && (linesQuery.data?.length ?? 0) > 0 && (
++          <div
++            className="overflow-x-auto rounded-lg border border-(--cui-color-stroke-default)"
++            role="region"
++            aria-label={localize('com_whatsapp_lines_heading')}
++          >
++            <table className="w-full min-w-225 text-left text-sm">
++              <caption className="sr-only">{localize('com_whatsapp_lines_heading')}</caption>
++              <thead>
++                <tr className="border-b border-(--cui-color-stroke-default) bg-(--cui-color-background-muted)">
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_line')}
++                  </th>
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_lifecycle')}
++                  </th>
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_identity')}
++                  </th>
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_assigned_user')}
++                  </th>
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_assignment')}
++                  </th>
++                </tr>
++              </thead>
++              <tbody>
++                {linesQuery.data?.map((line) => (
++                  <CompanyLineRow
++                    key={`${line.line.lineId}:${line.line.identityGeneration}`}
++                    line={line}
++                    staffProfiles={staffQuery.data ?? []}
++                    canManage={canManage && !staffQuery.isError}
++                  />
++                ))}
++              </tbody>
++            </table>
++          </div>
++        )}
++        {staffQuery.isError && (
++          <div
++            role="alert"
++            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-(--cui-color-accent-danger) bg-(--cui-color-background-secondary) px-4 py-3 text-sm text-(--cui-color-text-danger)"
++          >
++            <span>
++              {localize('com_whatsapp_staff_load_failed', { error: staffQuery.error.message })}
++            </span>
++            <Button
++              type="secondary"
++              label={localize('com_ui_retry')}
++              onClick={() => void staffQuery.refetch()}
++            />
++          </div>
++        )}
++      </section>
++
++      <section aria-labelledby="whatsapp-staff-title" className="flex flex-col gap-4">
++        <div className="flex flex-wrap items-start justify-between gap-3">
++          <div>
++            <h2
++              id="whatsapp-staff-title"
++              className="text-lg font-semibold text-(--cui-color-title-default)"
++            >
++              {localize('com_whatsapp_staff_heading')}
++            </h2>
++            <p className="mt-1 text-sm text-(--cui-color-text-muted)">
++              {localize('com_whatsapp_staff_description')}
++            </p>
++          </div>
++          {canManage && (
++            <Button
++              type="primary"
++              label={localize('com_whatsapp_add_staff')}
++              onClick={openNewProfile}
++            />
++          )}
++        </div>
++
++        {!canManage && (
++          <p className="rounded-md bg-(--cui-color-background-secondary) px-3 py-2 text-sm text-(--cui-color-text-muted)">
++            {localize('com_whatsapp_read_only')}
++          </p>
++        )}
++
++        {staffQuery.isLoading && <LoadingState />}
++        {!staffQuery.isLoading && !staffQuery.isError && staffQuery.data?.length === 0 && (
++          <EmptyState
++            message={localize('com_whatsapp_staff_empty')}
++            className="rounded-lg border border-dashed border-(--cui-color-stroke-default) px-4 py-10 text-center text-sm text-(--cui-color-text-muted)"
++          />
++        )}
++        {!staffQuery.isLoading && !staffQuery.isError && (staffQuery.data?.length ?? 0) > 0 && (
++          <div
++            className="overflow-x-auto rounded-lg border border-(--cui-color-stroke-default)"
++            role="region"
++            aria-label={localize('com_whatsapp_staff_heading')}
++          >
++            <table className="w-full text-left text-sm">
++              <caption className="sr-only">{localize('com_whatsapp_staff_heading')}</caption>
++              <thead>
++                <tr className="border-b border-(--cui-color-stroke-default) bg-(--cui-color-background-muted)">
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_staff_member')}
++                  </th>
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_platform_user')}
++                  </th>
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_status')}
++                  </th>
++                  <th scope="col" className="px-4 py-2.5 font-medium text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_assigned_lines')}
++                  </th>
++                  {canManage && (
++                    <th scope="col" className="px-4 py-2.5">
++                      <span className="sr-only">{localize('com_ui_actions')}</span>
++                    </th>
++                  )}
++                </tr>
++              </thead>
++              <tbody>
++                {staffQuery.data?.map((profile) => (
++                  <tr
++                    key={profile.staffProfileId}
++                    className="border-b border-(--cui-color-stroke-default) last:border-b-0"
++                  >
++                    <td className="px-4 py-3 font-medium text-(--cui-color-text-default)">
++                      {profile.displayName}
++                    </td>
++                    <td className="px-4 py-3 font-mono text-xs text-(--cui-color-text-muted)">
++                      {profile.platformUserId ?? localize('com_whatsapp_staff_unlinked')}
++                    </td>
++                    <td className="px-4 py-3 text-(--cui-color-text-default)">
++                      {localize(
++                        profile.status === 'active'
++                          ? 'com_whatsapp_lifecycle_active'
++                          : 'com_whatsapp_lifecycle_inactive',
++                      )}
++                    </td>
++                    <td className="px-4 py-3 text-(--cui-color-text-default)">
++                      {assignmentCounts.get(profile.staffProfileId) ?? 0}
++                    </td>
++                    {canManage && (
++                      <td className="px-4 py-3 text-right">
++                        <Button
++                          type="secondary"
++                          label={localize('com_ui_edit')}
++                          onClick={() => {
++                            setEditingProfile(profile);
++                            setProfileDialogOpen(true);
++                          }}
++                        />
++                      </td>
++                    )}
++                  </tr>
++                ))}
++              </tbody>
++            </table>
++          </div>
++        )}
++      </section>
++
++      <div className="flex items-start gap-2 border-t border-(--cui-color-stroke-default) pt-4 text-sm text-(--cui-color-text-muted)">
++        <Icon name="information" size="sm" />
++        <p>{localize('com_whatsapp_company_data_notice')}</p>
++      </div>
++
++      <StaffProfileDialog
++        open={profileDialogOpen}
++        profile={editingProfile}
++        onClose={() => setProfileDialogOpen(false)}
++        onSaved={async () => {
++          await queryClient.invalidateQueries({ queryKey: ['whatsappStaffProfiles'] });
++          await queryClient.invalidateQueries({ queryKey: ['whatsappCompanyLines'] });
++        }}
++      />
++      <Dialog
++        open={createLineDialogOpen}
++        onOpenChange={(nextOpen) => {
++          if (!nextOpen && !createLineMutation.isPending) setCreateLineDialogOpen(false);
++        }}
++      >
++        <Dialog.Content
++          title={localize('com_whatsapp_create_line_title')}
++          showClose={!createLineMutation.isPending}
++          onClose={() => setCreateLineDialogOpen(false)}
++          className="modal-frost max-w-2xl!"
++        >
++          <form
++            onSubmit={(event) => {
++              event.preventDefault();
++              if (lineCreationReason.trim() && !createLineMutation.isPending) {
++                createLineMutation.mutate();
++              }
++            }}
++            className="flex flex-col gap-4"
++          >
++            <p className="text-sm text-(--cui-color-text-muted)">
++              {localize('com_whatsapp_create_line_description')}
++            </p>
++            <label className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)">
++              {localize('com_whatsapp_line_display_name')}
++              <input
++                className={fieldClass}
++                value={lineDisplayName}
++                maxLength={200}
++                disabled={createLineMutation.isPending}
++                onChange={(event) => setLineDisplayName(event.currentTarget.value)}
++              />
++            </label>
++            <label className="flex flex-col gap-1.5 text-sm font-medium text-(--cui-color-text-default)">
++              {localize('com_whatsapp_reason')}
++              <textarea
++                className={`${fieldClass} min-h-16 resize-y`}
++                value={lineCreationReason}
++                required
++                maxLength={2000}
++                disabled={createLineMutation.isPending}
++                placeholder={localize('com_whatsapp_reason_placeholder')}
++                onChange={(event) => setLineCreationReason(event.currentTarget.value)}
++              />
++            </label>
++            {createLineMutation.isError && (
++              <p role="alert" className="text-sm text-(--cui-color-text-danger)">
++                {createLineMutation.error.message}
++              </p>
++            )}
++            <div className="flex justify-end gap-2">
++              <Button
++                type="secondary"
++                label={localize('com_ui_cancel')}
++                disabled={createLineMutation.isPending}
++                onClick={() => setCreateLineDialogOpen(false)}
++              />
++              <Button
++                type="primary"
++                label={localize('com_whatsapp_create_line')}
++                disabled={!lineCreationReason.trim() || createLineMutation.isPending}
++              />
++            </div>
++          </form>
++        </Dialog.Content>
++      </Dialog>
++    </main>
++  );
++}
+diff --git a/src/components/whatsapp/index.ts b/src/components/whatsapp/index.ts
+new file mode 100644
+index 0000000..d93d65e
+--- /dev/null
++++ b/src/components/whatsapp/index.ts
+@@ -0,0 +1 @@
++export { WhatsAppPage } from './WhatsAppPage';
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+index 8a8cb05..449a3f9 100644
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -43,6 +43,7 @@
+   "com_nav_users": "Users",
+   "com_nav_groups": "Groups",
+   "com_nav_access": "Access",
++  "com_nav_whatsapp": "WhatsApp",
+   "com_nav_configuration": "Configuration",
+   "com_nav_all_configuration": "All configuration",
+   "com_nav_help": "Help",
+@@ -1224,5 +1225,69 @@
+   "com_kv_type_number": "123",
+   "com_kv_type_boolean": "T/F",
+   "com_kv_type_json": "{ }",
++  "com_whatsapp_title": "WhatsApp company lines",
++  "com_whatsapp_refresh": "Refresh",
++  "com_whatsapp_create_line": "Register line",
++  "com_whatsapp_create_line_title": "Register a company line",
++  "com_whatsapp_create_line_description": "Create a pending company-owned line. Verify the connected WhatsApp account before assigning or associating its data.",
++  "com_whatsapp_line_display_name": "Line label (optional)",
++  "com_whatsapp_lines_heading": "Company WhatsApp lines",
++  "com_whatsapp_lines_description": "Review verified phone identities, lifecycle, and the staff profile responsible for each company line.",
++  "com_whatsapp_lines_empty": "No company lines are registered. A pending company line is required before a provider account identity can be confirmed.",
++  "com_whatsapp_lines_load_failed": "Company lines could not be loaded: {{error}}",
++  "com_whatsapp_line": "Company line",
++  "com_whatsapp_line_unnamed": "WhatsApp line",
++  "com_whatsapp_phone_unverified": "Phone identity not verified",
++  "com_whatsapp_identity": "Provider identity",
++  "com_whatsapp_identity_confirmed": "Verified",
++  "com_whatsapp_confirm_identity": "Confirm identity",
++  "com_whatsapp_confirm_identity_title": "Verify WhatsApp account",
++  "com_whatsapp_identity_confirmation_description": "Select the connected account first, then enter the phone number shown in WhatsApp. The server checks it against the selected account before saving.",
++  "com_whatsapp_provider_account": "Connected WhatsApp account",
++  "com_whatsapp_select_provider_account": "Select an account",
++  "com_whatsapp_provider_accounts_load_failed": "Connected WhatsApp accounts could not be loaded.",
++  "com_whatsapp_no_provider_accounts": "No connected WhatsApp accounts are available.",
++  "com_whatsapp_confirmed_phone": "Phone number shown in WhatsApp (E.164)",
++  "com_whatsapp_identity_reason_placeholder": "Explain why this number is being assigned to the company line.",
++  "com_whatsapp_generation": "Identity generation {{generation}}",
++  "com_whatsapp_lifecycle": "Lifecycle",
++  "com_whatsapp_lifecycle_active": "Active",
++  "com_whatsapp_lifecycle_disconnected": "Disconnected",
++  "com_whatsapp_lifecycle_pending": "Pending verification",
++  "com_whatsapp_lifecycle_retired": "Retired",
++  "com_whatsapp_lifecycle_inactive": "Inactive",
++  "com_whatsapp_assigned_user": "Assigned staff",
++  "com_whatsapp_unassigned": "Unassigned",
++  "com_whatsapp_staff_unlinked": "No platform user linked",
++  "com_whatsapp_assignment": "Assignment management",
++  "com_whatsapp_assignment_active_only": "Only active lines can be assigned.",
++  "com_whatsapp_assign_to": "Assign to staff profile",
++  "com_whatsapp_save_assignment": "Save assignment",
++  "com_whatsapp_unassign": "Unassign line",
++  "com_whatsapp_assignment_saved": "Assignment updated and recorded.",
++  "com_whatsapp_read_only": "You can view this data, but your role cannot change assignments or staff profiles.",
++  "com_whatsapp_reason": "Audit reason (required)",
++  "com_whatsapp_reason_placeholder": "Explain why this assignment or profile changed",
++  "com_whatsapp_staff_heading": "Staff directory",
++  "com_whatsapp_staff_description": "Directory profiles link company-line assignments to eligible platform users.",
++  "com_whatsapp_staff_empty": "No staff profiles are registered yet.",
++  "com_whatsapp_staff_load_failed": "Staff profiles could not be loaded: {{error}}",
++  "com_whatsapp_add_staff": "Add staff profile",
++  "com_whatsapp_edit_staff": "Edit staff profile",
++  "com_whatsapp_staff_member": "Staff profile",
++  "com_whatsapp_platform_user": "Platform user",
++  "com_whatsapp_platform_user_search": "Search eligible platform users",
++  "com_whatsapp_select_platform_user": "Select a platform user",
++  "com_whatsapp_current_platform_user": "Current linked user: {{userId}}",
++  "com_whatsapp_platform_users_load_failed": "Eligible platform users could not be loaded: {{error}}",
++  "com_whatsapp_platform_user_required": "Select an eligible platform user.",
++  "com_whatsapp_staff_name": "Display name",
++  "com_whatsapp_staff_name_required": "Enter a staff profile display name.",
++  "com_whatsapp_status": "Status",
++  "com_whatsapp_assigned_lines": "Assigned lines",
++  "com_whatsapp_reason_required": "An audit reason is required.",
++  "com_whatsapp_profile_id_unavailable": "A staff profile identifier could not be generated. No change was saved.",
++  "com_whatsapp_deactivation_notice": "Deactivating this profile also unassigns its company lines. The change is audited; company line history is retained.",
++  "com_whatsapp_company_data_notice": "Changing an assignment only changes its responsible staff profile. Unassigned lines and their existing WhatsApp history remain company-owned data; this page does not delete line history.",
+   "com_a11y_logo_alt": "LibreChat logo"
+ }
+diff --git a/src/routeTree.gen.ts b/src/routeTree.gen.ts
+index 5a00389..a3b8491 100644
+--- a/src/routeTree.gen.ts
++++ b/src/routeTree.gen.ts
+@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
+ import { Route as LoginRouteImport } from './routes/login'
+ import { Route as AppRouteImport } from './routes/_app'
+ import { Route as AppIndexRouteImport } from './routes/_app/index'
++import { Route as AppWhatsappRouteImport } from './routes/_app/whatsapp'
+ import { Route as AppUsersRouteImport } from './routes/_app/users'
+ import { Route as AppHelpRouteImport } from './routes/_app/help'
+ import { Route as AppGrantsRouteImport } from './routes/_app/grants'
+@@ -33,6 +34,11 @@ const AppIndexRoute = AppIndexRouteImport.update({
+   path: '/',
+   getParentRoute: () => AppRoute,
+ } as any)
++const AppWhatsappRoute = AppWhatsappRouteImport.update({
++  id: '/whatsapp',
++  path: '/whatsapp',
++  getParentRoute: () => AppRoute,
++} as any)
+ const AppUsersRoute = AppUsersRouteImport.update({
+   id: '/users',
+   path: '/users',
+@@ -71,6 +77,7 @@ export interface FileRoutesByFullPath {
+   '/grants': typeof AppGrantsRoute
+   '/help': typeof AppHelpRoute
+   '/users': typeof AppUsersRoute
++  '/whatsapp': typeof AppWhatsappRoute
+   '/auth/openid/callback': typeof AuthOpenidCallbackRoute
+   '/configuration/': typeof AppConfigurationIndexRoute
+ }
+@@ -80,6 +87,7 @@ export interface FileRoutesByTo {
+   '/grants': typeof AppGrantsRoute
+   '/help': typeof AppHelpRoute
+   '/users': typeof AppUsersRoute
++  '/whatsapp': typeof AppWhatsappRoute
+   '/': typeof AppIndexRoute
+   '/auth/openid/callback': typeof AuthOpenidCallbackRoute
+   '/configuration': typeof AppConfigurationIndexRoute
+@@ -92,6 +100,7 @@ export interface FileRoutesById {
+   '/_app/grants': typeof AppGrantsRoute
+   '/_app/help': typeof AppHelpRoute
+   '/_app/users': typeof AppUsersRoute
++  '/_app/whatsapp': typeof AppWhatsappRoute
+   '/_app/': typeof AppIndexRoute
+   '/auth/openid/callback': typeof AuthOpenidCallbackRoute
+   '/_app/configuration/': typeof AppConfigurationIndexRoute
+@@ -105,6 +114,7 @@ export interface FileRouteTypes {
+     | '/grants'
+     | '/help'
+     | '/users'
++    | '/whatsapp'
+     | '/auth/openid/callback'
+     | '/configuration/'
+   fileRoutesByTo: FileRoutesByTo
+@@ -114,6 +124,7 @@ export interface FileRouteTypes {
+     | '/grants'
+     | '/help'
+     | '/users'
++    | '/whatsapp'
+     | '/'
+     | '/auth/openid/callback'
+     | '/configuration'
+@@ -125,6 +136,7 @@ export interface FileRouteTypes {
+     | '/_app/grants'
+     | '/_app/help'
+     | '/_app/users'
++    | '/_app/whatsapp'
+     | '/_app/'
+     | '/auth/openid/callback'
+     | '/_app/configuration/'
+@@ -159,6 +171,13 @@ declare module '@tanstack/react-router' {
+       preLoaderRoute: typeof AppIndexRouteImport
+       parentRoute: typeof AppRoute
+     }
++    '/_app/whatsapp': {
++      id: '/_app/whatsapp'
++      path: '/whatsapp'
++      fullPath: '/whatsapp'
++      preLoaderRoute: typeof AppWhatsappRouteImport
++      parentRoute: typeof AppRoute
++    }
+     '/_app/users': {
+       id: '/_app/users'
+       path: '/users'
+@@ -209,6 +228,7 @@ interface AppRouteChildren {
+   AppGrantsRoute: typeof AppGrantsRoute
+   AppHelpRoute: typeof AppHelpRoute
+   AppUsersRoute: typeof AppUsersRoute
++  AppWhatsappRoute: typeof AppWhatsappRoute
+   AppIndexRoute: typeof AppIndexRoute
+   AppConfigurationIndexRoute: typeof AppConfigurationIndexRoute
+ }
+@@ -218,6 +238,7 @@ const AppRouteChildren: AppRouteChildren = {
+   AppGrantsRoute: AppGrantsRoute,
+   AppHelpRoute: AppHelpRoute,
+   AppUsersRoute: AppUsersRoute,
++  AppWhatsappRoute: AppWhatsappRoute,
+   AppIndexRoute: AppIndexRoute,
+   AppConfigurationIndexRoute: AppConfigurationIndexRoute,
+ }
+diff --git a/src/routes/_app.tsx b/src/routes/_app.tsx
+index 4eeb042..4b8358c 100644
+--- a/src/routes/_app.tsx
++++ b/src/routes/_app.tsx
+@@ -16,3 +16,4 @@ const ROUTE_TITLE_KEYS: Record<string, string> = {
+   '/users': 'com_users_title',
+   '/access': 'com_access_title',
++  '/whatsapp': 'com_whatsapp_title',
+   '/grants': 'com_grants_title',
+@@ -20,4 +21,3 @@
+ };
+-
+-
++
+ export const Route = createFileRoute('/_app')({
+diff --git a/src/routes/_app/whatsapp.tsx b/src/routes/_app/whatsapp.tsx
+new file mode 100644
+index 0000000..ea86534
+--- /dev/null
++++ b/src/routes/_app/whatsapp.tsx
+@@ -0,0 +1,19 @@
++import { createFileRoute } from '@tanstack/react-router';
++import { WhatsAppPage } from '@/components/whatsapp';
++import { AccessDenied, PermissionsUnavailable } from '@/components/shared';
++import { SystemCapabilities } from '@/constants';
++import { useCapabilities } from '@/hooks';
++
++export const Route = createFileRoute('/_app/whatsapp')({
++  component: WhatsAppRoute,
++});
++
++function WhatsAppRoute() {
++  const { hasCapability, isLoading, isError } = useCapabilities();
++
++  if (isLoading) return null;
++  if (isError) return <PermissionsUnavailable />;
++  if (!hasCapability(SystemCapabilities.READ_USERS)) return <AccessDenied />;
++
++  return <WhatsAppPage />;
++}
+diff --git a/src/server/index.ts b/src/server/index.ts
+index 25f28eb..454739d 100644
+--- a/src/server/index.ts
++++ b/src/server/index.ts
+@@ -5,3 +5,4 @@ export * from './groups';
+ export * from './roles';
+ export * from './scopes';
+ export * from './users';
++export * from './whatsappCompanyLines';
+diff --git a/src/server/whatsappCompanyLines.test.ts b/src/server/whatsappCompanyLines.test.ts
+new file mode 100644
+index 0000000..528d839
+--- /dev/null
++++ b/src/server/whatsappCompanyLines.test.ts
+@@ -0,0 +1,307 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const apiMock = vi.hoisted(() => ({ apiFetch: vi.fn() }));
++
++vi.mock('./utils/api', () => ({ apiFetch: apiMock.apiFetch }));
++vi.mock('@tanstack/react-query', () => ({ queryOptions: (options: unknown) => options }));
++vi.mock('@tanstack/react-start', () => ({
++  createServerFn: () => ({
++    handler: (handler: (input?: { data: unknown }) => unknown) => handler,
++    inputValidator: (validator: { parse: (value: unknown) => unknown }) => ({
++      handler:
++        (handler: (input: { data: unknown }) => unknown) => async (input: { data: unknown }) =>
++          handler({ data: validator.parse(input.data) }),
++    }),
++  }),
++}));
++
++import {
++  confirmWhatsAppLineIdentityFn,
++  createWhatsAppCompanyLineFn,
++  getWhatsAppCompanyLinesFn,
++  getWhatsAppStaffProfilesFn,
++  getWhatsAppProviderAccountsFn,
++  saveWhatsAppStaffProfileFn,
++  searchWhatsAppPlatformUsersFn,
++  updateWhatsAppLineAssignmentFn,
++} from './whatsappCompanyLines';
++import { apiFetch } from './utils/api';
++
++const lineId = 'b69d1f6e-407d-49e4-aec0-092ff589f3d8';
++const staffProfileId = '352eb321-0316-49cb-8c4e-f03c2417ea35';
++const auditId = '291278a7-fb89-4961-ae28-2883d14c2788';
++const providerAccountId = 'fa33d87a-ff81-445a-95ba-4e3af2b3a989';
++
++function jsonResponse(body: unknown, status = 200): Response {
++  return new Response(JSON.stringify(body), {
++    status,
++    headers: { 'Content-Type': 'application/json' },
++  });
++}
++
++describe('WhatsApp company-line admin API functions', () => {
++  beforeEach(() => {
++    vi.clearAllMocks();
++  });
++
++  it('loads line summaries and keeps unverified identities distinct from verified phones', async () => {
++    const summaries = [
++      {
++        line: {
++          lineId,
++          tenantId: 'tenant-a',
++          identityGeneration: 1,
++          lifecycle: 'active',
++          phoneIdentity: {
++            e164PhoneNumber: '+60123456789',
++            evidence: { verificationStatus: 'verified' },
++          },
++        },
++        createdByUserId: 'admin-user',
++        createdAt: '2026-10-01T00:00:00.000Z',
++        assignedStaffProfileId: null,
++        assignedStaffDisplayName: null,
++      },
++      {
++        line: {
++          lineId: '3db42a2d-76ca-417f-8641-6e202aa4f9f8',
++          tenantId: 'tenant-a',
++          identityGeneration: 1,
++          lifecycle: 'pending_verification',
++        },
++        createdByUserId: 'admin-user',
++        createdAt: '2026-10-02T00:00:00.000Z',
++        assignedStaffProfileId: null,
++        assignedStaffDisplayName: null,
++      },
++    ];
++    vi.mocked(apiFetch).mockResolvedValueOnce(jsonResponse(summaries));
++
++    await expect(getWhatsAppCompanyLinesFn()).resolves.toEqual(summaries);
++    expect(apiFetch).toHaveBeenCalledWith('/api/admin/whatsapp-company-lines/lines');
++  });
++
++  it('loads staff directory profiles from the tenant-scoped endpoint', async () => {
++    const profiles = [
++      {
++        staffProfileId,
++        tenantId: 'tenant-a',
++        displayName: 'Operations',
++        platformUserId: 'platform-user-7',
++        status: 'active',
++      },
++    ];
++    vi.mocked(apiFetch).mockResolvedValueOnce(jsonResponse(profiles));
++
++    await expect(getWhatsAppStaffProfilesFn()).resolves.toEqual(profiles);
++    expect(apiFetch).toHaveBeenCalledWith('/api/admin/whatsapp-company-lines/staff');
++  });
++
++  it('creates a pending company line with an audit reason before identity confirmation', async () => {
++    const created = {
++      line: {
++        lineId,
++        tenantId: 'tenant-a',
++        identityGeneration: 1,
++        lifecycle: 'pending_verification',
++        createdByUserId: 'admin-user',
++        createdAt: '2026-10-02T00:00:00.000Z',
++        assignedStaffProfileId: null,
++        assignedStaffDisplayName: null,
++      },
++      auditId,
++    };
++    vi.mocked(apiFetch).mockResolvedValueOnce(jsonResponse(created, 201));
++
++    await expect(
++      createWhatsAppCompanyLineFn({
++        data: { displayName: 'Operations', reason: 'Register a company number' },
++      }),
++    ).resolves.toEqual(created);
++    expect(apiFetch).toHaveBeenCalledWith(
++      '/api/admin/whatsapp-company-lines/lines',
++      expect.objectContaining({
++        method: 'POST',
++        body: JSON.stringify({ displayName: 'Operations', reason: 'Register a company number' }),
++      }),
++    );
++  });
++
++  it('lists only provider account identifiers and labels', async () => {
++    const accountList = {
++      accounts: [{ accountId: providerAccountId, label: 'Operations WhatsApp' }],
++    };
++    vi.mocked(apiFetch).mockResolvedValueOnce(jsonResponse(accountList));
++
++    await expect(getWhatsAppProviderAccountsFn()).resolves.toEqual(accountList);
++    expect(apiFetch).toHaveBeenCalledWith('/api/admin/whatsapp-company-lines/provider-accounts');
++
++    vi.mocked(apiFetch).mockResolvedValueOnce(
++      jsonResponse({
++        accounts: [
++          {
++            accountId: providerAccountId,
++            label: 'Operations WhatsApp',
++            phoneNumber: '+60123456789',
++          },
++        ],
++      }),
++    );
++    await expect(getWhatsAppProviderAccountsFn()).rejects.toThrow();
++  });
++
++  it('posts the explicitly selected provider account id with the identity confirmation', async () => {
++    vi.mocked(apiFetch).mockResolvedValueOnce(jsonResponse({ line: {}, auditId }));
++
++    await expect(
++      confirmWhatsAppLineIdentityFn({
++        data: {
++          lineId,
++          providerAccountId,
++          confirmedPhoneNumber: '+60123456789',
++          reason: 'Confirm the assigned company phone line',
++        },
++      }),
++    ).resolves.toEqual({ auditId });
++
++    expect(apiFetch).toHaveBeenCalledWith(
++      `/api/admin/whatsapp-company-lines/lines/${lineId}/identity/confirm`,
++      expect.objectContaining({
++        method: 'POST',
++        body: JSON.stringify({
++          providerAccountId,
++          confirmedPhoneNumber: '+60123456789',
++          reason: 'Confirm the assigned company phone line',
++        }),
++      }),
++    );
++  });
++
++  it('does not accept a phone identity without verified provider evidence', async () => {
++    vi.mocked(apiFetch).mockResolvedValueOnce(
++      jsonResponse([
++        {
++          line: {
++            lineId,
++            tenantId: 'tenant-a',
++            identityGeneration: 1,
++            lifecycle: 'active',
++            phoneIdentity: {
++              e164PhoneNumber: '+60164154938',
++              evidence: { verificationStatus: 'unverified' },
++            },
++          },
++          createdByUserId: 'admin-user',
++          createdAt: '2026-10-02T00:00:00.000Z',
++          assignedStaffProfileId: null,
++          assignedStaffDisplayName: null,
++        },
++      ]),
++    );
++
++    await expect(getWhatsAppCompanyLinesFn()).rejects.toThrow();
++  });
++
++  it('encodes the platform-user search and requests a bounded page', async () => {
++    const result = { users: [], offset: 0, limit: 50, hasMore: false };
++    vi.mocked(apiFetch).mockResolvedValueOnce(jsonResponse(result));
++
++    await expect(
++      searchWhatsAppPlatformUsersFn({ data: { search: 'sales & ops' } }),
++    ).resolves.toEqual(result);
++    expect(apiFetch).toHaveBeenCalledWith(
++      '/api/admin/whatsapp-company-lines/users?offset=0&limit=50&search=sales+%26+ops',
++    );
++  });
++
++  it('requires a nonblank audit reason before saving a staff profile', async () => {
++    await expect(
++      saveWhatsAppStaffProfileFn({
++        data: {
++          staffProfileId,
++          displayName: 'Operations',
++          platformUserId: 'platform-user-7',
++          status: 'active',
++          reason: '   ',
++        },
++      }),
++    ).rejects.toThrow();
++    expect(apiFetch).not.toHaveBeenCalled();
++  });
++
++  it('sends reasoned staff changes to the audited profile endpoint', async () => {
++    const profile = {
++      staffProfileId,
++      tenantId: 'tenant-a',
++      displayName: 'Operations',
++      platformUserId: 'platform-user-7',
++      status: 'active',
++    };
++    vi.mocked(apiFetch).mockResolvedValueOnce(jsonResponse({ profile, auditId }));
++
++    await expect(
++      saveWhatsAppStaffProfileFn({
++        data: {
++          staffProfileId,
++          displayName: 'Operations',
++          platformUserId: 'platform-user-7',
++          status: 'active',
++          reason: 'Assign company line duty',
++        },
++      }),
++    ).resolves.toEqual({ profile, auditId });
++    expect(apiFetch).toHaveBeenCalledWith(
++      `/api/admin/whatsapp-company-lines/staff/${staffProfileId}`,
++      expect.objectContaining({
++        method: 'PUT',
++        body: JSON.stringify({
++          displayName: 'Operations',
++          platformUserId: 'platform-user-7',
++          status: 'active',
++          reason: 'Assign company line duty',
++        }),
++      }),
++    );
++  });
++
++  it('uses audited PUT and DELETE assignment operations, both with a required reason', async () => {
++    vi.mocked(apiFetch)
++      .mockResolvedValueOnce(jsonResponse({ assignment: {}, auditId }))
++      .mockResolvedValueOnce(jsonResponse({ assignment: {}, auditId }));
++
++    await updateWhatsAppLineAssignmentFn({
++      data: { lineId, staffProfileId, reason: 'Operations coverage handoff' },
++    });
++    await updateWhatsAppLineAssignmentFn({
++      data: { lineId, staffProfileId: null, reason: 'Role is currently vacant' },
++    });
++
++    expect(apiFetch).toHaveBeenNthCalledWith(
++      1,
++      `/api/admin/whatsapp-company-lines/lines/${lineId}/assignment`,
++      expect.objectContaining({
++        method: 'PUT',
++        body: JSON.stringify({ staffProfileId, reason: 'Operations coverage handoff' }),
++      }),
++    );
++    expect(apiFetch).toHaveBeenNthCalledWith(
++      2,
++      `/api/admin/whatsapp-company-lines/lines/${lineId}/assignment`,
++      expect.objectContaining({
++        method: 'DELETE',
++        body: JSON.stringify({ reason: 'Role is currently vacant' }),
++      }),
++    );
++  });
++
++  it('surfaces backend error codes and rejects malformed success payloads', async () => {
++    vi.mocked(apiFetch)
++      .mockResolvedValueOnce(
++        jsonResponse({ success: false, error_code: 'ASSIGNMENT_SCOPE_MISMATCH' }, 400),
++      )
++      .mockResolvedValueOnce(jsonResponse([{ line: { lifecycle: 'active' } }]));
++
++    await expect(getWhatsAppCompanyLinesFn()).rejects.toThrow('ASSIGNMENT_SCOPE_MISMATCH');
++    await expect(getWhatsAppCompanyLinesFn()).rejects.toThrow();
++  });
++});
+diff --git a/src/server/whatsappCompanyLines.ts b/src/server/whatsappCompanyLines.ts
+new file mode 100644
+index 0000000..29d2823
+--- /dev/null
++++ b/src/server/whatsappCompanyLines.ts
+@@ -0,0 +1,261 @@
++import { queryOptions } from '@tanstack/react-query';
++import { createServerFn } from '@tanstack/react-start';
++import { z } from 'zod';
++import { apiFetch } from './utils/api';
++
++const basePath = '/api/admin/whatsapp-company-lines';
++const uuidSchema = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
++const reasonSchema = z
++  .string()
++  .min(1)
++  .max(2000)
++  .refine((value) => value.trim() === value);
++
++const companyLineSchema = z.object({
++  line: z
++    .object({
++      lineId: uuidSchema,
++      tenantId: z.string().min(1),
++      identityGeneration: z.number().int().positive(),
++      lifecycle: z.enum(['pending_verification', 'active', 'disconnected', 'retired']),
++      phoneIdentity: z
++        .object({
++          e164PhoneNumber: z.string().regex(/^\+[1-9]\d{1,14}$/),
++          evidence: z.object({ verificationStatus: z.literal('verified') }),
++        })
++        .optional(),
++    })
++    .superRefine((line, context) => {
++      if (line.lifecycle === 'pending_verification' && line.phoneIdentity) {
++        context.addIssue({
++          code: 'custom',
++          message: 'Pending identities cannot include a verified phone number.',
++        });
++      }
++      if (line.lifecycle !== 'pending_verification' && !line.phoneIdentity) {
++        context.addIssue({
++          code: 'custom',
++          message: 'A verified phone number is required for this lifecycle.',
++        });
++      }
++    }),
++  displayName: z.string().optional(),
++  createdByUserId: z.string().min(1),
++  createdAt: z.string().datetime(),
++  assignedStaffProfileId: uuidSchema.nullable(),
++  assignedStaffDisplayName: z.string().nullable(),
++});
++
++const staffProfileSchema = z.object({
++  staffProfileId: uuidSchema,
++  tenantId: z.string().min(1),
++  displayName: z.string().min(1),
++  platformUserId: z.string().min(1).optional(),
++  status: z.enum(['active', 'inactive']),
++});
++
++const platformUserSchema = z.object({
++  platformUserId: z.string().min(1),
++  displayName: z.string().min(1),
++});
++
++const linesSchema = z.array(companyLineSchema);
++const staffSchema = z.array(staffProfileSchema);
++const usersSchema = z.object({
++  users: z.array(platformUserSchema),
++  offset: z.number().int().nonnegative(),
++  limit: z.number().int().positive(),
++  hasMore: z.boolean(),
++});
++const failureSchema = z.object({ error_code: z.string().min(1) }).passthrough();
++
++export type WhatsAppCompanyLineSummary = z.infer<typeof companyLineSchema>;
++export type WhatsAppStaffProfile = z.infer<typeof staffProfileSchema>;
++export type WhatsAppPlatformUser = z.infer<typeof platformUserSchema>;
++
++async function requireSuccess(response: Response, fallback: string): Promise<void> {
++  if (response.ok) return;
++  const body: unknown = await response.json();
++  const failure = failureSchema.safeParse(body);
++  if (!failure.success) {
++    throw new Error(`${fallback}: HTTP ${response.status} response did not include an error code`);
++  }
++  throw new Error(`${fallback}: ${failure.data.error_code}`);
++}
++
++async function getJson<T>(path: string, schema: z.ZodType<T>): Promise<T> {
++  const response = await apiFetch(path);
++  await requireSuccess(response, 'WhatsApp company-line request failed');
++  return schema.parse(await response.json());
++}
++
++export const getWhatsAppCompanyLinesFn = createServerFn({ method: 'GET' }).handler(
++  async (): Promise<WhatsAppCompanyLineSummary[]> => getJson(`${basePath}/lines`, linesSchema),
++);
++
++const createLineInputSchema = z.object({
++  displayName: z
++    .string()
++    .min(1)
++    .max(200)
++    .refine((value) => value.trim() === value)
++    .optional(),
++  reason: reasonSchema,
++});
++
++export const createWhatsAppCompanyLineFn = createServerFn({ method: 'POST' })
++  .inputValidator(createLineInputSchema)
++  .handler(async ({ data }): Promise<{ line: WhatsAppCompanyLineSummary; auditId: string }> => {
++    const response = await apiFetch(`${basePath}/lines`, {
++      method: 'POST',
++      body: JSON.stringify(data),
++    });
++    await requireSuccess(response, 'Could not create the company line');
++    return z
++      .object({ line: companyLineSchema, auditId: uuidSchema })
++      .parse(await response.json());
++  });
++
++export const whatsappCompanyLinesQueryOptions = queryOptions({
++  queryKey: ['whatsappCompanyLines'],
++  queryFn: () => getWhatsAppCompanyLinesFn(),
++  staleTime: 15_000,
++});
++
++export const getWhatsAppStaffProfilesFn = createServerFn({ method: 'GET' }).handler(
++  async (): Promise<WhatsAppStaffProfile[]> => getJson(`${basePath}/staff`, staffSchema),
++);
++
++export const whatsappStaffProfilesQueryOptions = queryOptions({
++  queryKey: ['whatsappStaffProfiles'],
++  queryFn: () => getWhatsAppStaffProfilesFn(),
++  staleTime: 15_000,
++});
++
++export const searchWhatsAppPlatformUsersFn = createServerFn({ method: 'GET' })
++  .inputValidator(z.object({ search: z.string().trim().max(100).optional() }))
++  .handler(async ({ data }): Promise<z.infer<typeof usersSchema>> => {
++    const query = new URLSearchParams({ offset: '0', limit: '50' });
++    if (data.search) query.set('search', data.search);
++    return getJson(`${basePath}/users?${query.toString()}`, usersSchema);
++  });
++
++export const whatsappPlatformUsersQueryOptions = (search: string) =>
++  queryOptions({
++    queryKey: ['whatsappPlatformUsers', search],
++    queryFn: () => searchWhatsAppPlatformUsersFn({ data: { search } }),
++    staleTime: 30_000,
++  });
++
++const saveStaffInputSchema = z.object({
++  staffProfileId: uuidSchema,
++  displayName: z
++    .string()
++    .min(1)
++    .max(200)
++    .refine((value) => value.trim() === value),
++  platformUserId: z
++    .string()
++    .min(1)
++    .max(256)
++    .refine((value) => value.trim() === value)
++    .nullable(),
++  status: z.enum(['active', 'inactive']),
++  reason: reasonSchema,
++});
++
++export const saveWhatsAppStaffProfileFn = createServerFn({ method: 'POST' })
++  .inputValidator(saveStaffInputSchema)
++  .handler(async ({ data }): Promise<{ profile: WhatsAppStaffProfile; auditId: string }> => {
++    const response = await apiFetch(
++      `${basePath}/staff/${encodeURIComponent(data.staffProfileId)}`,
++      {
++        method: 'PUT',
++        body: JSON.stringify({
++          displayName: data.displayName,
++          platformUserId: data.platformUserId,
++          status: data.status,
++          reason: data.reason,
++        }),
++      },
++    );
++    await requireSuccess(response, 'Could not save the staff profile');
++    return z
++      .object({ profile: staffProfileSchema, auditId: uuidSchema })
++      .parse(await response.json());
++  });
++
++const assignmentInputSchema = z.object({
++  lineId: uuidSchema,
++  staffProfileId: uuidSchema.nullable(),
++  reason: reasonSchema,
++});
++
++export const updateWhatsAppLineAssignmentFn = createServerFn({ method: 'POST' })
++  .inputValidator(assignmentInputSchema)
++  .handler(async ({ data }): Promise<{ auditId: string }> => {
++    const isUnassign = data.staffProfileId === null;
++    const response = await apiFetch(
++      `${basePath}/lines/${encodeURIComponent(data.lineId)}/assignment`,
++      {
++        method: isUnassign ? 'DELETE' : 'PUT',
++        body: JSON.stringify({
++          ...(isUnassign ? {} : { staffProfileId: data.staffProfileId }),
++          reason: data.reason,
++        }),
++      },
++    );
++    await requireSuccess(response, 'Could not update the line assignment');
++    return z.object({ auditId: uuidSchema }).parse(await response.json());
++  });
++
++const providerAccountSchema = z
++  .object({
++    accountId: uuidSchema,
++    label: z
++      .string()
++      .min(1)
++      .max(200)
++      .refine((value) => value.trim() === value),
++  })
++  .strict();
++
++const providerAccountsSchema = z.object({ accounts: z.array(providerAccountSchema) }).strict();
++
++export type WhatsAppProviderAccount = z.infer<typeof providerAccountSchema>;
++
++export const getWhatsAppProviderAccountsFn = createServerFn({ method: 'GET' }).handler(
++  async (): Promise<z.infer<typeof providerAccountsSchema>> =>
++    getJson(`${basePath}/provider-accounts`, providerAccountsSchema),
++);
++
++export const whatsappProviderAccountsQueryOptions = queryOptions({
++  queryKey: ['whatsappProviderAccounts'],
++  queryFn: () => getWhatsAppProviderAccountsFn(),
++  staleTime: 15_000,
++});
++
++const confirmIdentityInputSchema = z.object({
++  lineId: uuidSchema,
++  providerAccountId: uuidSchema,
++  confirmedPhoneNumber: z.string().regex(/^\+[1-9]\d{1,14}$/),
++  reason: reasonSchema,
++});
++
++export const confirmWhatsAppLineIdentityFn = createServerFn({ method: 'POST' })
++  .inputValidator(confirmIdentityInputSchema)
++  .handler(async ({ data }): Promise<{ auditId: string }> => {
++    const response = await apiFetch(
++      `${basePath}/lines/${encodeURIComponent(data.lineId)}/identity/confirm`,
++      {
++        method: 'POST',
++        body: JSON.stringify({
++          providerAccountId: data.providerAccountId,
++          confirmedPhoneNumber: data.confirmedPhoneNumber,
++          reason: data.reason,
++        }),
++      },
++    );
++    await requireSuccess(response, 'Could not confirm the WhatsApp phone identity');
++    return z.object({ auditId: uuidSchema }).parse(await response.json());
++  });

@@ -14,6 +14,23 @@ Make the WhatsApp line the durable company-data boundary, separate from which em
 
 These facts are based on local source review, not a live runtime migration or phone-pairing acceptance.
 
+### Legacy inventory boundary
+
+The first source inventory is deliberately a count-only PostgreSQL pass over these nine
+`leaf_whatsapp` tables: `accounts`, `chats`, `messages`, `preferences`, `connections`,
+`summary_preferences`, `daily_summaries`, `manual_sends`, and `uploads`. Counts are scoped by
+`tenant_id`, `river_user_id`, and `account_id` in one repeatable-read, read-only transaction.
+The inventory does not inspect message text, contact labels, JIDs, media bytes, or provider
+session secrets. Local provider contact/media stores and attachment files are not included in
+those counts. Therefore current snapshots are always marked incomplete and cannot authorize a
+migration. Missing tables or scope columns must be surfaced as explicit inventory gaps before
+any snapshot can be declared complete; a missing table is not a zero count.
+
+The ledger stores review metadata and verified identity evidence separately from legacy source
+rows. A quarantined row remains in its original protected scope; the ledger flag alone is not a
+runtime read-only enforcement mechanism. That enforcement and a complete source manifest are
+release blockers, not implied by the existence of the ledger.
+
 ## Domain Model
 
 ### WhatsApp line
@@ -72,7 +89,23 @@ Task assignee and WhatsApp sending line are separate fields. Reassigning a compl
 ## Risks and Open Questions
 
 - Pinned wacli v0.20.0 source exposes `linked_jid` in `auth status --json`; the read-only auth-status path reads only the linked-device JID from `session.db`, not message bodies or session secrets ([auth command](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth.go), [read-only status](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth_status_readonly.go)). The current app does not yet integrate this path. A future adapter must accept a phone identity only for a validated `@s.whatsapp.net` JID; the provider's convenience `phone` field alone is insufficient because it is derived without checking the JID server.
-- Decide which existing WhatsApp account(s) are company-managed lines and which legacy personal archives remain personal/isolated; no automatic classification is safe.
-- Define the initial admin permission roles, approval requirements for handover, and who may access an unassigned line.
+- Decide which existing WhatsApp account(s) are company-managed lines and which legacy personal archives remain personal/isolated; no automatic classification is safe. The default is no migration until an administrator explicitly classifies an account and its identity is verified.
+- Define the exact admin permission roles and approval requirements for handover. An unassigned line is visible to tenant administrators and the tenant-scoped analysis service; ordinary staff need an explicit current line grant.
 - Define analysis output/work queue contract and backup retention/RPO/RTO in their owning specs. Their continuity is required here, but detailed product behavior is not invented by this proposal.
 - Decide whether an unassigned/disconnected line emits an operational alert while the analysis worker continues against stored records.
+
+## Implementation Gate (Current Source State)
+
+- Identity-generation, assignment/audit, offboarding safeguards, the company-line PostgreSQL schema,
+  line-data storage primitives, durable analysis work/checkpoint primitives, and a count-only legacy
+  inventory/ledger have source implementations and automated tests.
+- The legacy inventory remains incomplete; it is not safe to migrate any account yet.
+- Admin UI, first-line registration, staff mapping, and assignment are provided as a patch against a
+  pinned external repository revision. The four-patch sequence now includes it, and all patches
+  apply cleanly to that pinned source revision. The administration image has not been built or
+  deployed.
+- The current WhatsApp read/capture routes are not yet fully switched to company-line scope, and the
+  durable analysis queue does not by itself prove a running AI worker. Backup scripts have source
+  coverage, but restore and live runtime acceptance remain outstanding.
+- No production migration, number pairing, user/line assignment, service restart, or live browser
+  acceptance is authorized by this design record.
