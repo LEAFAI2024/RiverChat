@@ -95,3 +95,30 @@ For administrator-enrolled company lines, the system MUST derive tenant identity
 - **WHEN** a signed-in user has a current authorized assignment to a line in their tenant
 - **THEN** the system permits only the data for that line and tenant
 - **AND** another tenant's line or a line without an applicable grant remains inaccessible.
+
+#### Scenario: Company administrator reads an unassigned line
+
+- **WHEN** an authenticated user has the trusted tenant-scoped company-line read permission and the line has no assigned employee
+- **THEN** the administrator can list and read that verified company line's retained chats and messages
+- **AND** ordinary WhatsApp read permission without a current line assignment does not grant access.
+
+### Requirement: Inventoried legacy sources remain protected and readable
+
+An inventoried legacy WhatsApp source MUST remain readable in its original scope, but MUST NOT be
+mutated by legacy capture/sync or manual-send operations while its latest migration-ledger snapshot
+marks the source read-only. A quarantined source returns `WHATSAPP_ACCOUNT_QUARANTINED`; an
+eligible but not yet migrated source returns `WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY`. The check MUST
+use the authenticated tenant, user, and exact account ID. It MUST NOT disable derived analysis or
+on-demand media reads, and it MUST NOT be treated as authorization to migrate the source.
+
+#### Scenario: A quarantined source is accessed
+
+- **WHEN** an authorized user reads preserved messages or retrieves an attachment from a quarantined legacy account
+- **THEN** the read remains available in the original account scope
+- **AND** the account's latest ledger snapshot and original source data remain unchanged.
+
+#### Scenario: An inventoried source attempts a legacy mutation
+
+- **WHEN** a user attempts to capture/sync or manually send from an inventoried legacy account
+- **THEN** the operation is rejected with a stable read-only error before source capture or provider send
+- **AND** no send ledger or source-message mutation is recorded.

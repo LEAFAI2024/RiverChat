@@ -91,8 +91,22 @@ export * from './shared-links/http';
 export * from './stream';
 /* Diagnostics */
 export { memoryDiagnostics } from './utils/memory';
+export { observeAuthRefresh } from './auth/diagnostics';
 /* RUM */
 export * from './rum/proxy';
+export * from './leaf';
+export * from './leaf/features/permissions';
+export { createTodoHandlers } from './todo/handlers';
+export { createNotebookHandlers } from './notebook/handlers';
+export { generateDailyLog, DailyLogError } from './notebook/daily';
+export { createVoiceBootstrapHandler } from './voice/bootstrap';
+export type {
+  DailyLogInput,
+  DailyLogResult,
+  DailyLogProvenance,
+  DailyLogModels,
+} from './notebook/daily';
+export * from './leaf/work/execution-tools';
 /* types */
 export type * from './mcp/types';
 export type * from './flow/types';

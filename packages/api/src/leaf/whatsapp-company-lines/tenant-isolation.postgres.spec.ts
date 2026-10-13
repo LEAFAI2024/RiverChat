@@ -1,0 +1,296 @@
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { WhatsAppCompanyLineDataStore } from './line-data';
+import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
+import { WhatsAppCompanyLineStore } from './store';
+
+const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
+
+integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
+  const pool = new Pool({
+    host: '127.0.0.1',
+    port: 55439,
+    database: 'leaf_foundation_test',
+    user: 'leaf_test',
+    password: 'isolated_local_test_only',
+    max: 4,
+    connectionTimeoutMillis: 3000,
+  });
+  const lineId = randomUUID();
+  const otherLineId = randomUUID();
+  const profileId = randomUUID();
+  const otherProfileId = randomUUID();
+  const accountId = randomUUID();
+  const otherAccountId = randomUUID();
+  const tenantA = `company-line-isolation-a-${randomUUID()}`;
+  const tenantB = `company-line-isolation-b-${randomUUID()}`;
+  const userA = `company-line-isolation-user-a-${randomUUID()}`;
+  const userB = `company-line-isolation-user-b-${randomUUID()}`;
+  const userC = `company-line-isolation-user-c-${randomUUID()}`;
+  const chatId = '12025550123-987654321@g.us';
+  const sourceMessageId = 'tenant-shared-source-message';
+  const lines = new WhatsAppCompanyLineStore(pool);
+  const data = new WhatsAppCompanyLineDataStore(pool);
+  const timestamp = '2026-10-14T04:00:00.000Z';
+  let schemaReady = false;
+
+  async function removeTenantData(
+    tenantId: string,
+    targetLineId: string,
+    targetProfileId: string,
+  ): Promise<void> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const table of [
+        'contacts',
+        'messages',
+        'chat_preferences',
+        'chats',
+        'source_state',
+        'analysis_work_items',
+        'analysis_checkpoints',
+      ]) {
+        await client.query(
+          `DELETE FROM leaf_whatsapp_company.${table} WHERE tenant_id=$1 AND line_id=$2`,
+          [tenantId, targetLineId],
+        );
+      }
+      await client.query(
+        'DELETE FROM leaf_whatsapp_company.staff_profile_events WHERE tenant_id=$1',
+        [tenantId],
+      );
+      await client.query(
+        'DELETE FROM leaf_whatsapp_company.line_assignment_events WHERE tenant_id=$1 AND line_id=$2',
+        [tenantId, targetLineId],
+      );
+      await client.query(
+        'DELETE FROM leaf_whatsapp_company.staff_profiles WHERE tenant_id=$1 AND staff_profile_id=$2',
+        [tenantId, targetProfileId],
+      );
+      await client.query(
+        'DELETE FROM leaf_whatsapp_company.identity_generation_events WHERE tenant_id=$1 AND line_id=$2',
+        [tenantId, targetLineId],
+      );
+      await client.query(
+        'DELETE FROM leaf_whatsapp_company.identity_generations WHERE tenant_id=$1 AND line_id=$2',
+        [tenantId, targetLineId],
+      );
+      await client.query(
+        'DELETE FROM leaf_whatsapp_company.lines WHERE tenant_id=$1 AND line_id=$2',
+        [tenantId, targetLineId],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function seedLine(
+    tenantId: string,
+    targetLineId: string,
+    targetProfileId: string,
+    targetAccountId: string,
+    phoneNumber: string,
+    userId: string,
+    marker: string,
+  ): Promise<void> {
+    await lines.createLine({
+      tenantId,
+      lineId: targetLineId,
+      displayName: `Synthetic ${marker} company line`,
+      createdByUserId: 'synthetic-admin',
+    });
+    await lines.verifyIdentity(
+      { tenantId, lineId: targetLineId },
+      {
+        verificationStatus: 'verified',
+        tenantId,
+        lineId: targetLineId,
+        identityGeneration: 1,
+        providerAccountReference: targetAccountId,
+        observedPhoneNumber: phoneNumber,
+        observedAt: timestamp,
+        sourceKind: 'isolated-provider-observation',
+        sourceReference: `synthetic:${tenantId}`,
+        verifiedAt: timestamp,
+        verifiedByUserId: 'synthetic-admin',
+        verificationReference: `verification:${tenantId}`,
+      },
+    );
+    await lines.saveStaffProfile({
+      tenantId,
+      staffProfileId: targetProfileId,
+      displayName: `Synthetic ${marker} reader`,
+      platformUserId: userId,
+      status: 'active',
+      sourceReference: `synthetic:${tenantId}`,
+      auditId: randomUUID(),
+      changedByUserId: 'synthetic-admin',
+      reason: 'isolated tenant-boundary test',
+      occurredAt: timestamp,
+    });
+    await lines.assignLine({
+      tenantId,
+      lineId: targetLineId,
+      assignedStaffProfileId: targetProfileId,
+      auditId: randomUUID(),
+      changedByUserId: 'synthetic-admin',
+      reason: 'isolated tenant-boundary test',
+      occurredAt: timestamp,
+    });
+    await data.capture(
+      {
+        tenantId,
+        lineId: targetLineId,
+        identityGeneration: 1,
+        providerAccountReference: targetAccountId,
+      },
+      {
+        messages: [
+          {
+            id: sourceMessageId,
+            chatId,
+            chatTitle: `Synthetic ${marker} group`,
+            senderId: '12025550124@s.whatsapp.net',
+            senderName: `Synthetic ${marker} sender`,
+            timestamp,
+            fromMe: false,
+            text: `Tenant marker ${marker}`,
+          },
+        ],
+        removals: [],
+        sourceCursor: 1,
+      },
+    );
+  }
+
+  beforeAll(async () => {
+    const result = await pool.query<{ database: string; role: string }>(
+      'SELECT current_database() AS database,current_user AS role',
+    );
+    if (
+      result.rows[0]?.database !== 'leaf_foundation_test' ||
+      result.rows[0]?.role !== 'leaf_test'
+    ) {
+      throw new Error('ONLY_OWNED_ISOLATED_DATABASE_ALLOWED');
+    }
+    await bootstrapWhatsAppCompanyLineSchema(pool);
+    schemaReady = true;
+  });
+
+  afterAll(async () => {
+    try {
+      if (schemaReady) {
+        await removeTenantData(tenantA, lineId, profileId);
+        await removeTenantData(tenantA, otherLineId, otherProfileId);
+        await removeTenantData(tenantB, lineId, profileId);
+      }
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test('same tenant and provider IDs remain isolated by line, tenant and assignment', async () => {
+    await seedLine(tenantA, lineId, profileId, accountId, '+12025550123', userA, 'A');
+    await seedLine(tenantB, lineId, profileId, accountId, '+12025550123', userB, 'B');
+    await seedLine(
+      tenantA,
+      otherLineId,
+      otherProfileId,
+      otherAccountId,
+      '+12025550125',
+      userC,
+      'C',
+    );
+
+    const scopeA = {
+      tenantId: tenantA,
+      lineId,
+      identityGeneration: 1,
+      providerAccountReference: accountId,
+    };
+    const scopeB = { ...scopeA, tenantId: tenantB };
+    const scopeC = {
+      tenantId: tenantA,
+      lineId: otherLineId,
+      identityGeneration: 1,
+      providerAccountReference: otherAccountId,
+    };
+
+    await expect(lines.listAssignedLines(tenantA, userA)).resolves.toHaveLength(1);
+    await expect(lines.listAssignedLines(tenantA, userB)).resolves.toHaveLength(0);
+    await expect(lines.listAssignedLines(tenantA, userC)).resolves.toHaveLength(1);
+    await expect(lines.listAssignedLines(tenantB, userB)).resolves.toHaveLength(1);
+    await expect(lines.listAssignedLines(tenantB, userA)).resolves.toHaveLength(0);
+    await expect(lines.resolveActiveProviderAccount(tenantA, accountId)).resolves.toMatchObject({
+      tenantId: tenantA,
+      lineId,
+      identityGeneration: 1,
+    });
+    await expect(lines.resolveActiveProviderAccount(tenantB, accountId)).resolves.toMatchObject({
+      tenantId: tenantB,
+      lineId,
+      identityGeneration: 1,
+    });
+    await expect(
+      lines.resolveActiveProviderAccount(tenantA, otherAccountId),
+    ).resolves.toMatchObject({ tenantId: tenantA, lineId: otherLineId, identityGeneration: 1 });
+
+    const chatsA = await data.listChats(scopeA, { platformUserId: userA });
+    const chatsB = await data.listChats(scopeB, { platformUserId: userB });
+    const chatsC = await data.listChats(scopeC, { platformUserId: userC });
+    expect(chatsA.items).toMatchObject([{ id: chatId, title: 'Synthetic A group' }]);
+    expect(chatsB.items).toMatchObject([{ id: chatId, title: 'Synthetic B group' }]);
+    expect(chatsC.items).toMatchObject([{ id: chatId, title: 'Synthetic C group' }]);
+    await expect(data.listChats(scopeA, { platformUserId: userB })).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    await expect(data.listChats(scopeB, { platformUserId: userA })).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    await expect(data.listChats(scopeA, { platformUserId: userC })).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    await expect(data.listChats(scopeC, { platformUserId: userA })).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
+
+    await expect(
+      data.readMessages(scopeA, { platformUserId: userA }, chatId),
+    ).resolves.toMatchObject({
+      items: [{ id: sourceMessageId, text: 'Tenant marker A' }],
+    });
+    await expect(
+      data.readMessages(scopeB, { platformUserId: userB }, chatId),
+    ).resolves.toMatchObject({
+      items: [{ id: sourceMessageId, text: 'Tenant marker B' }],
+    });
+    await expect(
+      data.readMessages(scopeC, { platformUserId: userC }, chatId),
+    ).resolves.toMatchObject({ items: [{ id: sourceMessageId, text: 'Tenant marker C' }] });
+    await expect(
+      data.readMessages(scopeA, { platformUserId: userB }, chatId),
+    ).rejects.toMatchObject({
+      code: 'CHAT_NOT_FOUND',
+    });
+    await expect(
+      data.readMessages(scopeB, { platformUserId: userA }, chatId),
+    ).rejects.toMatchObject({
+      code: 'CHAT_NOT_FOUND',
+    });
+    await expect(
+      data.readMessages(scopeA, { platformUserId: userC }, chatId),
+    ).rejects.toMatchObject({ code: 'CHAT_NOT_FOUND' });
+    await expect(
+      data.readMessages(scopeC, { platformUserId: userA }, chatId),
+    ).rejects.toMatchObject({ code: 'CHAT_NOT_FOUND' });
+  });
+});

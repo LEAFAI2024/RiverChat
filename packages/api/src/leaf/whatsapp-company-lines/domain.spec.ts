@@ -29,9 +29,12 @@ const evidence: PhoneIdentityEvidence = {
   identityGeneration: 1,
   providerAccountReference: 'provider-account-fixture',
   observedPhoneNumber: '+12025550123',
+  observedAt: timestamp,
   sourceKind: 'unit-test-fixture',
   sourceReference: 'fixture-only:phone-identity',
   verifiedAt: timestamp,
+  verifiedByUserId: 'admin-fixture',
+  verificationReference: 'verification-fixture',
 };
 
 function profile(overrides: Partial<import('./types').StaffProfile> = {}) {
@@ -192,6 +195,14 @@ describe('WhatsApp company-line identity contract', () => {
         reconnectWhatsAppCompanyLine(disconnected, {
           ...evidence,
           observedPhoneNumber: '+442079460123',
+        }),
+      'IDENTITY_GENERATION_CHANGE_REQUIRED',
+    );
+    expectDomainError(
+      () =>
+        reconnectWhatsAppCompanyLine(disconnected, {
+          ...evidence,
+          providerAccountReference: 'replaced-provider-identity',
         }),
       'IDENTITY_GENERATION_CHANGE_REQUIRED',
     );

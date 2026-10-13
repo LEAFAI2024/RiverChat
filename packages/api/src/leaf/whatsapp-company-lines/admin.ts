@@ -1,0 +1,618 @@
+import { randomUUID } from 'node:crypto';
+import { Router } from 'express';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
+import type {
+  CompanyLineAuditInput,
+  CreateCompanyLineInput,
+  SaveStaffProfileInput,
+  WhatsAppCompanyLineStore,
+} from './store';
+import type {
+  PendingWhatsAppCompanyLine,
+  StaffProfile,
+  VerifiedPhoneIdentityEvidence,
+} from './types';
+import { WhatsAppCompanyLineError } from './types';
+import { verifyWhatsAppCompanyLineIdentity } from './domain';
+import { buildLegacyWhatsAppMigrationLedger } from './migration';
+import type {
+  LegacyWhatsAppInventoryRecord,
+  LegacyWhatsAppMigrationLedgerEntry,
+} from './migration';
+import type {
+  LegacyWhatsAppMigrationLedgerReviewItem,
+  LegacyWhatsAppMigrationLedgerSnapshot,
+  PersistedLegacyWhatsAppMigrationLedgerSnapshot,
+} from './migration-store';
+
+export interface WhatsAppCompanyLineAdminContext {
+  readonly tenantId: string;
+  readonly actorUserId: string;
+}
+
+export type WhatsAppCompanyLineAdminPermission = 'read' | 'manage';
+
+export type WhatsAppCompanyLineAdminMutationAction =
+  | 'migration.inventory'
+  | 'line.create_pending'
+  | 'staff.upsert'
+  | 'line.assign'
+  | 'line.unassign'
+  | 'line.confirm_identity';
+
+export interface WhatsAppCompanyLineAdminAuditIntent extends CompanyLineAuditInput {
+  readonly action: WhatsAppCompanyLineAdminMutationAction;
+  readonly tenantId: string;
+  readonly resourceId: string;
+}
+
+export interface WhatsAppCompanyLineIdentityConfirmationInput {
+  readonly context: WhatsAppCompanyLineAdminContext;
+  readonly pendingLine: PendingWhatsAppCompanyLine;
+  readonly providerAccountId: string;
+  readonly confirmedPhoneNumber: string;
+  readonly auditId: string;
+  readonly reason: string;
+}
+
+export interface WhatsAppCompanyLineProviderAccount {
+  readonly accountId: string;
+  readonly label: string;
+}
+
+export interface WhatsAppCompanyLineAdminPlatformUser {
+  readonly platformUserId: string;
+  readonly displayName: string;
+}
+
+export interface WhatsAppCompanyLineAdminUserQuery {
+  readonly search: string | null;
+  readonly offset: number;
+  readonly limit: number;
+}
+
+interface AdminMigrationInventorySource {
+  readonly ledgerEntryId: string;
+  readonly snapshotId: string;
+  readonly snapshotInserted: boolean;
+  readonly sourceScope: LegacyWhatsAppMigrationLedgerEntry['sourceScope'];
+  readonly sourceRecordCounts: LegacyWhatsAppMigrationLedgerEntry['sourceRecordCounts'];
+  readonly inventoryGaps: NonNullable<LegacyWhatsAppInventoryRecord['inventoryGaps']>;
+  readonly inventoryCompleteness: LegacyWhatsAppMigrationLedgerEntry['inventoryCompleteness'];
+  readonly disposition: LegacyWhatsAppMigrationLedgerEntry['disposition'];
+  readonly quarantineReasons: LegacyWhatsAppMigrationLedgerEntry['quarantineReasons'];
+  readonly migrationWriteAuthorized: false;
+}
+
+type AdminStore = Pick<
+  WhatsAppCompanyLineStore,
+  | 'listLines'
+  | 'inventoryLegacySources'
+  | 'createLine'
+  | 'listStaffProfiles'
+  | 'saveStaffProfile'
+  | 'getLine'
+  | 'verifyIdentity'
+  | 'assignLine'
+>;
+
+export interface WhatsAppCompanyLineAdminOptions {
+  readonly store: AdminStore;
+  readonly ensureReady?: () => Promise<void>;
+  readonly resolveTrustedContext: (
+    request: Request,
+  ) => Promise<WhatsAppCompanyLineAdminContext | null>;
+  readonly authorize: (
+    request: Request,
+    context: WhatsAppCompanyLineAdminContext,
+    permission: WhatsAppCompanyLineAdminPermission,
+  ) => Promise<boolean>;
+  readonly isEligiblePlatformUser: (
+    context: WhatsAppCompanyLineAdminContext,
+    platformUserId: string,
+  ) => Promise<boolean>;
+  readonly listEligiblePlatformUsers: (
+    context: WhatsAppCompanyLineAdminContext,
+    query: WhatsAppCompanyLineAdminUserQuery,
+  ) => Promise<readonly WhatsAppCompanyLineAdminPlatformUser[]>;
+  readonly listProviderAccounts: (
+    context: WhatsAppCompanyLineAdminContext,
+  ) => Promise<readonly WhatsAppCompanyLineProviderAccount[]>;
+  readonly persistMigrationSnapshot: (
+    snapshot: LegacyWhatsAppMigrationLedgerSnapshot,
+  ) => Promise<PersistedLegacyWhatsAppMigrationLedgerSnapshot>;
+  readonly listMigrationLedger: (
+    tenantId: string,
+  ) => Promise<readonly LegacyWhatsAppMigrationLedgerReviewItem[]>;
+  /** Must persist the reasoned intent before a write and reject if it cannot be recorded. */
+  readonly recordMutationIntent: (intent: WhatsAppCompanyLineAdminAuditIntent) => Promise<void>;
+  readonly resolveIdentityConfirmation: (
+    input: WhatsAppCompanyLineIdentityConfirmationInput,
+  ) => Promise<VerifiedPhoneIdentityEvidence>;
+}
+
+class AdminHttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super(code);
+    this.name = 'AdminHttpError';
+  }
+}
+
+const uuidSchema = z.string().regex(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
+const tenantIdSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((value) => value.trim() === value);
+const actorIdSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((value) => value.trim() === value);
+const trustedContextSchema = z
+  .object({ tenantId: tenantIdSchema, actorUserId: actorIdSchema })
+  .passthrough();
+const reasonSchema = z
+  .string()
+  .min(1)
+  .max(2000)
+  .refine((value) => value.trim() === value);
+const phoneSchema = z.string().regex(/^\+[1-9]\d{1,14}$/);
+const emptyQuerySchema = z.object({}).strict();
+const platformUserQuerySchema = z
+  .object({
+    search: z.string().trim().min(1).max(100).optional(),
+    offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+
+const createLineBodySchema = z
+  .object({
+    displayName: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine((value) => value.trim() === value)
+      .optional(),
+    reason: reasonSchema,
+  })
+  .strict();
+const migrationInventoryBodySchema = z.object({ reason: reasonSchema }).strict();
+
+const staffProfileBodySchema = z
+  .object({
+    displayName: z
+      .string()
+      .min(1)
+      .max(200)
+      .refine((value) => value.trim() === value),
+    platformUserId: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((value) => value.trim() === value)
+      .nullable(),
+    status: z.enum(['active', 'inactive']),
+    reason: reasonSchema,
+  })
+  .strict();
+
+const assignmentBodySchema = z
+  .object({
+    staffProfileId: uuidSchema,
+    reason: reasonSchema,
+  })
+  .strict();
+
+const unassignmentBodySchema = z.object({ reason: reasonSchema }).strict();
+
+const identityConfirmationBodySchema = z
+  .object({
+    providerAccountId: uuidSchema,
+    confirmedPhoneNumber: phoneSchema,
+    reason: reasonSchema,
+  })
+  .strict();
+
+function isTrustedContext(value: unknown): value is WhatsAppCompanyLineAdminContext {
+  return trustedContextSchema.safeParse(value).success;
+}
+
+function requestInvalid(): AdminHttpError {
+  return new AdminHttpError(400, 'WHATSAPP_COMPANY_LINE_ADMIN_REQUEST_INVALID');
+}
+
+function statusForDomainError(code: WhatsAppCompanyLineError['code']): number {
+  if (
+    code === 'COMPANY_LINE_NOT_FOUND' ||
+    code === 'COMPANY_LINE_GENERATION_NOT_FOUND' ||
+    code === 'UNKNOWN_STAFF_PROFILE'
+  ) {
+    return 404;
+  }
+  if (
+    code === 'DATABASE_WRITE_CONFLICT' ||
+    code === 'INVALID_LIFECYCLE_TRANSITION' ||
+    code === 'IDENTITY_GENERATION_CHANGE_REQUIRED' ||
+    code === 'IDENTITY_GENERATION_EXHAUSTED' ||
+    code === 'DUPLICATE_AUDIT_ID' ||
+    code === 'AMBIGUOUS_STAFF_PROFILE' ||
+    code === 'STAFF_PROFILE_INACTIVE' ||
+    code === 'PLATFORM_USER_OFFBOARDED' ||
+    code === 'STAFF_PROFILE_TENANT_MISMATCH' ||
+    code === 'PHONE_NUMBER_MISMATCH' ||
+    code === 'IDENTITY_EVIDENCE_SCOPE_MISMATCH' ||
+    code === 'IDENTITY_EVIDENCE_AMBIGUOUS'
+  ) {
+    return 409;
+  }
+  if (
+    code === 'PROVIDER_STATUS_INVALID' ||
+    code === 'PROVIDER_NOT_AUTHENTICATED' ||
+    code === 'PHONE_IDENTITY_UNAVAILABLE' ||
+    code === 'PROVIDER_ACCOUNT_REFERENCE_INVALID'
+  ) {
+    return 503;
+  }
+  if (
+    code.startsWith('INVALID_') ||
+    code.startsWith('IDENTITY_EVIDENCE_') ||
+    code === 'PHONE_NUMBER_INVALID' ||
+    code === 'LINE_IDENTITY_NOT_VERIFIED' ||
+    code === 'ASSIGNMENT_SCOPE_MISMATCH' ||
+    code === 'ASSIGNMENT_HISTORY_DISCONTINUOUS' ||
+    code === 'ASSIGNMENT_TIMESTAMP_DECREASED' ||
+    code === 'PHONE_IDENTITY_AMBIGUOUS' ||
+    code === 'OBSERVATION_TIMESTAMP_INVALID' ||
+    code === 'INVALID_SOURCE_PROVENANCE'
+  ) {
+    return 400;
+  }
+  return 503;
+}
+
+function sendFailure(response: Response, error: unknown): void {
+  if (error instanceof AdminHttpError) {
+    response.status(error.status).json({
+      success: false,
+      error_code: error.code,
+      write_allowed: false,
+    });
+    return;
+  }
+  if (error instanceof WhatsAppCompanyLineError) {
+    response.status(statusForDomainError(error.code)).json({
+      success: false,
+      error_code: error.code,
+      write_allowed: false,
+    });
+    return;
+  }
+  response.status(503).json({
+    success: false,
+    error_code: 'WHATSAPP_COMPANY_LINE_ADMIN_UNAVAILABLE',
+    write_allowed: false,
+  });
+}
+
+function parseBody<T>(schema: z.ZodType<T>, body: unknown): T {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw requestInvalid();
+  return parsed.data;
+}
+
+function parseEmptyQuery(query: unknown): void {
+  if (!emptyQuerySchema.safeParse(query).success) throw requestInvalid();
+}
+
+function parseLineId(value: unknown): string {
+  const parsed = uuidSchema.safeParse(value);
+  if (!parsed.success) throw requestInvalid();
+  return parsed.data;
+}
+
+function parseStaffProfileId(value: unknown): string {
+  const parsed = uuidSchema.safeParse(value);
+  if (!parsed.success) throw requestInvalid();
+  return parsed.data;
+}
+
+function auditIntent(
+  context: WhatsAppCompanyLineAdminContext,
+  action: WhatsAppCompanyLineAdminMutationAction,
+  resourceId: string,
+  reason: string,
+): WhatsAppCompanyLineAdminAuditIntent {
+  return {
+    auditId: randomUUID(),
+    action,
+    tenantId: context.tenantId,
+    resourceId,
+    changedByUserId: context.actorUserId,
+    reason,
+    occurredAt: new Date().toISOString(),
+  };
+}
+
+/** Creates an admin API surface; tenant, actor, and identity evidence come only from injected server callbacks. */
+export function createWhatsAppCompanyLineAdminRouter(
+  options: WhatsAppCompanyLineAdminOptions,
+): Router {
+  const router = Router();
+  router.use((_request, response, next) => {
+    response.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  async function execute(
+    request: Request,
+    response: Response,
+    permission: WhatsAppCompanyLineAdminPermission,
+    run: (context: WhatsAppCompanyLineAdminContext) => Promise<void>,
+  ): Promise<void> {
+    try {
+      await options.ensureReady?.();
+      const context = await options.resolveTrustedContext(request);
+      if (context === null)
+        throw new AdminHttpError(401, 'WHATSAPP_COMPANY_LINE_ADMIN_UNAUTHENTICATED');
+      if (!isTrustedContext(context)) {
+        throw new AdminHttpError(503, 'WHATSAPP_COMPANY_LINE_ADMIN_CONTEXT_INVALID');
+      }
+      if (!(await options.authorize(request, context, permission))) {
+        throw new AdminHttpError(403, 'WHATSAPP_COMPANY_LINE_ADMIN_FORBIDDEN');
+      }
+      await run(context);
+    } catch (error) {
+      sendFailure(response, error);
+    }
+  }
+
+  router.get('/lines', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      response.json(await options.store.listLines(context.tenantId));
+    });
+  });
+
+  router.post('/migration/inventory', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      parseEmptyQuery(request.query);
+      const input = parseBody(migrationInventoryBodySchema, request.body);
+      const intent = auditIntent(context, 'migration.inventory', randomUUID(), input.reason);
+      await options.recordMutationIntent(intent);
+      const inventory = await options.store.inventoryLegacySources(context.tenantId);
+      const sources: AdminMigrationInventorySource[] = [];
+      const observedAt = new Date().toISOString();
+      for (const record of inventory) {
+        const [decision] = buildLegacyWhatsAppMigrationLedger([record]);
+        if (!decision) {
+          throw new WhatsAppCompanyLineError('MIGRATION_LEDGER_INVALID');
+        }
+        const snapshot = await options.persistMigrationSnapshot({
+          entry: decision,
+          inventoriedByUserId: context.actorUserId,
+          observedAt,
+        });
+        sources.push({
+          ledgerEntryId: decision.ledgerEntryId,
+          snapshotId: snapshot.snapshotId,
+          snapshotInserted: snapshot.inserted,
+          sourceScope: record.sourceScope,
+          sourceRecordCounts: record.sourceRecordCounts,
+          inventoryGaps: decision.inventoryGaps,
+          inventoryCompleteness: record.inventoryCompleteness,
+          disposition: decision.disposition,
+          quarantineReasons:
+            decision.disposition === 'quarantined' ? decision.quarantineReasons : [],
+          migrationWriteAuthorized: false,
+        });
+      }
+      response.json({ sources, sourceDataMutated: false, ledgerSnapshotsPersisted: true });
+    });
+  });
+
+  router.get('/migration/ledger', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      response.json({ entries: await options.listMigrationLedger(context.tenantId) });
+    });
+  });
+
+  router.post('/lines', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      const input = parseBody(createLineBodySchema, request.body);
+      const lineId = randomUUID();
+      const intent = auditIntent(context, 'line.create_pending', lineId, input.reason);
+      await options.recordMutationIntent(intent);
+      const createInput: CreateCompanyLineInput = {
+        tenantId: context.tenantId,
+        lineId,
+        createdByUserId: context.actorUserId,
+        ...(input.displayName === undefined ? {} : { displayName: input.displayName }),
+      };
+      const line = await options.store.createLine(createInput);
+      response.status(201).json({ line, auditId: intent.auditId });
+    });
+  });
+
+  router.get('/staff', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      response.json(await options.store.listStaffProfiles(context.tenantId));
+    });
+  });
+
+  router.get('/provider-accounts', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      const accounts = await options.listProviderAccounts(context);
+      if (!Array.isArray(accounts) || accounts.length > 1000) {
+        throw new AdminHttpError(503, 'WHATSAPP_COMPANY_LINE_PROVIDER_ACCOUNTS_UNAVAILABLE');
+      }
+      const seen = new Set<string>();
+      const safeAccounts = accounts.map((account) => {
+        if (
+          !account ||
+          !uuidSchema.safeParse(account.accountId).success ||
+          !reasonSchema.safeParse(account.label).success ||
+          seen.has(account.accountId)
+        ) {
+          throw new AdminHttpError(503, 'WHATSAPP_COMPANY_LINE_PROVIDER_ACCOUNTS_UNAVAILABLE');
+        }
+        seen.add(account.accountId);
+        return { accountId: account.accountId, label: account.label };
+      });
+      response.json({ accounts: safeAccounts });
+    });
+  });
+
+  router.get('/users', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      const parsed = platformUserQuerySchema.safeParse(request.query);
+      if (!parsed.success) throw requestInvalid();
+      const query = {
+        search: parsed.data.search ?? null,
+        offset: parsed.data.offset,
+        limit: parsed.data.limit,
+      };
+      const users = await options.listEligiblePlatformUsers(context, {
+        ...query,
+        limit: query.limit + 1,
+      });
+      if (!Array.isArray(users)) {
+        throw new AdminHttpError(503, 'WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USERS_UNAVAILABLE');
+      }
+      const safeUsers = users.map((user) => {
+        if (
+          !user ||
+          typeof user.platformUserId !== 'string' ||
+          !actorIdSchema.safeParse(user.platformUserId).success ||
+          typeof user.displayName !== 'string' ||
+          !reasonSchema.safeParse(user.displayName).success
+        ) {
+          throw new AdminHttpError(503, 'WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USERS_UNAVAILABLE');
+        }
+        return { platformUserId: user.platformUserId, displayName: user.displayName };
+      });
+      if (safeUsers.length > query.limit + 1) {
+        throw new AdminHttpError(503, 'WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USERS_UNAVAILABLE');
+      }
+      const hasMore = safeUsers.length > query.limit;
+      response.json({
+        users: hasMore ? safeUsers.slice(0, query.limit) : safeUsers,
+        offset: query.offset,
+        limit: query.limit,
+        hasMore,
+      });
+    });
+  });
+
+  router.put('/staff/:staffProfileId', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      const staffProfileId = parseStaffProfileId(request.params.staffProfileId);
+      const input = parseBody(staffProfileBodySchema, request.body);
+      if (
+        input.platformUserId !== null &&
+        !(await options.isEligiblePlatformUser(context, input.platformUserId))
+      ) {
+        throw new AdminHttpError(404, 'WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USER_NOT_FOUND');
+      }
+      const intent = auditIntent(context, 'staff.upsert', staffProfileId, input.reason);
+      await options.recordMutationIntent(intent);
+      const saveInput: SaveStaffProfileInput = {
+        tenantId: context.tenantId,
+        staffProfileId,
+        displayName: input.displayName,
+        platformUserId: input.platformUserId,
+        status: input.status,
+        sourceReference: `admin:${intent.auditId}`,
+        auditId: intent.auditId,
+        changedByUserId: context.actorUserId,
+        reason: input.reason,
+        occurredAt: intent.occurredAt,
+      };
+      const profile: StaffProfile = await options.store.saveStaffProfile(saveInput);
+      response.json({ profile, auditId: intent.auditId });
+    });
+  });
+
+  router.put('/lines/:lineId/assignment', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      const lineId = parseLineId(request.params.lineId);
+      const input = parseBody(assignmentBodySchema, request.body);
+      const intent = auditIntent(context, 'line.assign', lineId, input.reason);
+      await options.recordMutationIntent(intent);
+      const event = await options.store.assignLine({
+        tenantId: context.tenantId,
+        lineId,
+        assignedStaffProfileId: input.staffProfileId,
+        auditId: intent.auditId,
+        changedByUserId: context.actorUserId,
+        reason: input.reason,
+        occurredAt: intent.occurredAt,
+      });
+      response.json({ assignment: event, auditId: intent.auditId });
+    });
+  });
+
+  router.delete('/lines/:lineId/assignment', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      const lineId = parseLineId(request.params.lineId);
+      const input = parseBody(unassignmentBodySchema, request.body);
+      const intent = auditIntent(context, 'line.unassign', lineId, input.reason);
+      await options.recordMutationIntent(intent);
+      const event = await options.store.assignLine({
+        tenantId: context.tenantId,
+        lineId,
+        assignedStaffProfileId: null,
+        auditId: intent.auditId,
+        changedByUserId: context.actorUserId,
+        reason: input.reason,
+        occurredAt: intent.occurredAt,
+      });
+      response.json({ assignment: event, auditId: intent.auditId });
+    });
+  });
+
+  router.post('/lines/:lineId/identity/confirm', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      const lineId = parseLineId(request.params.lineId);
+      const input = parseBody(identityConfirmationBodySchema, request.body);
+      const lineSummary = await options.store.getLine(context.tenantId, lineId);
+      if (!lineSummary) throw new WhatsAppCompanyLineError('COMPANY_LINE_NOT_FOUND');
+      if (lineSummary.line.lifecycle !== 'pending_verification') {
+        throw new WhatsAppCompanyLineError('INVALID_LIFECYCLE_TRANSITION');
+      }
+      const pendingLine: PendingWhatsAppCompanyLine = lineSummary.line;
+      const intent = auditIntent(context, 'line.confirm_identity', lineId, input.reason);
+      await options.recordMutationIntent(intent);
+      const evidence = await options.resolveIdentityConfirmation({
+        context,
+        pendingLine,
+        providerAccountId: input.providerAccountId,
+        confirmedPhoneNumber: input.confirmedPhoneNumber,
+        auditId: intent.auditId,
+        reason: input.reason,
+      });
+      if (evidence.observedPhoneNumber !== input.confirmedPhoneNumber) {
+        throw new WhatsAppCompanyLineError('PHONE_NUMBER_MISMATCH');
+      }
+      verifyWhatsAppCompanyLineIdentity(pendingLine, evidence);
+      if (evidence.verifiedByUserId !== context.actorUserId) {
+        throw new WhatsAppCompanyLineError('IDENTITY_EVIDENCE_INVALID');
+      }
+      const line = await options.store.verifyIdentity(
+        { tenantId: context.tenantId, lineId },
+        evidence,
+      );
+      response.json({ line, auditId: intent.auditId });
+    });
+  });
+
+  return router;
+}

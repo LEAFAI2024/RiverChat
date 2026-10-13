@@ -3,6 +3,8 @@ const assistants = require('./assistants');
 const categories = require('./categories');
 const adminAuth = require('./admin/auth');
 const adminConfig = require('./admin/config');
+const adminVoice = require('./admin/voice');
+const adminWhatsAppCompanyLines = require('./admin/whatsapp-company-lines');
 const adminLangfuse = require('./admin/langfuse');
 const adminGrants = require('./admin/grants');
 const adminGroups = require('./admin/groups');
@@ -18,6 +20,8 @@ const presets = require('./presets');
 const projects = require('./projects');
 const prompts = require('./prompts');
 const schedules = require('./schedules');
+const todos = require('./todos');
+const notebook = require('./notebook');
 const skills = require('./skills');
 const balance = require('./balance');
 const actions = require('./actions');
@@ -47,6 +51,8 @@ module.exports = {
   auth,
   adminAuth,
   adminConfig,
+  adminVoice,
+  adminWhatsAppCompanyLines,
   adminLangfuse,
   adminGrants,
   adminGroups,
@@ -71,6 +77,8 @@ module.exports = {
   prompts,
   projects,
   schedules,
+  todos,
+  notebook,
   skills,
   actions,
   presets,

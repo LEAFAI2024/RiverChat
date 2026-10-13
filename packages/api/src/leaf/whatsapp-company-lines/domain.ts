@@ -95,6 +95,8 @@ function verifyEvidence(
   }
   if (
     !isNonEmptyString(evidence.providerAccountReference) ||
+    !isNonEmptyString(evidence.verifiedByUserId) ||
+    !isNonEmptyString(evidence.verificationReference) ||
     !isNonEmptyString(evidence.sourceKind) ||
     !isNonEmptyString(evidence.sourceReference)
   ) {
@@ -107,6 +109,13 @@ function verifyEvidence(
   ) {
     throw new WhatsAppCompanyLineError('IDENTITY_EVIDENCE_INVALID');
   }
+  if (
+    typeof evidence.observedAt !== 'string' ||
+    !Number.isFinite(Date.parse(evidence.observedAt)) ||
+    new Date(Date.parse(evidence.observedAt)).toISOString() !== evidence.observedAt
+  ) {
+    throw new WhatsAppCompanyLineError('IDENTITY_EVIDENCE_INVALID');
+  }
 
   const verifiedEvidence: VerifiedPhoneIdentityEvidence = {
     verificationStatus: 'verified',
@@ -115,9 +124,12 @@ function verifyEvidence(
     identityGeneration: evidence.identityGeneration,
     providerAccountReference: evidence.providerAccountReference,
     observedPhoneNumber: evidence.observedPhoneNumber,
+    observedAt: evidence.observedAt,
     sourceKind: evidence.sourceKind,
     sourceReference: evidence.sourceReference,
     verifiedAt: evidence.verifiedAt,
+    verifiedByUserId: evidence.verifiedByUserId,
+    verificationReference: evidence.verificationReference,
   };
   return {
     e164PhoneNumber: verifiedEvidence.observedPhoneNumber,
@@ -153,6 +165,23 @@ export function createPendingWhatsAppCompanyLine(input: {
     identityGeneration: 1,
     lifecycle: 'pending_verification',
   };
+}
+
+export function validateStaffProfile(profile: StaffProfile): StaffProfile {
+  if (!profile || typeof profile !== 'object') {
+    throw new WhatsAppCompanyLineError('INVALID_STAFF_PROFILE');
+  }
+  requireUuid(profile.staffProfileId, 'INVALID_STAFF_PROFILE_ID');
+  if (!isNonEmptyString(profile.tenantId) || !isNonEmptyString(profile.displayName)) {
+    throw new WhatsAppCompanyLineError('INVALID_STAFF_PROFILE');
+  }
+  if (profile.platformUserId !== undefined && !isNonEmptyString(profile.platformUserId)) {
+    throw new WhatsAppCompanyLineError('INVALID_PLATFORM_USER_ID');
+  }
+  if (profile.status !== 'active' && profile.status !== 'inactive') {
+    throw new WhatsAppCompanyLineError('INVALID_STAFF_PROFILE');
+  }
+  return profile;
 }
 
 /**
@@ -206,7 +235,11 @@ export function reconnectWhatsAppCompanyLine(
   }
   const existingIdentity = requireVerifiedIdentityForData(line);
   const currentEvidence = verifyEvidence(evidence, line);
-  if (existingIdentity.e164PhoneNumber !== currentEvidence.e164PhoneNumber) {
+  if (
+    existingIdentity.e164PhoneNumber !== currentEvidence.e164PhoneNumber ||
+    existingIdentity.evidence.providerAccountReference !==
+      currentEvidence.evidence.providerAccountReference
+  ) {
     throw new WhatsAppCompanyLineError('IDENTITY_GENERATION_CHANGE_REQUIRED');
   }
   return { ...line, lifecycle: 'active', phoneIdentity: currentEvidence };

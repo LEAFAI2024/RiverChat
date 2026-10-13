@@ -11,9 +11,12 @@ export interface PhoneIdentityEvidence {
   readonly identityGeneration: number;
   readonly providerAccountReference: string;
   readonly observedPhoneNumber: string;
+  readonly observedAt: string;
   readonly sourceKind: string;
   readonly sourceReference: string;
   readonly verifiedAt: string;
+  readonly verifiedByUserId: string;
+  readonly verificationReference: string;
 }
 
 export interface VerifiedPhoneIdentityEvidence extends PhoneIdentityEvidence {
@@ -100,13 +103,29 @@ export type WhatsAppCompanyLineErrorCode =
   | 'AMBIGUOUS_STAFF_PROFILE'
   | 'STAFF_PROFILE_TENANT_MISMATCH'
   | 'STAFF_PROFILE_INACTIVE'
+  | 'PLATFORM_USER_OFFBOARDED'
   | 'PROVIDER_STATUS_INVALID'
   | 'PROVIDER_NOT_AUTHENTICATED'
   | 'PHONE_IDENTITY_UNAVAILABLE'
   | 'PHONE_IDENTITY_AMBIGUOUS'
   | 'PROVIDER_ACCOUNT_REFERENCE_INVALID'
   | 'OBSERVATION_TIMESTAMP_INVALID'
-  | 'DUPLICATE_AUDIT_ID';
+  | 'DUPLICATE_AUDIT_ID'
+  | 'COMPANY_LINE_NOT_FOUND'
+  | 'COMPANY_LINE_GENERATION_NOT_FOUND'
+  | 'DATABASE_RECORD_INVALID'
+  | 'CHAT_NOT_FOUND'
+  | 'CURSOR_INVALID'
+  | 'DATABASE_WRITE_CONFLICT'
+  | 'INVALID_DISPLAY_NAME'
+  | 'INVALID_PLATFORM_USER_ID'
+  | 'INVALID_SOURCE_PROVENANCE'
+  | 'ANALYSIS_WORK_INVALID'
+  | 'ANALYSIS_CHECKPOINT_INVALID'
+  | 'ANALYSIS_WORK_LEASE_CONFLICT'
+  | 'MIGRATION_LEDGER_INVALID'
+  | 'MIGRATION_LEDGER_CONFLICT'
+  | 'LEGACY_SOURCE_SCOPE_UNAVAILABLE';
 
 export class WhatsAppCompanyLineError extends Error {
   constructor(readonly code: WhatsAppCompanyLineErrorCode) {

@@ -1,4 +1,5 @@
 import { WhatsAppCompanyLineError } from './types';
+import type { VerifiedPhoneIdentityEvidence } from './types';
 
 const phoneJidPattern = /^([1-9]\d{1,14})@s\.whatsapp\.net$/;
 const e164Pattern = /^\+[1-9]\d{1,14}$/;
@@ -9,6 +10,16 @@ export interface WhatsAppPhoneIdentityObservation {
   readonly phoneNumber: string;
   readonly source: 'wacli_auth_status_v0.20.0';
   readonly observedAt: string;
+}
+
+export interface WhatsAppPhoneIdentityConfirmation {
+  readonly tenantId: string;
+  readonly lineId: string;
+  readonly identityGeneration: number;
+  readonly confirmedPhoneNumber: string;
+  readonly confirmedByUserId: string;
+  readonly verificationReference: string;
+  readonly verifiedAt: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -96,5 +107,67 @@ export function parseWacliPhoneIdentityObservation(
     phoneNumber,
     source: 'wacli_auth_status_v0.20.0',
     observedAt: context.observedAt,
+  };
+}
+
+/** Converts a server-read provider observation into evidence only after an explicit admin match. */
+export function confirmWhatsAppPhoneIdentity(
+  observation: WhatsAppPhoneIdentityObservation,
+  confirmation: WhatsAppPhoneIdentityConfirmation,
+): VerifiedPhoneIdentityEvidence {
+  if (
+    !observation ||
+    typeof observation !== 'object' ||
+    observation.source !== 'wacli_auth_status_v0.20.0' ||
+    !e164Pattern.test(observation.phoneNumber) ||
+    typeof observation.providerAccountReference !== 'string' ||
+    observation.providerAccountReference.length === 0 ||
+    observation.providerAccountReference.trim() !== observation.providerAccountReference
+  ) {
+    throw new WhatsAppCompanyLineError('PHONE_IDENTITY_UNAVAILABLE');
+  }
+  requireCanonicalTimestamp(observation.observedAt);
+  if (
+    !confirmation ||
+    typeof confirmation !== 'object' ||
+    typeof confirmation.tenantId !== 'string' ||
+    confirmation.tenantId.length === 0 ||
+    confirmation.tenantId.trim() !== confirmation.tenantId ||
+    typeof confirmation.lineId !== 'string' ||
+    !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(confirmation.lineId) ||
+    !Number.isSafeInteger(confirmation.identityGeneration) ||
+    confirmation.identityGeneration < 1 ||
+    confirmation.confirmedPhoneNumber !== observation.phoneNumber
+  ) {
+    throw new WhatsAppCompanyLineError(
+      confirmation?.confirmedPhoneNumber !== observation.phoneNumber
+        ? 'PHONE_NUMBER_MISMATCH'
+        : 'IDENTITY_EVIDENCE_INVALID',
+    );
+  }
+  if (
+    typeof confirmation.confirmedByUserId !== 'string' ||
+    confirmation.confirmedByUserId.length === 0 ||
+    confirmation.confirmedByUserId.trim() !== confirmation.confirmedByUserId ||
+    typeof confirmation.verificationReference !== 'string' ||
+    confirmation.verificationReference.length === 0 ||
+    confirmation.verificationReference.trim() !== confirmation.verificationReference
+  ) {
+    throw new WhatsAppCompanyLineError('IDENTITY_EVIDENCE_INVALID');
+  }
+  requireCanonicalTimestamp(confirmation.verifiedAt);
+  return {
+    verificationStatus: 'verified',
+    tenantId: confirmation.tenantId,
+    lineId: confirmation.lineId,
+    identityGeneration: confirmation.identityGeneration,
+    providerAccountReference: observation.providerAccountReference,
+    observedPhoneNumber: observation.phoneNumber,
+    observedAt: observation.observedAt,
+    sourceKind: observation.source,
+    sourceReference: `${observation.source}:${observation.providerAccountReference}:${observation.observedAt}`,
+    verifiedAt: confirmation.verifiedAt,
+    verifiedByUserId: confirmation.confirmedByUserId,
+    verificationReference: confirmation.verificationReference,
   };
 }

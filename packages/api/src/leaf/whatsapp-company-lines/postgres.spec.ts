@@ -3,6 +3,7 @@ import {
   bootstrapWhatsAppCompanyLineSchema,
   COMPANY_LINE_SCHEMA_BOOTSTRAP,
   type PostgresPool,
+  type PostgresQueryResult,
 } from './postgres';
 
 const acceptsApplicationPool: (pool: Pool) => Promise<void> = bootstrapWhatsAppCompanyLineSchema;
@@ -10,7 +11,7 @@ void acceptsApplicationPool;
 
 interface QueryCall {
   readonly queryText: string;
-  readonly values?: string[];
+  readonly values?: unknown[];
 }
 
 class TestPostgresPool implements PostgresPool {
@@ -20,13 +21,17 @@ class TestPostgresPool implements PostgresPool {
   failure: Error | undefined;
   rollbackFailure: Error | undefined;
   connectFailure: Error | undefined;
+  readonly releaseErrors: Array<Error | boolean | undefined> = [];
 
   async connect() {
     if (this.connectFailure) {
       throw this.connectFailure;
     }
     return {
-      query: async (queryText: string, values?: string[]) => {
+      query: async <Row extends object = object>(
+        queryText: string,
+        values?: unknown[],
+      ): Promise<PostgresQueryResult<Row>> => {
         this.calls.push({ queryText, values });
         if (queryText === this.failureQuery && this.failure) {
           throw this.failure;
@@ -34,9 +39,11 @@ class TestPostgresPool implements PostgresPool {
         if (queryText === 'ROLLBACK' && this.rollbackFailure) {
           throw this.rollbackFailure;
         }
+        return { rows: [], rowCount: 0 };
       },
-      release: () => {
+      release: (error?: Error | boolean) => {
         this.released = true;
+        this.releaseErrors.push(error);
       },
     };
   }
@@ -59,6 +66,7 @@ describe('WhatsApp company-line PostgreSQL schema bootstrap', () => {
     expect(pool.calls[pool.calls.length - 1].queryText).toBe('COMMIT');
     expect(pool.calls.some(({ queryText }) => queryText === 'ROLLBACK')).toBe(false);
     expect(pool.released).toBe(true);
+    expect(pool.releaseErrors).toEqual([undefined]);
   });
 
   test('keeps the schema tenant-owned, unassigned-capable, and separate from legacy WhatsApp data', () => {
@@ -66,15 +74,36 @@ describe('WhatsApp company-line PostgreSQL schema bootstrap', () => {
 
     expect(statements).toContain('PRIMARY KEY (tenant_id, line_id)');
     expect(statements).toContain('PRIMARY KEY (tenant_id, staff_profile_id)');
+    expect(statements).toContain('PRIMARY KEY (tenant_id, platform_user_id)');
+    expect(statements).toContain('offboarded_platform_users');
     expect(statements).toContain('PRIMARY KEY (tenant_id, line_id, generation)');
     expect(statements).toContain('identity_generation_events');
     expect(statements).toContain('e164_phone_number IS NOT NULL');
+    expect(statements).toContain('verified_by_user_id');
+    expect(statements).toContain('verification_reference');
     expect(statements).toContain('previous_staff_profile_id uuid');
     expect(statements).toContain('assigned_staff_profile_id uuid');
     expect(statements).toContain('platform_user_id text');
     expect(statements).toContain('ON DELETE RESTRICT');
     expect(statements).not.toContain('ON DELETE CASCADE');
-    expect(statements).not.toContain('river_user_id');
+    const ownershipTables = COMPANY_LINE_SCHEMA_BOOTSTRAP.filter((statement) =>
+      /CREATE TABLE IF NOT EXISTS leaf_whatsapp_company\.(?:lines|identity_generations|staff_profiles|offboarded_platform_users|staff_profile_events|line_assignment_events|source_state|chats|messages|contacts|chat_preferences|analysis_work_items|analysis_checkpoints)/.test(
+        statement,
+      ),
+    ).join('\n');
+    expect(ownershipTables).not.toContain('river_user_id');
+    // The append-only legacy ledger must retain the old source scope for review, but this
+    // identifier is never an ownership key on the company-line tables.
+    expect(statements).toContain('source_river_user_id');
+    expect(statements).toContain('verified_identity_evidence jsonb');
+    expect(statements).toContain('inventory_gaps jsonb NOT NULL DEFAULT');
+    const verifiedEvidenceConstraint = COMPANY_LINE_SCHEMA_BOOTSTRAP.find((statement) =>
+      statement.includes('company_line_migration_verified_quarantine_evidence'),
+    );
+    expect(verifiedEvidenceConstraint).toContain("identity_evidence_status = 'verified'");
+    expect(statements).toContain(
+      'migration_write_authorized boolean NOT NULL DEFAULT false CHECK (NOT migration_write_authorized)',
+    );
     expect(statements).not.toMatch(/(?:ALTER|DROP)\s+TABLE\s+leaf_whatsapp\./i);
     expect(statements).not.toMatch(
       /(?:CREATE|ALTER|DROP)\s+TABLE\s+leaf_whatsapp\.(?:accounts|chats|messages)/i,
@@ -92,6 +121,7 @@ describe('WhatsApp company-line PostgreSQL schema bootstrap', () => {
     expect(pool.calls[pool.calls.length - 1].queryText).toBe('ROLLBACK');
     expect(pool.calls.some(({ queryText }) => queryText === 'COMMIT')).toBe(false);
     expect(pool.released).toBe(true);
+    expect(pool.releaseErrors).toEqual([undefined]);
   });
 
   test('reports both schema and rollback failures instead of hiding either one', async () => {
@@ -103,10 +133,13 @@ describe('WhatsApp company-line PostgreSQL schema bootstrap', () => {
     pool.rollbackFailure = rollbackError;
 
     await expect(bootstrapWhatsAppCompanyLineSchema(pool)).rejects.toMatchObject({
-      errors: [databaseError, rollbackError],
+      transactionError: databaseError,
+      rollbackError,
+      name: 'PostgresTransactionRollbackError',
     });
 
     expect(pool.released).toBe(true);
+    expect(pool.releaseErrors).toEqual([rollbackError]);
   });
 
   test('propagates connection failure without claiming a transaction started', async () => {

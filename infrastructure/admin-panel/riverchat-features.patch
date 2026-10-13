@@ -1,0 +1,471 @@
+warning: in the working copy of 'src/components/access/RolePermissionsPanel.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/constants/role.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/locales/en/translation.json', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/types/role.ts', LF will be replaced by CRLF the next time Git touches it
+diff --git a/src/components/access/RolePermissionsPanel.tsx b/src/components/access/RolePermissionsPanel.tsx
+index 4c31f52..1b2f81c 100644
+--- a/src/components/access/RolePermissionsPanel.tsx
++++ b/src/components/access/RolePermissionsPanel.tsx
+@@ -2,11 +2,15 @@ import { useState } from 'react';
+ import { Icon, Switch } from '@clickhouse/click-ui';
+ import { PermissionTypes } from 'librechat-data-provider';
+ import type * as t from '@/types';
+-import { PERMISSION_TYPE_SCHEMA } from '@/constants';
+-import { useLocalize } from '@/hooks';
+-import { cn } from '@/utils';
++import {
++  PERMISSION_TYPE_SCHEMA,
++  LEAF_PERMISSION_TYPES,
++  PLANNED_PERMISSION_TYPES,
++} from '@/constants';
++import { useLocalize } from '@/hooks/useLocalize';
++import { cn } from '@/utils/cn';
+ 
+-const PERMISSION_TYPE_ORDER: PermissionTypes[] = [
++const PERMISSION_TYPE_ORDER: t.RolePermissionType[] = [
+   PermissionTypes.PROMPTS,
+   PermissionTypes.AGENTS,
+   PermissionTypes.MEMORIES,
+@@ -23,6 +27,7 @@ const PERMISSION_TYPE_ORDER: PermissionTypes[] = [
+   PermissionTypes.FILE_CITATIONS,
+   PermissionTypes.PEOPLE_PICKER,
+   PermissionTypes.MARKETPLACE,
++  ...LEAF_PERMISSION_TYPES,
+ ];
+ 
+ const multiPermTypes = PERMISSION_TYPE_ORDER.filter((pt) => PERMISSION_TYPE_SCHEMA[pt].length > 1);
+@@ -36,9 +41,9 @@ export function RolePermissionsPanel({
+   disabled,
+ }: t.RolePermissionsPanelProps) {
+   const localize = useLocalize();
+-  const [collapsed, setCollapsed] = useState<Set<PermissionTypes>>(() => new Set(multiPermTypes));
++  const [collapsed, setCollapsed] = useState<Set<t.RolePermissionType>>(() => new Set(multiPermTypes));
+ 
+-  const toggleCollapsed = (type: PermissionTypes) => {
++  const toggleCollapsed = (type: t.RolePermissionType) => {
+     setCollapsed((prev) => {
+       const next = new Set(prev);
+       if (next.has(type)) next.delete(type);
+@@ -47,22 +52,24 @@ export function RolePermissionsPanel({
+     });
+   };
+ 
+-  const handleToggle = (type: PermissionTypes, perm: string, value: boolean) => {
++  const handleToggle = (type: t.RolePermissionType, perm: string, value: boolean) => {
++    if (disabled || PLANNED_PERMISSION_TYPES.has(type)) return;
+     const updated = { ...permissions };
+     updated[type] = { ...updated[type], [perm]: value };
+     onChange(updated);
+   };
+ 
+-  const handleToggleAll = (type: PermissionTypes, value: boolean) => {
++  const handleToggleAll = (type: t.RolePermissionType, value: boolean) => {
++    if (disabled || PLANNED_PERMISSION_TYPES.has(type)) return;
+     const updated = { ...permissions };
+     const perms = PERMISSION_TYPE_SCHEMA[type];
+-    const section: Record<string, boolean> = {};
++    const section: Record<string, boolean> = { ...updated[type] };
+     for (const p of perms) section[p] = value;
+     updated[type] = section;
+     onChange(updated);
+   };
+ 
+-  const descKey = (type: PermissionTypes) => `com_perm_desc_${type}`;
++  const descKey = (type: t.RolePermissionType) => `com_perm_desc_${type}`;
+ 
+   return (
+     <div className="flex flex-col gap-4">
+@@ -75,6 +82,8 @@ export function RolePermissionsPanel({
+           const isOpen = !collapsed.has(type);
+           const description = localize(descKey(type));
+           const hasDescription = description !== descKey(type);
++          const isPlanned = PLANNED_PERMISSION_TYPES.has(type);
++          const switchesDisabled = disabled || isPlanned;
+ 
+           return (
+             <div key={type} className="rounded-lg border border-(--cui-color-stroke-default)">
+@@ -110,6 +119,14 @@ export function RolePermissionsPanel({
+                     {hasDescription && (
+                       <span className="text-xs text-(--cui-color-text-muted)">{description}</span>
+                     )}
++                    {isPlanned && (
++                      <span
++                        id={`perm-unavailable-${type}`}
++                        className="text-xs text-(--cui-color-text-muted)"
++                      >
++                        {localize('com_perm_not_available_yet')}
++                      </span>
++                    )}
+                   </div>
+                 </div>
+                 <div className="flex items-center gap-3" onClick={(e) => e.stopPropagation()}>
+@@ -122,7 +139,8 @@ export function RolePermissionsPanel({
+                     id={`perm-all-${type}`}
+                     checked={allEnabled}
+                     onCheckedChange={(v) => handleToggleAll(type, v)}
+-                    disabled={disabled}
++                    disabled={switchesDisabled}
++                    aria-describedby={isPlanned ? `perm-unavailable-${type}` : undefined}
+                     aria-label={`${localize(`com_perm_type_${type}`)}: ${localize('com_ui_select_all')}`}
+                   />
+                 </div>
+@@ -133,10 +151,10 @@ export function RolePermissionsPanel({
+                     {perms.map((perm) => (
+                       <label
+                         key={perm}
+-                        htmlFor={disabled ? undefined : `perm-${type}-${perm}`}
++                        htmlFor={switchesDisabled ? undefined : `perm-${type}-${perm}`}
+                         className={cn(
+                           'flex items-center justify-between py-1.5',
+-                          disabled ? 'cursor-default' : 'cursor-pointer',
++                          switchesDisabled ? 'cursor-default' : 'cursor-pointer',
+                         )}
+                       >
+                         <span className="text-sm text-(--cui-color-text-muted)">
+@@ -146,7 +164,8 @@ export function RolePermissionsPanel({
+                           id={`perm-${type}-${perm}`}
+                           checked={section[perm] ?? false}
+                           onCheckedChange={(v) => handleToggle(type, perm, v)}
+-                          disabled={disabled}
++                          disabled={switchesDisabled}
++                          aria-describedby={isPlanned ? `perm-unavailable-${type}` : undefined}
+                           aria-label={`${localize(`com_perm_type_${type}`)}: ${localize(`com_perm_${perm}`)}`}
+                         />
+                       </label>
+diff --git a/src/constants/role.ts b/src/constants/role.ts
+index dd64c49..f1c1930 100644
+--- a/src/constants/role.ts
++++ b/src/constants/role.ts
+@@ -1,8 +1,29 @@
+ import { PermissionTypes, Permissions } from 'librechat-data-provider';
+ import type * as t from '@/types';
+ 
++export const LEAF_PERMISSION_TYPES = [
++  'LEAF_TASKS',
++  'LEAF_WORK_ORDERS',
++  'LEAF_TODOS',
++  'LEAF_NOTEBOOK',
++  'LEAF_WHATSAPP',
++  'LEAF_CONTACTS',
++  'LEAF_CALENDAR',
++  'LEAF_EMAIL',
++] as const;
++
++export const LEAF_PERMISSION_BITS = ['USE', 'READ', 'CREATE', 'UPDATE', 'DELETE'] as const;
++
++export const PLANNED_PERMISSION_TYPES: ReadonlySet<t.RolePermissionType> = new Set<t.RolePermissionType>([
++  'LEAF_CALENDAR',
++  'LEAF_EMAIL',
++]);
++
+ /** Maps each PermissionType to the subset of Permissions it supports. */
+-export const PERMISSION_TYPE_SCHEMA: Record<PermissionTypes, Permissions[]> = {
++export const PERMISSION_TYPE_SCHEMA: Record<
++  t.RolePermissionType,
++  readonly (Permissions | t.LeafPermissionBit)[]
++> = {
+   [PermissionTypes.BOOKMARKS]: [Permissions.USE],
+   [PermissionTypes.PROMPTS]: [
+     Permissions.USE,
+@@ -55,11 +76,19 @@ export const PERMISSION_TYPE_SCHEMA: Record<PermissionTypes, Permissions[]> = {
+     Permissions.SHARE_PUBLIC,
+   ],
+   [PermissionTypes.SHARED_LINKS]: [Permissions.CREATE, Permissions.SHARE, Permissions.SHARE_PUBLIC],
++  LEAF_TASKS: LEAF_PERMISSION_BITS,
++  LEAF_WORK_ORDERS: LEAF_PERMISSION_BITS,
++  LEAF_TODOS: LEAF_PERMISSION_BITS,
++  LEAF_NOTEBOOK: LEAF_PERMISSION_BITS,
++  LEAF_WHATSAPP: LEAF_PERMISSION_BITS,
++  LEAF_CONTACTS: LEAF_PERMISSION_BITS,
++  LEAF_CALENDAR: LEAF_PERMISSION_BITS,
++  LEAF_EMAIL: LEAF_PERMISSION_BITS,
+ };
+ 
+ export function defaultPermissions(): t.RolePermissions {
+   const perms = {} as t.RolePermissions;
+-  for (const type of Object.values(PermissionTypes)) {
++  for (const type of Object.keys(PERMISSION_TYPE_SCHEMA) as t.RolePermissionType[]) {
+     const section: Record<string, boolean> = {};
+     for (const p of PERMISSION_TYPE_SCHEMA[type]) {
+       section[p] = false;
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+index 8a8cb05..734bafd 100644
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1004,6 +1004,7 @@
+   "com_access_tab_members": "Members",
+   "com_access_save_role": "Save role",
+   "com_perm_title": "Permissions",
++  "com_perm_not_available_yet": "Not available yet. This feature is planned; its permissions cannot be changed yet.",
+   "com_perm_features": "Allowed features",
+   "com_perm_desc_PROMPTS": "Create, share, and use prompt templates",
+   "com_perm_desc_AGENTS": "Create, share, and use custom agents",
+@@ -1029,10 +1030,27 @@
+   "com_perm_type_REMOTE_AGENTS": "Remote agents",
+   "com_perm_type_SKILLS": "Skills",
+   "com_perm_type_SHARED_LINKS": "Shared links",
++  "com_perm_type_LEAF_TASKS": "Tasks",
++  "com_perm_type_LEAF_WORK_ORDERS": "Work orders",
++  "com_perm_type_LEAF_TODOS": "Todos",
++  "com_perm_type_LEAF_NOTEBOOK": "Notebook",
++  "com_perm_type_LEAF_WHATSAPP": "WhatsApp",
++  "com_perm_type_LEAF_CONTACTS": "Contacts",
++  "com_perm_type_LEAF_CALENDAR": "Calendar",
++  "com_perm_type_LEAF_EMAIL": "Email",
++  "com_perm_desc_LEAF_TASKS": "Manage RiverChat tasks",
++  "com_perm_desc_LEAF_WORK_ORDERS": "Manage RiverChat work orders",
++  "com_perm_desc_LEAF_TODOS": "Manage RiverChat todos",
++  "com_perm_desc_LEAF_NOTEBOOK": "Manage RiverChat notebook entries",
++  "com_perm_desc_LEAF_WHATSAPP": "Manage RiverChat WhatsApp features",
++  "com_perm_desc_LEAF_CONTACTS": "Manage RiverChat contacts",
++  "com_perm_desc_LEAF_CALENDAR": "Manage RiverChat calendar features",
++  "com_perm_desc_LEAF_EMAIL": "Manage RiverChat email features",
+   "com_perm_USE": "Use",
+   "com_perm_CREATE": "Create",
+   "com_perm_UPDATE": "Update",
+   "com_perm_READ": "Read",
++  "com_perm_DELETE": "Delete",
+   "com_perm_READ_AUTHOR": "Read author",
+   "com_perm_SHARE": "Share",
+   "com_perm_OPT_OUT": "Opt out",
+diff --git a/src/types/role.ts b/src/types/role.ts
+index 6379770..1d601e4 100644
+--- a/src/types/role.ts
++++ b/src/types/role.ts
+@@ -1,7 +1,12 @@
+ import type { PermissionTypes, TRole } from 'librechat-data-provider';
++import type { LEAF_PERMISSION_TYPES, LEAF_PERMISSION_BITS } from '@/constants';
++
++export type LeafPermissionType = (typeof LEAF_PERMISSION_TYPES)[number];
++export type LeafPermissionBit = (typeof LEAF_PERMISSION_BITS)[number];
++export type RolePermissionType = PermissionTypes | LeafPermissionType;
+ 
+ export type RolePermissions = {
+-  [K in PermissionTypes]: Record<string, boolean>;
++  [K in RolePermissionType]: Record<string, boolean>;
+ };
+ 
+ export interface Role extends Omit<TRole, 'permissions'> {
+diff --git a/src/constants/role.test.ts b/src/constants/role.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/constants/role.test.ts
+@@ -0,0 +1,74 @@
++import { describe, expect, it } from 'vitest';
++import { PermissionTypes, Permissions } from 'librechat-data-provider';
++import {
++  defaultPermissions,
++  LEAF_PERMISSION_BITS,
++  LEAF_PERMISSION_TYPES,
++  PERMISSION_TYPE_SCHEMA,
++  PLANNED_PERMISSION_TYPES,
++} from '@/constants';
++import translation from '@/locales/en/translation.json';
++
++describe('RiverChat role permissions', () => {
++  it('uses the exact wire IDs and five action bits', () => {
++    expect(LEAF_PERMISSION_TYPES).toEqual([
++      'LEAF_TASKS',
++      'LEAF_WORK_ORDERS',
++      'LEAF_TODOS',
++      'LEAF_NOTEBOOK',
++      'LEAF_WHATSAPP',
++      'LEAF_CONTACTS',
++      'LEAF_CALENDAR',
++      'LEAF_EMAIL',
++    ]);
++    expect(LEAF_PERMISSION_BITS).toEqual(['USE', 'READ', 'CREATE', 'UPDATE', 'DELETE']);
++    for (const type of LEAF_PERMISSION_TYPES) {
++      expect(PERMISSION_TYPE_SCHEMA[type]).toEqual(LEAF_PERMISSION_BITS);
++    }
++    expect([...PLANNED_PERMISSION_TYPES]).toEqual(['LEAF_CALENDAR', 'LEAF_EMAIL']);
++  });
++
++  it('initializes all original and new blocks to false without sharing mutable state', () => {
++    const permissions = defaultPermissions();
++    expect(Object.keys(permissions).sort()).toEqual(
++      [...Object.values(PermissionTypes), ...LEAF_PERMISSION_TYPES].sort(),
++    );
++    for (const [type, bits] of Object.entries(PERMISSION_TYPE_SCHEMA)) {
++      expect(permissions[type as keyof typeof permissions]).toEqual(
++        Object.fromEntries(bits.map((bit) => [bit, false])),
++      );
++    }
++    permissions.LEAF_TASKS.USE = true;
++    expect(defaultPermissions().LEAF_TASKS.USE).toBe(false);
++    expect(permissions.LEAF_WORK_ORDERS.USE).toBe(false);
++  });
++
++  it('preserves the original permission schemas', () => {
++    expect(PERMISSION_TYPE_SCHEMA[PermissionTypes.PROMPTS]).toEqual([
++      Permissions.USE,
++      Permissions.CREATE,
++      Permissions.SHARE,
++      Permissions.SHARE_PUBLIC,
++    ]);
++    expect(PERMISSION_TYPE_SCHEMA[PermissionTypes.MEMORIES]).toEqual([
++      Permissions.USE,
++      Permissions.CREATE,
++      Permissions.UPDATE,
++      Permissions.READ,
++      Permissions.OPT_OUT,
++    ]);
++    expect(PERMISSION_TYPE_SCHEMA[PermissionTypes.BOOKMARKS]).toEqual([Permissions.USE]);
++  });
++
++  it('has English labels and descriptions for every new wire ID and bit', () => {
++    const strings: Record<string, string> = translation;
++    for (const type of LEAF_PERMISSION_TYPES) {
++      expect(strings[`com_perm_type_${type}`]).toBeTruthy();
++      expect(strings[`com_perm_desc_${type}`]).toBeTruthy();
++    }
++    for (const bit of LEAF_PERMISSION_BITS) {
++      expect(strings[`com_perm_${bit}`]).toBeTruthy();
++    }
++    expect(strings.com_perm_not_available_yet).toContain('Not available yet');
++  });
++});
+diff --git a/src/components/access/RolePermissionsPanel.test.tsx b/src/components/access/RolePermissionsPanel.test.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/components/access/RolePermissionsPanel.test.tsx
+@@ -0,0 +1,139 @@
++import { describe, expect, it, vi, afterEach } from 'vitest';
++import { ClickUIProvider } from '@clickhouse/click-ui';
++import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
++import type { ReactNode } from 'react';
++import type * as t from '@/types';
++import { defaultPermissions, LEAF_PERMISSION_BITS } from '@/constants';
++import { RolePermissionsPanel } from './RolePermissionsPanel';
++import '@/locales/i18n';
++
++afterEach(cleanup);
++
++function wrapper({ children }: { children: ReactNode }) {
++  return <ClickUIProvider theme="light">{children}</ClickUIProvider>;
++}
++
++function renderPanel(permissions = defaultPermissions(), disabled = false) {
++  const onChange = vi.fn<(permissions: t.RolePermissions) => void>();
++  const view = render(
++    <RolePermissionsPanel permissions={permissions} onChange={onChange} disabled={disabled} />,
++    { wrapper },
++  );
++  return { ...view, onChange };
++}
++
++describe('RolePermissionsPanel RiverChat features', () => {
++  it('renders all new modules in the requested order with English action labels', () => {
++    renderPanel();
++    const labels = [
++      'Tasks', 'Work orders', 'Todos', 'Notebook', 'WhatsApp', 'Contacts', 'Calendar', 'Email',
++    ];
++    const moduleLabels = screen.getAllByRole('button', { expanded: false })
++      .map((card) => labels.find((label) => within(card).queryByText(label)))
++      .filter((label) => label !== undefined);
++    expect(moduleLabels).toEqual(labels);
++    fireEvent.click(screen.getByText('Tasks'));
++    for (const label of ['Use', 'Read', 'Create', 'Update', 'Delete']) {
++      expect(screen.getByRole('switch', { name: `Tasks: ${label}` })).toBeEnabled();
++    }
++  });
++
++  it.each([
++    ['LEAF_TASKS', 'Tasks'],
++    ['LEAF_WORK_ORDERS', 'Work orders'],
++    ['LEAF_TODOS', 'Todos'],
++    ['LEAF_NOTEBOOK', 'Notebook'],
++    ['LEAF_WHATSAPP', 'WhatsApp'],
++    ['LEAF_CONTACTS', 'Contacts'],
++  ] as const)('emits the exact %s action keys and preserves other permissions', (type, label) => {
++    const permissions = defaultPermissions();
++    permissions.PROMPTS.USE = true;
++    permissions.LEAF_EMAIL.READ = true;
++    const { onChange } = renderPanel(permissions);
++    fireEvent.click(screen.getByText(label));
++    for (const bit of LEAF_PERMISSION_BITS) {
++      const action = bit[0] + bit.slice(1).toLowerCase();
++      fireEvent.click(screen.getByRole('switch', { name: `${label}: ${action}` }));
++      expect(onChange).toHaveBeenLastCalledWith({
++        ...permissions, [type]: { ...permissions[type], [bit]: true },
++      });
++    }
++    expect(permissions[type].USE).toBe(false);
++  });
++
++  it('toggles every action in a row in both directions and preserves extra stored bits', () => {
++    const permissions = defaultPermissions();
++    permissions.LEAF_TASKS.EXTRA_STORED_BIT = true;
++    const { onChange, rerender } = renderPanel(permissions);
++    fireEvent.click(screen.getByRole('switch', { name: 'Tasks: Select all' }));
++    const enabled = {
++      ...permissions,
++      LEAF_TASKS: {
++        USE: true,
++        READ: true,
++        CREATE: true,
++        UPDATE: true,
++        DELETE: true,
++        EXTRA_STORED_BIT: true,
++      },
++    };
++    expect(onChange).toHaveBeenLastCalledWith(enabled);
++    rerender(<RolePermissionsPanel permissions={enabled} onChange={onChange} />);
++    fireEvent.click(screen.getByRole('switch', { name: 'Tasks: Select all' }));
++    expect(onChange).toHaveBeenLastCalledWith(permissions);
++  });
++
++  it('renders missing module bits unchecked and creates only the edited block', () => {
++    const permissions = defaultPermissions();
++    Reflect.deleteProperty(permissions, 'LEAF_TASKS');
++    const { onChange } = renderPanel(permissions);
++    fireEvent.click(screen.getByText('Tasks'));
++    expect(screen.getByRole('switch', { name: 'Tasks: Use' })).toHaveAttribute(
++      'aria-checked', 'false',
++    );
++    fireEvent.click(screen.getByRole('switch', { name: 'Tasks: Use' }));
++    expect(onChange).toHaveBeenCalledWith({ ...permissions, LEAF_TASKS: { USE: true } });
++    expect(permissions).not.toHaveProperty('LEAF_TASKS');
++  });
++
++  it.each(['Calendar', 'Email'])('disables %s row and action switches with an explanation', (label) => {
++    const permissions = defaultPermissions();
++    permissions.LEAF_CALENDAR.READ = true;
++    permissions.LEAF_EMAIL.READ = true;
++    const { onChange } = renderPanel(permissions);
++    const rowSwitch = screen.getByRole('switch', { name: `${label}: Select all` });
++    expect(rowSwitch).toBeDisabled();
++    expect(rowSwitch).toHaveAccessibleDescription(/Not available yet/);
++    fireEvent.click(rowSwitch);
++    fireEvent.click(screen.getByText(label));
++    for (const action of ['Use', 'Read', 'Create', 'Update', 'Delete']) {
++      const toggle = screen.getByRole('switch', { name: `${label}: ${action}` });
++      expect(toggle).toBeDisabled();
++      expect(toggle).toHaveAccessibleDescription(/Not available yet/);
++      fireEvent.click(toggle);
++    }
++    expect(screen.getByRole('switch', { name: `${label}: Read` })).toHaveAttribute(
++      'aria-checked', 'true',
++    );
++    expect(onChange).not.toHaveBeenCalled();
++  });
++
++  it('preserves existing row and single toggles and respects global read-only mode', () => {
++    const permissions = defaultPermissions();
++    const { onChange, rerender } = renderPanel(permissions);
++    fireEvent.click(screen.getByRole('switch', { name: 'Prompts: Select all' }));
++    expect(onChange).toHaveBeenLastCalledWith({
++      ...permissions, PROMPTS: { USE: true, CREATE: true, SHARE: true, SHARE_PUBLIC: true },
++    });
++    fireEvent.click(screen.getByRole('switch', { name: 'Bookmarks' }));
++    expect(onChange).toHaveBeenLastCalledWith({ ...permissions, BOOKMARKS: { USE: true } });
++    onChange.mockClear();
++    rerender(<RolePermissionsPanel permissions={permissions} onChange={onChange} disabled />);
++    fireEvent.click(screen.getByText('Tasks'));
++    for (const toggle of screen.getAllByRole('switch')) {
++      expect(toggle).toBeDisabled();
++      fireEvent.click(toggle);
++    }
++    expect(onChange).not.toHaveBeenCalled();
++  });
++});

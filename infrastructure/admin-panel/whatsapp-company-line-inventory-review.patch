@@ -1,0 +1,261 @@
+diff --git a/src/server/whatsappCompanyLines.ts b/src/server/whatsappCompanyLines.ts
+--- a/src/server/whatsappCompanyLines.ts
++++ b/src/server/whatsappCompanyLines.ts
+@@ -179,1 +179,61 @@
++const inventoryGapSchema = z.discriminatedUnion('reason', [
++  z.object({ source: z.string().min(1).max(256), reason: z.literal('source_table_missing') }).strict(),
++  z.object({
++    source: z.string().min(1).max(256),
++    reason: z.literal('scope_columns_missing'),
++    missingColumns: z.array(z.string().min(1).max(128)).min(1).max(32),
++  }).strict(),
++  z.object({ source: z.string().min(1).max(256), reason: z.literal('external_store_not_inventoried') }).strict(),
++  z.object({ source: z.string().min(1).max(256), reason: z.literal('source_scope_unregistered') }).strict(),
++]);
++
++const migrationLedgerEntrySchema = z.object({
++  snapshotId: z.string().min(1).max(128),
++  ledgerEntryId: z.string().min(1).max(128),
++  sourceScope: z.object({
++    tenantId: z.string().min(1).max(256),
++    riverUserId: z.string().min(1).max(256),
++    accountId: z.string().min(1).max(256),
++    sourceId: z.string().min(1).max(512),
++  }).strict(),
++  sourceRecordCounts: z.array(z.object({
++    recordKind: z.string().min(1).max(128),
++    recordCount: z.number().int().nonnegative(),
++  }).strict()).max(100),
++  inventoryGaps: z.array(inventoryGapSchema).max(100),
++  inventoryCompleteness: z.enum(['complete', 'incomplete']),
++  disposition: z.enum(['eligible', 'quarantined']),
++  quarantineReasons: z.array(z.enum([
++    'source_inventory_incomplete',
++    'identity_evidence_missing',
++    'identity_evidence_ambiguous',
++    'identity_evidence_unverified',
++    'identity_evidence_scope_missing',
++    'identity_evidence_scope_mismatch',
++    'company_line_tenant_mismatch',
++    'phone_identity_evidence_mismatch',
++  ])).max(8),
++  identityEvidenceStatus: z.enum(['missing', 'ambiguous', 'unverified', 'verified']),
++  sourceReadOnly: z.literal(true),
++  migrationWriteAuthorized: z.literal(false),
++  reviewState: z.literal('read_only').nullable(),
++  inventoriedByUserId: z.string().min(1).max(256),
++  observedAt: z.string().datetime(),
++}).strict();
++
++const migrationLedgerSchema = z.object({ entries: z.array(migrationLedgerEntrySchema).max(200) }).strict();
++
++export type WhatsAppMigrationLedgerEntry = z.infer<typeof migrationLedgerEntrySchema>;
++
++export const getWhatsAppMigrationLedgerFn = createServerFn({ method: 'GET' }).handler(
++  async (): Promise<z.infer<typeof migrationLedgerSchema>> =>
++    getJson(`${basePath}/migration/ledger`, migrationLedgerSchema),
++);
++
++export const whatsappMigrationLedgerQueryOptions = queryOptions({
++  queryKey: ['whatsappMigrationLedger'],
++  queryFn: () => getWhatsAppMigrationLedgerFn(),
++  staleTime: 15_000,
++});
++
+ export const getWhatsAppStaffProfilesFn = createServerFn({ method: 'GET' }).handler(
+diff --git a/src/components/whatsapp/WhatsAppPage.tsx b/src/components/whatsapp/WhatsAppPage.tsx
+--- a/src/components/whatsapp/WhatsAppPage.tsx
++++ b/src/components/whatsapp/WhatsAppPage.tsx
+@@ -17,3 +17,4 @@
+ import { cn } from '@/utils';
+ import { StaffProfileDialog } from './StaffProfileDialog';
++import { MigrationLedgerSection } from './MigrationLedgerSection';
+ 
+diff --git a/src/components/whatsapp/WhatsAppPage.tsx b/src/components/whatsapp/WhatsAppPage.tsx
+--- a/src/components/whatsapp/WhatsAppPage.tsx
++++ b/src/components/whatsapp/WhatsAppPage.tsx
+@@ -581,3 +581,4 @@
+       </section>
+ 
++      <MigrationLedgerSection />
+       <section aria-labelledby="whatsapp-staff-title" className="flex flex-col gap-4">
+diff --git a/src/components/whatsapp/MigrationLedgerSection.tsx b/src/components/whatsapp/MigrationLedgerSection.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/components/whatsapp/MigrationLedgerSection.tsx
+@@ -0,0 +1,105 @@
++import { useQuery } from '@tanstack/react-query';
++import { Button } from '@clickhouse/click-ui';
++import { EmptyState, LoadingState } from '@/components/shared';
++import { useLocalize } from '@/hooks';
++import { whatsappMigrationLedgerQueryOptions } from '@/server';
++
++const gapReasonKeys = {
++  source_table_missing: 'com_whatsapp_inventory_gap_table_missing',
++  scope_columns_missing: 'com_whatsapp_inventory_gap_scope_columns_missing',
++  external_store_not_inventoried: 'com_whatsapp_inventory_gap_external_store',
++  source_scope_unregistered: 'com_whatsapp_inventory_gap_scope_unregistered',
++} as const;
++
++export function MigrationLedgerSection() {
++  const localize = useLocalize();
++  const query = useQuery(whatsappMigrationLedgerQueryOptions);
++  const entries = query.data?.entries;
++
++  return (
++    <section aria-labelledby="whatsapp-inventory-title" className="flex flex-col gap-4">
++      <div>
++        <h2 id="whatsapp-inventory-title" className="text-lg font-semibold text-(--cui-color-title-default)">
++          {localize('com_whatsapp_inventory_title')}
++        </h2>
++        <p className="mt-1 text-sm text-(--cui-color-text-muted)">
++          {localize('com_whatsapp_inventory_description')}
++        </p>
++      </div>
++      <div className="flex justify-end">
++        <Button
++          type="secondary"
++          label={localize('com_whatsapp_refresh')}
++          onClick={() => void query.refetch()}
++          disabled={query.isFetching}
++        />
++      </div>
++      {query.isLoading && <LoadingState />}
++      {query.isError && (
++        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-(--cui-color-accent-danger) bg-(--cui-color-background-secondary) px-4 py-3 text-sm text-(--cui-color-text-danger)">
++          <span>{localize('com_whatsapp_inventory_load_failed', { error: query.error.message })}</span>
++          <Button type="secondary" label={localize('com_ui_retry')} onClick={() => void query.refetch()} />
++        </div>
++      )}
++      {!query.isLoading && !query.isError && entries?.length === 0 && (
++        <EmptyState message={localize('com_whatsapp_inventory_empty')} className="rounded-lg border border-dashed border-(--cui-color-stroke-default) px-4 py-8 text-center text-sm text-(--cui-color-text-muted)" />
++      )}
++      {!query.isLoading && !query.isError && entries && entries.length > 0 && (
++        <div className="flex flex-col gap-3">
++          {entries.map((entry) => (
++            <article key={entry.snapshotId} className="rounded-lg border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) p-4">
++              <div className="flex flex-wrap items-start justify-between gap-3">
++                <div>
++                  <h3 className="font-medium text-(--cui-color-text-default)">
++                    {entry.sourceScope.accountId} · {entry.sourceScope.sourceId}
++                  </h3>
++                  <p className="mt-1 font-mono text-xs text-(--cui-color-text-muted)">
++                    {entry.sourceScope.riverUserId} · {entry.observedAt}
++                  </p>
++                </div>
++                <span className="rounded-full bg-(--cui-color-background-secondary) px-2.5 py-1 text-xs text-(--cui-color-text-muted)">
++                  {localize(`com_whatsapp_inventory_${entry.inventoryCompleteness}`)} · {localize(`com_whatsapp_inventory_${entry.disposition}`)}
++                </span>
++              </div>
++              <div className="mt-3">
++                <h4 className="text-sm font-medium text-(--cui-color-text-default)">
++                  {localize('com_whatsapp_inventory_counts')}
++                </h4>
++                {entry.sourceRecordCounts.length === 0 ? (
++                  <p className="mt-1 text-sm text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_inventory_no_counts')}
++                  </p>
++                ) : (
++                  <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-(--cui-color-text-muted)">
++                    {entry.sourceRecordCounts.map((count) => (
++                      <li key={count.recordKind}>{count.recordKind}: {count.recordCount.toLocaleString()}</li>
++                    ))}
++                  </ul>
++                )}
++              </div>
++              <div className="mt-3">
++                <h4 className="text-sm font-medium text-(--cui-color-text-default)">
++                  {localize('com_whatsapp_inventory_gaps')}
++                </h4>
++                {entry.inventoryGaps.length === 0 ? (
++                  <p className="mt-1 text-sm text-(--cui-color-text-muted)">
++                    {localize('com_whatsapp_inventory_no_gaps')}
++                  </p>
++                ) : (
++                  <ul className="mt-1 flex flex-col gap-1 text-sm text-(--cui-color-text-muted)">
++                    {entry.inventoryGaps.map((gap, index) => (
++                      <li key={`${gap.source}:${gap.reason}:${index}`}>
++                        <span className="font-medium text-(--cui-color-text-default)">{gap.source}</span>: {localize(gapReasonKeys[gap.reason])}
++                        {gap.reason === 'scope_columns_missing' && <span> — {gap.missingColumns.join(', ')}</span>}
++                      </li>
++                    ))}
++                  </ul>
++                )}
++              </div>
++            </article>
++          ))}
++        </div>
++      )}
++    </section>
++  );
++}
+diff --git a/src/server/whatsappMigrationLedger.test.ts b/src/server/whatsappMigrationLedger.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/server/whatsappMigrationLedger.test.ts
+@@ -0,0 +1,44 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++
++const apiMock = vi.hoisted(() => ({ apiFetch: vi.fn() }));
++vi.mock('./utils/api', () => ({ apiFetch: apiMock.apiFetch }));
++vi.mock('@tanstack/react-query', () => ({ queryOptions: (options: unknown) => options }));
++vi.mock('@tanstack/react-start', () => ({
++  createServerFn: () => {
++    const builder = { inputValidator: () => builder, handler: (handler: (input?: unknown) => unknown) => handler };
++    return builder;
++  },
++}));
++
++import { getWhatsAppMigrationLedgerFn } from './whatsappCompanyLines';
++import { apiFetch } from './utils/api';
++
++function jsonResponse(body: unknown, status = 200): Response {
++  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
++}
++
++describe('WhatsApp migration ledger API', () => {
++  beforeEach(() => vi.clearAllMocks());
++
++  it('loads only the tenant-scoped, read-only ledger contract including explicit gaps', async () => {
++    const entries = [{
++      snapshotId: 'snapshot-1',
++      ledgerEntryId: 'ledger-1',
++      sourceScope: { tenantId: 'tenant-a', riverUserId: 'user-a', accountId: 'account-a', sourceId: 'source-a' },
++      sourceRecordCounts: [{ recordKind: 'messages', recordCount: 12 }],
++      inventoryGaps: [{ source: 'provider_media', reason: 'external_store_not_inventoried' }, { source: 'uploads', reason: 'scope_columns_missing', missingColumns: ['tenant_id'] }, { source: 'leaf_whatsapp.accounts', reason: 'source_scope_unregistered' }],
++      inventoryCompleteness: 'incomplete', disposition: 'quarantined',
++      quarantineReasons: ['source_inventory_incomplete'], identityEvidenceStatus: 'verified',
++      sourceReadOnly: true, migrationWriteAuthorized: false, reviewState: 'read_only',
++      inventoriedByUserId: 'admin-1', observedAt: '2026-10-12T00:00:00.000Z',
++    }];
++    apiMock.apiFetch.mockResolvedValueOnce(jsonResponse({ entries }));
++    await expect(getWhatsAppMigrationLedgerFn()).resolves.toEqual({ entries });
++    expect(apiFetch).toHaveBeenCalledWith('/api/admin/whatsapp-company-lines/migration/ledger');
++  });
++
++  it('fails closed when ledger gaps or read-only flags are missing or malformed', async () => {
++    apiMock.apiFetch.mockResolvedValueOnce(jsonResponse({ entries: [{ snapshotId: 's', inventoryGaps: [] }] }));
++    await expect(getWhatsAppMigrationLedgerFn()).rejects.toThrow();
++  });
++});
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1289,1 +1289,17 @@
++  "com_whatsapp_inventory_title": "Legacy data inventory review",
++  "com_whatsapp_inventory_description": "Read-only review of saved source counts and inventory gaps. This view does not start a scan or migrate data.",
++  "com_whatsapp_inventory_empty": "No inventory snapshots have been recorded for this company.",
++  "com_whatsapp_inventory_load_failed": "Inventory review could not be loaded: {{error}}",
++  "com_whatsapp_inventory_counts": "Captured source counts",
++  "com_whatsapp_inventory_no_counts": "No verified source counts were recorded.",
++  "com_whatsapp_inventory_gaps": "Inventory gaps",
++  "com_whatsapp_inventory_no_gaps": "No inventory gaps were recorded in this snapshot.",
++  "com_whatsapp_inventory_complete": "Complete inventory",
++  "com_whatsapp_inventory_incomplete": "Incomplete inventory",
++  "com_whatsapp_inventory_eligible": "Eligible for review",
++  "com_whatsapp_inventory_quarantined": "Quarantined",
++  "com_whatsapp_inventory_gap_table_missing": "Source table is missing.",
++  "com_whatsapp_inventory_gap_scope_columns_missing": "Scope columns are missing.",
++  "com_whatsapp_inventory_gap_external_store": "External source was not inventoried.",
++  "com_whatsapp_inventory_gap_scope_unregistered": "Scoped rows exist without a matching account registry entry.",
+   "com_a11y_logo_alt": "LibreChat logo"

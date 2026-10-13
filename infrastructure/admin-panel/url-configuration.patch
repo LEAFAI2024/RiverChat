@@ -1,0 +1,109 @@
+diff --git a/src/server/utils/url.ts b/src/server/utils/url.ts
+index 3728fbe..412ae77 100644
+--- a/src/server/utils/url.ts
++++ b/src/server/utils/url.ts
+@@ -1,17 +1,36 @@
+-export function getApiBaseUrl(): string {
+-  if (typeof process !== 'undefined' && process.env?.VITE_API_BASE_URL) {
+-    return process.env.VITE_API_BASE_URL;
++function requireApiUrl(value: string | undefined, name: string): string {
++  if (value === undefined || value === '') {
++    throw new Error(`ADMIN_${name}_REQUIRED`);
++  }
++  if (value.trim() !== value) {
++    throw new Error(`ADMIN_${name}_INVALID`);
+   }
+-  if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) {
+-    return import.meta.env.VITE_API_BASE_URL;
++  try {
++    const url = new URL(value);
++    if (
++      !['http:', 'https:'].includes(url.protocol) ||
++      url.username ||
++      url.password ||
++      url.search ||
++      url.hash
++    ) {
++      throw new Error();
++    }
++  } catch {
++    throw new Error(`ADMIN_${name}_INVALID`);
+   }
+-  return 'http://localhost:3080';
++  return value;
++}
++
++export function getApiBaseUrl(): string {
++  const value =
++    typeof process !== 'undefined' && process.env?.VITE_API_BASE_URL !== undefined
++      ? process.env.VITE_API_BASE_URL
++      : import.meta.env?.VITE_API_BASE_URL;
++  return requireApiUrl(value, 'VITE_API_BASE_URL');
+ }
+ 
+-/** Server-to-server API URL. Falls back to getApiBaseUrl() if API_SERVER_URL is not set. */
+ export function getServerApiUrl(): string {
+-  if (typeof process !== 'undefined' && process.env?.API_SERVER_URL) {
+-    return process.env.API_SERVER_URL;
+-  }
+-  return getApiBaseUrl();
++  const value = typeof process !== 'undefined' ? process.env?.API_SERVER_URL : undefined;
++  return requireApiUrl(value, 'API_SERVER_URL');
+ }
+diff --git a/src/server/utils/url.test.ts b/src/server/utils/url.test.ts
+new file mode 100644
+index 0000000..8c6e762
+--- /dev/null
++++ b/src/server/utils/url.test.ts
+@@ -0,0 +1,51 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { getApiBaseUrl, getServerApiUrl } from './url';
++
++beforeEach(() => {
++  vi.stubEnv('VITE_API_BASE_URL', undefined);
++  vi.stubEnv('API_SERVER_URL', undefined);
++});
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++  vi.unstubAllGlobals();
++});
++
++describe('explicit administration API routes', () => {
++  it('keeps browser and server destinations independent', () => {
++    vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:33090');
++    vi.stubEnv('API_SERVER_URL', 'http://api:33080');
++    expect(getApiBaseUrl()).toBe('http://127.0.0.1:33090');
++    expect(getServerApiUrl()).toBe('http://api:33080');
++  });
++
++  it('fails without browser configuration even when server configuration exists', () => {
++    vi.stubEnv('API_SERVER_URL', 'http://api:33080');
++    expect(getApiBaseUrl).toThrow('ADMIN_VITE_API_BASE_URL_REQUIRED');
++  });
++
++  it('fails without server configuration even when browser configuration exists', () => {
++    vi.stubEnv('VITE_API_BASE_URL', 'http://127.0.0.1:33090');
++    expect(getServerApiUrl).toThrow('ADMIN_API_SERVER_URL_REQUIRED');
++  });
++
++  for (const value of [
++    '',
++    ' ',
++    ' http://api:33080',
++    'not-a-url',
++    'file:///app',
++    'http://user:secret@api:33080',
++    'http://api:33080?token=secret',
++    'http://api:33080#fragment',
++  ]) {
++    it.each(['VITE_API_BASE_URL', 'API_SERVER_URL'] as const)(
++      'rejects invalid %s without exposing its value',
++      (name) => {
++        vi.stubEnv(name, value);
++        const resolve = name === 'API_SERVER_URL' ? getServerApiUrl : getApiBaseUrl;
++        expect(resolve).toThrow(value === '' ? `ADMIN_${name}_REQUIRED` : `ADMIN_${name}_INVALID`);
++      },
++    );
++  }
++});

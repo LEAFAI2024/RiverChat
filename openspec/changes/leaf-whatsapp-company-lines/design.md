@@ -20,16 +20,36 @@ The first source inventory is deliberately a count-only PostgreSQL pass over the
 `leaf_whatsapp` tables: `accounts`, `chats`, `messages`, `preferences`, `connections`,
 `summary_preferences`, `daily_summaries`, `manual_sends`, and `uploads`. Counts are scoped by
 `tenant_id`, `river_user_id`, and `account_id` in one repeatable-read, read-only transaction.
+Candidate scopes are the union of distinct scope identifiers found in every known table with
+the required scope columns, not only rows registered in `accounts`; rows without a matching
+account registry entry are counted but receive an explicit `source_scope_unregistered` gap and
+remain quarantined. If schema gaps exist but no scope can be established, the inventory fails
+closed instead of returning an empty result that could be mistaken for zero data.
 The inventory does not inspect message text, contact labels, JIDs, media bytes, or provider
 session secrets. Local provider contact/media stores and attachment files are not included in
 those counts. Therefore current snapshots are always marked incomplete and cannot authorize a
-migration. Missing tables or scope columns must be surfaced as explicit inventory gaps before
-any snapshot can be declared complete; a missing table is not a zero count.
+migration. The inventory endpoint returns explicit per-table gaps for missing tables or scope
+columns and marks provider contacts, provider media, and attachment files as not inventoried; a
+missing table is not a zero count. Detailed gap reasons are validated, persisted with each
+append-only review snapshot, and returned by the tenant-scoped review API. An additive admin-panel
+source patch renders the saved counts and gaps through a read-only GET query; it does not trigger
+the POST inventory operation. All five patches applied in order to a clean detached worktree at
+the pinned commit, and the client/SSR bundles built successfully with a test-only dependency
+resolution overlay. The focused server contract tests passed (24/24). Full admin typecheck and UI
+tests remain incomplete: the mixed workspace exposes React 18/19 type incompatibilities, and the
+available shared install lacks jsdom transitive packages. This is not deployment or browser
+acceptance.
 
 The ledger stores review metadata and verified identity evidence separately from legacy source
-rows. A quarantined row remains in its original protected scope; the ledger flag alone is not a
-runtime read-only enforcement mechanism. That enforcement and a complete source manifest are
-release blockers, not implied by the existence of the ledger.
+rows. A quarantined row remains in its original protected scope. The runtime write gate checks the
+latest snapshot for the exact tenant/user/account scope before legacy capture/sync and manual-send
+mutations; quarantined sources are rejected with `WHATSAPP_ACCOUNT_QUARANTINED`, and eligible but
+not yet migrated sources remain read-only with `WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY`. Reads,
+cached or on-demand media retrieval, and derived analysis remain available because they preserve
+evidence and support the confirmed company-data continuity rule. Administrator-enrolled company
+lines use the separate verified line/generation path and bypass this legacy-source gate. The
+current source inventory is still incomplete, so it neither authorizes migration nor identifies
+records for reassignment.
 
 ## Domain Model
 
@@ -51,7 +71,7 @@ The database data key is `(tenant_id, line_id, identity_generation, ...)`. The n
 - Expose registered platform users in administration. Allow administrators to maintain staff display/contact fields when PMS data is absent or stale; do not silently create login credentials.
 - Permit an administrator-managed staff profile without a platform login where business assignment needs it. Such a profile cannot authenticate or gain data access by itself.
 - Store current and historical line assignments separately, with actor, time, and reason. Offboarding revokes the former employee's access and changes responsibility; it does not delete the line or its data.
-- Apply tenant checks and line-membership/role authorization at every read and write. An unassigned line remains accessible to authorized company administrators and the analysis service identity, not to arbitrary users.
+- Apply tenant checks and line-membership/role authorization at every read and write. Assigned staff may read only currently assigned lines. At the WhatsApp HTTP boundary, an authenticated tenant administrator must also pass the existing company-line `read` permission (`READ_USERS` in the host adapter) before the runtime may list/read an unassigned verified line. This admin grant is read-only and tenant-scoped; ordinary WhatsApp feature access alone does not grant it. The analysis service identity remains independent of staff assignment.
 
 ### Company data and work continuity
 
@@ -88,7 +108,7 @@ Task assignee and WhatsApp sending line are separate fields. Reassigning a compl
 
 ## Risks and Open Questions
 
-- Pinned wacli v0.20.0 source exposes `linked_jid` in `auth status --json`; the read-only auth-status path reads only the linked-device JID from `session.db`, not message bodies or session secrets ([auth command](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth.go), [read-only status](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth_status_readonly.go)). The current app does not yet integrate this path. A future adapter must accept a phone identity only for a validated `@s.whatsapp.net` JID; the provider's convenience `phone` field alone is insufficient because it is derived without checking the JID server.
+- Pinned wacli v0.20.0 source exposes `linked_jid` in `auth status --json`; the read-only auth-status path reads only the linked-device JID from `session.db`, not message bodies or session secrets ([auth command](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth.go), [read-only status](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth_status_readonly.go)). The admin identity-confirmation path is wired to this observation and validates the `@s.whatsapp.net` JID in source; pairing against the pinned binary and an isolated live session remains unverified. The provider's convenience `phone` field alone is insufficient because it is derived without checking the JID server.
 - Decide which existing WhatsApp account(s) are company-managed lines and which legacy personal archives remain personal/isolated; no automatic classification is safe. The default is no migration until an administrator explicitly classifies an account and its identity is verified.
 - Define the exact admin permission roles and approval requirements for handover. An unassigned line is visible to tenant administrators and the tenant-scoped analysis service; ordinary staff need an explicit current line grant.
 - Define analysis output/work queue contract and backup retention/RPO/RTO in their owning specs. Their continuity is required here, but detailed product behavior is not invented by this proposal.
@@ -100,12 +120,15 @@ Task assignee and WhatsApp sending line are separate fields. Reassigning a compl
   line-data storage primitives, durable analysis work/checkpoint primitives, and a count-only legacy
   inventory/ledger have source implementations and automated tests.
 - The legacy inventory remains incomplete; it is not safe to migrate any account yet.
-- Admin UI, first-line registration, staff mapping, and assignment are provided as a patch against a
-  pinned external repository revision. The four-patch sequence now includes it, and all patches
-  apply cleanly to that pinned source revision. The administration image has not been built or
-  deployed.
+- The inventory endpoint and persisted review API include explicit missing-table/scope-column, unregistered-scope, and excluded external-store gaps. The additive admin source patch renders saved gaps without initiating a new inventory run; its clean pinned-source bundles build, but full UI/typecheck acceptance remains open.
+- Admin UI, first-line registration, staff mapping, assignment, and read-only inventory-gap review
+  are provided as patches against a pinned external repository revision. All five patches apply
+  in a clean checkout of that pinned revision and its client/SSR bundles build with the isolated
+  dependency overlay. Focused server contract tests pass; a complete UI test/typecheck run and
+  deployment have not passed.
 - The current WhatsApp read/capture routes are not yet fully switched to company-line scope, and the
-  durable analysis queue does not by itself prove a running AI worker. Backup scripts have source
-  coverage, but restore and live runtime acceptance remain outstanding.
+  durable analysis queue does not by itself prove a running AI worker. Backup scripts include
+  company-line and derived-state tables in their isolated restore-comparison contract, but
+  PostgreSQL-backed restore and live runtime acceptance remain outstanding.
 - No production migration, number pairing, user/line assignment, service restart, or live browser
   acceptance is authorized by this design record.

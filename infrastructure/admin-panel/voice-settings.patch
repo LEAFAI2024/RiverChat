@@ -1,0 +1,682 @@
+diff --git a/src/components/Sidebar.tsx b/src/components/Sidebar.tsx
+index ce99c1e..7fc6204 100644
+--- a/src/components/Sidebar.tsx
++++ b/src/components/Sidebar.tsx
+@@ -31,6 +31,12 @@ const navItems: t.NavItem[] = [
+     capability: [SystemCapabilities.READ_ROLES, SystemCapabilities.READ_GROUPS],
+   },
+   { labelKey: 'com_nav_grants', path: '/grants', icon: 'lock' },
++  {
++    labelKey: 'com_nav_voice',
++    path: '/voice',
++    icon: 'settings',
++    capability: SystemCapabilities.MANAGE_CONFIGS,
++  },
+   { labelKey: 'com_nav_help', path: '/help', icon: 'question' },
+ ];
+ 
+@@ -88,7 +94,11 @@ export function Sidebar({ user, collapsed, onToggle }: t.SidebarProps) {
+       >
+         <div className="flex h-14 shrink-0 items-center px-2">
+           <div className="flex items-center gap-2.5 overflow-hidden px-1.5">
+-            <img src={libreChatLogo} alt={localize('com_a11y_logo_alt')} className="h-6 w-6 shrink-0" />
++            <img
++              src={libreChatLogo}
++              alt={localize('com_a11y_logo_alt')}
++              className="h-6 w-6 shrink-0"
++            />
+             <span className="truncate text-sm font-semibold text-(--cui-color-text-default)">
+               {localize('com_auth_title')}
+             </span>
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1206,6 +1206,7 @@
+   "com_a11y_audit_filter_changed": "{{count}} audit log entries match the current filters",
+   "com_a11y_audit_export_failed": "Audit log export failed",
+   "com_nav_grants": "Grants",
++  "com_nav_voice": "Voice",
+   "com_nav_expand_sidebar": "Expand sidebar",
+   "com_nav_collapse_sidebar": "Collapse sidebar",
+   "com_nav_dashboard": "Dashboard",
+diff --git a/src/server/voice.ts b/src/server/voice.ts
+new file mode 100644
+--- /dev/null
++++ b/src/server/voice.ts
+@@ -0,0 +1,107 @@
++import { z } from 'zod';
++import { createServerFn } from '@tanstack/react-start';
++import { apiFetch } from './utils/api';
++
++const groupId = z.string().regex(/^[1-9]\d*$/);
++const setting = z.object({ enabled: z.boolean() }).strict();
++const settingResponse = z.object({ enabled: z.boolean() });
++const engineResponse = z.discriminatedUnion('configured', [
++  z.object({ configured: z.literal(false) }).strict(),
++  z
++    .object({
++      configured: z.literal(true),
++      baseUrl: z.string().url(),
++      keyPreview: z.string().min(1),
++    })
++    .strict(),
++]);
++const engineInput = z
++  .object({ baseUrl: z.string().url(), serviceKey: z.string().trim().min(1) })
++  .strict();
++const connectionResponse = z.object({
++  connected: z.literal(true),
++  capabilities: z.record(z.string(), z.unknown()),
++});
++export type EngineConfiguration = z.infer<typeof engineResponse>;
++
++export async function readVoiceEngineResponse(response: Response): Promise<EngineConfiguration> {
++  if (!response.ok) {
++    await readVoiceSettingResponse(response);
++    throw new Error('VOICE_ENGINE_INVALID_RESPONSE');
++  }
++  return engineResponse.parse(await response.json());
++}
++
++export async function readVoiceConnectionResponse(response: Response) {
++  if (!response.ok) {
++    await readVoiceSettingResponse(response);
++    throw new Error('VOICE_ENGINE_INVALID_RESPONSE');
++  }
++  const result = connectionResponse.parse(await response.json());
++  return { connected: result.connected };
++}
++
++export const getVoiceEngineFn = createServerFn({ method: 'GET' }).handler(async () =>
++  readVoiceEngineResponse(await apiFetch('/api/admin/voice/engine')),
++);
++export const setVoiceEngineFn = createServerFn({ method: 'POST' })
++  .inputValidator(engineInput)
++  .handler(async ({ data }) =>
++    readVoiceEngineResponse(
++      await apiFetch('/api/admin/voice/engine', {
++        method: 'PUT',
++        body: JSON.stringify(data),
++      }),
++    ),
++  );
++export const testVoiceEngineFn = createServerFn({ method: 'POST' }).handler(async () =>
++  readVoiceConnectionResponse(await apiFetch('/api/admin/voice/engine/test', { method: 'POST' })),
++);
++
++export async function readVoiceSettingResponse(response: Response): Promise<{ enabled: boolean }> {
++  if (!response.ok) {
++    let body: unknown;
++    try {
++      body = await response.json();
++    } catch {
++      throw new Error(`VOICE_ADMIN_HTTP_${response.status}:INVALID_ERROR_RESPONSE`);
++    }
++    const code = z.object({ error_code: z.string().min(1) }).safeParse(body);
++    if (!code.success)
++      throw new Error(`VOICE_ADMIN_HTTP_${response.status}:INVALID_ERROR_RESPONSE`);
++    throw new Error(code.data.error_code);
++  }
++  return settingResponse.parse(await response.json());
++}
++
++export const getVoiceGlobalFn = createServerFn({ method: 'GET' }).handler(async () =>
++  readVoiceSettingResponse(await apiFetch('/api/admin/voice/global')),
++);
++
++export const setVoiceGlobalFn = createServerFn({ method: 'POST' })
++  .inputValidator(setting)
++  .handler(async ({ data }) =>
++    readVoiceSettingResponse(
++      await apiFetch('/api/admin/voice/global', {
++        method: 'PUT',
++        body: JSON.stringify(data),
++      }),
++    ),
++  );
++
++export const getVoiceGroupFn = createServerFn({ method: 'GET' })
++  .inputValidator(z.object({ groupId }).strict())
++  .handler(async ({ data }) =>
++    readVoiceSettingResponse(await apiFetch(`/api/admin/voice/groups/${data.groupId}`)),
++  );
++
++export const setVoiceGroupFn = createServerFn({ method: 'POST' })
++  .inputValidator(z.object({ groupId, enabled: z.boolean() }).strict())
++  .handler(async ({ data }) =>
++    readVoiceSettingResponse(
++      await apiFetch(`/api/admin/voice/groups/${data.groupId}`, {
++        method: 'PUT',
++        body: JSON.stringify({ enabled: data.enabled }),
++      }),
++    ),
++  );
+diff --git a/src/server/voice.test.ts b/src/server/voice.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/server/voice.test.ts
+@@ -0,0 +1,68 @@
++import { describe, expect, it, vi } from 'vitest';
++vi.mock('./utils/api', () => ({ apiFetch: vi.fn() }));
++import {
++  readVoiceSettingResponse,
++  readVoiceEngineResponse,
++  readVoiceConnectionResponse,
++} from './voice';
++
++describe('engine configuration validation', () => {
++  it('accepts unconfigured status without supplying a URL or key', async () => {
++    expect(
++      await readVoiceEngineResponse(new Response(JSON.stringify({ configured: false }))),
++    ).toEqual({ configured: false });
++  });
++  it.each([
++    { configured: true },
++    { configured: true, baseUrl: 'invalid', keyPreview: 'masked' },
++    { configured: false, serviceKey: 'secret' },
++  ])('rejects invalid or secret-bearing configuration %j', async (body) => {
++    await expect(readVoiceEngineResponse(new Response(JSON.stringify(body)))).rejects.toThrow();
++  });
++  it('does not report a failed connection as connected', async () => {
++    await expect(
++      readVoiceConnectionResponse(
++        new Response(JSON.stringify({ error_code: 'VOICE_ENGINE_UNAVAILABLE' }), { status: 503 }),
++      ),
++    ).rejects.toThrow('VOICE_ENGINE_UNAVAILABLE');
++    await expect(
++      readVoiceConnectionResponse(
++        new Response(JSON.stringify({ connected: false, capabilities: {} })),
++      ),
++    ).rejects.toThrow();
++  });
++});
++
++describe('voice administration response validation', () => {
++  it('accepts the exact Group setting response without inventing a default', async () => {
++    const result = await readVoiceSettingResponse(
++      new Response(JSON.stringify({ groupId: '764', enabled: true }), { status: 200 }),
++    );
++    expect(result).toEqual({ enabled: true });
++  });
++
++  it.each([{}, { enabled: 'true' }, { enabled: null }])(
++    'rejects an invalid setting response: %j',
++    async (body) => {
++      await expect(
++        readVoiceSettingResponse(new Response(JSON.stringify(body), { status: 200 })),
++      ).rejects.toThrow();
++    },
++  );
++
++  it('preserves a failed revocation as a failure', async () => {
++    await expect(
++      readVoiceSettingResponse(
++        new Response(JSON.stringify({ error_code: 'VOICE_REVOCATION_INCOMPLETE' }), {
++          status: 503,
++        }),
++      ),
++    ).rejects.toThrow('VOICE_REVOCATION_INCOMPLETE');
++  });
++
++  it('reports an invalid upstream error body instead of hiding its parse failure', async () => {
++    await expect(
++      readVoiceSettingResponse(new Response('<html>Bad Gateway</html>', { status: 502 })),
++    ).rejects.toThrow('VOICE_ADMIN_HTTP_502:INVALID_ERROR_RESPONSE');
++  });
++});
+diff --git a/src/routes/_app/voice.tsx b/src/routes/_app/voice.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/routes/_app/voice.tsx
+@@ -0,0 +1,326 @@
++import { useEffect, useState } from 'react';
++import { createFileRoute } from '@tanstack/react-router';
++import { AccessDenied, PermissionsUnavailable } from '@/components/shared';
++import { SystemCapabilities } from '@/constants';
++import { useCapabilities } from '@/hooks';
++import {
++  getVoiceEngineFn,
++  setVoiceEngineFn,
++  testVoiceEngineFn,
++  getVoiceGlobalFn,
++  getVoiceGroupFn,
++  setVoiceGlobalFn,
++  setVoiceGroupFn,
++} from '@/server/voice';
++import type { EngineConfiguration } from '@/server/voice';
++
++export const Route = createFileRoute('/_app/voice')({ component: VoiceRoute });
++
++function errorText(error: unknown): string {
++  return error instanceof Error ? error.message : 'VOICE_ADMIN_UNAVAILABLE';
++}
++
++function settingStatus(enabled: boolean | null): string {
++  if (enabled == null) return 'Status unavailable';
++  return enabled ? 'Enabled' : 'Disabled';
++}
++
++function engineStatus(engine: EngineConfiguration | null): string {
++  if (engine == null) return 'Configuration status unavailable';
++  return engine.configured ? 'Configured' : 'Not configured';
++}
++
++export function VoiceRoute() {
++  const { hasCapability, isLoading, isError } = useCapabilities();
++  const [globalEnabled, setGlobalEnabled] = useState<boolean | null>(null);
++  const [groupInput, setGroupInput] = useState('');
++  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
++  const [groupEnabled, setGroupEnabled] = useState<boolean | null>(null);
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState<string | null>(null);
++  const [engine, setEngine] = useState<EngineConfiguration | null>(null);
++  const [baseUrl, setBaseUrl] = useState('');
++  const [serviceKey, setServiceKey] = useState('');
++  const [engineBusy, setEngineBusy] = useState(false);
++  const [engineError, setEngineError] = useState<string | null>(null);
++  const [engineMessage, setEngineMessage] = useState<string | null>(null);
++  const [engineDirty, setEngineDirty] = useState(false);
++  const canManage = hasCapability(SystemCapabilities.MANAGE_CONFIGS);
++
++  useEffect(() => {
++    if (!canManage || isLoading || isError) return;
++    let current = true;
++    getVoiceEngineFn().then(
++      (configuration) => {
++        if (!current) return;
++        setEngine(configuration);
++        if (configuration.configured) setBaseUrl(configuration.baseUrl);
++      },
++      (cause) => {
++        if (current) setEngineError(errorText(cause));
++      },
++    );
++    getVoiceGlobalFn().then(
++      (setting) => {
++        if (current) setGlobalEnabled(setting.enabled);
++      },
++      (cause) => {
++        if (current) setError(errorText(cause));
++      },
++    );
++    return () => {
++      current = false;
++    };
++  }, [canManage, isLoading, isError]);
++
++  const loadGroup = async () => {
++    const value = groupInput.trim();
++    if (!/^[1-9]\d*$/.test(value)) {
++      setError('Enter a valid LEAF Group ID.');
++      return;
++    }
++    setBusy(true);
++    setError(null);
++    setSelectedGroupId(null);
++    setGroupEnabled(null);
++    try {
++      const setting = await getVoiceGroupFn({ data: { groupId: value } });
++      setSelectedGroupId(value);
++      setGroupEnabled(setting.enabled);
++    } catch (cause) {
++      setError(errorText(cause));
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  const saveGlobal = async () => {
++    if (globalEnabled == null || busy) return;
++    setBusy(true);
++    setError(null);
++    try {
++      const setting = await setVoiceGlobalFn({ data: { enabled: !globalEnabled } });
++      setGlobalEnabled(setting.enabled);
++    } catch (cause) {
++      setError(errorText(cause));
++      try {
++        setGlobalEnabled((await getVoiceGlobalFn()).enabled);
++      } catch (reloadError) {
++        setGlobalEnabled(null);
++        setError(`${errorText(cause)}; refresh failed: ${errorText(reloadError)}`);
++      }
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  const saveGroup = async () => {
++    if (!selectedGroupId || groupEnabled == null || busy) return;
++    setBusy(true);
++    setError(null);
++    try {
++      const setting = await setVoiceGroupFn({
++        data: { groupId: selectedGroupId, enabled: !groupEnabled },
++      });
++      setGroupEnabled(setting.enabled);
++    } catch (cause) {
++      setError(errorText(cause));
++      try {
++        setGroupEnabled((await getVoiceGroupFn({ data: { groupId: selectedGroupId } })).enabled);
++      } catch (reloadError) {
++        setGroupEnabled(null);
++        setError(`${errorText(cause)}; refresh failed: ${errorText(reloadError)}`);
++      }
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  if (isLoading) return null;
++  const saveEngine = async () => {
++    if (engineBusy || !serviceKey.trim() || !baseUrl.trim()) return;
++    setEngineBusy(true);
++    setEngineError(null);
++    setEngineMessage(null);
++    const submittedKey = serviceKey;
++    setServiceKey('');
++    try {
++      const configuration = await setVoiceEngineFn({
++        data: { baseUrl: baseUrl.trim(), serviceKey: submittedKey },
++      });
++      if (!configuration.configured) throw new Error('VOICE_ENGINE_SAVE_NOT_CONFIGURED');
++      setEngine(configuration);
++      setBaseUrl(configuration.baseUrl);
++      setEngineDirty(false);
++      setEngineMessage('Configuration saved. Test the connection before using Voice Engine.');
++    } catch (cause) {
++      setEngine(null);
++      setEngineError(errorText(cause));
++    } finally {
++      setEngineBusy(false);
++    }
++  };
++  const testEngine = async () => {
++    if (engineBusy || !engine?.configured || engineDirty) return;
++    setEngineBusy(true);
++    setEngineError(null);
++    setEngineMessage(null);
++    try {
++      await testVoiceEngineFn();
++      setEngineMessage(
++        'Connection test passed. This does not verify microphone or audio playback.',
++      );
++    } catch (cause) {
++      setEngineError(errorText(cause));
++    } finally {
++      setEngineBusy(false);
++    }
++  };
++  if (isError) return <PermissionsUnavailable />;
++  if (!canManage) return <AccessDenied />;
++  return (
++    <main className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-8 text-(--cui-color-text-default)">
++      <h1 className="text-2xl font-semibold">Natural Voice Conversation</h1>
++      <p className="text-sm text-(--cui-color-text-muted)">
++        Both the global switch and this conversation's LEAF Group ID must be enabled. Engine service
++        configuration is separate.
++      </p>
++      <section
++        className="flex flex-col gap-4 rounded-lg border border-(--cui-color-stroke-default) p-4"
++        aria-busy={engineBusy}
++      >
++        <h2 className="font-medium">Voice Engine configuration</h2>
++        <p className="text-sm text-(--cui-color-text-muted)">{engineStatus(engine)}</p>
++        <p className="text-sm text-(--cui-color-text-muted)">
++          Save the service URL and key here. No environment-file editing or server restart is
++          required. The original Speech mode is unchanged.
++        </p>
++        <label className="flex flex-col gap-1 text-sm" htmlFor="voice-engine-url">
++          Engine URL
++          <input
++            id="voice-engine-url"
++            type="url"
++            value={baseUrl}
++            disabled={engineBusy}
++            onChange={(event) => {
++              setBaseUrl(event.target.value);
++              setEngineDirty(true);
++              setEngineMessage(null);
++            }}
++            className="rounded-md border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2"
++          />
++        </label>
++        <label className="flex flex-col gap-1 text-sm" htmlFor="voice-engine-key">
++          Service key
++          <input
++            id="voice-engine-key"
++            type="password"
++            autoComplete="new-password"
++            value={serviceKey}
++            disabled={engineBusy}
++            onChange={(event) => {
++              setServiceKey(event.target.value);
++              setEngineDirty(true);
++              setEngineMessage(null);
++            }}
++            className="rounded-md border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2"
++          />
++        </label>
++        <p className="text-sm text-(--cui-color-text-muted)">
++          The saved key is never shown. Enter a key to save or replace this configuration.
++        </p>
++        <div className="flex gap-3">
++          <button
++            type="button"
++            onClick={saveEngine}
++            disabled={engineBusy || !serviceKey.trim() || !baseUrl.trim()}
++            className="rounded-md border border-(--cui-color-stroke-default) px-4 py-2 disabled:opacity-50"
++          >
++            {engineBusy ? 'Working…' : 'Save configuration'}
++          </button>
++          <button
++            type="button"
++            onClick={testEngine}
++            disabled={engineBusy || !engine?.configured || engineDirty}
++            className="rounded-md border border-(--cui-color-stroke-default) px-4 py-2 disabled:opacity-50"
++          >
++            Test connection
++          </button>
++        </div>
++        {engineError && (
++          <p role="alert" className="text-sm text-(--cui-color-text-danger)">
++            {engineError}
++          </p>
++        )}
++        {engineMessage && (
++          <p role="status" className="text-sm">
++            {engineMessage}
++          </p>
++        )}
++      </section>
++      {error && (
++        <p role="alert" className="text-sm text-(--cui-color-text-danger)">
++          {error}
++        </p>
++      )}
++      <section className="flex items-center justify-between rounded-lg border border-(--cui-color-stroke-default) p-4">
++        <div>
++          <h2 className="font-medium">Global switch</h2>
++          <p className="text-sm text-(--cui-color-text-muted)">{settingStatus(globalEnabled)}</p>
++        </div>
++        <button
++          type="button"
++          onClick={saveGlobal}
++          disabled={busy || globalEnabled == null}
++          aria-label="Toggle global voice"
++          className="rounded-md border border-(--cui-color-stroke-default) px-4 py-2 disabled:opacity-50"
++        >
++          {globalEnabled ? 'Disable' : 'Enable'}
++        </button>
++      </section>
++      <section className="flex flex-col gap-4 rounded-lg border border-(--cui-color-stroke-default) p-4">
++        <h2 className="font-medium">LEAF Group</h2>
++        <div className="flex items-end gap-3">
++          <label className="flex flex-1 flex-col gap-1 text-sm" htmlFor="voice-group-id">
++            Group ID
++            <input
++              id="voice-group-id"
++              value={groupInput}
++              onChange={(event) => {
++                setGroupInput(event.target.value);
++                setSelectedGroupId(null);
++                setGroupEnabled(null);
++              }}
++              inputMode="numeric"
++              className="rounded-md border border-(--cui-color-stroke-default) bg-(--cui-color-background-default) px-3 py-2"
++            />
++          </label>
++          <button
++            type="button"
++            onClick={loadGroup}
++            disabled={busy}
++            className="rounded-md border border-(--cui-color-stroke-default) px-4 py-2 disabled:opacity-50"
++          >
++            Load
++          </button>
++        </div>
++        {selectedGroupId && (
++          <div className="flex items-center justify-between">
++            <p className="text-sm">
++              Group {selectedGroupId}: {settingStatus(groupEnabled)}
++            </p>
++            <button
++              type="button"
++              onClick={saveGroup}
++              disabled={busy || groupEnabled == null}
++              aria-label="Toggle Group voice"
++              className="rounded-md border border-(--cui-color-stroke-default) px-4 py-2 disabled:opacity-50"
++            >
++              {groupEnabled ? 'Disable' : 'Enable'}
++            </button>
++          </div>
++        )}
++      </section>
++    </main>
++  );
++}
+diff --git a/src/routes/_app/-voice.test.tsx b/src/routes/_app/-voice.test.tsx
+new file mode 100644
+--- /dev/null
++++ b/src/routes/_app/-voice.test.tsx
+@@ -0,0 +1,120 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
++import { VoiceRoute } from './voice';
++import {
++  getVoiceEngineFn,
++  setVoiceEngineFn,
++  testVoiceEngineFn,
++  getVoiceGlobalFn,
++  getVoiceGroupFn,
++  setVoiceGlobalFn,
++  setVoiceGroupFn,
++} from '@/server/voice';
++
++vi.mock('@tanstack/react-router', () => ({ createFileRoute: () => (options: unknown) => options }));
++vi.mock('@/components/shared', () => ({
++  AccessDenied: () => <p>Access denied</p>,
++  PermissionsUnavailable: () => <p>Permissions unavailable</p>,
++}));
++vi.mock('@/constants', () => ({ SystemCapabilities: { MANAGE_CONFIGS: 'MANAGE_CONFIGS' } }));
++vi.mock('@/hooks', () => ({
++  useCapabilities: () => ({ hasCapability: () => true, isLoading: false, isError: false }),
++}));
++vi.mock('@/server/voice', () => ({
++  getVoiceEngineFn: vi.fn(),
++  setVoiceEngineFn: vi.fn(),
++  testVoiceEngineFn: vi.fn(),
++  getVoiceGlobalFn: vi.fn(),
++  getVoiceGroupFn: vi.fn(),
++  setVoiceGlobalFn: vi.fn(),
++  setVoiceGroupFn: vi.fn(),
++}));
++
++beforeEach(() => {
++  vi.mocked(getVoiceEngineFn).mockResolvedValue({ configured: false });
++  vi.mocked(getVoiceGlobalFn).mockResolvedValue({ enabled: false });
++  vi.mocked(getVoiceGroupFn).mockResolvedValue({ enabled: true });
++});
++afterEach(() => {
++  cleanup();
++  vi.clearAllMocks();
++});
++
++describe('voice administration controls', () => {
++  it('saves the administrator key, clears it, and tests only the saved configuration', async () => {
++    vi.mocked(setVoiceEngineFn).mockResolvedValue({
++      configured: true,
++      baseUrl: 'https://engine.example',
++      keyPreview: 'masked',
++    });
++    vi.mocked(testVoiceEngineFn).mockResolvedValue({ connected: true });
++    render(<VoiceRoute />);
++    await screen.findByText('Not configured');
++    expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
++    fireEvent.change(screen.getByLabelText('Engine URL'), {
++      target: { value: 'https://engine.example' },
++    });
++    fireEvent.change(screen.getByLabelText('Service key'), {
++      target: { value: 'acceptance-test-key' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'Save configuration' }));
++    await screen.findByText('Configured');
++    expect(setVoiceEngineFn).toHaveBeenCalledWith({
++      data: { baseUrl: 'https://engine.example', serviceKey: 'acceptance-test-key' },
++    });
++    expect(screen.getByLabelText('Service key')).toHaveValue('');
++    expect(screen.queryByText(/Connection test passed/)).toBeNull();
++    fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
++    await screen.findByText(/Connection test passed/);
++    fireEvent.change(screen.getByLabelText('Engine URL'), {
++      target: { value: 'https://other.example' },
++    });
++    expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
++    expect(screen.queryByText(/Connection test passed/)).toBeNull();
++  });
++  it('shows save failure without retaining the entered key or claiming success', async () => {
++    vi.mocked(setVoiceEngineFn).mockRejectedValue(new Error('VOICE_ENGINE_SAVE_FAILED'));
++    render(<VoiceRoute />);
++    fireEvent.change(screen.getByLabelText('Engine URL'), {
++      target: { value: 'https://engine.example' },
++    });
++    fireEvent.change(screen.getByLabelText('Service key'), {
++      target: { value: 'acceptance-test-key' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'Save configuration' }));
++    expect(await screen.findByRole('alert')).toHaveTextContent('VOICE_ENGINE_SAVE_FAILED');
++    expect(screen.getByLabelText('Service key')).toHaveValue('');
++    expect(screen.queryByText(/Configuration saved/)).toBeNull();
++  });
++  it('loads an exact Group ID and clears the selected control when the input changes', async () => {
++    render(<VoiceRoute />);
++    fireEvent.change(screen.getByLabelText('Group ID'), { target: { value: '764' } });
++    fireEvent.click(screen.getByRole('button', { name: 'Load' }));
++    await screen.findByText('Group 764: Enabled');
++    expect(getVoiceGroupFn).toHaveBeenCalledWith({ data: { groupId: '764' } });
++    fireEvent.change(screen.getByLabelText('Group ID'), { target: { value: '765' } });
++    expect(screen.queryByRole('button', { name: 'Toggle Group voice' })).toBeNull();
++    expect(setVoiceGroupFn).not.toHaveBeenCalled();
++  });
++
++  it('does not issue a write for an invalid Group ID', async () => {
++    render(<VoiceRoute />);
++    fireEvent.change(screen.getByLabelText('Group ID'), { target: { value: '0' } });
++    fireEvent.click(screen.getByRole('button', { name: 'Load' }));
++    expect(await screen.findByRole('alert')).toHaveTextContent('valid LEAF Group ID');
++    expect(getVoiceGroupFn).not.toHaveBeenCalled();
++    expect(setVoiceGroupFn).not.toHaveBeenCalled();
++  });
++
++  it('reports a failed global revocation and reloads the persisted state', async () => {
++    vi.mocked(getVoiceGlobalFn)
++      .mockResolvedValueOnce({ enabled: true })
++      .mockResolvedValueOnce({ enabled: false });
++    vi.mocked(setVoiceGlobalFn).mockRejectedValue(new Error('VOICE_REVOCATION_INCOMPLETE'));
++    render(<VoiceRoute />);
++    await screen.findByText('Enabled');
++    fireEvent.click(screen.getByRole('button', { name: 'Toggle global voice' }));
++    expect(await screen.findByRole('alert')).toHaveTextContent('VOICE_REVOCATION_INCOMPLETE');
++    await waitFor(() => expect(screen.getByText('Disabled')).toBeVisible());
++  });
++});

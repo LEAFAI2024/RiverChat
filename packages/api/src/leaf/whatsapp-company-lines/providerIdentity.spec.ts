@@ -1,4 +1,5 @@
 import {
+  confirmWhatsAppPhoneIdentity,
   parseWacliPhoneIdentityObservation,
   type WhatsAppPhoneIdentityObservation,
 } from './providerIdentity';
@@ -37,6 +38,62 @@ describe('wacli auth status phone identity observation', () => {
       observedAt: context.observedAt,
     });
     expect(observation).not.toHaveProperty('verificationStatus');
+  });
+
+  test('requires an administrator to confirm the server-read candidate for this line generation', () => {
+    const observation = parseWacliPhoneIdentityObservation(
+      { authenticated: true, linked_jid: '12025550123@s.whatsapp.net' },
+      context,
+    );
+    const evidence = confirmWhatsAppPhoneIdentity(observation, {
+      tenantId: 'tenant-a',
+      lineId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      identityGeneration: 2,
+      confirmedPhoneNumber: '+12025550123',
+      confirmedByUserId: 'admin-a',
+      verificationReference: 'pairing-confirmation-1',
+      verifiedAt: '2026-10-12T00:00:01.000Z',
+    });
+
+    expect(evidence).toMatchObject({
+      verificationStatus: 'verified',
+      tenantId: 'tenant-a',
+      identityGeneration: 2,
+      observedPhoneNumber: '+12025550123',
+      observedAt: context.observedAt,
+      verifiedByUserId: 'admin-a',
+      verificationReference: 'pairing-confirmation-1',
+    });
+  });
+
+  test('does not mark an unconfirmed or differently scoped candidate as verified', () => {
+    const observation = parseWacliPhoneIdentityObservation(
+      { authenticated: true, linked_jid: '12025550123@s.whatsapp.net' },
+      context,
+    );
+    const confirmation = {
+      tenantId: 'tenant-a',
+      lineId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      identityGeneration: 2,
+      confirmedPhoneNumber: '+12025550124',
+      confirmedByUserId: 'admin-a',
+      verificationReference: 'pairing-confirmation-1',
+      verifiedAt: '2026-10-12T00:00:01.000Z',
+    };
+
+    expectDomainError(
+      () => confirmWhatsAppPhoneIdentity(observation, confirmation),
+      'PHONE_NUMBER_MISMATCH',
+    );
+    expectDomainError(
+      () =>
+        confirmWhatsAppPhoneIdentity(observation, {
+          ...confirmation,
+          confirmedPhoneNumber: observation.phoneNumber,
+          confirmedByUserId: ' ',
+        }),
+      'IDENTITY_EVIDENCE_INVALID',
+    );
   });
 
   test('does not rely on the convenience phone field when the linked JID is a phone JID', () => {

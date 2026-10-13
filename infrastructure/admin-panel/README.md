@@ -27,10 +27,12 @@ must remain visible and the page must read back the persisted state.
 
 ## Reproducible preparation
 
-The rebuild authority is the pinned upstream commit plus the four patches in
+The rebuild authority is the pinned upstream commit plus the five patches in
 this directory, not a `.codex-temp` checkout. Apply `riverchat-features.patch`
 first, then `url-configuration.patch`, `voice-settings.patch`, and finally
-`whatsapp-company-lines.patch`. The URL patch removes the old local API default
+`whatsapp-company-lines.patch` followed by `whatsapp-company-line-inventory-review.patch`.
+The inventory-review patch adds a GET-only, read-only view of saved legacy inventory gaps; it
+does not trigger a new inventory write. The URL patch removes the old local API default
 and the server-to-browser URL fallback. The voice patch adds an administrator
 page for Engine configuration and the global and exact LEAF Group ID switches;
 it calls the API rather than creating another policy store. The WhatsApp patch
@@ -69,6 +71,10 @@ git apply --check "$adminPatchRoot\whatsapp-company-lines.patch"
 if ($LASTEXITCODE -ne 0) { throw 'WhatsApp company-lines patch check failed' }
 git apply "$adminPatchRoot\whatsapp-company-lines.patch"
 if ($LASTEXITCODE -ne 0) { throw 'WhatsApp company-lines patch failed' }
+git apply --check "$adminPatchRoot\whatsapp-company-line-inventory-review.patch"
+if ($LASTEXITCODE -ne 0) { throw 'WhatsApp inventory-review patch check failed' }
+git apply "$adminPatchRoot\whatsapp-company-line-inventory-review.patch"
+if ($LASTEXITCODE -ne 0) { throw 'WhatsApp inventory-review patch failed' }
 bun install --frozen-lockfile
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
 bun run test --maxWorkers=1

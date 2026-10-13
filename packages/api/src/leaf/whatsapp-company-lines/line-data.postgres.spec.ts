@@ -1,0 +1,339 @@
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
+import { WhatsAppCompanyLineStore } from './store';
+import { WhatsAppCompanyLineDataStore } from './line-data';
+import { WhatsAppCompanyLineAnalysisStore } from './analysis-store';
+
+const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
+
+integration('WhatsApp company-line data PostgreSQL integration', () => {
+  const pool = new Pool({
+    host: '127.0.0.1',
+    port: 55439,
+    database: 'leaf_foundation_test',
+    user: 'leaf_test',
+    password: 'isolated_local_test_only',
+    max: 2,
+    connectionTimeoutMillis: 3000,
+  });
+  const tenantId = `company-line-data-${randomUUID()}`;
+  const lineId = randomUUID();
+  const accountId = randomUUID();
+  const platformUserId = `company-line-data-user-${randomUUID()}`;
+  const staffProfileId = randomUUID();
+  const chatId = '12025550123@s.whatsapp.net';
+  const lines = new WhatsAppCompanyLineStore(pool);
+  const data = new WhatsAppCompanyLineDataStore(pool);
+  let schemaReady = false;
+  const scope = {
+    tenantId,
+    lineId,
+    identityGeneration: 1,
+    providerAccountReference: accountId,
+  };
+
+  beforeAll(async () => {
+    const probe = await pool.query<{ database: string; role: string }>(
+      'SELECT current_database() AS database,current_user AS role',
+    );
+    if (probe.rows[0]?.database !== 'leaf_foundation_test' || probe.rows[0]?.role !== 'leaf_test') {
+      throw new Error('ONLY_OWNED_ISOLATED_DATABASE_ALLOWED');
+    }
+    await bootstrapWhatsAppCompanyLineSchema(pool);
+    schemaReady = true;
+  });
+
+  afterAll(async () => {
+    if (!schemaReady) {
+      await pool.end();
+      return;
+    }
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.contacts WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.messages WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.chat_preferences WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.chats WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.source_state WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.analysis_work_items WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.analysis_checkpoints WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.staff_profile_events WHERE tenant_id=$1`,
+        [tenantId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.line_assignment_events WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(`DELETE FROM leaf_whatsapp_company.staff_profiles WHERE tenant_id=$1`, [
+        tenantId,
+      ]);
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.identity_generation_events WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.identity_generations WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.lines WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+      await pool.end();
+    }
+  });
+
+  test('captures, soft-removes, and reads line-owned messages without employee ownership fields', async () => {
+    const verifiedAt = new Date().toISOString();
+    await lines.createLine({
+      tenantId,
+      lineId,
+      displayName: 'Synthetic company line',
+      createdByUserId: 'synthetic-admin',
+    });
+    await lines.verifyIdentity(
+      { tenantId, lineId },
+      {
+        verificationStatus: 'verified',
+        tenantId,
+        lineId,
+        identityGeneration: 1,
+        providerAccountReference: accountId,
+        observedPhoneNumber: '+12025550123',
+        observedAt: verifiedAt,
+        sourceKind: 'isolated-provider-observation',
+        sourceReference: `synthetic:${randomUUID()}`,
+        verifiedAt,
+        verifiedByUserId: 'synthetic-admin',
+        verificationReference: `verification:${randomUUID()}`,
+      },
+    );
+    const staffAuditAt = new Date().toISOString();
+    await lines.saveStaffProfile({
+      tenantId,
+      staffProfileId,
+      displayName: 'Synthetic line reader',
+      platformUserId,
+      status: 'active',
+      sourceReference: `synthetic:${randomUUID()}`,
+      auditId: randomUUID(),
+      changedByUserId: 'synthetic-admin',
+      reason: 'isolated read authorization test',
+      occurredAt: staffAuditAt,
+    });
+    await lines.assignLine({
+      tenantId,
+      lineId,
+      assignedStaffProfileId: staffProfileId,
+      auditId: randomUUID(),
+      changedByUserId: 'synthetic-admin',
+      reason: 'isolated read authorization test',
+      occurredAt: new Date(Date.parse(staffAuditAt) + 1).toISOString(),
+    });
+
+    const message = {
+      id: 'source-message-1',
+      chatId,
+      chatTitle: 'Synthetic facilities contact',
+      senderId: chatId,
+      senderName: 'Synthetic facilities contact',
+      timestamp: verifiedAt,
+      fromMe: false,
+      text: 'Synthetic quote review request.',
+    };
+    await data.capture(scope, {
+      messages: [message],
+      removals: [{ chatId, messageId: 'previously-removed-message' }],
+      sourceCursor: 1,
+    });
+
+    await data.capture(scope, {
+      messages: [message],
+      removals: [{ chatId, messageId: 'previously-removed-message' }],
+      sourceCursor: 2,
+    });
+    const editedMessage = {
+      ...message,
+      timestamp: new Date(Date.parse(verifiedAt) + 1000).toISOString(),
+      text: 'Synthetic quote review request, corrected.',
+    };
+    await data.capture(scope, { messages: [editedMessage], removals: [], sourceCursor: 3 });
+
+    const access = { platformUserId };
+    await expect(data.listChats(scope, access)).resolves.toEqual({
+      items: [
+        {
+          id: chatId,
+          title: 'Synthetic facilities contact',
+          lastMessageAt: expect.any(String),
+          mode: null,
+        },
+      ],
+      nextCursor: null,
+    });
+    await expect(data.readMessages(scope, access, chatId)).resolves.toEqual({
+      items: [editedMessage],
+      nextCursor: null,
+    });
+
+    const stored = await pool.query<{ removed: boolean }>(
+      `SELECT removed FROM leaf_whatsapp_company.messages
+       WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1 AND chat_id=$3
+       ORDER BY message_id`,
+      [tenantId, lineId, chatId],
+    );
+    expect(stored.rows).toHaveLength(2);
+    expect(stored.rows.map((row) => row.removed).sort()).toEqual([false, true]);
+    const analysisWork = await pool.query<{
+      source_kind: string;
+      source_revision: string;
+      source_id: string;
+      operation: string;
+    }>(
+      `SELECT source_kind,source_revision,source_id,operation
+       FROM leaf_whatsapp_company.analysis_work_items
+       WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1`,
+      [tenantId, lineId],
+    );
+    expect(analysisWork.rows).toHaveLength(3);
+    expect(analysisWork.rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source_kind: 'message',
+          operation: 'remove',
+          source_id: JSON.stringify([chatId, 'previously-removed-message']),
+          source_revision: 'removed:1',
+        }),
+        expect.objectContaining({
+          source_kind: 'message',
+          operation: 'upsert',
+          source_id: JSON.stringify([chatId, message.id]),
+          source_revision: expect.stringMatching(/^[\da-f]{64}$/),
+        }),
+      ]),
+    );
+    const upsertRevisions = analysisWork.rows
+      .filter((row) => row.operation === 'upsert')
+      .map((row) => row.source_revision);
+    expect(upsertRevisions).toHaveLength(2);
+    expect(new Set(upsertRevisions).size).toBe(2);
+    const ownershipColumns = await pool.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema='leaf_whatsapp_company' AND table_name='messages'`,
+    );
+    expect(ownershipColumns.rows.map(({ column_name }) => column_name)).not.toContain(
+      'river_user_id',
+    );
+    await expect(
+      lines.offboardPlatformUser({
+        tenantId,
+        platformUserId,
+        changedByUserId: 'synthetic-admin',
+        reason: 'verify company data retention after employee offboarding',
+        occurredAt: new Date(Date.now() + 1000).toISOString(),
+      }),
+    ).resolves.toEqual({
+      deactivatedProfiles: 1,
+      unassignedLines: 1,
+    });
+    await expect(data.listChats(scope, access)).resolves.toEqual({ items: [], nextCursor: null });
+    await expect(data.readMessages(scope, access, chatId)).rejects.toMatchObject({
+      code: 'CHAT_NOT_FOUND',
+    });
+    const retainedCompanyData = await pool.query<{
+      contact_count: number;
+      chat_count: number;
+      message_count: number;
+      source_state_count: number;
+      work_count: number;
+    }>(
+      `SELECT
+         (SELECT count(*)::int FROM leaf_whatsapp_company.contacts
+           WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1) AS contact_count,
+         (SELECT count(*)::int FROM leaf_whatsapp_company.chats
+           WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1) AS chat_count,
+         (SELECT count(*)::int FROM leaf_whatsapp_company.messages
+           WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1) AS message_count,
+         (SELECT count(*)::int FROM leaf_whatsapp_company.source_state
+           WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1) AS source_state_count,
+         (SELECT count(*)::int FROM leaf_whatsapp_company.analysis_work_items
+           WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1) AS work_count`,
+      [tenantId, lineId],
+    );
+    expect(retainedCompanyData.rows).toEqual([
+      { contact_count: 1, chat_count: 1, message_count: 2, source_state_count: 1, work_count: 3 },
+    ]);
+    const companyAdminAccess = { platformUserId, companyAdminAuthorized: true as const };
+    await expect(data.listChats(scope, companyAdminAccess)).resolves.toMatchObject({
+      items: [{ id: chatId, title: 'Synthetic facilities contact' }],
+    });
+    await expect(data.readMessages(scope, companyAdminAccess, chatId)).resolves.toMatchObject({
+      items: [{ id: editedMessage.id, text: editedMessage.text }],
+    });
+    const analysis = new WhatsAppCompanyLineAnalysisStore(pool);
+    await expect(
+      analysis.claimNext(tenantId, `synthetic-analysis-worker-${randomUUID()}`, 30_000),
+    ).resolves.toMatchObject({
+      tenantId,
+      lineId,
+      identityGeneration: 1,
+      sourceKind: 'message',
+    });
+
+    const rolledOver = await lines.rollOverIdentity(
+      { tenantId, lineId },
+      {
+        auditId: randomUUID(),
+        changedByUserId: 'synthetic-admin',
+        reason: 'isolated phone identity rollover test',
+        occurredAt: new Date(Date.now() + 2000).toISOString(),
+      },
+    );
+    expect(rolledOver.previousGeneration).toMatchObject({
+      identityGeneration: 1,
+      lifecycle: 'retired',
+      phoneIdentity: { e164PhoneNumber: '+12025550123' },
+    });
+    expect(rolledOver.nextGeneration).toMatchObject({
+      identityGeneration: 2,
+      lifecycle: 'pending_verification',
+    });
+    const retainedHistory = await pool.query<{ identity_generation: number; count: number }>(
+      `SELECT identity_generation,count(*)::int AS count
+       FROM leaf_whatsapp_company.messages WHERE tenant_id=$1 AND line_id=$2
+       GROUP BY identity_generation ORDER BY identity_generation`,
+      [tenantId, lineId],
+    );
+    expect(retainedHistory.rows).toEqual([{ identity_generation: 1, count: 2 }]);
+  });
+});

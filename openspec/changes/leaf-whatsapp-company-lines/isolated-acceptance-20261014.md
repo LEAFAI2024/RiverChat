@@ -1,0 +1,84 @@
+# WhatsApp company-line isolated acceptance — 2026-10-14
+
+## Scope and results
+
+All data below was synthetic. No production WhatsApp account, live runtime
+database, linked-device session, or user browser was accessed.
+
+- Tenant isolation: two synthetic tenants used the same line UUID, provider
+  account reference, group chat ID, and source message ID. A second line in one
+  tenant used a distinct verified phone/account but the same group chat and
+  source message IDs. Assigned platform users read only their own line/chat;
+  cross-tenant and cross-line reads returned an empty chat page or
+  `CHAT_NOT_FOUND`. Assignment and provider-account resolution remained scoped.
+- Administrator access: an authenticated caller must pass the host's trusted
+  tenant administrator `read` authorization before it receives the internal
+  line-scoped admin-read capability. This permits read-only access to retained
+  unassigned line data while ordinary WhatsApp readers remain assignment-bound.
+- Assignment/offboarding: offboarding deactivated the assigned profile and
+  unassigned its company line. The former assignee could no longer read the
+  chat. Contact, chat, message, source-cursor, and all three analysis-work
+  records remained; the authorized company administrator could still read the
+  retained chat/messages, and an analysis worker could still claim work.
+- Incremental capture: replaying an unchanged source batch did not create
+  duplicate work. A later edited message generated a distinct source revision;
+  a removal generated a removal work item.
+- PostgreSQL restore: a task-owned PostgreSQL 17 test container
+  (`leaf-whatsapp-company-isolation-test-20261014`, image digest
+  `sha256:5c855ad7b85e68e48a62f34662853f38b57c1c1d80f3a927ab58034fd6d31c5e`,
+  loopback port `127.0.0.1:55439`) held a synthetic unassigned line, verified
+  identity generation, one group/message, and one queued analysis item. The
+  `leaf_whatsapp_company` schema was dumped in custom format with `pg_dump`,
+  restored to a separate empty database with `pg_restore --exit-on-error`, and
+  compared in UTC using the same primary-key ordering and row-fingerprint
+  scheme as the native backup contract. All 17 table counts and fingerprints
+  matched; the unassigned state, message content, and queued analysis work were
+  present after restore.
+- Cleanup: the restored test database and archive were removed; the exact
+  synthetic fixtures were deleted from the isolated source database. After all
+  tests completed, the exact task-owned container was removed and port `55439`
+  was verified no longer listening.
+- Focused API verification: 18 Jest suites, 212 tests passed, 0 skipped;
+  TypeScript `tsc --noEmit` passed; Prettier check passed.
+
+## Limits still open
+
+This isolated PostgreSQL schema dump/restore is not execution of the paired
+native runtime backup workflow. The full native backup/restore requires an
+operator-provided writer fence for the production runtime and has not been
+run. Provider phone pairing, the pinned external administration-panel build,
+live service activation, historical-data migration, and browser acceptance
+remain unverified. No per-line production before/after counts or rollback were
+produced. The in-progress Task responsibility reassignment contract is not
+implemented; no direct WhatsApp-to-Task action was added.
+
+## Paired administration source checks
+
+On the same date, the five documented admin-panel patches were applied in order
+to a clean detached worktree at pinned commit
+`64bc4b6151894b080694f5953f7b31aa99bc2cc4`. The Vite client and SSR bundles
+completed successfully, including the WhatsApp administration route. This local
+build used a test-only resolution overlay for packages absent from the shared
+`node_modules`; it did not modify the pinned source checkout or represent the
+canonical Bun install/deployment. Vite reported oversized shared icon/hooks
+chunks and browser `crypto` externalization warnings.
+
+The focused server contract tests passed: three suites, 24 tests, zero failures
+(`whatsappCompanyLines.test.ts`, `whatsappMigrationLedger.test.ts`, and
+`voice.test.ts`). They used only synthetic process-local session/API settings.
+The full admin typecheck is not clean in this mixed workspace: React 18 types
+from the LibreChat root conflict with the admin panel's React 19 declarations
+in the role-permissions test wrapper and existing configuration tab component.
+The full jsdom suite could not start because the shared install is missing locked
+transitive packages (after isolating packages, it next reported missing
+`@acemir/cssom`). No browser or live service was used. Thus paired release,
+full admin UI/typecheck QC, deployment, and activation remain open.
+
+## Follow-up source checks
+
+After the inventory scope-union fix and the admin create-line response-schema
+correction, the API typecheck passed and the focused inventory/ledger suites
+passed 47/47 tests. Prettier passed for the changed API and OpenSpec files, and
+strict OpenSpec validation reported the change valid. The API package also built
+to an isolated output directory (9 JavaScript bundles and 4 declaration files).
+These checks do not change the live-data and operator-fenced release limits above.

@@ -1288,7 +1288,7 @@ new file mode 100644
 index 0000000..528d839
 --- /dev/null
 +++ b/src/server/whatsappCompanyLines.test.ts
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,303 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest';
 +
 +const apiMock = vi.hoisted(() => ({ apiFetch: vi.fn() }));
@@ -1395,10 +1395,6 @@ index 0000000..528d839
 +        tenantId: 'tenant-a',
 +        identityGeneration: 1,
 +        lifecycle: 'pending_verification',
-+        createdByUserId: 'admin-user',
-+        createdAt: '2026-10-02T00:00:00.000Z',
-+        assignedStaffProfileId: null,
-+        assignedStaffDisplayName: null,
 +      },
 +      auditId,
 +    };
@@ -1601,7 +1597,7 @@ new file mode 100644
 index 0000000..29d2823
 --- /dev/null
 +++ b/src/server/whatsappCompanyLines.ts
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,268 @@
 +import { queryOptions } from '@tanstack/react-query';
 +import { createServerFn } from '@tanstack/react-start';
 +import { z } from 'zod';
@@ -1649,6 +1645,13 @@ index 0000000..29d2823
 +  assignedStaffProfileId: uuidSchema.nullable(),
 +  assignedStaffDisplayName: z.string().nullable(),
 +});
++
++const pendingCompanyLineSchema = z.object({
++  lineId: uuidSchema,
++  tenantId: z.string().min(1),
++  identityGeneration: z.number().int().positive(),
++  lifecycle: z.literal('pending_verification'),
++}).strict();
 +
 +const staffProfileSchema = z.object({
 +  staffProfileId: uuidSchema,
@@ -1709,14 +1712,14 @@ index 0000000..29d2823
 +
 +export const createWhatsAppCompanyLineFn = createServerFn({ method: 'POST' })
 +  .inputValidator(createLineInputSchema)
-+  .handler(async ({ data }): Promise<{ line: WhatsAppCompanyLineSummary; auditId: string }> => {
++  .handler(async ({ data }): Promise<{ line: z.infer<typeof pendingCompanyLineSchema>; auditId: string }> => {
 +    const response = await apiFetch(`${basePath}/lines`, {
 +      method: 'POST',
 +      body: JSON.stringify(data),
 +    });
 +    await requireSuccess(response, 'Could not create the company line');
 +    return z
-+      .object({ line: companyLineSchema, auditId: uuidSchema })
++      .object({ line: pendingCompanyLineSchema, auditId: uuidSchema })
 +      .parse(await response.json());
 +  });
 +
