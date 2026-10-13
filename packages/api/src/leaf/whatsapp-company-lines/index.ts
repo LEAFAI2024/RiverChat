@@ -44,7 +44,11 @@ export type {
 export { inventoryLegacyWhatsAppSources } from './legacyInventory';
 export { WhatsAppCompanyLineStore } from './store';
 export { WhatsAppCompanyLineDataStore } from './line-data';
-export type { WhatsAppCompanyLineDataScope } from './line-data';
+export type {
+  WhatsAppCompanyLineContact,
+  WhatsAppCompanyLineDataAccess,
+  WhatsAppCompanyLineDataScope,
+} from './line-data';
 export type {
   CompanyLineAuditInput,
   CreateCompanyLineInput,

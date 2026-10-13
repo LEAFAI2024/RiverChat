@@ -27,6 +27,15 @@ export interface WhatsAppCompanyLineDataAccess {
   readonly companyAdminAuthorized?: true;
 }
 
+export interface WhatsAppCompanyLineContact {
+  readonly chatId: string;
+  readonly contactId: string;
+  readonly observedName?: string;
+  readonly firstSeenAt: string;
+  readonly lastSeenAt: string;
+  readonly lastSourceMessageId: string;
+}
+
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 const pageSize = 50;
 
@@ -38,7 +47,7 @@ interface ReadCursor {
   readonly pinned?: boolean;
 }
 
-function cursorScope(kind: 'chats' | 'messages', values: readonly string[]): string {
+function cursorScope(kind: 'chats' | 'messages' | 'contacts', values: readonly string[]): string {
   return createHash('sha256')
     .update(JSON.stringify([kind, ...values]))
     .digest('hex');
@@ -518,6 +527,117 @@ export class WhatsAppCompanyLineDataStore {
           matches.length > pageSize && last
             ? encodeCursor(scopeHash, last.at, last.payload.id)
             : null,
+      };
+    } finally {
+      result.release();
+    }
+  }
+
+  async listContacts(
+    scope: WhatsAppCompanyLineDataScope,
+    access: WhatsAppCompanyLineDataAccess,
+    options: { chatId?: string; search?: string; cursor?: string } = {},
+  ): Promise<WhatsAppPage<WhatsAppCompanyLineContact>> {
+    validateScope(scope);
+    validateAccess(access);
+    const chatId = options.chatId;
+    const searchValue = options.search;
+    if (searchValue !== undefined && typeof searchValue !== 'string')
+      throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+    const search = searchValue?.trim() ?? '';
+    if (
+      (chatId !== undefined &&
+        (typeof chatId !== 'string' || chatId.length === 0 || chatId.trim() !== chatId)) ||
+      search.length > 256 ||
+      search.includes('\0')
+    )
+      throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+
+    const scopeHash = cursorScope('contacts', [
+      scope.tenantId,
+      scope.lineId,
+      String(scope.identityGeneration),
+      chatId ?? '',
+      search,
+    ]);
+    const anchor = decodeCursor(options.cursor, scopeHash);
+    const result = await this.pool.connect();
+    try {
+      const assignment = currentAssignmentExists('chat', '$8', '$9');
+      const rows = await result.query<{
+        chat_id: string;
+        contact_id: string;
+        observed_name: string | null;
+        first_seen_at: string;
+        last_seen_at: string;
+        last_source_message_id: string;
+      }>(
+        `SELECT contact.chat_id,contact.contact_id,contact.observed_name,
+           to_char(contact.first_seen_at AT TIME ZONE 'UTC',
+             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS first_seen_at,
+           to_char(contact.last_seen_at AT TIME ZONE 'UTC',
+             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_seen_at,
+           contact.last_source_message_id
+         FROM leaf_whatsapp_company.contacts contact
+         JOIN leaf_whatsapp_company.chats chat
+           ON chat.tenant_id=contact.tenant_id AND chat.line_id=contact.line_id
+             AND chat.identity_generation=contact.identity_generation
+             AND chat.chat_id=contact.chat_id
+         JOIN leaf_whatsapp_company.identity_generations identity
+           ON identity.tenant_id=contact.tenant_id AND identity.line_id=contact.line_id
+             AND identity.generation=contact.identity_generation
+         WHERE contact.tenant_id=$1 AND contact.line_id=$2
+           AND contact.identity_generation=$3
+           AND ($4::text IS NULL OR contact.chat_id=$4)
+           AND ($5='' OR contact.contact_id ILIKE '%' || $5 || '%'
+             OR contact.observed_name ILIKE '%' || $5 || '%')
+           AND identity.lifecycle IN ('active','disconnected')
+           AND ($6::timestamptz IS NULL OR
+             (contact.last_seen_at,contact.contact_id) < ($6::timestamptz,$7::text COLLATE "C"))
+           AND ${assignment}
+         ORDER BY contact.last_seen_at DESC,contact.contact_id DESC LIMIT 51`,
+        [
+          scope.tenantId,
+          scope.lineId,
+          scope.identityGeneration,
+          chatId ?? null,
+          search,
+          anchor?.at ?? null,
+          anchor?.id ?? null,
+          access.platformUserId,
+          access.companyAdminAuthorized ?? false,
+        ],
+      );
+      const items = rows.rows.slice(0, pageSize).map((row): WhatsAppCompanyLineContact => {
+        if (
+          typeof row.chat_id !== 'string' ||
+          row.chat_id.length === 0 ||
+          typeof row.contact_id !== 'string' ||
+          row.contact_id.length === 0 ||
+          (row.observed_name !== null && typeof row.observed_name !== 'string') ||
+          typeof row.first_seen_at !== 'string' ||
+          !Number.isFinite(Date.parse(row.first_seen_at)) ||
+          typeof row.last_seen_at !== 'string' ||
+          !Number.isFinite(Date.parse(row.last_seen_at)) ||
+          typeof row.last_source_message_id !== 'string' ||
+          row.last_source_message_id.length === 0
+        )
+          throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+        return {
+          chatId: row.chat_id,
+          contactId: row.contact_id,
+          ...(row.observed_name === null ? {} : { observedName: row.observed_name }),
+          firstSeenAt: row.first_seen_at,
+          lastSeenAt: row.last_seen_at,
+          lastSourceMessageId: row.last_source_message_id,
+        };
+      });
+      const last = items[items.length - 1];
+      const hasMore = rows.rows.length > pageSize;
+      return {
+        items,
+        nextCursor:
+          hasMore && last ? encodeCursor(scopeHash, last.lastSeenAt, last.contactId) : null,
       };
     } finally {
       result.release();

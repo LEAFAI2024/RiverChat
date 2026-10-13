@@ -13,6 +13,7 @@ class ScriptedPool implements PostgresPool {
   identityRows = [{ lifecycle: 'active' }];
   sourceCursor = '12';
   reads: object[][] = [];
+  contacts: object[] = [];
   changedMessages: object[] = [];
   removedMessages: object[] = [];
 
@@ -27,6 +28,7 @@ class ScriptedPool implements PostgresPool {
           rows = [{ source_cursor: this.sourceCursor }];
         else if (sql.includes('SELECT chat.chat_id FROM leaf_whatsapp_company.chats'))
           rows = [{ chat_id: '12025550123@s.whatsapp.net' }];
+        else if (sql.includes('FROM leaf_whatsapp_company.contacts contact')) rows = this.contacts;
         else if (sql.includes('SELECT m.payload')) rows = this.reads.shift() ?? [];
         else if (sql.includes('RETURNING stored.chat_id,stored.message_id,stored.source_cursor'))
           rows = this.removedMessages;
@@ -211,6 +213,67 @@ describe('WhatsApp company-line data store', () => {
       store.readMessages(scope, { platformUserId: ' ' }, message.chatId),
     ).rejects.toMatchObject({ code: 'INVALID_PLATFORM_USER_ID' });
     expect(pool.calls).toEqual([]);
+  });
+
+  test('lists contacts only from the requested line generation and current assignment scope', async () => {
+    const pool = new ScriptedPool();
+    pool.contacts = [
+      {
+        chat_id: message.chatId,
+        contact_id: message.senderId,
+        observed_name: message.senderName,
+        first_seen_at: '2026-10-11T12:30:00.000000Z',
+        last_seen_at: '2026-10-11T12:30:00.000000Z',
+        last_source_message_id: message.id,
+      },
+    ];
+    const store = new WhatsAppCompanyLineDataStore(pool);
+
+    await expect(
+      store.listContacts(scope, access, { chatId: message.chatId, search: 'Facilities' }),
+    ).resolves.toEqual({
+      items: [
+        {
+          chatId: message.chatId,
+          contactId: message.senderId,
+          observedName: message.senderName,
+          firstSeenAt: '2026-10-11T12:30:00.000000Z',
+          lastSeenAt: '2026-10-11T12:30:00.000000Z',
+          lastSourceMessageId: message.id,
+        },
+      ],
+      nextCursor: null,
+    });
+    const read = pool.calls[0];
+    expect(read.sql).toContain('contact.identity_generation=$3');
+    expect(read.sql).toContain("identity.lifecycle IN ('active','disconnected')");
+    expect(read.sql).toContain('line_assignment_events assignment');
+    expect(read.sql).toContain("staff.status='active'");
+    expect(read.sql).toContain('ORDER BY contact.last_seen_at DESC,contact.contact_id DESC');
+    expect(read.values).toEqual([
+      scope.tenantId,
+      scope.lineId,
+      scope.identityGeneration,
+      message.chatId,
+      'Facilities',
+      null,
+      null,
+      access.platformUserId,
+      false,
+    ]);
+
+    await expect(store.listContacts(scope, access, { cursor: 'bad-cursor' })).rejects.toMatchObject(
+      {
+        code: 'CURSOR_INVALID',
+      },
+    );
+    await expect(
+      store.listContacts(scope, access, { search: 'x'.repeat(257) }),
+    ).rejects.toMatchObject({ code: 'DATABASE_RECORD_INVALID' });
+    await expect(
+      Reflect.apply(store.listContacts, store, [scope, access, { search: 1 }]),
+    ).rejects.toMatchObject({ code: 'DATABASE_RECORD_INVALID' });
+    expect(pool.calls).toHaveLength(1);
   });
 
   test('lists chats in recent-first cursor pages', async () => {

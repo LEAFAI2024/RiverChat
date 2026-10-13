@@ -205,6 +205,17 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       items: [editedMessage],
       nextCursor: null,
     });
+    await expect(data.listContacts(scope, access, { chatId })).resolves.toMatchObject({
+      items: [
+        {
+          chatId,
+          contactId: chatId,
+          observedName: 'Synthetic facilities contact',
+          lastSourceMessageId: editedMessage.id,
+        },
+      ],
+      nextCursor: null,
+    });
 
     const stored = await pool.query<{ removed: boolean }>(
       `SELECT removed FROM leaf_whatsapp_company.messages
@@ -270,6 +281,10 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     await expect(data.readMessages(scope, access, chatId)).rejects.toMatchObject({
       code: 'CHAT_NOT_FOUND',
     });
+    await expect(data.listContacts(scope, access)).resolves.toEqual({
+      items: [],
+      nextCursor: null,
+    });
     const retainedCompanyData = await pool.query<{
       contact_count: number;
       chat_count: number;
@@ -299,6 +314,17 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     });
     await expect(data.readMessages(scope, companyAdminAccess, chatId)).resolves.toMatchObject({
       items: [{ id: editedMessage.id, text: editedMessage.text }],
+    });
+    await expect(data.listContacts(scope, companyAdminAccess)).resolves.toMatchObject({
+      items: [
+        {
+          chatId,
+          contactId: chatId,
+          observedName: 'Synthetic facilities contact',
+          lastSourceMessageId: editedMessage.id,
+        },
+      ],
+      nextCursor: null,
     });
     const analysis = new WhatsAppCompanyLineAnalysisStore(pool);
     await expect(

@@ -21,6 +21,7 @@
 - [x] Persist bounded, append-only migration-ledger and quarantine metadata and expose a tenant-scoped review list without returning message bodies or verified identity proofs.
 - [x] Enforce inventory-source read-only state at mutation boundaries: reject capture/sync and manual sends for any inventoried legacy account until migration is separately authorized; retain legacy reads, on-demand media retrieval, and derived analysis.
 - [ ] Migrate chats, messages, contacts, attachments, preferences, summaries, analysis state, and source references to tenant/line/generation ownership.
+  - [x] Add a line/generation-scoped contact pagination primitive with current-assignment or authorized company-admin reads; verify unassigned-line data retention in isolated PostgreSQL.
 - [ ] Make continuous analysis independent of assignment, with durable incremental cursors for new/changed records and open matters.
 - [x] Add idempotent company-line analysis work-item and checkpoint storage primitives; no running model worker or scheduling/summary policy is implied.
 - [x] Include all company-line source and derived-state tables in the native backup snapshot and isolated restore-comparison contract.
