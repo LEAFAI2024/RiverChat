@@ -249,13 +249,16 @@ describe('WhatsApp company-line data store', () => {
     expect(read.sql).toContain("identity.lifecycle IN ('active','disconnected')");
     expect(read.sql).toContain('line_assignment_events assignment');
     expect(read.sql).toContain("staff.status='active'");
-    expect(read.sql).toContain('ORDER BY contact.last_seen_at DESC,contact.contact_id DESC');
+    expect(read.sql).toContain(
+      'ORDER BY contact.last_seen_at DESC,contact.contact_id DESC,contact.chat_id DESC',
+    );
     expect(read.values).toEqual([
       scope.tenantId,
       scope.lineId,
       scope.identityGeneration,
       message.chatId,
       'Facilities',
+      null,
       null,
       null,
       access.platformUserId,
@@ -274,6 +277,51 @@ describe('WhatsApp company-line data store', () => {
       Reflect.apply(store.listContacts, store, [scope, access, { search: 1 }]),
     ).rejects.toMatchObject({ code: 'DATABASE_RECORD_INVALID' });
     expect(pool.calls).toHaveLength(1);
+  });
+
+  test('paginates contacts with tied timestamps and identifiers using the chat id tie-breaker', async () => {
+    const pool = new ScriptedPool();
+    const lastSeenAt = '2026-10-11T12:30:00.000000Z';
+    const contacts = Array.from({ length: 51 }, (_, index) => ({
+      chat_id: `contact-chat-${String(51 - index).padStart(3, '0')}`,
+      contact_id: 'shared-contact-id',
+      observed_name: 'Facilities contact',
+      first_seen_at: lastSeenAt,
+      last_seen_at: lastSeenAt,
+      last_source_message_id: `message-${index + 1}`,
+    }));
+    pool.contacts = contacts;
+    const store = new WhatsAppCompanyLineDataStore(pool);
+
+    const firstPage = await store.listContacts(scope, access, { search: 'Facilities' });
+    expect(firstPage.items).toHaveLength(50);
+    expect(firstPage.nextCursor).not.toBeNull();
+    expect(pool.calls[0].sql).toContain(
+      '(contact.last_seen_at,contact.contact_id,contact.chat_id) <',
+    );
+
+    pool.contacts = [contacts[50]];
+    const secondPage = await store.listContacts(scope, access, {
+      search: 'Facilities',
+      cursor: firstPage.nextCursor ?? undefined,
+    });
+    expect(secondPage.items).toHaveLength(1);
+    expect(secondPage.nextCursor).toBeNull();
+    expect(pool.calls[1].values).toEqual([
+      scope.tenantId,
+      scope.lineId,
+      scope.identityGeneration,
+      null,
+      'Facilities',
+      lastSeenAt,
+      'shared-contact-id',
+      contacts[49].chat_id,
+      access.platformUserId,
+      false,
+    ]);
+    expect(
+      new Set([...firstPage.items, ...secondPage.items].map(({ chatId }) => chatId)).size,
+    ).toBe(51);
   });
 
   test('lists chats in recent-first cursor pages', async () => {

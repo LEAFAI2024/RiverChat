@@ -326,6 +326,38 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       ],
       nextCursor: null,
     });
+    await pool.query(
+      `INSERT INTO leaf_whatsapp_company.chats
+        (tenant_id,line_id,identity_generation,chat_id,title,is_group)
+       SELECT $1,$2,1,'contact-pagination-' || series::text || '@s.whatsapp.net',
+         'Pagination contact',false FROM generate_series(1,51) AS series`,
+      [tenantId, lineId],
+    );
+    await pool.query(
+      `INSERT INTO leaf_whatsapp_company.contacts
+        (tenant_id,line_id,identity_generation,chat_id,contact_id,observed_name,
+         first_seen_at,last_seen_at,last_source_message_id)
+       SELECT $1,$2,1,'contact-pagination-' || series::text || '@s.whatsapp.net',
+         'shared-contact-id','Pagination contact',$3::timestamptz,$3::timestamptz,
+         'pagination-message-' || series::text
+       FROM generate_series(1,51) AS series`,
+      [tenantId, lineId, '2026-10-12T08:00:00.000Z'],
+    );
+    const contactFirstPage = await data.listContacts(scope, companyAdminAccess, {
+      search: 'Pagination contact',
+    });
+    expect(contactFirstPage.items).toHaveLength(50);
+    expect(contactFirstPage.nextCursor).not.toBeNull();
+    const contactSecondPage = await data.listContacts(scope, companyAdminAccess, {
+      search: 'Pagination contact',
+      cursor: contactFirstPage.nextCursor ?? undefined,
+    });
+    expect(contactSecondPage.items).toHaveLength(1);
+    expect(contactSecondPage.nextCursor).toBeNull();
+    expect(
+      new Set([...contactFirstPage.items, ...contactSecondPage.items].map(({ chatId }) => chatId))
+        .size,
+    ).toBe(51);
     const analysis = new WhatsAppCompanyLineAnalysisStore(pool);
     await expect(
       analysis.claimNext(tenantId, `synthetic-analysis-worker-${randomUUID()}`, 30_000),

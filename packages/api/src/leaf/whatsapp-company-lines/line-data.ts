@@ -45,6 +45,7 @@ interface ReadCursor {
   readonly at: string;
   readonly id: string;
   readonly pinned?: boolean;
+  readonly chatId?: string;
 }
 
 function cursorScope(kind: 'chats' | 'messages' | 'contacts', values: readonly string[]): string {
@@ -57,6 +58,7 @@ function decodeCursor(
   cursor: string | undefined,
   scope: string,
   includePreferences = false,
+  includeChatIdTieBreaker = false,
 ): ReadCursor | null {
   if (cursor === undefined) return null;
   if (typeof cursor !== 'string' || cursor.length > 8192 || !/^[A-Za-z0-9_-]+$/.test(cursor))
@@ -74,7 +76,10 @@ function decodeCursor(
       typeof value.id !== 'string' ||
       value.id.length === 0 ||
       (includePreferences && typeof value.pinned !== 'boolean') ||
-      (!includePreferences && value.pinned !== undefined)
+      (!includePreferences && value.pinned !== undefined) ||
+      (includeChatIdTieBreaker &&
+        (typeof value.chatId !== 'string' || value.chatId.length === 0)) ||
+      (!includeChatIdTieBreaker && value.chatId !== undefined)
     )
       throw new WhatsAppCompanyLineError('CURSOR_INVALID');
     return value as ReadCursor;
@@ -84,9 +89,22 @@ function decodeCursor(
   }
 }
 
-function encodeCursor(scope: string, at: string, id: string, pinned?: boolean): string {
+function encodeCursor(
+  scope: string,
+  at: string,
+  id: string,
+  pinned?: boolean,
+  chatId?: string,
+): string {
   return Buffer.from(
-    JSON.stringify({ v: 1, scope, at, id, ...(pinned === undefined ? {} : { pinned }) }),
+    JSON.stringify({
+      v: 1,
+      scope,
+      at,
+      id,
+      ...(pinned === undefined ? {} : { pinned }),
+      ...(chatId === undefined ? {} : { chatId }),
+    }),
   ).toString('base64url');
 }
 
@@ -560,10 +578,10 @@ export class WhatsAppCompanyLineDataStore {
       chatId ?? '',
       search,
     ]);
-    const anchor = decodeCursor(options.cursor, scopeHash);
+    const anchor = decodeCursor(options.cursor, scopeHash, false, true);
     const result = await this.pool.connect();
     try {
-      const assignment = currentAssignmentExists('chat', '$8', '$9');
+      const assignment = currentAssignmentExists('chat', '$9', '$10');
       const rows = await result.query<{
         chat_id: string;
         contact_id: string;
@@ -593,9 +611,10 @@ export class WhatsAppCompanyLineDataStore {
              OR contact.observed_name ILIKE '%' || $5 || '%')
            AND identity.lifecycle IN ('active','disconnected')
            AND ($6::timestamptz IS NULL OR
-             (contact.last_seen_at,contact.contact_id) < ($6::timestamptz,$7::text COLLATE "C"))
+             (contact.last_seen_at,contact.contact_id,contact.chat_id) <
+               ($6::timestamptz,$7::text COLLATE "C",$8::text COLLATE "C"))
            AND ${assignment}
-         ORDER BY contact.last_seen_at DESC,contact.contact_id DESC LIMIT 51`,
+         ORDER BY contact.last_seen_at DESC,contact.contact_id DESC,contact.chat_id DESC LIMIT 51`,
         [
           scope.tenantId,
           scope.lineId,
@@ -604,6 +623,7 @@ export class WhatsAppCompanyLineDataStore {
           search,
           anchor?.at ?? null,
           anchor?.id ?? null,
+          anchor?.chatId ?? null,
           access.platformUserId,
           access.companyAdminAuthorized ?? false,
         ],
@@ -637,7 +657,9 @@ export class WhatsAppCompanyLineDataStore {
       return {
         items,
         nextCursor:
-          hasMore && last ? encodeCursor(scopeHash, last.lastSeenAt, last.contactId) : null,
+          hasMore && last
+            ? encodeCursor(scopeHash, last.lastSeenAt, last.contactId, undefined, last.chatId)
+            : null,
       };
     } finally {
       result.release();
