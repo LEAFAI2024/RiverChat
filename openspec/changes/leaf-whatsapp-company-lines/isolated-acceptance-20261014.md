@@ -82,3 +82,17 @@ passed 47/47 tests. Prettier passed for the changed API and OpenSpec files, and
 strict OpenSpec validation reported the change valid. The API package also built
 to an isolated output directory (9 JavaScript bundles and 4 declaration files).
 These checks do not change the live-data and operator-fenced release limits above.
+
+## Capture integrity follow-up
+
+An independent review found that a message batch below the locked source high-water cursor could
+overwrite newer payloads or resurrect a removed message, and that late-arriving older messages did
+not move a contact's `first_seen_at` earlier. Capture now rejects stale non-empty message batches
+before data writes and updates first-seen time with the earlier observed timestamp. Synthetic
+isolated PostgreSQL regressions cover both behaviors and confirm removal tombstones remain intact.
+
+The WhatsApp company-line plus HTTP contract suite passed 16/16 suites and 172/172 tests with zero
+skips when run against an ephemeral loopback-only PostgreSQL test database. API TypeScript checking,
+Prettier, and strict OpenSpec validation passed. The temporary database container was removed and
+port 55439 was released. These checks ran in the shared development tree; the WhatsApp host runtime
+files remain uncommitted, so this does not prove a clean-checkout build or paired deployment.

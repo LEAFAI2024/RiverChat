@@ -189,6 +189,27 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     };
     await data.capture(scope, { messages: [editedMessage], removals: [], sourceCursor: 3 });
 
+    const resurrectedMessage = {
+      ...message,
+      id: 'previously-removed-message',
+      text: 'A stale batch must not restore a removed message.',
+    };
+    await expect(
+      data.capture(scope, {
+        messages: [message, resurrectedMessage],
+        removals: [],
+        sourceCursor: 2,
+      }),
+    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
+
+    const lateMessage = {
+      ...message,
+      id: 'late-arriving-older-message',
+      timestamp: new Date(Date.parse(verifiedAt) - 60 * 60 * 1000).toISOString(),
+      text: 'A late arrival with an earlier source timestamp.',
+    };
+    await data.capture(scope, { messages: [lateMessage], removals: [], sourceCursor: 4 });
+
     const access = { platformUserId };
     await expect(data.listChats(scope, access)).resolves.toEqual({
       items: [
@@ -202,10 +223,11 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       nextCursor: null,
     });
     await expect(data.readMessages(scope, access, chatId)).resolves.toEqual({
-      items: [editedMessage],
+      items: [editedMessage, lateMessage],
       nextCursor: null,
     });
-    await expect(data.listContacts(scope, access, { chatId })).resolves.toMatchObject({
+    const contactPage = await data.listContacts(scope, access, { chatId });
+    expect(contactPage).toMatchObject({
       items: [
         {
           chatId,
@@ -216,15 +238,27 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       ],
       nextCursor: null,
     });
+    expect(Date.parse(contactPage.items[0].firstSeenAt)).toBe(Date.parse(lateMessage.timestamp));
+    expect(Date.parse(contactPage.items[0].lastSeenAt)).toBe(Date.parse(editedMessage.timestamp));
 
-    const stored = await pool.query<{ removed: boolean }>(
-      `SELECT removed FROM leaf_whatsapp_company.messages
+    const stored = await pool.query<{
+      message_id: string;
+      removed: boolean;
+      payload: object | null;
+    }>(
+      `SELECT message_id,removed,payload FROM leaf_whatsapp_company.messages
        WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1 AND chat_id=$3
        ORDER BY message_id`,
       [tenantId, lineId, chatId],
     );
-    expect(stored.rows).toHaveLength(2);
-    expect(stored.rows.map((row) => row.removed).sort()).toEqual([false, true]);
+    expect(stored.rows).toHaveLength(3);
+    expect(
+      stored.rows.find(({ message_id }) => message_id === 'previously-removed-message'),
+    ).toMatchObject({ removed: true, payload: null });
+    expect(stored.rows.find(({ message_id }) => message_id === editedMessage.id)).toMatchObject({
+      removed: false,
+      payload: editedMessage,
+    });
     const analysisWork = await pool.query<{
       source_kind: string;
       source_revision: string;
@@ -236,7 +270,7 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
        WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1`,
       [tenantId, lineId],
     );
-    expect(analysisWork.rows).toHaveLength(3);
+    expect(analysisWork.rows).toHaveLength(4);
     expect(analysisWork.rows).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -256,8 +290,8 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     const upsertRevisions = analysisWork.rows
       .filter((row) => row.operation === 'upsert')
       .map((row) => row.source_revision);
-    expect(upsertRevisions).toHaveLength(2);
-    expect(new Set(upsertRevisions).size).toBe(2);
+    expect(upsertRevisions).toHaveLength(3);
+    expect(new Set(upsertRevisions).size).toBe(3);
     const ownershipColumns = await pool.query<{ column_name: string }>(
       `SELECT column_name FROM information_schema.columns
        WHERE table_schema='leaf_whatsapp_company' AND table_name='messages'`,
@@ -306,14 +340,17 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       [tenantId, lineId],
     );
     expect(retainedCompanyData.rows).toEqual([
-      { contact_count: 1, chat_count: 1, message_count: 2, source_state_count: 1, work_count: 3 },
+      { contact_count: 1, chat_count: 1, message_count: 3, source_state_count: 1, work_count: 4 },
     ]);
     const companyAdminAccess = { platformUserId, companyAdminAuthorized: true as const };
     await expect(data.listChats(scope, companyAdminAccess)).resolves.toMatchObject({
       items: [{ id: chatId, title: 'Synthetic facilities contact' }],
     });
     await expect(data.readMessages(scope, companyAdminAccess, chatId)).resolves.toMatchObject({
-      items: [{ id: editedMessage.id, text: editedMessage.text }],
+      items: [
+        { id: editedMessage.id, text: editedMessage.text },
+        { id: lateMessage.id, text: lateMessage.text },
+      ],
     });
     await expect(data.listContacts(scope, companyAdminAccess)).resolves.toMatchObject({
       items: [
@@ -392,6 +429,6 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
        GROUP BY identity_generation ORDER BY identity_generation`,
       [tenantId, lineId],
     );
-    expect(retainedHistory.rows).toEqual([{ identity_generation: 1, count: 2 }]);
+    expect(retainedHistory.rows).toEqual([{ identity_generation: 1, count: 3 }]);
   });
 });

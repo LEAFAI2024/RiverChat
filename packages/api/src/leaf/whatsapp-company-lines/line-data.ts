@@ -320,6 +320,8 @@ export class WhatsAppCompanyLineDataStore {
       const storedCursor = Number(cursor.rows[0]?.source_cursor);
       if (!Number.isSafeInteger(storedCursor) || storedCursor < -1)
         throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+      if (source.messages.length > 0 && source.sourceCursor < storedCursor)
+        throw new WhatsAppCompanyLineError('SOURCE_CURSOR_STALE');
 
       await client.query(
         `INSERT INTO leaf_whatsapp_company.chats AS stored
@@ -434,6 +436,7 @@ export class WhatsAppCompanyLineDataStore {
          GROUP BY m.chat_id,m.contact_id
          ON CONFLICT (tenant_id,line_id,identity_generation,chat_id,contact_id)
          DO UPDATE SET observed_name=COALESCE(EXCLUDED.observed_name,stored.observed_name),
+           first_seen_at=LEAST(stored.first_seen_at,EXCLUDED.first_seen_at),
            last_seen_at=GREATEST(stored.last_seen_at,EXCLUDED.last_seen_at),
            last_source_message_id=CASE WHEN EXCLUDED.last_seen_at >= stored.last_seen_at
              THEN EXCLUDED.last_source_message_id ELSE stored.last_source_message_id END`,
