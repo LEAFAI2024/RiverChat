@@ -108,7 +108,7 @@ Task assignee and WhatsApp sending line are separate fields. Reassigning a compl
 
 ## Risks and Open Questions
 
-- Pinned wacli v0.20.0 source exposes `linked_jid` in `auth status --json`; the read-only auth-status path reads only the linked-device JID from `session.db`, not message bodies or session secrets ([auth command](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth.go), [read-only status](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth_status_readonly.go)). The admin identity-confirmation path is wired to this observation and validates the `@s.whatsapp.net` JID in source; pairing against the pinned binary and an isolated live session remains unverified. The provider's convenience `phone` field alone is insufficient because it is derived without checking the JID server.
+- Pinned wacli v0.20.0 source exposes `linked_jid` in `auth status --json`; its read-only auth-status path reads only the linked-device JID from `session.db`, not message bodies or session secrets ([auth command](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth.go), [read-only status](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth_status_readonly.go)). The committed company-line source validates supplied JID evidence and exposes an injectable identity-confirmation callback, but does not itself invoke the provider binary or read a paired session. Pairing against the pinned binary and an isolated live session remains unverified. The provider's convenience `phone` field alone is insufficient because it is derived without checking the JID server.
 - Decide which existing WhatsApp account(s) are company-managed lines and which legacy personal archives remain personal/isolated; no automatic classification is safe. The default is no migration until an administrator explicitly classifies an account and its identity is verified.
 - Define the exact admin permission roles and approval requirements for handover. An unassigned line is visible to tenant administrators and the tenant-scoped analysis service; ordinary staff need an explicit current line grant.
 - Define analysis output/work queue contract and backup retention/RPO/RTO in their owning specs. Their continuity is required here, but detailed product behavior is not invented by this proposal.
@@ -126,6 +126,11 @@ Task assignee and WhatsApp sending line are separate fields. Reassigning a compl
   in a clean checkout of that pinned revision and its client/SSR bundles build with the isolated
   dependency overlay. Focused server contract tests pass; a complete UI test/typecheck run and
   deployment have not passed.
+- The company-line host route imports `api/server/services/leaf`, and the package entry requires
+  the Leaf runtime barrel. Those host/runtime files are not part of the committed company-line
+  source snapshot; the shared working tree has uncommitted runtime files that enabled local checks.
+  A clean checkout of this commit has not proven route integration or package build, so this commit
+  must not be deployed by itself.
 - The current WhatsApp read/capture routes are not yet fully switched to company-line scope, and the
   durable analysis queue does not by itself prove a running AI worker. Backup scripts include
   company-line and derived-state tables in their isolated restore-comparison contract, but

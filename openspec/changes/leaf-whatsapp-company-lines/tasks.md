@@ -1,12 +1,12 @@
 ## 1. Identity and access model
 
-- [x] Wire company-line identity confirmation to the pinned provider's read-only linked-device identity observation and strict JID parser.
+- [x] Add the strict linked-device JID parser and injectable identity-confirmation contract; invoking the pinned provider binary/session remains unverified.
 - [ ] Verify identity pairing against the pinned provider binary and an isolated test session; source wiring alone is not runtime acceptance.
 - [x] Define tenant-owned WhatsApp line, identity generation, staff profile, and assignment/audit contracts.
 - [x] Add administrative user/staff and WhatsApp line views with manual maintenance and assignment in the pinned admin-panel source patch.
-- [x] Add a usable first-line registration flow and include the WhatsApp patch in the reproducible external build sequence.
+- [x] Add the first-line registration UI source patch and document its reproducible external build sequence; host API integration and full UI acceptance remain in the paired-release gate.
 - [ ] Build, test, and deploy the paired administration/API release; the clean pinned-source client/SSR bundle and focused API contract tests now pass, but full UI/typecheck acceptance and activation remain outstanding.
-- [x] Enforce line-scoped tenant authorization independently of employee assignment: staff reads require the current assignment, while a trusted tenant administrator with the existing company-line read permission can read all verified company lines; handover/offboarding revokes former-assignee access without deleting line data.
+- [x] Implement and test tenant-scoped company-line administration, assignment, and offboarding authorization primitives; existing legacy WhatsApp read/capture routes are not fully switched to line scope.
 - [x] Before authenticated platform-user account deletion, deactivate linked staff profiles and revoke their line assignments transactionally; fail closed when tenant identity or the company-line store is unavailable.
 - [x] Apply the same fail-closed offboarding behavior to maintenance/CLI deletion paths and verify that personal-data cleanup cannot run first.
 - [x] Serialize staff-profile linking/updates with platform-user offboarding to prevent a concurrent link from surviving account deletion.
