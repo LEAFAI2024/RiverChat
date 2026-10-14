@@ -1,23 +1,31 @@
 #requires -Version 7.2
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][ValidateSet('20261008T141743Z-875d2507183f405d9fd8dbf8de57ebec')][string]$BackupRun,
+  [Parameter(Mandatory)][ValidatePattern('^\d{8}T\d{6}Z-[a-f0-9]{32}$')][string]$BackupRun,
+  [ValidatePattern('^[a-f0-9]{32}$')][string]$VerificationToken,
+  [Parameter(Mandatory)][string]$DockerPath,
+  [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{64}$')][string]$DockerSha256,
   [switch]$ExecuteRestore
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $runRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../infrastructure/runtime/private/backups/$BackupRun"))
-$verification = [guid]::NewGuid().ToString('N')
+$verification = if ($PSBoundParameters.ContainsKey('VerificationToken')) { $VerificationToken } else { [guid]::NewGuid().ToString('N') }
 $owned = [Collections.Generic.List[object]]::new()
 $phase = 'preflight'
 $restored = $false
 $cleaned = $true
 $script:remoteStatusUnverified = $false
+$script:dockerExecutable = $null
+$script:dockerExecutableSha256 = $null
 $evidence = @{ format_version = 1; verification = $verification; created_utc = [datetime]::UtcNow.ToString('o'); artifacts_verified = 0; mongo = @(); postgres = @(); globals_verified = $false; restore_verified = $false; cleanup_verified = $false; cutover_allowed = $false; whatsapp_backed_up = $false; consistency = 'Live per-database dumps; not a cross-system atomic snapshot' }
+$evidence.historical_source_images_verified = $false
 
 function Invoke-Docker {
   param([string[]]$Arguments, [int]$TimeoutSeconds = 30)
-  $info = [Diagnostics.ProcessStartInfo]::new('docker')
+  if ($script:dockerExecutable -isnot [string] -or $script:dockerExecutableSha256 -isnot [string]) { throw 'DOCKER_PIN_REQUIRED' }
+  Set-DockerExecutablePin $script:dockerExecutable $script:dockerExecutableSha256
+  $info = [Diagnostics.ProcessStartInfo]::new($script:dockerExecutable)
   $info.UseShellExecute = $false
   $info.CreateNoWindow = $true
   $info.RedirectStandardOutput = $true
@@ -31,6 +39,10 @@ function Invoke-Docker {
     $stderr = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
       $script:remoteStatusUnverified = $true
+      try {
+        if (-not $process.HasExited) { $process.Kill($true) }
+        if (-not $process.WaitForExit(5000)) { throw 'DOCKER_CLIENT_CLEANUP_FAILED_OUTCOME_UNVERIFIED' }
+      } catch { throw 'DOCKER_CLIENT_CLEANUP_FAILED_OUTCOME_UNVERIFIED' }
       throw 'DOCKER_TIMEOUT'
     }
     $output = $stdout.GetAwaiter().GetResult()
@@ -40,6 +52,49 @@ function Invoke-Docker {
   } finally { $process.Dispose() }
 }
 
+function Set-DockerExecutablePin {
+  param([string]$Path, [string]$Sha256)
+  if (-not [IO.Path]::IsPathFullyQualified($Path) -or $Path -cne [IO.Path]::GetFullPath($Path)) { throw 'DOCKER_PATH_INVALID' }
+  if ($Sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'DOCKER_PIN_INVALID' }
+  $cursor = Get-Item -LiteralPath $Path -Force
+  while ($null -ne $cursor) {
+    if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'DOCKER_PATH_REPARSE' }
+    $cursor = if ($cursor -is [IO.DirectoryInfo]) { $cursor.Parent } else { $cursor.Directory }
+  }
+  if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Sha256) { throw 'DOCKER_PIN_MISMATCH' }
+  $script:dockerExecutable = $Path
+  $script:dockerExecutableSha256 = $Sha256
+}
+
+$hasDockerPath = $PSBoundParameters.ContainsKey('DockerPath')
+$hasDockerSha256 = $PSBoundParameters.ContainsKey('DockerSha256')
+if (-not $hasDockerPath -or -not $hasDockerSha256) { throw 'DOCKER_PIN_REQUIRED' }
+Set-DockerExecutablePin $DockerPath $DockerSha256
+
+function Get-RestoreImages {
+  param($Manifest)
+  foreach ($id in @($Manifest.source_container_ids)) {
+    if ($id -isnot [string] -or $id -cnotmatch '^[a-f0-9]{64}$') { throw 'SOURCE_IDENTITY' }
+  }
+  if ($Manifest.format_version -eq 2) {
+    $refs = @($Manifest.source_image_ids)
+    if ($refs.Count -ne 2) { throw 'SOURCE_IMAGE_CONTRACT' }
+    foreach ($ref in $refs) { if ($ref -isnot [string] -or $ref -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'SOURCE_IMAGE_CONTRACT' } }
+  } elseif ($Manifest.format_version -eq 1) {
+    # Historical v1 evidence did not pin image IDs. Verify restore tooling only;
+    # never claim these local images were the historical source images.
+    $refs = @('mongo:8.0.20', 'postgres:17-alpine')
+  } else { throw 'MANIFEST_CONTRACT' }
+  $ids = @()
+  foreach ($ref in $refs) {
+    $rows = @((Invoke-Docker @('image', 'inspect', $ref)).Output | ConvertFrom-Json)
+    if ($rows.Count -ne 1 -or $rows[0].Id -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+      ($Manifest.format_version -eq 2 -and $rows[0].Id -cne $ref)) { throw 'RESTORE_IMAGE_IDENTITY' }
+    $ids += $rows[0].Id
+  }
+  return $ids
+}
+
 function Assert-PrivatePath {
   param([string]$Path)
   $cursor = Get-Item -LiteralPath $Path -Force
@@ -47,11 +102,12 @@ function Assert-PrivatePath {
     if ($cursor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'REPARSE_PATH' }
     $cursor = if ($cursor -is [IO.DirectoryInfo]) { $cursor.Parent } else { $cursor.Directory }
   }
-  $acl = Get-Acl -LiteralPath $Path
+  $sections = [Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
+  $acl = [IO.FileSystemAclExtensions]::GetAccessControl((Get-Item -LiteralPath $Path -Force), $sections)
   $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $allowed = @($sid, 'S-1-5-18', 'S-1-5-32-544')
-  foreach ($rule in $acl.Access) {
-    if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -notin $allowed) { throw 'NONPRIVATE_ACL' }
+  foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $allowed) { throw 'NONPRIVATE_ACL' }
   }
 }
 
@@ -134,7 +190,7 @@ try {
   $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
   $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
   $databases = @('leaf_app_g1b2_20260929', 'leaf_app_g1b2_v2_20260929', 'leaf_foundation_test', 'leaf_foundation_test_continuation_20260929', 'postgres')
-  if ($manifest.format_version -ne 1 -or $manifest.current_database -cne $databases[1] -or $manifest.mongo_tool -cne '100.16.0' -or $manifest.postgres_tool -cne '17.11' -or @($manifest.artifacts).Count -ne 8 -or @($manifest.source_container_ids).Count -ne 2) { throw 'MANIFEST_CONTRACT' }
+  if ($manifest.format_version -notin @(1,2) -or $manifest.current_database -cne $databases[1] -or $manifest.mongo_tool -cne '100.16.0' -or $manifest.postgres_tool -cne '17.11' -or @($manifest.artifacts).Count -ne 8 -or @($manifest.source_container_ids).Count -ne 2) { throw 'MANIFEST_CONTRACT' }
   $expected = @(@{ file = 'mongo-1.archive.gz'; engine = 'mongo'; database = $databases[0] }, @{ file = 'mongo-2.archive.gz'; engine = 'mongo'; database = $databases[1] }, @{ file = 'postgres-globals.sql'; engine = 'postgres-globals' })
   for ($i = 0; $i -lt 5; $i++) { $expected += @{ file = "postgres-$($i + 1).dump"; engine = 'postgres'; database = $databases[$i] } }
   foreach ($contract in $expected) {
@@ -147,15 +203,12 @@ try {
     if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $artifact.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or $artifact.bytes -le 0 -or $file.Length -ne $artifact.bytes -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ine $artifact.sha256) { throw 'ARTIFACT_INTEGRITY' }
     $evidence.artifacts_verified++
   }
-  $sources = @((Invoke-Docker @('inspect', 'leaf-login-g1a-mongo-20260929', 'leaf-login-g1a-pg-20260929')).Output | ConvertFrom-Json)
-  $images = @('mongo:8.0.20', 'postgres:17-alpine')
-  for ($i = 0; $i -lt 2; $i++) {
-    if ($sources[$i].Id -cne $manifest.source_container_ids[$i] -or $sources[$i].Config.Image -cne $images[$i] -or $sources[$i].Image -notmatch '^sha256:[a-f0-9]{64}$') { throw 'SOURCE_IDENTITY' }
-  }
-  $evidence.source_image_ids = @($sources | ForEach-Object { $_.Image })
+  $restoreImages = Get-RestoreImages $manifest
+  $evidence.restore_image_ids = $restoreImages
+  $evidence.historical_source_images_verified = $manifest.format_version -eq 2
   if ($ExecuteRestore) {
     $phase = 'mongo_restore'
-    $mongo = New-Isolated 'mongo' $sources[0].Image
+    $mongo = New-Isolated 'mongo' $restoreImages[0]
     for ($i = 1; $i -le 2; $i++) {
       $result = Invoke-Isolated $mongo @('mongorestore', '--host', '127.0.0.1', "--archive=/backup/mongo-$i.archive.gz", '--gzip', '--drop', '--preserveUUID', '--stopOnError')
       $summary = [regex]::Matches($result.Diagnostic, '(\d+) document\(s\) restored successfully\. (\d+) document\(s\) failed to restore\.')
@@ -168,7 +221,7 @@ try {
     }
     Remove-Isolated $mongo
     $phase = 'postgres_restore'
-    $pg = New-Isolated 'postgres' $sources[1].Image
+    $pg = New-Isolated 'postgres' $restoreImages[1]
     $psql = @('psql', '-X', '-U', "verify_$verification", '-d', "verify_$verification", '-v', 'ON_ERROR_STOP=1')
     $null = Invoke-Isolated $pg ($psql + @('-f', '/backup/postgres-globals.sql'))
     $globals = Get-Content -LiteralPath (Join-Path $runRoot 'postgres-globals.sql') -Raw
@@ -222,5 +275,5 @@ if ($ExecuteRestore -and $evidence.artifacts_verified -eq 8) {
     } finally { $stream.Dispose() }
   } catch { $evidence.restore_verified = $false; $evidence.failure_phase = 'private_evidence_write' }
 }
-@{ hashes_verified = $evidence.artifacts_verified; mongo_databases_restored = @($evidence.mongo).Count; postgres_databases_restored = @($evidence.postgres).Count; globals_verified = $evidence.globals_verified; restore_verified = $evidence.restore_verified; cleanup_verified = $cleaned; execution_requested = [bool]$ExecuteRestore; failed = $evidence.ContainsKey('failure_phase'); failure_phase = if ($evidence.ContainsKey('failure_phase')) { $evidence.failure_phase } else { $null }; cutover_allowed = $false } | ConvertTo-Json -Compress
+@{ hashes_verified = $evidence.artifacts_verified; mongo_databases_restored = @($evidence.mongo).Count; postgres_databases_restored = @($evidence.postgres).Count; globals_verified = $evidence.globals_verified; restore_verified = $evidence.restore_verified; historical_source_images_verified = $evidence.historical_source_images_verified; cleanup_verified = $cleaned; execution_requested = [bool]$ExecuteRestore; failed = $evidence.ContainsKey('failure_phase'); failure_phase = if ($evidence.ContainsKey('failure_phase')) { $evidence.failure_phase } else { $null }; cutover_allowed = $false } | ConvertTo-Json -Compress
 if ($evidence.ContainsKey('failure_phase') -or ($ExecuteRestore -and -not $evidence.restore_verified)) { exit 1 }

@@ -22,6 +22,53 @@ function powershell(body) {
   );
 }
 test('PowerShell script parses without running Docker', () => powershell(''));
+test('Docker is mandatory, pinned to an absolute non-reparse path, and rechecked for every invocation', () => {
+  assert.match(source, /Parameter\(Mandatory\)\]\[string\]\$DockerPath/);
+  assert.match(
+    source,
+    /Parameter\(Mandatory\)\]\[ValidatePattern\('\^\[a-f0-9\]\{64\}\$'\)\]\[string\]\$DockerSha256/,
+  );
+  assert.match(
+    source,
+    /Set-DockerExecutablePin \$script:dockerExecutable \$script:dockerExecutableSha256\s+\$info = \[Diagnostics\.ProcessStartInfo\]::new\(\$script:dockerExecutable\)/,
+  );
+  assert.doesNotMatch(source, /ProcessStartInfo\]::new\('docker'\)|dockerExecutable = 'docker'/);
+  powershell(`
+    Set-StrictMode -Version Latest;$ErrorActionPreference='Stop'
+    $fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-DockerExecutablePin'},$true);. ([scriptblock]::Create($fn.Extent.Text))
+    $path=Join-Path ([IO.Path]::GetTempPath()) ('docker-pin-'+[guid]::NewGuid().ToString('N')+'.exe')
+    try {
+      [IO.File]::WriteAllBytes($path,[byte[]](1,2,3,4));$hash=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+      Set-DockerExecutablePin $path $hash
+      if($script:dockerExecutable -cne $path -or $script:dockerExecutableSha256 -cne $hash){throw 'PIN_NOT_RETAINED'}
+      [IO.File]::WriteAllBytes($path,[byte[]](5,6,7,8));$failed=$false
+      try{Set-DockerExecutablePin $path $hash}catch{if($_.Exception.Message -cne 'DOCKER_PIN_MISMATCH'){throw};$failed=$true}
+      if(-not $failed){throw 'DOCKER_DRIFT_ACCEPTED'}
+      $failed=$false;try{Set-DockerExecutablePin 'docker.exe' $hash}catch{if($_.Exception.Message -cne 'DOCKER_PATH_INVALID'){throw};$failed=$true}
+      if(-not $failed){throw 'RELATIVE_DOCKER_ACCEPTED'}
+    } finally {Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue}
+  `);
+});
+test('coordinating native caller may pin one fresh verification token for bounded owned cleanup', () => {
+  assert.match(source, /ValidatePattern\('\^\[a-f0-9\]\{32\}\$'\)\]\[string\]\$VerificationToken/);
+  assert.match(source, /PSBoundParameters\.ContainsKey\('VerificationToken'\)/);
+  assert.match(source, /riverchat\.backup-verification=\$verification/);
+  assert.match(source, /NewGuid\(\)\.ToString\('N'\)/);
+});
+test('v1 historical evidence uses explicit restore tooling; v2 requires exact archived image IDs without old containers', () => {
+  powershell(`
+    Set-StrictMode -Version Latest;$ErrorActionPreference='Stop'
+    $fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-RestoreImages'},$true);. ([scriptblock]::Create($fn.Extent.Text))
+    $script:calls=@();function Invoke-Docker {param($Arguments);$script:calls+=($Arguments -join ' ');$id=if($Arguments[-1].StartsWith('sha256:')){$Arguments[-1]}else{'sha256:'+('a'*64)};return @{Output=(@{Id=$id}|ConvertTo-Json)}}
+    $manifest=[pscustomobject]@{format_version=1;source_container_ids=@(('b'*64),('c'*64))}
+    $ids=@(Get-RestoreImages $manifest);if($ids.Count -ne 2 -or $calls[0] -cne 'image inspect mongo:8.0.20' -or $calls[1] -cne 'image inspect postgres:17-alpine'){throw 'HISTORICAL_TOOLING_INVALID'}
+    $manifest.format_version=2;$manifest|Add-Member -NotePropertyName source_image_ids -NotePropertyValue @(('sha256:'+('d'*64)),('sha256:'+('e'*64)))
+    $ids=@(Get-RestoreImages $manifest);if($ids[0] -cne $manifest.source_image_ids[0]){throw 'PIN_LOST'}
+    $manifest.source_image_ids=@('mongo:latest');$failed=$false;try{Get-RestoreImages $manifest}catch{if($_.Exception.Message -cne 'SOURCE_IMAGE_CONTRACT'){throw};$failed=$true};if(-not $failed){throw 'MUTABLE_PIN_ACCEPTED'}
+  `);
+  assert.doesNotMatch(source, /leaf-login-g1a-(?:mongo|pg)-20260929|Get-Acl/);
+  assert.match(source, /historical_source_images_verified = \$manifest.format_version -eq 2/);
+});
 test('actual private-path walker handles a file and DirectoryInfo parents under strict mode', () => {
   powershell(`
     Set-StrictMode -Version Latest;$ErrorActionPreference='Stop'
@@ -68,8 +115,12 @@ test('actual isolation guard allows only owned identity, resources and mounts', 
     }
   `);
 });
-test('exact authorized run, eight hashes, private ACL and no manifest replacement', () => {
-  assert.match(source, /ValidateSet\('20261008T141743Z-875d2507183f405d9fd8dbf8de57ebec'\)/);
+test('bounded backup run identity, eight hashes, private ACL and no manifest replacement', () => {
+  assert.ok(source.includes("ValidatePattern('^\\d{8}T\\d{6}Z-[a-f0-9]{32}$')"));
+  const pattern = /^\d{8}T\d{6}Z-[a-f0-9]{32}$/;
+  assert.ok(pattern.test('20261009T141743Z-875d2507183f405d9fd8dbf8de57ebec'));
+  for (const value of ['../backup', '20261009T141743Z-../../outside', '', 'arbitrary'])
+    assert.equal(pattern.test(value), false);
   assert.match(source, /artifacts\)\.Count -ne 8/);
   assert.match(source, /Get-FileHash/);
   assert.match(source, /NONPRIVATE_ACL/);
@@ -108,6 +159,8 @@ test('lifecycle targets only guarded IDs, no retained mount or application execu
   assert.match(source, /Get-Isolated \$owner\s+\$null = Invoke-Docker @\('start', \$owner.Id\)/);
   assert.match(source, /CLEANUP_INCOMPLETE/);
   assert.match(source, /remote_operation_status_unverified/);
+  assert.match(source, /\$process.Kill\(\$true\)/);
+  assert.match(source, /WaitForExit\(5000\)/);
   assert.match(source, /DATABASE_MOUNT_NOT_TMPFS/);
   assert.doesNotMatch(source, /prune|compose|wacli|mongodata|pgdata|@\('(?:restart|stop|kill)'/);
   assert.match(source, /RedirectStandardError = \$true/);

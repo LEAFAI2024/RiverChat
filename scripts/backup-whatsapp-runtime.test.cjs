@@ -1,0 +1,439 @@
+'use strict';
+const test = require('node:test'),
+  assert = require('node:assert/strict');
+const fs = require('node:fs'),
+  path = require('node:path'),
+  os = require('node:os');
+const { spawnSync, execFileSync } = require('node:child_process');
+const { DatabaseSync } = require('node:sqlite');
+const { createHash } = require('node:crypto');
+const worker = require('./native-whatsapp-backup.cjs');
+const common = path.join(__dirname, 'native-whatsapp-backup.ps1');
+const source = fs.readFileSync(common, 'utf8');
+function ps(code) {
+  return execFileSync(
+    'pwsh.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+      Buffer.from(
+        `$ErrorActionPreference='Stop';. '${common.replaceAll("'", "''")}';${code};exit 0`,
+        'utf16le',
+      ).toString('base64'),
+    ],
+    { stdio: 'pipe', encoding: 'utf8', windowsHide: true, timeout: 20000 },
+  );
+}
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-native-unit-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const id = '00000000-0000-4000-8000-000000000001',
+    upload = '00000000-0000-4000-8000-000000000002';
+  const sourceDir = path.join(root, 'source'),
+    archive = path.join(root, 'archive'),
+    restored = path.join(root, 'restored');
+  for (const dir of [sourceDir, archive, restored]) fs.mkdirSync(dir);
+  const store = path.join(sourceDir, 'whatsapp', id);
+  fs.mkdirSync(store, { recursive: true });
+  const uploads = path.join(sourceDir, 'whatsapp-uploads', upload);
+  fs.mkdirSync(uploads, { recursive: true });
+  const media = Buffer.from('synthetic media bytes'),
+    payload = Buffer.from('synthetic payload');
+  fs.writeFileSync(path.join(store, 'media.bin'), media);
+  fs.writeFileSync(path.join(uploads, 'payload'), payload);
+  const session = new DatabaseSync(path.join(store, 'session.db'));
+  session.exec(
+    "CREATE TABLE session_evidence(id INTEGER PRIMARY KEY,value TEXT);INSERT INTO session_evidence VALUES(1,'synthetic only')",
+  );
+  session.close();
+  const db = new DatabaseSync(path.join(store, 'wacli.db'));
+  db.exec('CREATE TABLE messages(local_path TEXT,file_length INTEGER,file_sha256 BLOB)');
+  db.prepare('INSERT INTO messages VALUES(?,?,?)').run(
+    `/app/data/whatsapp/${id}/media.bin`,
+    media.length,
+    createHash('sha256').update(media).digest(),
+  );
+  db.close();
+  const scope = { account_id: id, tenant_id: 'tenant', river_user_id: 'user' };
+  const snapshot = {
+    database: 'leaf_app_g1b2_v2_20260929',
+    role: 'leaf_test',
+    system_identifier: '12345',
+    captured_at: '2026-01-01T00:00:00Z',
+    advisory_locks: 0,
+    other_sessions: 0,
+    accounts: [
+      {
+        ...scope,
+        source_account_ref: `/app/data/whatsapp/${id}`,
+        canonical_source_ref: `/app/data/whatsapp/${id}/wacli.db`,
+        settings: { preserved: true },
+      },
+    ],
+    connections: [
+      {
+        ...scope,
+        store_path: `/app/data/whatsapp/${id}`,
+        lease_token: null,
+        lease_until: null,
+        authenticated: true,
+        desired_running: true,
+      },
+    ],
+    manual_sends: [],
+    company_table_set_version: worker.COMPANY_TABLE_SET_VERSION,
+    company_tables: Object.fromEntries(
+      worker.COMPANY_TABLES.map((table) => [
+        table,
+        { row_count: 0, row_fingerprint: createHash('md5').update('').digest('hex') },
+      ]),
+    ),
+    uploads: [
+      {
+        ...scope,
+        upload_id: upload,
+        staging_root: '/app/data/whatsapp-uploads',
+        source_account_ref: `/app/data/whatsapp/${id}`,
+        expires_at: '2027-01-01T00:00:00Z',
+        byte_length: payload.length,
+        sha256: createHash('sha256').update(payload).digest('hex'),
+      },
+    ],
+  };
+  return {
+    root,
+    sourceDir,
+    archive,
+    restored,
+    id,
+    upload,
+    snapshot,
+    max_entries: 100,
+    max_bytes: 1048576,
+  };
+}
+test('all three PowerShell files parse without execution', () => {
+  for (const filename of [
+    'native-whatsapp-backup.ps1',
+    'backup-whatsapp-runtime.ps1',
+    'verify-whatsapp-runtime-backup.ps1',
+  ]) {
+    ps(
+      `$t=$null;$e=$null;[void][Management.Automation.Language.Parser]::ParseFile('${path.join(__dirname, filename).replaceAll("'", "''")}',[ref]$t,[ref]$e);if($e.Count){throw 'PARSE_FAILED'}`,
+    );
+  }
+});
+test('real raw copy/restore checks SQLite, session, media and uploads without modifying source or snapshot', (t) => {
+  const f = fixture(t),
+    original = structuredClone(f.snapshot),
+    before = worker.tree(f.sourceDir, f);
+  const inspection = worker.run({ ...f, mode: 'inspect', source: f.sourceDir });
+  const copied = worker.run({ ...f, mode: 'copy', source: f.sourceDir, destination: f.archive });
+  assert.deepEqual(copied, inspection);
+  const result = worker.run({
+    ...f,
+    ...copied,
+    mode: 'restore',
+    source: f.archive,
+    destination: f.restored,
+  });
+  assert.equal(result.databases, 2);
+  assert.equal(result.media, 1);
+  assert.equal(result.uploads, 1);
+  assert.equal(result.session_network_verified, false);
+  assert.deepEqual(worker.tree(f.sourceDir, f), before);
+  assert.deepEqual(f.snapshot, original);
+});
+test('active leases, mismatched intent/scope/path, missing fields and foreign DB reject before writes', (t) => {
+  const f = fixture(t);
+  for (const mutate of [
+    (s) => {
+      delete s.connections[0].desired_running;
+    },
+    (s) => {
+      s.connections[0].lease_token = f.id;
+      s.connections[0].lease_until = '2999-01-01T00:00:00Z';
+    },
+    (s) => {
+      s.connections[0].tenant_id = 'foreign';
+    },
+    (s) => {
+      s.accounts[0].source_account_ref = 'D:\\foreign';
+    },
+    (s) => {
+      s.role = 'foreign';
+    },
+    (s) => {
+      s.advisory_locks = 1;
+    },
+    (s) => {
+      s.other_sessions = 1;
+    },
+    (s) => {
+      s.accounts.push(s.accounts[0]);
+    },
+  ]) {
+    const s = structuredClone(f.snapshot);
+    mutate(s);
+    assert.throws(
+      () =>
+        worker.run({
+          ...f,
+          mode: 'copy',
+          source: f.sourceDir,
+          destination: f.archive,
+          snapshot: s,
+        }),
+      /NATIVE_BACKUP_/,
+    );
+    assert.deepEqual(fs.readdirSync(f.archive), []);
+  }
+});
+test('corrupt SQLite, wrong media hash and missing live upload fail restoration', (t) => {
+  const f = fixture(t);
+  worker.run({ ...f, mode: 'copy', source: f.sourceDir, destination: f.archive });
+  fs.writeFileSync(path.join(f.archive, 'whatsapp', f.id, 'media.bin'), 'wrong');
+  assert.throws(() => worker.checkContent(f.archive, f.snapshot), /MEDIA_LENGTH|MEDIA_HASH/);
+  fs.copyFileSync(
+    path.join(f.sourceDir, 'whatsapp', f.id, 'media.bin'),
+    path.join(f.archive, 'whatsapp', f.id, 'media.bin'),
+  );
+  fs.unlinkSync(path.join(f.archive, 'whatsapp-uploads', f.upload, 'payload'));
+  assert.throws(() => worker.checkContent(f.archive, f.snapshot), /UPLOAD_MISSING/);
+  fs.copyFileSync(
+    path.join(f.sourceDir, 'whatsapp-uploads', f.upload, 'payload'),
+    path.join(f.archive, 'whatsapp-uploads', f.upload, 'payload'),
+  );
+  fs.writeFileSync(path.join(f.archive, 'whatsapp', f.id, 'session.db'), 'not sqlite');
+  assert.throws(() => worker.checkContent(f.archive, f.snapshot));
+});
+test('manifest archive hashes detect extra/missing/changed bytes and copy refuses overwrite', (t) => {
+  const f = fixture(t),
+    copied = worker.run({ ...f, mode: 'copy', source: f.sourceDir, destination: f.archive });
+  assert.throws(
+    () => worker.copyTree(path.join(f.sourceDir, 'whatsapp'), path.join(f.archive, 'whatsapp'), f),
+    /DESTINATION_EXISTS/,
+  );
+  fs.writeFileSync(path.join(f.archive, 'whatsapp', 'extra'), 'extra');
+  assert.throws(
+    () =>
+      worker.run({ ...f, ...copied, mode: 'restore', source: f.archive, destination: f.restored }),
+    /ARCHIVE_HASH/,
+  );
+  assert.deepEqual(fs.readdirSync(f.restored), []);
+});
+test('hardlinks, unknown stores and limits fail closed', (t) => {
+  const f = fixture(t);
+  fs.linkSync(
+    path.join(f.sourceDir, 'whatsapp', f.id, 'media.bin'),
+    path.join(f.sourceDir, 'hardlink'),
+  );
+  assert.throws(() => worker.tree(f.sourceDir, f), /TREE_UNSAFE/);
+  fs.unlinkSync(path.join(f.sourceDir, 'hardlink'));
+  assert.throws(
+    () => worker.run({ ...f, mode: 'inspect', source: f.sourceDir, max_bytes: 1 }),
+    /BYTE_LIMIT/,
+  );
+  fs.mkdirSync(path.join(f.sourceDir, 'whatsapp', 'foreign'));
+  assert.throws(() => worker.checkContent(f.sourceDir, f.snapshot), /UNREGISTERED_STORE/);
+});
+test('raw WAL and shm bytes are preserved; only a disposable copy is opened for integrity', (t) => {
+  const f = fixture(t),
+    database = new DatabaseSync(path.join(f.sourceDir, 'whatsapp', f.id, 'wacli.db'));
+  try {
+    database.exec(
+      "PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE wal_evidence(value TEXT);INSERT INTO wal_evidence VALUES('offline WAL bytes')",
+    );
+    const before = worker.tree(f.sourceDir, f);
+    assert.ok(before.some((r) => r.path.endsWith('wacli.db-wal')));
+    const copied = worker.run({ ...f, mode: 'copy', source: f.sourceDir, destination: f.archive });
+    const restored = worker.run({
+      ...f,
+      ...copied,
+      mode: 'restore',
+      source: f.archive,
+      destination: f.restored,
+    });
+    assert.equal(restored.databases, 2);
+    assert.deepEqual(worker.tree(f.sourceDir, f), before);
+    const check = new DatabaseSync(path.join(f.restored, 'whatsapp', f.id, 'wacli.db'), {
+      readOnly: true,
+    });
+    try {
+      assert.equal(
+        check.prepare('SELECT value FROM wal_evidence').get().value,
+        'offline WAL bytes',
+      );
+    } finally {
+      check.close();
+    }
+  } finally {
+    database.close();
+  }
+});
+test('native entries reject missing private pins without secret diagnostics or Docker work', () => {
+  for (const [file, args] of [
+    [
+      'backup-whatsapp-runtime.ps1',
+      ['-PlanPath', 'D:\\never-read-secret-plan', '-PlanSha256', 'invalid', '-ExecuteBackup'],
+    ],
+    [
+      'verify-whatsapp-runtime-backup.ps1',
+      ['-BackupRun', '../foreign', '-ManifestSha256', 'invalid', '-ExecuteRestore'],
+    ],
+  ]) {
+    const r = spawnSync(
+      'pwsh.exe',
+      ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, file), ...args],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(r.status, 1);
+    const report = JSON.parse(r.stdout);
+    assert.equal(report.success, false);
+    assert.equal(report.restore_verified, false);
+    assert.doesNotMatch(r.stdout + r.stderr, /never-read-secret-plan|postgresql|password/i);
+  }
+});
+test('entry failures after actual copy or cleanup failure never assert no execution or verified cleanup', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-entry-failure-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const [filename, fn, args] of [
+    [
+      'backup-whatsapp-runtime.ps1',
+      'Invoke-NativeBackup',
+      ['-PlanPath', 'offline', '-PlanSha256', 'offline', '-ExecuteBackup'],
+    ],
+    [
+      'verify-whatsapp-runtime-backup.ps1',
+      'Invoke-NativeVerification',
+      ['-BackupRun', 'offline', '-ManifestSha256', 'offline', '-ExecuteRestore'],
+    ],
+  ]) {
+    fs.copyFileSync(path.join(__dirname, filename), path.join(root, filename));
+    for (const cleanup of [false, true]) {
+      const marker = path.join(root, `${fn}-${cleanup}`),
+        input = path.join(root, 'source');
+      fs.writeFileSync(input, 'offline source bytes');
+      const code = cleanup
+        ? 'NATIVE_BACKUP_CLIENT_CLEANUP_FAILED_OUTCOME_UNVERIFIED'
+        : 'NATIVE_BACKUP_ARCHIVE_HASH';
+      fs.writeFileSync(
+        path.join(root, 'native-whatsapp-backup.ps1'),
+        `function ${fn} { param($a,$b,[switch]$ExecuteBackup,[switch]$ExecuteRestore) [IO.File]::Copy('${input.replaceAll("'", "''")}','${marker.replaceAll("'", "''")}'); try { throw 'NATIVE_BACKUP_ARCHIVE_HASH' } finally { ${cleanup ? `throw '${code}'` : ''} } }`,
+      );
+      const r = spawnSync(
+        'pwsh.exe',
+        ['-NoProfile', '-NonInteractive', '-File', path.join(root, filename), ...args],
+        { encoding: 'utf8', windowsHide: true, timeout: 20000 },
+      );
+      assert.equal(r.status, 1);
+      assert.equal(fs.readFileSync(marker, 'utf8'), 'offline source bytes');
+      const report = JSON.parse(r.stdout);
+      assert.equal(report.success, false);
+      assert.equal(report.error_code, code);
+      assert.equal(report.execution_outcome, 'unverified');
+      assert.equal(report.cleanup_outcome, 'unverified');
+      assert.equal(report.restore_verified, false);
+      assert.equal(Object.hasOwn(report, 'backup_executed'), false);
+      assert.equal(Object.hasOwn(report, 'restore_executed'), false);
+      assert.equal(Object.hasOwn(report, 'cleanup_verified'), false);
+      if (fn === 'Invoke-NativeBackup') assert.equal(report.backup_verified, false);
+      assert.doesNotMatch(r.stdout + r.stderr, /offline source bytes|wa-entry-failure-/);
+    }
+  }
+});
+test('actual native orchestration creates a private fresh complete run and readonly verification checks paired artifacts', (t) => {
+  const f = fixture(t),
+    snapshotPath = path.join(f.root, 'snapshot.json');
+  fs.writeFileSync(snapshotPath, JSON.stringify(f.snapshot));
+  const snapshotFile = snapshotPath.replaceAll("'", "''");
+  const root = f.root.replaceAll("'", "''"),
+    node = process.execPath.replaceAll("'", "''");
+  const output = ps(`
+ $privateRoot=Join-Path '${root}' 'private';$nativeRoot=Join-Path $privateRoot 'whatsapp-backups'
+ [void](New-Item -ItemType Directory -Path $privateRoot);Set-PrivateBackupDirectory $privateRoot
+ $privateRoot=[IO.Path]::GetFullPath($privateRoot);$nativeRoot=Join-Path $privateRoot 'whatsapp-backups'
+ $logicalRun='20260101T000000Z-'+('a'*32);$logicalRoot=Join-Path $privateRoot ('backups/'+$logicalRun)
+ [void](New-Item -ItemType Directory -Path $logicalRoot);Set-PrivateBackupDirectory $logicalRoot
+ $now=[datetime]::UtcNow;$artifacts=@()
+ foreach($name in @('mongo-1.archive.gz','mongo-2.archive.gz','postgres-globals.sql','postgres-1.dump','postgres-2.dump','postgres-3.dump','postgres-4.dump','postgres-5.dump')){
+  $file=Join-Path $logicalRoot $name;[IO.File]::WriteAllText($file,'synthetic backup artifact');$artifacts+=@{file=$name;bytes=(Get-Item $file).Length;sha256=(Get-FileHash $file).Hash.ToLowerInvariant()}
+ }
+ Write-NativeJson (Join-Path $logicalRoot 'manifest.json') @{format_version=2;current_database='leaf_app_g1b2_v2_20260929';created_utc=$now.ToString('o');source_container_ids=@(('c'*64),('d'*64));source_image_ids=@(('sha256:'+('1'*64)),('sha256:'+('2'*64)));artifacts=$artifacts}
+ $plan=[pscustomobject]@{format_version=4;kind='native-whatsapp-maintenance';host_name=[Environment]::MachineName;external_writers_fenced=$true;approval_ref='offline-only';fence_id=('a'*32);established_utc=$now.AddMinutes(-1).ToString('o');expires_utc=$now.AddMinutes(5).ToString('o');release_sha256=('b'*64);node_sha256=(Get-FileHash '${node}').Hash.ToLowerInvariant();docker_sha256=(Get-FileHash '${node}').Hash.ToLowerInvariant();logical_manifest_sha256=(Get-FileHash (Join-Path $logicalRoot 'manifest.json')).Hash.ToLowerInvariant();api_container_id=('e'*64);postgres_container_id=('d'*64);mongo_container_id=('c'*64);image_id=('sha256:'+('f'*64));logical_run=$logicalRun;max_entries=100;max_bytes=1048576;tasks=@();services=@();node_path='${node}';docker_path='${node}'}
+ $planPath=Join-Path $privateRoot 'plan.json';Write-NativeJson $planPath $plan;$pin=(Get-FileHash $planPath).Hash.ToLowerInvariant()
+ function Read-NativeRelease {return @{image=('sha256:'+('f'*64));data='${f.sourceDir.replaceAll("'", "''")}'}}
+ function Assert-NativeFence {}
+ function Get-NativeSnapshot {$s=Get-Content -Raw -LiteralPath '${snapshotFile}'|ConvertFrom-Json;$s.PSObject.Properties.Remove('captured_at');return $s}
+ $originalWorker=\${function:Invoke-NativeWorker};$script:sourceWriteRejected=$false
+ function Invoke-NativeWorker {param($Plan,$Request)
+  if($Request.mode -ceq 'copy'){
+   $file='${path.join(f.sourceDir, 'whatsapp', f.id, 'wacli.db').replaceAll("'", "''")}';$stream=$null
+   try{$stream=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)}catch [IO.IOException]{$script:sourceWriteRejected=$true}finally{if($null -ne $stream){$stream.Dispose()}}
+   if(-not $script:sourceWriteRejected){throw 'SOURCE_WRITE_NOT_FENCED'}
+  };return (& $originalWorker $Plan $Request)
+ }
+ try{$check=Invoke-NativeBackup $planPath $pin}catch{throw ('OFFLINE_CHECK_STAGE '+$_.ScriptStackTrace)};if($check.backup_executed -or (Test-Path $nativeRoot)){throw 'CHECK_CREATED_RUN'}
+ $result=Invoke-NativeBackup $planPath $pin -ExecuteBackup
+ if(-not $result.success -or -not $result.backup_executed -or $result.restore_verified){throw 'WRONG_BACKUP_RESULT'}
+ function Get-NativeObject {return [pscustomobject]@{Id=('sha256:'+('f'*64));Config=[pscustomobject]@{}}}
+ function Invoke-NativeIsolatedCompanyRestore {param($Manifest,[string]$Archive,[string]$Image)
+  $tables=@($Manifest.snapshot.company_tables.PSObject.Properties|ForEach-Object Name);$counts=@{}
+  foreach($table in $tables){$counts[$table]=$Manifest.snapshot.company_tables.PSObject.Properties[$table].Value.row_count}
+  return @{table_set_version=$Manifest.snapshot.company_table_set_version;tables=$tables;row_counts=$counts}
+ }
+ function Invoke-NativeIsolatedRestore {throw 'CHECK_CREATED_CONTAINER'}
+ $verified=Invoke-NativeVerification $result.backup_run $result.manifest_sha256
+ if(-not $verified.success -or $verified.restore_executed -or $verified.restore_verified){throw 'WRONG_CHECK_RESULT'}
+ $originalProcess=\${function:Invoke-NativeProcess};$script:dbPassed=$false;$script:dbCleanupCalled=$false
+ function Invoke-NativeIsolatedRestore {return @{success=$true;databases=2;media=1;uploads=1}}
+ function Invoke-NativeProcess {param($Executable,$Arguments,$InputText='',$TimeoutSeconds=30)
+  if($Arguments -contains '${path.join(__dirname, 'verify-runtime-backup.ps1').replaceAll("'", "''")}'){if($Arguments -notcontains '-VerificationToken'){throw 'TOKEN_MISSING'};return (@{restore_verified=$script:dbPassed;cleanup_verified=$true}|ConvertTo-Json -Compress)}
+  return (& $originalProcess $Executable $Arguments $InputText $TimeoutSeconds)
+ }
+ function Remove-NativeDatabaseVerifiers {$script:dbCleanupCalled=$true}
+ $failed=$false;try{Invoke-NativeVerification $result.backup_run $result.manifest_sha256 -ExecuteRestore}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_LOGICAL_RESTORE_FAILED'){throw};$failed=$true}
+ if(-not $failed -or -not $script:dbCleanupCalled){throw 'FAILED_DB_RESTORE_ACCEPTED'}
+ $archivePath=Join-Path $nativeRoot $result.backup_run
+ if(@(Get-ChildItem -LiteralPath $archivePath -Filter 'verification-*').Count){throw 'FAILURE_PUBLISHED_VERIFICATION'}
+ $script:dbPassed=$true;$restored=Invoke-NativeVerification $result.backup_run $result.manifest_sha256 -ExecuteRestore
+ if(-not $restored.restore_verified -or -not $restored.cleanup_verified -or -not $restored.company_tables_restore_verified -or $restored.session_network_verified){throw 'WRONG_RESTORE_RESULT'}
+ if((Get-FileHash (Join-Path $archivePath 'manifest.json')).Hash.ToLowerInvariant() -cne $result.manifest_sha256){throw 'HISTORY_REWRITTEN'}
+ $script:reads=0
+ function Get-NativeSnapshot {$s=Get-Content -Raw -LiteralPath '${snapshotFile}'|ConvertFrom-Json;$s.PSObject.Properties.Remove('captured_at');$script:reads++;if($script:reads -eq 2){$s.accounts[0].settings.preserved=$false};return $s}
+ $failed=$false;try{Invoke-NativeBackup $planPath $pin -ExecuteBackup}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_DB_CHANGED'){throw};$failed=$true};if(-not $failed){throw 'DRIFT_ACCEPTED'}
+ if(@(Get-ChildItem -LiteralPath $nativeRoot -Recurse -Filter 'manifest.json'|Where-Object {$_.Directory.Name -ne 'logical'}).Count -ne 1){throw 'DRIFT_PUBLISHED_COMPLETE_MANIFEST'}
+ Assert-NativePrivate (Join-Path $nativeRoot $result.backup_run)
+ $result|ConvertTo-Json -Compress
+ `);
+  const result = JSON.parse(output.trim());
+  assert.equal(result.backup_executed, true);
+  assert.equal(result.restore_verified, false);
+  const manifest = JSON.parse(
+    fs.readFileSync(
+      path.join(f.root, 'private', 'whatsapp-backups', result.backup_run, 'manifest.json'),
+    ),
+  );
+  assert.deepEqual(manifest.snapshot.accounts, f.snapshot.accounts);
+  assert.deepEqual(manifest.snapshot.connections, f.snapshot.connections);
+  assert.deepEqual(manifest.snapshot.uploads, f.snapshot.uploads);
+  assert.equal(manifest.session_network_verified, false);
+});
+test('contract physically excludes Windows migration, source SQLite opens, messages and runtime stop commands', () => {
+  assert.doesNotMatch(
+    source,
+    /run-backend|wacli\.exe'\s*,|leaf-login-g1a-(?:mongo|pg)-20260929|@\('(?:stop|restart|kill|compose)'/,
+  );
+  assert.match(source, /FileShare\]::Read/);
+  assert.match(source, /NATIVE_BACKUP_FENCE_EXPIRED/);
+  assert.match(source, /ROW|Get-NativeSnapshot/);
+  assert.match(source, /'--network','none'/);
+  assert.match(source, /'--cap-drop','ALL'/);
+  assert.match(source, /'--read-only'/);
+  assert.match(source, /Assert-NativeIsolation \$owned/);
+  assert.match(source, /FileMode\]::CreateNew/);
+  assert.match(source, /Kill\(\$true\)/);
+  assert.match(source, /WaitForExit\(5000\)/);
+  assert.ok(source.indexOf('if(-not $ExecuteBackup)') < source.indexOf('New-Item'));
+});

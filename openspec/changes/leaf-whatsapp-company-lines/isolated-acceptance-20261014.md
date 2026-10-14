@@ -41,6 +41,16 @@ database, linked-device session, or user browser was accessed.
 - Focused API verification: 18 Jest suites, 212 tests passed, 0 skipped;
   TypeScript `tsc --noEmit` passed; Prettier check passed.
 
+The native backup/restore candidate's documented offline test command passed
+on 2026-10-14: 37 tests, zero failures or skips. It exercises the PowerShell
+entrypoints, temporary synthetic file snapshots, the 17-table company-line
+parity contract, explicit fence validation, full scheduled-task inventory with
+action-hash pins and reviewed encoded/aliased-command classification, Docker
+executable pinning in both native and logical restore paths, fail-closed restore
+checks, and process cleanup. This used no Docker,
+live database, runtime, or WhatsApp account and does not satisfy the paired
+writer-fenced backup/restore operation below.
+
 ## Limits still open
 
 This isolated PostgreSQL schema dump/restore is not execution of the paired

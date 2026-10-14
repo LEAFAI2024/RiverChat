@@ -1,0 +1,190 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+const HASH = /^[a-f0-9]{64}$/;
+const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const COMPANY_TABLE_SET_VERSION = 1;
+const COMPANY_TABLES = Object.freeze([
+  'leaf_whatsapp_company.lines',
+  'leaf_whatsapp_company.identity_generations',
+  'leaf_whatsapp_company.identity_generation_events',
+  'leaf_whatsapp_company.source_state',
+  'leaf_whatsapp_company.chats',
+  'leaf_whatsapp_company.messages',
+  'leaf_whatsapp_company.contacts',
+  'leaf_whatsapp_company.chat_preferences',
+  'leaf_whatsapp_company.staff_profiles',
+  'leaf_whatsapp_company.offboarded_platform_users',
+  'leaf_whatsapp_company.staff_profile_events',
+  'leaf_whatsapp_company.admin_audit_events',
+  'leaf_whatsapp_company.line_assignment_events',
+  'leaf_whatsapp_company.analysis_work_items',
+  'leaf_whatsapp_company.analysis_checkpoints',
+  'leaf_whatsapp_company.legacy_migration_ledger',
+  'leaf_whatsapp_company.legacy_migration_quarantine',
+]);
+function fail(code) { throw Error(`NATIVE_BACKUP_${code}`); }
+function hash(file) {
+  const sha = createHash('sha256'), fd = fs.openSync(file, 'r'), buffer = Buffer.alloc(1024 * 1024);
+  try { let n; while ((n = fs.readSync(fd, buffer, 0, buffer.length, null))) sha.update(buffer.subarray(0,n)); }
+  finally { fs.closeSync(fd); }
+  return sha.digest('hex');
+}
+function safeRoot(root) {
+  if (!path.isAbsolute(root) || path.resolve(root) !== root) fail('ROOT_INVALID');
+  for (let p = root; ; p = path.dirname(p)) {
+    const s = fs.lstatSync(p);
+    if (!s.isDirectory() || s.isSymbolicLink()) fail('ROOT_UNSAFE');
+    if (p === path.dirname(p)) break;
+  }
+}
+function tree(root, limits) {
+  safeRoot(root);
+  const rows = [], queue = ['']; let bytes = 0;
+  while (queue.length) {
+    const relative = queue.pop(), file = path.join(root, relative), stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) || (stat.isFile() && stat.nlink !== 1)) fail('TREE_UNSAFE');
+    if (rows.length >= limits.max_entries) fail('ENTRY_LIMIT');
+    if (stat.isDirectory()) {
+      rows.push({path:relative.split(path.sep).join('/'),type:'directory'});
+      for (const name of fs.readdirSync(file)) queue.push(path.join(relative,name));
+    } else {
+      bytes += stat.size;
+      if (bytes > limits.max_bytes) fail('BYTE_LIMIT');
+      rows.push({path:relative.split(path.sep).join('/'),type:'file',bytes:stat.size,sha256:hash(file)});
+    }
+  }
+  return rows.sort((a,b)=>a.path.localeCompare(b.path,'en'));
+}
+function equal(a,b,code) { if (JSON.stringify(a) !== JSON.stringify(b)) fail(code); }
+function validateSnapshot(s) {
+  if (!s || s.database !== 'leaf_app_g1b2_v2_20260929' || s.role !== 'leaf_test' || !/^\d+$/.test(s.system_identifier) || s.advisory_locks !== 0 || s.other_sessions !== 0 || !Number.isFinite(Date.parse(s.captured_at))) fail('DB_FENCE_INVALID');
+  if (s.company_table_set_version !== COMPANY_TABLE_SET_VERSION || !s.company_tables || typeof s.company_tables !== 'object' || Array.isArray(s.company_tables)) fail('COMPANY_TABLE_SET_INVALID');
+  const companyTables = Object.keys(s.company_tables);
+  if (companyTables.length !== COMPANY_TABLES.length || COMPANY_TABLES.some(table => !Object.hasOwn(s.company_tables, table))) fail('COMPANY_TABLE_SET_INVALID');
+  for (const table of COMPANY_TABLES) {
+    const snapshot = s.company_tables[table];
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || Object.keys(snapshot).length !== 2 ||
+      !Number.isSafeInteger(snapshot.row_count) || snapshot.row_count < 0 || snapshot.row_count > 100000 ||
+      typeof snapshot.row_fingerprint !== 'string' || !/^[a-f0-9]{32}$/.test(snapshot.row_fingerprint)) fail('COMPANY_TABLE_SNAPSHOT_INVALID');
+  }
+  for (const table of ['accounts','connections','manual_sends','uploads'])
+    if (!Array.isArray(s[table]) || s[table].length > 10000) fail('SNAPSHOT_INVALID');
+  if (!s.accounts.length || s.connections.length !== s.accounts.length) fail('ACCOUNT_SET_INVALID');
+  const accounts = new Map();
+  for (const a of s.accounts) {
+    if (!UUID.test(a.account_id) || typeof a.tenant_id !== 'string' || !a.tenant_id || typeof a.river_user_id !== 'string' || !a.river_user_id || accounts.has(a.account_id) ||
+      a.source_account_ref !== `/app/data/whatsapp/${a.account_id}` || a.canonical_source_ref !== `${a.source_account_ref}/wacli.db`) fail('ACCOUNT_IDENTITY_INVALID');
+    accounts.set(a.account_id,a);
+  }
+  const connections = new Set();
+  for (const table of ['connections','manual_sends','uploads']) for (const row of s[table]) {
+    const a=accounts.get(row.account_id);
+    if (!a || row.tenant_id !== a.tenant_id || row.river_user_id !== a.river_user_id ||
+      (table === 'connections' ? row.store_path : row.source_account_ref) !== a.source_account_ref) fail('ROW_IDENTITY_INVALID');
+    if (table === 'connections') {
+      if (connections.has(row.account_id) || typeof row.desired_running !== 'boolean' || typeof row.authenticated !== 'boolean' ||
+        row.lease_token === undefined || row.lease_until === undefined || (row.lease_token === null) !== (row.lease_until === null) ||
+        (row.lease_until !== null && (!Number.isFinite(Date.parse(row.lease_until)) || Date.parse(row.lease_until) >= Date.now()))) fail('LEASE_OR_INTENT_INVALID');
+      connections.add(row.account_id);
+    }
+    if (table === 'uploads' && (row.staging_root !== '/app/data/whatsapp-uploads' || !UUID.test(row.upload_id))) fail('UPLOAD_IDENTITY_INVALID');
+  }
+  return s;
+}
+function copyTree(source,destination,limits) {
+  const before=tree(source,limits);
+  if (fs.existsSync(destination)) fail('DESTINATION_EXISTS');
+  safeRoot(path.dirname(destination));
+  fs.cpSync(source,destination,{recursive:true,errorOnExist:true,force:false,dereference:false});
+  equal(tree(destination,limits),before,'COPY_MISMATCH');
+  equal(tree(source,limits),before,'SOURCE_CHANGED');
+  return before;
+}
+function mapped(root,linux) {
+  if (typeof linux !== 'string' || !linux.startsWith('/app/data/') || path.posix.normalize(linux) !== linux || linux.includes('\\') || linux.includes('\0')) fail('REFERENCE_OUTSIDE_ROOT');
+  return path.join(root,...linux.slice('/app/data/'.length).split('/'));
+}
+function checkContent(root,snapshot) {
+  validateSnapshot(snapshot); safeRoot(root);
+  const expected=snapshot.accounts.map(a=>a.account_id).sort();
+  equal(fs.readdirSync(path.join(root,'whatsapp')).sort(),expected,'UNREGISTERED_STORE');
+  let databases=0,media=0,uploads=0;
+  for (const account of snapshot.accounts) {
+    for (const name of ['session.db','wacli.db']) {
+      const filename=mapped(root,`${account.source_account_ref}/${name}`);
+      const db=new DatabaseSync(filename,{readOnly:true});
+      try {
+        const checks=db.prepare('PRAGMA integrity_check').all();
+        if (checks.length !== 1 || checks[0].integrity_check !== 'ok') fail('SQLITE_INTEGRITY');
+        if (db.prepare('PRAGMA foreign_key_check').all().length) fail('SQLITE_FOREIGN_KEYS');
+        if (name === 'session.db') {
+          if (!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1").get()) fail('SESSION_SCHEMA');
+        } else {
+          for (const row of db.prepare("SELECT local_path,file_length,file_sha256 FROM messages WHERE local_path IS NOT NULL AND local_path <> ''").iterate()) {
+            if (!row.local_path.startsWith(account.source_account_ref+'/')) fail('MEDIA_OUTSIDE_ACCOUNT');
+            const file=mapped(root,row.local_path),stat=fs.lstatSync(file);
+            if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) fail('MEDIA_UNSAFE');
+            if (row.file_length !== null && stat.size !== row.file_length) fail('MEDIA_LENGTH');
+            if (row.file_sha256 !== null && (!(row.file_sha256 instanceof Uint8Array) || Buffer.from(row.file_sha256).toString('hex') !== hash(file))) fail('MEDIA_HASH');
+            media++;
+          }
+        }
+        databases++;
+      } finally { db.close(); }
+    }
+  }
+  for (const row of snapshot.uploads) {
+    const filename=path.join(root,'whatsapp-uploads',row.upload_id,'payload');
+    // Expired/removed uploads may have been deleted by the legitimate cleaner.
+    // Missing bytes for unexpired upload rows are never accepted.
+    if (!fs.existsSync(filename)) {
+      if (!Number.isFinite(Date.parse(row.expires_at)) || Date.parse(row.expires_at) > Date.parse(snapshot.captured_at)) fail('UPLOAD_MISSING');
+      continue;
+    }
+    const s=fs.lstatSync(filename);
+    if (!s.isFile() || s.isSymbolicLink() || !HASH.test(row.sha256) || s.size !== Number(row.byte_length) || hash(filename) !== row.sha256) fail('UPLOAD_HASH');
+    uploads++;
+  }
+  return {databases,media,uploads};
+}
+function run(input) {
+  if (!input || !['inspect','copy','restore'].includes(input.mode)) fail('MODE_INVALID');
+  if (!Number.isSafeInteger(input.max_entries) || input.max_entries < 1 || input.max_entries > 100000 || !Number.isSafeInteger(input.max_bytes) || input.max_bytes < 1 || input.max_bytes > 1073741824) fail('LIMITS_INVALID');
+  validateSnapshot(input.snapshot);
+  if (input.mode === 'inspect') {
+    const stores=tree(path.join(input.source,'whatsapp'),input),uploads=tree(path.join(input.source,'whatsapp-uploads'),input);
+    equal(fs.readdirSync(path.join(input.source,'whatsapp')).sort(),input.snapshot.accounts.map(a=>a.account_id).sort(),'UNREGISTERED_STORE');
+    for (const a of input.snapshot.accounts) for (const name of ['session.db','wacli.db'])
+      if (!stores.some(r=>r.type==='file' && r.path===`${a.account_id}/${name}`)) fail('SESSION_OR_STORE_MISSING');
+    for (const row of input.snapshot.uploads) if (!uploads.some(r=>r.type==='file' && r.path===`${row.upload_id}/payload`) &&
+      (!Number.isFinite(Date.parse(row.expires_at)) || Date.parse(row.expires_at)>Date.parse(input.snapshot.captured_at))) fail('UPLOAD_MISSING');
+    if (stores.length+uploads.length > input.max_entries || [...stores,...uploads].reduce((n,r)=>n+(r.type==='file'?r.bytes:0),0) > input.max_bytes) fail('COMBINED_LIMIT');
+    return {success:true,stores,uploads};
+  }
+  if (input.mode === 'copy') {
+    safeRoot(input.source);safeRoot(input.destination);
+    const stores=copyTree(path.join(input.source,'whatsapp'),path.join(input.destination,'whatsapp'),input);
+    const uploads=copyTree(path.join(input.source,'whatsapp-uploads'),path.join(input.destination,'whatsapp-uploads'),input);
+    return {success:true,stores,uploads};
+  }
+  safeRoot(input.source);safeRoot(input.destination);
+  equal(tree(path.join(input.source,'whatsapp'),input),input.stores,'ARCHIVE_HASH');
+  equal(tree(path.join(input.source,'whatsapp-uploads'),input),input.uploads,'ARCHIVE_HASH');
+  copyTree(path.join(input.source,'whatsapp'),path.join(input.destination,'whatsapp'),input);
+  copyTree(path.join(input.source,'whatsapp-uploads'),path.join(input.destination,'whatsapp-uploads'),input);
+  for (const rootName of ['whatsapp','whatsapp-uploads']) for (const row of tree(path.join(input.destination,rootName),input))
+    fs.chmodSync(path.join(input.destination,rootName,row.path),row.type==='directory'?0o700:0o600);
+  const result=checkContent(input.destination,input.snapshot);
+  // SQLite may recreate shm in the isolated writable copy. Original archive remains exact.
+  equal(tree(path.join(input.source,'whatsapp'),input),input.stores,'ARCHIVE_CHANGED');
+  equal(tree(path.join(input.source,'whatsapp-uploads'),input),input.uploads,'ARCHIVE_CHANGED');
+  return {success:true,...result,session_network_verified:false};
+}
+module.exports={hash,tree,copyTree,validateSnapshot,checkContent,run,COMPANY_TABLE_SET_VERSION,COMPANY_TABLES};
+if (require.main === module) {
+  try { console.log(JSON.stringify(run(JSON.parse(fs.readFileSync(0,'utf8'))))); }
+  catch(error) { console.log(JSON.stringify({success:false,error_code:/^NATIVE_BACKUP_[A-Z_]+$/.test(error.message)?error.message:'NATIVE_BACKUP_WORKER_FAILED',manual_review_required:true}));process.exitCode=1; }
+}
