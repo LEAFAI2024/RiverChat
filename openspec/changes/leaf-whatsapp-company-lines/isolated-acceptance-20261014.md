@@ -66,14 +66,26 @@ chunks and browser `crypto` externalization warnings.
 ## Current official runtime preflight
 
 On 2026-10-14, `pwsh -NoProfile -File .\start-leaf-chat.ps1 -CheckOnly` was run through the
-repository's guarded launcher. It stopped in the `runtime-ownership` phase with
-`RUNTIME_COMMAND_FAILED`; it did not reach the storage check. Docker Engine responded as version
-29.8.1, but the `riverchat-leaf-postgres-1` container was exited and there were no listeners on
-the paired API, web, or admin ports (33080, 33090, 3050). Other running containers belonged to
-separate voice, knowledge-platform, and multica services. No runtime start/stop, data-volume
-initialization, database read, or production migration was performed. The failure is recorded
-without attributing an unobserved cause; guarded runtime ownership and paired deployment remain
-open.
+repository's guarded launcher while the runtime was stopped. It stopped in the `runtime-ownership`
+phase with `RUNTIME_COMMAND_FAILED`. A focused in-memory PowerShell diagnostic confirmed Docker
+ownership and container-inspection checks passed; the child storage helper returned
+`STORAGE_POSIX_CHECK_REQUIRES_RUNNING_API` because its check-only mode requires an already-running
+API. The wrapper obscured this child result. The failure is recorded without changing launcher
+behavior.
+
+Afterward, the repository's normal guarded launcher (`pwsh -NoProfile -File .\start-leaf-chat.ps1`)
+successfully restored the existing pinned runtime and returned `RUNTIME_READY`. Read-only GET
+checks returned HTTP 200 for API health (`33080/health`), WhatsApp page (`33090/whatsapp`), and
+admin health (`3050/health`); the five RiverChat containers (web, admin, API, MongoDB, and Leaf
+PostgreSQL) reported `Up`, with the API, admin, MongoDB, and PostgreSQL health checks passing.
+This confirms the existing runtime is reachable, not that the paired company-line candidate has
+been integrated or deployed. No QR scan, WhatsApp send, database read, or production migration was
+performed. Browser-level acceptance could not be completed: attempts to attach to the user's
+existing visible Chrome tab timed out in the UI automation focus-emulation call; no new or hidden
+browser process was launched.
+
+Guarded runtime ownership for the new paired release, browser acceptance, and paired deployment
+therefore remain open.
 
 The focused server contract tests passed: three suites, 24 tests, zero failures
 (`whatsappCompanyLines.test.ts`, `whatsappMigrationLedger.test.ts`, and
