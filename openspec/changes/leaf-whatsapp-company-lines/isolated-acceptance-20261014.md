@@ -187,3 +187,16 @@ unauthenticated; this correction does not count as isolated phone pairing or est
 company-line identity. The provider identity suite passed (17/17), the full non-PostgreSQL
 company-line suite passed (10 suites, 158/158), API TypeScript checking passed, Prettier passed, and
 strict OpenSpec validation passed. Independent read-only QC found no parser or test issues.
+
+## Continuous-analysis source audit
+
+The current capture transaction inserts idempotent analysis work items for changed messages and
+removals. The analysis store can claim a tenant-scoped item without joining staff assignments or
+receiver state, and its leases/checkpoints are durable. However, repository search found no
+production caller of the company-line `claimNext` API, no company-line analysis-result table, and
+no producer for `active_matter` work. The queue is therefore storage infrastructure, not a running
+analysis service; no model result or coverage is being generated. Existing per-chat daily-summary
+and voice-transcription preferences default off, so a future consumer must preserve those opt-ins
+and cannot silently process every chat as a summary/transcription pipeline. Continuous analysis
+remains an open release task until its provider/output contract, opt-in boundary, active-matter
+source, durable result writes, and runtime scheduling are implemented and verified.

@@ -23,7 +23,7 @@
 - [ ] Migrate chats, messages, contacts, attachments, preferences, summaries, analysis state, and source references to tenant/line/generation ownership.
   - [x] Add a line/generation-scoped contact pagination primitive with current-assignment or authorized company-admin reads; verify unassigned-line data retention in isolated PostgreSQL.
   - [x] Reject stale ordered message/removal batches before writes and retain the earliest observed contact timestamp; verify stale tombstone replay, same-cursor tombstone retention, and out-of-order capture in isolated PostgreSQL. Preserve the source reader's zero-cursor removal sentinel only when the matching session holds the account advisory lock.
-- [ ] Make continuous analysis independent of assignment, with durable incremental cursors for new/changed records and open matters.
+- [ ] Make continuous analysis independent of assignment, with durable incremental cursors for new/changed records and open matters; capture currently enqueues changed/removed messages transactionally and claims are assignment-independent, but there is no production consumer, persisted analysis-result contract, or active-matter producer. Per-chat summaries and voice transcription remain opt-in and default off.
 - [x] Add idempotent company-line analysis work-item and checkpoint storage primitives; no running model worker or scheduling/summary policy is implied.
 - [x] Include all company-line source and derived-state tables in the native backup snapshot and isolated restore-comparison contract.
 - [x] Verify company-line PostgreSQL dump/restore with unassigned line data, and verify offboarding revokes staff access without deleting company messages or analysis work.
