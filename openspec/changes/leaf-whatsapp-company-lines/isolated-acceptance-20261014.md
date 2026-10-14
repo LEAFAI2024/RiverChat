@@ -63,6 +63,18 @@ build used a test-only resolution overlay for packages absent from the shared
 canonical Bun install/deployment. Vite reported oversized shared icon/hooks
 chunks and browser `crypto` externalization warnings.
 
+## Current official runtime preflight
+
+On 2026-10-14, `pwsh -NoProfile -File .\start-leaf-chat.ps1 -CheckOnly` was run through the
+repository's guarded launcher. It stopped in the `runtime-ownership` phase with
+`RUNTIME_COMMAND_FAILED`; it did not reach the storage check. Docker Engine responded as version
+29.8.1, but the `riverchat-leaf-postgres-1` container was exited and there were no listeners on
+the paired API, web, or admin ports (33080, 33090, 3050). Other running containers belonged to
+separate voice, knowledge-platform, and multica services. No runtime start/stop, data-volume
+initialization, database read, or production migration was performed. The failure is recorded
+without attributing an unobserved cause; guarded runtime ownership and paired deployment remain
+open.
+
 The focused server contract tests passed: three suites, 24 tests, zero failures
 (`whatsappCompanyLines.test.ts`, `whatsappMigrationLedger.test.ts`, and
 `voice.test.ts`). They used only synthetic process-local session/API settings.

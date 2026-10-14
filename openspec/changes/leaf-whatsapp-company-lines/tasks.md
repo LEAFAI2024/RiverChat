@@ -5,7 +5,7 @@
 - [x] Define tenant-owned WhatsApp line, identity generation, staff profile, and assignment/audit contracts.
 - [x] Add administrative user/staff and WhatsApp line views with manual maintenance and assignment in the pinned admin-panel source patch.
 - [x] Add the first-line registration UI source patch and document its reproducible external build sequence; host API integration and full UI acceptance remain in the paired-release gate.
-- [ ] Build, test, and deploy the paired administration/API release; an isolated locked-dependency admin candidate now passes TypeScript, all 816 tests, and client/SSR builds, but the candidate is not integrated or deployed and runtime/browser acceptance remains outstanding.
+- [ ] Build, test, and deploy the paired administration/API release; an isolated locked-dependency admin candidate now passes TypeScript, all 816 tests, and client/SSR builds, but the candidate is not integrated or deployed. The official read-only runtime preflight currently stops at `runtime-ownership` with `RUNTIME_COMMAND_FAILED`; runtime/browser acceptance remains outstanding.
 - [x] Implement and test tenant-scoped company-line administration, assignment, and offboarding authorization primitives; existing legacy WhatsApp read/capture routes are not fully switched to line scope.
 - [x] Before authenticated platform-user account deletion, deactivate linked staff profiles and revoke their line assignments transactionally; fail closed when tenant identity or the company-line store is unavailable.
 - [x] Apply the same fail-closed offboarding behavior to maintenance/CLI deletion paths and verify that personal-data cleanup cannot run first.
