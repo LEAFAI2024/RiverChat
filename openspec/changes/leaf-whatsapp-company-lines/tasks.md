@@ -13,7 +13,7 @@
 
 ## 2. Data and analysis migration
 
-- [ ] Inventory current WhatsApp data scopes and identify records that can be mapped using verified source evidence.
+- [ ] Inventory current WhatsApp data scopes and identify records that can be mapped using verified source evidence; current metadata-only runtime inventory found 2 accounts/connections, 1 operator binding, 2 SQLite/session stores, and 1 unreferenced store entry, but SQLite schemas/media paths and identity mappings remain unverified and relocation stays fail-closed.
 - [x] Count the nine known PostgreSQL source tables in a repeatable-read, read-only transaction; keep every result incomplete while external contact/media stores are excluded.
 - [x] Return explicit missing-table/scope-column gaps and mark provider contacts, provider media, and attachment files as not inventoried; never represent a gap as zero records.
 - [x] Persist validated inventory gaps in the append-only migration ledger and expose them through the tenant-scoped review API.

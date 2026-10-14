@@ -87,6 +87,29 @@ browser process was launched.
 Guarded runtime ownership for the new paired release, browser acceptance, and paired deployment
 therefore remain open.
 
+## Current read-only source-scope inventory
+
+The guarded runtime's bundled `scripts/whatsapp-relocation-preflight.cjs` was run with
+`--target-platform=linux` on 2026-10-14. Its PostgreSQL session is explicitly read-only and rolled
+back; it inspects filesystem metadata and SQLite headers only, never SQLite rows or message/media
+content. The report intentionally omits account IDs and paths.
+
+- Registry scope: 2 accounts, 2 connections, 0 staged uploads, and 1 operator binding.
+- Filesystem scope: 2 registered stores and 2 SQLite source headers, plus 2 session stores. The
+  store root contains 2 entries, 1 not referenced by the registry. One store has WAL and SHM files;
+  2 lock files were observed. No receiver socket, active receiver phase, desired-running flag, PG
+  lease, or receiver advisory lock was reported.
+- Result: `inventory_complete=true` describes successful enumeration by this metadata preflight;
+  overall `success=false`, `write_allowed=false`, and `relocation_allowed=false`. Blockers were
+  external receiver quiescence unverified, filesystem ownership/mode unsafe, SQLite schema and
+  media paths unverified, store activity artifacts requiring review, and an unreferenced store
+  entry requiring review.
+
+This is current evidence for the registry and store boundaries, not a complete data mapping. The
+actual SQLite schemas/media paths, identity-to-line mappings, and the unreferenced store remain
+unverified. No source database rows, private paths, or message content were read by this check, and
+no data was changed. Production inventory/migration and every relocation permission remain closed.
+
 The focused server contract tests passed: three suites, 24 tests, zero failures
 (`whatsappCompanyLines.test.ts`, `whatsappMigrationLedger.test.ts`, and
 `voice.test.ts`). They used only synthetic process-local session/API settings.
