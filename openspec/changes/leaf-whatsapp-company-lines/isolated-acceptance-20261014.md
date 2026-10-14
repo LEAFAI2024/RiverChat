@@ -143,6 +143,18 @@ not move a contact's `first_seen_at` earlier. Capture now rejects stale non-empt
 before data writes and updates first-seen time with the earlier observed timestamp. Synthetic
 isolated PostgreSQL regressions cover both behaviors and confirm removal tombstones remain intact.
 
+Follow-up independent QC found that the stale-cursor fence covered message batches but not ordered
+removal-only batches. The source reader intentionally emits removal reconciliation with cursor `0`
+because those keys have no rowid. The data store now rejects removal-only batches carrying a
+positive stale cursor and verifies in PostgreSQL that the same session holds the matching line's
+advisory lock before accepting a zero-cursor removal batch. Message upserts also cannot reactivate
+a stored tombstone, including an equal-cursor payload that overlaps a purge-ledger removal.
+Focused line-data and source-reader unit tests passed 46/46, and the isolated PostgreSQL line-data
+integration test passed 1/1, including wrong-lock rejection, matching-lock acceptance, and
+same-cursor tombstone retention. Prettier passed for the four changed API files. The matching-lock
+fence serializes production source captures; it does not change the production migration or
+deployment gates above.
+
 The WhatsApp company-line plus HTTP contract suite passed 16/16 suites and 172/172 tests with zero
 skips when run against an ephemeral loopback-only PostgreSQL test database. API TypeScript checking,
 Prettier, and strict OpenSpec validation passed. The temporary database container was removed and

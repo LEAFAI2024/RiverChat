@@ -320,7 +320,30 @@ export class WhatsAppCompanyLineDataStore {
       const storedCursor = Number(cursor.rows[0]?.source_cursor);
       if (!Number.isSafeInteger(storedCursor) || storedCursor < -1)
         throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
-      if (source.messages.length > 0 && source.sourceCursor < storedCursor)
+      if (source.removals.length > 0 && source.sourceCursor === 0) {
+        const sourceLockKey = JSON.stringify([
+          scope.tenantId,
+          scope.lineId,
+          scope.identityGeneration,
+        ]);
+        const sourceLock = await client.query<{ locked: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_locks
+             WHERE locktype='advisory' AND pid=pg_backend_pid() AND granted AND objsubid=1
+               AND classid::bigint=((hashtextextended($1,0) >> 32) & 4294967295)
+               AND objid::bigint=(hashtextextended($1,0) & 4294967295)
+           ) AS locked`,
+          [sourceLockKey],
+        );
+        if (sourceLock.rows[0]?.locked !== true)
+          throw new WhatsAppCompanyLineError('SOURCE_CAPTURE_LOCK_REQUIRED');
+      }
+      // Message batches carry the SQLite rowid high-water mark. Removal reconciliation
+      // currently has no rowid of its own and uses cursor 0; above we require the matching
+      // source account advisory lock so no concurrent snapshot can replay removals out of order.
+      const hasOrderedChanges =
+        source.messages.length > 0 || (source.removals.length > 0 && source.sourceCursor > 0);
+      if (hasOrderedChanges && source.sourceCursor < storedCursor)
         throw new WhatsAppCompanyLineError('SOURCE_CURSOR_STALE');
 
       await client.query(
@@ -378,10 +401,11 @@ export class WhatsAppCompanyLineDataStore {
            $4,m,false FROM jsonb_array_elements($5::jsonb) m
          ON CONFLICT (tenant_id,line_id,identity_generation,chat_id,message_id)
          DO UPDATE SET source_timestamp=EXCLUDED.source_timestamp,
-           source_cursor=EXCLUDED.source_cursor,payload=EXCLUDED.payload,removed=false,
+           source_cursor=EXCLUDED.source_cursor,payload=EXCLUDED.payload,
            updated_at=clock_timestamp()
-         WHERE stored.source_timestamp IS DISTINCT FROM EXCLUDED.source_timestamp
-           OR stored.payload IS DISTINCT FROM EXCLUDED.payload OR stored.removed
+         WHERE NOT stored.removed AND (
+           stored.source_timestamp IS DISTINCT FROM EXCLUDED.source_timestamp
+           OR stored.payload IS DISTINCT FROM EXCLUDED.payload)
          RETURNING stored.chat_id,stored.message_id,stored.payload`,
         [...values, source.sourceCursor, JSON.stringify(source.messages)],
       );

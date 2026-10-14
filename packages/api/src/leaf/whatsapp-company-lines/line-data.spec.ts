@@ -16,6 +16,7 @@ class ScriptedPool implements PostgresPool {
   contacts: object[] = [];
   changedMessages: object[] = [];
   removedMessages: object[] = [];
+  sourceLockHeld = false;
 
   async connect(): Promise<PostgresClient> {
     return {
@@ -26,6 +27,7 @@ class ScriptedPool implements PostgresPool {
           rows = this.identityRows;
         else if (sql.includes('FROM leaf_whatsapp_company.source_state'))
           rows = [{ source_cursor: this.sourceCursor }];
+        else if (sql.includes('FROM pg_locks')) rows = [{ locked: this.sourceLockHeld }];
         else if (sql.includes('SELECT chat.chat_id FROM leaf_whatsapp_company.chats'))
           rows = [{ chat_id: '12025550123@s.whatsapp.net' }];
         else if (sql.includes('FROM leaf_whatsapp_company.contacts contact')) rows = this.contacts;
@@ -101,6 +103,7 @@ describe('WhatsApp company-line data store', () => {
     const messageCall = pool.calls.find(({ sql }) => sql.includes('payload=EXCLUDED.payload'));
     expect(messageCall?.sql).toContain('source_cursor');
     expect(messageCall?.sql).toContain('payload=EXCLUDED.payload');
+    expect(messageCall?.sql).toContain('WHERE NOT stored.removed');
     expect(
       pool.calls.some(({ sql }) => sql.includes('INSERT INTO leaf_whatsapp_company.contacts')),
     ).toBe(true);
@@ -151,6 +154,74 @@ describe('WhatsApp company-line data store', () => {
     expect(
       pool.calls.some(({ sql }) => sql.includes('INSERT INTO leaf_whatsapp_company.messages')),
     ).toBe(false);
+  });
+
+  test('rejects a stale removal-only batch before writing chats or messages', async () => {
+    const pool = new ScriptedPool();
+    pool.sourceCursor = '15';
+    const store = new WhatsAppCompanyLineDataStore(pool);
+
+    await expect(
+      store.capture(
+        scope,
+        batch({
+          messages: [],
+          removals: [{ chatId: message.chatId, messageId: message.id }],
+          sourceCursor: 14,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
+
+    expect(
+      pool.calls.some(({ sql }) =>
+        /INSERT INTO leaf_whatsapp_company\.(?:chats|messages)/.test(sql),
+      ),
+    ).toBe(false);
+    expect(pool.calls[pool.calls.length - 1]?.sql).toBe('ROLLBACK');
+  });
+
+  test('allows the source reader zero-cursor removal reconciliation sentinel', async () => {
+    const pool = new ScriptedPool();
+    pool.sourceCursor = '15';
+    pool.sourceLockHeld = true;
+    const store = new WhatsAppCompanyLineDataStore(pool);
+
+    await expect(
+      store.capture(
+        scope,
+        batch({
+          messages: [],
+          removals: [{ chatId: message.chatId, messageId: message.id }],
+          sourceCursor: 0,
+        }),
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(pool.calls[pool.calls.length - 1]?.sql).toBe('COMMIT');
+  });
+
+  test('rejects the zero-cursor removal sentinel without the matching source lock', async () => {
+    const pool = new ScriptedPool();
+    pool.sourceCursor = '15';
+    const store = new WhatsAppCompanyLineDataStore(pool);
+
+    await expect(
+      store.capture(
+        scope,
+        batch({
+          messages: [],
+          removals: [{ chatId: message.chatId, messageId: message.id }],
+          sourceCursor: 0,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'SOURCE_CAPTURE_LOCK_REQUIRED' });
+
+    expect(
+      pool.calls.some(({ sql }) =>
+        /INSERT INTO leaf_whatsapp_company\.(?:chats|messages)/.test(sql),
+      ),
+    ).toBe(false);
+    expect(pool.calls[pool.calls.length - 1]?.sql).toBe('ROLLBACK');
   });
 
   test('validates duplicate message identities before acquiring a database connection', async () => {

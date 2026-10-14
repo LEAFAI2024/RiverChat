@@ -202,6 +202,71 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       }),
     ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
 
+    await expect(
+      data.capture(scope, {
+        messages: [],
+        removals: [{ chatId, messageId: message.id }],
+        sourceCursor: 2,
+      }),
+    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
+
+    const sourceLockKey = JSON.stringify([tenantId, lineId, scope.identityGeneration]);
+    const sourceLockClient = await pool.connect();
+    try {
+      const wrongSourceLockKey = JSON.stringify([tenantId, randomUUID(), scope.identityGeneration]);
+      await sourceLockClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        wrongSourceLockKey,
+      ]);
+      await expect(
+        data.capture(
+          scope,
+          {
+            messages: [],
+            removals: [{ chatId, messageId: 'previously-removed-message' }],
+            sourceCursor: 0,
+          },
+          undefined,
+          sourceLockClient,
+        ),
+      ).rejects.toMatchObject({ code: 'SOURCE_CAPTURE_LOCK_REQUIRED' });
+      await sourceLockClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+        wrongSourceLockKey,
+      ]);
+
+      await sourceLockClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      await expect(
+        data.capture(
+          scope,
+          {
+            messages: [],
+            removals: [{ chatId, messageId: 'previously-removed-message' }],
+            sourceCursor: 0,
+          },
+          undefined,
+          sourceLockClient,
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      await sourceLockClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      sourceLockClient.release();
+    }
+
+    await data.capture(scope, {
+      messages: [
+        {
+          ...message,
+          id: 'previously-removed-message',
+          text: 'A same-cursor payload must not restore a removed message.',
+        },
+      ],
+      removals: [],
+      sourceCursor: 3,
+    });
+
     const lateMessage = {
       ...message,
       id: 'late-arriving-older-message',
