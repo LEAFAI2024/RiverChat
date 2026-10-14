@@ -730,8 +730,8 @@ export class WhatsAppCompanyLineDataStore {
     try {
       const chatAssignment = currentAssignmentExists(
         'c',
-        includePreferences ? '$10' : '$8',
-        includePreferences ? '$11' : '$9',
+        includePreferences ? '$9' : '$8',
+        includePreferences ? '$10' : '$9',
       );
       const result = await client.query<{
         chat_id: string;
@@ -801,8 +801,8 @@ export class WhatsAppCompanyLineDataStore {
          HAVING ${
            includePreferences
              ? `($6::timestamptz IS NULL OR
-               (CASE WHEN preference.chat_id IS NULL THEN false ELSE preference.pinned END) < $9::boolean OR
-               ((CASE WHEN preference.chat_id IS NULL THEN false ELSE preference.pinned END) = $9::boolean AND
+               (CASE WHEN preference.chat_id IS NULL THEN false ELSE preference.pinned END) < $8::boolean OR
+               ((CASE WHEN preference.chat_id IS NULL THEN false ELSE preference.pinned END) = $8::boolean AND
                  (MAX(m.source_timestamp),c.chat_id) ${options.oldestFirst ? '>' : '<'} ($6::timestamptz,$7::text COLLATE "C")))`
              : `($6::timestamptz IS NULL OR (MAX(m.source_timestamp),c.chat_id) ${options.oldestFirst ? '>' : '<'} ($6::timestamptz,$7::text COLLATE "C"))`
          }
@@ -818,8 +818,8 @@ export class WhatsAppCompanyLineDataStore {
           kind,
           anchor?.at ?? null,
           anchor?.id ?? null,
+          ...(includePreferences ? [anchor?.pinned ?? false] : []),
           access.platformUserId,
-          ...(includePreferences ? [anchor?.pinned ?? false, access.platformUserId] : []),
           access.companyAdminAuthorized ?? false,
         ],
       );

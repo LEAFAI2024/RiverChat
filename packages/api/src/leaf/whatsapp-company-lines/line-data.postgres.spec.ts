@@ -287,6 +287,21 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       ],
       nextCursor: null,
     });
+    await expect(
+      data.listChats(scope, access, { includePreferences: true }),
+    ).resolves.toMatchObject({
+      items: [
+        {
+          id: chatId,
+          preferences: {
+            pinned: false,
+            dailySummaryEnabled: false,
+            unreadScope: 'captured_history',
+          },
+        },
+      ],
+      nextCursor: null,
+    });
     await expect(data.readMessages(scope, access, chatId)).resolves.toEqual({
       items: [editedMessage, lateMessage],
       nextCursor: null,

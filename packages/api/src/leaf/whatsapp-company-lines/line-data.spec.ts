@@ -431,6 +431,9 @@ describe('WhatsApp company-line data store', () => {
     expect(query.sql).toContain('preference.pinned');
     expect(query.sql).toContain('preference.read_timestamp');
     expect(query.sql).toContain('source_state.source_cursor >= 0 AND unread.count > 0');
+    expect(query.sql).toContain('END) < $8::boolean');
+    expect(query.sql).toContain("staff.platform_user_id=$9 AND staff.status='active'");
+    expect(query.sql).toContain('$10::boolean OR EXISTS');
     expect(query.sql).toContain('ORDER BY pinned DESC,MAX(m.source_timestamp) DESC');
     expect(query.values).toEqual([
       scope.tenantId,
@@ -440,7 +443,6 @@ describe('WhatsApp company-line data store', () => {
       'group',
       null,
       null,
-      access.platformUserId,
       false,
       access.platformUserId,
       false,
