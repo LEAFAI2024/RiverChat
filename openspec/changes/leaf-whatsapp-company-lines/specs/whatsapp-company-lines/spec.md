@@ -42,11 +42,11 @@ The system MUST let authorized administrators view eligible platform users/staff
 
 The system MUST store WhatsApp contacts, chats, messages, attachments, summaries, analysis results/checkpoints, and source references under tenant and line identity generation. It MUST continue incremental analysis of persisted company-line data and active unresolved work while a line has no assigned employee. Processing MUST be idempotent and MUST not resubmit the entire historical archive on every run. Analysis records MUST retain source provenance and coverage.
 
-#### Scenario: A customer complaint remains open after offboarding
+#### Scenario: An unresolved WhatsApp source remains after offboarding
 
 - **WHEN** an employee leaves while a complaint sourced from a WhatsApp line remains unresolved
-- **THEN** analysis and backup of the stored source continue without that employee's login
-- **AND** the case remains open and can be reassigned without losing its original line/chat/message references.
+- **THEN** the stored source and its in-scope analysis/backup state remain company-owned without that employee's login
+- **AND** any external Task/Work Order linkage or case reassignment is handled only by a separately specified integration.
 
 #### Scenario: A line is unassigned
 

@@ -28,7 +28,6 @@
 - [x] Include all company-line source and derived-state tables in the native backup snapshot and isolated restore-comparison contract.
 - [x] Verify company-line PostgreSQL dump/restore with unassigned line data, and verify offboarding revokes staff access without deleting company messages or analysis work.
 - [ ] Run the paired native runtime backup/restore verifier under an operator-provided production-writer fence; isolated schema restore is not a substitute for this release operation.
-- [ ] Preserve task/source provenance while allowing responsibility to be reassigned independently of the originating or sending WhatsApp line.
 
 ## 3. Verification and rollout
 
@@ -40,6 +39,9 @@
 - [x] Run the focused company-line and relevant WhatsApp PostgreSQL integration suites against a task-owned isolated PostgreSQL 17 test database: 18 suites, 212 tests passed, 0 skipped. The temporary loopback-only test container is removed after the final run.
 - [x] Verify PostgreSQL capture idempotence, source removals and edited-message revisions without duplicate work items.
 - [x] Compare all 17 company-line table row counts and ordered fingerprints after an isolated PostgreSQL dump/restore containing an unassigned line, message, and analysis item.
-- [ ] Test reassignment of an in-progress business case independently from the originating WhatsApp line; the Task/source ownership contract remains undecided and no direct WhatsApp-to-Task workflow is enabled.
 - [ ] Produce per-line pre/post migration counts and rollback evidence without changing live accounts during tests.
 - [ ] Complete source review and independent QC before any production migration or service activation.
+
+## Deferred follow-up (not a release gate for this change)
+
+- WhatsApp-to-Task/Work Order source links, case ownership/reassignment, and AI handoff are excluded by the product decision on 2026-10-14. Define their source and responsibility contracts in a separate proposal before implementation; no direct WhatsApp-to-Task workflow is enabled here.

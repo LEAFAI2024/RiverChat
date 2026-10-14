@@ -75,9 +75,9 @@ The database data key is `(tenant_id, line_id, identity_generation, ...)`. The n
 
 ### Company data and work continuity
 
-Chats, participants, contacts, messages, attachment references, summaries, analysis checkpoints/results, and task/work-order source references are owned by the tenant and line generation. A source reference keeps the originating line, chat, message IDs, sender identity as provided by the source, and timestamps.
+Chats, participants, contacts, messages, attachment references, summaries, and analysis checkpoints/results are owned by the tenant and line generation. WhatsApp-derived analysis provenance keeps the originating line generation, chat, message IDs, sender identity as provided by the source, and timestamps.
 
-Task assignee and WhatsApp sending line are separate fields. Reassigning a complaint or quotation changes its responsible employee without rewriting its source history. Sending from another line requires a separate explicit user action and retains both the original source line and the selected sending line.
+This change does not create or assign Tasks/Work Orders, link WhatsApp messages to external cases, or implement cross-system case reassignment. AI/Task handoff and case ownership need a separate product and source-contract proposal. Any later integration must preserve immutable originating-line/chat/message provenance and keep case responsibility separate from the WhatsApp line used to send a reply.
 
 ## Analysis and Backup
 

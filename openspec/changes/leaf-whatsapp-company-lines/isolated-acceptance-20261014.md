@@ -49,8 +49,9 @@ operator-provided writer fence for the production runtime and has not been
 run. Provider phone pairing, the pinned external administration-panel build,
 live service activation, historical-data migration, and browser acceptance
 remain unverified. No per-line production before/after counts or rollback were
-produced. The in-progress Task responsibility reassignment contract is not
-implemented; no direct WhatsApp-to-Task action was added.
+produced. WhatsApp-to-Task/Work Order source links, case responsibility/reassignment, and AI handoff
+are deferred to a separate product/source-contract proposal; no direct WhatsApp-to-Task action was
+added.
 
 ## Paired administration source checks
 
