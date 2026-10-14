@@ -4,8 +4,8 @@
 - [ ] Verify identity pairing against the pinned provider binary and an isolated test session; read-only status confirmed the v0.20.0 `{ success, data, error }` envelope and showed the configured binding is unauthenticated, so no linked identity has been verified.
 - [x] Define tenant-owned WhatsApp line, identity generation, staff profile, and assignment/audit contracts.
 - [x] Add administrative user/staff and WhatsApp line views with manual maintenance and assignment in the pinned admin-panel source patch.
-- [x] Add the first-line registration UI source patch and document its reproducible external build sequence; host API integration and full UI acceptance remain in the paired-release gate.
-- [ ] Build, test, and deploy the paired administration/API release; an isolated locked-dependency admin candidate now passes TypeScript, all 816 tests, and client/SSR builds, but the candidate is not integrated or deployed. The existing pinned runtime was restored with the guarded launcher and its health/page GETs return 200; check-only preflight requires an already-running API, and browser acceptance remains outstanding.
+- [x] Add the first-line registration UI source patch and document its reproducible external build sequence; host API integration, deployment, and browser acceptance remain in the paired-release gate.
+- [ ] Build, test, and deploy the paired administration/API release; an isolated candidate from the pinned admin-panel revision passes TypeScript, 816 tests, and client/SSR builds using its available dependencies, but the pinned Bun install and Docker image build have not been verified. The candidate is not integrated or deployed, and paired browser acceptance remains outstanding.
 - [x] Implement and test tenant-scoped company-line administration, assignment, and offboarding authorization primitives; existing legacy WhatsApp read/capture routes are not fully switched to line scope.
 - [x] Before authenticated platform-user account deletion, deactivate linked staff profiles and revoke their line assignments transactionally; fail closed when tenant identity or the company-line store is unavailable.
 - [x] Apply the same fail-closed offboarding behavior to maintenance/CLI deletion paths and verify that personal-data cleanup cannot run first.
@@ -17,7 +17,7 @@
 - [x] Count the nine known PostgreSQL source tables in a repeatable-read, read-only transaction; keep every result incomplete while external contact/media stores are excluded.
 - [x] Return explicit missing-table/scope-column gaps and mark provider contacts, provider media, and attachment files as not inventoried; never represent a gap as zero records.
 - [x] Persist validated inventory gaps in the append-only migration ledger and expose them through the tenant-scoped review API.
-- [x] Render saved inventory gaps in a read-only administration view; the clean pinned-source client/SSR bundle and focused API contract tests pass, while full UI/typecheck acceptance remains in the paired-release gate.
+- [x] Render saved inventory gaps in a read-only administration view; focused API contract tests pass, and the isolated pinned-source admin candidate passes UI tests, TypeScript checking, and client/SSR builds. Deployment and browser acceptance remain in the paired-release gate.
 - [x] Persist bounded, append-only migration-ledger and quarantine metadata and expose a tenant-scoped review list without returning message bodies or verified identity proofs.
 - [x] Enforce inventory-source read-only state at mutation boundaries: reject capture/sync and manual sends for any inventoried legacy account until migration is separately authorized; retain legacy reads, on-demand media retrieval, and derived analysis.
 - [ ] Migrate chats, messages, contacts, attachments, preferences, summaries, analysis state, and source references to tenant/line/generation ownership.

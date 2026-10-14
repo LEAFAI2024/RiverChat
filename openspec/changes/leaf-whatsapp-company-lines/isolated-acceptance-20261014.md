@@ -133,13 +133,11 @@ performed, so the identity-pairing release task remains open.
 The focused server contract tests passed: three suites, 24 tests, zero failures
 (`whatsappCompanyLines.test.ts`, `whatsappMigrationLedger.test.ts`, and
 `voice.test.ts`). They used only synthetic process-local session/API settings.
-The full admin typecheck is not clean in this mixed workspace: React 18 types
-from the LibreChat root conflict with the admin panel's React 19 declarations
-in the role-permissions test wrapper and existing configuration tab component.
-The full jsdom suite could not start because the shared install is missing locked
-transitive packages (after isolating packages, it next reported missing
-`@acemir/cssom`). No browser or live service was used. Thus paired release,
-full admin UI/typecheck QC, deployment, and activation remain open.
+The initial full admin typecheck and jsdom attempt in the mixed shared workspace
+failed because root React 18 types conflicted with admin React 19 declarations
+and the shared install lacked locked transitive packages. A later isolated
+candidate verification is recorded below and supersedes this initial source-QC
+result. No browser or live service was used in either check.
 
 ## Follow-up source checks
 
@@ -196,14 +194,15 @@ service activation.
 ## Administration full-candidate verification
 
 An isolated copy of the pinned admin candidate at `64bc4b6151894b080694f5953f7b31aa99bc2cc4`
-received a frozen Bun dependency install. TypeScript checking passed, all 26 Vitest files passed
-(816 tests, zero failures), and Vite produced both client and SSR bundles. The candidate-only check
-also corrected the company-line creation response schema to match the API's raw pending-line
-response and repaired the migration-ledger test's server-function mock. Prettier and ESLint checks
-were run after those edits. This is source-candidate evidence only: no browser, service, phone
-session, production API, or database was used; the candidate changes remain uncommitted, and paired
-integration/deployment and live acceptance remain open. Vite still reports that `voice.test.tsx`
-is discovered as a route file, plus existing shared-chunk and browser-crypto warnings.
+passed TypeScript checking, all 26 Vitest files (816 tests, zero failures), and Vite client and SSR
+builds. These checks used the candidate's available `node_modules` and npm with synthetic,
+process-local test settings; Bun was unavailable, so this does not establish the documented frozen
+Bun install or Docker image build. The company-line creation response schema and migration-ledger
+server-function test mock are already present in the tracked canonical patch files; they are not
+candidate-only fixes. This is source-candidate evidence only: no browser, service, phone session,
+production API, or database was used. Paired integration, image build/deployment, and live
+acceptance remain open. Vite reports that `voice.test.tsx` is discovered as a route file, plus
+existing shared-chunk and browser-crypto warnings.
 
 ## Provider identity envelope correction
 

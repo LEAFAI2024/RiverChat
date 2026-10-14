@@ -35,10 +35,10 @@ append-only review snapshot, and returned by the tenant-scoped review API. An ad
 source patch renders the saved counts and gaps through a read-only GET query; it does not trigger
 the POST inventory operation. All five patches applied in order to a clean detached worktree at
 the pinned commit, and the client/SSR bundles built successfully with a test-only dependency
-resolution overlay. The focused server contract tests passed (24/24). Full admin typecheck and UI
-tests remain incomplete: the mixed workspace exposes React 18/19 type incompatibilities, and the
-available shared install lacks jsdom transitive packages. This is not deployment or browser
-acceptance.
+resolution overlay. The focused server contract tests passed (24/24). The initial mixed-workspace
+admin UI/typecheck run exposed React 18/19 type incompatibilities and missing jsdom dependencies;
+a later isolated candidate passed typechecking, all 816 UI tests, and client/SSR builds (see
+`isolated-acceptance-20261014.md`). Neither result is deployment or browser acceptance.
 
 The ledger stores review metadata and verified identity evidence separately from legacy source
 rows. A quarantined row remains in its original protected scope. The runtime write gate checks the
@@ -120,12 +120,13 @@ This change does not create or assign Tasks/Work Orders, link WhatsApp messages 
   line-data storage primitives, durable analysis work/checkpoint primitives, and a count-only legacy
   inventory/ledger have source implementations and automated tests.
 - The legacy inventory remains incomplete; it is not safe to migrate any account yet.
-- The inventory endpoint and persisted review API include explicit missing-table/scope-column, unregistered-scope, and excluded external-store gaps. The additive admin source patch renders saved gaps without initiating a new inventory run; its clean pinned-source bundles build, but full UI/typecheck acceptance remains open.
+- The inventory endpoint and persisted review API include explicit missing-table/scope-column, unregistered-scope, and excluded external-store gaps. The additive admin source patch renders saved gaps without initiating a new inventory run; the isolated pinned-source candidate passes UI tests, typechecking, and client/SSR builds, but deployment and browser acceptance remain open.
 - Admin UI, first-line registration, staff mapping, assignment, and read-only inventory-gap review
   are provided as patches against a pinned external repository revision. All five patches apply
   in a clean checkout of that pinned revision and its client/SSR bundles build with the isolated
-  dependency overlay. Focused server contract tests pass; a complete UI test/typecheck run and
-  deployment have not passed.
+  dependency overlay. Focused server contract tests and the isolated candidate's full UI
+  test/typecheck run pass; the documented frozen Bun install, Docker image build, and deployment
+  remain unverified.
 - The company-line host route imports `api/server/services/leaf`, and the package entry requires
   the Leaf runtime barrel. Those host/runtime files are not part of the committed company-line
   source snapshot; the shared working tree has uncommitted runtime files that enabled local checks.
