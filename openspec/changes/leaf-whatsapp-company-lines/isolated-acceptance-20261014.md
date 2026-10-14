@@ -96,3 +96,15 @@ skips when run against an ephemeral loopback-only PostgreSQL test database. API 
 Prettier, and strict OpenSpec validation passed. The temporary database container was removed and
 port 55439 was released. These checks ran in the shared development tree; the WhatsApp host runtime
 files remain uncommitted, so this does not prove a clean-checkout build or paired deployment.
+
+## Administration full-candidate verification
+
+An isolated copy of the pinned admin candidate at `64bc4b6151894b080694f5953f7b31aa99bc2cc4`
+received a frozen Bun dependency install. TypeScript checking passed, all 26 Vitest files passed
+(816 tests, zero failures), and Vite produced both client and SSR bundles. The candidate-only check
+also corrected the company-line creation response schema to match the API's raw pending-line
+response and repaired the migration-ledger test's server-function mock. Prettier and ESLint checks
+were run after those edits. This is source-candidate evidence only: no browser, service, phone
+session, production API, or database was used; the candidate changes remain uncommitted, and paired
+integration/deployment and live acceptance remain open. Vite still reports that `voice.test.tsx`
+is discovered as a route file, plus existing shared-chunk and browser-crypto warnings.
