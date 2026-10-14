@@ -123,10 +123,10 @@ This change does not create or assign Tasks/Work Orders, link WhatsApp messages 
 - The inventory endpoint and persisted review API include explicit missing-table/scope-column, unregistered-scope, and excluded external-store gaps. The additive admin source patch renders saved gaps without initiating a new inventory run; the isolated pinned-source candidate passes UI tests, typechecking, and client/SSR builds, but deployment and browser acceptance remain open.
 - Admin UI, first-line registration, staff mapping, assignment, and read-only inventory-gap review
   are provided as patches against a pinned external repository revision. All five patches apply
-  in a clean checkout of that pinned revision and its client/SSR bundles build with the isolated
-  dependency overlay. Focused server contract tests and the isolated candidate's full UI
-  test/typecheck run pass; the documented frozen Bun install, Docker image build, and deployment
-  remain unverified.
+  in a clean checkout of that pinned revision; the isolated candidate's Node/Vitest suite and
+  TypeScript/client/SSR checks pass, and its pinned Bun Docker image builds. Vitest under Bun still
+  has unresolved module-load failures and one timeout; paired API integration, deployment, and
+  browser acceptance remain open.
 - The company-line host route imports `api/server/services/leaf`, and the package entry requires
   the Leaf runtime barrel. Those host/runtime files are not part of the committed company-line
   source snapshot; the shared working tree has uncommitted runtime files that enabled local checks.

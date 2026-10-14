@@ -195,14 +195,23 @@ service activation.
 
 An isolated copy of the pinned admin candidate at `64bc4b6151894b080694f5953f7b31aa99bc2cc4`
 passed TypeScript checking, all 26 Vitest files (816 tests, zero failures), and Vite client and SSR
-builds. These checks used the candidate's available `node_modules` and npm with synthetic,
-process-local test settings; Bun was unavailable, so this does not establish the documented frozen
-Bun install or Docker image build. The company-line creation response schema and migration-ledger
-server-function test mock are already present in the tracked canonical patch files; they are not
-candidate-only fixes. This is source-candidate evidence only: no browser, service, phone session,
-production API, or database was used. Paired integration, image build/deployment, and live
-acceptance remain open. Vite reports that `voice.test.tsx` is discovered as a route file, plus
-existing shared-chunk and browser-crypto warnings.
+builds when tests ran through Node/npm with synthetic, process-local test settings. The pinned
+Dockerfile also built successfully with `--no-cache`, including Bun 1.3.11 frozen dependency
+installation and production client/SSR build. The resulting local image is tagged
+`riverchat-admin:whatsapp-company-lines-20261014`, image ID
+`sha256:eec84220635fe3148b45c2e40c156466fbf7890762e0cf0f8df6cd0662033130`.
+
+The same test suite is not clean when Vitest itself runs under Bun in the build-stage image. With
+the image's inherited `NODE_ENV=production`, 15 of 26 suites failed; overriding `NODE_ENV=test`
+reduced this to 12 failed suites and one timed-out UI test (201 passed, 1 failed). Most failed
+suites abort during module loading because `z` imported from `zod` is undefined in that test runtime.
+This discrepancy is unresolved: the Node/npm pass does not substitute for a clean pinned Bun test
+run. The company-line creation response schema and migration-ledger server-function test mock are
+already present in the tracked canonical patch files; they are not candidate-only fixes. No browser,
+service, phone session, production API, or database was used. A paired API/admin release, clean
+test-runner acceptance, deployment, and live browser acceptance remain open. Vite also reports
+that `voice.test.tsx` is discovered as a route file, plus existing shared-chunk and browser-crypto
+warnings.
 
 ## Provider identity envelope correction
 
