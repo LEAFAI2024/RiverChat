@@ -60,14 +60,40 @@ export function parseWacliPhoneIdentityObservation(
   if (!isRecord(status)) {
     throw new WhatsAppCompanyLineError('PROVIDER_STATUS_INVALID');
   }
-  const authenticated = Object.getOwnPropertyDescriptor(status, 'authenticated');
+
+  // wacli v0.20.0 wraps command output in { success, data, error }.
+  // Accept only that exact successful envelope; never infer identity from a
+  // partial/error response or from fields inherited through the prototype.
+  const success = Object.getOwnPropertyDescriptor(status, 'success');
+  const data = Object.getOwnPropertyDescriptor(status, 'data');
+  const error = Object.getOwnPropertyDescriptor(status, 'error');
+  if (
+    !success ||
+    !Object.prototype.hasOwnProperty.call(success, 'value') ||
+    success.value !== true ||
+    !data ||
+    !Object.prototype.hasOwnProperty.call(data, 'value') ||
+    !isRecord(data.value) ||
+    !error ||
+    !Object.prototype.hasOwnProperty.call(error, 'value') ||
+    error.value !== null
+  ) {
+    throw new WhatsAppCompanyLineError('PROVIDER_STATUS_INVALID');
+  }
+
+  const providerData = data.value;
+  const authenticated = Object.getOwnPropertyDescriptor(providerData, 'authenticated');
   if (!authenticated || !Object.prototype.hasOwnProperty.call(authenticated, 'value')) {
     throw new WhatsAppCompanyLineError('PROVIDER_STATUS_INVALID');
   }
-  if (authenticated.value !== true) {
+  if (authenticated.value === false) {
     throw new WhatsAppCompanyLineError('PROVIDER_NOT_AUTHENTICATED');
   }
-  const linkedJid = Object.getOwnPropertyDescriptor(status, 'linked_jid');
+  if (authenticated.value !== true) {
+    throw new WhatsAppCompanyLineError('PROVIDER_STATUS_INVALID');
+  }
+
+  const linkedJid = Object.getOwnPropertyDescriptor(providerData, 'linked_jid');
   if (!linkedJid || !Object.prototype.hasOwnProperty.call(linkedJid, 'value')) {
     throw new WhatsAppCompanyLineError('PHONE_IDENTITY_UNAVAILABLE');
   }
@@ -84,7 +110,7 @@ export function parseWacliPhoneIdentityObservation(
     throw new WhatsAppCompanyLineError('PHONE_IDENTITY_UNAVAILABLE');
   }
 
-  const conveniencePhone = Object.getOwnPropertyDescriptor(status, 'phone');
+  const conveniencePhone = Object.getOwnPropertyDescriptor(providerData, 'phone');
   if (
     conveniencePhone &&
     (!Object.prototype.hasOwnProperty.call(conveniencePhone, 'value') ||

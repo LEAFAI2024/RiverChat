@@ -10,6 +10,10 @@ const context = {
   observedAt: '2026-10-12T00:00:00.000Z',
 };
 
+function wacliSuccess(data: Record<string, unknown>) {
+  return { success: true, data, error: null };
+}
+
 function expectDomainError(action: () => unknown, code: WhatsAppCompanyLineError['code']): void {
   try {
     action();
@@ -23,11 +27,11 @@ function expectDomainError(action: () => unknown, code: WhatsAppCompanyLineError
 describe('wacli auth status phone identity observation', () => {
   test('extracts a phone candidate from an authenticated phone JID without treating it as verified', () => {
     const observation: WhatsAppPhoneIdentityObservation = parseWacliPhoneIdentityObservation(
-      {
+      wacliSuccess({
         authenticated: true,
         linked_jid: '60164154938@s.whatsapp.net',
         phone: '60164154938',
-      },
+      }),
       context,
     );
 
@@ -42,7 +46,7 @@ describe('wacli auth status phone identity observation', () => {
 
   test('requires an administrator to confirm the server-read candidate for this line generation', () => {
     const observation = parseWacliPhoneIdentityObservation(
-      { authenticated: true, linked_jid: '12025550123@s.whatsapp.net' },
+      wacliSuccess({ authenticated: true, linked_jid: '12025550123@s.whatsapp.net' }),
       context,
     );
     const evidence = confirmWhatsAppPhoneIdentity(observation, {
@@ -68,7 +72,7 @@ describe('wacli auth status phone identity observation', () => {
 
   test('does not mark an unconfirmed or differently scoped candidate as verified', () => {
     const observation = parseWacliPhoneIdentityObservation(
-      { authenticated: true, linked_jid: '12025550123@s.whatsapp.net' },
+      wacliSuccess({ authenticated: true, linked_jid: '12025550123@s.whatsapp.net' }),
       context,
     );
     const confirmation = {
@@ -99,18 +103,20 @@ describe('wacli auth status phone identity observation', () => {
   test('does not rely on the convenience phone field when the linked JID is a phone JID', () => {
     expect(
       parseWacliPhoneIdentityObservation(
-        { authenticated: true, linked_jid: '12025550123@s.whatsapp.net' },
+        wacliSuccess({ authenticated: true, linked_jid: '12025550123@s.whatsapp.net' }),
         context,
       ).phoneNumber,
     ).toBe('+12025550123');
   });
 
   test('parses the provider command JSON text and rejects malformed JSON', () => {
-    const raw = JSON.stringify({
-      authenticated: true,
-      linked_jid: '12025550123@s.whatsapp.net',
-      phone: '12025550123',
-    });
+    const raw = JSON.stringify(
+      wacliSuccess({
+        authenticated: true,
+        linked_jid: '12025550123@s.whatsapp.net',
+        phone: '12025550123',
+      }),
+    );
     expect(parseWacliPhoneIdentityObservation(raw, context).phoneNumber).toBe('+12025550123');
     expectDomainError(
       () => parseWacliPhoneIdentityObservation('{not-json', context),
@@ -122,11 +128,11 @@ describe('wacli auth status phone identity observation', () => {
     expectDomainError(
       () =>
         parseWacliPhoneIdentityObservation(
-          {
+          wacliSuccess({
             authenticated: true,
             linked_jid: '12025550123@s.whatsapp.net',
             phone: '12025550124',
-          },
+          }),
           context,
         ),
       'PHONE_IDENTITY_AMBIGUOUS',
@@ -144,18 +150,21 @@ describe('wacli auth status phone identity observation', () => {
   ])('rejects %s as phone evidence', (_description, linkedJid) => {
     expectDomainError(
       () =>
-        parseWacliPhoneIdentityObservation({ authenticated: true, linked_jid: linkedJid }, context),
+        parseWacliPhoneIdentityObservation(
+          wacliSuccess({ authenticated: true, linked_jid: linkedJid }),
+          context,
+        ),
       'PHONE_IDENTITY_UNAVAILABLE',
     );
   });
 
   test('rejects unauthenticated or incomplete provider status', () => {
     expectDomainError(
-      () => parseWacliPhoneIdentityObservation({ authenticated: false }, context),
+      () => parseWacliPhoneIdentityObservation(wacliSuccess({ authenticated: false }), context),
       'PROVIDER_NOT_AUTHENTICATED',
     );
     expectDomainError(
-      () => parseWacliPhoneIdentityObservation({ authenticated: true }, context),
+      () => parseWacliPhoneIdentityObservation(wacliSuccess({ authenticated: true }), context),
       'PHONE_IDENTITY_UNAVAILABLE',
     );
     expectDomainError(
@@ -165,27 +174,40 @@ describe('wacli auth status phone identity observation', () => {
   });
 
   test('does not accept inherited authentication or linked identity fields', () => {
-    const inherited = Object.create({
-      authenticated: true,
+    const inheritedEnvelope = Object.create({
+      success: true,
+      data: { authenticated: true, linked_jid: '12025550123@s.whatsapp.net' },
+      error: null,
+    }) as Record<string, unknown>;
+    const inheritedData = Object.create({
       linked_jid: '12025550123@s.whatsapp.net',
     }) as Record<string, unknown>;
-    const inheritedJid = Object.create({
-      linked_jid: '12025550123@s.whatsapp.net',
-    }) as Record<string, unknown>;
-    inheritedJid.authenticated = true;
+    inheritedData.authenticated = true;
 
     expectDomainError(
-      () => parseWacliPhoneIdentityObservation(inherited, context),
+      () => parseWacliPhoneIdentityObservation(inheritedEnvelope, context),
       'PROVIDER_STATUS_INVALID',
     );
     expectDomainError(
-      () => parseWacliPhoneIdentityObservation(inheritedJid, context),
+      () => parseWacliPhoneIdentityObservation(wacliSuccess(inheritedData), context),
       'PHONE_IDENTITY_UNAVAILABLE',
+    );
+    expectDomainError(
+      () =>
+        parseWacliPhoneIdentityObservation(
+          wacliSuccess(
+            Object.assign(Object.create({ authenticated: true }), {
+              linked_jid: '12025550123@s.whatsapp.net',
+            }) as Record<string, unknown>,
+          ),
+          context,
+        ),
+      'PROVIDER_STATUS_INVALID',
     );
   });
 
   test('rejects missing account reference and invalid observation time', () => {
-    const status = { authenticated: true, linked_jid: '12025550123@s.whatsapp.net' };
+    const status = wacliSuccess({ authenticated: true, linked_jid: '12025550123@s.whatsapp.net' });
     expectDomainError(
       () =>
         parseWacliPhoneIdentityObservation(status, {
@@ -202,5 +224,22 @@ describe('wacli auth status phone identity observation', () => {
         }),
       'OBSERVATION_TIMESTAMP_INVALID',
     );
+  });
+
+  test('accepts only the successful v0.20.0 response envelope', () => {
+    const data = { authenticated: true, linked_jid: '12025550123@s.whatsapp.net' };
+    for (const invalid of [
+      { data, error: null },
+      { success: false, data, error: null },
+      { success: true, data },
+      { success: true, data, error: { message: 'provider error' } },
+      { success: true, data: null, error: null },
+      { success: true, data: { authenticated: 'true', linked_jid: data.linked_jid }, error: null },
+    ]) {
+      expectDomainError(
+        () => parseWacliPhoneIdentityObservation(invalid, context),
+        'PROVIDER_STATUS_INVALID',
+      );
+    }
   });
 });

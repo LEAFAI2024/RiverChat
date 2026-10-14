@@ -111,8 +111,12 @@ unverified. No source database rows, private paths, or message content were read
 no data was changed. Production inventory/migration and every relocation permission remain closed.
 
 The executable invoked from the same API container reported `wacli 0.20.0`; the metadata preflight
-did not report an executable-pin mismatch. This confirms the configured binary version/pin only.
-No provider auth-status command was run, no phone/JID was read, and no isolated test pairing was
+did not report an executable-pin mismatch. A separate read-only `auth status --json` invocation
+reported the exact top-level keys `success`, `data`, and `error`; `success` was true, `error` was
+null, and `data` contained only `authenticated=false`. The diagnostic did not print or persist
+account identifiers, phone numbers, JIDs, private paths, credentials, or message content. The
+configured binding is therefore not authenticated and no linked identity was available. The source
+parser and unit tests now enforce this provider envelope, but no isolated test pairing was
 performed, so the identity-pairing release task remains open.
 
 The focused server contract tests passed: three suites, 24 tests, zero failures
@@ -172,3 +176,14 @@ were run after those edits. This is source-candidate evidence only: no browser, 
 session, production API, or database was used; the candidate changes remain uncommitted, and paired
 integration/deployment and live acceptance remain open. Vite still reports that `voice.test.tsx`
 is discovered as a route file, plus existing shared-chunk and browser-crypto warnings.
+
+## Provider identity envelope correction
+
+The pinned provider's read-only status response is wrapped in a successful `{ success, data, error }`
+envelope, with authentication and any linked-device identity inside `data`. The company-line
+identity parser and fixtures now use this exact envelope, require `success=true` and `error=null`,
+and fail closed on incomplete, failed, inherited, or malformed status. The configured binding remains
+unauthenticated; this correction does not count as isolated phone pairing or establish a verified
+company-line identity. The provider identity suite passed (17/17), the full non-PostgreSQL
+company-line suite passed (10 suites, 158/158), API TypeScript checking passed, Prettier passed, and
+strict OpenSpec validation passed. Independent read-only QC found no parser or test issues.

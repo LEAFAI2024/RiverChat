@@ -1,7 +1,7 @@
 ## 1. Identity and access model
 
 - [x] Add the strict linked-device JID parser and injectable identity-confirmation contract; invoking the pinned provider binary/session remains unverified.
-- [ ] Verify identity pairing against the pinned provider binary and an isolated test session; source wiring alone is not runtime acceptance.
+- [ ] Verify identity pairing against the pinned provider binary and an isolated test session; read-only status confirmed the v0.20.0 `{ success, data, error }` envelope and showed the configured binding is unauthenticated, so no linked identity has been verified.
 - [x] Define tenant-owned WhatsApp line, identity generation, staff profile, and assignment/audit contracts.
 - [x] Add administrative user/staff and WhatsApp line views with manual maintenance and assignment in the pinned admin-panel source patch.
 - [x] Add the first-line registration UI source patch and document its reproducible external build sequence; host API integration and full UI acceptance remain in the paired-release gate.
