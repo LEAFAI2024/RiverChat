@@ -110,6 +110,11 @@ actual SQLite schemas/media paths, identity-to-line mappings, and the unreferenc
 unverified. No source database rows, private paths, or message content were read by this check, and
 no data was changed. Production inventory/migration and every relocation permission remain closed.
 
+The executable invoked from the same API container reported `wacli 0.20.0`; the metadata preflight
+did not report an executable-pin mismatch. This confirms the configured binary version/pin only.
+No provider auth-status command was run, no phone/JID was read, and no isolated test pairing was
+performed, so the identity-pairing release task remains open.
+
 The focused server contract tests passed: three suites, 24 tests, zero failures
 (`whatsappCompanyLines.test.ts`, `whatsappMigrationLedger.test.ts`, and
 `voice.test.ts`). They used only synthetic process-local session/API settings.
