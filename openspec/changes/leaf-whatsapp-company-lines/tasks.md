@@ -40,7 +40,7 @@
 - [x] Verify PostgreSQL capture idempotence, source removals and edited-message revisions without duplicate work items.
 - [x] Compare all 17 company-line table row counts and ordered fingerprints after an isolated PostgreSQL dump/restore containing an unassigned line, message, and analysis item.
 - [ ] Produce per-line pre/post migration counts and rollback evidence without changing live accounts during tests.
-- [ ] Complete source review and independent QC before any production migration or service activation.
+- [x] Complete source review and independent QC before any production migration or service activation; the scoped independent review found no proven high/medium-severity tenant-isolation, identity, or offboarding defect. Remaining analysis, legacy-source, and operational release gates stay open.
 
 ## Deferred follow-up (not a release gate for this change)
 

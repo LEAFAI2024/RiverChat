@@ -176,6 +176,23 @@ Prettier, and strict OpenSpec validation passed. The temporary database containe
 port 55439 was released. These checks ran in the shared development tree; the WhatsApp host runtime
 files remain uncommitted, so this does not prove a clean-checkout build or paired deployment.
 
+## Client regression and source review follow-up
+
+The shared client worktree passed all WhatsApp UI tests (32 suites, 616 tests, zero failures),
+`client` TypeScript checking (`tsc --noEmit`, exit 0), and the Vite CI build (exit 0). The build
+reported existing ambiguous Tailwind utility, direct-eval, large-chunk, and missing PWA icon glob
+warnings; none stopped the build. Strict OpenSpec validation passed. These are source-level checks,
+not browser acceptance and not evidence that the separate pinned administration candidate was
+integrated or deployed.
+
+An independent read-only review covered company-line identity parsing, tenant/line/generation
+scoping, assignment/offboarding, migration quarantine, analysis queue primitives, backup contracts,
+and API integration points. It found no proven high/medium-severity tenant-isolation, identity, or
+offboarding defect in those reviewed paths. It confirmed the production analysis consumer/result
+contract and active-matter producer are still absent, and that full legacy-source inventory/mapping
+is still incomplete. The review did not execute live provider pairing, production database work, or
+service activation.
+
 ## Administration full-candidate verification
 
 An isolated copy of the pinned admin candidate at `64bc4b6151894b080694f5953f7b31aa99bc2cc4`
