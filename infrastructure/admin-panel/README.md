@@ -95,14 +95,22 @@ if ($LASTEXITCODE -ne 0) { throw 'TypeScript check failed' }
 ```
 
 These commands prepare and test source only; they do not build an image, deploy,
-or restart services. Do not replace the removed local `docker build` line with
-an ad-hoc build: the approved private builder, repository, runner, and artifact
-destination for a single immutable API/Admin candidate are not yet recorded.
-Until that release path is approved and verified, image publication and formal
-rollout remain blocked. An unversioned `latest` image is not proof that the
-patches are present. A source-in-image bind-mount SIGTERM test passed in an
-isolated container on 2026-10-16, but the new immutable image still requires
-its own `/health`, SIGTERM, exit-code, and OOM acceptance before deployment.
+or restart services. Use the existing Dockerfile in this dedicated checkout to
+build the administration image with the ordinary local Docker workflow. Run
+only one build at a time, after checking that Docker/WSL has enough free memory
+without stopping the running RiverChat or Voice services. If capacity is
+insufficient, defer the build; do not change the WSL limit or start repeated
+builds to force it through. Record the exact source revision, applied patch
+hashes and resulting image ID. A mutable tag such as `latest` is not release
+evidence. The paired API image must be built and tested from its matching
+source before switching either service.
+
+The existing `scripts/update-runtime-image.ps1` accepts an inspected immutable
+image ID and the current protected release-file SHA256; run its `-CheckOnly`
+mode before updating. Then use the guarded `start-leaf-chat.ps1` entry point,
+not direct Compose startup. A source-in-image bind-mount SIGTERM test passed in
+an isolated container on 2026-10-16, but the newly built image still requires
+its own `/health`, SIGTERM, exit-code and OOM acceptance before deployment.
 
 Both URL settings are required independently when their helpers are called:
 `API_SERVER_URL=http://api:33080` for server calls and
