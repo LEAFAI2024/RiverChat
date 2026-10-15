@@ -193,3 +193,15 @@ when the service worker precache was generated. Post-build copied the public
 assets, but did not regenerate/revalidate the precache. These artifacts are
 therefore build-verified only; deployment-owner source freeze, canonical
 preflight and visible acceptance remain open.
+
+## 2026-10-15 live-service identity probe
+
+Read-only checks against `http://127.0.0.1:33090` returned HTTP 200 and the
+`LibreChat` page title. Its first frontend bundle was
+`assets/index.DNWOHc8g.js`; the isolated candidate built above references
+`assets/index.DwMcEJaH.js`. The bundle identities do not match, so this probe
+does not establish that the isolated candidate is deployed. An unauthenticated
+GET to `/api/auth/leaf/contacts/groups/764` returned HTTP 401. That confirms
+unauthenticated access is rejected, but does not prove the route is mounted or
+verify allow/deny behavior for an actual native user. No contact data was read;
+no browser or service was controlled.
