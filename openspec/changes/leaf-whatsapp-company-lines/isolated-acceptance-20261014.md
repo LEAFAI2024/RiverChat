@@ -213,15 +213,22 @@ test-runner acceptance, deployment, and live browser acceptance remain open. Vit
 that `voice.test.tsx` is discovered as a route file, plus existing shared-chunk and browser-crypto
 warnings.
 
-### Bun/Vitest failure reproduction attempt (2026-10-15)
+### Bun/Vitest failure reproduction (2026-10-15)
 
-The isolated admin candidate contains no raw Bun/Vitest failure log or JUnit report. Its cached
-`results.json` lists all 26 suites as passing, so it does not identify the previously reported 12
-module-load failures or the timed-out test. A focused Bun import smoke test and a targeted Vitest
-run were attempted, but the local shell has no `bun` executable (`bun` was not recognized); neither
-command reached Bun or Vitest. Static inspection confirmed the candidate's Zod ESM entry exports
-`z`, but the Bun/Vitest import-interop hypothesis remains unproven. No source was changed, no test
-ran, and no fix is established.
+Bun 1.3.11 was made available through `npm exec` without changing the candidate. With synthetic,
+process-local `SESSION_SECRET`, `API_SERVER_URL`, and `VITE_API_BASE_URL`, Node/npm Vitest passed all
+26 files (816 tests). This reproduces the earlier pass using the candidate's required test
+environment and does not call the API.
+
+Forcing Vitest 4.1.9 to execute under Bun (`bun --bun`) reproduces a different test-runtime failure:
+four of six targeted files fail while importing `src/server/utils/refresh.ts` because `z` is
+undefined at `z.object`; the two other files pass. A direct Bun ESM import of `zod` returns a valid
+`z.object` function, so this narrows the failure to the Vitest/Bun module-loading path but does not
+prove its precise root cause. Selecting Vitest's `threads` pool fails before tests start because
+the worker's `stdout` is null under that runtime. A full forced-Bun run remained active past 60
+seconds without a summary and was stopped; the exact candidate-scoped Vitest/Node worker processes
+were verified gone afterward. No code or service was changed. Node/Vitest is the passing test gate;
+the forced-Bun runtime discrepancy is documented and remains unresolved rather than masked.
 
 ## Provider identity envelope correction
 
