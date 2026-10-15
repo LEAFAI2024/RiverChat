@@ -27,10 +27,11 @@ must remain visible and the page must read back the persisted state.
 
 ## Reproducible preparation
 
-The rebuild authority is the pinned upstream commit plus the five patches in
+The rebuild authority is the pinned upstream commit plus the six patches in
 this directory, not a `.codex-temp` checkout. Apply `riverchat-features.patch`
 first, then `url-configuration.patch`, `voice-settings.patch`, and finally
-`whatsapp-company-lines.patch` followed by `whatsapp-company-line-inventory-review.patch`.
+`whatsapp-company-lines.patch`, `whatsapp-company-line-inventory-review.patch`,
+and `graceful-shutdown.patch`.
 The inventory-review patch adds a GET-only, read-only view of saved legacy inventory gaps; it
 does not trigger a new inventory write. The URL patch removes the old local API default
 and the server-to-browser URL fallback. The voice patch adds an administrator
@@ -38,7 +39,9 @@ page for Engine configuration and the global and exact LEAF Group ID switches;
 it calls the API rather than creating another policy store. The WhatsApp patch
 adds staff-directory and company-line assignment screens, backed by the
 tenant-scoped API at `/api/admin/whatsapp-company-lines`; it must be built with
-the matching API source. The configuration API contract is GET/PUT
+the matching API source. The shutdown patch makes Bun the image's direct PID 1
+and requires bounded SIGTERM/SIGINT drain; it preserves stop failures as nonzero
+exits. The configuration API contract is GET/PUT
 `/api/admin/voice/engine` and POST `/api/admin/voice/engine/test`. The intended
 pages are `/voice` and `/whatsapp` on the administration service; neither is
 available until the paired API and admin release is deployed and verified.
@@ -75,21 +78,31 @@ git apply --check "$adminPatchRoot\whatsapp-company-line-inventory-review.patch"
 if ($LASTEXITCODE -ne 0) { throw 'WhatsApp inventory-review patch check failed' }
 git apply "$adminPatchRoot\whatsapp-company-line-inventory-review.patch"
 if ($LASTEXITCODE -ne 0) { throw 'WhatsApp inventory-review patch failed' }
+git apply --check "$adminPatchRoot\graceful-shutdown.patch"
+if ($LASTEXITCODE -ne 0) { throw 'Graceful-shutdown patch check failed' }
+git apply "$adminPatchRoot\graceful-shutdown.patch"
+if ($LASTEXITCODE -ne 0) { throw 'Graceful-shutdown patch failed' }
 bun install --frozen-lockfile
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+node --test tools/shutdown.test.cjs
+if ($LASTEXITCODE -ne 0) { throw 'Admin shutdown contract tests failed' }
 bun run test --maxWorkers=1
 if ($LASTEXITCODE -ne 0) { throw 'Admin tests failed' }
 bun run build
 if ($LASTEXITCODE -ne 0) { throw 'Production build failed' }
 bun run node_modules/typescript/bin/tsc --noEmit
 if ($LASTEXITCODE -ne 0) { throw 'TypeScript check failed' }
-docker build --tag riverchat-admin:whatsapp-company-lines .
-if ($LASTEXITCODE -ne 0) { throw 'Image build failed' }
 ```
 
-These commands build only; they do not deploy or restart services. Record the
-resulting immutable image identity and pass it through the formal paired-release
-process. An unversioned `latest` image is not proof that the patches are present.
+These commands prepare and test source only; they do not build an image, deploy,
+or restart services. Do not replace the removed local `docker build` line with
+an ad-hoc build: the approved private builder, repository, runner, and artifact
+destination for a single immutable API/Admin candidate are not yet recorded.
+Until that release path is approved and verified, image publication and formal
+rollout remain blocked. An unversioned `latest` image is not proof that the
+patches are present. A source-in-image bind-mount SIGTERM test passed in an
+isolated container on 2026-10-16, but the new immutable image still requires
+its own `/health`, SIGTERM, exit-code, and OOM acceptance before deployment.
 
 Both URL settings are required independently when their helpers are called:
 `API_SERVER_URL=http://api:33080` for server calls and

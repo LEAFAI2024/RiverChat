@@ -1,0 +1,142 @@
+diff --git a/Dockerfile b/Dockerfile
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -44,4 +44,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+   CMD bun -e "fetch(\`http://localhost:\${process.env.PORT}/health\`).then(r=>{if(!r.ok)throw 1}).catch(()=>process.exit(1))"
+ 
+ EXPOSE 3000
+-CMD ["bun", "run", "start"]
++CMD ["bun", "server.ts"]
+diff --git a/server.ts b/server.ts
+--- a/server.ts
++++ b/server.ts
+@@ -1,5 +1,6 @@
+ import { Glob } from 'bun';
+ import { join } from 'node:path';
++import { createShutdown } from './src/server/shutdown';
+ import {
+   metricsResponse,
+   httpRequestsTotal,
+@@ -152,6 +153,15 @@ const server = Bun.serve({
+ 
+ console.log(`Admin panel listening on http://localhost:${server.port}${BASE_PATH}/`);
+ 
++const shutdown = createShutdown({
++  stop: () => server.stop(false),
++  timeoutMs: 10_000,
++  report: (event, detail) => console.log(`[admin-panel] ${event}: ${detail}`),
++  exit: (code) => process.exit(code),
++});
++process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
++process.on('SIGINT', () => { void shutdown('SIGINT'); });
++
+ if (!process.env.ADMIN_PANEL_METRICS_SECRET) {
+   console.warn(
+     '[metrics] ADMIN_PANEL_METRICS_SECRET is not set — /metrics will return 401 for all requests',
+diff --git a/src/server/shutdown.ts b/src/server/shutdown.ts
+new file mode 100644
+--- /dev/null
++++ b/src/server/shutdown.ts
+@@ -0,0 +1,40 @@
++interface ShutdownOptions {
++  stop: () => Promise<void>;
++  timeoutMs: number;
++  report: (event: string, detail: string) => void;
++  exit: (code: number) => void;
++}
++
++export function createShutdown(options: ShutdownOptions) {
++  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
++    throw new Error('ADMIN_SHUTDOWN_TIMEOUT_INVALID');
++  }
++  let pending: Promise<number> | undefined;
++  return (signal: 'SIGTERM' | 'SIGINT'): Promise<number> => {
++    if (pending) return pending;
++    pending = new Promise<number>((resolve) => {
++      let finished = false;
++      const finish = (code: number, event: string, detail: string) => {
++        if (finished) return;
++        finished = true;
++        clearTimeout(timer);
++        options.report(event, detail);
++        resolve(code);
++        options.exit(code);
++      };
++      const timer = setTimeout(
++        () => finish(1, 'ADMIN_SHUTDOWN_TIMEOUT', signal),
++        options.timeoutMs,
++      );
++      options.report('ADMIN_SHUTDOWN_STARTED', signal);
++      void Promise.resolve()
++        .then(() => options.stop())
++        .then(
++          () => finish(0, 'ADMIN_SHUTDOWN_COMPLETE', signal),
++          (error: unknown) =>
++            finish(1, 'ADMIN_SHUTDOWN_FAILED', error instanceof Error ? error.message : String(error)),
++        );
++    });
++    return pending;
++  };
++}
+diff --git a/tools/shutdown.test.cjs b/tools/shutdown.test.cjs
+new file mode 100644
+--- /dev/null
++++ b/tools/shutdown.test.cjs
+@@ -0,0 +1,57 @@
++const { test } = require('node:test');
++const assert = require('node:assert/strict');
++const { pathToFileURL } = require('node:url');
++const path = require('node:path');
++const fs = require('node:fs');
++const modulePromise = import(pathToFileURL(path.join(__dirname, '../src/server/shutdown.ts')).href);
++
++test('drain waits for pending requests; duplicate signals stop once', async () => {
++  const { createShutdown } = await modulePromise;
++  let drained;
++  let stops = 0;
++  const exits = [];
++  const drain = new Promise((resolve) => { drained = resolve; });
++  const shutdown = createShutdown({ stop: () => { stops++; return drain; }, timeoutMs: 1000, report() {}, exit: (code) => exits.push(code) });
++  const first = shutdown('SIGTERM');
++  assert.equal(shutdown('SIGINT'), first);
++  await Promise.resolve();
++  assert.deepEqual(exits, []);
++  assert.equal(stops, 1);
++  drained();
++  assert.equal(await first, 0);
++  assert.deepEqual(exits, [0]);
++});
++
++test('rejection and synchronous stop failure exit1 with original error', async () => {
++  const { createShutdown } = await modulePromise;
++  for (const stop of [() => Promise.reject(new Error('synthetic-drain-failure')), () => { throw new Error('synthetic-drain-failure'); }]) {
++    const exits = [], events = [];
++    const shutdown = createShutdown({ stop, timeoutMs: 1000, report: (...args) => events.push(args), exit: (code) => exits.push(code) });
++    assert.equal(await shutdown('SIGTERM'), 1);
++    assert.deepEqual(exits, [1]);
++    assert.deepEqual(events.at(-1), ['ADMIN_SHUTDOWN_FAILED', 'synthetic-drain-failure']);
++  }
++});
++
++test('timeout exits1 and late completion cannot report success', async () => {
++  const { createShutdown } = await modulePromise;
++  let drained;
++  const exits = [], events = [];
++  const shutdown = createShutdown({ stop: () => new Promise((resolve) => { drained = resolve; }), timeoutMs: 10, report: (...args) => events.push(args), exit: (code) => exits.push(code) });
++  assert.equal(await shutdown('SIGTERM'), 1);
++  drained();
++  await new Promise((resolve) => setImmediate(resolve));
++  assert.deepEqual(exits, [1]);
++  assert.deepEqual(events.at(-1), ['ADMIN_SHUTDOWN_TIMEOUT', 'SIGTERM']);
++});
++
++test('invalid bounds fail and actual image entry wires both signals to explicit drain', async () => {
++  const { createShutdown } = await modulePromise;
++  assert.throws(() => createShutdown({ timeoutMs: 0 }), /TIMEOUT_INVALID/);
++  const server = fs.readFileSync(path.join(__dirname, '../server.ts'), 'utf8');
++  const dockerfile = fs.readFileSync(path.join(__dirname, '../Dockerfile'), 'utf8');
++  assert.match(dockerfile, /CMD \["bun", "server.ts"\]/);
++  assert.match(server, /server.stop\(false\)/);
++  assert.match(server, /process.on\('SIGTERM'/);
++  assert.match(server, /process.on\('SIGINT'/);
++});
