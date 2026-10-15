@@ -213,6 +213,16 @@ test-runner acceptance, deployment, and live browser acceptance remain open. Vit
 that `voice.test.tsx` is discovered as a route file, plus existing shared-chunk and browser-crypto
 warnings.
 
+### Bun/Vitest failure reproduction attempt (2026-10-15)
+
+The isolated admin candidate contains no raw Bun/Vitest failure log or JUnit report. Its cached
+`results.json` lists all 26 suites as passing, so it does not identify the previously reported 12
+module-load failures or the timed-out test. A focused Bun import smoke test and a targeted Vitest
+run were attempted, but the local shell has no `bun` executable (`bun` was not recognized); neither
+command reached Bun or Vitest. Static inspection confirmed the candidate's Zod ESM entry exports
+`z`, but the Bun/Vitest import-interop hypothesis remains unproven. No source was changed, no test
+ran, and no fix is established.
+
 ## Provider identity envelope correction
 
 The pinned provider's read-only status response is wrapped in a successful `{ success, data, error }`
@@ -236,3 +246,46 @@ and voice-transcription preferences default off, so a future consumer must prese
 and cannot silently process every chat as a summary/transcription pipeline. Continuous analysis
 remains an open release task until its provider/output contract, opt-in boundary, active-matter
 source, durable result writes, and runtime scheduling are implemented and verified.
+
+## 2026-10-15 API source verification
+
+On 2026-10-15, the current shared working tree passed the focused non-PostgreSQL
+`packages/api/src/leaf/whatsapp-company-lines` Jest selection: 11 suites and 163 tests, zero
+failures or skips. `npx tsc --noEmit -p packages/api/tsconfig.json` also passed. The API package
+bundled successfully to the new isolated output directory
+`D:\LIN_RD\_tmp\LibreChat\whatsapp-company-lines-20261015\api-dist`, producing 9 JavaScript
+bundles and 4 declaration files.
+
+This validates the current source tree only. The shared checkout contains uncommitted modules and
+unrelated work; this result does not establish a clean frozen revision, canonical admin/API pairing,
+deployment, provider identity, legacy-data migration, or browser acceptance. No service, database,
+provider session, or browser was changed or accessed by these checks.
+
+## 2026-10-15 deployed/source baseline comparison
+
+The running API container was read-only inspected and reported healthy on image
+`sha256:2a7c2fe3d822511705d98651ce432637a0e841d5aa017faff1f9b49b1fa4b046`. Within a disposable,
+network-disabled, read-only container using that exact image, the deployed
+`/app/packages/api/dist/index.cjs` SHA-256 was
+`62b8430aba44da93e335fa1d6f85d65c5b9b6840ba47362ef7bf8397d9530410`, and
+`/app/api/server/services/leaf.js` SHA-256 was
+`3d5631a7c9146c5c074eb637281cda75ce25b6ad5985fdceb278e3afbe447900`. The image did not contain
+`/app/api/server/routes/admin/whatsapp-company-lines.js`; the inspected API bundle, source map, and
+route index contained none of `whatsapp-company-lines`, `whatsappCompanyLineAdminRouter`, or
+`leaf_whatsapp_company`. The image has no source-revision label, so its originating commit cannot be
+inferred from this inspection.
+
+In the current checkout, the 28 tracked files under
+`packages/api/src/leaf/whatsapp-company-lines/` have Git tree object
+`76397ae58d17e91d4a14045f6fb7bd1aa051b5e0`. The current untracked integration adapters are
+`api/server/services/leaf.js` (SHA-256
+`D92375D12A225CC1AF75D11BF660473E47EE452AB4FE37BAF814567F5408B2BD`),
+`packages/api/src/leaf/index.ts` (SHA-256
+`C47FE8F3D0286EEB5E8B4435BC5B2C789E9BB71BE8581E3D113B0864C52B632C`), and
+`packages/api/src/leaf/whatsapp/runtime.ts` (SHA-256
+`01BB14183019B9B7ED2DFC8D6E99A9E409D0534A041A6AAB75B1B11A20C6EC00`). The API source build from
+this checkout includes the company-line markers. `packages/api/src/leaf/login/runtime.ts` imports
+both the WhatsApp runtime and company-line modules, so the present Work/WhatsApp integration does not
+have a proven source-level exclusion boundary. Keep the deployed image as baseline; do not use this
+mixed working tree as a release candidate without a frozen manifest and reviewed boundary. No
+production container was stopped, modified, or recreated.
