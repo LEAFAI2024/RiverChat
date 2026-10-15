@@ -283,6 +283,25 @@ unrelated work; this result does not establish a clean frozen revision, canonica
 deployment, provider identity, legacy-data migration, or browser acceptance. No service, database,
 provider session, or browser was changed or accessed by these checks.
 
+## 2026-10-15 pinned admin CI verification
+
+In the isolated admin candidate at `D:\LIN_RD\LEAF\_tmp\whatsapp-admin-patch-check`, pinned to
+`64bc4b6151894b080694f5953f7b31aa99bc2cc4` with the WhatsApp administration source patches applied,
+`bun install --frozen-lockfile` passed. The first run of the repository's actual CI command,
+`bun run test`, exposed seven tests missing the synthetic `API_SERVER_URL`/`VITE_API_BASE_URL`
+environment and one fixture whose create-line response did not match the backend's
+`{ line: WhatsAppCompanyLineSummary, auditId }` contract. The candidate CI test job and fixture were
+corrected; no runtime API behavior was changed for these two failures.
+
+The exact `bun run test` workflow then passed 25 test files and 814 tests. `bunx tsc --noEmit` and
+`bunx eslint src/ --max-warnings 0` passed. A Vite client/SSR build passed to the new external output
+directory `D:\LIN_RD\_tmp\LibreChat\whatsapp-company-lines-admin-20261015-rerun\frontend-dist`;
+the generated route tree includes the voice route, and the route-test discovery warning is gone.
+Vite still reports the existing large shared chunks and a code-splitting warning for the voice route.
+This candidate remains an uncommitted source tree; the verification does not prove upstream
+integration, a paired release, deployment, or browser acceptance. No API service, live database,
+provider session, or user browser was accessed.
+
 ## 2026-10-15 deployed/source baseline comparison
 
 The running API container was read-only inspected and reported healthy on image
