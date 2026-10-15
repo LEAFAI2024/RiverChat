@@ -121,6 +121,18 @@ actual SQLite schemas/media paths, identity-to-line mappings, and the unreferenc
 unverified. No source database rows, private paths, or message content were read by this check, and
 no data was changed. Production inventory/migration and every relocation permission remain closed.
 
+A static source-contract review on 2026-10-15 confirms what the application expects, but does not
+verify the schemas of those live stores: message capture reads `messages` and requires its core
+identity, timestamp, body/media, and deletion columns; removal reconciliation also reads
+`message_payload_purges(chat_jid,msg_id)`. Media retrieval additionally expects
+`messages.local_path`, `file_sha256`, and `file_length`, and constrains downloaded files to the
+account store's `media` subdirectory. The connection registry separately records provider store
+paths, and the preflight classifies a `session.db` file as a session-store artifact. These contracts
+are defined in `packages/api/src/leaf/whatsapp/source.ts`, `media.ts`, and the preflight; these are
+implementation requirements only, not observed live SQLite columns, media-file counts, or identity
+evidence.
+Accordingly the data-scope inventory task remains open and relocation remains fail-closed.
+
 The executable invoked from the same API container reported `wacli 0.20.0`; the metadata preflight
 did not report an executable-pin mismatch. A separate read-only `auth status --json` invocation
 reported the exact top-level keys `success`, `data`, and `error`; `success` was true, `error` was
