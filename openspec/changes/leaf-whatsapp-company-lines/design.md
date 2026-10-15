@@ -37,7 +37,7 @@ the POST inventory operation. All five patches applied in order to a clean detac
 the pinned commit, and the client/SSR bundles built successfully with a test-only dependency
 resolution overlay. The focused server contract tests passed (24/24). The initial mixed-workspace
 admin UI/typecheck run exposed React 18/19 type incompatibilities and missing jsdom dependencies;
-a later isolated candidate passed typechecking, all 816 UI tests, and client/SSR builds (see
+a later isolated candidate passed typechecking, all 817 UI tests, and client/SSR builds (see
 `isolated-acceptance-20261014.md`). Neither result is deployment or browser acceptance.
 
 The ledger stores review metadata and verified identity evidence separately from legacy source

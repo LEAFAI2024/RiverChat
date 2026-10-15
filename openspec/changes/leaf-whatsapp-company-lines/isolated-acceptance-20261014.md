@@ -302,6 +302,18 @@ This candidate remains an uncommitted source tree; the verification does not pro
 integration, a paired release, deployment, or browser acceptance. No API service, live database,
 provider session, or user browser was accessed.
 
+### 2026-10-15 admin candidate review follow-up
+
+The final candidate patch also includes two independent-review corrections: server-side API URL
+resolution again honors the documented `VITE_API_BASE_URL` fallback when `API_SERVER_URL` is unset,
+and administrators may create an audited staff profile without a platform login (`platformUserId`
+is null). Focused candidate tests passed 3 files/33 tests after these changes; the full candidate
+suite passed 26 files/817 tests. A final direct TypeScript check (`node
+node_modules/typescript/bin/tsc --noEmit`) passed. The previously recorded zero-warning ESLint and
+client/SSR build also cover these source changes. These are candidate-source checks only; the
+candidate is still uncommitted, not paired with a clean API release, deployed, or browser-accepted.
+No service or browser was started or accessed by this verification.
+
 ## 2026-10-15 deployed/source baseline comparison
 
 The running API container was read-only inspected and reported healthy on image
