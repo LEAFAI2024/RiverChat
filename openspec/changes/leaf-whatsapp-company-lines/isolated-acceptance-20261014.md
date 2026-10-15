@@ -42,7 +42,10 @@ database, linked-device session, or user browser was accessed.
   TypeScript `tsc --noEmit` passed; Prettier check passed.
 
 The native backup/restore candidate's documented offline test command passed
-on 2026-10-14: 37 tests, zero failures or skips. It exercises the PowerShell
+on 2026-10-14: 37 tests, zero failures or skips. It was rerun on 2026-10-15
+with `node --no-warnings --test scripts/native-whatsapp-backup.test.cjs
+scripts/verify-runtime-backup.test.cjs scripts/backup-whatsapp-runtime.test.cjs`;
+all 37 tests passed again, with zero failures or skips. It exercises the PowerShell
 entrypoints, temporary synthetic file snapshots, the 17-table company-line
 parity contract, explicit fence validation, full scheduled-task inventory with
 action-hash pins and reviewed encoded/aliased-command classification, Docker
