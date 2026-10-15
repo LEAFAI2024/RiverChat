@@ -109,8 +109,13 @@ The existing `scripts/update-runtime-image.ps1` accepts an inspected immutable
 image ID and the current protected release-file SHA256; run its `-CheckOnly`
 mode before updating. Then use the guarded `start-leaf-chat.ps1` entry point,
 not direct Compose startup. A source-in-image bind-mount SIGTERM test passed in
-an isolated container on 2026-10-16, but the newly built image still requires
-its own `/health`, SIGTERM, exit-code and OOM acceptance before deployment.
+an isolated container on 2026-10-16. The subsequently built local Admin image
+`sha256:d986af27ce4a0f6e1bab8a8ff8918051efa4298b1f6f904e50ec54ed244f65ec`
+also passed isolated `/health` (200), SIGTERM (exit 0) and OOM (false) checks;
+the disposable test container was removed. Formal `update-runtime-image.ps1`
+`-CheckOnly` passed without changing services. This does not authorize an Admin-only
+cutover: the image includes WhatsApp company-line pages, and a matching API plus
+data-migration acceptance is still required before the paired release.
 
 Both URL settings are required independently when their helpers are called:
 `API_SERVER_URL=http://api:33080` for server calls and
