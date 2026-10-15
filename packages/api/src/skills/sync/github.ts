@@ -55,6 +55,33 @@ export const GITHUB_FINE_GRAINED_TOKEN_RECOMMENDATION =
   'Use a GitHub fine-grained personal access token scoped to the selected repository with read-only Contents and Metadata permissions.';
 
 type FetchFn = typeof fetch;
+const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
+
+function createRunFetchFn(fetchFn: FetchFn, signal?: AbortSignal): FetchFn {
+  return async (input, init) => {
+    const signals: AbortSignal[] = [AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS)];
+    if (signal) {
+      signals.push(signal);
+    }
+    if (init?.signal) {
+      signals.push(init.signal);
+    }
+    const requestSignal = AbortSignal.any(signals);
+    try {
+      return await fetchFn(input, { ...init, signal: requestSignal });
+    } catch (error) {
+      if (requestSignal.aborted) {
+        const cancelled = signal?.aborted ?? false;
+        throw new SkillSyncError(
+          cancelled ? 'SYNC_CANCELLED' : 'GITHUB_REQUEST_TIMEOUT',
+          cancelled ? 'GitHub skill sync was cancelled' : 'GitHub request timed out',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  };
+}
 
 type GitHubTreeEntry = {
   path: string;
@@ -260,14 +287,14 @@ export type GitHubSkillSyncStatus = {
 
 export type GitHubSkillSyncRunner = {
   getStatus: () => Promise<GitHubSkillSyncStatus>;
-  runOnce: () => Promise<GitHubSkillSyncRunResult>;
+  runOnce: (options?: { signal?: AbortSignal }) => Promise<GitHubSkillSyncRunResult>;
 };
 
 class SkillSyncError extends Error {
   code: string;
 
-  constructor(code: string, message: string) {
-    super(message);
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'SkillSyncError';
     this.code = code;
   }
@@ -572,6 +599,46 @@ function sanitizeError(error: unknown): { code: string; message: string } {
   return { code: 'SYNC_FAILED', message: 'Unknown skill sync failure' };
 }
 
+function summarizeErrorCauses(error: unknown): Array<{ name: string; code?: string | number }> {
+  const summaries: Array<{ name: string; code?: string | number }> = [];
+  const pending: unknown[] = [error];
+  const seen = new Set<unknown>();
+  while (pending.length > 0 && summaries.length < 8) {
+    const current = pending.shift();
+    if (!current || typeof current !== 'object' || seen.has(current)) {
+      continue;
+    }
+    seen.add(current);
+    const currentError = current as Error & {
+      code?: unknown;
+      cause?: unknown;
+      errors?: unknown;
+    };
+    const name =
+      typeof currentError.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(currentError.name)
+        ? currentError.name
+        : 'Error';
+    const code =
+      (typeof currentError.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(currentError.code)) ||
+      typeof currentError.code === 'number'
+        ? currentError.code
+        : undefined;
+    summaries.push(code === undefined ? { name } : { name, code });
+    if (currentError.cause !== undefined && summaries.length + pending.length < 8) {
+      pending.push(currentError.cause);
+    }
+    if (Array.isArray(currentError.errors)) {
+      for (const nestedError of currentError.errors) {
+        if (summaries.length + pending.length >= 8) {
+          break;
+        }
+        pending.push(nestedError);
+      }
+    }
+  }
+  return summaries;
+}
+
 /**
  * Failures that say nothing more in this run can succeed: the lock is gone, or
  * GitHub is refusing every request. They abort the source instead of being
@@ -583,6 +650,7 @@ const SOURCE_FATAL_ERROR_CODES = new Set([
   'GITHUB_AUTH_FAILED',
   'GITHUB_RATE_LIMITED',
   'GITHUB_REQUEST_FAILED',
+  'GITHUB_REQUEST_TIMEOUT',
   'SYNC_ROLLBACK_FAILED',
 ]);
 
@@ -679,10 +747,14 @@ async function githubJson<T>(params: {
     response = await params.fetchFn(buildGitHubUrl(params.pathname), {
       headers: buildGitHubHeaders(params.token),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof SkillSyncError) {
+      throw error;
+    }
     throw new SkillSyncError(
       'GITHUB_REQUEST_FAILED',
       'GitHub request failed before receiving a response',
+      { cause: error },
     );
   }
   if (response.ok) {
@@ -1644,6 +1716,7 @@ async function syncSource(params: {
   source: SkillSyncGitHubSourceConfig;
   fetchFn: FetchFn;
   assertNotCancelled: AssertNotCancelled;
+  onSourceError?: (error: unknown) => void;
 }): Promise<ISkillSyncStatus> {
   const { deps, source, fetchFn, assertNotCancelled } = params;
   const startedAt = new Date();
@@ -2109,9 +2182,13 @@ async function syncSource(params: {
       }),
     );
   } catch (error) {
+    params.onSourceError?.(error);
     const sanitized = sanitizeError(error);
-    logger.error(`[GitHubSkillSync] Source "${source.id}" failed: ${sanitized.message}`);
-    return deps.upsertStatus(
+    logger.error(`[GitHubSkillSync] Source "${source.id}" failed: ${sanitized.message}`, {
+      errorCode: sanitized.code,
+      diagnostics: { causes: summarizeErrorCauses(error) },
+    });
+    const failedStatus = await deps.upsertStatus(
       makeStatusInput({
         source,
         status: 'failed',
@@ -2129,6 +2206,10 @@ async function syncSource(params: {
         errorMessage: sanitized.message,
       }),
     );
+    if (error instanceof SkillSyncError && error.code === 'SYNC_CANCELLED') {
+      throw error;
+    }
+    return failedStatus;
   }
 }
 
@@ -2147,6 +2228,7 @@ function syncSourceInTenantContext(params: {
   source: SkillSyncGitHubSourceConfig;
   fetchFn: FetchFn;
   assertNotCancelled: AssertNotCancelled;
+  onSourceError?: (error: unknown) => void;
 }): Promise<ISkillSyncStatus> {
   if (!params.source.tenantId) {
     return syncSource(params);
@@ -2235,7 +2317,14 @@ export function createGitHubSkillSyncRunner(deps: GitHubSkillSyncDeps): GitHubSk
     };
   }
 
-  async function runOnce(): Promise<GitHubSkillSyncRunResult> {
+  async function runOnce(
+    options: { signal?: AbortSignal } = {},
+  ): Promise<GitHubSkillSyncRunResult> {
+    if (options.signal?.aborted) {
+      throw new SkillSyncError('SYNC_CANCELLED', 'GitHub skill sync was cancelled', {
+        cause: options.signal.reason,
+      });
+    }
     const github = getGithubConfig(await deps.getConfig());
     if (!github.enabled || github.sources.length === 0) {
       return { status: 'skipped', message: 'GitHub skill sync is disabled', sources: [] };
@@ -2252,6 +2341,7 @@ export function createGitHubSkillSyncRunner(deps: GitHubSkillSyncDeps): GitHubSk
       }
     }
     const lockOwner = `${lockOwnerPrefix}:${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const runFetchFn = createRunFetchFn(fetchFn, options.signal);
     const acquired = await deps.tryAcquireLock({
       provider: PROVIDER,
       lockOwner,
@@ -2266,11 +2356,10 @@ export function createGitHubSkillSyncRunner(deps: GitHubSkillSyncDeps): GitHubSk
       };
     }
     let lockLost = false;
-    const assertNotCancelled = () => {
-      if (lockLost) {
-        throw new SkillSyncError('SYNC_LOCK_LOST', 'GitHub skill sync lock was lost');
-      }
-    };
+    let operationFailed = false;
+    let operationError: unknown;
+    let sourceErrorCaptured = false;
+    let sourceError: unknown;
     const refreshTimer = setInterval(
       () => {
         deps
@@ -2294,24 +2383,67 @@ export function createGitHubSkillSyncRunner(deps: GitHubSkillSyncDeps): GitHubSk
     );
     refreshTimer.unref?.();
     try {
-      const sources: ISkillSyncStatus[] = [];
-      for (const source of github.sources) {
-        if (lockLost) {
-          break;
+      const assertNotCancelled = () => {
+        if (options.signal?.aborted) {
+          throw new SkillSyncError('SYNC_CANCELLED', 'GitHub skill sync was cancelled', {
+            cause: options.signal.reason,
+          });
         }
-        sources.push(
-          await syncSourceInTenantContext({ deps, source, fetchFn, assertNotCancelled }),
-        );
-      }
-      const failed = sources.some((source) => source.status === 'failed');
-      return {
-        status: failed || lockLost ? 'failed' : 'completed',
-        message: lockLost ? 'GitHub skill sync lock was lost' : undefined,
-        sources,
+        if (lockLost) {
+          throw new SkillSyncError('SYNC_LOCK_LOST', 'GitHub skill sync lock was lost');
+        }
       };
+      try {
+        const sources: ISkillSyncStatus[] = [];
+        for (const source of github.sources) {
+          assertNotCancelled();
+          sources.push(
+            await syncSourceInTenantContext({
+              deps,
+              source,
+              fetchFn: runFetchFn,
+              assertNotCancelled,
+              onSourceError: (error) => {
+                if (!sourceErrorCaptured) {
+                  sourceErrorCaptured = true;
+                  sourceError = error;
+                }
+              },
+            }),
+          );
+        }
+        const failed = sources.some((source) => source.status === 'failed');
+        return {
+          status: failed || lockLost ? 'failed' : 'completed',
+          message: lockLost ? 'GitHub skill sync lock was lost' : undefined,
+          sources,
+        };
+      } catch (error) {
+        operationFailed = true;
+        operationError = error;
+        throw error;
+      }
     } finally {
       clearInterval(refreshTimer);
-      await deps.releaseLock({ provider: PROVIDER, lockOwner });
+      try {
+        await deps.releaseLock({ provider: PROVIDER, lockOwner });
+      } catch (releaseError) {
+        const precedingErrors = sourceErrorCaptured ? [sourceError] : [];
+        if (operationFailed && !precedingErrors.includes(operationError)) {
+          precedingErrors.push(operationError);
+        }
+        const cause = precedingErrors.length > 0
+          ? new AggregateError(
+              [...precedingErrors, releaseError],
+              'GitHub skill sync operation and lock release both failed',
+            )
+          : releaseError;
+        throw new SkillSyncError(
+          'SYNC_LOCK_RELEASE_FAILED',
+          'GitHub skill sync could not release its lock',
+          { cause },
+        );
+      }
     }
   }
 

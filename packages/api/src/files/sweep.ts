@@ -5,6 +5,7 @@ import {
   defaultAssistantsVersion,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import { registerShutdownTask } from '../app/shutdown';
 
 const DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -58,6 +59,7 @@ type StartSweepDependencies = {
   sweepExpiredFiles: (options?: ExpiredFileSweepOptions) => Promise<ExpiredFileSweepResult>;
   runAsSystem: <T>(fn: () => Promise<T>) => Promise<T>;
   logger: SweepLogger;
+  registerShutdownTask?: typeof registerShutdownTask;
 };
 
 export type ExpiredFileSweepOptions = {
@@ -258,32 +260,65 @@ export async function sweepExpiredFiles(
 
 export function startExpiredFileSweep(
   options: ExpiredFileSweepOptions | undefined = {},
-  { sweepExpiredFiles, runAsSystem, logger }: StartSweepDependencies,
+  dependencies: StartSweepDependencies,
 ): NodeJS.Timeout | null {
+  const { sweepExpiredFiles, runAsSystem, logger } = dependencies;
   const intervalMs = getFileRetentionSweepInterval();
   if (intervalMs === 0) {
     logger.info('[sweepExpiredFiles] Disabled by FILE_RETENTION_SWEEP_INTERVAL_MS=0');
     return null;
   }
 
-  let isSweeping = false;
-  const runSweep = async () => {
-    if (isSweeping) {
-      return;
+  let stopped = false;
+  let activeSweep: Promise<void> | null = null;
+  let stopPromise: Promise<void> | null = null;
+  const runSweep = (): Promise<void> => {
+    if (stopped) {
+      return Promise.resolve();
+    }
+    if (activeSweep) {
+      return activeSweep;
     }
 
-    isSweeping = true;
-    try {
-      await runAsSystem(() => sweepExpiredFiles(options));
-    } catch (error) {
-      logger.error('[sweepExpiredFiles] Background sweep failed:', error);
-    } finally {
-      isSweeping = false;
-    }
+    const sweep = Promise.resolve().then(async () => {
+      if (stopped) {
+        return;
+      }
+      try {
+        await runAsSystem(() => sweepExpiredFiles(options));
+      } catch (error) {
+        logger.error('[sweepExpiredFiles] Background sweep failed:', error);
+      }
+    });
+    const trackedSweep = sweep.finally(() => {
+      if (activeSweep === trackedSweep) {
+        activeSweep = null;
+      }
+    });
+    activeSweep = trackedSweep;
+    return trackedSweep;
   };
 
-  runSweep();
-  const interval = setInterval(runSweep, intervalMs);
+  const interval = setInterval(() => {
+    void runSweep();
+  }, intervalMs);
   interval.unref?.();
+  const stop = (): Promise<void> => {
+    if (stopPromise) {
+      return stopPromise;
+    }
+    stopped = true;
+    clearInterval(interval);
+    stopPromise = (async () => {
+      await activeSweep;
+    })();
+    return stopPromise;
+  };
+  (dependencies.registerShutdownTask ?? registerShutdownTask)(
+    'expired file sweep',
+    stop,
+    { phase: 'pre-drain' },
+  );
+  void runSweep();
   return interval;
 }

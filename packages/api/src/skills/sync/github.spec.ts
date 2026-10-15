@@ -1119,6 +1119,63 @@ describe('createGitHubSkillSyncRunner', () => {
     );
   });
 
+  it('keeps transport causes in safe internal diagnostics while sanitizing status output', async () => {
+    const privateUrl = 'https://private.example/org/repo?token=github_pat_private';
+    const lockReleaseError = new Error('Mongo lock release failed');
+    const rootCause = Object.assign(new Error(`connect failed for ${privateUrl}`), {
+      code: 'ECONNRESET',
+    });
+    const fetchError = new TypeError(`fetch failed for ${privateUrl}`, { cause: rootCause });
+    const loggerError = jest.spyOn(logger, 'error');
+    const fetchFn: typeof fetch = async () => {
+      throw fetchError;
+    };
+    const deps = createDeps({
+      fetchFn,
+      releaseLock: jest.fn(async () => {
+        throw lockReleaseError;
+      }),
+    });
+
+    const runError = await createGitHubSkillSyncRunner(deps)
+      .runOnce()
+      .catch((error) => error);
+
+    expect(runError).toMatchObject({
+      code: 'SYNC_LOCK_RELEASE_FAILED',
+      message: 'GitHub skill sync could not release its lock',
+    });
+    expect(runError.cause).toBeInstanceOf(AggregateError);
+    expect(runError.cause.errors).toEqual([
+      expect.objectContaining({ code: 'GITHUB_REQUEST_FAILED' }),
+      lockReleaseError,
+    ]);
+    expect(deps.upsertStatus).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        status: 'failed',
+        errorCode: 'GITHUB_REQUEST_FAILED',
+        errorMessage: 'GitHub request failed before receiving a response',
+      }),
+    );
+    expect(JSON.stringify(runError.message)).not.toContain(privateUrl);
+    const diagnosticCall = loggerError.mock.calls.find(([message]) =>
+      String(message).includes('Source "librechat-skills" failed:'),
+    );
+    expect(diagnosticCall?.[1]).toEqual(
+      expect.objectContaining({
+        diagnostics: {
+          causes: expect.arrayContaining([
+            { name: 'SkillSyncError', code: 'GITHUB_REQUEST_FAILED' },
+            { name: 'TypeError' },
+            { name: 'Error', code: 'ECONNRESET' },
+          ]),
+        },
+      }),
+    );
+    expect(JSON.stringify(diagnosticCall)).not.toContain(privateUrl);
+    expect(JSON.stringify(diagnosticCall)).not.toContain('github_pat_private');
+  });
+
   it('preserves earlier skipped skill details when a later request is rate limited', async () => {
     const deps = createDeps({
       fetchFn: multiSkillFetch(
@@ -3416,5 +3473,54 @@ describe('createGitHubSkillSyncRunner', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('preserves cancellation and lock release failures after aborting an in-flight request', async () => {
+    let resolveRequestStarted: () => void = () => undefined;
+    const requestStarted = new Promise<void>((resolve) => {
+      resolveRequestStarted = resolve;
+    });
+    let requestSignal: AbortSignal | null | undefined;
+    const fetchFn: typeof fetch = (_input: RequestInfo | URL, init?: RequestInit) => {
+      requestSignal = init?.signal;
+      resolveRequestStarted();
+      return new Promise<Response>((_resolve, reject) => {
+        if (init?.signal?.aborted) {
+          reject(init.signal.reason);
+          return;
+        }
+        init?.signal?.addEventListener(
+          'abort',
+          () => reject(init.signal?.reason),
+          { once: true },
+        );
+      });
+    };
+    const lockReleaseError = new Error('Mongo lock release failed');
+    const deps = createDeps({
+      fetchFn,
+      releaseLock: jest.fn(async () => {
+        throw lockReleaseError;
+      }),
+    });
+    const controller = new AbortController();
+    const runner = createGitHubSkillSyncRunner(deps);
+
+    const run = runner.runOnce({ signal: controller.signal });
+    await requestStarted;
+    controller.abort(new Error('test cancellation'));
+    const runError = await run.catch((error) => error);
+
+    expect(requestSignal?.aborted).toBe(true);
+    expect(runError).toMatchObject({
+      code: 'SYNC_LOCK_RELEASE_FAILED',
+      message: 'GitHub skill sync could not release its lock',
+    });
+    expect(runError.cause).toBeInstanceOf(AggregateError);
+    expect(runError.cause.errors).toEqual([
+      expect.objectContaining({ code: 'SYNC_CANCELLED' }),
+      lockReleaseError,
+    ]);
+    expect(deps.releaseLock).toHaveBeenCalledTimes(1);
   });
 });

@@ -33,7 +33,7 @@ function jobIdentityMatches(jobState: JobState | null, run: IScheduleRun): boole
 }
 
 export type ScheduleEngine = {
-  stop: () => void;
+  stop: () => Promise<void>;
   /** Exposed for tests and the run-now handler: one full claim/fire pass. */
   runTick: () => Promise<number>;
   /** Exposed for tests: one awaitable reconciliation pass (the tick loop's is fire-and-forget). */
@@ -570,6 +570,12 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     if (stopped) {
       return;
     }
+    if (activePass) {
+      await activePass;
+    }
+    if (stopped) {
+      return;
+    }
     const pass = (async () => {
       try {
         if (ticks % 4 === 0) {
@@ -581,22 +587,32 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
         logger.error('[schedules] tick failed:', error);
       }
     })().finally(() => {
-      activePass = null;
+      if (activePass === pass) {
+        activePass = null;
+      }
     });
     activePass = pass;
     await pass;
     scheduleNext();
   }
 
-  void reconcile();
+  const startupPass = reconcile().finally(() => {
+    if (activePass === startupPass) {
+      activePass = null;
+    }
+  });
+  activePass = startupPass;
   scheduleNext();
 
   const engine: ScheduleEngine = {
-    stop: () => {
+    stop: async () => {
       stopped = true;
       if (timer) {
         clearTimeout(timer);
         timer = undefined;
+      }
+      if (activePass) {
+        await activePass;
       }
     },
     runTick,
@@ -617,10 +633,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
   registerShutdownTask(
     'schedule engine',
     async () => {
-      engine.stop();
-      if (activePass) {
-        await activePass;
-      }
+      await engine.stop();
     },
     { phase: 'pre-drain' },
   );

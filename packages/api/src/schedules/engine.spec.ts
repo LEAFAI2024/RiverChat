@@ -97,18 +97,65 @@ function makeDeps(
 /** Builds the engine and immediately parks its timer; tests drive `runTick` directly. */
 async function tickOnce(deps: ScheduleEngineDeps): Promise<void> {
   const engine = startScheduleEngine(deps);
-  engine.stop();
+  await engine.stop();
   await engine.runTick();
 }
 
 /** Drives one AWAITED reconciliation pass (startup's own is fire-and-forget). */
 async function reconcileOnce(deps: ScheduleEngineDeps): Promise<void> {
   const engine = startScheduleEngine(deps);
-  engine.stop();
+  await engine.stop();
   await engine.reconcile();
 }
 
 afterEach(() => jest.restoreAllMocks());
+
+describe('schedule engine shutdown lifecycle', () => {
+  it('awaits startup reconciliation and prevents a queued first tick from overlapping it', async () => {
+    jest.useFakeTimers();
+    let releaseStartup: () => void = () => undefined;
+    const startupGate = new Promise<void>((resolve) => {
+      releaseStartup = resolve;
+    });
+    let limitsCalls = 0;
+    const methods = makeMethods(makeClaimedSchedule());
+    const engine = startScheduleEngine(
+      makeDeps(methods, {
+        getLimits: jest.fn(async () => {
+          if (limitsCalls++ === 0) {
+            await startupGate;
+          }
+          return LIMITS;
+        }),
+      }),
+    );
+
+    try {
+      await Promise.resolve();
+      jest.advanceTimersByTime(35_000);
+      const stopping = engine.stop();
+      let stopResolved = false;
+      void stopping.then(() => {
+        stopResolved = true;
+      });
+      await Promise.resolve();
+
+      expect(stopResolved).toBe(false);
+      expect(methods.getRunsForReconciliation).not.toHaveBeenCalled();
+      expect(methods.claimDueSchedule).not.toHaveBeenCalled();
+
+      releaseStartup();
+      await stopping;
+
+      expect(methods.getRunsForReconciliation).toHaveBeenCalledTimes(1);
+      expect(methods.claimDueSchedule).not.toHaveBeenCalled();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      releaseStartup();
+      jest.useRealTimers();
+    }
+  });
+});
 
 /** Overdue past MISFIRE_GRACE_MS (15m), so the tick skips it forward instead of firing. */
 const staleAt = () => new Date(Date.now() - 20 * 60_000);
