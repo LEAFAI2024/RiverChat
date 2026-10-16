@@ -1,0 +1,563 @@
+import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import type { WhatsAppSourceBatch } from './types';
+import { readWhatsAppSource, closeWhatsAppSourceReaders } from './source';
+import { captureWhatsAppSource } from './capture';
+import type { Pool } from 'pg';
+import type { WhatsAppStore } from './store';
+
+describe('read-only wacli companion source', () => {
+  let directory: string;
+  let database: DatabaseSync;
+  beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-source-'));
+    database = new DatabaseSync(join(directory, 'wacli.db'));
+    database.exec(`CREATE TABLE messages (
+      rowid INTEGER PRIMARY KEY, chat_jid TEXT, msg_id TEXT, chat_name TEXT,
+      sender_jid TEXT, ts INTEGER, from_me INTEGER, text TEXT, media_type TEXT,
+      media_caption TEXT, filename TEXT, mime_type TEXT, deleted_at INTEGER, display_text TEXT);
+      CREATE TABLE message_payload_purges (chat_jid TEXT, msg_id TEXT);`);
+  });
+  afterEach(() => {
+    closeWhatsAppSourceReaders();
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+    database.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const insert = (id: number, text: string | null, media: string | null = null) =>
+    database
+      .prepare(`INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(
+        id,
+        'test-chat@s.whatsapp.net',
+        `test-message-${id}`,
+        'Test chat',
+        'test-sender@s.whatsapp.net',
+        1791252000 + id,
+        id % 2,
+        text,
+        media,
+        null,
+        null,
+        media === 'audio' ? 'audio/ogg' : null,
+        null,
+        null,
+      );
+
+  const gate = (scopeKey = 'test-tenant/test-owner/test-account') => ({
+    scopeKey,
+    afterRead: async () => {},
+  });
+
+  it('skips unchanged SQLite snapshots without consuming rows or preparing full-scan queries', async () => {
+    insert(1, 'Source');
+    const consume = jest.fn(async () => {});
+    const options = gate();
+    options.afterRead = jest.fn(async () => {});
+    await readWhatsAppSource(directory, consume, options);
+    const prepare = jest.spyOn(DatabaseSync.prototype, 'prepare');
+    consume.mockClear();
+    expect(await readWhatsAppSource(directory, consume, options)).toEqual({
+      captured: 0,
+      reconciled: 0,
+      sourceCursor: 1,
+    });
+    expect(consume).not.toHaveBeenCalled();
+    expect(prepare.mock.calls.map(([sql]) => sql)).toEqual(['PRAGMA data_version']);
+    expect(options.afterRead).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps manual captures full and retains claim, advisory lock and both authorization fences on unchanged background rounds', async () => {
+    insert(1, 'Manual repair source');
+    const connection = {
+      query: jest.fn(async (_sql: string) => ({ rows: [{ locked: true, unlocked: true }] })),
+      release: jest.fn(),
+    };
+    const pool = { connect: async () => connection } as unknown as Pool;
+    const store = {
+      claimSource: jest.fn(async () => {}),
+      capture: jest.fn(async () => {}),
+    } as Pick<WhatsAppStore, 'claimSource' | 'capture'>;
+    const authorize = jest.fn(async () => {});
+    const binding = {
+      tenantId: 'test-tenant',
+      riverUserId: 'test-owner',
+      accountId: 'test-account',
+      storePath: directory,
+      label: 'Test',
+      timeZone: 'UTC',
+    };
+    const capture = (unchangedSourceGate: boolean) =>
+      captureWhatsAppSource({
+        pool,
+        store: store as WhatsAppStore,
+        binding,
+        authorize,
+        skipUnchanged: unchangedSourceGate,
+      });
+    expect((await capture(true)).captured).toBe(1);
+    expect((await capture(true)).captured).toBe(0);
+    expect((await capture(false)).captured).toBe(1);
+    expect((await capture(false)).captured).toBe(1);
+    expect(store.capture).toHaveBeenCalledTimes(3);
+    expect(store.claimSource).toHaveBeenCalledTimes(4);
+    expect(authorize).toHaveBeenCalledTimes(8);
+    expect(connection.query.mock.calls.map(([sql]) => sql)).toEqual([
+      ...Array.from({ length: 4 }, () => [
+        'SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked',
+        'SELECT pg_advisory_unlock(hashtextextended($1,0)) AS unlocked',
+      ]).flat(),
+    ]);
+  });
+
+  it('captures updates, deletions and purge ledger commits without rowid growth', async () => {
+    insert(1, 'Original');
+    const batches: WhatsAppSourceBatch[] = [];
+    const consume = async (batch: WhatsAppSourceBatch) => {
+      batches.push(batch);
+    };
+    const options = gate();
+    await readWhatsAppSource(directory, consume, options);
+    database.exec("UPDATE messages SET text='Edited' WHERE rowid=1");
+    await readWhatsAppSource(directory, consume, options);
+    expect(batches[1].messages[0].text).toBe('Edited');
+    database.exec(
+      "UPDATE messages SET deleted_at=1 WHERE rowid=1; INSERT INTO message_payload_purges VALUES('purged-chat','purged-id')",
+    );
+    await readWhatsAppSource(directory, consume, options);
+    expect(batches[2].removals).toEqual(
+      expect.arrayContaining([
+        { chatId: 'test-chat@s.whatsapp.net', messageId: 'test-message-1' },
+        { chatId: 'purged-chat', messageId: 'purged-id' },
+      ]),
+    );
+  });
+
+  it('does not checkpoint a writer commit made while consume awaits a WAL snapshot', async () => {
+    database.exec('PRAGMA journal_mode=WAL');
+    insert(1, 'Before concurrent edit');
+    const options = gate();
+    const initial: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(
+      directory,
+      async (batch) => {
+        initial.push(batch);
+        await Promise.resolve();
+        database.exec("UPDATE messages SET text='Concurrent edit' WHERE rowid=1");
+      },
+      options,
+    );
+    expect(initial[0].messages[0].text).toBe('Before concurrent edit');
+    const next: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(
+      directory,
+      async (batch) => {
+        next.push(batch);
+      },
+      options,
+    );
+    expect(next[0].messages[0].text).toBe('Concurrent edit');
+    const consume = jest.fn(async () => {});
+    await readWhatsAppSource(directory, consume, options);
+    expect(consume).not.toHaveBeenCalled();
+  });
+
+  it('replays the full source after a failed consume instead of advancing the version', async () => {
+    insert(1, 'Retry source');
+    const options = gate();
+    await expect(
+      readWhatsAppSource(
+        directory,
+        async () => {
+          throw new Error('Persistence failed');
+        },
+        options,
+      ),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_READ_FAILED' });
+    const consume = jest.fn(async () => {});
+    expect((await readWhatsAppSource(directory, consume, options)).captured).toBe(1);
+    expect(consume).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not advance the version when the final authorization fence fails', async () => {
+    insert(1, 'Authorization source');
+    const options = gate();
+    options.afterRead = async () => {
+      throw new Error('Consent revoked');
+    };
+    await expect(readWhatsAppSource(directory, async () => {}, options)).rejects.toMatchObject({
+      code: 'WHATSAPP_SOURCE_READ_FAILED',
+    });
+    const consume = jest.fn(async () => {});
+    expect((await readWhatsAppSource(directory, consume, gate())).captured).toBe(1);
+  });
+
+  it('does not share unchanged checkpoints between owners/accounts or across cleanup/reopen', async () => {
+    insert(1, 'Scoped source');
+    const consume = jest.fn(async () => {});
+    await readWhatsAppSource(directory, consume, gate('owner-a/account-a'));
+    await readWhatsAppSource(directory, consume, gate('owner-b/account-b'));
+    expect(consume).toHaveBeenCalledTimes(2);
+    closeWhatsAppSourceReaders();
+    await readWhatsAppSource(directory, consume, gate('owner-a/account-a'));
+    expect(consume).toHaveBeenCalledTimes(3);
+  });
+
+  it('reopens an idle reader and performs a full capture after bounded cleanup', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    insert(1, 'Idle source');
+    const consume = jest.fn(async () => {});
+    await readWhatsAppSource(directory, consume, gate());
+    const close = jest.spyOn(DatabaseSync.prototype, 'close');
+    jest.advanceTimersByTime(75000);
+    expect(close).toHaveBeenCalledTimes(1);
+    await readWhatsAppSource(directory, consume, gate());
+    expect(consume).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds retained reader handles and forces a full capture after capacity eviction', async () => {
+    insert(1, 'Bounded source');
+    const consume = jest.fn(async () => {});
+    const close = jest.spyOn(DatabaseSync.prototype, 'close');
+    for (let index = 0; index < 65; index++)
+      await readWhatsAppSource(directory, consume, gate(`account-${index}`));
+    expect(close).toHaveBeenCalledTimes(1);
+    await readWhatsAppSource(directory, consume, gate('account-0'));
+    expect(consume).toHaveBeenCalledTimes(66);
+  });
+
+  it('detects a same-version replacement database with a different inode', async () => {
+    insert(1, 'Original inode');
+    const originalVersion = database.prepare('PRAGMA data_version').get()?.data_version;
+    const selectedDirectory =
+      process.platform === 'win32' ? join(directory, 'selected') : directory;
+    if (process.platform === 'win32') symlinkSync(directory, selectedDirectory, 'junction');
+    await readWhatsAppSource(selectedDirectory, async () => {}, gate());
+    const replacementDirectory = mkdtempSync(join(directory, 'replacement-'));
+    const replacementPath = join(replacementDirectory, 'wacli.db');
+    const replacement = new DatabaseSync(replacementPath);
+    try {
+      replacement.exec(
+        database.prepare("SELECT sql FROM sqlite_schema WHERE name='messages'").get()
+          ?.sql as string,
+      );
+      replacement.exec('CREATE TABLE message_payload_purges (chat_jid TEXT, msg_id TEXT)');
+      replacement.exec(
+        "INSERT INTO messages(rowid,chat_jid,msg_id,ts,from_me,text) VALUES(1,'replacement-chat','replacement-message',1,0,'Replacement inode')",
+      );
+      expect(replacement.prepare('PRAGMA data_version').get()?.data_version).toBe(originalVersion);
+    } finally {
+      replacement.close();
+    }
+    if (process.platform === 'win32') {
+      // Windows forbids renaming an open SQLite file; switch the real directory junction instead.
+      rmSync(selectedDirectory, { recursive: true });
+      symlinkSync(replacementDirectory, selectedDirectory, 'junction');
+    } else {
+      renameSync(join(directory, 'wacli.db'), join(directory, 'previous.db'));
+      renameSync(replacementPath, join(directory, 'wacli.db'));
+    }
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(
+      selectedDirectory,
+      async (batch) => {
+        batches.push(batch);
+      },
+      gate(),
+    );
+    expect(batches[0].messages[0].text).toBe('Replacement inode');
+  });
+
+  it('traverses more than two pages without imposing a source total cap', async () => {
+    for (let id = 1; id <= 501; id++) insert(id, `Synthetic source ${id}`);
+    const batches: WhatsAppSourceBatch[] = [];
+    const result = await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(result).toEqual({ captured: 501, reconciled: 0, sourceCursor: 501 });
+    expect(batches.map((batch) => batch.messages.length)).toEqual([250, 250, 1]);
+    expect(batches[0].messages[0]).toMatchObject({
+      id: 'test-message-1',
+      text: 'Synthetic source 1',
+      fromMe: true,
+      chatTitle: 'Test chat',
+    });
+    expect(database.prepare('SELECT COUNT(*) AS count FROM messages').get()?.count).toBe(501);
+  });
+
+  it('reads both inbound and phone-originated outbound messages and retains real audio metadata', async () => {
+    insert(1, 'Phone reply');
+    insert(2, null, 'audio');
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches[0].messages[0].fromMe).toBe(true);
+    expect(batches[0].messages[1]).toMatchObject({
+      fromMe: false,
+      media: { type: 'audio', mimeType: 'audio/ogg' },
+    });
+    expect(batches[0].messages[1].text).toBeUndefined();
+    expect(batches[0].messages[1]).not.toHaveProperty('transcript');
+  });
+
+  it.each([
+    'https://example.test/article?item=1&lang=en#section',
+    'http://example.test/article',
+    'https://user:password@example.test/article',
+    'https://',
+    'https://example.test:invalid/article',
+    'javascript:alert(1)',
+    'data:image/png;base64,AAAA',
+  ])('retains URL-like source text %j without inventing preview metadata', async (text) => {
+    insert(1, text);
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches[0].messages[0]).toEqual({
+      id: 'test-message-1',
+      chatId: 'test-chat@s.whatsapp.net',
+      chatTitle: 'Test chat',
+      senderId: 'test-sender@s.whatsapp.net',
+      timestamp: new Date(1791252001 * 1000).toISOString(),
+      fromMe: true,
+      text,
+    });
+  });
+
+  it('keeps attachment metadata separate from URLs in its caption', async () => {
+    const caption = 'Synthetic attachment https://example.test/article';
+    insert(1, null, 'image');
+    database
+      .prepare('UPDATE messages SET media_caption=?,filename=?,mime_type=? WHERE rowid=1')
+      .run(caption, 'synthetic-photo.jpg', 'image/jpeg');
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches[0].messages[0]).toEqual({
+      id: 'test-message-1',
+      chatId: 'test-chat@s.whatsapp.net',
+      chatTitle: 'Test chat',
+      senderId: 'test-sender@s.whatsapp.net',
+      timestamp: new Date(1791252001 * 1000).toISOString(),
+      fromMe: true,
+      media: {
+        type: 'image',
+        caption,
+        filename: 'synthetic-photo.jpg',
+        mimeType: 'image/jpeg',
+      },
+    });
+  });
+
+  it('rereads replaced and removed source URLs without retaining a previous preview', async () => {
+    insert(1, 'https://example.test/original');
+    const batches: WhatsAppSourceBatch[] = [];
+    const consume = async (batch: WhatsAppSourceBatch) => {
+      batches.push(batch);
+    };
+    await readWhatsAppSource(directory, consume);
+    database
+      .prepare('UPDATE messages SET text=?,display_text=? WHERE rowid=1')
+      .run('https://example.test/replaced', 'https://example.test/display');
+    await readWhatsAppSource(directory, consume);
+    database
+      .prepare('UPDATE messages SET text=?,display_text=NULL WHERE rowid=1')
+      .run('Synthetic source with URL removed');
+    await readWhatsAppSource(directory, consume);
+    expect(batches.map((batch) => batch.messages[0].text)).toEqual([
+      'https://example.test/original',
+      'https://example.test/display',
+      'Synthetic source with URL removed',
+    ]);
+    expect(batches[1].messages[0]).toEqual({
+      ...batches[0].messages[0],
+      text: 'https://example.test/display',
+    });
+    expect(batches[2].messages[0]).toEqual({
+      ...batches[0].messages[0],
+      text: 'Synthetic source with URL removed',
+    });
+  });
+
+  it('reconciles deleted and purged keys before retained content and rereads edits', async () => {
+    insert(1, 'Retained');
+    insert(2, 'Removed');
+    database.exec(
+      "UPDATE messages SET deleted_at=1791252099 WHERE rowid=2; INSERT INTO message_payload_purges VALUES('gone-chat','gone-id');",
+    );
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches[0].messages).toEqual([]);
+    expect(batches[0].removals).toEqual(
+      expect.arrayContaining([
+        { chatId: 'test-chat@s.whatsapp.net', messageId: 'test-message-2' },
+        { chatId: 'gone-chat', messageId: 'gone-id' },
+      ]),
+    );
+    expect(batches[1].messages).toHaveLength(1);
+    database.exec("UPDATE messages SET text='Edited' WHERE rowid=1");
+    const edited: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      edited.push(batch);
+    });
+    expect(edited[1].messages[0].text).toBe('Edited');
+  });
+
+  it('rejects old schemas before importing any content instead of inventing deletion coverage', async () => {
+    database.exec(
+      'DROP TABLE messages; CREATE TABLE messages(rowid INTEGER PRIMARY KEY, text TEXT);',
+    );
+    let consumed = false;
+    await expect(
+      readWhatsAppSource(directory, async () => {
+        consumed = true;
+      }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED' });
+    expect(consumed).toBe(false);
+  });
+
+  it('rejects missing required source content without a made-up message', async () => {
+    insert(1, null);
+    await expect(readWhatsAppSource(directory, async () => {})).rejects.toMatchObject({
+      code: 'WHATSAPP_SOURCE_CONTENT_MISSING',
+    });
+  });
+  it('preserves authoritative display-only location/contact content and display precedence', async () => {
+    insert(1, null);
+    insert(2, 'Raw wire text');
+    database.exec(
+      "UPDATE messages SET display_text='geo:3.1,101.6' WHERE rowid=1; UPDATE messages SET display_text='BEGIN:VCARD\\nFN:Synthetic Contact\\nEND:VCARD' WHERE rowid=2",
+    );
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches[0].messages[0].text).toBe('geo:3.1,101.6');
+    expect(batches[0].messages[1].text).toBe('BEGIN:VCARD\\nFN:Synthetic Contact\\nEND:VCARD');
+    expect(batches[0].messages[1]).not.toHaveProperty('transcript');
+  });
+  it.each([null, ''])(
+    'rejects empty text and display_text=%j rather than synthesizing visible content',
+    async (display) => {
+      insert(1, '');
+      database.prepare('UPDATE messages SET display_text=? WHERE rowid=1').run(display);
+      await expect(readWhatsAppSource(directory, async () => {})).rejects.toMatchObject({
+        code: 'WHATSAPP_SOURCE_CONTENT_MISSING',
+      });
+    },
+  );
+  it('requires display_text before importing any rows', async () => {
+    database.exec('ALTER TABLE messages DROP COLUMN display_text');
+    let consumed = false;
+    await expect(
+      readWhatsAppSource(directory, async () => {
+        consumed = true;
+      }),
+    ).rejects.toMatchObject({
+      code: 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
+    });
+    expect(consumed).toBe(false);
+  });
+  it('does not substitute raw text for an explicitly empty official display value', async () => {
+    insert(1, 'Raw text not selected by the official visible-content query');
+    database.exec("UPDATE messages SET display_text='' WHERE rowid=1");
+    await expect(readWhatsAppSource(directory, async () => {})).rejects.toMatchObject({
+      code: 'WHATSAPP_SOURCE_CONTENT_MISSING',
+    });
+  });
+
+  it('propagates persistence failures and does not report a completed import', async () => {
+    insert(1, 'Test');
+    await expect(
+      readWhatsAppSource(directory, async () => {
+        throw new Error('persistence failed');
+      }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_READ_FAILED' });
+  });
+
+  it('does not create a database for a missing source', async () => {
+    await expect(
+      readWhatsAppSource(join(directory, 'absent'), async () => {}),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_UNAVAILABLE' });
+  });
+
+  it('reads only present optional sender, reply and forwarded columns from the real source', async () => {
+    database.exec(`ALTER TABLE messages ADD COLUMN sender_name TEXT;
+      ALTER TABLE messages ADD COLUMN quoted_msg_id TEXT;
+      ALTER TABLE messages ADD COLUMN quoted_sender_jid TEXT;
+      ALTER TABLE messages ADD COLUMN is_forwarded INTEGER;`);
+    database
+      .prepare(
+        `INSERT INTO messages(rowid,chat_jid,msg_id,sender_jid,ts,from_me,text,
+      sender_name,quoted_msg_id,quoted_sender_jid,is_forwarded) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        1,
+        '120363001001@g.us',
+        'reply',
+        '60111111111@s.whatsapp.net',
+        1791252000,
+        0,
+        'Synthetic reply',
+        'Synthetic sender',
+        'original',
+        '90222222222@lid',
+        1,
+      );
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches[0].messages[0]).toMatchObject({
+      senderName: 'Synthetic sender',
+      replyTo: { messageId: 'original', senderId: '90222222222@lid' },
+      forwarded: true,
+    });
+  });
+
+  it('retains explicit false forwarding but omits absent sender and quoted metadata', async () => {
+    insert(1, 'Synthetic legacy message');
+    const legacy: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      legacy.push(batch);
+    });
+    expect(legacy[0].messages[0]).not.toHaveProperty('senderName');
+    expect(legacy[0].messages[0]).not.toHaveProperty('replyTo');
+    expect(legacy[0].messages[0]).not.toHaveProperty('forwarded');
+    database.exec(`ALTER TABLE messages ADD COLUMN is_forwarded INTEGER;
+      ALTER TABLE messages ADD COLUMN sender_name TEXT;
+      ALTER TABLE messages ADD COLUMN quoted_sender_jid TEXT;
+      UPDATE messages SET is_forwarded=0,sender_name='  ',quoted_sender_jid='60111111111@s.whatsapp.net';`);
+    const batches: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      batches.push(batch);
+    });
+    expect(batches[0].messages[0]).toHaveProperty('forwarded', false);
+    expect(batches[0].messages[0]).not.toHaveProperty('replyTo');
+    expect(batches[0].messages[0]).not.toHaveProperty('senderName');
+    database.exec('UPDATE messages SET is_forwarded=NULL');
+    const absent: WhatsAppSourceBatch[] = [];
+    await readWhatsAppSource(directory, async (batch) => {
+      absent.push(batch);
+    });
+    expect(absent[0].messages[0]).not.toHaveProperty('forwarded');
+  });
+
+  it('rejects invalid forwarding metadata instead of classifying it as false', async () => {
+    insert(1, 'Synthetic source');
+    database.exec(
+      'ALTER TABLE messages ADD COLUMN is_forwarded INTEGER; UPDATE messages SET is_forwarded=2',
+    );
+    await expect(readWhatsAppSource(directory, async () => {})).rejects.toMatchObject({
+      code: 'WHATSAPP_SOURCE_ROW_INVALID',
+    });
+  });
+});

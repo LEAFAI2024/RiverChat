@@ -1,0 +1,404 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { isAxiosError } from 'axios';
+import { Menu, RefreshCw, Settings2, X } from 'lucide-react';
+import {
+  Alert,
+  Button,
+  Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  TooltipAnchor,
+} from '@librechat/client';
+import type { WhatsAppAccount, WhatsAppChat } from 'librechat-data-provider';
+import {
+  useWhatsAppAccounts,
+  useWhatsAppSession,
+  useWhatsAppSync,
+} from '~/data-provider/Leaf/whatsapp';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { useWhatsAppConnection } from '~/data-provider/Leaf/whatsappConnection';
+import { parseContactChatLink, useContactChat } from '~/data-provider/Leaf/contactChat';
+import useLocalize from '~/hooks/useLocalize';
+import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import Conversation from './Conversation';
+import Settings from './Settings';
+import Status from './Status';
+import Chats from './Chats';
+
+// Keyed by account so pending requests and feedback cannot follow an account switch.
+function AccountActions({
+  userId,
+  account,
+  showSettings,
+  toggleSettings,
+}: {
+  userId: string;
+  account: WhatsAppAccount;
+  showSettings: boolean;
+  toggleSettings: () => void;
+}) {
+  const localize = useLocalize();
+  const sync = useWhatsAppSync(userId, account.id);
+  const autoSyncStarted = useRef(false);
+  const [feedbackDismissed, setFeedbackDismissed] = useState(false);
+  const { mutate } = sync;
+  useEffect(() => {
+    // Start after effect replay so the mutation observer remains subscribed.
+    let disposed = false;
+    void Promise.resolve().then(() => {
+      if (disposed || autoSyncStarted.current) return;
+      autoSyncStarted.current = true;
+      mutate();
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [mutate]);
+  useEffect(() => {
+    if (sync.isLoading || sync.error || !sync.isSuccess || !sync.data) return;
+    const timer = window.setTimeout(() => setFeedbackDismissed(true), 3000);
+    return () => window.clearTimeout(timer);
+  }, [sync.isLoading, sync.error, sync.isSuccess, sync.data]);
+  const startSync = () => {
+    if (sync.isLoading) return;
+    setFeedbackDismissed(false);
+    sync.mutate();
+  };
+  return (
+    <>
+      {sync.isLoading && (
+        <RefreshCw aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+      )}
+      <TooltipAnchor
+        description={localize('com_ui_whatsapp_settings')}
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8 shrink-0"
+            aria-label={localize('com_ui_whatsapp_settings')}
+            aria-expanded={showSettings}
+            onClick={toggleSettings}
+          >
+            <Settings2 aria-hidden="true" className="size-4" />
+          </Button>
+        }
+      />
+      {sync.isLoading && (
+        <p role="status" className="sr-only">
+          {localize('com_ui_whatsapp_syncing')}
+        </p>
+      )}
+      {!sync.isLoading && !feedbackDismissed && (sync.error || (sync.isSuccess && sync.data)) && (
+        // Feedback floats below the toolbar; it never consumes inbox or composer height.
+        <div className="absolute inset-x-4 top-full z-20 mt-2 sm:left-auto sm:w-80">
+          <Alert
+            variant={sync.error ? 'error' : 'success'}
+            role={sync.error ? 'presentation' : 'status'}
+            className="pr-12 shadow-md"
+          >
+            <Button
+              variant="ghost"
+              size="icon"
+              className="absolute right-1 top-1"
+              aria-label={localize('com_ui_close')}
+              onClick={() => setFeedbackDismissed(true)}
+            >
+              <X aria-hidden="true" className="size-4" />
+            </Button>
+            {sync.error ? (
+              <Status error={sync.error} retry={startSync} />
+            ) : (
+              sync.data &&
+              localize('com_ui_whatsapp_sync_result', {
+                captured: sync.data.captured,
+                reconciled: sync.data.reconciled,
+              })
+            )}
+          </Alert>
+        </div>
+      )}
+    </>
+  );
+}
+
+function Inbox({
+  userId,
+  account,
+  mediaEnabled,
+  requestedChatId,
+  clearContactLink,
+}: {
+  userId: string;
+  account: WhatsAppAccount;
+  mediaEnabled: boolean;
+  requestedChatId?: string;
+  clearContactLink: () => void;
+}) {
+  const localize = useLocalize();
+  const [selectedChat, setChat] = useState<WhatsAppChat>();
+  const contactChat = useContactChat(userId, account.id, requestedChatId);
+  const chat = requestedChatId ? contactChat.data : selectedChat;
+  const navigate = useNavigate();
+  const missingChat =
+    isAxiosError<{ error_code?: string }>(contactChat.error) &&
+    contactChat.error.response?.data?.error_code === 'WHATSAPP_CHAT_NOT_FOUND';
+  const connection = useWhatsAppConnection(userId, account.id);
+  const live =
+    connection.active &&
+    !connection.isError &&
+    connection.data?.verifiedConnected === true &&
+    connection.data.desiredRunning === true;
+  const connectionFailure = connection.isError && (
+    <Alert variant="error" role="alert" className="shrink-0">
+      <p>{localize('com_ui_whatsapp_error')}</p>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={connection.isFetching}
+        onClick={() => void connection.refetch()}
+      >
+        {localize('com_ui_whatsapp_retry')}
+      </Button>
+    </Alert>
+  );
+  return (
+    <>
+      <div className="contents">
+        <div
+          className={`${chat || requestedChatId ? 'hidden md:flex' : 'flex'} min-h-0 min-w-0 flex-col overflow-hidden md:col-start-1 md:row-span-2 md:row-start-1 md:border-r md:border-border-light`}
+        >
+          <h1 className="hidden shrink-0 px-3 py-2 text-sm font-semibold md:block">
+            {localize('com_ui_whatsapp_title')}
+          </h1>
+          {!chat && connectionFailure}
+          <Chats
+            userId={userId}
+            accountId={account.id}
+            selectedId={chat?.id}
+            select={(selectedChat) => {
+              clearContactLink();
+              setChat(selectedChat);
+            }}
+            filterChanged={() => {
+              clearContactLink();
+              setChat(undefined);
+            }}
+            live={live}
+          />
+        </div>
+        <div
+          className={`${chat || requestedChatId ? 'flex' : 'hidden md:flex'} min-h-0 min-w-0 flex-col overflow-hidden md:col-start-2 md:row-start-2`}
+        >
+          {chat && connectionFailure}
+          {chat && (
+            <div className="min-h-0 flex-1">
+              <Conversation
+                key={chat.id}
+                userId={userId}
+                accountId={account.id}
+                chat={chat}
+                mediaEnabled={mediaEnabled}
+                transcriptionEnabled={account.settings.voiceTranscriptionEnabled}
+                live={live}
+                back={() => {
+                  clearContactLink();
+                  setChat(undefined);
+                }}
+              />
+            </div>
+          )}
+          {!chat && requestedChatId && (
+            <div className="p-4">
+              {contactChat.isFetching && (
+                <p role="status">{localize('com_ui_contacts_opening_whatsapp')}</p>
+              )}
+              {missingChat ? (
+                <p role="status">{localize('com_ui_contacts_no_conversation')}</p>
+              ) : (
+                <Status error={contactChat.error} retry={() => void contactChat.refetch()} />
+              )}
+              <Button variant="outline" className="mt-3" onClick={() => navigate('/contacts')}>
+                {localize('com_ui_contacts_return')}
+              </Button>
+            </div>
+          )}
+          {!chat && !requestedChatId && (
+            <p className="p-6 text-sm text-text-secondary">
+              {localize('com_ui_whatsapp_select_chat')}
+            </p>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}
+
+function AccountWorkspace({ userId }: { userId: string }) {
+  const localize = useLocalize();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const contactLink = useMemo(() => parseContactChatLink(location.search), [location.search]);
+  const accounts = useWhatsAppAccounts(userId);
+  const preferenceKey = `leaf-whatsapp-account:${userId}`;
+  const [preferenceError, setPreferenceError] = useState<Error>();
+  const [accountId, setAccountId] = useState('');
+  const [showSettings, setShowSettings] = useState(false);
+  const { setSidebarOpen } = useSidebarToggle();
+  useEffect(() => {
+    if (!accounts.active || !accounts.data || accounts.isError) return;
+    if (contactLink !== undefined) {
+      if (contactLink && accounts.data.accounts.some((item) => item.id === contactLink.accountId))
+        setAccountId(contactLink.accountId);
+      else setAccountId('');
+      return;
+    }
+    if (accountId) return;
+    if (accounts.data.preferredAccountId) {
+      setAccountId(accounts.data.preferredAccountId);
+      return;
+    }
+    try {
+      const remembered = sessionStorage.getItem(preferenceKey);
+      const owned = accounts.data.accounts;
+      const candidate = owned.find((account) => account.id === remembered);
+      if (candidate) setAccountId(candidate.id);
+      else if (owned.length === 1) setAccountId(owned[0].id);
+    } catch (error) {
+      setPreferenceError(error instanceof Error ? error : new Error(String(error)));
+    }
+  }, [accountId, accounts.active, accounts.data, accounts.isError, preferenceKey, contactLink]);
+  // A remembered ID is only a preference, never authorization to sync an account.
+  // Resolve a URL contact synchronously: effects run after a DOM commit and
+  // must not expose a previously selected account during that transition.
+  const effectiveAccountId = contactLink === undefined ? accountId : contactLink?.accountId;
+  const selected =
+    accounts.active && !accounts.isError
+      ? accounts.data?.accounts.find((account) => account.id === effectiveAccountId)
+      : undefined;
+  return (
+    <main
+      className={`h-full min-w-0 flex-1 overflow-hidden bg-surface-primary text-text-primary ${selected && !showSettings ? 'grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]' : 'flex flex-col'}`}
+    >
+      <header
+        className={`relative flex min-w-0 shrink-0 items-center gap-2 border-b border-border-light px-3 py-1 ${selected && !showSettings ? 'md:col-start-2' : ''}`}
+      >
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-8 md:hidden"
+          aria-label={localize('com_ui_whatsapp_navigation')}
+          onClick={() => setSidebarOpen(true)}
+        >
+          <Menu aria-hidden="true" className="size-5" />
+        </Button>
+        {(!selected || showSettings) && (
+          <h1 className="mr-auto text-sm font-semibold">{localize('com_ui_whatsapp_title')}</h1>
+        )}
+        {selected && !showSettings && (
+          <span className="mr-auto text-sm font-semibold md:hidden">
+            {localize('com_ui_whatsapp_title')}
+          </span>
+        )}
+        {accounts.data && accounts.data.accounts.length > 0 && (
+          <div className="ml-auto flex min-w-0 items-center gap-1">
+            <Label htmlFor="whatsapp-account" className="sr-only">
+              {localize('com_ui_whatsapp_account')}
+            </Label>
+            <Select
+              value={selected?.id ?? ''}
+              onValueChange={(value) => {
+                if (location.search) navigate('/whatsapp', { replace: true });
+                setAccountId(value);
+                setShowSettings(false);
+                try {
+                  sessionStorage.setItem(preferenceKey, value);
+                  setPreferenceError(undefined);
+                } catch (error) {
+                  setPreferenceError(error instanceof Error ? error : new Error(String(error)));
+                }
+              }}
+            >
+              <SelectTrigger
+                id="whatsapp-account"
+                className="h-8 w-44 min-w-0 sm:w-48 [&>span]:truncate"
+              >
+                <SelectValue placeholder={localize('com_ui_whatsapp_select_account')} />
+              </SelectTrigger>
+              <SelectContent>
+                {accounts.data.accounts.map((account) => (
+                  <SelectItem key={account.id} value={account.id}>
+                    {account.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {selected && (
+              <AccountActions
+                key={selected.id}
+                userId={userId}
+                account={selected}
+                showSettings={showSettings}
+                toggleSettings={() => setShowSettings(!showSettings)}
+              />
+            )}
+          </div>
+        )}
+      </header>
+      {preferenceError && <Status error={preferenceError} />}
+      {!accounts.active && (
+        <p role="alert" className="p-4">
+          {localize('com_ui_leaf_session_locked')}
+        </p>
+      )}
+      {accounts.active && (
+        <Status
+          loading={accounts.isFetching && !accounts.data}
+          error={accounts.error}
+          retry={() => void accounts.refetch()}
+        />
+      )}
+      {accounts.data?.accounts.length === 0 && !accounts.isError && (
+        <p role="status" className="p-6 text-text-secondary">
+          {localize('com_ui_whatsapp_no_account')}
+        </p>
+      )}
+      {accounts.data && accounts.data.accounts.length > 0 && !selected && (
+        <p className="p-6 text-text-secondary">{localize('com_ui_whatsapp_select_account')}</p>
+      )}
+      {selected && showSettings && (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <Settings
+            key={`${selected.id}:${selected.revision}`}
+            userId={userId}
+            account={selected}
+            reload={() => void accounts.refetch()}
+          />
+        </div>
+      )}
+      {selected && !showSettings && (
+        <Inbox
+          key={selected.id}
+          userId={userId}
+          account={selected}
+          mediaEnabled={accounts.data?.capabilities.mediaRetrieval === true}
+          requestedChatId={contactLink?.accountId === selected.id ? contactLink.chatId : undefined}
+          clearContactLink={() => {
+            if (location.search) navigate('/whatsapp', { replace: true });
+          }}
+        />
+      )}
+    </main>
+  );
+}
+
+export default function WhatsAppWorkspace() {
+  const { user, isAuthenticated } = useAuthContext();
+  const { session } = useWhatsAppSession(user?.id ?? '');
+  if (!isAuthenticated || user?.provider !== 'leaf') return <Navigate to="/c/new" replace />;
+  return <AccountWorkspace key={`${user.id}:${session.generation}`} userId={user.id} />;
+}

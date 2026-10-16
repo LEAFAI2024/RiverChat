@@ -52,7 +52,8 @@ class InventoryPool implements PostgresPool {
           const table = text.match(/FROM leaf_whatsapp\.([a-z_]+)/)?.[1];
           const scopedAccountId = values?.[2];
           const isOrphan = scopedAccountId === this.orphanedScope?.account_id;
-          const recordCount = isOrphan ? (table === 'messages' ? '2' : '0') : '3';
+          let recordCount = '3';
+          if (isOrphan) recordCount = table === 'messages' ? '2' : '0';
           return { rows: [{ record_count: recordCount }], rowCount: 1 } as PostgresQueryResult<Row>;
         }
         return { rows: [], rowCount: 0 } as PostgresQueryResult<Row>;

@@ -1,0 +1,128 @@
+import { z } from 'zod';
+import { Router } from 'express';
+import type { RequestHandler } from 'express';
+import type { PoolClient } from 'pg';
+import type { WhatsAppConnections } from './connection';
+import type { WhatsAppSendHttpOptions } from './sendHttp';
+import type { WhatsAppSendProviderConfig } from './sendProvider';
+import { WhatsAppMedia, whatsappMediaKeySchema } from './media';
+import { FoundationError } from '../foundation/types';
+
+export interface WhatsAppMediaHttpOptions extends Omit<
+  WhatsAppSendHttpOptions,
+  'provider' | 'assertReady'
+> {
+  config: WhatsAppSendProviderConfig;
+  withMediaDownload?: WhatsAppConnections['withMediaDownload'];
+}
+
+function statusFor(code: string): number {
+  if (code === 'SESSION_INVALID') return 401;
+  if (['WHATSAPP_ACCOUNT_NOT_FOUND', 'WHATSAPP_MESSAGE_NOT_FOUND'].includes(code)) return 404;
+  if (['WHATSAPP_MEDIA_INPUT_INVALID', 'WHATSAPP_MEDIA_TYPE_UNSUPPORTED'].includes(code))
+    return 400;
+  if (code === 'WHATSAPP_MEDIA_RECEIVER_RUNNING') return 409;
+  return 503;
+}
+
+export function createWhatsAppMediaRouter(options: WhatsAppMediaHttpOptions): Router {
+  const router = Router();
+  const service = new WhatsAppMedia(options.pool, options.config);
+  const handle: RequestHandler = async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.method === 'POST' && req.get('origin') !== options.publicOrigin) {
+      res.status(403).json({ success: false, error_code: 'ORIGIN_REJECTED', write_allowed: false });
+      return;
+    }
+    const controller = new AbortController();
+    const abortIfDisconnected = () => {
+      if (!res.writableFinished) controller.abort();
+    };
+    res.once('close', abortIfDisconnected);
+    try {
+      controller.signal.throwIfAborted();
+      const owner = await options.context(req);
+      if (!z.string().uuid().safeParse(req.params.accountId).success)
+        throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      const binding = await options.resolveBinding(owner, req.params.accountId);
+      if (
+        binding.tenantId !== owner.tenantId ||
+        binding.riverUserId !== owner.riverUserId ||
+        binding.accountId !== req.params.accountId
+      )
+        throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      if (
+        req.method === 'POST' &&
+        req.body !== undefined &&
+        !z.object({}).strict().safeParse(req.body).success
+      )
+        throw new FoundationError('WHATSAPP_MEDIA_INPUT_INVALID');
+      const key = whatsappMediaKeySchema.safeParse({
+        chatId: req.params.chatId,
+        messageId: req.params.messageId,
+      });
+      if (!key.success) throw new FoundationError('WHATSAPP_MEDIA_INPUT_INVALID');
+      const authorize = async (client: PoolClient) => {
+        const current = await options.context(req, client);
+        if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
+          throw new FoundationError('SESSION_INVALID');
+        const active = await options.resolveBinding(current, binding.accountId, client);
+        if (
+          active.tenantId !== binding.tenantId ||
+          active.riverUserId !== binding.riverUserId ||
+          active.accountId !== binding.accountId ||
+          active.storePath !== binding.storePath
+        )
+          throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        if (req.method === 'POST') await options.authorizeWrite(req, owner, client);
+      };
+      const download = async () => {
+        const retrieve = () =>
+          service.retrieve(binding, key.data, authorize, true, controller.signal);
+        // Gate before any uncached request can acquire the store lock. Cached
+        // reads above never pause reception or launch a provider process.
+        if (options.withMediaDownload)
+          return options.withMediaDownload(binding, authorize, retrieve);
+        return retrieve();
+      };
+      const media = await service
+        .retrieve(binding, key.data, authorize, false, controller.signal)
+        .catch((error) => {
+          if (
+            req.method !== 'POST' ||
+            !(error instanceof FoundationError) ||
+            error.code !== 'WHATSAPP_MEDIA_NOT_DOWNLOADED'
+          )
+            throw error;
+          return download();
+        });
+      if (controller.signal.aborted) return;
+      if (req.method === 'POST') {
+        res.json({ available: true });
+        return;
+      }
+      res.setHeader('Content-Type', media.mime);
+      // Never execute document content in the application's origin.
+      res.setHeader(
+        'Content-Disposition',
+        media.mime.startsWith('application/') || media.mime.startsWith('text/')
+          ? 'attachment'
+          : 'inline',
+      );
+      res.setHeader('Content-Length', String(media.bytes.length));
+      res.end(media.bytes);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const code = error instanceof FoundationError ? error.code : 'WHATSAPP_MEDIA_REQUEST_FAILED';
+      options.reportFailure(code);
+      res.status(statusFor(code)).json({ success: false, error_code: code, write_allowed: false });
+    } finally {
+      res.off('close', abortIfDisconnected);
+    }
+  };
+  const path = '/accounts/:accountId/chats/:chatId/messages/:messageId/media';
+  router.get(path, options.requireAuth, handle);
+  router.post(path, options.requireAuth, handle);
+  return router;
+}

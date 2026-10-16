@@ -1,0 +1,469 @@
+import express from 'express';
+import request from 'supertest';
+import { Pool } from 'pg';
+import type { PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { WhatsAppBinding } from './types';
+import { FoundationError } from '../foundation/types';
+import { createWhatsAppRouter } from './http';
+import { WhatsAppStore } from './store';
+
+const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
+
+// Real PostgreSQL + SQLite + HTTP boundary; authentication here is an explicit
+// synthetic test adapter, not proof of the native production login/session.
+integration('personal WhatsApp HTTP ownership and capture integration', () => {
+  const pool = new Pool({
+    host: '127.0.0.1',
+    port: 55439,
+    database: 'leaf_foundation_test',
+    user: 'leaf_test',
+    password: 'isolated_local_test_only',
+    max: 6,
+    connectionTimeoutMillis: 3000,
+  });
+  const tenantId = `whatsapp-http-${randomUUID()}`;
+  const origin = 'http://localhost:33090';
+  let directory: string;
+  let source: DatabaseSync;
+  let binding: WhatsAppBinding;
+  let app: express.Express;
+  let revoked = false;
+  let quarantined = false;
+  const reported: string[] = [];
+  const owned: WhatsAppBinding[] = [];
+  let rejectNextBatchAfterChecks = 0;
+  let writeChecks = 0;
+  const route = (suffix = '') => `/whatsapp/accounts/${binding.accountId}${suffix}`;
+  const auth = <T extends request.Test>(test: T, user = 'synthetic-owner'): T =>
+    test.set('x-test-user', user).set('origin', origin) as T;
+
+  beforeAll(async () => {
+    const actual = (await pool.query('SELECT current_database() AS database')).rows[0].database;
+    if (actual !== 'leaf_foundation_test') throw new Error('TEST_DATABASE_MISMATCH');
+    directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-http-'));
+    source = new DatabaseSync(join(directory, 'wacli.db'));
+    source.exec(`CREATE TABLE messages (
+      rowid INTEGER PRIMARY KEY, chat_jid TEXT, msg_id TEXT, chat_name TEXT,
+      sender_jid TEXT, ts INTEGER, from_me INTEGER, text TEXT, media_type TEXT,
+      media_caption TEXT, filename TEXT, mime_type TEXT, deleted_at INTEGER, display_text TEXT);
+      CREATE TABLE message_payload_purges (chat_jid TEXT, msg_id TEXT);`);
+    const insert = source.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    for (let i = 1; i <= 121; i++)
+      insert.run(
+        i,
+        'synthetic-chat',
+        `m-${i}`,
+        'Synthetic chat',
+        'synthetic-sender',
+        1791252000 + i,
+        i % 2,
+        `Synthetic message ${i}`,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+      );
+    binding = {
+      tenantId,
+      riverUserId: 'synthetic-owner',
+      accountId: randomUUID(),
+      label: 'Synthetic personal account',
+      storePath: directory,
+      timeZone: 'Asia/Singapore',
+    };
+    owned.push(binding);
+    app = createApp([binding]);
+  });
+  function createApp(
+    bindings: WhatsAppBinding[],
+    routePool: Pool = pool,
+    afterFinalContext?: (client: PoolClient) => void,
+  ) {
+    const instance = express();
+    instance.use(express.json());
+    instance.use(
+      '/whatsapp',
+      createWhatsAppRouter({
+        pool: routePool,
+        bindings: JSON.stringify(bindings),
+        publicOrigin: origin,
+        requireAuth(req, res, next) {
+          if (!req.get('x-test-user')) {
+            res.status(401).end();
+            return;
+          }
+          next();
+        },
+        async context(req, client) {
+          if (revoked) throw new FoundationError('SESSION_INVALID');
+          await (client ?? routePool).query('SELECT 1');
+          if (client) afterFinalContext?.(client);
+          return { tenantId, riverUserId: req.get('x-test-user')! };
+        },
+        async authorizeWrite(req, owner, client) {
+          await client.query('SELECT 1');
+          writeChecks++;
+          if (rejectNextBatchAfterChecks > 0 && writeChecks > rejectNextBatchAfterChecks)
+            revoked = true;
+          if (revoked || req.get('x-test-user') !== owner.riverUserId)
+            throw new FoundationError('SESSION_INVALID');
+        },
+        async assertLegacySourceWritable(_req, owner, accountId) {
+          if (
+            quarantined &&
+            owner.tenantId === tenantId &&
+            owner.riverUserId === binding.riverUserId &&
+            accountId === binding.accountId
+          )
+            throw new FoundationError('WHATSAPP_ACCOUNT_QUARANTINED');
+        },
+        reportFailure(code) {
+          reported.push(code);
+        },
+      }),
+    );
+    return instance;
+  }
+  afterAll(async () => {
+    try {
+      for (const account of owned)
+        await pool.query(
+          'DELETE FROM leaf_whatsapp.accounts WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
+          [tenantId, account.riverUserId, account.accountId],
+        );
+    } finally {
+      await pool.end();
+      source?.close();
+      if (directory) rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('requires authentication, hides accounts from another user, and does not publish local paths', async () => {
+    await request(app).get('/whatsapp/accounts').expect(401);
+    const other = await auth(request(app).get('/whatsapp/accounts'), 'synthetic-other').expect(200);
+    expect(other.body.accounts).toEqual([]);
+    const owned = await auth(request(app).get('/whatsapp/accounts')).expect(200);
+    expect(owned.body.accounts).toHaveLength(1);
+    expect(owned.body.capabilities).toEqual({
+      autoReply: false,
+      dailySummary: false,
+      mediaRetrieval: false,
+      manualSend: false,
+    });
+    expect(JSON.stringify(owned.body)).not.toContain(directory);
+    for (const suffix of ['/chats', '/chats/synthetic-chat/messages']) {
+      const forbidden = await auth(request(app).get(route(suffix)), 'synthetic-other').expect(404);
+      expect(forbidden.body.error_code).toBe('WHATSAPP_ACCOUNT_NOT_FOUND');
+    }
+    await auth(request(app).post(route('/sync')), 'synthetic-other')
+      .send({})
+      .expect(404);
+  });
+
+  test('rejects CSRF origins and forged owner/source inputs before capture', async () => {
+    await auth(request(app).post(route('/sync')))
+      .set('origin', 'https://other.invalid')
+      .send({})
+      .expect(403);
+    const forged = await auth(request(app).post(route('/sync')))
+      .send({ riverUserId: 'synthetic-other', storePath: directory })
+      .expect(400);
+    expect(forged.body.error_code).toBe('WHATSAPP_SYNC_INPUT_INVALID');
+    const chats = await auth(request(app).get(route('/chats'))).expect(200);
+    expect(chats.body.items).toEqual([]);
+  });
+
+  test('quarantined legacy account remains readable but cannot sync into the legacy source store', async () => {
+    quarantined = true;
+    try {
+      const rejected = await auth(request(app).post(route('/sync')))
+        .send({})
+        .expect(423);
+      expect(rejected.body).toMatchObject({
+        error_code: 'WHATSAPP_ACCOUNT_QUARANTINED',
+        write_allowed: false,
+      });
+      expect((await auth(request(app).get(route('/chats'))).expect(200)).body.items).toEqual([]);
+    } finally {
+      quarantined = false;
+    }
+  });
+
+  test('captures all source pages, retrieves every message and repeats without duplicates', async () => {
+    const synced = await auth(request(app).post(route('/sync')))
+      .send({})
+      .expect(200);
+    expect(synced.body).toEqual({
+      captured: 121,
+      reconciled: 0,
+      sourceCursor: 121,
+      source: 'local_wacli_store',
+    });
+    await auth(request(app).post(route('/sync')))
+      .send({})
+      .expect(200);
+    const chats = await auth(request(app).get(route('/chats'))).expect(200);
+    expect(chats.body.items).toMatchObject([{ id: 'synthetic-chat', title: 'Synthetic chat' }]);
+    const items: { id: string }[] = [];
+    let cursor: string | null = null;
+    do {
+      const test = auth(request(app).get(route('/chats/synthetic-chat/messages')));
+      const page: request.Response = await (cursor ? test.query({ cursor }) : test).expect(200);
+      expect(page.body.items.length).toBeLessThanOrEqual(50);
+      items.push(...page.body.items);
+      cursor = page.body.nextCursor;
+    } while (cursor !== null);
+    expect(items).toHaveLength(121);
+    expect(new Set(items.map(({ id }) => id)).size).toBe(121);
+  });
+
+  test('returns controlled CAS errors and refuses unimplemented reply/summary capabilities', async () => {
+    const settings = {
+      mode: 'off',
+      dailySummaryEnabled: false,
+      voiceTranscriptionEnabled: false,
+      summaryTime: '22:00',
+      timeZone: 'Asia/Singapore',
+    };
+    const updated = await auth(request(app).patch(route('/settings')))
+      .send({ settings, expectedRevision: 1 })
+      .expect(200);
+    expect(updated.body.settings.mode).toBe('off');
+    const stale = await auth(request(app).patch(route('/settings')))
+      .send({ settings, expectedRevision: 1 })
+      .expect(409);
+    expect(stale.body.error_code).toBe('WHATSAPP_REVISION_CONFLICT');
+    for (const unsupported of [
+      { ...settings, mode: 'auto' },
+      { ...settings, dailySummaryEnabled: true },
+    ]) {
+      const rejected = await auth(request(app).patch(route('/settings')))
+        .send({ settings: unsupported, expectedRevision: 2 })
+        .expect(400);
+      expect(rejected.body.error_code).toBe('WHATSAPP_SETTINGS_INVALID');
+    }
+    await auth(request(app).patch(route('/settings')))
+      .send({ settings, expectedRevision: 2, tenantId: 'forged' })
+      .expect(400);
+  });
+
+  test('does not serve stored content after the verified LEAF session is revoked', async () => {
+    revoked = true;
+    try {
+      const denied = await auth(request(app).get(route('/chats/synthetic-chat/messages'))).expect(
+        401,
+      );
+      expect(denied.body.error_code).toBe('SESSION_INVALID');
+      expect(denied.headers['cache-control']).toBe('no-store');
+    } finally {
+      revoked = false;
+    }
+  });
+
+  test('retries initialization after a reported database bootstrap failure', async () => {
+    const fault = jest
+      .spyOn(WhatsAppStore.prototype, 'bootstrap')
+      .mockRejectedValueOnce(new Error('Synthetic bootstrap interruption'));
+    try {
+      const fresh = createApp([binding]);
+      const failed = await auth(request(fresh).get('/whatsapp/accounts')).expect(500);
+      expect(failed.body.error_code).toBe('WHATSAPP_REQUEST_FAILED');
+      await auth(request(fresh).get('/whatsapp/accounts')).expect(200);
+      expect(fault).toHaveBeenCalledTimes(2);
+    } finally {
+      fault.mockRestore();
+    }
+  });
+
+  test('does not report a completed sync when session revocation interrupts later batches', async () => {
+    const insert = source.prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    for (let i = 122; i <= 501; i++)
+      insert.run(
+        i,
+        'synthetic-chat',
+        `m-${i}`,
+        'Synthetic chat',
+        'synthetic-sender',
+        1791252000 + i,
+        i % 2,
+        `Synthetic message ${i}`,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+      );
+    writeChecks = 0;
+    // Two canonical claim checks, one pre-read fence, then two checks for the first batch.
+    rejectNextBatchAfterChecks = 5;
+    try {
+      const interrupted = await auth(request(app).post(route('/sync')))
+        .send({})
+        .expect(401);
+      expect(interrupted.body.error_code).toBe('SESSION_INVALID');
+      expect(interrupted.body).not.toHaveProperty('captured');
+      const persisted = await pool.query(
+        `SELECT count(*) AS count FROM leaf_whatsapp.messages
+        WHERE tenant_id=$1 AND account_id=$2 AND NOT removed`,
+        [tenantId, binding.accountId],
+      );
+      expect(persisted.rows[0].count).toBe('250');
+    } finally {
+      revoked = false;
+      rejectNextBatchAfterChecks = 0;
+    }
+  });
+
+  test('finishes three source batches and final context with only one pool connection', async () => {
+    const single = new Pool({
+      host: '127.0.0.1',
+      port: 55439,
+      database: 'leaf_foundation_test',
+      user: 'leaf_test',
+      password: 'isolated_local_test_only',
+      max: 1,
+      connectionTimeoutMillis: 500,
+    });
+    try {
+      const instance = createApp([binding], single);
+      const synced = await auth(request(instance).post(route('/sync')))
+        .timeout({ response: 5000, deadline: 7000 })
+        .send({})
+        .expect(200);
+      expect(synced.body).toEqual({
+        captured: 501,
+        reconciled: 0,
+        sourceCursor: 501,
+        source: 'local_wacli_store',
+      });
+      const persisted = await single.query(
+        'SELECT count(*) AS count FROM leaf_whatsapp.messages WHERE tenant_id=$1 AND account_id=$2 AND NOT removed',
+        [tenantId, binding.accountId],
+      );
+      expect(persisted.rows[0].count).toBe('501');
+    } finally {
+      await single.end();
+    }
+  });
+  test('preserves the whole-sync advisory lock across replicas and reports contention', async () => {
+    const lock = await pool.connect();
+    const key = JSON.stringify([tenantId, binding.riverUserId, binding.accountId]);
+    try {
+      await lock.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key]);
+      const rejected = await auth(request(createApp([binding])).post(route('/sync')))
+        .send({})
+        .expect(409);
+      expect(rejected.body.error_code).toBe('WHATSAPP_SYNC_RUNNING');
+      expect(rejected.body).not.toHaveProperty('captured');
+    } finally {
+      await lock.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key]);
+      lock.release();
+    }
+  });
+  test('reports unlock failure and destroys the held connection instead of returning it to the pool', async () => {
+    const single = new Pool({
+      host: '127.0.0.1',
+      port: 55439,
+      database: 'leaf_foundation_test',
+      user: 'leaf_test',
+      password: 'isolated_local_test_only',
+      max: 1,
+      connectionTimeoutMillis: 500,
+    });
+    let injected = false;
+    let queryFault: jest.SpyInstance | undefined;
+    let release: jest.SpyInstance | undefined;
+    try {
+      writeChecks = 0;
+      const instance = createApp([binding], single, (client) => {
+        if (injected || writeChecks < 9) return;
+        injected = true;
+        release = jest.spyOn(client, 'release');
+        const actualQuery = client.query.bind(client);
+        queryFault = jest
+          .spyOn(client, 'query')
+          .mockImplementation((...args: Parameters<typeof client.query>) => {
+            if (typeof args[0] === 'string' && args[0].includes('pg_advisory_unlock'))
+              throw new Error('Synthetic unlock failure');
+            return actualQuery(...args);
+          });
+      });
+      const failed = await auth(request(instance).post(route('/sync')))
+        .send({})
+        .expect(500);
+      expect(failed.body.error_code).toBe('WHATSAPP_SYNC_UNLOCK_FAILED');
+      expect(failed.body).not.toHaveProperty('captured');
+      expect(release).toHaveBeenCalledWith(true);
+      expect(single.totalCount).toBe(0);
+      queryFault?.mockRestore();
+      release?.mockRestore();
+      await auth(request(instance).post(route('/sync')))
+        .timeout({ response: 5000, deadline: 7000 })
+        .send({})
+        .expect(200);
+    } finally {
+      queryFault?.mockRestore();
+      release?.mockRestore();
+      await single.end();
+    }
+  });
+
+  test('rejects a historical source alias under another owner before importing payloads', async () => {
+    const alias = join(directory, 'source-alias');
+    symlinkSync(directory, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const other = {
+      ...binding,
+      accountId: randomUUID(),
+      riverUserId: 'synthetic-second',
+      storePath: alias,
+      label: 'Synthetic alias account',
+    };
+    owned.push(other);
+    const replica = createApp([other]);
+    const path = `/whatsapp/accounts/${other.accountId}`;
+    const rejected = await auth(request(replica).post(`${path}/sync`), other.riverUserId)
+      .send({})
+      .expect(409);
+    expect(rejected.body.error_code).toBe('WHATSAPP_BINDING_CONFLICT');
+    const inbox = await auth(request(replica).get(`${path}/chats`), other.riverUserId).expect(200);
+    expect(inbox.body.items).toEqual([]);
+  });
+
+  test('propagates schema rejection instead of reporting a successful old-source import', async () => {
+    source.exec('DROP TABLE message_payload_purges');
+    const failed = await auth(request(app).post(route('/sync')))
+      .send({})
+      .expect(503);
+    expect(failed.body.error_code).toBe('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
+    expect(failed.body).not.toHaveProperty('captured');
+    expect(reported).toContain('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
+  });
+
+  test('keeps authorized captured history readable when the local source goes offline', async () => {
+    source.close();
+    const file = join(directory, 'wacli.db');
+    const offline = join(directory, 'fixture-offline.db');
+    renameSync(file, offline);
+    try {
+      const history = await auth(request(app).get(route('/chats/synthetic-chat/messages'))).expect(
+        200,
+      );
+      expect(history.body.items).toHaveLength(50);
+      const failed = await auth(request(app).post(route('/sync')))
+        .send({})
+        .expect(503);
+      expect(failed.body.error_code).toBe('WHATSAPP_SOURCE_UNAVAILABLE');
+    } finally {
+      renameSync(offline, file);
+      source = new DatabaseSync(file);
+    }
+  });
+});

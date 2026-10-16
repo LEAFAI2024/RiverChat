@@ -1,0 +1,1665 @@
+import express from 'express';
+import request from 'supertest';
+import { Pool, Client } from 'pg';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { PassThrough } from 'node:stream';
+import { createHash, randomUUID } from 'node:crypto';
+import childProcess, { ChildProcess } from 'node:child_process';
+import { mkdtemp, writeFile, readFile, realpath, rm, mkdir, symlink } from 'node:fs/promises';
+import type { PoolClient } from 'pg';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { WhatsAppBinding, WhatsAppOwner } from './types';
+import type { ConnectionAuthorize, ConnectionRecord } from './connectionRegistry';
+import type { ConnectionRegistry } from './connection';
+import type { WhatsAppConnectionState } from 'librechat-data-provider';
+import { WhatsAppConnections } from './connection';
+import { createWhatsAppConnectionRouter } from './connectionHttp';
+import { connectionCreateSchema, WhatsAppConnectionRegistry } from './connectionRegistry';
+import * as receiver from './connectionProcess';
+import { FoundationError } from '../foundation/types';
+
+const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+beforeEach(() => {
+  Object.defineProperty(process, 'platform', { ...platformDescriptor, writable: true });
+});
+afterEach(() => {
+  jest.restoreAllMocks();
+  Object.defineProperty(process, 'platform', platformDescriptor);
+});
+
+/** In-memory registry boundary is synthetic, not PostgreSQL acceptance evidence. */
+class RegistryFixture implements ConnectionRegistry {
+  rows = new Map<string, ConnectionRecord>();
+  client = Object.assign(new Client(), { release: jest.fn() });
+  finishCount = 0;
+  lock = false;
+  async bootstrap() {}
+  async create(
+    owner: WhatsAppOwner,
+    input: { label: string; timeZone: string },
+    authorize: ConnectionAuthorize,
+  ) {
+    await authorize(this.client);
+    const id = randomUUID();
+    const binding = { ...owner, ...input, accountId: id, storePath: join(tmpdir(), id) };
+    const row = {
+      binding,
+      registered: true,
+      authenticated: false,
+      state: {
+        accountId: id,
+        desiredRunning: false,
+        verifiedConnected: false,
+        phase: 'idle' as const,
+      },
+    };
+    await authorize(this.client);
+    this.rows.set(id, row);
+    return row;
+  }
+
+  async bindings() {
+    return [...this.rows.values()].filter((row) => row.registered).map((row) => row.binding);
+  }
+
+  async preferredAccount(): Promise<string | undefined> {
+    throw new Error('UNEXPECTED_FIXTURE_PREFERRED_ACCOUNT_READ');
+  }
+
+  async get(binding: WhatsAppBinding) {
+    return this.rows.get(binding.accountId);
+  }
+
+  async enable(binding: WhatsAppBinding, authorize: ConnectionAuthorize) {
+    await authorize(this.client);
+    const row = this.rows.get(binding.accountId);
+    if (!row) throw new Error('fixture account required');
+    await authorize(this.client);
+    row.state.desiredRunning = true;
+    return row;
+  }
+
+  async disable(binding: WhatsAppBinding, authorize: ConnectionAuthorize) {
+    await authorize(this.client);
+    const row = this.rows.get(binding.accountId)!;
+    await authorize(this.client);
+    row.state.desiredRunning = false;
+  }
+
+  async claim(binding: WhatsAppBinding, authorize: ConnectionAuthorize) {
+    if (this.lock) throw new FoundationError('WHATSAPP_CONNECTION_RUNNING');
+    await authorize(this.client);
+    this.lock = true;
+    this.rows.get(binding.accountId)!.state.phase = 'pairing';
+    return { client: this.client, token: randomUUID() };
+  }
+
+  async heartbeat(binding: WhatsAppBinding) {
+    return this.rows.get(binding.accountId)!.state.desiredRunning;
+  }
+
+  async observe(
+    binding: WhatsAppBinding,
+    _token: string,
+    _client: PoolClient,
+    phase: WhatsAppConnectionState['phase'],
+    qr?: { code: string; expiresAt: Date },
+  ) {
+    const row = this.rows.get(binding.accountId)!;
+    if (!row.state.desiredRunning) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+    row.state = {
+      accountId: binding.accountId,
+      phase,
+      desiredRunning: true,
+      verifiedConnected: phase === 'connected',
+    };
+    if (qr) {
+      row.state.qrCode = qr.code;
+      row.state.qrExpiresAt = qr.expiresAt.toISOString();
+    }
+    if (phase === 'connected') row.authenticated = true;
+  }
+
+  async finish(
+    binding: WhatsAppBinding,
+    _token: string,
+    _client: PoolClient,
+    phase: 'stopped' | 'expired' | 'failed',
+    errorCode?: string,
+  ) {
+    const row = this.rows.get(binding.accountId)!;
+    row.state = {
+      accountId: binding.accountId,
+      phase,
+      desiredRunning: phase === 'stopped' && row.state.desiredRunning,
+      verifiedConnected: false,
+      ...(errorCode ? { errorCode } : {}),
+    };
+    this.finishCount++;
+    this.lock = false;
+  }
+
+  async authenticated(binding: WhatsAppBinding) {
+    const row = this.rows.get(binding.accountId)!;
+    row.authenticated = true;
+    row.state = {
+      accountId: binding.accountId,
+      phase: 'reconnecting',
+      desiredRunning: true,
+      verifiedConnected: false,
+    };
+  }
+
+  async recoverable() {
+    return [...this.rows.values()].filter((row) => row.authenticated && row.state.desiredRunning);
+  }
+}
+
+function syntheticChild(): ChildProcessWithoutNullStreams {
+  const child = new ChildProcess();
+  Object.assign(child, {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new PassThrough(),
+  });
+  return child as ChildProcessWithoutNullStreams;
+}
+async function settle() {
+  for (let i = 0; i < 1000; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 10000; i++) {
+    if (predicate()) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  throw new Error('Synthetic lifecycle did not reach expected state');
+}
+
+function barrier() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { wait, release };
+}
+
+function socketStore(bytes: number, extra = ''): string {
+  const prefix = join(tmpdir(), 'socket-test-') + extra;
+  return prefix + 'a'.repeat(bytes - Buffer.byteLength(join(prefix, '.send.sock'), 'utf8'));
+}
+
+describe('official event and process boundary', () => {
+  test('parses genuine envelope shape across chunks; plain terminal output never connects', () => {
+    const decoder = new receiver.WhatsAppEventDecoder();
+    expect(decoder.push(Buffer.from('Connected.\n{"event":"qr_'))).toEqual([]);
+    expect(decoder.push(Buffer.from('code","ts":10,"data":{"code":"synthetic-QR"}}\n'))).toEqual([
+      { event: 'qr_code', ts: 10, code: 'synthetic-QR' },
+    ]);
+    expect(decoder.push(Buffer.from('{"event":"connected","ts":11}\n'))).toEqual([
+      { event: 'connected', ts: 11 },
+    ]);
+  });
+  test.each(['{"event":"qr_code","ts":1}\n', '{"event":"connected"}\n', '{broken}\n'])(
+    'rejects malformed events %s',
+    (line) => {
+      expect(() => new receiver.WhatsAppEventDecoder().push(Buffer.from(line))).toThrow(
+        'WHATSAPP_CONNECTION_EVENT_INVALID',
+      );
+    },
+  );
+  test('bounds event lines instead of retaining unlimited stderr', () => {
+    expect(() => new receiver.WhatsAppEventDecoder().push(Buffer.alloc(65537, 65))).toThrow(
+      'WHATSAPP_CONNECTION_EVENT_INVALID',
+    );
+  });
+  test('retains the unsupported-payload warning identifier without private message data', () => {
+    const line = JSON.stringify({
+      event: 'warning',
+      ts: 10,
+      data: {
+        code: 'unhandled_message_payload',
+        message: 'synthetic private provider diagnostic',
+        chat_jid: 'synthetic-private-chat',
+        msg_id: 'synthetic-private-message',
+        payload: 'syntheticUnsupportedMessage',
+      },
+    });
+    expect(new receiver.WhatsAppEventDecoder().push(Buffer.from(line + '\n'))).toEqual([
+      { event: 'warning', ts: 10, code: 'unhandled_message_payload' },
+    ]);
+  });
+  test('uses explicit store and receive-only commands, never logout/send or shell arguments', () => {
+    expect(receiver.connectionArguments(join(tmpdir(), 'synthetic-store'), true)).toEqual([
+      '--store',
+      join(tmpdir(), 'synthetic-store'),
+      '--events',
+      'auth',
+      '--follow',
+    ]);
+    expect(receiver.connectionArguments(join(tmpdir(), 'synthetic-store'), false)).toContain(
+      '--follow',
+    );
+    expect(() => receiver.connectionArguments('relative', false)).toThrow('CONFIG_INVALID');
+    expect(receiver.providerStatusArguments(join(tmpdir(), 'synthetic-store'))).toEqual([
+      '--store',
+      join(tmpdir(), 'synthetic-store'),
+      '--read-only',
+      '--json',
+      'auth',
+      'status',
+    ]);
+    expect(() => receiver.providerStatusArguments('relative')).toThrow('CONFIG_INVALID');
+  });
+  test('reads identity with a pinned executable, bounded output, and a read-only command', async () => {
+    const executablePath = process.execPath;
+    const executableBytes = await readFile(executablePath);
+    const config = {
+      executablePath,
+      executableSha256: createHash('sha256').update(executableBytes).digest('hex'),
+      storeRoot: tmpdir(),
+      maxReceivers: 1,
+    };
+    const storePath = join(tmpdir(), 'synthetic-provider-store');
+    const implementation = (
+      file: string,
+      args: readonly string[],
+      options: childProcess.ExecFileOptions,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      expect(file).toBe(executablePath);
+      expect(args).toEqual(receiver.providerStatusArguments(storePath));
+      expect(options.shell).toBe(false);
+      expect(options.timeout).toBe(10000);
+      expect(options.maxBuffer).toBe(65536);
+      callback(null, '{"authenticated":true,"linked_jid":"60164154938@s.whatsapp.net"}', '');
+      return new childProcess.ChildProcess();
+    };
+    const execFile = jest
+      .spyOn(childProcess, 'execFile')
+      .mockImplementation(implementation as typeof childProcess.execFile);
+
+    await expect(receiver.readWhatsAppProviderAuthStatus(config, storePath)).resolves.toContain(
+      '60164154938@s.whatsapp.net',
+    );
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+  test.each([true, false])('Windows %s command accepts 107-byte socket paths exactly', (pair) => {
+    jest.replaceProperty(process, 'platform', 'win32');
+    try {
+      const store = socketStore(107);
+      expect(Buffer.byteLength(join(store, '.send.sock'), 'utf8')).toBe(107);
+      expect(receiver.connectionArguments(store, pair).slice(0, 2)).toEqual(['--store', store]);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+  test.each([
+    [108, true],
+    [108, false],
+    [109, true],
+    [109, false],
+  ] as const)('Windows %i-byte socket path rejects before spawn (pair=%s)', (bytes, pair) => {
+    jest.replaceProperty(process, 'platform', 'win32');
+    const spawn = jest.spyOn(childProcess, 'spawn').mockReturnValue(syntheticChild());
+    try {
+      const store = socketStore(bytes);
+      const config = {
+        executablePath: join(tmpdir(), 'not-executed'),
+        executableSha256: '0'.repeat(64),
+        storeRoot: tmpdir(),
+        maxReceivers: 1,
+      };
+      expect(() => receiver.spawnWhatsAppReceiver(config, store, pair)).toThrow(
+        new FoundationError('WHATSAPP_CONNECTION_SOCKET_PATH_TOO_LONG'),
+      );
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+  test('Windows socket limit counts UTF-8 bytes including suffix, not characters', () => {
+    jest.replaceProperty(process, 'platform', 'win32');
+    try {
+      const valid = socketStore(107, '界');
+      const invalid = socketStore(108, '界');
+      expect(join(invalid, '.send.sock').length).toBeLessThan(108);
+      expect(receiver.connectionArguments(valid, false)[1]).toBe(valid);
+      expect(() => receiver.connectionArguments(invalid, false)).toThrow(
+        new FoundationError('WHATSAPP_CONNECTION_SOCKET_PATH_TOO_LONG'),
+      );
+      expect(() => receiver.connectionArguments(valid + '\0', false)).toThrow('CONFIG_INVALID');
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+  test('Windows socket limit does not change non-Windows CLI arguments', () => {
+    jest.replaceProperty(process, 'platform', 'linux');
+    try {
+      const store = socketStore(199);
+      expect(receiver.connectionArguments(store, false)[1]).toBe(store);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+  test('spawn receives only OS environment keys and exact store without server secrets', () => {
+    const original = process.env;
+    const child = syntheticChild();
+    const spawn = jest.spyOn(childProcess, 'spawn').mockReturnValue(child);
+    try {
+      process.env = {
+        ...original,
+        LEAF_CONNECTION_TEST_SECRET: 'synthetic-secret-not-real-credential',
+        WACLI_STORE: 'forbidden-inherited-store',
+      };
+      const store = join(tmpdir(), 'isolated-env-test');
+      receiver.spawnWhatsAppReceiver(
+        {
+          executablePath: join(tmpdir(), 'not-executed'),
+          executableSha256: '0'.repeat(64),
+          storeRoot: tmpdir(),
+          maxReceivers: 1,
+        },
+        store,
+        false,
+      );
+      expect(spawn).toHaveBeenCalledTimes(1);
+      const options = spawn.mock.calls[0][2];
+      expect(options?.shell).toBe(false);
+      expect(
+        Object.keys(options?.env ?? {}).every((key) =>
+          ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP'].includes(key),
+        ),
+      ).toBe(true);
+      expect(options?.env).not.toHaveProperty('LEAF_CONNECTION_TEST_SECRET');
+      expect(options?.env).not.toHaveProperty('WACLI_STORE');
+      expect(spawn.mock.calls[0][1]).toEqual(receiver.connectionArguments(store, false));
+    } finally {
+      process.env = original;
+      spawn.mockRestore();
+    }
+  });
+  test.each(['', '  ', null, undefined])('required create fields reject %s', (value) => {
+    expect(
+      connectionCreateSchema.safeParse({ label: value, timeZone: 'Asia/Singapore' }).success,
+    ).toBe(false);
+  });
+  test('rejects guessed zones, paths and forged owners', () => {
+    expect(connectionCreateSchema.safeParse({ label: 'Work', timeZone: 'invalid' }).success).toBe(
+      false,
+    );
+    expect(
+      connectionCreateSchema.safeParse({
+        label: 'Work',
+        timeZone: 'Asia/Singapore',
+        storePath: '/private',
+      }).success,
+    ).toBe(false);
+    expect(
+      connectionCreateSchema.safeParse({
+        label: 'Work',
+        timeZone: 'Asia/Singapore',
+        tenantId: 'forged',
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe('connection lifecycle with synthetic external registry/process', () => {
+  const pool = new Pool({ port: 1, connectionTimeoutMillis: 20 });
+  const receiverPool = new Pool({ port: 1, max: 4, connectionTimeoutMillis: 20 });
+  const owner = { tenantId: 'synthetic-tenant', riverUserId: 'synthetic-user' };
+  const origin = 'http://localhost:33090';
+  let directory: string;
+  let binding: WhatsAppBinding;
+  let registry: RegistryFixture;
+  let connections: WhatsAppConnections;
+  let child: ChildProcessWithoutNullStreams;
+  let revoked: boolean;
+  let backgroundRevoked: boolean;
+  let expectShutdownFailure: boolean;
+  let capture: jest.Mock<Promise<void>, [WhatsAppBinding, ConnectionAuthorize]>;
+  let report: jest.Mock<void, [string]>;
+  let app: express.Express;
+  let config: receiver.WhatsAppConnectionConfig;
+  const check: ConnectionAuthorize = async () => {
+    if (revoked) throw new FoundationError('SESSION_INVALID');
+  };
+  const event = (name: string, data?: { code: string }) =>
+    child.stderr.emit(
+      'data',
+      Buffer.from(
+        JSON.stringify({ event: name, ts: Date.now(), ...(data ? { data } : {}) }) + '\n',
+      ),
+    );
+  const receiveConnected = async () => {
+    event('connected');
+    await waitFor(() =>
+      jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.some((args) => args[2] === false),
+    );
+    event('connected');
+    await waitFor(() =>
+      ['connected', 'failed'].includes(registry.rows.get(binding.accountId)!.state.phase),
+    );
+    await settle();
+  };
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'wc-'));
+    const executablePath = join(directory, 'synthetic-executable');
+    await writeFile(executablePath, 'synthetic process boundary; never executed');
+    config = {
+      executablePath,
+      executableSha256: createHash('sha256')
+        .update('synthetic process boundary; never executed')
+        .digest('hex'),
+      storeRoot: directory,
+      maxReceivers: 4,
+    };
+    const id = randomUUID();
+    binding = {
+      ...owner,
+      accountId: id,
+      label: 'Synthetic personal',
+      timeZone: 'Asia/Singapore',
+      storePath: join(directory, id),
+    };
+    registry = new RegistryFixture();
+    registry.rows.set(id, {
+      binding,
+      registered: true,
+      authenticated: false,
+      state: { accountId: id, phase: 'idle', desiredRunning: false, verifiedConnected: false },
+    });
+    revoked = false;
+    backgroundRevoked = false;
+    expectShutdownFailure = false;
+    capture = jest.fn(async (_binding, authorize) => authorize(registry.client));
+    report = jest.fn();
+    child = syntheticChild();
+    jest.spyOn(receiver, 'spawnWhatsAppReceiver').mockReturnValue(child);
+    jest.spyOn(receiver, 'stopWhatsAppReceiver').mockImplementation(async () => {
+      child.emit('close', 0, null);
+    });
+    connections = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config,
+        operatorBindings: () => [],
+        authorizeBackground: async () => {
+          if (backgroundRevoked) throw new FoundationError('WHATSAPP_OWNER_UNAVAILABLE');
+        },
+        capture,
+        reportFailure: report,
+      },
+      registry,
+    );
+    app = express();
+    app.use(express.json());
+    app.use(
+      '/whatsapp',
+      createWhatsAppConnectionRouter({
+        connections,
+        publicOrigin: origin,
+        requireAuth(req, res, next) {
+          if (!req.get('x-test-user')) {
+            res.status(401).end();
+            return;
+          }
+          next();
+        },
+        async context(req) {
+          await check(registry.client);
+          return { tenantId: owner.tenantId, riverUserId: req.get('x-test-user')! };
+        },
+        authorizeWrite: async () => check(registry.client),
+        reportFailure: report,
+      }),
+    );
+  });
+  afterEach(async () => {
+    revoked = false;
+    if (expectShutdownFailure)
+      // Teardown verifies the explicitly selected shutdown-failure fixture for each test.
+      // eslint-disable-next-line jest/no-standalone-expect
+      await expect(connections.shutdown()).rejects.toMatchObject({
+        code: 'WHATSAPP_CONNECTION_STOP_FAILED',
+      });
+    else await connections.shutdown();
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+    await rm(directory, { recursive: true, force: true });
+  });
+  afterAll(async () => {
+    await pool.end();
+    await receiverPool.end();
+  });
+
+  test('GET and constructing service never start or connect a phone', async () => {
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'idle',
+      verifiedConnected: false,
+    });
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+  });
+  test('provider account selection is tenant-scoped and auth observation is read-only', async () => {
+    const otherTenantBinding = {
+      ...binding,
+      tenantId: 'another-tenant',
+      accountId: randomUUID(),
+      storePath: join(config.storeRoot, randomUUID()),
+      label: 'Other tenant account',
+    };
+    registry.rows.set(otherTenantBinding.accountId, {
+      binding: otherTenantBinding,
+      registered: true,
+      authenticated: true,
+      state: {
+        accountId: otherTenantBinding.accountId,
+        phase: 'stopped',
+        desiredRunning: false,
+        verifiedConnected: false,
+      },
+    });
+    await mkdir(binding.storePath);
+    const canonicalStorePath = await realpath(binding.storePath);
+    const implementation = (
+      file: string,
+      args: readonly string[],
+      options: childProcess.ExecFileOptions,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
+    ) => {
+      expect(file).toBe(config.executablePath);
+      expect(args).toEqual(receiver.providerStatusArguments(canonicalStorePath));
+      expect(options.shell).toBe(false);
+      expect(options.env).not.toHaveProperty('DATABASE_URL');
+      callback(null, '{"authenticated":true,"linked_jid":"60164154938@s.whatsapp.net"}', '');
+      return new childProcess.ChildProcess();
+    };
+    const execFile = jest
+      .spyOn(childProcess, 'execFile')
+      .mockImplementation(implementation as typeof childProcess.execFile);
+
+    await expect(connections.listProviderAccounts(owner.tenantId)).resolves.toEqual([
+      { accountId: binding.accountId, label: binding.label },
+    ]);
+    await expect(
+      connections.readProviderAuthStatus('another-tenant', binding.accountId),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_ACCOUNT_NOT_FOUND' });
+    expect(execFile).not.toHaveBeenCalled();
+
+    await expect(
+      connections.readProviderAuthStatus(owner.tenantId, binding.accountId),
+    ).resolves.toContain('60164154938@s.whatsapp.net');
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+  test('validates actual executable hash before enabling receiver', async () => {
+    await receiver.verifyWhatsAppExecutable(config);
+    await expect(
+      receiver.verifyWhatsAppExecutable({ ...config, executableSha256: '0'.repeat(64) }),
+    ).rejects.toThrow('PIN_INVALID');
+    await expect(
+      receiver.verifyWhatsAppExecutable({ ...config, executablePath: 'relative' }),
+    ).rejects.toThrow('CONFIG_INVALID');
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+  test('rejects registered account directory redirected to another account', async () => {
+    const target = join(directory, 'other-account');
+    await mkdir(target);
+    await mkdir(join(binding.storePath, '..'), { recursive: true });
+    await symlink(target, binding.storePath, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(connections.connect(owner, binding.accountId, check)).rejects.toThrow(
+      'CONNECTION_STORE_INVALID',
+    );
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    expect(registry.finishCount).toBe(1);
+  });
+  test('managed root/UUID starts with its exact store and retains DB owner scope', async () => {
+    expect(binding.storePath).toBe(join(config.storeRoot, binding.accountId));
+    await expect(
+      connections.connect({ ...owner, riverUserId: 'other-owner' }, binding.accountId, check),
+    ).rejects.toThrow('ACCOUNT_NOT_FOUND');
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    await connections.connect(owner, binding.accountId, check);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledWith(config, binding.storePath, true);
+  });
+  test('old managed ownerHash/UUID path is rejected without rewriting the binding', async () => {
+    jest.replaceProperty(process, 'platform', 'linux');
+    const hash = createHash('sha256')
+      .update(JSON.stringify([owner.tenantId, owner.riverUserId]))
+      .digest('hex');
+    const original = join(directory, hash, binding.accountId);
+    binding.storePath = original;
+    await expect(connections.connect(owner, binding.accountId, check)).rejects.toThrow(
+      'CONNECTION_STORE_INVALID',
+    );
+    expect(binding.storePath).toBe(original);
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    expect(registry.finishCount).toBe(1);
+  });
+  test('existing long managed store fails with bounded socket code before subprocess', async () => {
+    jest.replaceProperty(process, 'platform', 'win32');
+    binding.storePath = socketStore(199);
+    const original = binding.storePath;
+    await expect(connections.connect(owner, binding.accountId, check)).rejects.toThrow(
+      new FoundationError('WHATSAPP_CONNECTION_SOCKET_PATH_TOO_LONG'),
+    );
+    expect(binding.storePath).toBe(original);
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    expect(registry.lock).toBe(false);
+    expect((await connections.state(owner, binding.accountId)).errorCode).toBe(
+      'WHATSAPP_CONNECTION_SOCKET_PATH_TOO_LONG',
+    );
+  });
+  test('genuine connected event alone verifies reception and triggers strict capture; QR never logged', async () => {
+    const get = jest.spyOn(registry, 'get');
+    await connections.connect(owner, binding.accountId, check);
+    event('qr_code', { code: 'synthetic-secret-QR' });
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'pairing',
+      qrCode: 'synthetic-secret-QR',
+      verifiedConnected: false,
+    });
+    expect(capture).not.toHaveBeenCalled();
+    event('connected');
+    await waitFor(() =>
+      jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.some((args) => args[2] === false),
+    );
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'reconnecting',
+      verifiedConnected: false,
+    });
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+    event('connected');
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'connected',
+      verifiedConnected: true,
+    });
+    expect((await connections.state(owner, binding.accountId)).qrCode).toBeUndefined();
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(get).toHaveBeenCalledWith(binding, registry.client);
+    expect(JSON.stringify(report.mock.calls)).not.toContain('synthetic-secret-QR');
+  });
+  test('duplicate Start is blocked and multiworker lock cannot spawn a second process', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await expect(connections.connect(owner, binding.accountId, check)).rejects.toThrow(
+      'CONNECTION_RUNNING',
+    );
+    const other = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config,
+        operatorBindings: () => [],
+        authorizeBackground: async () => {},
+        capture,
+        reportFailure: report,
+      },
+      registry,
+    );
+    await expect(other.connect(owner, binding.accountId, check)).rejects.toThrow(
+      'CONNECTION_RUNNING',
+    );
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    await other.shutdown();
+  });
+  test('requires a separate bounded receiver pool; capacity rejects without main-pool reads or extra spawn', async () => {
+    expect(
+      () =>
+        new WhatsAppConnections(
+          {
+            pool,
+            receiverPool: pool,
+            config,
+            operatorBindings: () => [],
+            authorizeBackground: async () => {},
+            capture,
+            reportFailure: report,
+          },
+          registry,
+        ),
+    ).toThrow('CONFIG_INVALID');
+    const limited = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config: { ...config, maxReceivers: 1 },
+        operatorBindings: () => [],
+        authorizeBackground: async () => {},
+        capture,
+        reportFailure: report,
+      },
+      registry,
+    );
+    const mainConnect = jest.spyOn(pool, 'connect');
+    const second = { ...binding, accountId: randomUUID(), storePath: join(directory, 'second') };
+    registry.rows.set(second.accountId, {
+      binding: second,
+      registered: true,
+      authenticated: false,
+      state: {
+        accountId: second.accountId,
+        phase: 'idle',
+        desiredRunning: false,
+        verifiedConnected: false,
+      },
+    });
+    await limited.connect(owner, binding.accountId, check);
+    await expect(limited.connect(owner, second.accountId, check)).rejects.toThrow(
+      'CONNECTION_CAPACITY',
+    );
+    expect(mainConnect).not.toHaveBeenCalled();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    await limited.shutdown();
+  });
+  test('actual unavailable dedicated pool fails boundedly without touching main auth pool', async () => {
+    const mainConnect = jest.spyOn(pool, 'connect');
+    const realRegistry = new WhatsAppConnectionRegistry(pool, directory, receiverPool);
+    await expect(realRegistry.claim(binding, check)).rejects.toThrow('CONNECTION_CAPACITY');
+    expect(mainConnect).not.toHaveBeenCalled();
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+  test('sender readiness requires ownership and actual connected observation', async () => {
+    await expect(connections.assertReady(binding)).rejects.toThrow('NOT_READY');
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await connections.assertReady(binding);
+    await expect(
+      connections.assertReady({ ...binding, riverUserId: 'wrong-user' }),
+    ).rejects.toThrow('ACCOUNT_NOT_FOUND');
+    await connections.disconnect(owner, binding.accountId, check);
+    await expect(connections.assertReady(binding)).rejects.toThrow('NOT_READY');
+  });
+  test('legacy operator binding becomes authenticated only on sync connected and recovers', async () => {
+    await mkdir(binding.storePath, { recursive: true });
+    const row = registry.rows.get(binding.accountId)!;
+    row.registered = false;
+    const construct = () =>
+      new WhatsAppConnections(
+        {
+          pool,
+          receiverPool,
+          config,
+          operatorBindings: () => [binding],
+          authorizeBackground: async () => {},
+          capture,
+          reportFailure: report,
+        },
+        registry,
+      );
+    connections = construct();
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    await connections.connect(owner, binding.accountId, check);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+    expect(row.authenticated).toBe(false);
+    await expect(connections.assertReady(binding)).rejects.toThrow('NOT_READY');
+    event('connected');
+    await waitFor(() => row.state.phase === 'connected');
+    expect(row.authenticated).toBe(true);
+    await connections.assertReady(binding);
+    await connections.shutdown();
+    expect(await registry.recoverable()).toEqual([row]);
+    connections = construct();
+    await connections.recover();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(2);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+  });
+  test('logout while pairing cancels process and erases QR; no WhatsApp logout command', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    event('qr_code', { code: 'synthetic-secret' });
+    await settle();
+    await connections.cancelPairing(owner);
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'failed',
+      desiredRunning: false,
+      verifiedConnected: false,
+      errorCode: 'SESSION_INVALID',
+    });
+    expect((await connections.state(owner, binding.accountId)).qrCode).toBeUndefined();
+  });
+  test('cancel during auth-to-sync handoff shares process stop and cannot spawn a receiver afterwards', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    jest.mocked(receiver.stopWhatsAppReceiver).mockImplementation(async () => blocked);
+    await connections.connect(owner, binding.accountId, check);
+    event('connected');
+    await waitFor(() => jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length === 1);
+    const cancellation = connections.cancelPairing(owner);
+    release();
+    await cancellation;
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    expect((await connections.state(owner, binding.accountId)).verifiedConnected).toBe(false);
+  });
+  test('provider persistence warning cannot be silently presented as healthy reception', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    event('warning', { code: 'history_download_failed' });
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'failed',
+      errorCode: 'WHATSAPP_CONNECTION_PROVIDER_WARNING_HISTORY_DOWNLOAD_FAILED',
+    });
+    expect(capture).not.toHaveBeenCalled();
+  });
+  test.each([
+    'unhandled_message_payload',
+    'app_state_sync_failed',
+    'libsignal_diagnostic',
+    'encrypted_edit_chat_mismatch',
+  ])('%s reports a diagnostic while connected capture continues every 3s', async (warningCode) => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const stopCount = jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length;
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    const enable = jest.spyOn(registry, 'enable');
+    event('warning', { code: warningCode });
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'connected',
+      desiredRunning: true,
+      verifiedConnected: true,
+    });
+    expect(registry.rows.get(binding.accountId)!.authenticated).toBe(true);
+    expect(registry.lock).toBe(true);
+    expect(report.mock.calls).toEqual([
+      [`WHATSAPP_CONNECTION_PROVIDER_WARNING_${warningCode.toUpperCase()}`],
+    ]);
+    expect(capture).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(2999);
+    await settle();
+    expect(capture).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(1);
+    await settle();
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(stopCount);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+    expect(enable).not.toHaveBeenCalled();
+  });
+  test.each(['disconnected', 'stream_replaced'])(
+    '%s pauses capture; message-local warning never substitutes for provider-confirmed reconnection',
+    async (name) => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+      await connections.connect(owner, binding.accountId, check);
+      await receiveConnected();
+      const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+      event(name);
+      event('warning', { code: 'unhandled_message_payload' });
+      await settle();
+      expect(await connections.state(owner, binding.accountId)).toMatchObject({
+        phase: 'reconnecting',
+        desiredRunning: true,
+        verifiedConnected: false,
+      });
+      await expect(connections.assertReady(binding)).rejects.toThrow('NOT_READY');
+      expect(report).toHaveBeenCalledWith(
+        'WHATSAPP_CONNECTION_PROVIDER_WARNING_UNHANDLED_MESSAGE_PAYLOAD',
+      );
+      jest.advanceTimersByTime(6000);
+      await settle();
+      expect(capture).toHaveBeenCalledTimes(1);
+      child.stderr.emit('data', Buffer.from('Connected.\n'));
+      await settle();
+      expect((await connections.state(owner, binding.accountId)).verifiedConnected).toBe(false);
+      event('connected');
+      await settle();
+      expect(await connections.state(owner, binding.accountId)).toMatchObject({
+        phase: 'connected',
+        verifiedConnected: true,
+      });
+      expect(capture).toHaveBeenCalledTimes(2);
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+    },
+  );
+  test.each([
+    'unhandled_message_payload',
+    'app_state_sync_failed',
+    'libsignal_diagnostic',
+    'encrypted_edit_chat_mismatch',
+  ])('%s during pairing never authenticates or captures', async (warningCode) => {
+    await connections.connect(owner, binding.accountId, check);
+    event('warning', { code: warningCode });
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'pairing',
+      desiredRunning: true,
+      verifiedConnected: false,
+    });
+    expect(registry.rows.get(binding.accountId)!.authenticated).toBe(false);
+    expect(report).toHaveBeenCalledWith(
+      `WHATSAPP_CONNECTION_PROVIDER_WARNING_${warningCode.toUpperCase()}`,
+    );
+    expect(capture).not.toHaveBeenCalled();
+    expect(receiver.stopWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+  test.each([
+    ['warning', 'new_unknown_warning', 'WHATSAPP_CONNECTION_PROVIDER_WARNING_NEW_UNKNOWN_WARNING'],
+    [
+      'warning',
+      'app_state_sync_failed_extra',
+      'WHATSAPP_CONNECTION_PROVIDER_WARNING_APP_STATE_SYNC_FAILED_EXTRA',
+    ],
+    [
+      'warning',
+      'libsignal_diagnostic_extra',
+      'WHATSAPP_CONNECTION_PROVIDER_WARNING_LIBSIGNAL_DIAGNOSTIC_EXTRA',
+    ],
+    [
+      'warning',
+      'message_store_failed',
+      'WHATSAPP_CONNECTION_PROVIDER_WARNING_MESSAGE_STORE_FAILED',
+    ],
+    [
+      'warning',
+      'history_download_failed',
+      'WHATSAPP_CONNECTION_PROVIDER_WARNING_HISTORY_DOWNLOAD_FAILED',
+    ],
+    ['warning', undefined, 'WHATSAPP_CONNECTION_PROVIDER_WARNING_UNSPECIFIED'],
+    [
+      'warning',
+      'unhandled_message_payload_extra',
+      'WHATSAPP_CONNECTION_PROVIDER_WARNING_UNHANDLED_MESSAGE_PAYLOAD_EXTRA',
+    ],
+    [
+      'warning',
+      'encrypted_edit_chat_mismatch_extra',
+      'WHATSAPP_CONNECTION_PROVIDER_WARNING_ENCRYPTED_EDIT_CHAT_MISMATCH_EXTRA',
+    ],
+    ['error', undefined, 'WHATSAPP_CONNECTION_PROVIDER_FAILED'],
+    ['logged_out', undefined, 'WHATSAPP_CONNECTION_PROVIDER_FAILED'],
+    ['event_handler_panic', undefined, 'WHATSAPP_CONNECTION_PROVIDER_FAILED'],
+  ])('fatal %s/%s still stops a connected receiver with %s', async (name, code, errorCode) => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    event('warning', { code: 'unhandled_message_payload' });
+    await settle();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    event(name!, code ? { code } : undefined);
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'failed',
+      desiredRunning: false,
+      verifiedConnected: false,
+      errorCode,
+    });
+    expect(registry.lock).toBe(false);
+    event('warning', { code: 'unhandled_message_payload' });
+    event('connected');
+    await connections.recover();
+    await settle();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+    expect(capture).toHaveBeenCalledTimes(1);
+  });
+  test.each(['stop', 'pairing-logout', 'revoked-authority'])(
+    '%s cannot be undone by late warning/connected events or recovery',
+    async (action) => {
+      const authority = jest.fn(async () => {});
+      connections = new WhatsAppConnections(
+        {
+          pool,
+          receiverPool,
+          config,
+          operatorBindings: () => [],
+          authorizeBackground: authority,
+          capture,
+          reportFailure: report,
+        },
+        registry,
+      );
+      await connections.connect(owner, binding.accountId, check);
+      if (action !== 'pairing-logout') await receiveConnected();
+      event('warning', { code: 'unhandled_message_payload' });
+      await settle();
+      const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+      const captureCount = capture.mock.calls.length;
+      report.mockClear();
+      if (action === 'stop') await connections.disconnect(owner, binding.accountId, check);
+      else if (action === 'pairing-logout') await connections.cancelPairing(owner);
+      else {
+        authority.mockRejectedValue(new FoundationError('WHATSAPP_CONNECTION_AUTHORITY_REVOKED'));
+        event('warning', { code: 'unhandled_message_payload' });
+        await settle();
+      }
+      event('warning', { code: 'unhandled_message_payload' });
+      event('connected');
+      await connections.recover();
+      await settle();
+      expect(await connections.state(owner, binding.accountId)).toMatchObject({
+        phase: action === 'stop' ? 'stopped' : 'failed',
+        desiredRunning: false,
+        verifiedConnected: false,
+        ...(action === 'revoked-authority'
+          ? { errorCode: 'WHATSAPP_CONNECTION_AUTHORITY_REVOKED' }
+          : {}),
+      });
+      expect(report).not.toHaveBeenCalledWith(
+        'WHATSAPP_CONNECTION_PROVIDER_WARNING_UNHANDLED_MESSAGE_PAYLOAD',
+      );
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+      expect(capture).toHaveBeenCalledTimes(captureCount);
+    },
+  );
+  test('provider warnings expose no untrusted free-text payload in the error code', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    event('warning', { code: 'synthetic-private-data\nqr=secret' });
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'failed',
+      verifiedConnected: false,
+      errorCode: 'WHATSAPP_CONNECTION_PROVIDER_WARNING_UNSPECIFIED',
+    });
+    expect(JSON.stringify(report.mock.calls)).not.toContain('synthetic-private-data');
+    expect(capture).not.toHaveBeenCalled();
+  });
+  test('session expiry after pairing and AI Off do not stop background receiving', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    revoked = true;
+    jest.advanceTimersByTime(5000);
+    await settle();
+    expect(report.mock.calls).toEqual([]);
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      verifiedConnected: true,
+      desiredRunning: true,
+    });
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    expect(capture.mock.calls.length).toBeGreaterThan(1);
+    await connections.cancelPairing(owner);
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(1);
+  });
+  test('pairing expires without scan instead of fabricating connected', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    await connections.connect(owner, binding.accountId, check);
+    jest.advanceTimersByTime(300000);
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'expired',
+      desiredRunning: false,
+      verifiedConnected: false,
+    });
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(1);
+  });
+  test('explicit Stop clears startup preference; shutdown preserves it and recovery uses sync, not QR auth', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    await connections.shutdown();
+    expect((await connections.state(owner, binding.accountId)).desiredRunning).toBe(true);
+    const recovered = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config,
+        operatorBindings: () => [],
+        authorizeBackground: async () => {},
+        capture,
+        reportFailure: report,
+      },
+      registry,
+    );
+    await recovered.recover();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+    await recovered.disconnect(owner, binding.accountId, check);
+    expect((await recovered.state(owner, binding.accountId)).desiredRunning).toBe(false);
+    await recovered.shutdown();
+  });
+  test('revoked pairing event and provider failures stop rather than return fake success', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    revoked = true;
+    event('connected');
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'failed',
+      verifiedConnected: false,
+    });
+    expect(capture).not.toHaveBeenCalled();
+  });
+  test('temporary capture-lock contention preserves receiving and retries on the existing timer', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+    capture.mockRejectedValueOnce(new FoundationError('WHATSAPP_SYNC_RUNNING'));
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const stopCount = jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length;
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'connected',
+      desiredRunning: true,
+      verifiedConnected: true,
+    });
+    expect(report).toHaveBeenCalledWith('WHATSAPP_SYNC_RUNNING');
+    expect(registry.lock).toBe(true);
+    expect(capture).toHaveBeenCalledTimes(1);
+    jest.advanceTimersByTime(3000);
+    await settle();
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'connected',
+      desiredRunning: true,
+      verifiedConnected: true,
+    });
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(stopCount);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+  });
+
+  test('attachment handoff releases the local lease, preserves desire and recovers without enable', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const enable = jest.spyOn(registry, 'enable');
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    const run = jest.fn(async () => {
+      expect(registry.lock).toBe(false);
+      expect(await connections.state(owner, binding.accountId)).toMatchObject({
+        desiredRunning: true,
+        phase: 'stopped',
+        verifiedConnected: false,
+      });
+      return 'synthetic verified attachment result';
+    });
+    await expect(connections.withMediaDownload(binding, check, run)).resolves.toBe(
+      'synthetic verified attachment result',
+    );
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(enable).not.toHaveBeenCalled();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount + 1);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      desiredRunning: true,
+      verifiedConnected: false,
+    });
+    event('connected');
+    await settle();
+    expect((await connections.state(owner, binding.accountId)).verifiedConnected).toBe(true);
+  });
+
+  test('a failed download recovers the receiver and still returns its original failure', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    await expect(
+      connections.withMediaDownload(binding, check, async () => {
+        throw new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED');
+      }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_MEDIA_PROVIDER_FAILED' });
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount + 1);
+    expect((await connections.state(owner, binding.accountId)).desiredRunning).toBe(true);
+  });
+
+  test.each(['tenant', 'user', 'store'] as const)(
+    '%s mismatch cannot pause a verified local receiver',
+    async (mismatch) => {
+      await connections.connect(owner, binding.accountId, check);
+      await receiveConnected();
+      const stopCount = jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length;
+      const changed = { ...binding };
+      if (mismatch === 'tenant') changed.tenantId = 'other-tenant';
+      if (mismatch === 'user') changed.riverUserId = 'other-user';
+      if (mismatch === 'store') changed.storePath = join(directory, 'other-store');
+      const run = jest.fn(async () => undefined);
+      await expect(connections.withMediaDownload(changed, check, run)).rejects.toMatchObject({
+        code: mismatch === 'store' ? 'WHATSAPP_BINDING_CONFLICT' : 'WHATSAPP_ACCOUNT_NOT_FOUND',
+      });
+      expect(run).not.toHaveBeenCalled();
+      expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(stopCount);
+      expect(registry.lock).toBe(true);
+    },
+  );
+
+  test('a durable foreign-worker connection without a local job is never paused', async () => {
+    jest.spyOn(pool, 'connect').mockImplementation(async () => registry.client);
+    const row = registry.rows.get(binding.accountId)!;
+    row.authenticated = true;
+    row.state = {
+      accountId: binding.accountId,
+      desiredRunning: true,
+      verifiedConnected: true,
+      phase: 'connected',
+    };
+    registry.lock = true;
+    const run = jest.fn(async () => undefined);
+    await expect(connections.withMediaDownload(binding, check, run)).rejects.toMatchObject({
+      code: 'WHATSAPP_MEDIA_RECEIVER_RUNNING',
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(receiver.stopWhatsAppReceiver).not.toHaveBeenCalled();
+    expect(registry.finishCount).toBe(0);
+    expect(registry.lock).toBe(true);
+  });
+
+  test('pairing is not eligible for attachment handoff', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    const run = jest.fn(async () => undefined);
+    await expect(connections.withMediaDownload(binding, check, run)).rejects.toMatchObject({
+      code: 'WHATSAPP_MEDIA_RECEIVER_RUNNING',
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(receiver.stopWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+
+  test('revoked request is checked before any receiver stop', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const stopCount = jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length;
+    revoked = true;
+    const run = jest.fn(async () => undefined);
+    await expect(connections.withMediaDownload(binding, check, run)).rejects.toMatchObject({
+      code: 'SESSION_INVALID',
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(receiver.stopWhatsAppReceiver).toHaveBeenCalledTimes(stopCount);
+    expect(registry.lock).toBe(true);
+  });
+
+  test.each(['request', 'background'] as const)(
+    '%s revocation keeps attachment authorization separate from durable reception',
+    async (authority) => {
+      await connections.connect(owner, binding.accountId, check);
+      await receiveConnected();
+      const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+      await expect(
+        connections.withMediaDownload(binding, check, async () => {
+          if (authority === 'request') {
+            revoked = true;
+            await check(registry.client);
+          } else backgroundRevoked = true;
+          return 'synthetic result must not reach caller';
+        }),
+      ).rejects.toMatchObject({
+        code: authority === 'request' ? 'SESSION_INVALID' : 'WHATSAPP_OWNER_UNAVAILABLE',
+      });
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(
+        spawnCount + (authority === 'request' ? 1 : 0),
+      );
+      expect(registry.lock).toBe(authority === 'request');
+    },
+  );
+
+  test('a paused receiver keeps its capacity slot and resumes without double counting', async () => {
+    config.maxReceivers = 1;
+    const id = randomUUID();
+    const second = { ...binding, accountId: id, storePath: join(directory, id) };
+    registry.rows.set(id, {
+      binding: second,
+      registered: true,
+      authenticated: false,
+      state: { accountId: id, phase: 'idle', desiredRunning: false, verifiedConnected: false },
+    });
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    await connections.withMediaDownload(binding, check, async () => {
+      expect(registry.lock).toBe(false);
+      await expect(connections.connect(owner, id, check)).rejects.toMatchObject({
+        code: 'WHATSAPP_CONNECTION_CAPACITY',
+      });
+    });
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount + 1);
+    expect((await connections.state(owner, binding.accountId)).desiredRunning).toBe(true);
+  });
+
+  test('uncached downloads on a stopped account are gated without starting a receiver', async () => {
+    // Synthetic pool boundary; this lifecycle suite deliberately has no live PG.
+    jest.spyOn(pool, 'connect').mockImplementation(async () => registry.client);
+    const gate = barrier();
+    let entered = false;
+    const download = connections.withMediaDownload(binding, check, async () => {
+      entered = true;
+      await gate.wait;
+      return 'synthetic attachment result';
+    });
+    try {
+      await waitFor(() => entered);
+      const second = jest.fn(async () => undefined);
+      await expect(connections.withMediaDownload(binding, check, second)).rejects.toMatchObject({
+        code: 'WHATSAPP_MEDIA_RECEIVER_RUNNING',
+      });
+      expect(second).not.toHaveBeenCalled();
+      await expect(connections.connect(owner, binding.accountId, check)).rejects.toMatchObject({
+        code: 'WHATSAPP_CONNECTION_RUNNING',
+      });
+    } finally {
+      gate.release();
+    }
+    await expect(download).resolves.toBe('synthetic attachment result');
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    expect((await connections.state(owner, binding.accountId)).desiredRunning).toBe(false);
+  });
+
+  test('forward reserves the stopped receiver store and retires its dispatch readiness after resume', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    // Synthetic PG boundary here; cross-worker lock acceptance belongs to isolated PG QC.
+    jest.spyOn(pool, 'connect').mockImplementation(async () => registry.client);
+    const query = jest.spyOn(registry.client, 'query').mockImplementation(async () => ({
+      command: 'SELECT',
+      rowCount: 1,
+      oid: 0,
+      fields: [],
+      rows: [{ locked: true, unlocked: true }],
+    }));
+    const count = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    let retiredReadiness: (() => Promise<void>) | undefined;
+    const value = await connections.withForward(binding, check, async (assertForwardReady) => {
+      retiredReadiness = assertForwardReady;
+      expect(registry.lock).toBe(false);
+      expect((await connections.state(owner, binding.accountId)).phase).toBe('stopped');
+      await expect(connections.assertReady(binding)).rejects.toMatchObject({
+        code: 'WHATSAPP_CONNECTION_NOT_READY',
+      });
+      await assertForwardReady();
+      return 'synthetic accepted forward';
+    });
+    expect(value).toBe('synthetic accepted forward');
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('pg_try_advisory_lock'))).toBe(
+      true,
+    );
+    expect(query.mock.calls.some(([sql]) => String(sql).includes('pg_advisory_unlock'))).toBe(true);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(count + 1);
+    expect((await connections.state(owner, binding.accountId)).desiredRunning).toBe(true);
+    if (!retiredReadiness) throw new Error('QC_FORWARD_READINESS_NOT_CAPTURED');
+    await expect(retiredReadiness()).rejects.toMatchObject({ code: 'WHATSAPP_CONNECTION_STOPPED' });
+  });
+
+  test('forward rechecks revoked login without disabling separately consented reception', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    jest.spyOn(pool, 'connect').mockImplementation(async () => registry.client);
+    jest.spyOn(registry.client, 'query').mockImplementation(async () => ({
+      command: 'SELECT',
+      rowCount: 1,
+      oid: 0,
+      fields: [],
+      rows: [{ locked: true, unlocked: true }],
+    }));
+    const dispatch = jest.fn();
+    const count = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    await expect(
+      connections.withForward(binding, check, async (assertForwardReady) => {
+        revoked = true;
+        await assertForwardReady();
+        dispatch();
+      }),
+    ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(count + 1);
+    expect((await connections.state(owner, binding.accountId)).desiredRunning).toBe(true);
+  });
+
+  test('per-account handoff blocks duplicate downloads and Start; Stop drains it without resuming', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    const gate = barrier();
+    let entered = false;
+    const download = connections.withMediaDownload(binding, check, async () => {
+      entered = true;
+      await gate.wait;
+      return 'synthetic verified attachment';
+    });
+    try {
+      await waitFor(() => entered);
+      await expect(
+        connections.withMediaDownload(binding, check, async () => undefined),
+      ).rejects.toMatchObject({ code: 'WHATSAPP_MEDIA_RECEIVER_RUNNING' });
+      await expect(connections.connect(owner, binding.accountId, check)).rejects.toMatchObject({
+        code: 'WHATSAPP_CONNECTION_RUNNING',
+      });
+      let stopped = false;
+      const stop = connections.disconnect(owner, binding.accountId, check).then((state) => {
+        stopped = true;
+        return state;
+      });
+      await waitFor(() => !registry.rows.get(binding.accountId)!.state.desiredRunning);
+      expect(stopped).toBe(false);
+      gate.release();
+      await expect(download).resolves.toBe('synthetic verified attachment');
+      expect((await stop).desiredRunning).toBe(false);
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+    } finally {
+      gate.release();
+    }
+  });
+
+  test('durable Stop by another worker is honored even without the local cancellation flag', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    await connections.withMediaDownload(binding, check, async () => {
+      await registry.disable(binding, check);
+    });
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+    expect((await connections.state(owner, binding.accountId)).desiredRunning).toBe(false);
+  });
+
+  test('shutdown waits for in-flight attachment operation and never resumes it', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    const gate = barrier();
+    let entered = false;
+    const download = connections.withMediaDownload(binding, check, async () => {
+      entered = true;
+      await gate.wait;
+    });
+    try {
+      await waitFor(() => entered);
+      let closed = false;
+      const shutdown = connections.shutdown().then(() => {
+        closed = true;
+      });
+      await settle();
+      expect(closed).toBe(false);
+      gate.release();
+      await download;
+      await shutdown;
+      expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+      await expect(
+        connections.withMediaDownload(binding, check, async () => undefined),
+      ).rejects.toMatchObject({ code: 'WHATSAPP_CONNECTION_STOPPED' });
+    } finally {
+      gate.release();
+    }
+  });
+
+  test.each(['stop', 'shutdown'] as const)(
+    '%s while recovery heartbeat is pending cannot spawn a receiver',
+    async (action) => {
+      await connections.connect(owner, binding.accountId, check);
+      await receiveConnected();
+      const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+      const gate = barrier();
+      let resuming = false;
+      let heartbeatEntered = false;
+      jest.spyOn(registry, 'heartbeat').mockImplementation(async () => {
+        if (resuming) {
+          heartbeatEntered = true;
+          await gate.wait;
+        }
+        return true;
+      });
+      const download = connections.withMediaDownload(binding, check, async () => {
+        resuming = true;
+      });
+      const outcome = download.then(
+        () => ({ ok: true as const }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      try {
+        await waitFor(() => heartbeatEntered);
+        const stopping =
+          action === 'stop'
+            ? connections.disconnect(owner, binding.accountId, check)
+            : connections.shutdown();
+        if (action === 'stop')
+          await waitFor(() => !registry.rows.get(binding.accountId)!.state.desiredRunning);
+        gate.release();
+        expect(await outcome).toMatchObject({
+          ok: false,
+          error: { code: 'WHATSAPP_CONNECTION_STOPPED' },
+        });
+        await stopping;
+        expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+        expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(
+          action === 'shutdown',
+        );
+      } finally {
+        gate.release();
+      }
+    },
+  );
+
+  test.each(['WHATSAPP_CONNECTION_STOPPED', 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED'])(
+    'in-flight capture drain handles %s without weakening real failure semantics',
+    async (code) => {
+      const gate = barrier();
+      capture.mockImplementationOnce(async (_binding, authorize) => {
+        await gate.wait;
+        if (code === 'WHATSAPP_CONNECTION_STOPPED') await authorize(registry.client);
+        else throw new FoundationError(code);
+      });
+      await connections.connect(owner, binding.accountId, check);
+      await receiveConnected();
+      const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+      const run = jest.fn(async () => undefined);
+      const download = connections.withMediaDownload(binding, check, run);
+      const outcome = download.then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      try {
+        await waitFor(() => jest.mocked(receiver.stopWhatsAppReceiver).mock.calls.length === 2);
+        expect(run).not.toHaveBeenCalled();
+        gate.release();
+        if (code === 'WHATSAPP_CONNECTION_STOPPED')
+          expect(await outcome).toEqual({ ok: true, value: undefined });
+        else expect(await outcome).toMatchObject({ ok: false, error: { code } });
+        expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(
+          spawnCount + (code === 'WHATSAPP_CONNECTION_STOPPED' ? 1 : 0),
+        );
+        expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(
+          code === 'WHATSAPP_CONNECTION_STOPPED',
+        );
+      } finally {
+        gate.release();
+      }
+    },
+  );
+
+  test('failed receiver stop prevents download/recovery and remains a shutdown failure', async () => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    const spawnCount = jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length;
+    jest
+      .mocked(receiver.stopWhatsAppReceiver)
+      .mockRejectedValueOnce(new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED'));
+    const run = jest.fn(async () => undefined);
+    await expect(connections.withMediaDownload(binding, check, run)).rejects.toMatchObject({
+      code: 'WHATSAPP_CONNECTION_STOP_FAILED',
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
+    expectShutdownFailure = true;
+  });
+  test.each(['WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED', 'WHATSAPP_SYNC_RUNNING_EXTRA'])(
+    'capture failure %s is visible, stops receiver and releases registry lease',
+    async (code) => {
+      capture.mockRejectedValue(new FoundationError(code));
+      await connections.connect(owner, binding.accountId, check);
+      await receiveConnected();
+      expect(await connections.state(owner, binding.accountId)).toMatchObject({
+        phase: 'failed',
+        errorCode: code,
+      });
+      expect(registry.lock).toBe(false);
+    },
+  );
+  test('HTTP requires authentication/consent/origin; wrong owner cannot poll QR or Stop', async () => {
+    const route = `/whatsapp/accounts/${binding.accountId}`;
+    await request(app)
+      .get(route + '/connection')
+      .expect(401);
+    await request(app)
+      .post(route + '/connect')
+      .set('x-test-user', owner.riverUserId)
+      .set('origin', 'http://evil')
+      .send({ consent: true })
+      .expect(403);
+    await request(app)
+      .post(route + '/connect')
+      .set('x-test-user', owner.riverUserId)
+      .set('origin', origin)
+      .send({})
+      .expect(400);
+    await request(app)
+      .get(route + '/connection')
+      .set('x-test-user', 'other')
+      .expect(404);
+    await request(app)
+      .post(route + '/disconnect')
+      .set('x-test-user', 'other')
+      .set('origin', origin)
+      .send({})
+      .expect(404);
+    const result = await request(app)
+      .get(route + '/connection')
+      .set('x-test-user', owner.riverUserId)
+      .expect(200);
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect(JSON.stringify(result.body)).not.toContain(directory);
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+  test('invalid create rejects before accessing the database', async () => {
+    const isolated = new WhatsAppConnectionRegistry(pool, directory, receiverPool);
+    await expect(
+      isolated.create(owner, { label: '', timeZone: 'Asia/Singapore' }, check),
+    ).rejects.toThrow('INPUT_INVALID');
+    await expect(
+      connections.create(
+        owner,
+        JSON.parse('{"label":"personal","timeZone":"Asia/Singapore","storePath":"forged"}'),
+        check,
+      ),
+    ).rejects.toThrow('INPUT_INVALID');
+  });
+  test('overlong new allocation fails before DB borrow, authorization or insert', async () => {
+    jest.replaceProperty(process, 'platform', 'win32');
+    const connect = jest.spyOn(pool, 'connect');
+    const query = jest.spyOn(pool, 'query');
+    const authorize = jest.fn(check);
+    const isolated = new WhatsAppConnectionRegistry(pool, socketStore(108), receiverPool);
+    await expect(
+      isolated.create(owner, { label: 'Personal', timeZone: 'Asia/Singapore' }, authorize),
+    ).rejects.toThrow(new FoundationError('WHATSAPP_CONNECTION_SOCKET_PATH_TOO_LONG'));
+    expect(connect).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+    expect(authorize).not.toHaveBeenCalled();
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+});

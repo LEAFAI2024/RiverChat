@@ -1,0 +1,929 @@
+import { z } from 'zod';
+import { mkdir, realpath } from 'node:fs/promises';
+import { relative, isAbsolute, join, resolve } from 'node:path';
+import type { Pool, PoolClient } from 'pg';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type {
+  WhatsAppConnectionCreateInput,
+  WhatsAppConnectionState,
+} from 'librechat-data-provider';
+import type { WhatsAppBinding, WhatsAppOwner } from './types';
+import type { ConnectionAuthorize, ConnectionRecord } from './connectionRegistry';
+import type { WhatsAppConnectionConfig, ConnectionEvent } from './connectionProcess';
+import { WhatsAppConnectionRegistry, connectionCreateSchema } from './connectionRegistry';
+import {
+  WhatsAppEventDecoder,
+  assertWhatsAppStorePath,
+  verifyWhatsAppExecutable,
+  spawnWhatsAppReceiver,
+  readWhatsAppProviderAuthStatus,
+  stopWhatsAppReceiver,
+} from './connectionProcess';
+import { ownedWhatsAppBinding, parseWhatsAppBindings } from './bindings';
+import { FoundationError } from '../foundation/types';
+
+export interface WhatsAppConnectionsOptions {
+  pool: Pool;
+  receiverPool: Pool;
+  config: WhatsAppConnectionConfig;
+  operatorBindings: () => readonly WhatsAppBinding[];
+  /** Optional live ownership resolver for company lines; it must fail closed on unassigned lines. */
+  resolveBinding?: (
+    owner: WhatsAppOwner,
+    accountId: string,
+    client?: PoolClient,
+  ) => Promise<WhatsAppBinding>;
+  /** Checks durable native-user/tenant authority, not an expiring login request. */
+  authorizeBackground: (binding: WhatsAppBinding, client: PoolClient) => Promise<void>;
+  /** Reuses the strict reader/store; must invoke authorize for each committed batch. */
+  capture: (binding: WhatsAppBinding, authorize: ConnectionAuthorize) => Promise<void>;
+  reportFailure: (code: string) => void;
+}
+
+export type ConnectionRegistry = Pick<
+  WhatsAppConnectionRegistry,
+  | 'bootstrap'
+  | 'create'
+  | 'bindings'
+  | 'preferredAccount'
+  | 'get'
+  | 'enable'
+  | 'disable'
+  | 'claim'
+  | 'heartbeat'
+  | 'observe'
+  | 'authenticated'
+  | 'finish'
+  | 'recoverable'
+>;
+
+interface Job {
+  binding: WhatsAppBinding;
+  done: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
+  client: PoolClient;
+  token: string;
+  child: ChildProcessWithoutNullStreams;
+  connected: boolean;
+  stopping: boolean;
+  spawnFailed: boolean;
+  pairingCheck?: ConnectionAuthorize;
+  pairingDeadline: number;
+  expiry?: ReturnType<typeof setTimeout>;
+  heartbeat?: ReturnType<typeof setInterval>;
+  captureTimer?: ReturnType<typeof setInterval>;
+  pending: Promise<void>;
+  capturing?: Promise<void>;
+  queued: number;
+  clientError: () => void;
+  pairingProcess: boolean;
+  transitioning: boolean;
+  detachProcess: () => void;
+  processGeneration: number;
+  processStop?: Promise<void>;
+}
+
+interface ReceiverOperation {
+  settled: Promise<void>;
+  cancelResume: boolean;
+  reserved: boolean;
+  failure?: string;
+}
+
+const pairingTimeoutMs = 300000;
+const qrTtlMs = 45000;
+
+/** Explicit Start persists consent. Constructor/GET never connects private phones. */
+export class WhatsAppConnections {
+  private readonly registry: ConnectionRegistry;
+  private readonly jobs = new Map<string, Job>();
+  private readonly starting = new Map<string, Promise<void>>();
+  private readonly operations = new Map<string, ReceiverOperation>();
+  private ready?: Promise<void>;
+  private closing = false;
+
+  constructor(
+    private readonly options: WhatsAppConnectionsOptions,
+    registry?: ConnectionRegistry,
+  ) {
+    if (
+      options.pool === options.receiverPool ||
+      !Number.isSafeInteger(options.config.maxReceivers) ||
+      options.config.maxReceivers < 1 ||
+      !options.receiverPool.options.max ||
+      options.config.maxReceivers > options.receiverPool.options.max ||
+      !Number.isSafeInteger(options.receiverPool.options.connectionTimeoutMillis) ||
+      !options.receiverPool.options.connectionTimeoutMillis ||
+      options.receiverPool.options.connectionTimeoutMillis < 0 ||
+      options.receiverPool.options.connectionTimeoutMillis > 10000
+    )
+      throw new FoundationError('WHATSAPP_CONNECTION_CONFIG_INVALID');
+    this.registry =
+      registry ??
+      new WhatsAppConnectionRegistry(options.pool, options.config.storeRoot, options.receiverPool);
+  }
+
+  private async initialize(client?: PoolClient): Promise<void> {
+    if (!this.ready)
+      this.ready = this.registry.bootstrap(client).catch((error) => {
+        this.ready = undefined;
+        throw error;
+      });
+    await this.ready;
+  }
+
+  async resolveBindings(client?: PoolClient): Promise<WhatsAppBinding[]> {
+    await this.initialize(client);
+    return parseWhatsAppBindings(
+      JSON.stringify([
+        ...this.options.operatorBindings(),
+        ...(await this.registry.bindings(client)),
+      ]),
+    );
+  }
+
+  async listProviderAccounts(
+    tenantId: string,
+  ): Promise<Array<{ accountId: string; label: string }>> {
+    await this.initialize();
+    const bindings = await this.registry.bindings();
+    return bindings
+      .filter((binding) => binding.tenantId === tenantId)
+      .map(({ accountId, label }) => ({ accountId, label }))
+      .sort(
+        (left, right) =>
+          left.label.localeCompare(right.label) || left.accountId.localeCompare(right.accountId),
+      );
+  }
+
+  async readProviderAuthStatus(tenantId: string, accountId: string): Promise<string> {
+    if (!z.string().uuid().safeParse(accountId).success)
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    await this.initialize();
+    const matches = (await this.registry.bindings()).filter(
+      (binding) => binding.tenantId === tenantId && binding.accountId === accountId,
+    );
+    if (matches.length !== 1) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    const binding = matches[0];
+    const connection = await this.registry.get(binding);
+    if (!connection?.registered) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+
+    let root: string;
+    let store: string;
+    try {
+      root = await realpath(this.options.config.storeRoot);
+      store = await realpath(binding.storePath);
+    } catch {
+      throw new FoundationError('WHATSAPP_CONNECTION_STORE_INVALID');
+    }
+    const expected = join(root, accountId);
+    const comparable = (value: string) =>
+      process.platform === 'win32' ? value.toLowerCase() : value;
+    if (comparable(store) !== comparable(expected))
+      throw new FoundationError('WHATSAPP_CONNECTION_STORE_INVALID');
+    return readWhatsAppProviderAuthStatus(this.options.config, store);
+  }
+
+  private async owned(
+    owner: WhatsAppOwner,
+    id: string,
+    client?: PoolClient,
+  ): Promise<WhatsAppBinding> {
+    if (!z.string().uuid().safeParse(id).success)
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    return this.options.resolveBinding
+      ? this.options.resolveBinding(owner, id, client)
+      : ownedWhatsAppBinding(await this.resolveBindings(client), owner, id);
+  }
+
+  private authorizeBinding(
+    owner: WhatsAppOwner,
+    id: string,
+    binding: WhatsAppBinding,
+    authorize: ConnectionAuthorize,
+  ): ConnectionAuthorize {
+    return async (client) => {
+      await authorize(client);
+      const current = await this.owned(owner, id, client);
+      if (
+        current.tenantId !== binding.tenantId ||
+        current.accountId !== binding.accountId ||
+        current.storePath !== binding.storePath
+      )
+        throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    };
+  }
+
+  async create(
+    owner: WhatsAppOwner,
+    input: WhatsAppConnectionCreateInput,
+    authorize: ConnectionAuthorize,
+  ): Promise<ConnectionRecord> {
+    if (!connectionCreateSchema.safeParse(input).success)
+      throw new FoundationError('WHATSAPP_CONNECTION_INPUT_INVALID');
+    await this.initialize();
+    return this.registry.create(owner, input, authorize);
+  }
+
+  async isRegistered(owner: WhatsAppOwner, id: string, client?: PoolClient): Promise<boolean> {
+    const binding = await this.owned(owner, id, client);
+    return (await this.registry.get(binding, client))?.registered === true;
+  }
+
+  async preferredAccount(owner: WhatsAppOwner): Promise<string | undefined> {
+    await this.initialize();
+    return this.registry.preferredAccount(owner);
+  }
+
+  async state(
+    owner: WhatsAppOwner,
+    id: string,
+    client?: PoolClient,
+  ): Promise<WhatsAppConnectionState> {
+    const binding = await this.owned(owner, id, client);
+    const value = await this.registry.get(binding, client);
+    return value
+      ? value.state
+      : { accountId: id, phase: 'idle', desiredRunning: false, verifiedConnected: false };
+  }
+
+  /** Sender requires an active provider-confirmed receiver, not merely a saved session. */
+  async assertReady(binding: WhatsAppBinding, client?: PoolClient): Promise<void> {
+    if (this.jobs.get(binding.accountId)?.stopping)
+      throw new FoundationError('WHATSAPP_CONNECTION_NOT_READY');
+    const current = await this.owned(binding, binding.accountId, client);
+    if (current.storePath !== binding.storePath)
+      throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+    const record = await this.registry.get(current, client);
+    if (!record?.authenticated || !record.state.desiredRunning || !record.state.verifiedConnected)
+      throw new FoundationError('WHATSAPP_CONNECTION_NOT_READY');
+  }
+
+  /** Native forward has no receiver IPC; reserve the verified receiver and its store until dispatch ends. */
+  async withForward<T>(
+    binding: WhatsAppBinding,
+    authorize: ConnectionAuthorize,
+    run: (assertReady: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    await this.assertReady(binding);
+    return this.withMediaDownload(binding, authorize, async () => {
+      const operation = this.operations.get(binding.accountId);
+      if (!operation?.reserved) throw new FoundationError('WHATSAPP_CONNECTION_NOT_READY');
+      const client = await this.options.pool.connect();
+      const locks: string[] = [];
+      const check = async () => {
+        if (
+          this.closing ||
+          operation.cancelResume ||
+          operation.failure ||
+          this.operations.get(binding.accountId) !== operation
+        )
+          throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+        await authorize(client);
+        await this.options.authorizeBackground(binding, client);
+        const current = await this.owned(binding, binding.accountId, client);
+        if (current.storePath !== binding.storePath)
+          throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+        const record = await this.registry.get(current, client);
+        if (
+          !record?.authenticated ||
+          !record.state.desiredRunning ||
+          record.state.phase !== 'stopped' ||
+          record.state.verifiedConnected
+        )
+          throw new FoundationError('WHATSAPP_CONNECTION_NOT_READY');
+        if (this.closing || operation.cancelResume || operation.failure)
+          throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      };
+      let outcome: { ok: true; value: T } | { ok: false; error: unknown };
+      try {
+        const canonical = await realpath(binding.storePath);
+        for (const path of new Set([binding.storePath, canonical])) {
+          const lockKey = JSON.stringify([
+            'leaf_whatsapp.receiver',
+            process.platform === 'win32' ? path.toLowerCase() : path,
+          ]);
+          const result = await client.query<{ locked: boolean }>(
+            'SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked',
+            [lockKey],
+          );
+          if (result.rows[0]?.locked !== true)
+            throw new FoundationError('WHATSAPP_CONNECTION_RUNNING');
+          locks.push(lockKey);
+        }
+        await check();
+        outcome = { ok: true, value: await run(check) };
+      } catch (error) {
+        outcome = { ok: false, error };
+      }
+      try {
+        await this.releaseForward(client, locks);
+      } catch (releaseError) {
+        if (outcome.ok) throw releaseError;
+        this.options.reportFailure('WHATSAPP_CONNECTION_UNLOCK_FAILED');
+      }
+      if (!outcome.ok) throw outcome.error;
+      return outcome.value;
+    });
+  }
+
+  private async releaseForward(client: PoolClient, locks: readonly string[]): Promise<void> {
+    let discard = false;
+    try {
+      for (const lock of locks) {
+        const result = await client.query<{ unlocked: boolean }>(
+          'SELECT pg_advisory_unlock(hashtextextended($1,0)) AS unlocked',
+          [lock],
+        );
+        if (result.rows[0]?.unlocked !== true)
+          throw new FoundationError('WHATSAPP_CONNECTION_UNLOCK_FAILED');
+      }
+    } catch (error) {
+      discard = true;
+      const failure = new FoundationError('WHATSAPP_CONNECTION_UNLOCK_FAILED');
+      failure.cause = error;
+      throw failure;
+    } finally {
+      client.release(discard);
+    }
+  }
+
+  async connect(
+    owner: WhatsAppOwner,
+    id: string,
+    authorize: ConnectionAuthorize,
+  ): Promise<WhatsAppConnectionState> {
+    const binding = await this.owned(owner, id);
+    await this.launch(binding, this.authorizeBinding(owner, id, binding, authorize), false);
+    return this.state(owner, id);
+  }
+
+  async disconnect(
+    owner: WhatsAppOwner,
+    id: string,
+    authorize: ConnectionAuthorize,
+  ): Promise<WhatsAppConnectionState> {
+    const binding = await this.owned(owner, id);
+    let cancelledOperation: ReceiverOperation | undefined;
+    await this.registry.disable(binding, async (client) => {
+      await this.authorizeBinding(owner, id, binding, authorize)(client);
+      const operation = this.operations.get(id);
+      if (operation) {
+        operation.cancelResume = true;
+        cancelledOperation = operation;
+      }
+    });
+    const starting = this.starting.get(id);
+    if (starting) {
+      try {
+        await starting;
+      } catch (error) {
+        // The download still rejects its cancelled restart. Stop itself may
+        // complete after its own authorized cancellation prevented that spawn.
+        if (
+          !(error instanceof FoundationError) ||
+          error.code !== 'WHATSAPP_CONNECTION_STOPPED' ||
+          !cancelledOperation?.cancelResume
+        )
+          throw error;
+        this.options.reportFailure(error.code);
+      }
+    }
+    const job = this.jobs.get(id);
+    if (job) await this.stop(job, 'stopped');
+    await this.operations.get(id)?.settled;
+    return this.state(owner, id);
+  }
+
+  /** Serialize every uncached download; pause only this worker's verified local receiver. */
+  async withMediaDownload<T>(
+    binding: WhatsAppBinding,
+    authorize: ConnectionAuthorize,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    if (this.closing) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+    if (this.operations.has(binding.accountId))
+      throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
+    let settle!: () => void;
+    const operation: ReceiverOperation = {
+      settled: new Promise<void>((resolve) => {
+        settle = resolve;
+      }),
+      cancelResume: false,
+      reserved: false,
+    };
+    this.operations.set(binding.accountId, operation);
+    try {
+      const job = this.jobs.get(binding.accountId);
+      const current = await this.owned(binding, binding.accountId, job?.client);
+      if (current.storePath !== binding.storePath)
+        throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+      if (!job) {
+        if (this.starting.has(binding.accountId))
+          throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
+        const client = await this.options.pool.connect();
+        try {
+          await authorize(client);
+          const row = await this.registry.get(binding, client);
+          if (row?.state.desiredRunning)
+            throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
+        } finally {
+          client.release();
+        }
+        if (this.closing || operation.cancelResume)
+          throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+        // No previously desired receiver is started here. A concurrent external
+        // receiver is still fenced by retrieve's PostgreSQL store lock.
+        return await run();
+      }
+      if (this.localReceiver(binding) !== job)
+        throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
+      await authorize(job.client);
+      await this.options.authorizeBackground(binding, job.client);
+      const row = await this.registry.get(binding, job.client);
+      if (!row?.authenticated || !row.state.desiredRunning || !row.state.verifiedConnected)
+        throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
+      if (!(await this.registry.heartbeat(binding, job.token, job.client)))
+        throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      await authorize(job.client);
+      if (this.closing || operation.cancelResume || this.localReceiver(binding) !== job)
+        throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      operation.reserved = true;
+      await this.stop(job, 'stopped');
+      let outcome: { ok: true; value: T } | { ok: false; error: unknown };
+      try {
+        if (operation.failure) throw new FoundationError(operation.failure);
+        if (this.closing) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+        outcome = { ok: true, value: await run() };
+      } catch (error) {
+        outcome = { ok: false, error };
+      }
+      try {
+        await this.resumeAfterOperation(binding, operation);
+      } catch (resumeError) {
+        // A failed restart must never replace an uncertain external-send result.
+        // Report both failures; a successful run still rejects on restart failure.
+        if (outcome.ok) throw resumeError;
+        this.options.reportFailure(this.code(resumeError));
+      }
+      if (!outcome.ok) throw outcome.error;
+      return outcome.value;
+    } finally {
+      this.operations.delete(binding.accountId);
+      settle();
+    }
+  }
+
+  private localReceiver(binding: WhatsAppBinding): Job {
+    const job = this.jobs.get(binding.accountId);
+    if (
+      !job ||
+      !job.connected ||
+      job.stopping ||
+      job.transitioning ||
+      job.pairingProcess ||
+      job.pairingCheck ||
+      job.binding.tenantId !== binding.tenantId ||
+      job.binding.storePath !== binding.storePath
+    )
+      throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
+    return job;
+  }
+
+  private async resumeAfterOperation(
+    binding: WhatsAppBinding,
+    operation: ReceiverOperation,
+  ): Promise<void> {
+    if (operation.failure) throw new FoundationError(operation.failure);
+    if (this.closing || operation.cancelResume) return;
+    const row = await this.registry.get(binding);
+    if (!row?.state.desiredRunning) return;
+    const receiverBinding = row.binding;
+    await this.launch(
+      receiverBinding,
+      async (client) => {
+        // Reception was consented independently of the downloading request's
+        // login lifetime. The attachment still requires request authorization.
+        await this.options.authorizeBackground(binding, client);
+        const owned = await this.registry.get(receiverBinding, client);
+        if (owned?.binding.storePath !== receiverBinding.storePath)
+          throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
+        const current = await this.registry.get(receiverBinding, client);
+        if (
+          this.closing ||
+          operation.cancelResume ||
+          !current?.authenticated ||
+          !current.state.desiredRunning ||
+          current.binding.storePath !== receiverBinding.storePath
+        )
+          throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      },
+      true,
+      operation,
+    );
+  }
+
+  /** Logout hook cancels only unfinished pairing; previously consented reception stays running. */
+  async cancelPairing(owner: WhatsAppOwner): Promise<void> {
+    const jobs = [...this.jobs.values()].filter(
+      (job) =>
+        job.pairingCheck &&
+        job.binding.tenantId === owner.tenantId &&
+        job.binding.riverUserId === owner.riverUserId,
+    );
+    await Promise.all(jobs.map((job) => this.stop(job, 'failed', 'SESSION_INVALID')));
+  }
+
+  /** Called by the integrator after bootstrap; only previously started, authenticated rows. */
+  async recover(): Promise<void> {
+    await this.initialize();
+    const bindings = await this.resolveBindings();
+    for (const row of await this.registry.recoverable()) {
+      const binding = ownedWhatsAppBinding(bindings, row.binding, row.binding.accountId);
+      await this.launch(
+        binding,
+        (client) => this.options.authorizeBackground(binding, client),
+        true,
+      );
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    this.closing = true;
+    for (const operation of this.operations.values()) operation.cancelResume = true;
+    await Promise.allSettled([...this.starting.values()]);
+    const results = await Promise.allSettled(
+      [...this.jobs.values()].map((job) => this.stop(job, 'stopped')),
+    );
+    await Promise.all([...this.operations.values()].map((operation) => operation.settled));
+    if (results.some((result) => result.status === 'rejected'))
+      throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
+  }
+
+  private async prepareStore(row: ConnectionRecord): Promise<void> {
+    assertWhatsAppStorePath(row.binding.storePath);
+    if (!row.registered) {
+      await realpath(row.binding.storePath);
+      return;
+    }
+    await mkdir(this.options.config.storeRoot, { recursive: true, mode: 0o700 });
+    const root = await realpath(this.options.config.storeRoot);
+    const expected = join(this.options.config.storeRoot, row.binding.accountId);
+    if (resolve(expected) !== resolve(row.binding.storePath))
+      throw new FoundationError('WHATSAPP_CONNECTION_STORE_INVALID');
+    await mkdir(row.binding.storePath, { recursive: true, mode: 0o700 });
+    const path = await realpath(row.binding.storePath);
+    const child = relative(root, path);
+    if (
+      !child ||
+      child.startsWith('..') ||
+      isAbsolute(child) ||
+      path !== join(root, row.binding.accountId)
+    )
+      throw new FoundationError('WHATSAPP_CONNECTION_STORE_INVALID');
+  }
+
+  private async launch(
+    binding: WhatsAppBinding,
+    authorize: ConnectionAuthorize,
+    recovery: boolean,
+    operation?: ReceiverOperation,
+  ): Promise<void> {
+    if (this.closing) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+    const active = this.operations.get(binding.accountId);
+    if (active && active !== operation) throw new FoundationError('WHATSAPP_CONNECTION_RUNNING');
+    if (this.jobs.has(binding.accountId) || this.starting.has(binding.accountId))
+      throw new FoundationError('WHATSAPP_CONNECTION_RUNNING');
+    const receivers = new Set([
+      ...this.jobs.keys(),
+      ...this.starting.keys(),
+      ...[...this.operations.entries()].filter(([, value]) => value.reserved).map(([id]) => id),
+    ]);
+    if (!receivers.has(binding.accountId) && receivers.size >= this.options.config.maxReceivers)
+      throw new FoundationError('WHATSAPP_CONNECTION_CAPACITY');
+    const start = this.start(binding, authorize, recovery, operation);
+    this.starting.set(binding.accountId, start);
+    try {
+      await start;
+    } finally {
+      this.starting.delete(binding.accountId);
+    }
+  }
+
+  private async start(
+    binding: WhatsAppBinding,
+    authorize: ConnectionAuthorize,
+    recovery: boolean,
+    operation?: ReceiverOperation,
+  ): Promise<void> {
+    await verifyWhatsAppExecutable(this.options.config);
+    const row = recovery
+      ? await this.registry.get(binding)
+      : await this.registry.enable(binding, authorize);
+    if (!row || !row.state.desiredRunning || this.closing)
+      throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+    const lease = await this.registry.claim(binding, authorize);
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      await this.prepareStore(row);
+      await authorize(lease.client);
+      if (this.closing || !(await this.registry.heartbeat(binding, lease.token, lease.client)))
+        throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      if (this.closing || operation?.cancelResume)
+        throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      child = spawnWhatsAppReceiver(
+        this.options.config,
+        binding.storePath,
+        row.registered && !row.authenticated,
+      );
+    } catch (error) {
+      const shutdownCancellation =
+        this.closing &&
+        error instanceof FoundationError &&
+        error.code === 'WHATSAPP_CONNECTION_STOPPED';
+      await this.registry.finish(
+        binding,
+        lease.token,
+        lease.client,
+        shutdownCancellation ? 'stopped' : 'failed',
+        this.code(error),
+      );
+      throw error;
+    }
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const done = new Promise<void>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    const job: Job = {
+      ...lease,
+      binding,
+      child,
+      done,
+      resolve,
+      reject,
+      connected: false,
+      stopping: false,
+      spawnFailed: false,
+      pairingCheck: recovery ? undefined : authorize,
+      pairingDeadline: Date.now() + pairingTimeoutMs,
+      pending: Promise.resolve(),
+      queued: 0,
+      clientError: () => this.fail(job, 'WHATSAPP_CONNECTION_LEASE_LOST'),
+      pairingProcess: row.registered && !row.authenticated,
+      transitioning: false,
+      detachProcess: () => {},
+      processGeneration: 0,
+    };
+    void done.catch((error) => this.options.reportFailure(this.code(error)));
+    this.jobs.set(binding.accountId, job);
+    this.attachProcess(job);
+    lease.client.on('error', job.clientError);
+    job.expiry = setTimeout(() => {
+      void this.stop(job, 'expired', 'WHATSAPP_CONNECTION_PAIRING_EXPIRED').catch((error) =>
+        this.options.reportFailure(this.code(error)),
+      );
+    }, pairingTimeoutMs);
+    job.heartbeat = setInterval(
+      () =>
+        this.enqueue(job, async () => {
+          if (!(await this.registry.heartbeat(binding, job.token, job.client)))
+            throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+          if (job.pairingCheck) await job.pairingCheck(job.client);
+          await this.options.authorizeBackground(binding, job.client);
+        }),
+      5000,
+    );
+    job.captureTimer = setInterval(() => this.requestCapture(job), 3000);
+    job.expiry.unref();
+    job.heartbeat.unref();
+    job.captureTimer.unref();
+  }
+
+  private attachProcess(job: Job): void {
+    const child = job.child;
+    const generation = ++job.processGeneration;
+    const decoder = new WhatsAppEventDecoder();
+    child.stdout.resume();
+    const data = (chunk: Buffer) => {
+      try {
+        for (const event of decoder.push(chunk)) {
+          if (
+            [
+              'qr_code',
+              'connected',
+              'disconnected',
+              'stream_replaced',
+              'error',
+              'logged_out',
+              'event_handler_panic',
+              'warning',
+            ].includes(event.event)
+          )
+            this.enqueue(job, () =>
+              job.processGeneration === generation ? this.event(job, event) : Promise.resolve(),
+            );
+        }
+      } catch (error) {
+        this.fail(job, this.code(error));
+      }
+    };
+    const error = () => {
+      job.spawnFailed = child.pid === undefined;
+      this.fail(job, 'WHATSAPP_CONNECTION_PROCESS_FAILED');
+    };
+    const close = () => {
+      if (!job.stopping && !job.transitioning && child === job.child)
+        this.fail(job, 'WHATSAPP_CONNECTION_PROCESS_EXITED');
+    };
+    child.stderr.on('data', data);
+    child.on('error', error);
+    child.on('close', close);
+    job.detachProcess = () => {
+      child.stderr.off('data', data);
+      child.off('error', error);
+      child.off('close', close);
+    };
+  }
+
+  private enqueue(job: Job, run: () => Promise<void>): void {
+    if (job.stopping) return;
+    if (job.queued >= 128) {
+      this.fail(job, 'WHATSAPP_CONNECTION_EVENT_BACKLOG');
+      return;
+    }
+    job.queued++;
+    job.pending = job.pending
+      .then(async () => {
+        if (!job.stopping) await run();
+      })
+      .catch((error) => {
+        this.fail(job, this.code(error));
+      })
+      .finally(() => {
+        job.queued--;
+      });
+  }
+
+  private async event(job: Job, event: ConnectionEvent): Promise<void> {
+    if (job.pairingCheck) await job.pairingCheck(job.client);
+    await this.options.authorizeBackground(job.binding, job.client);
+    switch (event.event) {
+      case 'qr_code':
+        if (job.connected || !event.code)
+          throw new FoundationError('WHATSAPP_CONNECTION_EVENT_INVALID');
+        await this.registry.observe(job.binding, job.token, job.client, 'pairing', {
+          code: event.code,
+          expiresAt: new Date(Math.min(Date.now() + qrTtlMs, job.pairingDeadline)),
+        });
+        break;
+      case 'connected':
+        if (job.pairingProcess) {
+          await this.registry.authenticated(job.binding, job.token, job.client);
+          if (job.pairingCheck) await job.pairingCheck(job.client);
+          job.transitioning = true;
+          await this.stopChild(job);
+          job.detachProcess();
+          if (job.stopping || !(await this.registry.heartbeat(job.binding, job.token, job.client)))
+            throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+          await verifyWhatsAppExecutable(this.options.config);
+          if (job.pairingCheck) await job.pairingCheck(job.client);
+          if (job.stopping) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+          job.child = spawnWhatsAppReceiver(this.options.config, job.binding.storePath, false);
+          job.processStop = undefined;
+          job.pairingProcess = false;
+          job.spawnFailed = false;
+          this.attachProcess(job);
+          job.transitioning = false;
+          break;
+        }
+        await this.registry.observe(job.binding, job.token, job.client, 'connected');
+        if (job.pairingCheck) await job.pairingCheck(job.client);
+        job.connected = true;
+        job.pairingCheck = undefined;
+        if (job.expiry) clearTimeout(job.expiry);
+        this.requestCapture(job);
+        break;
+      case 'disconnected':
+      case 'stream_replaced':
+        job.connected = false;
+        await this.registry.observe(job.binding, job.token, job.client, 'reconnecting');
+        break;
+      case 'error':
+      case 'logged_out':
+      case 'event_handler_panic':
+        throw new FoundationError('WHATSAPP_CONNECTION_PROVIDER_FAILED');
+      case 'warning':
+        // Pinned wacli v0.20.0: sync.go warns after a stored unsupported payload;
+        // sync_recovery.go continues after supplementary app-state sync failure;
+        // internal/wa/logger.go marks even failed Signal attempts as diagnostics.
+        // An encrypted edit for a different chat is also message-local, not a
+        // provider disconnect; keep its diagnostic without stopping reception.
+        // These never prove full content/app-state recovery or verify connectivity.
+        if (
+          [
+            'unhandled_message_payload',
+            'app_state_sync_failed',
+            'libsignal_diagnostic',
+            'encrypted_edit_chat_mismatch',
+          ].includes(event.code ?? '')
+        ) {
+          this.options.reportFailure(
+            `WHATSAPP_CONNECTION_PROVIDER_WARNING_${event.code!.toUpperCase()}`,
+          );
+          break;
+        }
+        if (!['sync_storage_uncapped', 'auth_connect_retry'].includes(event.code ?? '')) {
+          // Surface only a bounded provider identifier, never message/QR/contact payloads.
+          const code = /^[a-z0-9_]{1,64}$/.test(event.code ?? '')
+            ? event.code!.toUpperCase()
+            : 'UNSPECIFIED';
+          throw new FoundationError(`WHATSAPP_CONNECTION_PROVIDER_WARNING_${code}`);
+        }
+        break;
+    }
+  }
+
+  private requestCapture(job: Job): void {
+    if (job.stopping || !job.connected || job.capturing) return;
+    const authorize: ConnectionAuthorize = async (client) => {
+      await this.options.authorizeBackground(job.binding, client);
+      const row = await this.registry.get(job.binding, client);
+      if (job.stopping || !row?.state.desiredRunning)
+        throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+    };
+    job.capturing = Promise.resolve()
+      .then(() => this.options.capture(job.binding, authorize))
+      .catch((error) => {
+        if (error instanceof FoundationError && error.code === 'WHATSAPP_SYNC_RUNNING') {
+          // The page or another replica already owns this account's capture lock.
+          // Keep the provider connection; the existing 3s timer retries capture.
+          this.options.reportFailure(error.code);
+          return;
+        }
+        this.fail(job, this.code(error));
+      })
+      .finally(() => {
+        job.capturing = undefined;
+      });
+  }
+
+  private fail(job: Job, code: string): void {
+    const operation = this.operations.get(job.binding.accountId);
+    if (operation && !(job.stopping && code === 'WHATSAPP_CONNECTION_STOPPED')) {
+      operation.cancelResume = true;
+      operation.failure = code;
+    }
+    this.options.reportFailure(code);
+    void this.stop(job, code === 'WHATSAPP_CONNECTION_STOPPED' ? 'stopped' : 'failed', code).catch(
+      (error) => this.options.reportFailure(this.code(error)),
+    );
+  }
+
+  private stopChild(job: Job): Promise<void> {
+    if (job.spawnFailed) return Promise.resolve();
+    if (!job.processStop) job.processStop = stopWhatsAppReceiver(job.child);
+    return job.processStop;
+  }
+
+  private async stop(
+    job: Job,
+    phase: 'stopped' | 'expired' | 'failed',
+    code?: string,
+  ): Promise<void> {
+    if (job.stopping) return job.done;
+    job.stopping = true;
+    job.connected = false;
+    clearTimeout(job.expiry);
+    clearInterval(job.heartbeat);
+    clearInterval(job.captureTimer);
+    try {
+      await this.stopChild(job);
+      await job.pending;
+      if (job.capturing) await job.capturing;
+      job.detachProcess();
+      job.client.off('error', job.clientError);
+      const failure = this.operations.get(job.binding.accountId)?.failure;
+      await this.registry.finish(
+        job.binding,
+        job.token,
+        job.client,
+        phase === 'stopped' && failure ? 'failed' : phase,
+        failure ?? code,
+      );
+      this.jobs.delete(job.binding.accountId);
+      job.resolve();
+    } catch (error) {
+      job.reject(
+        error instanceof Error ? error : new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED'),
+      );
+      throw error;
+    }
+  }
+
+  private code(error: unknown): string {
+    return error instanceof FoundationError ? error.code : 'WHATSAPP_CONNECTION_FAILED';
+  }
+}

@@ -1,0 +1,83 @@
+import type { Pool, PoolClient } from 'pg';
+import type { WhatsAppSyncResponse } from 'librechat-data-provider';
+import type { WhatsAppBinding } from './types';
+import type { WhatsAppStore } from './store';
+import type { WhatsAppSourceBatch } from './types';
+import { canonicalWhatsAppSource } from './bindings';
+import { readWhatsAppSource } from './source';
+import { FoundationError } from '../foundation/types';
+
+/** Manual and live captures share the same account lock and authorization fences. */
+export async function captureWhatsAppSource({
+  pool,
+  store,
+  captureBatch,
+  sourceScopeKey,
+  binding,
+  authorize,
+  skipUnchanged = false,
+}: {
+  pool: Pool;
+  store?: WhatsAppStore;
+  captureBatch?: (batch: WhatsAppSourceBatch, client: PoolClient) => Promise<void>;
+  sourceScopeKey?: string;
+  binding: WhatsAppBinding;
+  authorize: (client: PoolClient) => Promise<void>;
+  skipUnchanged?: boolean;
+}): Promise<WhatsAppSyncResponse> {
+  if (!store && !captureBatch) throw new FoundationError('WHATSAPP_CAPTURE_STORE_REQUIRED');
+  if (store)
+    await store.claimSource(
+      binding,
+      binding.accountId,
+      canonicalWhatsAppSource(binding),
+      authorize,
+    );
+  const connection = await pool.connect();
+  const key =
+    sourceScopeKey ?? JSON.stringify([binding.tenantId, binding.riverUserId, binding.accountId]);
+  let locked = false;
+  let discard = false;
+  let result: WhatsAppSyncResponse | undefined;
+  let failure: Error | undefined;
+  try {
+    const acquired = await connection.query<{ locked: boolean }>(
+      'SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked',
+      [key],
+    );
+    if (acquired.rows[0]?.locked !== true) throw new FoundationError('WHATSAPP_SYNC_RUNNING');
+    locked = true;
+    await authorize(connection);
+    const source = await readWhatsAppSource(
+      binding.storePath,
+      (batch) =>
+        store
+          ? store.capture(binding, binding.accountId, batch, authorize, connection)
+          : captureBatch!(batch, connection),
+      skipUnchanged ? { scopeKey: key, afterRead: () => authorize(connection) } : undefined,
+    );
+    if (!skipUnchanged) await authorize(connection);
+    result = { ...source, source: 'local_wacli_store' };
+  } catch (error) {
+    discard = true;
+    failure = error instanceof Error ? error : new FoundationError('WHATSAPP_REQUEST_FAILED');
+  }
+  try {
+    if (locked) {
+      const released = await connection.query<{ unlocked: boolean }>(
+        'SELECT pg_advisory_unlock(hashtextextended($1,0)) AS unlocked',
+        [key],
+      );
+      if (released.rows[0]?.unlocked !== true)
+        throw new FoundationError('WHATSAPP_SYNC_UNLOCK_FAILED');
+    }
+  } catch {
+    discard = true;
+    failure = new FoundationError('WHATSAPP_SYNC_UNLOCK_FAILED');
+  } finally {
+    connection.release(discard);
+  }
+  if (failure) throw failure;
+  if (!result) throw new FoundationError('WHATSAPP_REQUEST_FAILED');
+  return result;
+}

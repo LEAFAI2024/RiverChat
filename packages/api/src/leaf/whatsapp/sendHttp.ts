@@ -1,0 +1,275 @@
+import { z } from 'zod';
+import { Router } from 'express';
+import type { Request, RequestHandler } from 'express';
+import type { Pool, PoolClient } from 'pg';
+import type { WhatsAppSendResult } from 'librechat-data-provider';
+import type { WhatsAppBinding, WhatsAppOwner } from './types';
+import type { WhatsAppSendProvider } from './sendProvider';
+import type { WhatsAppUploads } from './uploads';
+import { whatsappApprovalInputSchema, whatsappSendInputSchema } from './sendProvider';
+import { FoundationError } from '../foundation/types';
+import { WhatsAppManualSend, WhatsAppSendNotDispatchedError } from './send';
+
+export interface WhatsAppSendHttpOptions {
+  pool: Pool;
+  publicOrigin: string;
+  requireAuth: RequestHandler;
+  context: (request: Request, client?: PoolClient) => Promise<WhatsAppOwner>;
+  authorizeWrite: (request: Request, owner: WhatsAppOwner, client: PoolClient) => Promise<void>;
+  assertLegacySourceWritable?: (
+    request: Request,
+    owner: WhatsAppOwner,
+    accountId: string,
+    client: PoolClient,
+  ) => Promise<void>;
+  resolveBinding: (
+    owner: WhatsAppOwner,
+    accountId: string,
+    client?: PoolClient,
+  ) => Promise<WhatsAppBinding>;
+  assertReady: (binding: WhatsAppBinding) => Promise<void>;
+  withForward?: (
+    binding: WhatsAppBinding,
+    authorize: (client: PoolClient) => Promise<void>,
+    run: (assertReady: () => Promise<void>) => Promise<WhatsAppSendResult>,
+  ) => Promise<WhatsAppSendResult>;
+  provider: WhatsAppSendProvider;
+  uploads?: WhatsAppUploads;
+  reportFailure: (code: string) => void;
+}
+
+function statusFor(code: string): number {
+  if (code === 'SESSION_INVALID') return 401;
+  if (
+    [
+      'WHATSAPP_ACCOUNT_NOT_FOUND',
+      'WHATSAPP_CHAT_NOT_FOUND',
+      'WHATSAPP_SEND_NOT_FOUND',
+      'WHATSAPP_APPROVAL_NOT_FOUND',
+      'WHATSAPP_APPROVAL_SOURCE_NOT_FOUND',
+      'WHATSAPP_UPLOAD_NOT_FOUND',
+      'WHATSAPP_FORWARD_NOT_FOUND',
+    ].includes(code)
+  )
+    return 404;
+  if (['WHATSAPP_ACCOUNT_QUARANTINED', 'WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY'].includes(code))
+    return 423;
+  if (
+    [
+      'WHATSAPP_SEND_UNCERTAIN',
+      'WHATSAPP_SEND_IN_PROGRESS',
+      'WHATSAPP_SEND_REJECTED',
+      'WHATSAPP_SEND_IDEMPOTENCY_CONFLICT',
+      'WHATSAPP_SEND_APPROVED_REPLY_ALREADY_CLAIMED',
+      'WHATSAPP_APPROVAL_ALREADY_EXISTS',
+      'WHATSAPP_SEND_NOT_CONNECTED',
+      'WHATSAPP_CONNECTION_STOPPED',
+      'WHATSAPP_CONNECTION_NOT_READY',
+      'WHATSAPP_CONNECTION_RUNNING',
+      'WHATSAPP_MEDIA_RECEIVER_RUNNING',
+      'WHATSAPP_UPLOAD_CHANGED',
+      'WHATSAPP_FORWARD_SOURCE_CHANGED',
+    ].includes(code)
+  )
+    return 409;
+  if (code === 'WHATSAPP_VOICE_CONVERSION_TIMEOUT') return 504;
+  if (
+    [
+      'WHATSAPP_SEND_REQUEST_FAILED',
+      'WHATSAPP_SEND_LEDGER_FAILED',
+      'WHATSAPP_VOICE_CONVERSION_FAILED',
+      'WHATSAPP_VOICE_CLEANUP_FAILED',
+    ].includes(code)
+  )
+    return 500;
+  if (
+    [
+      'WHATSAPP_SEND_PIN_INVALID',
+      'WHATSAPP_SEND_CONFIG_INVALID',
+      'WHATSAPP_UPLOAD_CONFIG_INVALID',
+      'WHATSAPP_UPLOAD_ROOT_UNSAFE',
+      'WHATSAPP_VOICE_ENCODER_NOT_CONFIGURED',
+      'WHATSAPP_VOICE_ENCODER_CONFIG_INVALID',
+      'WHATSAPP_VOICE_ENCODER_PIN_INVALID',
+      'WHATSAPP_FORWARD_OPERATION_NOT_CONFIGURED',
+      'WHATSAPP_APPROVAL_SOURCE_UNAVAILABLE',
+    ].includes(code)
+  )
+    return 503;
+  return 400;
+}
+
+export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Router {
+  const router = Router();
+  const service = new WhatsAppManualSend(options.pool, options.provider, options.uploads);
+  let ready: Promise<void> | undefined;
+  const initialize = async () => {
+    if (!ready)
+      ready = service.bootstrap().catch((error) => {
+        ready = undefined;
+        throw error;
+      });
+    await ready;
+  };
+  router.use(options.requireAuth);
+  router.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method !== 'GET' && req.get('origin') !== options.publicOrigin) {
+      res.status(403).json({
+        success: false,
+        error_code: 'ORIGIN_REJECTED',
+        write_allowed: false,
+        retry_allowed: true,
+      });
+      return;
+    }
+    next();
+  });
+  const handle =
+    (run: (req: Request) => Promise<object>): RequestHandler =>
+    async (req, res) => {
+      try {
+        res.json(await run(req));
+      } catch (error) {
+        const code = error instanceof FoundationError ? error.code : 'WHATSAPP_SEND_REQUEST_FAILED';
+        options.reportFailure(code);
+        res.status(statusFor(code)).json({
+          success: false,
+          error_code: code,
+          write_allowed: false,
+          ...(error instanceof WhatsAppSendNotDispatchedError ? { retry_allowed: true } : {}),
+          manual_review_required: code === 'WHATSAPP_SEND_UNCERTAIN',
+        });
+      }
+    };
+  const account = async (req: Request, bootstrap = true) => {
+    const owner = await options.context(req);
+    if (!z.string().uuid().safeParse(req.params.accountId).success)
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    const binding = await options.resolveBinding(owner, req.params.accountId);
+    if (
+      binding.tenantId !== owner.tenantId ||
+      binding.riverUserId !== owner.riverUserId ||
+      binding.accountId !== req.params.accountId
+    )
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    const authorize = async (client: PoolClient) => {
+      const current = await options.context(req, client);
+      if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
+        throw new FoundationError('SESSION_INVALID');
+      const active = await options.resolveBinding(current, binding.accountId, client);
+      if (
+        active.tenantId !== binding.tenantId ||
+        active.riverUserId !== binding.riverUserId ||
+        active.accountId !== binding.accountId ||
+        active.storePath !== binding.storePath
+      )
+        throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      if (req.method !== 'GET') await options.authorizeWrite(req, owner, client);
+      if (req.method !== 'GET')
+        await options.assertLegacySourceWritable?.(req, owner, binding.accountId, client);
+    };
+    if (bootstrap) await initialize();
+    return { binding, authorize };
+  };
+  router.get(
+    '/approved-replies',
+    handle(async (req) => {
+      const parsed = z
+        .object({
+          conversationId: whatsappApprovalInputSchema.shape.conversationId,
+          cursor: z.string().min(1).max(256).optional(),
+        })
+        .strict()
+        .safeParse(req.query);
+      if (!parsed.success) throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
+      const owner = await options.context(req);
+      await initialize();
+      const authorize = async (client: PoolClient) => {
+        const current = await options.context(req, client);
+        if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
+          throw new FoundationError('SESSION_INVALID');
+      };
+      return service.approvalHistory(
+        owner,
+        parsed.data.conversationId,
+        parsed.data.cursor,
+        authorize,
+      );
+    }),
+  );
+  router.post(
+    '/accounts/:accountId/approved-replies',
+    handle(async (req) => {
+      const parsed = whatsappApprovalInputSchema.safeParse(req.body);
+      if (!parsed.success) throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
+      const { binding, authorize } = await account(req);
+      return service.registerApproval(binding, parsed.data, authorize);
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/approved-replies',
+    handle(async (req) => {
+      const parsed = whatsappApprovalInputSchema
+        .pick({
+          conversationId: true,
+          assistantMessageId: true,
+        })
+        .safeParse(req.query);
+      if (!parsed.success) throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
+      const { binding, authorize } = await account(req);
+      return service.approval(binding, parsed.data, authorize);
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/forward-preview',
+    handle(async (req) => {
+      const parsed = z
+        .object({
+          chatId: z.string().regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/),
+          messageId: z
+            .string()
+            .min(1)
+            .max(256)
+            .refine(
+              (value) =>
+                value === value.trim() &&
+                Array.from(value).every(
+                  (character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127,
+                ),
+            ),
+        })
+        .strict()
+        .safeParse(req.query);
+      if (!parsed.success) throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+      const { binding, authorize } = await account(req, false);
+      return service.preview(binding, parsed.data, authorize);
+    }),
+  );
+  router.post(
+    '/accounts/:accountId/send',
+    handle(async (req) => {
+      const parsed = whatsappSendInputSchema.safeParse(req.body);
+      if (!parsed.success) throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_INPUT_INVALID');
+      const { binding, authorize } = await account(req);
+      if (parsed.data.forward) {
+        if (!options.withForward)
+          throw new WhatsAppSendNotDispatchedError('WHATSAPP_FORWARD_OPERATION_NOT_CONFIGURED');
+        const replay = await service.replay(binding, parsed.data, authorize);
+        if (replay) return replay;
+        return options.withForward(binding, authorize, (assertReady) =>
+          service.send(binding, parsed.data, authorize, assertReady),
+        );
+      }
+      return service.send(binding, parsed.data, authorize, options.assertReady);
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/sends/:clientRequestId',
+    handle(async (req) => {
+      const { binding, authorize } = await account(req);
+      return service.status(binding, req.params.clientRequestId, authorize);
+    }),
+  );
+  return router;
+}

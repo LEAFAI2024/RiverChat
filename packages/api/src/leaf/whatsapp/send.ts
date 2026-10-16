@@ -1,0 +1,875 @@
+import { z } from 'zod';
+import { createHash, randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { Pool, PoolClient } from 'pg';
+import type {
+  WhatsAppSendRequest,
+  WhatsAppSendResult,
+  WhatsAppSendStatus,
+  WhatsAppForwardSource,
+  WhatsAppForwardPreview,
+} from 'librechat-data-provider';
+import type { WhatsAppSendProvider, WhatsAppSendAcknowledgement } from './sendProvider';
+import type { WhatsAppBinding, WhatsAppOwner } from './types';
+import type { WhatsAppResolvedUpload, WhatsAppUploads } from './uploads';
+import type { WhatsAppForwardEvidence } from './forward';
+import { canonicalWhatsAppSource } from './bindings';
+import { readWhatsAppGroupSource } from './groups';
+import { whatsappApprovalInputSchema, whatsappSendInputSchema } from './sendProvider';
+import { verifyWhatsAppAssistantSource } from './approvalSource';
+import { FoundationError } from '../foundation/types';
+import { WhatsAppStore } from './store';
+import { validateWhatsAppForward, readWhatsAppForwardPreview } from './forward';
+import { verifyWhatsAppVoiceArtifact } from './voice';
+import { whatsappVoiceNeedsConversion } from './uploads';
+
+export type WhatsAppSendAuthorize = (client: PoolClient) => Promise<void>;
+
+/** Only thrown where control flow proves this request has not been accepted for dispatch. */
+export class WhatsAppSendNotDispatchedError extends FoundationError {
+  constructor(code: string) {
+    super(code);
+  }
+}
+
+interface SendRow {
+  account_id: string;
+  client_request_id: string;
+  chat_id: string;
+  input_hash: string;
+  source_account_ref: string;
+  state: 'dispatching' | 'uncertain' | 'rejected' | 'sent';
+  started_at: Date;
+  provider_message_id: string | null;
+  acknowledged_at: Date | null;
+  provider_history: 'stored' | 'failed' | null;
+  error_code: string | null;
+}
+
+interface ApprovalRow {
+  approval_id: string;
+  conversation_id: string;
+  assistant_message_id: string;
+  text: string;
+  recipients: string[];
+  work_references: WhatsAppReplyApprovalInput['references'];
+}
+
+interface ApprovalHistoryRow {
+  account_id: string;
+  approval_id: string;
+  conversation_id: string;
+  assistant_message_id: string;
+  recipients: string[];
+  created_at: Date;
+  cursor_created_at: string;
+}
+
+export interface WhatsAppApprovalHistoryPage {
+  items: {
+    accountId: string;
+    approvalId: string;
+    conversationId: string;
+    assistantMessageId: string;
+    recipients: string[];
+    createdAt: string;
+  }[];
+  nextCursor: string | null;
+}
+
+interface ApprovalSendRow {
+  chat_id: string;
+  client_request_id: string;
+  state: 'dispatching' | 'uncertain' | 'rejected' | 'sent';
+  error_code: string | null;
+}
+
+export interface WhatsAppReplyApproval {
+  approvalId: string;
+  conversationId: string;
+  assistantMessageId: string;
+  text: string;
+  recipients: string[];
+  /** User-selected display metadata, not independently verified work facts. */
+  references: WhatsAppReplyApprovalInput['references'];
+  sends: {
+    chatId: string;
+    clientRequestId: string;
+    status: ApprovalSendRow['state'];
+    errorCode?: string;
+  }[];
+}
+
+export type WhatsAppReplyApprovalInput = z.infer<typeof whatsappApprovalInputSchema>;
+
+function scope(binding: WhatsAppBinding): string[] {
+  if (
+    !z.string().uuid().safeParse(binding.accountId).success ||
+    typeof binding.storePath !== 'string' ||
+    !isAbsolute(binding.storePath) ||
+    binding.storePath.includes('\0') ||
+    ![binding.tenantId, binding.riverUserId].every(
+      (value) =>
+        typeof value === 'string' &&
+        value.length > 0 &&
+        value === value.trim() &&
+        !value.includes('\0'),
+    )
+  )
+    throw new FoundationError('WHATSAPP_SEND_BINDING_INVALID');
+  return [binding.tenantId, binding.riverUserId, binding.accountId];
+}
+
+function result(row: SendRow): WhatsAppSendStatus {
+  const common = {
+    accountId: row.account_id,
+    chatId: row.chat_id,
+    clientRequestId: row.client_request_id,
+  };
+  if (row.state !== 'sent')
+    return {
+      ...common,
+      status:
+        row.state === 'dispatching' && Date.now() - row.started_at.getTime() > 150000
+          ? 'uncertain'
+          : row.state,
+      ...(row.error_code === null ? {} : { errorCode: row.error_code }),
+    };
+  if (!row.provider_message_id || !row.acknowledged_at || !row.provider_history)
+    throw new FoundationError('WHATSAPP_SEND_LEDGER_INVALID');
+  return {
+    ...common,
+    status: 'sent',
+    providerMessageId: row.provider_message_id,
+    acknowledgedAt: row.acknowledged_at.toISOString(),
+    providerHistory: row.provider_history,
+  };
+}
+
+function requestHash(input: WhatsAppSendRequest): string {
+  if (!whatsappSendInputSchema.safeParse(input).success)
+    throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_INPUT_INVALID');
+  const fields =
+    input.replyTo === undefined && input.mentions === undefined && input.attachment === undefined
+      ? [input.chatId, input.text]
+      : [
+          input.chatId,
+          input.text,
+          input.replyTo?.messageId ?? null,
+          input.replyTo?.senderId ?? null,
+          input.mentions ?? null,
+          input.attachment?.uploadId ?? null,
+        ];
+  const content =
+    input.forward || input.attachment?.voice
+      ? [fields, input.forward ?? null, input.attachment?.voice ?? null]
+      : fields;
+  return createHash('sha256')
+    .update(JSON.stringify(input.approvedReply ? [content, input.approvedReply] : content))
+    .digest('hex');
+}
+
+/** A committed dispatch fence survives crashes and replicas; unknown attempts are never retried. */
+export class WhatsAppManualSend {
+  constructor(
+    private readonly pool: Pool,
+    private readonly provider: WhatsAppSendProvider,
+    private readonly uploads?: WhatsAppUploads,
+  ) {}
+
+  async bootstrap(): Promise<void> {
+    await new WhatsAppStore(this.pool).bootstrap();
+    await this.uploads?.bootstrap();
+    await this.transaction(async (client) => {
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext('leaf_whatsapp.manual_sends.bootstrap'))",
+      );
+      await client.query(`CREATE TABLE IF NOT EXISTS leaf_whatsapp.approved_replies (
+        tenant_id text NOT NULL, river_user_id text NOT NULL, account_id text NOT NULL,
+        approval_id uuid NOT NULL, conversation_id text NOT NULL, assistant_message_id text NOT NULL,
+        text text NOT NULL, recipients text[] NOT NULL, work_references jsonb NOT NULL,
+        source_account_ref text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        PRIMARY KEY (tenant_id,river_user_id,account_id,approval_id),
+        UNIQUE (tenant_id,river_user_id,account_id,conversation_id,assistant_message_id),
+        FOREIGN KEY (tenant_id,river_user_id,account_id) REFERENCES leaf_whatsapp.accounts ON DELETE CASCADE,
+        CHECK (length(text)>0 AND cardinality(recipients)>0 AND jsonb_typeof(work_references)='array')
+      )`);
+      await client.query(`CREATE INDEX IF NOT EXISTS approved_replies_owner_conversation_history
+        ON leaf_whatsapp.approved_replies
+        (tenant_id,river_user_id,conversation_id,created_at DESC,approval_id DESC)`);
+      await client.query(`CREATE TABLE IF NOT EXISTS leaf_whatsapp.manual_sends (
+        tenant_id text NOT NULL, river_user_id text NOT NULL, account_id text NOT NULL,
+        client_request_id uuid NOT NULL, chat_id text NOT NULL, input_hash text NOT NULL,
+        source_account_ref text NOT NULL, forward_source jsonb, voice_source jsonb,
+        approved_reply_id uuid, approved_reply_conversation_id text, approved_reply_assistant_message_id text,
+        state text NOT NULL CHECK (state IN ('dispatching','uncertain','rejected','sent')),
+        started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+        provider_message_id text, acknowledged_at timestamptz,
+        provider_history text CHECK (provider_history IN ('stored','failed')), error_code text,
+        PRIMARY KEY (tenant_id,river_user_id,account_id,client_request_id),
+        FOREIGN KEY (tenant_id,river_user_id,account_id) REFERENCES leaf_whatsapp.accounts ON DELETE CASCADE,
+        CHECK ((state='sent' AND provider_message_id IS NOT NULL AND length(provider_message_id)>0 AND acknowledged_at IS NOT NULL AND
+          provider_history IS NOT NULL AND error_code IS NULL) OR
+          (state<>'sent' AND provider_message_id IS NULL AND acknowledged_at IS NULL AND provider_history IS NULL))
+      )`);
+      const columns = await client.query(
+        `SELECT 1 FROM pg_attribute WHERE attrelid='leaf_whatsapp.manual_sends'::regclass
+         AND attname='forward_source' AND NOT attisdropped`,
+      );
+      if (columns.rowCount !== 1)
+        await client.query(
+          'ALTER TABLE leaf_whatsapp.manual_sends ADD COLUMN forward_source jsonb',
+        );
+      const voiceColumns = await client.query(
+        `SELECT 1 FROM pg_attribute WHERE attrelid='leaf_whatsapp.manual_sends'::regclass
+         AND attname='voice_source' AND NOT attisdropped`,
+      );
+      if (voiceColumns.rowCount !== 1)
+        await client.query('ALTER TABLE leaf_whatsapp.manual_sends ADD COLUMN voice_source jsonb');
+      await client.query(
+        'ALTER TABLE leaf_whatsapp.manual_sends ADD COLUMN IF NOT EXISTS approved_reply_conversation_id text',
+      );
+      await client.query(
+        'ALTER TABLE leaf_whatsapp.manual_sends ADD COLUMN IF NOT EXISTS approved_reply_id uuid',
+      );
+      await client.query(
+        'ALTER TABLE leaf_whatsapp.manual_sends ADD COLUMN IF NOT EXISTS approved_reply_assistant_message_id text',
+      );
+      // A unique index is the cross-process claim. PostgreSQL waits for a concurrent
+      // uncommitted claim before deciding whether a second insert may proceed.
+      await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS manual_sends_approved_reply_once
+        ON leaf_whatsapp.manual_sends
+        (tenant_id,river_user_id,account_id,chat_id,
+         approved_reply_conversation_id,approved_reply_assistant_message_id)
+        WHERE approved_reply_conversation_id IS NOT NULL`);
+    });
+  }
+
+  async registerApproval(
+    binding: WhatsAppBinding,
+    input: WhatsAppReplyApprovalInput,
+    authorize: WhatsAppSendAuthorize,
+  ): Promise<WhatsAppReplyApproval> {
+    const values = scope(binding);
+    if (!whatsappApprovalInputSchema.safeParse(input).success)
+      throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
+    const approvalId = randomUUID();
+    return this.transaction(async (client) => {
+      await authorize(client);
+      await verifyWhatsAppAssistantSource(binding, input.conversationId, input.assistantMessageId);
+      const chats = await client.query<{ chat_id: string }>(
+        `SELECT c.chat_id FROM leaf_whatsapp.chats c JOIN leaf_whatsapp.accounts a
+         USING (tenant_id,river_user_id,account_id)
+         WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3
+         AND c.chat_id=ANY($4::text[]) AND a.source_account_ref=$5 FOR SHARE OF c,a`,
+        [...values, input.recipients, binding.storePath],
+      );
+      if (chats.rowCount !== input.recipients.length)
+        throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+      await authorize(client);
+      const created = await client.query<ApprovalRow>(
+        `INSERT INTO leaf_whatsapp.approved_replies
+         (tenant_id,river_user_id,account_id,approval_id,conversation_id,assistant_message_id,
+          text,recipients,work_references,source_account_ref)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text[],$9::jsonb,$10)
+         ON CONFLICT DO NOTHING
+         RETURNING approval_id,conversation_id,assistant_message_id,text,recipients,work_references`,
+        [
+          ...values,
+          approvalId,
+          input.conversationId,
+          input.assistantMessageId,
+          input.text,
+          input.recipients,
+          JSON.stringify(input.references),
+          binding.storePath,
+        ],
+      );
+      if (created.rowCount !== 1) throw new FoundationError('WHATSAPP_APPROVAL_ALREADY_EXISTS');
+      return this.approvalResult(created.rows[0], []);
+    });
+  }
+
+  async approval(
+    binding: WhatsAppBinding,
+    identity: Pick<WhatsAppReplyApprovalInput, 'conversationId' | 'assistantMessageId'>,
+    authorize: WhatsAppSendAuthorize,
+  ): Promise<WhatsAppReplyApproval> {
+    const values = scope(binding);
+    return this.transaction(async (client) => {
+      await authorize(client);
+      const rows = await client.query<ApprovalRow>(
+        `SELECT approval_id,conversation_id,assistant_message_id,text,recipients,work_references
+         FROM leaf_whatsapp.approved_replies
+         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
+         AND conversation_id=$4 AND assistant_message_id=$5 AND source_account_ref=$6`,
+        [...values, identity.conversationId, identity.assistantMessageId, binding.storePath],
+      );
+      if (rows.rowCount !== 1) throw new FoundationError('WHATSAPP_APPROVAL_NOT_FOUND');
+      const sends = await client.query<ApprovalSendRow>(
+        `SELECT chat_id,client_request_id,
+          CASE WHEN state='dispatching' AND started_at < clock_timestamp() - interval '150 seconds'
+            THEN 'uncertain' ELSE state END AS state,error_code
+         FROM leaf_whatsapp.manual_sends
+         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND approved_reply_id=$4
+         ORDER BY started_at,client_request_id`,
+        [...values, rows.rows[0].approval_id],
+      );
+      await authorize(client);
+      return this.approvalResult(rows.rows[0], sends.rows);
+    });
+  }
+
+  async approvalHistory(
+    owner: WhatsAppOwner,
+    conversationId: string,
+    cursor: string | undefined,
+    authorize: WhatsAppSendAuthorize,
+  ): Promise<WhatsAppApprovalHistoryPage> {
+    if (!owner.tenantId?.trim() || !owner.riverUserId?.trim())
+      throw new FoundationError('SESSION_INVALID');
+    let before: { createdAt: string; approvalId: string } | undefined;
+    if (cursor !== undefined) {
+      try {
+        if (cursor.length > 256) throw new Error('cursor too long');
+        const parsed: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+        if (!parsed || typeof parsed !== 'object') throw new Error('invalid cursor');
+        const value = parsed as Record<string, unknown>;
+        if (
+          typeof value.createdAt !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value.createdAt) ||
+          !Number.isFinite(Date.parse(value.createdAt)) ||
+          typeof value.approvalId !== 'string' ||
+          !z.string().uuid().safeParse(value.approvalId).success
+        )
+          throw new Error('invalid cursor');
+        before = { createdAt: value.createdAt, approvalId: value.approvalId };
+      } catch {
+        throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
+      }
+    }
+    return this.transaction(async (client) => {
+      await authorize(client);
+      const rows = await client.query<ApprovalHistoryRow>(
+        `SELECT r.account_id,r.approval_id,r.conversation_id,r.assistant_message_id,
+                r.recipients,r.created_at,
+                to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_created_at
+         FROM leaf_whatsapp.approved_replies r
+         JOIN leaf_whatsapp.accounts a
+           ON a.tenant_id=r.tenant_id AND a.river_user_id=r.river_user_id
+          AND a.account_id=r.account_id AND a.source_account_ref=r.source_account_ref
+         WHERE r.tenant_id=$1 AND r.river_user_id=$2 AND r.conversation_id=$3
+           AND ($4::timestamptz IS NULL OR
+                (r.created_at,r.approval_id)<($4::timestamptz,$5::uuid))
+         ORDER BY r.created_at DESC,r.approval_id DESC LIMIT 26`,
+        [
+          owner.tenantId,
+          owner.riverUserId,
+          conversationId,
+          before?.createdAt ?? null,
+          before?.approvalId ?? null,
+        ],
+      );
+      await authorize(client);
+      const items = rows.rows.slice(0, 25).map((row) => ({
+        accountId: row.account_id,
+        approvalId: row.approval_id,
+        conversationId: row.conversation_id,
+        assistantMessageId: row.assistant_message_id,
+        recipients: row.recipients,
+        createdAt: row.created_at.toISOString(),
+      }));
+      const last = rows.rows[24];
+      return {
+        items,
+        nextCursor:
+          rows.rows.length > 25 && last
+            ? Buffer.from(
+                JSON.stringify({ createdAt: last.cursor_created_at, approvalId: last.approval_id }),
+              ).toString('base64url')
+            : null,
+      };
+    });
+  }
+
+  private approvalResult(row: ApprovalRow, sends: ApprovalSendRow[]): WhatsAppReplyApproval {
+    return {
+      approvalId: row.approval_id,
+      conversationId: row.conversation_id,
+      assistantMessageId: row.assistant_message_id,
+      text: row.text,
+      recipients: row.recipients,
+      references: whatsappApprovalInputSchema.shape.references.parse(row.work_references),
+      sends: sends.map((send) => ({
+        chatId: send.chat_id,
+        clientRequestId: send.client_request_id,
+        status: send.state,
+        ...(send.error_code === null ? {} : { errorCode: send.error_code }),
+      })),
+    };
+  }
+
+  private async verifyApproval(
+    client: PoolClient,
+    binding: WhatsAppBinding,
+    input: WhatsAppSendRequest,
+  ): Promise<void> {
+    if (!input.approvedReply) return;
+    const rows = await client.query<ApprovalRow>(
+      `SELECT approval_id,conversation_id,assistant_message_id,text,recipients
+       FROM leaf_whatsapp.approved_replies
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND approval_id=$4
+         AND source_account_ref=$5 FOR SHARE`,
+      [...scope(binding), input.approvedReply.approvalId, binding.storePath],
+    );
+    const approval = rows.rows[0];
+    if (
+      rows.rowCount !== 1 ||
+      approval.conversation_id !== input.approvedReply.conversationId ||
+      approval.assistant_message_id !== input.approvedReply.assistantMessageId ||
+      approval.text !== input.text ||
+      !approval.recipients.includes(input.chatId)
+    )
+      throw new WhatsAppSendNotDispatchedError('WHATSAPP_APPROVAL_MISMATCH');
+  }
+
+  private async transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    let discard = false;
+    try {
+      await client.query('BEGIN');
+      const value = await run(client);
+      await client.query('COMMIT');
+      return value;
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        discard = true;
+        throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+      }
+      throw error;
+    } finally {
+      client.release(discard);
+    }
+  }
+
+  async status(
+    binding: WhatsAppBinding,
+    id: string,
+    authorize: WhatsAppSendAuthorize,
+  ): Promise<WhatsAppSendStatus> {
+    const values = scope(binding);
+    if (!z.string().uuid().safeParse(id).success)
+      throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
+    return this.transaction(async (client) => {
+      await authorize(client);
+      const rows = await client.query<SendRow>(
+        `SELECT * FROM leaf_whatsapp.manual_sends WHERE tenant_id=$1 AND river_user_id=$2
+          AND account_id=$3 AND client_request_id=$4 AND source_account_ref=$5`,
+        [...values, id, binding.storePath],
+      );
+      if (rows.rows.length !== 1) throw new FoundationError('WHATSAPP_SEND_NOT_FOUND');
+      const value = result(rows.rows[0]);
+      await authorize(client);
+      return value;
+    });
+  }
+
+  async preview(
+    binding: WhatsAppBinding,
+    source: Pick<WhatsAppForwardSource, 'chatId' | 'messageId'>,
+    authorize: WhatsAppSendAuthorize,
+  ): Promise<WhatsAppForwardPreview> {
+    scope(binding);
+    return this.transaction(async (client) => {
+      await authorize(client);
+      const preview = await readWhatsAppForwardPreview(client, binding, source);
+      await authorize(client);
+      return preview;
+    });
+  }
+
+  async send(
+    binding: WhatsAppBinding,
+    input: WhatsAppSendRequest,
+    authorize: WhatsAppSendAuthorize,
+    assertReady: (binding: WhatsAppBinding) => Promise<void>,
+  ): Promise<WhatsAppSendResult> {
+    const values = scope(binding);
+    const hash = requestHash(input);
+    if (input.attachment && !this.uploads)
+      throw new WhatsAppSendNotDispatchedError('WHATSAPP_UPLOAD_CONFIG_INVALID');
+    let resolvedInput = input;
+    let attachment: WhatsAppResolvedUpload | undefined;
+    let forward: WhatsAppForwardEvidence | undefined;
+    const replay = await this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        JSON.stringify(['manual-send', ...values, input.clientRequestId]),
+      ]);
+      await authorize(client);
+      await this.verifyApproval(client, binding, input);
+      const previous = await this.readReplay(client, binding, input, hash, authorize);
+      if (previous) return previous;
+      const chat = await client.query<{ chat_id: string }>(
+        `SELECT c.chat_id FROM leaf_whatsapp.chats c JOIN leaf_whatsapp.accounts a
+          USING (tenant_id,river_user_id,account_id)
+          WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4
+            AND a.source_account_ref=$5 FOR SHARE OF c,a`,
+        [...values, input.chatId, binding.storePath],
+      );
+      if (chat.rows.length !== 1)
+        throw new WhatsAppSendNotDispatchedError('WHATSAPP_CHAT_NOT_FOUND');
+      try {
+        resolvedInput = await this.validateOptions(client, binding, input);
+        if (input.forward) forward = await validateWhatsAppForward(client, binding, input.forward);
+      } catch (error) {
+        // This classification is only before the durable dispatch fence; unknown failures stay locked.
+        if (
+          error instanceof FoundationError &&
+          [
+            'WHATSAPP_GROUP_ID_INVALID',
+            'WHATSAPP_GROUP_NOT_FOUND',
+            'WHATSAPP_GROUP_SOURCE_INVALID',
+            'WHATSAPP_SOURCE_UNAVAILABLE',
+            'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
+            'WHATSAPP_SOURCE_READ_FAILED',
+            'WHATSAPP_SOURCE_OWNERSHIP_INVALID',
+            'WHATSAPP_FORWARD_NOT_FOUND',
+            'WHATSAPP_FORWARD_SOURCE_INVALID',
+            'WHATSAPP_FORWARD_SOURCE_CHANGED',
+            'WHATSAPP_FORWARD_TYPE_UNSUPPORTED',
+            'WHATSAPP_FORWARD_MEDIA_INVALID',
+            'WHATSAPP_INVALID_SOURCE_BATCH',
+            'WHATSAPP_SEND_INPUT_INVALID',
+          ].includes(error.code)
+        )
+          throw new WhatsAppSendNotDispatchedError(error.code);
+        throw error;
+      }
+      if (input.attachment && this.uploads) {
+        try {
+          attachment = await this.uploads.resolve(
+            client,
+            binding,
+            input.attachment.uploadId,
+            input.chatId,
+            input.clientRequestId,
+            true,
+            input.attachment.voice === true,
+          );
+        } catch (error) {
+          // Only known validation failures here prove there is no committed dispatch fence.
+          if (
+            error instanceof FoundationError &&
+            [
+              'WHATSAPP_UPLOAD_NOT_FOUND',
+              'WHATSAPP_UPLOAD_CHANGED',
+              'WHATSAPP_UPLOAD_INPUT_INVALID',
+              'WHATSAPP_UPLOAD_BYTES_INVALID',
+              'WHATSAPP_UPLOAD_TYPE_UNSUPPORTED',
+              'WHATSAPP_UPLOAD_PATH_UNSAFE',
+              'WHATSAPP_UPLOAD_ROOT_UNSAFE',
+              'WHATSAPP_UPLOAD_CONFIG_INVALID',
+              'WHATSAPP_VOICE_TYPE_UNSUPPORTED',
+              'WHATSAPP_VOICE_BYTES_INVALID',
+            ].includes(error.code)
+          )
+            throw new WhatsAppSendNotDispatchedError(error.code);
+          throw error;
+        }
+      }
+      await authorize(client);
+      const claim = await client.query(
+        `INSERT INTO leaf_whatsapp.manual_sends
+        (tenant_id,river_user_id,account_id,client_request_id,chat_id,input_hash,source_account_ref,
+         forward_source,approved_reply_id,approved_reply_conversation_id,
+         approved_reply_assistant_message_id,state)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'dispatching')
+        ${input.approvedReply ? 'ON CONFLICT DO NOTHING RETURNING client_request_id' : ''}`,
+        [
+          ...values,
+          input.clientRequestId,
+          input.chatId,
+          hash,
+          binding.storePath,
+          forward === undefined ? null : JSON.stringify(forward),
+          input.approvedReply?.approvalId ?? null,
+          input.approvedReply?.conversationId ?? null,
+          input.approvedReply?.assistantMessageId ?? null,
+        ],
+      );
+      if (input.approvedReply && claim.rowCount !== 1)
+        throw new FoundationError('WHATSAPP_SEND_APPROVED_REPLY_ALREADY_CLAIMED');
+      return undefined;
+    });
+    if (replay) return replay;
+    let dispatched = false;
+    let acknowledgement: WhatsAppSendAcknowledgement;
+    try {
+      await assertReady(binding);
+      acknowledgement = await this.provider.send(
+        binding,
+        resolvedInput,
+        async (voiceArtifact) => {
+          await assertReady(binding);
+          await this.transaction(async (client) => {
+            await authorize(client);
+            const current = await client.query(
+              `SELECT c.chat_id FROM leaf_whatsapp.chats c
+            JOIN leaf_whatsapp.accounts a USING (tenant_id,river_user_id,account_id)
+            WHERE c.tenant_id=$1 AND c.river_user_id=$2 AND c.account_id=$3 AND c.chat_id=$4
+              AND a.source_account_ref=$5 FOR SHARE OF c,a`,
+              [...values, input.chatId, binding.storePath],
+            );
+            if (current.rowCount !== 1) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+            if (input.attachment && this.uploads) {
+              const currentUpload = await this.uploads.resolve(
+                client,
+                binding,
+                input.attachment.uploadId,
+                input.chatId,
+                input.clientRequestId,
+                false,
+                input.attachment.voice === true,
+              );
+              if (JSON.stringify(currentUpload) !== JSON.stringify(attachment))
+                throw new FoundationError('WHATSAPP_UPLOAD_CHANGED');
+              if (input.attachment.voice && whatsappVoiceNeedsConversion(currentUpload)) {
+                if (
+                  !voiceArtifact ||
+                  voiceArtifact.tenantId !== binding.tenantId ||
+                  voiceArtifact.riverUserId !== binding.riverUserId ||
+                  voiceArtifact.accountId !== binding.accountId ||
+                  voiceArtifact.uploadId !== currentUpload.uploadId ||
+                  voiceArtifact.clientRequestId !== input.clientRequestId ||
+                  voiceArtifact.stagingRoot !== currentUpload.stagingRoot ||
+                  voiceArtifact.sourceSha256 !== currentUpload.sha256 ||
+                  voiceArtifact.sourceByteLength !== currentUpload.byteLength ||
+                  !/^[a-f0-9]{64}$/.test(voiceArtifact.encoderSha256)
+                )
+                  throw new FoundationError('WHATSAPP_VOICE_DERIVATION_INVALID');
+                await verifyWhatsAppVoiceArtifact(voiceArtifact);
+                const proof = {
+                  uploadId: currentUpload.uploadId,
+                  sourceSha256: currentUpload.sha256,
+                  sourceByteLength: currentUpload.byteLength,
+                  sourceMimeType: currentUpload.mimeType,
+                  derivedSha256: voiceArtifact.sha256,
+                  derivedByteLength: voiceArtifact.byteLength,
+                  derivedMimeType: voiceArtifact.mimeType,
+                  encoderSha256: voiceArtifact.encoderSha256,
+                };
+                const update = await client.query(
+                  `UPDATE leaf_whatsapp.manual_sends SET voice_source=$5::jsonb
+                   WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND client_request_id=$4
+                   AND state='dispatching' AND voice_source IS NULL`,
+                  [...values, input.clientRequestId, JSON.stringify(proof)],
+                );
+                if (update.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+              } else if (voiceArtifact !== undefined)
+                throw new FoundationError('WHATSAPP_VOICE_DERIVATION_INVALID');
+            }
+            if (!input.attachment && voiceArtifact !== undefined)
+              throw new FoundationError('WHATSAPP_VOICE_DERIVATION_INVALID');
+            if (input.forward) {
+              const currentForward = await validateWhatsAppForward(client, binding, input.forward);
+              if (JSON.stringify(currentForward) !== JSON.stringify(forward))
+                throw new FoundationError('WHATSAPP_FORWARD_SOURCE_CHANGED');
+            }
+            const verified = await this.validateOptions(client, binding, input);
+            if (JSON.stringify(verified) !== JSON.stringify(resolvedInput))
+              throw new FoundationError('WHATSAPP_REPLY_SOURCE_CHANGED');
+            await authorize(client);
+          });
+          // Stop can complete while the final ledger authorization is awaiting.
+          // Recheck the scoped receiver immediately before entering native dispatch.
+          await assertReady(binding);
+          dispatched = true;
+        },
+        attachment,
+      );
+      if (!dispatched) throw new FoundationError('WHATSAPP_SEND_AUTHORIZATION_FAILED');
+      if (
+        acknowledgement.to !== input.chatId ||
+        !acknowledgement.id ||
+        !['stored', 'failed'].includes(acknowledgement.providerHistory)
+      )
+        throw new FoundationError('WHATSAPP_SEND_UNCERTAIN');
+    } catch (error) {
+      let code = 'WHATSAPP_SEND_REJECTED';
+      if (error instanceof FoundationError) code = error.code;
+      if (dispatched) code = 'WHATSAPP_SEND_UNCERTAIN';
+      const voiceFailure =
+        error instanceof FoundationError && error.code.startsWith('WHATSAPP_VOICE_')
+          ? error.code
+          : null;
+      const update = await this.pool.query(
+        `UPDATE leaf_whatsapp.manual_sends
+        SET state=$5,error_code=$6,voice_source=CASE WHEN $7::text IS NULL OR voice_source IS NULL
+          THEN voice_source ELSE voice_source || jsonb_build_object('failureCode',$7::text) END
+        WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
+        AND client_request_id=$4 AND state='dispatching'`,
+        [
+          ...values,
+          input.clientRequestId,
+          dispatched ? 'uncertain' : 'rejected',
+          code,
+          voiceFailure,
+        ],
+      );
+      if (update.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+      throw new FoundationError(code);
+    }
+    try {
+      const update = await this.pool.query(
+        `UPDATE leaf_whatsapp.manual_sends
+        SET state='sent',provider_message_id=$5,acknowledged_at=clock_timestamp(),provider_history=$6
+        WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND client_request_id=$4
+          AND state='dispatching' RETURNING *`,
+        [...values, input.clientRequestId, acknowledgement.id, acknowledgement.providerHistory],
+      );
+      if (update.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+    } catch {
+      throw new FoundationError('WHATSAPP_SEND_UNCERTAIN');
+    }
+    const sent = await this.status(binding, input.clientRequestId, authorize);
+    if (sent.status !== 'sent') throw new FoundationError('WHATSAPP_SEND_LEDGER_INVALID');
+    return sent;
+  }
+
+  /** Read an exact durable receipt before pausing a receiver; never dispatch or invent a receipt. */
+  async replay(
+    binding: WhatsAppBinding,
+    input: WhatsAppSendRequest,
+    authorize: WhatsAppSendAuthorize,
+  ): Promise<WhatsAppSendResult | undefined> {
+    const values = scope(binding);
+    const hash = requestHash(input);
+    return this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        JSON.stringify(['manual-send', ...values, input.clientRequestId]),
+      ]);
+      await authorize(client);
+      await this.verifyApproval(client, binding, input);
+      return this.readReplay(client, binding, input, hash, authorize);
+    });
+  }
+
+  private async readReplay(
+    client: PoolClient,
+    binding: WhatsAppBinding,
+    input: WhatsAppSendRequest,
+    hash: string,
+    authorize: WhatsAppSendAuthorize,
+  ): Promise<WhatsAppSendResult | undefined> {
+    const values = scope(binding);
+    const previous = await client.query<SendRow>(
+      `SELECT * FROM leaf_whatsapp.manual_sends WHERE tenant_id=$1 AND river_user_id=$2
+       AND account_id=$3 AND client_request_id=$4`,
+      [...values, input.clientRequestId],
+    );
+    if (previous.rows.length === 0) return undefined;
+    if (previous.rows.length !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_INVALID');
+    const row = previous.rows[0];
+    const source = await client.query<{ source_account_ref: string }>(
+      'SELECT source_account_ref FROM leaf_whatsapp.accounts WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
+      values,
+    );
+    if (source.rows[0]?.source_account_ref !== binding.storePath)
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    if (
+      row.input_hash !== hash ||
+      row.chat_id !== input.chatId ||
+      row.source_account_ref !== binding.storePath
+    )
+      throw new FoundationError('WHATSAPP_SEND_IDEMPOTENCY_CONFLICT');
+    const value = result(row);
+    await authorize(client);
+    if (value.status === 'sent') return value;
+    if (value.status === 'dispatching') throw new FoundationError('WHATSAPP_SEND_IN_PROGRESS');
+    if (value.status === 'uncertain') throw new FoundationError('WHATSAPP_SEND_UNCERTAIN');
+    throw new FoundationError('WHATSAPP_SEND_REJECTED');
+  }
+
+  private async validateOptions(
+    client: PoolClient,
+    binding: WhatsAppBinding,
+    input: WhatsAppSendRequest,
+  ): Promise<WhatsAppSendRequest> {
+    if (!input.replyTo && !input.mentions?.length) return input;
+    const sourcePath = canonicalWhatsAppSource(binding);
+    const account = await client.query(
+      `SELECT account_id FROM leaf_whatsapp.accounts
+      WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND source_account_ref=$4
+        AND canonical_source_ref=$5 FOR SHARE`,
+      [...scope(binding), binding.storePath, sourcePath],
+    );
+    if (account.rowCount !== 1)
+      throw new WhatsAppSendNotDispatchedError('WHATSAPP_SOURCE_OWNERSHIP_INVALID');
+    if (input.mentions?.length) {
+      const group = readWhatsAppGroupSource(sourcePath, input.chatId);
+      const members = new Set(group.participants.map((member) => member.id));
+      if (input.mentions.some((jid) => !members.has(jid)))
+        throw new WhatsAppSendNotDispatchedError('WHATSAPP_MENTION_NOT_MEMBER');
+      const visible = new Set(
+        Array.from(
+          input.text.matchAll(/(?:^|[^\p{L}\p{N}_@])@(\d+)(?![\p{L}\p{N}_])/gu),
+          (match) => match[1],
+        ),
+      );
+      if (input.mentions.some((jid) => !visible.has(jid.split('@')[0])))
+        throw new WhatsAppSendNotDispatchedError('WHATSAPP_MENTION_TEXT_MISSING');
+    }
+    if (!input.replyTo) return input;
+    const mirror = await client.query<{ sender_id: string | null }>(
+      `SELECT payload->>'senderId' AS sender_id
+      FROM leaf_whatsapp.messages WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
+        AND chat_id=$4 AND message_id=$5 AND NOT removed FOR SHARE`,
+      [...scope(binding), input.chatId, input.replyTo.messageId],
+    );
+    if (mirror.rowCount !== 1) throw new WhatsAppSendNotDispatchedError('WHATSAPP_REPLY_NOT_FOUND');
+    const database = new DatabaseSync(sourcePath, { readOnly: true });
+    let senderId: string;
+    try {
+      database.exec('PRAGMA busy_timeout=250; BEGIN');
+      const columns = new Set(
+        database
+          .prepare('PRAGMA table_info(messages)')
+          .all()
+          .map((row) => row.name),
+      );
+      if (!['chat_jid', 'msg_id', 'sender_jid', 'deleted_at'].every((key) => columns.has(key)))
+        throw new WhatsAppSendNotDispatchedError('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
+      const retained = columns.has('payload_purged_at') ? 'AND m.payload_purged_at IS NULL' : '';
+      const rows = database
+        .prepare(
+          `SELECT sender_jid FROM messages m WHERE chat_jid=? AND msg_id=?
+        AND deleted_at IS NULL ${retained} AND NOT EXISTS (SELECT 1 FROM message_payload_purges p
+          WHERE p.chat_jid=m.chat_jid AND p.msg_id=m.msg_id)`,
+        )
+        .all(input.chatId, input.replyTo.messageId);
+      const parsed = z
+        .array(z.object({ sender_jid: z.string().regex(/^\d+@(?:s\.whatsapp\.net|lid)$/) }))
+        .length(1)
+        .safeParse(rows);
+      if (!parsed.success)
+        throw new WhatsAppSendNotDispatchedError('WHATSAPP_REPLY_SOURCE_INVALID');
+      senderId = parsed.data[0].sender_jid;
+      if (
+        mirror.rows[0].sender_id !== senderId ||
+        (input.replyTo.senderId !== undefined && input.replyTo.senderId !== senderId)
+      )
+        throw new WhatsAppSendNotDispatchedError('WHATSAPP_REPLY_SENDER_MISMATCH');
+      database.exec('COMMIT');
+    } catch (error) {
+      if (error instanceof FoundationError) throw error;
+      throw new WhatsAppSendNotDispatchedError('WHATSAPP_REPLY_SOURCE_INVALID');
+    } finally {
+      database.close();
+    }
+    return { ...input, replyTo: { messageId: input.replyTo.messageId, senderId } };
+  }
+}

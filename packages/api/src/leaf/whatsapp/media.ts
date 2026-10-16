@@ -1,0 +1,519 @@
+import { z } from 'zod';
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { constants } from 'node:fs';
+import { isUint8Array } from 'node:util/types';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { lstat, mkdir, open, realpath, readFile } from 'node:fs/promises';
+import type { Pool, PoolClient } from 'pg';
+import type { WhatsAppBinding } from './types';
+import type { WhatsAppSendProviderConfig } from './sendProvider';
+import { canonicalWhatsAppSource } from './bindings';
+import { FoundationError } from '../foundation/types';
+
+const extensions = new Map([
+  ['image/jpeg', '.jpg'],
+  ['image/png', '.png'],
+  ['image/webp', '.webp'],
+  ['image/gif', '.gif'],
+  ['audio/ogg', '.ogg'],
+  ['audio/mpeg', '.mp3'],
+  ['audio/mp4', '.m4a'],
+  ['audio/wav', '.wav'],
+  ['video/mp4', '.mp4'],
+  ['video/webm', '.webm'],
+  ['application/pdf', '.pdf'],
+  ['application/msword', '.doc'],
+  ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.docx'],
+  ['application/vnd.ms-excel', '.xls'],
+  ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx'],
+  ['application/vnd.ms-powerpoint', '.ppt'],
+  ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx'],
+  ['text/plain', '.txt'],
+  ['text/csv', '.csv'],
+  ['text/markdown', '.md'],
+]);
+const exactKey = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine((value) => Array.from(value).every((character) => character.charCodeAt(0) >= 32));
+export const whatsappMediaKeySchema = z.object({ chatId: exactKey, messageId: exactKey });
+type MediaKey = z.infer<typeof whatsappMediaKeySchema>;
+type Authorize = (client: PoolClient) => Promise<void>;
+const sourceRow = z.object({
+  media_type: z.string().min(1),
+  mime_type: z.string().min(1),
+  local_path: z.string().nullable(),
+});
+const sourceEvidence = z.object({
+  file_sha256: z
+    .custom<Uint8Array>(isUint8Array)
+    .refine((value) => value.byteLength === 32)
+    .transform((value) => Buffer.from(value)),
+  file_length: z.number().int().positive().safe(),
+});
+type MediaRow = z.infer<typeof sourceRow> & z.infer<typeof sourceEvidence>;
+
+function sameContent(first: MediaRow, second: MediaRow): boolean {
+  return (
+    first.mime_type === second.mime_type &&
+    first.media_type === second.media_type &&
+    first.file_length === second.file_length &&
+    first.file_sha256.equals(second.file_sha256)
+  );
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === code;
+}
+
+export function whatsappMediaMime(source: string): string {
+  if (extensions.has(source)) return source;
+  if (source === source.trim() && /^audio\/ogg;[ \t]*codecs=(?:opus|"opus")$/.test(source))
+    return 'audio/ogg';
+  throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+}
+
+function samePath(first: string, second: string): boolean {
+  return process.platform === 'win32'
+    ? first.toLowerCase() === second.toLowerCase()
+    : first === second;
+}
+
+function inside(root: string, path: string): boolean {
+  const child = relative(root, path);
+  return child !== '' && child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+}
+
+/** local_path is the v0.20.0 MarkMediaDownloaded column; no guessed aliases. */
+export function readWhatsAppMediaRow(binding: WhatsAppBinding, key: MediaKey): MediaRow {
+  const path = canonicalWhatsAppSource(binding);
+  let database: DatabaseSync;
+  try {
+    database = new DatabaseSync(path, { readOnly: true });
+  } catch {
+    throw new FoundationError('WHATSAPP_SOURCE_UNAVAILABLE');
+  }
+  try {
+    const names = (table: string) =>
+      new Set(
+        database
+          .prepare(`PRAGMA table_info(${table})`)
+          .all()
+          .map((row) => row.name),
+      );
+    const columns = names('messages');
+    const purges = names('message_payload_purges');
+    if (
+      ![
+        'chat_jid',
+        'msg_id',
+        'deleted_at',
+        'media_type',
+        'mime_type',
+        'local_path',
+        'file_sha256',
+        'file_length',
+      ].every((name) => columns.has(name)) ||
+      !['chat_jid', 'msg_id'].every((name) => purges.has(name))
+    )
+      throw new FoundationError('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
+    const retained = columns.has('payload_purged_at') ? 'AND m.payload_purged_at IS NULL' : '';
+    const rows = database
+      .prepare(
+        `SELECT m.media_type,m.mime_type,m.local_path,m.file_sha256,m.file_length FROM messages m
+         WHERE m.chat_jid=? AND m.msg_id=? AND m.deleted_at IS NULL ${retained}
+           AND NOT EXISTS (SELECT 1 FROM message_payload_purges p
+             WHERE p.chat_jid=m.chat_jid AND p.msg_id=m.msg_id)`,
+      )
+      .all(key.chatId, key.messageId);
+    if (rows.length !== 1) throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    const parsed = sourceRow.safeParse(rows[0]);
+    if (!parsed.success) throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+    whatsappMediaMime(parsed.data.mime_type);
+    const evidence = sourceEvidence.safeParse(rows[0]);
+    if (!evidence.success) throw new FoundationError('WHATSAPP_MEDIA_SOURCE_EVIDENCE_INVALID');
+    return { ...parsed.data, ...evidence.data };
+  } catch (error) {
+    if (error instanceof FoundationError) throw error;
+    throw new FoundationError('WHATSAPP_SOURCE_READ_FAILED');
+  } finally {
+    database.close();
+  }
+}
+
+export function whatsappMediaFilename(key: MediaKey, mime: string): string {
+  const extension = extensions.get(whatsappMediaMime(mime));
+  if (!extension) throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+  return (
+    createHash('sha256')
+      .update(JSON.stringify([key.chatId, key.messageId]))
+      .digest('hex') + extension
+  );
+}
+
+function validSignature(bytes: Buffer, mime: string): boolean {
+  const text = (start: number, end: number) => bytes.subarray(start, end).toString('ascii');
+  switch (mime) {
+    case 'image/jpeg':
+      return bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    case 'image/png':
+      return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    case 'image/webp':
+      return text(0, 4) === 'RIFF' && text(8, 12) === 'WEBP';
+    case 'image/gif':
+      return ['GIF87a', 'GIF89a'].includes(text(0, 6));
+    case 'audio/ogg':
+      return text(0, 4) === 'OggS';
+    case 'audio/mpeg':
+      return (
+        text(0, 3) === 'ID3' ||
+        (bytes.length >= 4 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)
+      );
+    case 'audio/mp4':
+    case 'video/mp4':
+      return bytes.length >= 12 && text(4, 8) === 'ftyp';
+    case 'audio/wav':
+      return text(0, 4) === 'RIFF' && text(8, 12) === 'WAVE';
+    case 'video/webm':
+      return bytes.subarray(0, 4).equals(Buffer.from([26, 69, 223, 163]));
+    case 'application/pdf':
+      return text(0, 5) === '%PDF-';
+    case 'text/plain':
+    case 'text/csv':
+    case 'text/markdown':
+      // Text documents are downloaded, never rendered as HTML or Markdown.
+      if (bytes.includes(0)) return false;
+      try {
+        new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        return true;
+      } catch {
+        return false;
+      }
+    // Office documents remain download-only. These are container signatures, not
+    // a claim that macros, embedded content or the document body are safe.
+    case 'application/msword':
+    case 'application/vnd.ms-excel':
+    case 'application/vnd.ms-powerpoint':
+      return bytes.subarray(0, 8).equals(Buffer.from([208, 207, 17, 224, 161, 177, 26, 225]));
+    case 'application/vnd.openxmlformats-officedocument.wordprocessingml.document':
+    case 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':
+    case 'application/vnd.openxmlformats-officedocument.presentationml.presentation':
+      return bytes.subarray(0, 4).equals(Buffer.from([80, 75, 3, 4]));
+    default:
+      return false;
+  }
+}
+
+async function mediaDirectory(binding: WhatsAppBinding, create: boolean): Promise<string> {
+  const store = await realpath(binding.storePath);
+  if (!samePath(canonicalWhatsAppSource(binding), join(store, 'wacli.db')))
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  const path = join(store, 'media');
+  if (create) await mkdir(path, { recursive: true, mode: 0o700 });
+  try {
+    if (!samePath(await realpath(path), path) || !(await lstat(path)).isDirectory())
+      throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  } catch (error) {
+    if (error instanceof FoundationError) throw error;
+    if (hasErrorCode(error, 'ENOENT')) throw new FoundationError('WHATSAPP_MEDIA_NOT_DOWNLOADED');
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  }
+  return path;
+}
+
+/** Read the verified descriptor, never sendFile/reopen a provider-supplied path. */
+export async function readWhatsAppMediaFile(binding: WhatsAppBinding, row: MediaRow) {
+  if (row.local_path === null || row.local_path === '')
+    throw new FoundationError('WHATSAPP_MEDIA_NOT_DOWNLOADED');
+  const root = await mediaDirectory(binding, false);
+  const path = row.local_path;
+  if (
+    !isAbsolute(path) ||
+    path.includes('\0') ||
+    path.split(/[\\/]/).includes('..') ||
+    !inside(root, resolve(path))
+  )
+    throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+  try {
+    const canonical = await realpath(path);
+    if (!inside(root, canonical) || !samePath(canonical, resolve(path)))
+      throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+    const before = await lstat(path);
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1)
+      throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+    const file = await open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const opened = await file.stat();
+      if (
+        !opened.isFile() ||
+        opened.ino !== before.ino ||
+        opened.dev !== before.dev ||
+        opened.nlink !== 1
+      )
+        throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+      if (opened.size <= 0 || opened.size > 64 * 1024 * 1024 || opened.size !== row.file_length)
+        throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
+      const bytes = await file.readFile();
+      const after = await file.stat();
+      const pathAfter = await lstat(path);
+      if (
+        !samePath(await realpath(root), root) ||
+        !samePath(await realpath(path), canonical) ||
+        pathAfter.ino !== opened.ino ||
+        pathAfter.dev !== opened.dev ||
+        !pathAfter.isFile() ||
+        pathAfter.nlink !== 1
+      )
+        throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+      if (
+        bytes.length !== opened.size ||
+        after.size !== opened.size ||
+        after.mtimeMs !== opened.mtimeMs
+      )
+        throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
+      const mime = whatsappMediaMime(row.mime_type);
+      if (!validSignature(bytes, mime))
+        throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+      if (!createHash('sha256').update(bytes).digest().equals(row.file_sha256))
+        throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
+      return { bytes, mime };
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (error instanceof FoundationError) throw error;
+    if (hasErrorCode(error, 'ENOENT')) throw new FoundationError('WHATSAPP_MEDIA_NOT_DOWNLOADED');
+    throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
+  }
+}
+
+function run(
+  executable: string,
+  args: string[],
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<string> {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP'])
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  return new Promise((accept, reject) => {
+    execFile(
+      executable,
+      args,
+      {
+        shell: false,
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout,
+        killSignal: 'SIGKILL',
+        maxBuffer: 1024 * 1024,
+        env,
+        ...(signal ? { signal } : {}),
+      },
+      (error, stdout) => {
+        if (signal?.aborted) reject(error ?? signal.reason);
+        else if (error) reject(new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED'));
+        else accept(stdout);
+      },
+    );
+  });
+}
+
+export class WhatsAppMedia {
+  constructor(
+    private readonly pool: Pool,
+    private readonly config: WhatsAppSendProviderConfig,
+  ) {}
+
+  private async row(
+    client: PoolClient,
+    binding: WhatsAppBinding,
+    key: MediaKey,
+  ): Promise<MediaRow> {
+    const captured = await client.query(
+      `SELECT 1 FROM leaf_whatsapp.messages m JOIN leaf_whatsapp.accounts a
+       USING (tenant_id,river_user_id,account_id)
+       WHERE m.tenant_id=$1 AND m.river_user_id=$2 AND m.account_id=$3
+         AND m.chat_id=$4 AND m.message_id=$5 AND NOT m.removed
+         AND a.source_account_ref=$6 AND a.canonical_source_ref=$7`,
+      [
+        binding.tenantId,
+        binding.riverUserId,
+        binding.accountId,
+        key.chatId,
+        key.messageId,
+        binding.storePath,
+        canonicalWhatsAppSource(binding),
+      ],
+    );
+    if (captured.rows.length !== 1) throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+    return readWhatsAppMediaRow(binding, key);
+  }
+
+  async retrieve(
+    binding: WhatsAppBinding,
+    key: MediaKey,
+    authorize: Authorize,
+    download: boolean,
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
+    if (!whatsappMediaKeySchema.safeParse(key).success)
+      throw new FoundationError('WHATSAPP_MEDIA_INPUT_INVALID');
+    const client = await this.pool.connect();
+    const locks: string[] = [];
+    try {
+      await authorize(client);
+      signal?.throwIfAborted();
+      let row = await this.row(client, binding, key);
+      signal?.throwIfAborted();
+      if (download) {
+        const paths = new Set([binding.storePath, await realpath(binding.storePath)]);
+        for (const path of paths) {
+          const lockKey = JSON.stringify([
+            'leaf_whatsapp.receiver',
+            process.platform === 'win32' ? path.toLowerCase() : path,
+          ]);
+          const lock = await client.query<{ locked: boolean }>(
+            'SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked',
+            [lockKey],
+          );
+          if (lock.rows[0]?.locked !== true)
+            throw new FoundationError('WHATSAPP_MEDIA_RECEIVER_RUNNING');
+          locks.push(lockKey);
+        }
+        const executable = await realpath(this.config.executablePath);
+        if (
+          !isAbsolute(this.config.executablePath) ||
+          !/^[a-fA-F0-9]{64}$/.test(this.config.executableSha256) ||
+          !(await lstat(executable)).isFile() ||
+          createHash('sha256')
+            .update(await readFile(executable))
+            .digest('hex') !== this.config.executableSha256.toLowerCase()
+        )
+          throw new FoundationError('WHATSAPP_MEDIA_PIN_INVALID');
+        if (
+          !/^wacli (?:version )?v?0\.20\.0(?:\s|$)/.test(
+            (await run(executable, ['--version'], 5000, signal)).trim(),
+          )
+        )
+          throw new FoundationError('WHATSAPP_MEDIA_PIN_INVALID');
+        const root = await mediaDirectory(binding, true);
+        const output = join(root, whatsappMediaFilename(key, row.mime_type));
+        try {
+          const existing = await lstat(output);
+          if (
+            !existing.isFile() ||
+            existing.isSymbolicLink() ||
+            existing.nlink !== 1 ||
+            !samePath(await realpath(output), output)
+          )
+            throw new FoundationError('WHATSAPP_MEDIA_PATH_INVALID');
+        } catch (error) {
+          if (!hasErrorCode(error, 'ENOENT')) throw error;
+        }
+        await authorize(client);
+        signal?.throwIfAborted();
+        row = await this.row(client, binding, key);
+        if (output !== join(root, whatsappMediaFilename(key, row.mime_type)))
+          throw new FoundationError('WHATSAPP_MEDIA_TYPE_UNSUPPORTED');
+        const expected = row;
+        let stdout: string;
+        try {
+          stdout = await run(
+            executable,
+            [
+              '--store',
+              await realpath(binding.storePath),
+              '--json',
+              '--timeout',
+              '30s',
+              'media',
+              'download',
+              '--chat',
+              key.chatId,
+              '--id',
+              key.messageId,
+              '--output',
+              output,
+            ],
+            40000,
+            signal,
+          );
+        } finally {
+          await authorize(client);
+        }
+        let parsed: object;
+        try {
+          parsed = JSON.parse(stdout);
+        } catch {
+          throw new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED');
+        }
+        const result = z
+          .object({
+            success: z.literal(true),
+            error: z.null(),
+            data: z.object({
+              chat: z.literal(key.chatId),
+              id: z.literal(key.messageId),
+              path: z.literal(output),
+              bytes: z.number().int().positive().safe(),
+              media_type: z.literal(row.media_type),
+              mime_type: z.literal(row.mime_type),
+              downloaded: z.literal(true),
+              downloaded_at: z.string().datetime({ offset: true }),
+            }),
+          })
+          .safeParse(parsed);
+        if (!result.success) throw new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED');
+        row = await this.row(client, binding, key);
+        if (row.local_path !== output || row.mime_type !== result.data.data.mime_type)
+          throw new FoundationError('WHATSAPP_MEDIA_PROVIDER_FAILED');
+        if (!sameContent(row, expected)) throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
+        const media = await readWhatsAppMediaFile(binding, row);
+        if (media.bytes.length !== result.data.data.bytes)
+          throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
+        await authorize(client);
+        const current = await this.row(client, binding, key);
+        if (current.local_path !== output || !sameContent(current, expected))
+          throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
+        await authorize(client);
+        return media;
+      }
+      const media = await readWhatsAppMediaFile(binding, row);
+      await authorize(client);
+      const current = await this.row(client, binding, key);
+      if (current.local_path !== row.local_path || !sameContent(current, row))
+        throw new FoundationError('WHATSAPP_MEDIA_FILE_INVALID');
+      await authorize(client);
+      return media;
+    } catch (error) {
+      await authorize(client);
+      throw error;
+    } finally {
+      await this.release(client, locks);
+    }
+  }
+
+  private async release(client: PoolClient, locks: string[]): Promise<void> {
+    let discard = false;
+    try {
+      for (const lock of locks) {
+        const released = await client.query<{ unlocked: boolean }>(
+          'SELECT pg_advisory_unlock(hashtextextended($1,0)) AS unlocked',
+          [lock],
+        );
+        if (released.rows[0]?.unlocked !== true)
+          throw new FoundationError('WHATSAPP_MEDIA_UNLOCK_FAILED');
+      }
+    } catch {
+      discard = true;
+      throw new FoundationError('WHATSAPP_MEDIA_UNLOCK_FAILED');
+    } finally {
+      client.release(discard);
+    }
+  }
+}

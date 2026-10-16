@@ -1,0 +1,550 @@
+import { Pool } from 'pg';
+import { randomUUID } from 'node:crypto';
+import type {
+  WhatsAppSettings,
+  WhatsAppMessage,
+  WhatsAppChat,
+  WhatsAppPage,
+} from 'librechat-data-provider';
+import type { WhatsAppSourceBatch, WhatsAppBinding, WhatsAppOwner } from './types';
+import { FoundationError } from '../foundation/types';
+import { WhatsAppStore } from './store';
+
+const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
+
+integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
+  const pool = new Pool({
+    host: '127.0.0.1',
+    port: 55439,
+    database: 'leaf_foundation_test',
+    user: 'leaf_test',
+    password: 'isolated_local_test_only',
+    max: 6,
+    connectionTimeoutMillis: 3000,
+  });
+  const store = new WhatsAppStore(pool);
+  const replica = new WhatsAppStore(pool);
+  const tenantId = `whatsapp-test-${randomUUID()}`;
+  const owned: WhatsAppBinding[] = [];
+  const defaultSettings: WhatsAppSettings = {
+    mode: 'draft',
+    dailySummaryEnabled: false,
+    voiceTranscriptionEnabled: false,
+    summaryTime: '22:00',
+    timeZone: 'Asia/Singapore',
+  };
+  const binding = (owner: Partial<WhatsAppOwner> = {}): WhatsAppBinding => {
+    const id = randomUUID();
+    return {
+      tenantId,
+      riverUserId: 'river-test-a',
+      ...owner,
+      accountId: `wa-${id}`,
+      label: 'Test personal account',
+      storePath: `/test-owned-whatsapp/${id}`,
+      timeZone: 'Asia/Singapore',
+    };
+  };
+  const createAccount = async (owner: Partial<WhatsAppOwner> = {}): Promise<WhatsAppBinding> => {
+    const account = binding(owner);
+    await store.ensureAccount(account);
+    owned.push(account);
+    return account;
+  };
+  const message = (
+    id: string,
+    chatId = 'chat',
+    timestamp = '2026-10-06T10:00:00Z',
+  ): WhatsAppMessage => ({
+    id,
+    chatId,
+    timestamp,
+    fromMe: false,
+    text: `Test source content ${id}`,
+  });
+  const rowsFor = async (account: WhatsAppBinding) =>
+    pool.query<{
+      message_id: string;
+      payload: WhatsAppMessage | null;
+      removed: boolean;
+      source_timestamp: Date | null;
+    }>(
+      `SELECT message_id,payload,removed,source_timestamp FROM leaf_whatsapp.messages
+      WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 ORDER BY message_id`,
+      [account.tenantId, account.riverUserId, account.accountId],
+    );
+  const sourceCursor = async (account: WhatsAppBinding): Promise<string> => {
+    const result = await pool.query<{ source_cursor: string }>(
+      `SELECT source_cursor FROM leaf_whatsapp.accounts WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+      [account.tenantId, account.riverUserId, account.accountId],
+    );
+    return result.rows[0].source_cursor;
+  };
+  const collect = async <T>(read: (cursor?: string) => Promise<WhatsAppPage<T>>): Promise<T[]> => {
+    const items: T[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await read(cursor);
+      if (page.items.length > 50) throw new Error('TEST_PAGE_EXCEEDS_50_ITEMS');
+      items.push(...page.items);
+      cursor = page.nextCursor === null ? undefined : page.nextCursor;
+    } while (cursor !== undefined);
+    return items;
+  };
+
+  beforeAll(async () => {
+    const check = await pool.query<{ database: string; role: string }>(
+      'SELECT current_database() AS database, current_user AS role',
+    );
+    if (
+      check.rows.length !== 1 ||
+      check.rows[0].database !== 'leaf_foundation_test' ||
+      check.rows[0].role !== 'leaf_test'
+    ) {
+      throw new Error('WHATSAPP_TEST_REQUIRES_ISOLATED_DATABASE');
+    }
+    await store.bootstrap();
+  });
+  afterAll(async () => {
+    try {
+      for (const account of owned) {
+        await pool.query(
+          `DELETE FROM leaf_whatsapp.accounts
+          WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+          [account.tenantId, account.riverUserId, account.accountId],
+        );
+      }
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test('bootstraps idempotently across concurrent replicas and persists exact bindings privately', async () => {
+    const account = await createAccount();
+    await Promise.all([store.bootstrap(), replica.bootstrap()]);
+    await Promise.all([store.ensureAccount(account), replica.ensureAccount(account)]);
+    const result = await replica.account(account, account.accountId);
+    expect(result).toEqual({
+      id: account.accountId,
+      label: account.label,
+      settings: defaultSettings,
+      revision: 1,
+    });
+    expect(await replica.accounts(account)).toContainEqual(result);
+    expect(JSON.stringify(result)).not.toContain(account.storePath);
+    const source = await pool.query<{ source_account_ref: string }>(
+      `SELECT source_account_ref FROM leaf_whatsapp.accounts WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+      [account.tenantId, account.riverUserId, account.accountId],
+    );
+    expect(source.rows).toEqual([{ source_account_ref: account.storePath }]);
+    const columns = await pool.query<{ column_name: string }>(
+      `SELECT column_name FROM information_schema.columns WHERE table_schema='leaf_whatsapp'`,
+    );
+    expect(
+      columns.rows.some(({ column_name }) => /session|credential|secret/i.test(column_name)),
+    ).toBe(false);
+  });
+
+  test('rejects competing owners, account IDs, and source references without replacing existing settings', async () => {
+    const account = await createAccount();
+    await store.settings(account, account.accountId, { ...defaultSettings, mode: 'off' }, 1);
+    for (const input of [
+      { ...account, riverUserId: 'river-test-b' },
+      { ...account, tenantId: `${tenantId}-other` },
+      { ...account, accountId: `other-${randomUUID()}` },
+      { ...account, storePath: `/test-owned-whatsapp/${randomUUID()}` },
+      { ...account, label: 'Replacement' },
+    ]) {
+      await expect(store.ensureAccount(input)).rejects.toThrow('WHATSAPP_BINDING_CONFLICT');
+    }
+    await store.ensureAccount(account);
+    expect(await replica.account(account, account.accountId)).toMatchObject({
+      revision: 2,
+      settings: { mode: 'off' },
+    });
+  });
+
+  test('scopes all reads and writes against forged tenant, user, and account access', async () => {
+    const account = await createAccount();
+    const another = await createAccount({ riverUserId: 'river-test-b' });
+    const otherTenant = await createAccount({ tenantId: `${tenantId}-other` });
+    await store.capture(account, account.accountId, {
+      messages: [message('private')],
+      removals: [],
+      sourceCursor: 1,
+    });
+    for (const forged of [another, otherTenant]) {
+      expect((await store.accounts(forged)).map(({ id }) => id)).not.toContain(account.accountId);
+      await expect(store.account(forged, account.accountId)).rejects.toThrow(
+        'WHATSAPP_ACCOUNT_NOT_FOUND',
+      );
+      await expect(store.chats(forged, account.accountId)).rejects.toThrow(
+        'WHATSAPP_ACCOUNT_NOT_FOUND',
+      );
+      await expect(store.messages(forged, account.accountId, 'chat')).rejects.toThrow(
+        'WHATSAPP_ACCOUNT_NOT_FOUND',
+      );
+      await expect(store.settings(forged, account.accountId, defaultSettings, 1)).rejects.toThrow(
+        'WHATSAPP_ACCOUNT_NOT_FOUND',
+      );
+      await expect(
+        store.capture(forged, account.accountId, {
+          messages: [message('intruder')],
+          removals: [{ chatId: 'chat', messageId: 'private' }],
+          sourceCursor: 2,
+        }),
+      ).rejects.toThrow('WHATSAPP_ACCOUNT_NOT_FOUND');
+    }
+    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([
+      message('private'),
+    ]);
+    expect((await store.messages(another, another.accountId, 'chat')).items).toEqual([]);
+    await expect(store.account(account, `missing-${randomUUID()}`)).rejects.toThrow(
+      'WHATSAPP_ACCOUNT_NOT_FOUND',
+    );
+    await expect(store.account(account, `missing-${randomUUID()}`)).rejects.toBeInstanceOf(
+      FoundationError,
+    );
+  });
+
+  test('CAS allows only one concurrent settings writer and rejects unsupported worker settings', async () => {
+    const account = await createAccount();
+    const results = await Promise.allSettled([
+      store.settings(account, account.accountId, { ...defaultSettings, mode: 'off' }, 1),
+      replica.settings(
+        account,
+        account.accountId,
+        { ...defaultSettings, timeZone: 'Europe/London' },
+        1,
+      ),
+    ]);
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    const rejected = results.find((result) => result.status === 'rejected');
+    expect(rejected?.status === 'rejected' && rejected.reason.message).toBe(
+      'WHATSAPP_REVISION_CONFLICT',
+    );
+    await expect(store.settings(account, account.accountId, defaultSettings, 1)).rejects.toThrow(
+      'WHATSAPP_REVISION_CONFLICT',
+    );
+    await expect(
+      store.settings(account, account.accountId, defaultSettings, 1),
+    ).rejects.toBeInstanceOf(FoundationError);
+    await expect(
+      store.settings(account, account.accountId, { ...defaultSettings, mode: 'auto' }, 2),
+    ).rejects.toThrow('WHATSAPP_SETTINGS_INVALID');
+    await expect(
+      store.settings(
+        account,
+        account.accountId,
+        { ...defaultSettings, dailySummaryEnabled: true },
+        2,
+      ),
+    ).rejects.toThrow('WHATSAPP_SETTINGS_INVALID');
+    expect((await store.account(account, account.accountId)).revision).toBe(2);
+  });
+
+  test('upserts exact message metadata and erases fields absent from replacement source', async () => {
+    const account = await createAccount();
+    const original: WhatsAppMessage = {
+      ...message('same'),
+      timestamp: '2026-10-06T18:00:00.123456+08:00',
+      senderId: 'sender',
+      fromMe: true,
+      chatTitle: 'Exact source title',
+      text: '',
+      media: {
+        type: 'image',
+        mimeType: 'image/png',
+        filename: 'source.png',
+        caption: 'Source caption',
+      },
+    };
+    await store.capture(account, account.accountId, {
+      messages: [original],
+      removals: [],
+      sourceCursor: 1,
+    });
+    expect((await replica.messages(account, account.accountId, 'chat')).items).toEqual([original]);
+    expect((await store.chats(account, account.accountId)).items).toEqual([
+      { id: 'chat', title: original.chatTitle, lastMessageAt: original.timestamp, mode: null },
+    ]);
+    const replacement: WhatsAppMessage = {
+      id: 'same',
+      chatId: 'chat',
+      timestamp: original.timestamp,
+      fromMe: false,
+    };
+    await store.capture(account, account.accountId, {
+      messages: [replacement],
+      removals: [],
+      sourceCursor: 1,
+    });
+    expect((await replica.messages(account, account.accountId, 'chat')).items).toEqual([
+      replacement,
+    ]);
+    expect((await store.chats(account, account.accountId)).items).toEqual([
+      { id: 'chat', lastMessageAt: replacement.timestamp, mode: null },
+    ]);
+    expect((await rowsFor(account)).rows).toHaveLength(1);
+  });
+
+  test('rejects an invalid mixed batch without persisting valid entries or applying removals', async () => {
+    const account = await createAccount();
+    await store.capture(account, account.accountId, {
+      messages: [message('kept')],
+      removals: [],
+      sourceCursor: 1,
+    });
+    const invalid: WhatsAppSourceBatch = JSON.parse(
+      JSON.stringify({
+        messages: [message('valid'), { ...message('missing-from-me'), fromMe: undefined }],
+        removals: [{ chatId: 'chat', messageId: 'kept' }],
+        sourceCursor: 2,
+      }),
+    );
+    await expect(store.capture(account, account.accountId, invalid)).rejects.toMatchObject({
+      code: 'WHATSAPP_INVALID_SOURCE_BATCH',
+    });
+    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([
+      message('kept'),
+    ]);
+    expect(await sourceCursor(account)).toBe('1');
+    expect((await rowsFor(account)).rows).toHaveLength(1);
+  });
+
+  test('pages every message and chat beyond 50 with deterministic timestamp/ID ties and microsecond precision', async () => {
+    const account = await createAccount();
+    const tied = Array.from({ length: 121 }, (_, i) =>
+      message(`m-${String(i).padStart(3, '0')}`, 'ties'),
+    );
+    const precise = [
+      message('a', 'precise', '2026-10-06T10:00:00.123456Z'),
+      message('z', 'precise', '2026-10-06T10:00:00.123455Z'),
+    ];
+    const chats = Array.from({ length: 121 }, (_, i) =>
+      message('source', `c-${String(i).padStart(3, '0')}`),
+    );
+    const microPage = Array.from({ length: 60 }, (_, i) =>
+      message(
+        `p-${String(59 - i).padStart(3, '0')}`,
+        'micro-page',
+        `2026-10-06T10:00:00.${String(123400 + i)}Z`,
+      ),
+    );
+    await store.capture(account, account.accountId, {
+      messages: [...tied, ...precise, ...chats, ...microPage],
+      removals: [],
+      sourceCursor: 1,
+    });
+    const messages = await collect((cursor) =>
+      store.messages(account, account.accountId, 'ties', cursor),
+    );
+    expect(messages).toEqual([...tied].reverse());
+    expect((await store.messages(account, account.accountId, 'precise')).items).toEqual(precise);
+    expect(
+      await collect((cursor) => store.messages(account, account.accountId, 'micro-page', cursor)),
+    ).toEqual([...microPage].reverse());
+    const allChats = await collect<WhatsAppChat>((cursor) =>
+      store.chats(account, account.accountId, cursor),
+    );
+    expect(allChats).toHaveLength(124);
+    expect(allChats.slice(0, 2).map(({ id }) => id)).toEqual(['micro-page', 'precise']);
+    expect(allChats.slice(2).map(({ id }) => id)).toEqual([
+      'ties',
+      ...chats.map(({ chatId }) => chatId).reverse(),
+    ]);
+    expect(new Set(allChats.map(({ id }) => id)).size).toBe(124);
+  });
+
+  test('validates cursor scope, type, structure and timestamps without exposing another owner', async () => {
+    const account = await createAccount();
+    const another = await createAccount();
+    await store.capture(account, account.accountId, {
+      messages: Array.from({ length: 51 }, (_, i) => message(String(i))),
+      removals: [],
+      sourceCursor: 1,
+    });
+    const first = await store.messages(account, account.accountId, 'chat');
+    expect(first.nextCursor).not.toBeNull();
+    if (first.nextCursor === null) throw new Error('TEST_EXPECTED_PAGE_CURSOR');
+    const cursor = first.nextCursor;
+    await expect(store.messages(another, another.accountId, 'chat', cursor)).rejects.toThrow(
+      'WHATSAPP_CURSOR_INVALID',
+    );
+    await expect(
+      store.messages(
+        { ...account, riverUserId: 'river-test-b' },
+        account.accountId,
+        'chat',
+        cursor,
+      ),
+    ).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
+    await expect(
+      store.messages(
+        { ...account, tenantId: `${tenantId}-other` },
+        account.accountId,
+        'chat',
+        cursor,
+      ),
+    ).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
+    await expect(store.messages(account, account.accountId, 'other-chat', cursor)).rejects.toThrow(
+      'WHATSAPP_CURSOR_INVALID',
+    );
+    await expect(store.chats(account, account.accountId, cursor)).rejects.toThrow(
+      'WHATSAPP_CURSOR_INVALID',
+    );
+    const decoded: { v: number; scope: string; at: string; id: string } = JSON.parse(
+      Buffer.from(cursor, 'base64url').toString(),
+    );
+    for (const changed of [
+      { ...decoded, v: 2 },
+      { ...decoded, at: 'bad-date' },
+      { ...decoded, id: '' },
+      { ...decoded, path: '/private' },
+    ]) {
+      await expect(
+        store.messages(
+          account,
+          account.accountId,
+          'chat',
+          Buffer.from(JSON.stringify(changed)).toString('base64url'),
+        ),
+      ).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
+    }
+    expect(JSON.stringify(first)).not.toContain(account.storePath);
+  });
+
+  test('removals wipe content, hide empty chats, and permanently suppress later and same-batch resurrection', async () => {
+    const account = await createAccount();
+    await store.capture(account, account.accountId, {
+      messages: [message('erase')],
+      removals: [],
+      sourceCursor: 1,
+    });
+    await store.capture(account, account.accountId, {
+      messages: [message('erase'), message('never-seen', 'other')],
+      removals: [
+        { chatId: 'chat', messageId: 'erase' },
+        { chatId: 'other', messageId: 'never-seen' },
+      ],
+      sourceCursor: 2,
+    });
+    await store.capture(account, account.accountId, {
+      messages: [message('erase'), message('never-seen', 'other')],
+      removals: [],
+      sourceCursor: 3,
+    });
+    expect((await store.chats(account, account.accountId)).items).toEqual([]);
+    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([]);
+    expect((await rowsFor(account)).rows).toEqual([
+      { message_id: 'erase', payload: null, removed: true, source_timestamp: null },
+      { message_id: 'never-seen', payload: null, removed: true, source_timestamp: null },
+    ]);
+    const other = await createAccount();
+    await store.capture(other, other.accountId, {
+      messages: [message('erase')],
+      removals: [],
+      sourceCursor: 1,
+    });
+    expect((await store.messages(other, other.accountId, 'chat')).items).toEqual([
+      message('erase'),
+    ]);
+  });
+
+  test('deleting the latest message recomputes chat timestamp from remaining exact source', async () => {
+    const account = await createAccount();
+    const older = message('older', 'chat', '2026-10-06T09:00:00Z');
+    await store.capture(account, account.accountId, {
+      messages: [older, message('latest')],
+      removals: [],
+      sourceCursor: 1,
+    });
+    await store.capture(account, account.accountId, {
+      messages: [],
+      removals: [{ chatId: 'chat', messageId: 'latest' }],
+      sourceCursor: 2,
+    });
+    expect((await store.chats(account, account.accountId)).items).toEqual([
+      { id: 'chat', mode: null, lastMessageAt: older.timestamp },
+    ]);
+  });
+
+  test('accepts removal-first zero cursors and snapshot replay without regressing the high-water cursor', async () => {
+    const account = await createAccount();
+    await store.capture(account, account.accountId, {
+      messages: [message('kept')],
+      removals: [],
+      sourceCursor: 10,
+    });
+    await store.capture(account, account.accountId, {
+      messages: [],
+      removals: [{ chatId: 'chat', messageId: 'kept' }],
+      sourceCursor: 0,
+    });
+    expect(await sourceCursor(account)).toBe('10');
+    await store.capture(account, account.accountId, {
+      messages: [message('kept'), message('replayed')],
+      removals: [],
+      sourceCursor: 2,
+    });
+    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([
+      message('replayed'),
+    ]);
+    expect(await sourceCursor(account)).toBe('10');
+    const results = await Promise.allSettled([
+      store.capture(account, account.accountId, {
+        messages: [message('new')],
+        removals: [],
+        sourceCursor: 12,
+      }),
+      replica.capture(account, account.accountId, {
+        messages: [message('middle')],
+        removals: [],
+        sourceCursor: 11,
+      }),
+    ]);
+    expect(results[0].status).toBe('fulfilled');
+    expect(results[1].status).toBe('fulfilled');
+    expect(await sourceCursor(account)).toBe('12');
+  });
+
+  test('permanently claims canonical sources across replicas and different configured aliases', async () => {
+    const first = await createAccount();
+    const second = await createAccount({ riverUserId: 'river-test-b' });
+    const canonical = `/synthetic-canonical/${randomUUID()}/wacli.db`;
+    await store.claimSource(first, first.accountId, canonical);
+    await replica.claimSource(first, first.accountId, canonical);
+    await expect(replica.claimSource(second, second.accountId, canonical)).rejects.toMatchObject({
+      code: 'WHATSAPP_BINDING_CONFLICT',
+    });
+    await expect(
+      store.claimSource(first, first.accountId, `${canonical}-different`),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_BINDING_CONFLICT' });
+    await expect(store.claimSource(second, first.accountId, canonical)).rejects.toMatchObject({
+      code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
+    });
+    expect((await store.chats(second, second.accountId)).items).toEqual([]);
+    expect(JSON.stringify(await store.accounts(first))).not.toContain(canonical);
+  });
+
+  test('rolls back deletion, upserts and source cursor on a real database insertion failure', async () => {
+    const account = await createAccount();
+    await store.capture(account, account.accountId, {
+      messages: [message('kept')],
+      removals: [],
+      sourceCursor: 1,
+    });
+    await expect(
+      store.capture(account, account.accountId, {
+        messages: [{ ...message('later'), text: '\ud800' }],
+        removals: [{ chatId: 'chat', messageId: 'kept' }],
+        sourceCursor: 2,
+      }),
+    ).rejects.toMatchObject({ code: '22P02' });
+    expect(await sourceCursor(account)).toBe('1');
+    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([
+      message('kept'),
+    ]);
+    expect((await rowsFor(account)).rows).toHaveLength(1);
+  });
+});

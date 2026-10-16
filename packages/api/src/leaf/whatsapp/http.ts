@@ -1,0 +1,508 @@
+import { z } from 'zod';
+import { Router } from 'express';
+import type { Pool, PoolClient } from 'pg';
+import type { Request, RequestHandler } from 'express';
+import type { WhatsAppOwner, WhatsAppBinding } from './types';
+import type {
+  WhatsAppAccount,
+  WhatsAppChat,
+  WhatsAppMessage,
+  WhatsAppPage,
+  WhatsAppPreferredChat,
+} from 'librechat-data-provider';
+import type {
+  WhatsAppCompanyLineContact,
+  WhatsAppCompanyLineDataAccess,
+  WhatsAppCompanyLineDataScope,
+} from '../whatsapp-company-lines/line-data';
+import type { WhatsAppMessageQuery } from 'librechat-data-provider';
+import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
+import { FoundationError } from '../foundation/types';
+import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
+import { captureWhatsAppSource } from './capture';
+import { normalizeWhatsAppChatSearch, normalizeWhatsAppMessageQuery, WhatsAppStore } from './store';
+import { readWhatsAppGroup } from './groups';
+import { normalizeWhatsAppContactQuery, readWhatsAppContacts } from './contacts';
+import { preferenceInputSchema } from './preferences';
+
+const settingsSchema = z
+  .object({
+    settings: z
+      .object({
+        mode: z.enum(['off', 'draft', 'auto']),
+        dailySummaryEnabled: z.boolean(),
+        voiceTranscriptionEnabled: z.boolean(),
+        summaryTime: z.literal('22:00'),
+        timeZone: z
+          .string()
+          .min(1)
+          .max(128)
+          .refine((timeZone) => {
+            try {
+              new Intl.DateTimeFormat('en', { timeZone });
+              return true;
+            } catch {
+              return false;
+            }
+          }),
+      })
+      .strict(),
+    expectedRevision: z.number().int().nonnegative().safe(),
+  })
+  .strict();
+
+export interface WhatsAppHttpOptions {
+  pool: Pool;
+  bindings: string | undefined;
+  resolveBindings?: () => Promise<readonly WhatsAppBinding[]>;
+  preferredAccount?: (owner: WhatsAppOwner) => Promise<string | undefined>;
+  initialMode?: (binding: WhatsAppBinding) => Promise<'off' | 'draft'>;
+  capabilities?: { dailySummary: boolean; manualSend: boolean; mediaRetrieval?: boolean };
+  authorizeCompanyAdminRead?: (request: Request, owner: WhatsAppOwner) => Promise<boolean>;
+  companyLines?: {
+    listAccounts: (
+      owner: WhatsAppOwner,
+      companyAdminRead: boolean,
+    ) => Promise<readonly WhatsAppAccount[]>;
+    listProviderAccountReferences: (tenantId: string) => Promise<readonly string[]>;
+    isCompanyAccount: (owner: WhatsAppOwner, accountId: string) => Promise<boolean>;
+    resolveReadScope: (
+      owner: WhatsAppOwner,
+      accountId: string,
+      companyAdminRead: boolean,
+    ) => Promise<WhatsAppCompanyLineDataScope | null>;
+    listChats: (
+      scope: WhatsAppCompanyLineDataScope,
+      access: WhatsAppCompanyLineDataAccess,
+      options: {
+        search?: string;
+        kind?: 'all' | 'direct' | 'group';
+        oldestFirst?: boolean;
+        cursor?: string;
+        unreadOnly?: boolean;
+        includePreferences?: boolean;
+      },
+    ) => Promise<WhatsAppPage<WhatsAppChat | WhatsAppPreferredChat>>;
+    readMessages: (
+      scope: WhatsAppCompanyLineDataScope,
+      access: WhatsAppCompanyLineDataAccess,
+      chatId: string,
+      cursor?: string,
+      query?: WhatsAppMessageQuery,
+    ) => Promise<WhatsAppPage<WhatsAppMessage>>;
+    listContacts: (
+      scope: WhatsAppCompanyLineDataScope,
+      access: WhatsAppCompanyLineDataAccess,
+      options: { chatId?: string; search?: string; cursor?: string },
+    ) => Promise<WhatsAppPage<WhatsAppCompanyLineContact>>;
+  };
+  publicOrigin: string;
+  requireAuth: RequestHandler;
+  context: (request: Request, client?: PoolClient) => Promise<WhatsAppOwner>;
+  authorizeWrite: (request: Request, owner: WhatsAppOwner, client: PoolClient) => Promise<void>;
+  assertLegacySourceWritable?: (
+    request: Request,
+    owner: WhatsAppOwner,
+    accountId: string,
+    client: PoolClient,
+  ) => Promise<void>;
+  reportFailure: (code: string) => void;
+}
+
+function statusFor(code: string): number {
+  switch (code) {
+    case 'SESSION_INVALID':
+      return 401;
+    case 'WHATSAPP_ACCOUNT_NOT_FOUND':
+    case 'WHATSAPP_CHAT_NOT_FOUND':
+    case 'WHATSAPP_GROUP_NOT_FOUND':
+    case 'WHATSAPP_MESSAGE_NOT_FOUND':
+    case 'WHATSAPP_CONTACT_NOT_FOUND':
+      return 404;
+    case 'WHATSAPP_CURSOR_INVALID':
+      return 400;
+    case 'WHATSAPP_REVISION_CONFLICT':
+    case 'WHATSAPP_SYNC_RUNNING':
+    case 'WHATSAPP_BINDING_CONFLICT':
+      return 409;
+    case 'WHATSAPP_ACCOUNT_QUARANTINED':
+    case 'WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY':
+      return 423;
+    case 'WHATSAPP_REQUEST_FAILED':
+    case 'WHATSAPP_SYNC_UNLOCK_FAILED':
+      return 500;
+    case 'WHATSAPP_SOURCE_UNAVAILABLE':
+    case 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED':
+    case 'WHATSAPP_SOURCE_READ_FAILED':
+    case 'WHATSAPP_GROUP_SOURCE_INVALID':
+    case 'WHATSAPP_CONTACT_SOURCE_INVALID':
+      return 503;
+    default:
+      return 400;
+  }
+}
+
+export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
+  const router = Router();
+  const store = new WhatsAppStore(options.pool);
+  const bindings = async () =>
+    options.resolveBindings ? options.resolveBindings() : parseWhatsAppBindings(options.bindings);
+  const ensureAccount = async (binding: WhatsAppBinding) =>
+    store.ensureAccount(
+      binding,
+      options.initialMode ? await options.initialMode(binding) : 'draft',
+    );
+  let bootstrap: Promise<void> | undefined;
+  const initialize = () => {
+    if (!bootstrap) {
+      bootstrap = store.bootstrap().catch((error) => {
+        bootstrap = undefined;
+        throw error;
+      });
+    }
+    return bootstrap;
+  };
+  const companyAccess = async (req: Request) => {
+    if (!options.companyLines) return null;
+    const owner = await options.context(req);
+    const id = z.string().uuid().safeParse(req.params.accountId);
+    if (!id.success) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    if (!(await options.companyLines.isCompanyAccount(owner, id.data))) return null;
+    const companyAdminRead = (await options.authorizeCompanyAdminRead?.(req, owner)) ?? false;
+    const scope = await options.companyLines.resolveReadScope(owner, id.data, companyAdminRead);
+    if (!scope) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    return { owner, scope, companyAdminRead };
+  };
+  router.use(options.requireAuth);
+  router.use((req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method !== 'GET' && req.get('origin') !== options.publicOrigin) {
+      res.status(403).json({ success: false, error_code: 'ORIGIN_REJECTED', write_allowed: false });
+      return;
+    }
+    next();
+  });
+  const handle =
+    (run: (request: Request) => Promise<object>): RequestHandler =>
+    async (req, res) => {
+      try {
+        res.json(await run(req));
+      } catch (error) {
+        let code = 'WHATSAPP_REQUEST_FAILED';
+        if (error instanceof FoundationError) {
+          code = error.code;
+        } else if (error instanceof WhatsAppCompanyLineError) {
+          if (error.code === 'CHAT_NOT_FOUND') code = 'WHATSAPP_CHAT_NOT_FOUND';
+          if (error.code === 'CURSOR_INVALID') code = 'WHATSAPP_CURSOR_INVALID';
+        }
+        options.reportFailure(code);
+        res
+          .status(statusFor(code))
+          .json({ success: false, error_code: code, write_allowed: false });
+      }
+    };
+  const account = async (req: Request) => {
+    const owner = await options.context(req);
+    const id = z.string().uuid().safeParse(req.params.accountId);
+    if (!id.success) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    if (await companyAccess(req)) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    const binding = ownedWhatsAppBinding(await bindings(), owner, id.data);
+    await initialize();
+    await ensureAccount(binding);
+    return { owner, binding };
+  };
+  const cursor = (req: Request): string | undefined => {
+    if (req.query.cursor === undefined) return undefined;
+    if (typeof req.query.cursor !== 'string' || req.query.cursor.length > 4096)
+      throw new FoundationError('WHATSAPP_CURSOR_INVALID');
+    return req.query.cursor;
+  };
+  const chatId = (req: Request): string => {
+    const parsed = z.string().min(1).max(256).safeParse(req.params.chatId);
+    if (!parsed.success) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+    return parsed.data;
+  };
+  router.get(
+    '/accounts',
+    handle(async (req) => {
+      const owner = await options.context(req);
+      const companyAdminRead = (await options.authorizeCompanyAdminRead?.(req, owner)) ?? false;
+      const managedReferences = new Set(
+        (await options.companyLines?.listProviderAccountReferences(owner.tenantId)) ?? [],
+      );
+      const configured = (await bindings()).filter(
+        (binding) =>
+          binding.tenantId === owner.tenantId &&
+          binding.riverUserId === owner.riverUserId &&
+          !managedReferences.has(binding.accountId),
+      );
+      const capabilities = {
+        autoReply: false,
+        dailySummary: options.capabilities?.dailySummary ?? false,
+        mediaRetrieval: options.capabilities?.mediaRetrieval ?? false,
+        manualSend: options.capabilities?.manualSend ?? false,
+      } as const;
+      if (configured.length > 0) {
+        await initialize();
+        for (const binding of configured) await ensureAccount(binding);
+      }
+      const ids = new Set(configured.map((binding) => binding.accountId));
+      const personalAccounts =
+        configured.length === 0
+          ? []
+          : (await store.accounts(owner)).filter((item) => ids.has(item.id));
+      const accounts = [
+        ...personalAccounts,
+        ...((await options.companyLines?.listAccounts(owner, companyAdminRead)) ?? []),
+      ];
+      const preferredAccountId = await options.preferredAccount?.(owner);
+      const preferredVisible =
+        preferredAccountId !== undefined && accounts.some((item) => item.id === preferredAccountId);
+      if (
+        preferredAccountId !== undefined &&
+        !preferredVisible &&
+        !managedReferences.has(preferredAccountId)
+      )
+        throw new FoundationError('WHATSAPP_ACCOUNTS_INVALID');
+      return {
+        accounts,
+        capabilities,
+        ...(!preferredVisible || preferredAccountId === undefined ? {} : { preferredAccountId }),
+      };
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/contacts',
+    handle(async (req) => {
+      const queryStart = req.originalUrl.indexOf('?');
+      const params = new URLSearchParams(
+        queryStart === -1 ? '' : req.originalUrl.slice(queryStart + 1),
+      );
+      const seen = new Set<string>();
+      for (const [key] of params) {
+        if (!['query', 'cursor', 'chatId'].includes(key) || seen.has(key))
+          throw new FoundationError('WHATSAPP_CONTACT_QUERY_INVALID');
+        seen.add(key);
+      }
+      if (req.query.query !== undefined && typeof req.query.query !== 'string')
+        throw new FoundationError('WHATSAPP_CONTACT_QUERY_INVALID');
+      const query = normalizeWhatsAppContactQuery(req.query.query);
+      const pageCursor = cursor(req);
+      const requestedChatId = params.get('chatId');
+      if (
+        requestedChatId !== null &&
+        !z
+          .string()
+          .min(1)
+          .max(256)
+          .refine((value) => value.trim() === value && !value.includes('\0'))
+          .safeParse(requestedChatId).success
+      )
+        throw new FoundationError('WHATSAPP_CONTACT_QUERY_INVALID');
+      const company = await companyAccess(req);
+      if (company)
+        return options.companyLines!.listContacts(
+          company.scope,
+          {
+            platformUserId: company.owner.riverUserId,
+            ...(company.companyAdminRead ? { companyAdminAuthorized: true as const } : {}),
+          },
+          {
+            ...(requestedChatId === null ? {} : { chatId: requestedChatId }),
+            search: query,
+            cursor: pageCursor,
+          },
+        );
+      if (requestedChatId !== null) throw new FoundationError('WHATSAPP_CONTACT_QUERY_INVALID');
+      const { binding } = await account(req);
+      return readWhatsAppContacts(store, binding, query, pageCursor);
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/contacts/:contactId/chat',
+    handle(async (req) => {
+      if (Object.keys(req.query).length > 0)
+        throw new FoundationError('WHATSAPP_CONTACT_QUERY_INVALID');
+      const { binding } = await account(req);
+      return store.contactChat(binding, req.params.contactId);
+    }),
+  );
+  router.get(
+    ['/accounts/:accountId/chats', '/accounts/:accountId/chats/preferred'],
+    handle(async (req) => {
+      if (req.query.search !== undefined && typeof req.query.search !== 'string')
+        throw new FoundationError('WHATSAPP_SEARCH_INVALID');
+      const search = normalizeWhatsAppChatSearch(req.query.search);
+      if (Object.keys(req.query).some((key) => key.startsWith('kind[')))
+        throw new FoundationError('WHATSAPP_CHAT_FILTER_INVALID');
+      const kind = z.enum(['all', 'direct', 'group']).optional().safeParse(req.query.kind);
+      if (!kind.success) throw new FoundationError('WHATSAPP_CHAT_FILTER_INVALID');
+      const queryStart = req.originalUrl.indexOf('?');
+      if (
+        queryStart !== -1 &&
+        Array.from(new URLSearchParams(req.originalUrl.slice(queryStart + 1)).keys()).some((key) =>
+          key.startsWith('sort['),
+        )
+      )
+        throw new FoundationError('WHATSAPP_CHAT_SORT_INVALID');
+      const sort = z.enum(['newest', 'oldest']).optional().safeParse(req.query.sort);
+      if (!sort.success) throw new FoundationError('WHATSAPP_CHAT_SORT_INVALID');
+      const params = new URLSearchParams(
+        queryStart === -1 ? '' : req.originalUrl.slice(queryStart + 1),
+      );
+      const unread = params.getAll('unread');
+      if (
+        unread.length > 1 ||
+        (unread.length === 1 && !['true', 'false'].includes(unread[0])) ||
+        Array.from(params.keys()).some((key) => key.startsWith('unread['))
+      )
+        throw new FoundationError('WHATSAPP_CHAT_FILTER_INVALID');
+      const company = await companyAccess(req);
+      if (company)
+        return options.companyLines!.listChats(
+          company.scope,
+          {
+            platformUserId: company.owner.riverUserId,
+            ...(company.companyAdminRead ? { companyAdminAuthorized: true as const } : {}),
+          },
+          {
+            search,
+            kind: kind.data,
+            oldestFirst: sort.data === 'oldest',
+            cursor: cursor(req),
+            unreadOnly: unread[0] === 'true',
+            includePreferences: req.path.endsWith('/chats/preferred'),
+          },
+        );
+      const { owner, binding } = await account(req);
+      const read = req.path.endsWith('/chats/preferred')
+        ? store.preferredChats.bind(store)
+        : store.chats.bind(store);
+      return read(
+        owner,
+        binding.accountId,
+        cursor(req),
+        search,
+        kind.data,
+        sort.data,
+        binding,
+        unread[0] === 'true',
+      );
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/chats/:chatId/preferences',
+    handle(async (req) => {
+      if (Object.keys(req.query).length) throw new FoundationError('WHATSAPP_PREFERENCES_INVALID');
+      const { owner, binding } = await account(req);
+      return store.preferences(owner, binding.accountId, chatId(req));
+    }),
+  );
+  router.patch(
+    '/accounts/:accountId/chats/:chatId/preferences',
+    handle(async (req) => {
+      const input = preferenceInputSchema.safeParse(req.body);
+      if (!input.success || Object.keys(req.query).length)
+        throw new FoundationError('WHATSAPP_PREFERENCES_INVALID');
+      const { owner, binding } = await account(req);
+      return store.preferences(
+        owner,
+        binding.accountId,
+        chatId(req),
+        input.data,
+        async (client) => {
+          const current = await options.context(req, client);
+          if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
+            throw new FoundationError('SESSION_INVALID');
+          ownedWhatsAppBinding(await bindings(), owner, binding.accountId);
+          await options.authorizeWrite(req, owner, client);
+        },
+      );
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/chats/:chatId/messages',
+    handle(async (req) => {
+      const queryStart = req.originalUrl.indexOf('?');
+      const params = new URLSearchParams(
+        queryStart === -1 ? '' : req.originalUrl.slice(queryStart + 1),
+      );
+      const allowed = new Set(['cursor', 'search', 'type', 'senderId', 'after', 'before']);
+      const seen = new Set<string>();
+      const query: WhatsAppMessageQuery = {};
+      for (const [key, value] of params) {
+        if (!allowed.has(key) || seen.has(key))
+          throw new FoundationError('WHATSAPP_MESSAGE_QUERY_INVALID');
+        seen.add(key);
+        if (key !== 'cursor') Object.assign(query, { [key]: value });
+      }
+      const filters = normalizeWhatsAppMessageQuery(query);
+      const company = await companyAccess(req);
+      if (company)
+        return options.companyLines!.readMessages(
+          company.scope,
+          {
+            platformUserId: company.owner.riverUserId,
+            ...(company.companyAdminRead ? { companyAdminAuthorized: true as const } : {}),
+          },
+          chatId(req),
+          cursor(req),
+          filters,
+        );
+      const { owner, binding } = await account(req);
+      return store.messages(owner, binding.accountId, chatId(req), cursor(req), filters, binding);
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/chats/:chatId/group',
+    handle(async (req) => {
+      const { binding } = await account(req);
+      return readWhatsAppGroup(store, binding, chatId(req));
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/chats/:chatId/messages/:messageId',
+    handle(async (req) => {
+      const { owner, binding } = await account(req);
+      const messageId = z.string().min(1).max(512).safeParse(req.params.messageId);
+      if (!messageId.success) throw new FoundationError('WHATSAPP_MESSAGE_NOT_FOUND');
+      return store.message(owner, binding.accountId, chatId(req), messageId.data, binding);
+    }),
+  );
+  router.patch(
+    '/accounts/:accountId/settings',
+    handle(async (req) => {
+      const input = settingsSchema.safeParse(req.body);
+      if (!input.success) throw new FoundationError('WHATSAPP_SETTINGS_INVALID');
+      const { owner, binding } = await account(req);
+      return store.settings(
+        owner,
+        binding.accountId,
+        input.data.settings,
+        input.data.expectedRevision,
+        (client) => options.authorizeWrite(req, owner, client),
+      );
+    }),
+  );
+  router.post(
+    '/accounts/:accountId/sync',
+    handle(async (req) => {
+      if (!z.object({}).strict().safeParse(req.body).success)
+        throw new FoundationError('WHATSAPP_SYNC_INPUT_INVALID');
+      const { owner, binding } = await account(req);
+      return captureWhatsAppSource({
+        pool: options.pool,
+        store,
+        binding,
+        authorize: async (client) => {
+          const current = await options.context(req, client);
+          if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
+            throw new FoundationError('SESSION_INVALID');
+          await options.authorizeWrite(req, owner, client);
+          await options.assertLegacySourceWritable?.(req, owner, binding.accountId, client);
+        },
+      });
+    }),
+  );
+  return router;
+}
