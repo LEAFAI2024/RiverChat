@@ -125,18 +125,34 @@ function ChatView({
     (!messagesTree || messagesTree.length === 0) &&
     (conversationId === Constants.NEW_CONVO || !conversationId);
   const isProjectLandingPage = isLandingPage && project != null;
+  const messageReadError = (
+    <>
+      <p>{localize('com_agents_error_generic')}</p>
+      {refetch && (
+        <Button variant="outline" onClick={() => void refetch()}>
+          {localize('com_ui_leaf_retry')}
+        </Button>
+      )}
+    </>
+  );
 
-  if (isError && !isLandingPage && messages == null) {
-    content = (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4" role="alert">
-        <p>{localize('com_agents_error_generic')}</p>
-        {refetch && (
-          <Button variant="outline" onClick={() => void refetch()}>
-            {localize('com_ui_leaf_retry')}
-          </Button>
-        )}
-      </div>
-    );
+  if (isError && !isLandingPage) {
+    content =
+      messages == null ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4" role="alert">
+          {messageReadError}
+        </div>
+      ) : (
+        <>
+          <div
+            className="flex shrink-0 flex-wrap items-center justify-center gap-3 p-4"
+            role="alert"
+          >
+            {messageReadError}
+          </div>
+          <MessagesView messagesTree={messagesTree} />
+        </>
+      );
   } else if (isLoading && conversationId !== Constants.NEW_CONVO) {
     content = <LoadingSpinner />;
   } else if (!isLandingPage) {

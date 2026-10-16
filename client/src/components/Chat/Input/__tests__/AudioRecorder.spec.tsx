@@ -8,6 +8,7 @@ let mockSpeechToTextEndpoint = 'browser';
 let mockBrowserIsListening = false;
 let mockExternalIsListening = false;
 let mockSetText: ((text: string) => void) | undefined;
+let mockCompleteTranscription: ((text: string) => void) | undefined;
 
 const mockStartSpeechRecordingBrowser = jest.fn();
 const mockStopSpeechRecordingBrowser = jest.fn();
@@ -46,8 +47,9 @@ jest.mock('@librechat/client', () => ({
 
 jest.mock('~/hooks/Input/useSpeechToTextBrowser', () => ({
   __esModule: true,
-  default: (setText: (text: string) => void) => {
+  default: (setText: (text: string) => void, onComplete: (text: string) => void) => {
     mockSetText = setText;
+    mockCompleteTranscription = onComplete;
     return {
       isListening: mockBrowserIsListening,
       isLoading: false,
@@ -59,8 +61,9 @@ jest.mock('~/hooks/Input/useSpeechToTextBrowser', () => ({
 
 jest.mock('~/hooks/Input/useSpeechToTextExternal', () => ({
   __esModule: true,
-  default: (setText: (text: string) => void) => {
+  default: (setText: (text: string) => void, onComplete: (text: string) => void) => {
     mockSetText = setText;
+    mockCompleteTranscription = onComplete;
     return {
       isListening: mockExternalIsListening,
       isLoading: false,
@@ -124,6 +127,8 @@ describe('AudioRecorder speech shortcut', () => {
     mockBrowserIsListening = false;
     mockExternalIsListening = false;
     mockSetText = undefined;
+    mockCompleteTranscription = undefined;
+    mockAsk.mockReset().mockReturnValue(true);
   });
 
   it('preserves the existing draft when browser recording starts from the shortcut', () => {
@@ -137,6 +142,22 @@ describe('AudioRecorder speech shortcut', () => {
       shouldValidate: true,
     });
     expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('preserves transcription when the submit handler rejects it', () => {
+    mockAsk.mockReturnValueOnce(false);
+    renderRecorder();
+
+    act(() => {
+      mockSetText?.('recognized transcript');
+      mockCompleteTranscription?.('recognized transcript');
+    });
+
+    expect(mockSetValue).toHaveBeenCalledWith('text', 'recognized transcript', {
+      shouldValidate: true,
+    });
+    expect(mockAsk).toHaveBeenCalledWith({ text: 'recognized transcript' });
+    expect(mockReset).not.toHaveBeenCalled();
   });
 
   it('does not invoke either recorder while the control is disabled', () => {

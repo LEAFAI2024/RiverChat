@@ -2,6 +2,7 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import { render, screen } from 'test/layout-test-utils';
 import { dataService } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
 
@@ -42,7 +43,9 @@ jest.mock('../Footer', () => ({ __esModule: true, default: () => <div /> }));
 jest.mock('../Landing', () => ({ __esModule: true, default: () => <div /> }));
 jest.mock('../Messages/MessagesView', () => ({
   __esModule: true,
-  default: () => <div data-testid="messages-view" />,
+  default: ({ messagesTree }: { messagesTree: Array<{ messageId: string }> | null }) => (
+    <div data-testid="messages-view" data-message-count={messagesTree?.length ?? 0} />
+  ),
 }));
 jest.mock('../Input/ChatForm', () => ({ __esModule: true, default: () => <div /> }));
 jest.mock('../Input/ConversationStarters', () => ({ __esModule: true, default: () => <div /> }));
@@ -180,6 +183,32 @@ describe('ChatView route-owned message acquisition', () => {
     screen.getByRole('button', { name: 'com_ui_leaf_retry' }).click();
     expect(refetch).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('messages-view')).not.toBeInTheDocument();
+  });
+
+  test('shows a retryable error without hiding cached messages when refresh fails', () => {
+    mockParams.mockReturnValue({ conversationId: 'voice-convo' });
+    mockConversation.mockReturnValue({ conversationId: 'voice-convo', title: 'New Chat' });
+    const refetch = jest.fn();
+    const cachedMessage = {
+      messageId: 'cached-message',
+      parentMessageId: null,
+    } as TMessage;
+    render(
+      <ChatView
+        messagesQuery={{
+          data: [cachedMessage],
+          isLoading: false,
+          isFetching: false,
+          isError: true,
+          refetch: refetch as never,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.getByTestId('messages-view')).toHaveAttribute('data-message-count', '1');
+    screen.getByRole('button', { name: 'com_ui_leaf_retry' }).click();
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 
   test('does not acquire messages itself and keeps resume gated through background revalidation', () => {
