@@ -1,0 +1,98 @@
+import { FoundationError } from '../foundation/types';
+import type { VerifiedIdentity } from '../foundation/types';
+
+export interface NativeLeafUser {
+  provider: string;
+  idOnTheSource?: string;
+}
+
+interface NativeUserProvisioningOptions {
+  findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
+  createNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
+  updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
+  invalidateNativeUser: (id: string) => Promise<void>;
+  reportFailure: (code: string) => void;
+}
+
+function reportRefreshFailure(reportFailure: NativeUserProvisioningOptions['reportFailure']): void {
+  try {
+    reportFailure('NATIVE_USER_REFRESH_FAILED');
+  } catch (error) {
+    try {
+      console.error(
+        '[leaf-integration-diagnostic]',
+        JSON.stringify({ kind: error instanceof Error ? error.name : typeof error }),
+      );
+    } catch {
+      // A failed diagnostic sink must not turn an already issued login into a rejection.
+    }
+  }
+}
+
+export function createLeafNativeUserProvisioner(options: NativeUserProvisioningOptions) {
+  const provisioningTails = new Map<string, Promise<void>>();
+  const refreshTails = new Map<string, Promise<void>>();
+
+  const refreshWithoutBlockingLogin = (id: string, identity: VerifiedIdentity): void => {
+    const previousRefresh = refreshTails.get(id) ?? Promise.resolve();
+    const refresh = previousRefresh.then(async () => {
+      let failed = false;
+      try {
+        await options.updateNativeUser(id, identity);
+      } catch {
+        failed = true;
+      }
+      try {
+        await options.invalidateNativeUser(id);
+      } catch {
+        failed = true;
+      }
+      if (failed) reportRefreshFailure(options.reportFailure);
+    });
+    refreshTails.set(id, refresh);
+    void refresh.then(() => {
+      if (refreshTails.get(id) === refresh) refreshTails.delete(id);
+    });
+  };
+
+  const verifyIdentity = (user: NativeLeafUser, identity: VerifiedIdentity): void => {
+    if (user.provider !== 'leaf' || user.idOnTheSource !== identity.leafUserId) {
+      throw new FoundationError('NATIVE_IDENTITY_CONFLICT');
+    }
+  };
+
+  return async (id: string, identity: VerifiedIdentity): Promise<void> => {
+    const previousProvisioning = provisioningTails.get(id) ?? Promise.resolve();
+    let releaseProvisioning!: () => void;
+    const provisioningGate = new Promise<void>((resolve) => {
+      releaseProvisioning = resolve;
+    });
+    const provisioning = previousProvisioning.then(() => provisioningGate);
+    provisioningTails.set(id, provisioning);
+
+    try {
+      await previousProvisioning;
+
+      const existing = await options.findNativeUser(id);
+      if (existing) {
+        verifyIdentity(existing, identity);
+        refreshWithoutBlockingLogin(id, identity);
+        return;
+      }
+
+      try {
+        await options.createNativeUser(id, identity);
+      } catch (error) {
+        const concurrent = await options.findNativeUser(id);
+        if (!concurrent) throw error;
+        verifyIdentity(concurrent, identity);
+        refreshWithoutBlockingLogin(id, identity);
+        return;
+      }
+      await options.invalidateNativeUser(id);
+    } finally {
+      releaseProvisioning();
+      if (provisioningTails.get(id) === provisioning) provisioningTails.delete(id);
+    }
+  };
+}
