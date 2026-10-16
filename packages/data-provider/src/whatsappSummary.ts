@@ -1,0 +1,41 @@
+export interface WhatsAppSummarySourceRef {
+  chatId: string;
+  messageId: string;
+  hash: string;
+}
+
+export interface WhatsAppDailySummary {
+  date: string;
+  timeZone: string;
+  state: 'current' | 'stale';
+  text: string | null;
+  sourceHash: string;
+  sourceRefs: WhatsAppSummarySourceRef[];
+  citedRefs: Array<{ chatId: string; messageId: string }>;
+  generatedAt: string;
+  provenance: {
+    kind: 'ai_generated';
+    verified: false;
+    model: 'gpt-4o';
+    promptVersion: 'whatsapp-day-v1';
+    calls: number;
+    chunks: number;
+    messageCount: number;
+    coverage: 'all_captured_messages_for_local_day';
+    mediaUnderstanding: false;
+  };
+}
+
+export interface WhatsAppSummarySettings {
+  enabled: boolean;
+  revision: number;
+  time: '22:00';
+  timeZone: string;
+  enabledAt: string | null;
+  nextDate: string | null;
+  lastError: string | null;
+}
+
+export type WhatsAppSummaryGeneration =
+  | { outcome: 'generated' | 'unchanged'; summary: WhatsAppDailySummary }
+  | { outcome: 'empty'; date: string; messageCount: 0 };

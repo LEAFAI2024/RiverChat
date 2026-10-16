@@ -75,3 +75,4 @@ export * from './whatsappSummary';
 export * from './whatsappSend';
 export * from './workorders';
 export * from './contacts';
+export * from './communitycontacts';
