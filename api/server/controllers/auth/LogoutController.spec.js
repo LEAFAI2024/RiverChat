@@ -33,6 +33,7 @@ function buildReq(overrides = {}) {
 
 function buildRes() {
   const res = {
+    locals: {},
     status: jest.fn().mockReturnThis(),
     send: jest.fn().mockReturnThis(),
     json: jest.fn().mockReturnThis(),

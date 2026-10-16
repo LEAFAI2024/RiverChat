@@ -1,8 +1,90 @@
 const cookies = require('cookie');
+const { createHash } = require('node:crypto');
+const { Pool } = require('pg');
 const { isEnabled, clearCloudFrontCookies } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { logoutUser } = require('~/server/services/AuthService');
 const { getOpenIdConfig } = require('~/strategies');
+
+async function revokeDisabledLeafSession(req, sessionId) {
+  const tenantId = process.env.LEAF_TENANT_ID;
+  const connectionString = process.env.LEAF_DATABASE_URL;
+  const riverUserId = req.user?.id ?? req.user?._id?.toString?.();
+  if (
+    typeof tenantId !== 'string' ||
+    tenantId.length === 0 ||
+    tenantId.trim() !== tenantId ||
+    typeof connectionString !== 'string' ||
+    connectionString.length === 0 ||
+    connectionString.trim() !== connectionString ||
+    typeof riverUserId !== 'string' ||
+    riverUserId.length === 0 ||
+    riverUserId.trim() !== riverUserId
+  ) {
+    const error = new Error('LEAF_SESSION_REVOCATION_UNAVAILABLE');
+    error.code = 'LEAF_SESSION_REVOCATION_UNAVAILABLE';
+    throw error;
+  }
+
+  const sessionHash = createHash('sha256').update(sessionId).digest('hex');
+  const pool = new Pool({
+    connectionString,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+    idleTimeoutMillis: 1000,
+  });
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query('BEGIN');
+    const owner = await client.query(
+      `SELECT leaf_user_id FROM leaf_foundation.bridge_sessions
+       WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3 FOR UPDATE`,
+      [tenantId, riverUserId, sessionHash],
+    );
+    if (owner.rows.length === 0) {
+      await client.query('COMMIT');
+      return;
+    }
+    await client.query(
+      `UPDATE leaf_foundation.bridge_sessions
+       SET revoked_at=clock_timestamp(),protected_session=''
+       WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
+      [tenantId, riverUserId, sessionHash],
+    );
+    await client.query(
+      `UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp()
+       WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
+      [tenantId, riverUserId, sessionHash],
+    );
+    await client.query(
+      `INSERT INTO leaf_foundation.audits(tenant_id,river_user_id,session_hash,event)
+       VALUES ($1,$2,$3,'logout')`,
+      [tenantId, riverUserId, sessionHash],
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    if (client) {
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], 'LEAF_SESSION_REVOCATION_FAILED');
+      }
+    }
+    throw error;
+  } finally {
+    try {
+      client?.release();
+    } catch {
+      logger.warn('[logoutController] LEAF session revocation client cleanup failed');
+    }
+    try {
+      await pool.end();
+    } catch {
+      logger.warn('[logoutController] LEAF session revocation pool cleanup failed');
+    }
+  }
+}
 
 /** Parses and validates OPENID_MAX_LOGOUT_URL_LENGTH, returning defaultValue on invalid input */
 function parseMaxLogoutUrlLength(defaultValue = 2000) {
@@ -24,6 +106,35 @@ function parseMaxLogoutUrlLength(defaultValue = 2000) {
 const logoutController = async (req, res) => {
   const parsedCookies = req.headers.cookie ? cookies.parse(req.headers.cookie) : {};
   const isOpenIdUser = req.user?.openidId != null && req.user?.provider === 'openid';
+  res.locals ??= {};
+
+  if (!res.locals.leafLogoutHandled) {
+    res.clearCookie('leaf_bridge', {
+      httpOnly: true,
+      secure:
+        req.secure === true || process.env.LEAF_PUBLIC_ORIGIN?.startsWith('https://') === true,
+      sameSite: 'strict',
+      path: '/',
+    });
+  }
+
+  const leafSessionId = parsedCookies.leaf_bridge;
+  if (
+    process.env.LEAF_LOGIN_ENABLED !== 'true' &&
+    typeof leafSessionId === 'string' &&
+    /^[a-f0-9]{64}$/.test(leafSessionId)
+  ) {
+    try {
+      await revokeDisabledLeafSession(req, leafSessionId);
+      res.locals.leafSessionRevocationCompleted = true;
+    } catch (error) {
+      res.locals.leafSessionRevocationCompleted = false;
+      res.locals.leafLogoutFailure =
+        error?.code === 'LEAF_SESSION_REVOCATION_UNAVAILABLE'
+          ? error.code
+          : 'LEAF_SESSION_REVOCATION_FAILED';
+    }
+  }
 
   let refreshToken;
   let idToken;
@@ -55,7 +166,7 @@ const logoutController = async (req, res) => {
         success: false,
         error_code: res.locals.leafLogoutFailure,
         native_logout_completed: status === 200,
-        leaf_session_revocation_completed: false,
+        leaf_session_revocation_completed: res.locals.leafSessionRevocationCompleted === true,
       });
     }
     if (
