@@ -2,7 +2,7 @@
 
 This manual package builder is separate from the formal native LibreChat runtime and the Kubernetes package-init job. It does not start the formal application stack or enable automatic container restoration.
 
-Run `infrastructure/code-interpreter/build-packages.sh` only in its intended checkout and after the runtime owner has approved the package build. Host Python 3.9+ is now required; `BUILDER_PYTHON` may explicitly name that interpreter. Missing Python, unsupported host identity, or missing Docker fails before creating a container. No interpreter/WSL/Docker Desktop is installed or started automatically. The current lifecycle implementation supports Windows/Linux host process identity; Darwin is not validated. Linux arm64/amd64 package installation functions remain unchanged.
+Run `infrastructure/code-interpreter/build-packages.sh` only in its intended checkout and after the runtime owner has approved the package build. Host Python 3.9+ is now required; `BUILDER_PYTHON` may explicitly name that interpreter. Missing Python, unsupported host identity, or missing Docker fails before creating a container. No interpreter/WSL/Docker Desktop is installed or started automatically. The current lifecycle implementation supports Windows/Linux host process identity; Darwin hosts are explicitly unsupported and rejected. Linux arm64/amd64 package installation functions remain unchanged.
 
 The builder uses its existing `data/pkgs` bind directory and preserves its contents. `FORCE_REBUILD=1` remains rejected: package retirement requires a separate scoped inventory, verified backup and authorization.
 
