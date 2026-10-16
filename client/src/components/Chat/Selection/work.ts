@@ -1,0 +1,360 @@
+export type WorkReference = {
+  kind: 'task' | 'subtask' | 'work_order' | 'unit' | 'resident' | 'group_user';
+  groupId: string;
+  id: number;
+  taskId?: number;
+  houseId?: number;
+  sourceId: string;
+  label: string;
+};
+export type WhatsAppChatReference = {
+  kind: 'whatsapp_chat';
+  accountId: string;
+  chatId: string;
+  label: string;
+};
+export type SelectedReference = WorkReference | WhatsAppChatReference;
+
+export const MAX_WHATSAPP_REPLY_RECIPIENTS = 20;
+
+const supportedTools = new Set([
+  'leaf_query_local_work_sql',
+  'leaf_search_captured_tasks',
+  'leaf_get_captured_task',
+  'leaf_get_captured_work_order_references',
+  'leaf_get_captured_work_order',
+  'leaf_personal_whatsapp_chats',
+  'leaf_find_houses',
+  'leaf_get_houses',
+  'leaf_get_group_users',
+  'leaf_find_group_users_by_role',
+  'leaf_get_house_members',
+  'leaf_find_house_members',
+]);
+
+function object(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function positiveId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function groupId(value: unknown): value is string {
+  return (
+    typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))
+  );
+}
+
+function taskReference(value: unknown): WorkReference | undefined {
+  const task = object(value);
+  if (
+    !task ||
+    !groupId(task.group_id) ||
+    !positiveId(task.task_id) ||
+    typeof task.capture_id !== 'string' ||
+    task.capture_id.length === 0
+  )
+    return undefined;
+  return {
+    kind: 'task',
+    groupId: task.group_id,
+    id: task.task_id,
+    sourceId: task.capture_id,
+    label: typeof task.name === 'string' && task.name.trim() ? task.name : `Task #${task.task_id}`,
+  };
+}
+
+function subtaskReferences(value: unknown): WorkReference[] {
+  const task = object(value);
+  if (
+    !task ||
+    !groupId(task.group_id) ||
+    !positiveId(task.task_id) ||
+    typeof task.capture_id !== 'string' ||
+    !task.capture_id ||
+    !Array.isArray(task.subtasks) ||
+    task.subtasks.length > 100
+  )
+    return [];
+  return task.subtasks.flatMap((row) => {
+    const subtask = object(row);
+    const payload = object(subtask?.payload);
+    if (!subtask || !positiveId(subtask.subtask_id)) return [];
+    return [
+      {
+        kind: 'subtask' as const,
+        groupId: task.group_id as string,
+        id: subtask.subtask_id,
+        taskId: task.task_id as number,
+        sourceId: task.capture_id as string,
+        label:
+          typeof payload?.action === 'string' && payload.action.trim()
+            ? payload.action
+            : `Subtask #${subtask.subtask_id}`,
+      },
+    ];
+  });
+}
+
+function workOrderReference(value: unknown): WorkReference | undefined {
+  const detail = object(value);
+  const snapshot = object(detail?.snapshot);
+  const payload = object(snapshot?.source_payload);
+  if (
+    detail?.availability !== 'captured_snapshot' ||
+    !snapshot ||
+    !groupId(snapshot.group_id) ||
+    !positiveId(snapshot.work_order_id) ||
+    typeof snapshot.capture_id !== 'string' ||
+    snapshot.capture_id.length === 0
+  )
+    return undefined;
+  return {
+    kind: 'work_order',
+    groupId: snapshot.group_id,
+    id: snapshot.work_order_id,
+    sourceId: snapshot.capture_id,
+    label:
+      typeof payload?.title === 'string' && payload.title.trim() && payload.title.length <= 200
+        ? payload.title.trim()
+        : `Work Order #${snapshot.work_order_id}`,
+  };
+}
+
+function communityReferences(name: string, value: unknown): WorkReference[] {
+  const source = object(value);
+  if (!source || !groupId(source.groupId) || source.completeness !== 'bounded_source_response')
+    return [];
+  if (
+    !Array.isArray(source.content) ||
+    source.content.length === 0 ||
+    source.content.length > 200 ||
+    source.content.some((part) => typeof part !== 'string')
+  )
+    return [];
+  const content = source.content.join('\n');
+  if (content.length > 512 * 1024) return [];
+  if (name === 'leaf_get_group_users' || name === 'leaf_find_group_users_by_role') {
+    const expected =
+      name === 'leaf_get_group_users' ? 'get_users_by_group' : 'find_users_by_group_role';
+    if (source.sourceTool !== expected || source.content.length !== 1) return [];
+    let rows: unknown;
+    try {
+      rows = JSON.parse(content);
+    } catch {
+      return [];
+    }
+    if (!Array.isArray(rows) || rows.length > 200) return [];
+    return rows.flatMap((row) => {
+      const user = object(row);
+      if (!user || !positiveId(user.id_user)) return [];
+      const label =
+        typeof user.legalname === 'string' && user.legalname.trim()
+          ? user.legalname.trim().slice(0, 200)
+          : `Group user #${user.id_user}`;
+      return [
+        {
+          kind: 'group_user' as const,
+          groupId: source.groupId as string,
+          id: user.id_user,
+          sourceId: String(user.id_user),
+          label,
+        },
+      ];
+    });
+  }
+  if (name === 'leaf_get_house_members' || name === 'leaf_find_house_members') {
+    const expected = name === 'leaf_get_house_members' ? 'get_house_members' : 'find_house_members';
+    if (source.sourceTool !== expected || !groupId(source.houseId)) return [];
+    const rows = content.split(/\r?\n/).filter(Boolean);
+    if (rows.length > 50) return [];
+    return rows.flatMap((row) => {
+      const match =
+        /^ID: ([1-9]\d*) \| id_house: ([1-9]\d*) \| Name: (.*?) \| Phone: .*? \| Owner: [01] \| Tenant: [01]$/.exec(
+          row,
+        );
+      if (!match || match[2] !== source.houseId) return [];
+      const id = Number(match[1]);
+      const houseId = Number(match[2]);
+      if (!Number.isSafeInteger(id) || !Number.isSafeInteger(houseId)) return [];
+      const label = match[3].trim().slice(0, 200) || `Resident #${id}`;
+      return [
+        {
+          kind: 'resident' as const,
+          groupId: source.groupId as string,
+          id,
+          houseId,
+          sourceId: match[1],
+          label,
+        },
+      ];
+    });
+  }
+  if (
+    (name === 'leaf_find_houses' && source.sourceTool !== 'find_houses') ||
+    (name === 'leaf_get_houses' && source.sourceTool !== 'get_houses')
+  )
+    return [];
+  const lines = content.split(/\r?\n/).filter(Boolean);
+  if (lines.length > 200) return [];
+  return lines.flatMap((line) => {
+    const match = /^ID: ([1-9]\d*) \| Unit: ([^|]+) \| .*\bid_group: ([1-9]\d*)\b/.exec(line);
+    if (!match || match[3] !== source.groupId) return [];
+    const id = Number(match[1]);
+    const unitId = match[2].trim();
+    if (!Number.isSafeInteger(id) || !unitId || unitId.length > 200) return [];
+    return [
+      {
+        kind: 'unit' as const,
+        groupId: source.groupId as string,
+        id,
+        sourceId: match[1],
+        label: unitId,
+      },
+    ];
+  });
+}
+
+export function referenceKey(reference: SelectedReference): string {
+  return reference.kind === 'whatsapp_chat'
+    ? `whatsapp_chat:${reference.accountId}:${reference.chatId}`
+    : `${reference.kind}:${reference.groupId}:${reference.taskId ?? ''}:${reference.houseId ?? ''}:${reference.id}`;
+}
+
+export function workTypeLabel(reference: WorkReference): string {
+  if (reference.kind === 'unit') return 'Unit';
+  if (reference.kind === 'resident') return 'Resident';
+  if (reference.kind === 'group_user') return 'Group user';
+  if (reference.kind === 'work_order') return 'Work Order';
+  if (reference.kind === 'subtask') return 'Subtask';
+  return 'Task';
+}
+
+/** Only typed, source-captured results become selectable; arbitrary model prose does not. */
+export function referencesFromTool(
+  name: string,
+  output: string | null | undefined,
+): SelectedReference[] {
+  if (!supportedTools.has(name) || !output || output.length > 512 * 1024) return [];
+  let result: Record<string, unknown> | undefined;
+  try {
+    result = object(JSON.parse(output));
+  } catch {
+    return [];
+  }
+  if (result?.success !== true) return [];
+  const data = object(result.data);
+  if (!data) return [];
+  if (name === 'leaf_query_local_work_sql') {
+    if (
+      data.scope !== 'authorized_group_system_captures' ||
+      !groupId(data.groupId) ||
+      !Array.isArray(data.selectableReferences) ||
+      data.selectableReferences.length > 100
+    )
+      return [];
+    return data.selectableReferences.flatMap<SelectedReference>((value) => {
+      const reference = object(value);
+      if (
+        !reference ||
+        reference.groupId !== data.groupId ||
+        !positiveId(reference.id) ||
+        typeof reference.sourceId !== 'string' ||
+        !reference.sourceId.startsWith('system:') ||
+        typeof reference.label !== 'string' ||
+        !reference.label.trim() ||
+        reference.label.length > 200
+      )
+        return [];
+      if (reference.kind === 'subtask') {
+        if (!positiveId(reference.taskId)) return [];
+        return [
+          {
+            kind: 'subtask' as const,
+            groupId: data.groupId as string,
+            id: reference.id,
+            taskId: reference.taskId,
+            sourceId: reference.sourceId,
+            label: reference.label,
+          },
+        ];
+      }
+      if (reference.kind !== 'task' && reference.kind !== 'work_order') return [];
+      return [
+        {
+          kind: reference.kind,
+          groupId: data.groupId as string,
+          id: reference.id,
+          sourceId: reference.sourceId,
+          label: reference.label,
+        },
+      ];
+    });
+  }
+  if (
+    name === 'leaf_find_houses' ||
+    name === 'leaf_get_houses' ||
+    name === 'leaf_get_group_users' ||
+    name === 'leaf_find_group_users_by_role' ||
+    name === 'leaf_get_house_members' ||
+    name === 'leaf_find_house_members'
+  )
+    return communityReferences(name, data);
+  if (name === 'leaf_personal_whatsapp_chats') {
+    const page = object(data.page);
+    if (
+      typeof data.accountId !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(data.accountId) ||
+      !page ||
+      !Array.isArray(page.items) ||
+      page.items.length > 50
+    )
+      return [];
+    const accountId = data.accountId;
+    return page.items.flatMap((row) => {
+      const chat = object(row);
+      if (!chat || typeof chat.id !== 'string' || !chat.id || chat.id.length > 512) return [];
+      return [
+        {
+          kind: 'whatsapp_chat' as const,
+          accountId,
+          chatId: chat.id,
+          label: typeof chat.title === 'string' && chat.title.trim() ? chat.title : chat.id,
+        },
+      ];
+    });
+  }
+  if (name === 'leaf_get_captured_work_order') {
+    const reference = workOrderReference(data);
+    return reference ? [reference] : [];
+  }
+  const rows = name === 'leaf_get_captured_task' ? [data] : data.tasks;
+  if (!Array.isArray(rows) || rows.length > 25) return [];
+  return rows.flatMap((row) => {
+    const reference = taskReference(row);
+    return reference ? [reference, ...subtaskReferences(row)] : [];
+  });
+}
+
+/** References are shown next to the composer and sent as explicit IDs, never as guessed identities. */
+export function withSelectedReferences(text: string, references: SelectedReference[]): string {
+  if (references.length === 0 || !text.trim()) return text;
+  const lines = references.map((reference) => {
+    if (reference.kind === 'whatsapp_chat')
+      return `- Personal WhatsApp account ${reference.accountId}, chat ${reference.chatId}`;
+    if (reference.kind === 'task') return `- Group ${reference.groupId}, Task #${reference.id}`;
+    if (reference.kind === 'subtask')
+      return `- Group ${reference.groupId}, Task #${reference.taskId}, Subtask #${reference.id}`;
+    if (reference.kind === 'unit')
+      return `- Group ${reference.groupId}, Unit ${reference.label}, House ID ${reference.id}`;
+    if (reference.kind === 'resident')
+      return `- Group ${reference.groupId}, House ID ${reference.houseId}, Resident ID ${reference.id}`;
+    if (reference.kind === 'group_user')
+      return `- Group ${reference.groupId}, Group user ID ${reference.id}`;
+    return `- Group ${reference.groupId}, Work Order #${reference.id}`;
+  });
+  return `${text}\n\nSelected source references:\n${lines.join('\n')}`;
+}

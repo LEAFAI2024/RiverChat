@@ -25,7 +25,6 @@ import Header from './Header';
 import { GroupSwitch, WorkPanel } from '~/components/Leaf';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { WorkSelectionProvider, useWorkSelection } from './Selection/context';
-import WorkSelectionTray from './Selection/Tray';
 import ReplySheet from './Selection/ReplySheet';
 import ApprovalHistory from './Selection/ApprovalHistory';
 import type { WhatsAppChatReference, WorkReference } from './Selection/work';
@@ -232,7 +231,6 @@ function ChatView({
                         </div>
                       ) : (
                         <div className="relative">
-                          <WorkSelectionTray />
                           <ChatForm
                             index={index}
                             placeholder={chatFormPlaceholder}

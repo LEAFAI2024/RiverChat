@@ -1,6 +1,6 @@
 import { memo, useRef, useMemo, useEffect, useState, useCallback } from 'react';
 import { useWatch } from 'react-hook-form';
-import { TextareaAutosize } from '@librechat/client';
+import { TextareaAutosize, useToastContext } from '@librechat/client';
 import { useRecoilState, useRecoilValue, useRecoilCallback } from 'recoil';
 import { Constants, isAssistantsEndpoint, isAgentsEndpoint } from 'librechat-data-provider';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
@@ -59,6 +59,9 @@ import {
 } from '~/data-provider/Leaf/composer-provider';
 import { useWorkSelection } from '../Selection/context';
 import { withSelectedReferences } from '../Selection/work';
+import WorkSelectionTray from '../Selection/Tray';
+
+const ANSWER_MODE_CONFLICT_TOAST_COOLDOWN_MS = 3100;
 
 interface ChatFormProps {
   index: number;
@@ -92,6 +95,8 @@ const ChatForm = memo(function ChatForm({
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
   useFocusChatEffect(textAreaRef);
   const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const answerModeConflictToastAtRef = useRef<number | null>(null);
   const composerReady = useLeafComposerReady();
   const naturalVoice = useNaturalVoice();
   const workSelection = useWorkSelection();
@@ -186,6 +191,21 @@ const ChatForm = memo(function ChatForm({
   const answerPlaceholder = answerMode.batchMode
     ? localize('com_ui_answer_questions_above')
     : (answerMode.otherLabel ?? localize('com_ui_something_else'));
+  const answerModeWhatsAppSelectionConflict =
+    answerMode.composerAnswers &&
+    (workSelection?.references.some((reference) => reference.kind === 'whatsapp_chat') ?? false);
+  const notifyAnswerModeWhatsAppSelectionConflict = useCallback(() => {
+    const now = performance.now();
+    const lastShownAt = answerModeConflictToastAtRef.current;
+    if (lastShownAt !== null && now - lastShownAt < ANSWER_MODE_CONFLICT_TOAST_COOLDOWN_MS) {
+      return;
+    }
+    answerModeConflictToastAtRef.current = now;
+    showToast({
+      message: localize('com_ui_leaf_answer_mode_whatsapp_selection_conflict'),
+      status: 'error',
+    });
+  }, [localize, showToast]);
   /** The composer is not a plain chat composer: it either IS this pause's
    *  answer box, or is locked behind the batch card that owns the answer. A
    *  collapsed batch is neither — it hands the composer back to the thread. */
@@ -498,15 +518,52 @@ const ChatForm = memo(function ChatForm({
     [isCollapsed, isMoreThanThreeRows],
   );
 
+  /** Normal typing and speech transcription submit the same staged sources.
+   *  Keep the WhatsApp message binding with the source IDs so replies can
+   *  recover the exact selected chats regardless of input method. */
+  const submitMessageWithReferences = useCallback(
+    (data: { text: string }) => {
+      if (answerModeWhatsAppSelectionConflict) {
+        notifyAnswerModeWhatsAppSelectionConflict();
+        return false;
+      }
+      const selectedReferences = workSelection?.references ?? [];
+      const needsBoundSelection = selectedReferences.some((item) => item.kind === 'whatsapp_chat');
+      if (needsBoundSelection && !globalThis.crypto?.randomUUID) return false;
+      const submittedUserMessageId = needsBoundSelection ? crypto.randomUUID() : undefined;
+      const submitted = submitMessage({
+        ...data,
+        text: withSelectedReferences(data.text, selectedReferences),
+        submittedUserMessageId,
+      });
+      if (typeof submitted === 'string' && submitted === submittedUserMessageId)
+        workSelection?.captureSubmittedSelection(submitted);
+      return submitted;
+    },
+    [
+      answerModeWhatsAppSelectionConflict,
+      notifyAnswerModeWhatsAppSelectionConflict,
+      submitMessage,
+      workSelection,
+    ],
+  );
+
   return (
     <form
       onSubmit={methods.handleSubmit((data) => {
         if (composerUnavailable) return;
+        if (answerModeWhatsAppSelectionConflict) {
+          notifyAnswerModeWhatsAppSelectionConflict();
+          return;
+        }
         // Answer mode: composer text answers the paused run instead of
         // starting a new turn (submitText resets the composer itself).
         // Dismissing the popover — or collapsing a batch, which answers in its
         // own card — restores normal sends.
-        if (answerMode.active && answerMode.submitText(data.text)) {
+        if (
+          answerMode.active &&
+          answerMode.submitText(withSelectedReferences(data.text, workSelection?.references ?? []))
+        ) {
           return;
         }
         // During a run, a submit steers or queues per the effective action
@@ -521,20 +578,7 @@ const ChatForm = memo(function ChatForm({
           }
           return;
         }
-        const selectedReferences = workSelection?.references ?? [];
-        const needsBoundSelection = selectedReferences.some(
-          (item) => item.kind === 'whatsapp_chat',
-        );
-        if (needsBoundSelection && !globalThis.crypto?.randomUUID) return;
-        const submittedUserMessageId = needsBoundSelection ? crypto.randomUUID() : undefined;
-        const submitted = submitMessage({
-          ...data,
-          text: withSelectedReferences(data.text, selectedReferences),
-          submittedUserMessageId,
-        });
-        if (typeof submitted === 'string' && submitted === submittedUserMessageId)
-          workSelection?.captureSubmittedSelection(submitted);
-        return submitted;
+        return submitMessageWithReferences(data);
       })}
       className={cn(
         'mx-auto flex w-full flex-row gap-3 transition-[max-width] duration-300 sm:px-2',
@@ -605,6 +649,7 @@ const ChatForm = memo(function ChatForm({
               )}
             >
               {project ? <ProjectLandingChip project={project} /> : null}
+              {index === 0 && <WorkSelectionTray />}
               <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo} />
               <PendingManualSkillsChips conversationId={conversationId} />
               {quotesEnabled && <PendingQuoteChips conversationId={conversationId} />}
@@ -663,6 +708,19 @@ const ChatForm = memo(function ChatForm({
                         disabled={disableInputs || isNotAppendable || answerMode.composerLocked}
                         onPaste={handlePaste}
                         onKeyDown={(e) => {
+                          if (answerModeWhatsAppSelectionConflict) {
+                            const isImeComposition =
+                              e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229;
+                            if (!isImeComposition) {
+                              if (e.key === 'Enter' && !e.shiftKey) {
+                                e.preventDefault();
+                                notifyAnswerModeWhatsAppSelectionConflict();
+                              }
+                              if (e.key !== 'Escape') {
+                                return;
+                              }
+                            }
+                          }
                           // Answer mode consumes option-navigation keys from the
                           // empty composer; everything else follows the normal path.
                           if (answerMode.handleComposerKeyDown(e)) {
@@ -747,7 +805,9 @@ const ChatForm = memo(function ChatForm({
                   {SpeechToText && !naturalVoice?.enabled && !naturalVoice?.active && (
                     <AudioRecorder
                       methods={methods}
-                      ask={(data) => (submitMessage(data) === false ? false : undefined)}
+                      ask={(data) =>
+                        submitMessageWithReferences(data) === false ? false : undefined
+                      }
                       disabled={disableInputs || isNotAppendable}
                       isSubmitting={isSubmitting}
                     />
@@ -778,6 +838,7 @@ const ChatForm = memo(function ChatForm({
                               filesLoading ||
                               disableInputs ||
                               isNotAppendable ||
+                              answerModeWhatsAppSelectionConflict ||
                               answerMode.composerLocked ||
                               (isSubmitting && !answerMode.composerAnswers)
                             }

@@ -1,0 +1,222 @@
+import { renderHook as renderTestHook } from '@testing-library/react';
+import { NotebookPen } from 'lucide-react';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import type { NavLink } from '~/common';
+import { AuthContext } from '~/hooks/AuthContext';
+import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
+
+const mockNavigate = jest.fn();
+const mockAuthContext = jest.fn();
+const mockUseSideNavLinks = jest.fn();
+let mockPathname = '/c/new';
+
+jest.mock('react-router-dom', () => ({
+  useLocation: () => ({ pathname: mockPathname }),
+  useNavigate: () => mockNavigate,
+}));
+jest.mock('recoil', () => ({ useRecoilValue: () => undefined }));
+jest.mock('librechat-data-provider/react-query', () => ({
+  useUserKeyQuery: () => ({ data: { expiresAt: undefined } }),
+}));
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  getConfigDefaults: () => ({ interface: {} }),
+  getEndpointField: () => undefined,
+  SystemRoles: { ADMIN: 'ADMIN' },
+}));
+jest.mock('~/data-provider', () => ({
+  useGetEndpointsQuery: () => ({ data: {} }),
+  useGetStartupConfig: () => ({ data: {} }),
+  useInsightsAccessQuery: () => ({ data: undefined }),
+}));
+jest.mock('~/components/UnifiedSidebar/ConversationsSection', () => ({
+  __esModule: true,
+  default: () => null,
+}));
+jest.mock('../useSideNavLinks', () => ({
+  __esModule: true,
+  default: (...args: unknown[]) => mockUseSideNavLinks(...args),
+}));
+jest.mock('~/hooks', () => ({ useAuthContext: () => mockAuthContext() }));
+jest.mock('~/hooks/AuthContext', () => ({
+  AuthContext: jest.requireActual('react').createContext(undefined),
+  useAuthContext: () => mockAuthContext(),
+}));
+jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+jest.mock('~/store', () => ({
+  __esModule: true,
+  default: { conversationEndpointByIndex: jest.fn() },
+}));
+
+const existingLink: NavLink = {
+  title: 'com_ui_prompts',
+  label: '',
+  icon: NotebookPen,
+  id: 'prompts',
+};
+
+function renderHook(callback: () => NavLink[]) {
+  return renderTestHook(callback, {
+    wrapper: ({ children }) => (
+      <AuthContext.Provider value={mockAuthContext()}>{children}</AuthContext.Provider>
+    ),
+  });
+}
+
+const featureTypes = [
+  PermissionTypes.LEAF_TASKS,
+  PermissionTypes.LEAF_WORK_ORDERS,
+  PermissionTypes.LEAF_TODOS,
+  PermissionTypes.LEAF_NOTEBOOK,
+  PermissionTypes.LEAF_WHATSAPP,
+  PermissionTypes.LEAF_CONTACTS,
+];
+
+function authFor(
+  role: string,
+  provider = 'leaf',
+  permissions = Object.fromEntries(featureTypes.map((type) => [type, { USE: true, READ: true }])),
+) {
+  return {
+    isAuthenticated: true,
+    user: { id: 'test-user', provider, role },
+    roles: { [role]: { permissions } },
+  };
+}
+
+beforeEach(() => {
+  mockNavigate.mockReset();
+  mockPathname = '/c/new';
+  mockAuthContext.mockReturnValue(authFor('USER'));
+  mockUseSideNavLinks.mockReturnValue([existingLink]);
+});
+
+it.each(['ADMIN', 'USER', 'STAFF'])('uses the permissions of the %s role', (role) => {
+  mockAuthContext.mockReturnValue(authFor(role));
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.filter(({ id }) => id?.startsWith('leaf-'))).toHaveLength(6);
+});
+
+it.each([Permissions.USE, Permissions.READ])('hides every feature missing %s', (bit) => {
+  const permissions = Object.fromEntries(
+    featureTypes.map((type) => [
+      type,
+      {
+        USE: bit !== Permissions.USE,
+        READ: bit !== Permissions.READ,
+      },
+    ]),
+  );
+  mockAuthContext.mockReturnValue(authFor('ADMIN', 'leaf', permissions));
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.map(({ id }) => id)).toEqual(['conversations', 'prompts']);
+});
+
+it('denies missing role permissions while loading and updates when loaded', () => {
+  mockAuthContext.mockReturnValue({ ...authFor('USER'), roles: undefined });
+  const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.map(({ id }) => id)).toEqual(['conversations', 'prompts']);
+  mockAuthContext.mockReturnValue(authFor('USER'));
+  rerender();
+  expect(result.current.some(({ id }) => id === 'leaf-tasks')).toBe(true);
+});
+
+it('shows permitted Notebook and Todos to non-LEAF roles, retaining LEAF-only restrictions', () => {
+  mockAuthContext.mockReturnValue(authFor('STAFF', 'local'));
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.map(({ id }) => id)).toEqual([
+    'conversations',
+    'leaf-todos',
+    'leaf-notebook',
+    'prompts',
+  ]);
+});
+
+it('hides only the feature whose permissions are missing', () => {
+  const auth = authFor('USER');
+  delete auth.roles.USER.permissions[PermissionTypes.LEAF_NOTEBOOK];
+  mockAuthContext.mockReturnValue(auth);
+  const { result } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.some(({ id }) => id === 'leaf-notebook')).toBe(false);
+  expect(result.current.some(({ id }) => id === 'leaf-todos')).toBe(true);
+});
+
+describe('useUnifiedSidebarLinks LEAF Tasks entry', () => {
+  it('adds the English Tasks entry for authenticated LEAF-native users and preserves navigation order', () => {
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+    expect(result.current.map(({ id }) => id)).toEqual([
+      'conversations',
+      'leaf-tasks',
+      'leaf-work-orders',
+      'leaf-todos',
+      'leaf-notebook',
+      'leaf-whatsapp',
+      'leaf-contacts',
+      'prompts',
+    ]);
+    const tasksLink = result.current[1];
+    expect(tasksLink.title).toBe('com_ui_leaf_tasks_title');
+    tasksLink.onClick?.();
+    expect(mockNavigate).toHaveBeenCalledWith('/tasks');
+  });
+
+  it.each([
+    ['non-LEAF user', { isAuthenticated: true, user: { id: 'local-user', provider: 'local' } }],
+    [
+      'unauthenticated LEAF user',
+      { isAuthenticated: false, user: { id: 'leaf-user', provider: 'leaf' } },
+    ],
+  ])('does not show Tasks for a %s', (_scenario, authContext) => {
+    mockAuthContext.mockReturnValue(authContext);
+
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+    expect(result.current.some(({ id }) => id === 'leaf-tasks')).toBe(false);
+    expect(result.current.some(({ id }) => id === 'leaf-work-orders')).toBe(false);
+    expect(result.current.some(({ id }) => id === 'leaf-whatsapp')).toBe(false);
+    expect(result.current.some(({ id }) => id === 'leaf-contacts')).toBe(false);
+  });
+
+  it('does not navigate again when the current route is already in the Tasks workspace', () => {
+    mockPathname = '/tasks/764/2061';
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+    result.current.find(({ id }) => id === 'leaf-tasks')?.onClick?.();
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('navigates from a route whose path only shares the Tasks prefix', () => {
+    mockPathname = '/tasksXYZ';
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+    result.current.find(({ id }) => id === 'leaf-tasks')?.onClick?.();
+
+    expect(mockNavigate).toHaveBeenCalledWith('/tasks');
+  });
+});
+
+it('opens Contacts without navigating again on the current Contacts route', () => {
+  const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
+  const contacts = result.current.find(({ id }) => id === 'leaf-contacts');
+  expect(contacts?.title).toBe('com_ui_contacts_title');
+  contacts?.onClick?.();
+  expect(mockNavigate).toHaveBeenCalledWith('/contacts');
+  mockNavigate.mockClear();
+  mockPathname = '/contacts';
+  rerender();
+  result.current.find(({ id }) => id === 'leaf-contacts')?.onClick?.();
+  expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+it('opens Work Orders and retains the current detail route when already there', () => {
+  const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
+  result.current.find(({ id }) => id === 'leaf-work-orders')?.onClick?.();
+  expect(mockNavigate).toHaveBeenCalledWith('/work-orders');
+  mockNavigate.mockClear();
+  mockPathname = '/work-orders/764/1164';
+  rerender();
+  result.current.find(({ id }) => id === 'leaf-work-orders')?.onClick?.();
+  expect(mockNavigate).not.toHaveBeenCalled();
+});
