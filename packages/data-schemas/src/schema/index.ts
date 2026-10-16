@@ -38,3 +38,4 @@ export { default as triggerUserPurgeSchema } from './triggerUserPurge';
 export { default as scheduleSchema } from './schedule';
 export { default as scheduleRunSchema } from './scheduleRun';
 export { default as todoSchema } from './todo';
+export { default as notebookSchema } from './notebook';

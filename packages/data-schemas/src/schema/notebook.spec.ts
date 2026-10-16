@@ -1,0 +1,52 @@
+import { Mongoose, Types } from 'mongoose';
+import notebookSchema from './notebook';
+
+const model = new Mongoose().model('NotebookSchemaValidation', notebookSchema);
+const note = {
+  id: 'schema-validation-note',
+  user: new Types.ObjectId(),
+  kind: 'note',
+  title: 'Schema validation',
+  content: 'Offline validation only.',
+  source: { kind: 'manual', reference: 'schema-validation' },
+  archived: false,
+};
+
+describe('notebook schema without a database connection', () => {
+  it('preserves optional categories without manufacturing a default', () => {
+    const uncategorized = new model(note);
+    expect(uncategorized.validateSync()).toBeUndefined();
+    expect(uncategorized.categoryPath).toBeUndefined();
+    const categorized = new model({ ...note, categoryPath: ['Work', 'Notes'] });
+    expect(categorized.validateSync()).toBeUndefined();
+    expect([...categorized.categoryPath!]).toEqual(['Work', 'Notes']);
+  });
+
+  it.each(['title', 'content'])('rejects missing and blank %s', (field) => {
+    for (const value of [undefined, '', '   ']) {
+      const row = new model({ ...note, [field]: value });
+      expect(row.validateSync()?.errors[field]).toBeDefined();
+    }
+  });
+
+  it('rejects a blank provenance reference and invalid current or historical categories', () => {
+    const provenance = new model({ ...note, source: { ...note.source, reference: '   ' } });
+    expect(provenance.validateSync()?.errors['source.reference']).toBeDefined();
+    const current = new model({ ...note, categoryPath: [''] });
+    expect(current.validateSync()?.errors.categoryPath).toBeDefined();
+    const historical = new model({
+      ...note,
+      history: [
+        {
+          title: note.title,
+          content: note.content,
+          archived: note.archived,
+          categoryPath: [''],
+          revision: 0,
+          changedAt: new Date(),
+        },
+      ],
+    });
+    expect(historical.validateSync()?.errors['history.0.categoryPath']).toBeDefined();
+  });
+});
