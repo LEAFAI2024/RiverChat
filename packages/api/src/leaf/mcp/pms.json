@@ -1,0 +1,524 @@
+[
+  {
+    "name": "get_ai_tasks",
+    "title": "Get Ai Tasks",
+    "description": "Retrieve a list of ai tasks filtered by status.",
+    "inputSchema": {
+      "properties": {
+        "status": {
+          "description": "The status of the AI task.",
+          "type": "string"
+        }
+      },
+      "type": "object",
+      "required": ["status"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "get_ai_task_details",
+    "title": "Get Ai Task Details",
+    "description": "Get all database fields for a single AI task and its recent subtasks, including assigned users and the assigned admin identity.",
+    "inputSchema": {
+      "properties": {
+        "ai_tasks_id": {
+          "description": "AI task id (ai_tasks_id).",
+          "type": "string"
+        },
+        "include_subtasks": {
+          "description": "Whether to include recent subtasks.",
+          "default": false,
+          "type": "boolean"
+        },
+        "subtask_limit": {
+          "description": "Max subtasks to include (only if include_subtasks=true).",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 20,
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": ["ai_tasks_id"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "get_users_by_group",
+    "title": "Get Users By Group",
+    "description": "Retrieve users assigned to roles in a group, optionally filtered by role_name.",
+    "inputSchema": {
+      "properties": {
+        "id_group": {
+          "description": "Group id from role_type.id_group.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "for_work_order_assignee": {
+          "description": "Set to 1 to only include roles that can be assigned to work orders; 0 disables that filter.",
+          "default": 0,
+          "enum": [0, 1],
+          "type": "integer"
+        },
+        "role_name": {
+          "description": "Optional exact role name filter.",
+          "type": ["string", "null"]
+        },
+        "limit": {
+          "description": "Maximum number of users to return.",
+          "default": 50,
+          "minimum": 1,
+          "maximum": 200,
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": ["id_group"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "get_main_category",
+    "title": "Get Main Category",
+    "description": "Get main_category records with related sub_category records for the provided id_group.",
+    "inputSchema": {
+      "properties": {
+        "id_group": {
+          "description": "Group id from main_category.id_group. Use 0 for global categories only.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "include_global": {
+          "description": "When true and id_group > 0, include global categories where id_group = 0.",
+          "default": true,
+          "type": "boolean"
+        },
+        "include_obsolete": {
+          "description": "When true, include categories and subcategories where is_obsolete is not 0.",
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": ["id_group"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "get_feedback_category",
+    "title": "Get Feedback Category",
+    "description": "Get feedback categories grouped with their subcategories for the provided id_group.",
+    "inputSchema": {
+      "properties": {
+        "id_group": {
+          "description": "Group id from feedback_category.id_group.",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": ["id_group"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "create_category",
+    "title": "Create Category",
+    "description": "Create a main category. Required in category payload: category_name, id_group.",
+    "inputSchema": {
+      "properties": {
+        "category": {
+          "description": "Main category payload. Required keys: category_name, id_group. Optional keys include category_code, baseline_rui, standard_completion_duration, critical_override_condition, default_responsible_team, is_obsolete, entry_date, and revision_number.",
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": ["category"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "update_category",
+    "title": "Update Category",
+    "description": "Update a main category by id_category/id_main_category.",
+    "inputSchema": {
+      "properties": {
+        "id_category": {
+          "description": "Main category id. This maps to main_category.id_main_category.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "category": {
+          "description": "Fields to update. Supported keys: category_name, id_group, category_code, baseline_rui, standard_completion_duration, critical_override_condition, default_responsible_team, is_obsolete, entry_date, revision_number.",
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": ["id_category", "category"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "get_vendors_by_group",
+    "title": "Get Vendors By Group",
+    "description": "Return vendor id and vendor name by id_group.",
+    "inputSchema": {
+      "properties": {
+        "id_group": {
+          "description": "Group id from vendor.id_group.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "include_deleted": {
+          "description": "Set true to include deleted vendors.",
+          "default": false,
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Maximum number of vendors to return.",
+          "default": 200,
+          "minimum": 1,
+          "maximum": 500,
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": ["id_group"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "get_vendor_users_by_vendor",
+    "title": "Get Vendor Users By Vendor",
+    "description": "Return vendor_user, id_user, name, and email by id_vendor.",
+    "inputSchema": {
+      "properties": {
+        "id_vendor": {
+          "description": "Vendor id from vendor_user.id_vendor.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "include_deleted": {
+          "description": "Set true to include deleted vendor users.",
+          "default": false,
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Maximum number of vendor users to return.",
+          "default": 200,
+          "minimum": 1,
+          "maximum": 500,
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": ["id_vendor"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "get_work_orders",
+    "title": "Get Work Orders",
+    "description": "Retrieve work orders by work_order_id or id_group, optionally filtered by status and priority.",
+    "inputSchema": {
+      "properties": {
+        "work_order_id": {
+          "description": "Optional ID of a specific work order (id_work_order).",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "id_group": {
+          "description": "Optional group ID to filter work orders.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "status": {
+          "description": "Filter by work order status (use 'all' for no filter).",
+          "default": "all",
+          "type": "string"
+        },
+        "priority": {
+          "description": "Filter by work order priority (use 'all' for no filter).",
+          "default": "all",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Maximum number of work orders to return.",
+          "default": 100,
+          "minimum": 1,
+          "maximum": 5000,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "annotations": {}
+  },
+  {
+    "name": "create_work_order",
+    "title": "Create Work Order",
+    "description": "Create a new work order (fields: title, content, status, priority, date, due_date, optional photo attachment). \n                Workflow: \n                1. Call `create_work_order`.\n                2. Read the created work order ID from the success text.\n                3. Call `assign_work_order_assignees` with that `id_work_order`.\n                4. Optionally call `get_work_order_assignees` to verify active assignments.\n                5. Optionally relate this work order to AI subtasks.",
+    "inputSchema": {
+      "properties": {
+        "id_group": {
+          "description": "Group id for the work order (work_order.id_group).",
+          "type": "integer"
+        },
+        "id_category": {
+          "description": "Optional main category id for the work order (work_order.id_category). Defaults to 0 when omitted. Global categories with id_group=0 are allowed.",
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sub_id_category": {
+          "description": "Optional subcategory id for the work order (work_order.sub_id_category). When provided, it must belong to the selected main category. Global subcategories with id_group=0 are allowed.",
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "description": "Work order title.",
+          "type": "string"
+        },
+        "content": {
+          "description": "Work order content/description (optional).",
+          "type": ["string", "null"]
+        },
+        "status": {
+          "description": "Initial status (default 'pending').",
+          "default": "pending",
+          "type": "string"
+        },
+        "priority": {
+          "description": "Priority (default 'normal').",
+          "default": "normal",
+          "type": "string"
+        },
+        "date": {
+          "description": "Optional date (YYYY-MM-DD). Use null/empty to leave blank.",
+          "type": ["string", "null"]
+        },
+        "due_date": {
+          "description": "Optional due date (YYYY-MM-DD). Use null/empty to leave blank.",
+          "type": ["string", "null"]
+        },
+        "ai_subtasks_id": {
+          "description": "Optional AI subtask id to relate this work order to ai_subtasks.ai_subtasks_id.",
+          "type": ["integer", "null"]
+        },
+        "photo_url": {
+          "description": "Optional URL for an already-uploaded photo attachment.",
+          "type": ["string", "null"]
+        },
+        "photo_name": {
+          "description": "Optional original filename for the photo attachment. Inferred from the URL when omitted.",
+          "type": ["string", "null"]
+        },
+        "photo_mime": {
+          "description": "Optional MIME type for the photo attachment. If omitted, it is inferred from the filename when possible.",
+          "type": ["string", "null"]
+        },
+        "photo_remark": {
+          "description": "Optional remark stored together with the photo attachment.",
+          "type": ["string", "null"]
+        }
+      },
+      "type": "object",
+      "required": ["id_group", "title"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "update_work_order",
+    "title": "Update Work Order",
+    "description": "Update a work order (fields: title, content, status, priority, date, due_date).",
+    "inputSchema": {
+      "properties": {
+        "id_work_order": {
+          "description": "The id_work_order of the work order to update.",
+          "type": "string"
+        },
+        "status": {
+          "description": "New status (optional).",
+          "type": ["string", "null"]
+        },
+        "priority": {
+          "description": "New priority (optional).",
+          "type": ["string", "null"]
+        },
+        "title": {
+          "description": "New title (optional).",
+          "type": ["string", "null"]
+        },
+        "content": {
+          "description": "New content (optional).",
+          "type": ["string", "null"]
+        },
+        "date": {
+          "description": "New date (YYYY-MM-DD). Pass null/empty to clear.",
+          "type": ["string", "null"]
+        },
+        "due_date": {
+          "description": "New due date (YYYY-MM-DD). Pass null/empty to clear.",
+          "type": ["string", "null"]
+        }
+      },
+      "type": "object",
+      "required": ["id_work_order"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "get_work_order_assignees",
+    "title": "Get Work Order Assignees",
+    "description": "Retrieve active or historical assignees for a work order.",
+    "inputSchema": {
+      "properties": {
+        "id_work_order": {
+          "description": "The id_work_order to inspect.",
+          "type": "integer"
+        },
+        "include_deleted": {
+          "description": "Include deleted/reassigned assignment rows in the output.",
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object",
+      "required": ["id_work_order"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "assign_work_order_assignees",
+    "title": "Assign Work Order Assignees",
+    "description": "Assign multiple user IDs to a work order. Can replace existing assignees or append new ones.\n                Workflows:\n                1. Call `assign_work_order_assignees` with `mode = replace` and the new full user list.\n                2. Removed active assignees will be marked as reassigned/deleted.\n                3. Optionally call `get_work_order_assignees` with `include_deleted = true` to inspect history.",
+    "inputSchema": {
+      "properties": {
+        "id_work_order": {
+          "description": "The id_work_order to assign users to.",
+          "type": "integer"
+        },
+        "user_ids": {
+          "description": "List of user IDs to assign to this work order.",
+          "minItems": 1,
+          "items": {
+            "type": "integer"
+          },
+          "uniqueItems": true,
+          "type": "array"
+        },
+        "mode": {
+          "description": "Assignment mode: 'replace' will mark missing active assignees as reassigned/deleted; 'append' only adds new assignees.",
+          "default": "replace",
+          "enum": ["replace", "append"],
+          "type": "string"
+        },
+        "by_id_user": {
+          "description": "Which user performed this assignment. Use 0 for system/agent initiated assignments.",
+          "default": 0,
+          "type": "integer"
+        },
+        "parent_id_feedback_assignee": {
+          "description": "Optional parent assignment ID for sub-assignee records. Defaults to 0.",
+          "default": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object",
+      "required": ["id_work_order", "user_ids"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "create_facility_booking",
+    "title": "Create Facility Booking",
+    "description": "Create a new facility booking record in eqp_booking, then sync it to the Leaf facility booking API.",
+    "inputSchema": {
+      "properties": {
+        "title": {
+          "description": "Booking title.",
+          "type": ["string", "null"]
+        },
+        "id_user": {
+          "description": "User id for the booking.",
+          "type": "integer"
+        },
+        "id_house": {
+          "description": "House id for the booking.",
+          "type": ["integer", "null"]
+        },
+        "id_item": {
+          "description": "Facility item id to book.",
+          "type": "integer"
+        },
+        "start_time": {
+          "description": "Booking start datetime (YYYY-MM-DD HH:MM:SS).",
+          "type": "string"
+        },
+        "end_time": {
+          "description": "Booking end datetime (YYYY-MM-DD HH:MM:SS).",
+          "type": "string"
+        },
+        "quantity": {
+          "description": "Booking quantity. Defaults to 1 when omitted.",
+          "default": 1,
+          "type": "integer"
+        },
+        "guest": {
+          "description": "Number of guests. Defaults to 0 when omitted.",
+          "default": 0,
+          "type": "integer"
+        },
+        "is_public_booking": {
+          "description": "Whether this is a public booking. Use 1 for public, 0 for normal. Defaults to 0.",
+          "default": 0,
+          "type": "integer"
+        },
+        "pending_code": {
+          "description": "Optional pending code. Use null or empty to leave blank.",
+          "type": ["string", "null"]
+        },
+        "entry_date": {
+          "description": "Booking entry datetime (YYYY-MM-DD HH:MM:SS). Defaults to now when omitted.",
+          "type": ["string", "null"]
+        },
+        "booking_get_payment_amount": {
+          "description": "Optional Leaf API flag to request payment amount.",
+          "type": ["integer", "null"]
+        },
+        "booking_get_payment_url": {
+          "description": "Optional Leaf API flag to request payment URL.",
+          "type": ["integer", "null"]
+        },
+        "booking_is_book_by_slot": {
+          "description": "Optional Leaf API book-by-slot override.",
+          "type": ["integer", "null"]
+        }
+      },
+      "type": "object",
+      "required": ["id_user", "id_item", "start_time", "end_time"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "update_facility_booking",
+    "title": "Update Facility Booking",
+    "description": "Update an existing facility booking record in eqp_booking.",
+    "inputSchema": {
+      "properties": {
+        "id_booking": {
+          "description": "Booking id (eqp_booking.id_booking).",
+          "type": "string"
+        },
+        "booking": {
+          "description": "Fields to update (keys are filtered to eqp_booking fillable columns).",
+          "type": "object"
+        }
+      },
+      "type": "object",
+      "required": ["id_booking", "booking"]
+    },
+    "annotations": {}
+  }
+]

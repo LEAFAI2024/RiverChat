@@ -1,0 +1,1464 @@
+import { z } from 'zod';
+import type { AuthContext } from '../foundation/types';
+import type { RemoteInput } from './tools';
+import {
+  createLeafRemoteTools,
+  LeafRemoteClient,
+  remoteDefinitions,
+  remoteWriteNames,
+} from './tools';
+import pmsCatalog from './pms.json';
+import wikiCatalog from './wiki.json';
+
+const pmsEndpoint = 'https://pms.unit.test/pms/mcp/ai-tools';
+const wikiEndpoint = 'https://wiki.unit.test/api/ai/sop/mcp';
+const ownerAuthContext: AuthContext = {
+  tenantId: 'unit-tenant',
+  riverUserId: 'unit-river-user',
+  leafUserId: '42',
+  sessionId: 'unit-session',
+};
+const exactWorkOrder = JSON.stringify({
+  item: {
+    id_work_order: 1016,
+    id_group: 764,
+    title: 'Fixture inspection',
+    status: 'pending',
+    priority: 'normal',
+    created_by_name: 'System',
+    content: 'Inspect the fixture',
+    entry_date: '2026-10-07 09:30:00',
+    date: null,
+    due_date: null,
+  },
+});
+
+const fixtures: Array<[string, RemoteInput['arguments']]> = [
+  ['get_ai_task_details', { ai_tasks_id: '17' }],
+  ['get_users_by_group', { id_group: 764, for_work_order_assignee: 1, limit: 200 }],
+  ['get_main_category', { id_group: 764 }],
+  ['get_feedback_category', { id_group: 764 }],
+  ['create_category', { category: { category_name: 'Unit fixture category', id_group: 764 } }],
+  ['update_category', { id_category: 7, category: { category_name: 'Unit fixture update' } }],
+  ['get_vendors_by_group', { id_group: 764 }],
+  ['get_vendor_users_by_vendor', { id_vendor: 9 }],
+  ['get_work_orders', {}],
+  ['create_work_order', { id_group: 764, title: 'Unit fixture inspection' }],
+  ['update_work_order', { id_work_order: '1016', title: 'Unit fixture update' }],
+  ['get_work_order_assignees', { id_work_order: 1016 }],
+  ['assign_work_order_assignees', { id_work_order: 1016, user_ids: [42] }],
+  [
+    'create_facility_booking',
+    {
+      id_user: 42,
+      id_item: 3,
+      start_time: '2026-10-07 10:00:00',
+      end_time: '2026-10-07 11:00:00',
+    },
+  ],
+  ['update_facility_booking', { id_booking: '8', booking: { title: 'Unit fixture update' } }],
+  ['sop_list_tree', { group_id: 764 }],
+  ['sop_read_file', { group_id: 764, path: 'UnitFixture/readme.txt' }],
+  [
+    'sop_write_file',
+    { group_id: 764, path: 'UnitFixture/readme.txt', data: 'Unit fixture content' },
+  ],
+  ['sop_create_file', { group_id: 764, path: 'UnitFixture/new.txt' }],
+  ['sop_create_folder', { group_id: 764, dir: 'UnitFixture' }],
+  ['sop_delete_file', { group_id: 764, path: 'UnitFixture/readme.txt' }],
+  ['sop_list_masters', { group_id: 764 }],
+  ['sop_create_master', { group_id: 764, type: 'unit-fixture' }],
+  ['sop_list_errors', {}],
+  ['sop_get_error', { id: 'unit-error' }],
+  ['sop_get_manifest', { group_id: 764 }],
+  ['sop_changes_since', { group_id: 764 }],
+  ['sop_resolve_error', { id: 'unit-error' }],
+  [
+    'sop_smartio_crop_to_form',
+    {
+      image_base64:
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+    },
+  ],
+  ['sop_smartio_list_forms', {}],
+  ['sop_smartio_get_form', { thread_id: 'unit-thread', form_id: 'unit-form' }],
+  [
+    'sop_smartio_submit_form',
+    { thread_id: 'unit-thread', form_id: 'unit-form', data: { inspection: 'Unit fixture' } },
+  ],
+  ['sop_smartio_list_submissions', {}],
+  [
+    'sop_smartio_get_submission',
+    { thread_id: 'unit-thread', form_id: 'unit-form', submission_id: 'unit-submission' },
+  ],
+  ['sop_smartio_list_tasks', {}],
+  ['sop_smartio_get_task', { task_id: 'unit-task' }],
+  [
+    'sop_smartio_update_form_layout',
+    { thread_id: 'unit-thread', form_id: 'unit-form', layout_html: '<div>Unit fixture</div>' },
+  ],
+  ['sop_smartio_complete_task', { task_id: 'unit-task' }],
+];
+
+function toolName(remote: string): string {
+  return remote.startsWith('sop_') ? `leaf_${remote}` : `leaf_pms_${remote}`;
+}
+
+function fixture(remote: string): RemoteInput {
+  const entry = fixtures.find(([name]) => name === remote);
+  if (!entry) throw new Error(`Missing explicit unit fixture: ${remote}`);
+  return { groupId: '764', arguments: { ...entry[1] } };
+}
+
+const requestSchema = z.object({
+  jsonrpc: z.literal('2.0'),
+  id: z.string(),
+  method: z.literal('tools/call'),
+  params: z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()) }),
+});
+
+function request(init?: RequestInit) {
+  return requestSchema.parse(JSON.parse(String(init?.body)));
+}
+
+interface HttpFixture {
+  text: string;
+  isError?: boolean;
+  id?: string | number | null;
+  jsonrpc?: string;
+  error?: { code: number; message: string };
+}
+
+function mockHttp(...responses: HttpFixture[]) {
+  let index = 0;
+  const fetchMock = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+    const rpc = request(init);
+    const response = responses[index++];
+    if (!response) throw new Error(`Unexpected external HTTP call: ${rpc.params.name}`);
+    return new Response(
+      JSON.stringify({
+        jsonrpc: response.jsonrpc ?? '2.0',
+        id: response.id === undefined ? rpc.id : response.id,
+        ...(response.error ? { error: response.error } : {}),
+        result: {
+          ...(response.isError === undefined ? {} : { isError: response.isError }),
+          content: [{ type: 'text', text: response.text }],
+        },
+      }),
+      { headers: { 'Content-Type': 'application/json' } },
+    );
+  });
+  return Object.assign(fetchMock, { preconnect: jest.fn() });
+}
+
+function client(fetchMock: ReturnType<typeof mockHttp>, token?: string) {
+  return new LeafRemoteClient(pmsEndpoint, wikiEndpoint, () => token, fetchMock);
+}
+
+function sent(fetchMock: ReturnType<typeof mockHttp>) {
+  return fetchMock.mock.calls.map(([, init]) => request(init).params);
+}
+
+const requiredFields = [
+  ...pmsCatalog.filter((entry) => entry.name !== 'get_ai_tasks'),
+  ...wikiCatalog,
+].flatMap((entry) => {
+  const required = 'required' in entry.inputSchema ? entry.inputSchema.required : [];
+  if (!required) return [];
+  return required.map((field) => ({ remote: entry.name, field }));
+});
+
+describe('additional PMS and Wiki tool definitions', () => {
+  test('publishes 38 scoped definitions while retaining the official catalog', () => {
+    expect(pmsCatalog).toHaveLength(16);
+    expect(wikiCatalog).toHaveLength(23);
+    expect(remoteDefinitions).toHaveLength(38);
+    expect(new Set(remoteDefinitions.map(({ name }) => name)).size).toBe(38);
+    expect(remoteDefinitions.filter(({ wiki }) => wiki)).toHaveLength(23);
+    expect(remoteDefinitions.filter(({ wiki }) => !wiki)).toHaveLength(15);
+    expect(new Set(remoteDefinitions.map(({ remote }) => remote))).toEqual(
+      new Set(fixtures.map(([remote]) => remote)),
+    );
+    expect(
+      createLeafRemoteTools(async () => {
+        throw new Error('Definition-only test');
+      }).map(({ name }) => name),
+    ).toEqual(remoteDefinitions.map(({ name }) => name));
+  });
+
+  test.each(fixtures)('%s accepts its explicit required-field fixture', (remote, args) => {
+    const definition = remoteDefinitions.find(({ name }) => name === toolName(remote));
+    expect(definition).toBeDefined();
+    expect(definition?.schema.safeParse({ groupId: '764', arguments: args }).success).toBe(true);
+    if (definition?.wiki) expect(definition.permission).toBeUndefined();
+    else expect(definition?.permission?.capability).toBe(definition?.mutation ? 'execute' : 'read');
+    expect(remoteWriteNames.includes(toolName(remote))).toBe(definition?.mutation);
+  });
+
+  test.each(requiredFields)(
+    '$remote rejects missing $field before HTTP',
+    async ({ remote, field }) => {
+      const input = fixture(remote);
+      delete input.arguments[field];
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(toolName(remote), input, ownerAuthContext),
+      ).rejects.toThrow();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(requiredFields)(
+    '$remote rejects null $field before HTTP',
+    async ({ remote, field }) => {
+      const input = fixture(remote);
+      input.arguments[field] = null;
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(toolName(remote), input, ownerAuthContext),
+      ).rejects.toThrow();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('Wiki missing credential guards', () => {
+  test.each(fixtures.filter(([remote]) => remote.startsWith('sop_')))(
+    '%s refuses a missing token without any HTTP',
+    async (remote) => {
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock).call(toolName(remote), fixture(remote), ownerAuthContext),
+      ).rejects.toThrow('WIKI_MCP_TOKEN_NOT_CONFIGURED');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test('returns explicit failure through the actual tool wrapper without HTTP', async () => {
+    const fetchMock = mockHttp();
+    const remoteClient = client(fetchMock);
+    const tools = createLeafRemoteTools((name, input) =>
+      remoteClient.call(name, input, ownerAuthContext),
+    );
+    const write = tools.find(({ name }) => name === 'leaf_sop_write_file');
+    if (!write) throw new Error('Missing Wiki write definition');
+    expect(JSON.parse(await write.invoke(fixture('sop_write_file')))).toEqual({
+      success: false,
+      write_allowed: false,
+      code: 'WIKI_MCP_TOKEN_NOT_CONFIGURED',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('also refuses an empty token before HTTP', async () => {
+    const fetchMock = mockHttp();
+    await expect(
+      client(fetchMock, '').call('leaf_sop_list_tree', fixture('sop_list_tree'), ownerAuthContext),
+    ).rejects.toThrow('WIKI_MCP_TOKEN_NOT_CONFIGURED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('Wiki mocked-source contract scope guards with an explicit unit-only token', () => {
+  test.each(['sop_write_file', 'sop_create_file', 'sop_delete_file'])(
+    '%s rejects another Group with zero HTTP',
+    async (remote) => {
+      const input = fixture(remote);
+      input.arguments.group_id = 765;
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(toolName(remote), input, ownerAuthContext),
+      ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(['sop_smartio_list_forms', 'sop_smartio_list_submissions'])(
+    '%s uses the authorized string Group without forcing a limit',
+    async (remote) => {
+      const fetchMock = mockHttp({ text: '[]' });
+      await client(fetchMock, 'unit-fixture-token').call(
+        toolName(remote),
+        fixture(remote),
+        ownerAuthContext,
+      );
+      expect(sent(fetchMock)).toEqual([{ name: remote, arguments: { group_id: '764' } }]);
+    },
+  );
+
+  test.each([
+    { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '765' },
+    { thread_id: 'unit-thread', form_id: 'unit-form' },
+    { form_id: 'unit-form', group_id: '764' },
+    { thread_id: 'unit-thread', group_id: '764' },
+  ])('list_forms rejects a row without verified Group-owned form identity: %j', async (row) => {
+    const fetchMock = mockHttp({ text: JSON.stringify(row) });
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_list_forms'),
+        fixture('sop_smartio_list_forms'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_list_forms', arguments: { group_id: '764' } },
+    ]);
+  });
+
+  test.each([{ thread_id: 'unit-thread' }, { form_id: 'unit-form' }])(
+    'list_submissions rejects an incomplete form pair before HTTP: %j',
+    async (pair) => {
+      const input = fixture('sop_smartio_list_submissions');
+      Object.assign(input.arguments, pair);
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName('sop_smartio_list_submissions'),
+          input,
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('MCP_ARGUMENTS_INVALID');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
+    { thread_id: ['unit-thread'], form_id: 'unit-form' },
+    { thread_id: 'unit-thread', form_id: { value: 'unit-form' } },
+  ])('list_submissions rejects malformed form identifiers before HTTP: %j', async (pair) => {
+    const input = fixture('sop_smartio_list_submissions');
+    Object.assign(input.arguments, pair);
+    const fetchMock = mockHttp();
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_list_submissions'),
+        input,
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('single-form submissions require exact owner metadata before reading submissions', async () => {
+    const input = fixture('sop_smartio_list_submissions');
+    Object.assign(input.arguments, { thread_id: 'unit-thread', form_id: 'unit-form' });
+    const fetchMock = mockHttp(
+      { text: JSON.stringify(formOwnerRow) },
+      {
+        text: JSON.stringify({
+          thread_id: 'unit-thread',
+          form_id: 'unit-form',
+          group_id: '764',
+          submission_id: 'unit-submission',
+        }),
+      },
+    );
+    await client(fetchMock, 'unit-fixture-token').call(
+      toolName('sop_smartio_list_submissions'),
+      input,
+      ownerAuthContext,
+    );
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+      {
+        name: 'sop_smartio_list_submissions',
+        arguments: { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '764' },
+      },
+    ]);
+  });
+
+  test.each([
+    {
+      forms: [
+        { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '764' },
+        { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '764' },
+      ],
+    },
+    { forms: [{ thread_id: 'unit-thread', form_id: 'unit-form' }] },
+    { forms: [{ thread_id: ['unit-thread'], form_id: 'unit-form', group_id: '764' }] },
+  ])(
+    'single-form submissions reject duplicate or incomplete mocked form metadata: %j',
+    async ({ forms }) => {
+      const input = fixture('sop_smartio_list_submissions');
+      Object.assign(input.arguments, { thread_id: 'unit-thread', form_id: 'unit-form' });
+      const fetchMock = mockHttp({ text: JSON.stringify(forms) });
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName('sop_smartio_list_submissions'),
+          input,
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+      expect(sent(fetchMock)).toHaveLength(1);
+    },
+  );
+
+  test('single-form submissions deny foreign-owned forms regardless of undocumented share metadata', async () => {
+    const input = fixture('sop_smartio_list_submissions');
+    Object.assign(input.arguments, { thread_id: 'unit-thread', form_id: 'unit-form' });
+    for (const sourceForm of [
+      { ...formOwnerRow, group_id: '765', shared_with_groups: ['764'] },
+      { ...formOwnerRow, group_id: '765', shared_with_groups: ['764', { id: '764' }] },
+      { ...formOwnerRow, group_id: '765', shared_with_groups: ['766'] },
+      { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '765' },
+    ]) {
+      const deniedFetch = mockHttp({ text: JSON.stringify(sourceForm) });
+      await expect(
+        client(deniedFetch, 'unit-fixture-token').call(
+          toolName('sop_smartio_list_submissions'),
+          input,
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+      expect(sent(deniedFetch)).toEqual([
+        { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+      ]);
+    }
+  });
+
+  test.each([
+    { thread_id: 'other-thread', form_id: 'unit-form', group_id: '764' },
+    { thread_id: 'unit-thread', form_id: ['unit-form'], group_id: '764' },
+    { thread_id: 'unit-thread', form_id: 'unit-form' },
+  ])(
+    'single-form submissions fail closed on mismatched or missing submission metadata: %j',
+    async (row) => {
+      const input = fixture('sop_smartio_list_submissions');
+      Object.assign(input.arguments, { thread_id: 'unit-thread', form_id: 'unit-form' });
+      const fetchMock = mockHttp(
+        { text: JSON.stringify(formOwnerRow) },
+        { text: JSON.stringify(row) },
+      );
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName('sop_smartio_list_submissions'),
+          input,
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+      expect(sent(fetchMock)).toHaveLength(2);
+    },
+  );
+
+  test('aggregate submissions verify every exact pair against owner metadata', async () => {
+    const fetchMock = mockHttp(
+      {
+        text: JSON.stringify([
+          {
+            thread_id: 'unit-thread',
+            form_id: 'unit-form',
+            group_id: '764',
+            form_group_id: '764',
+          },
+          {
+            thread_id: 'shared-thread',
+            form_id: 'shared-form',
+            group_id: '764',
+            form_group_id: '764',
+          },
+        ]),
+      },
+      {
+        text: JSON.stringify([
+          formOwnerRow,
+          {
+            thread_id: 'shared-thread',
+            form_id: 'shared-form',
+            group_id: '764',
+          },
+        ]),
+      },
+    );
+    const result = await client(fetchMock, 'unit-fixture-token').call(
+      toolName('sop_smartio_list_submissions'),
+      fixture('sop_smartio_list_submissions'),
+      ownerAuthContext,
+    );
+    expect(sent(fetchMock).map(({ name }) => name)).toEqual([
+      'sop_smartio_list_submissions',
+      'sop_smartio_list_forms',
+    ]);
+    expect(result).toMatchObject({ sourceTool: 'sop_smartio_list_submissions', groupId: '764' });
+  });
+
+  test.each([
+    { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '764', form_group_id: '765' },
+    { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '764' },
+  ])('aggregate submissions reject missing or conflicting form owner metadata: %j', async (row) => {
+    const fetchMock = mockHttp({ text: JSON.stringify(row) });
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_list_submissions'),
+        fixture('sop_smartio_list_submissions'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_list_submissions', arguments: { group_id: '764' } },
+    ]);
+  });
+
+  test.each([
+    {
+      submissions: [
+        {
+          thread_id: 'foreign-thread',
+          form_id: 'foreign-form',
+          group_id: '764',
+          form_group_id: '764',
+        },
+      ],
+      forms: [
+        {
+          thread_id: 'foreign-thread',
+          form_id: 'foreign-form',
+          group_id: '765',
+          shared_with_groups: [],
+        },
+      ],
+    },
+    {
+      submissions: [
+        {
+          thread_id: 'foreign-thread',
+          form_id: 'foreign-form',
+          group_id: '764',
+          form_group_id: '764',
+        },
+      ],
+      forms: [
+        {
+          thread_id: 'foreign-thread',
+          form_id: 'foreign-form',
+          group_id: '765',
+          shared_with_groups: ['764', { id: '764' }],
+        },
+      ],
+    },
+    {
+      submissions: [
+        {
+          thread_id: 'missing-thread',
+          form_id: 'missing-form',
+          group_id: '764',
+          form_group_id: '764',
+        },
+      ],
+      forms: [],
+    },
+  ])(
+    'aggregate submissions deny foreign, unlisted, or malformed-share metadata: %j',
+    async ({ submissions, forms }) => {
+      const fetchMock = mockHttp(
+        { text: JSON.stringify(submissions) },
+        { text: JSON.stringify(forms) },
+      );
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName('sop_smartio_list_submissions'),
+          fixture('sop_smartio_list_submissions'),
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+      expect(sent(fetchMock).map(({ name }) => name)).toEqual([
+        'sop_smartio_list_submissions',
+        'sop_smartio_list_forms',
+      ]);
+    },
+  );
+
+  test.each(['single', 'aggregate'])(
+    '%s submissions fail closed when list_forms reaches its undocumented completeness limit',
+    async (mode) => {
+      const forms = Array.from({ length: 500 }, (_, index) => ({
+        thread_id: `thread-${index}`,
+        form_id: `form-${index}`,
+        group_id: '764',
+      }));
+      if (mode === 'single') {
+        forms[0] = { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '764' };
+      }
+      const responses =
+        mode === 'single'
+          ? [{ text: JSON.stringify(forms) }]
+          : [
+              {
+                text: JSON.stringify({
+                  thread_id: 'unit-thread',
+                  form_id: 'unit-form',
+                  group_id: '764',
+                }),
+              },
+              { text: JSON.stringify(forms) },
+            ];
+      const input = fixture('sop_smartio_list_submissions');
+      if (mode === 'single') {
+        Object.assign(input.arguments, { thread_id: 'unit-thread', form_id: 'unit-form' });
+      }
+      const fetchMock = mockHttp(...responses);
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName('sop_smartio_list_submissions'),
+          input,
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    },
+  );
+
+  test.each([
+    { thread_id: 'thread-without-form', group_id: '764' },
+    { thread_id: ['malformed-thread'], form_id: 'form', group_id: '764' },
+    { thread_id: 'thread', form_id: { value: 'malformed-form' }, group_id: '764' },
+    { thread_id: 'thread', form_id: 'form' },
+  ])('aggregate submissions fail closed on a missing or malformed pair/scope: %j', async (row) => {
+    const fetchMock = mockHttp({ text: JSON.stringify(row) });
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_list_submissions'),
+        fixture('sop_smartio_list_submissions'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toHaveLength(1);
+  });
+
+  const formOwnerRow = {
+    thread_id: 'unit-thread',
+    form_id: 'unit-form',
+    group_id: '764',
+    shared_with_groups: ['765'],
+  };
+
+  test('get_form rejects a mocked source payload whose exact pair differs from the request', async () => {
+    const fetchMock = mockHttp(
+      { text: JSON.stringify(formOwnerRow) },
+      { text: JSON.stringify({ thread_id: 'other-thread', form_id: 'unit-form' }) },
+    );
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_get_form'),
+        fixture('sop_smartio_get_form'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+      {
+        name: 'sop_smartio_get_form',
+        arguments: { thread_id: 'unit-thread', form_id: 'unit-form' },
+      },
+    ]);
+  });
+
+  test('get_submission rejects a foreign-owned form despite a matching submitter Group', async () => {
+    const fetchMock = mockHttp(
+      {
+        text: JSON.stringify({
+          thread_id: 'unit-thread',
+          form_id: 'unit-form',
+          submission_id: 'unit-submission',
+          group_id: '764',
+        }),
+      },
+      {
+        text: JSON.stringify({ ...formOwnerRow, group_id: '765', shared_with_groups: ['764'] }),
+      },
+    );
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_get_submission'),
+        fixture('sop_smartio_get_submission'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      {
+        name: 'sop_smartio_get_submission',
+        arguments: {
+          thread_id: 'unit-thread',
+          form_id: 'unit-form',
+          submission_id: 'unit-submission',
+        },
+      },
+      { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+    ]);
+  });
+
+  test('get_submission rejects a final source payload that changes its verified form pair', async () => {
+    const submission = {
+      thread_id: 'unit-thread',
+      form_id: 'unit-form',
+      submission_id: 'unit-submission',
+      group_id: '764',
+    };
+    const fetchMock = mockHttp(
+      { text: JSON.stringify(submission) },
+      { text: JSON.stringify(formOwnerRow) },
+      { text: JSON.stringify({ ...submission, form_id: 'other-form' }) },
+    );
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_get_submission'),
+        fixture('sop_smartio_get_submission'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock).map(({ name }) => name)).toEqual([
+      'sop_smartio_get_submission',
+      'sop_smartio_list_forms',
+      'sop_smartio_get_submission',
+    ]);
+  });
+
+  const formSchema = {
+    type: 'object',
+    properties: { inspection: { type: 'string' } },
+    required: ['inspection'],
+  };
+
+  test.each(['sop_smartio_submit_form', 'sop_smartio_update_form_layout'])(
+    '%s denies a shared-only Group before fetching or writing the form',
+    async (remote) => {
+      const input = fixture(remote);
+      const fetchMock = mockHttp({
+        text: JSON.stringify({
+          ...formOwnerRow,
+          group_id: '765',
+          shared_with_groups: ['764'],
+        }),
+      });
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(toolName(remote), input, ownerAuthContext),
+      ).rejects.toThrow('WIKI_FORM_OWNER_REQUIRED');
+      expect(sent(fetchMock)).toEqual([
+        { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+      ]);
+    },
+  );
+
+  test.each([
+    { ...formOwnerRow, thread_id: 'other-thread' },
+    { ...formOwnerRow, form_id: 'other-form' },
+    { ...formOwnerRow, thread_id: ['unit-thread'] },
+    { ...formOwnerRow, form_id: ['unit-form'] },
+    { ...formOwnerRow, thread_id: { value: 'unit-thread' } },
+    { ...formOwnerRow, form_id: null },
+    { ...formOwnerRow, form_id: '' },
+    [formOwnerRow, formOwnerRow],
+  ])('refuses a form write unless list_forms returns one exact pair: %j', async (sourceRows) => {
+    const fetchMock = mockHttp({ text: JSON.stringify(sourceRows) });
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_update_form_layout'),
+        fixture('sop_smartio_update_form_layout'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+    ]);
+  });
+
+  test.each([['764'], { value: '764' }, null, '', 0, 764.5, Number.MAX_SAFE_INTEGER + 1])(
+    'rejects a non-primitive or invalid selected Group before HTTP: %j',
+    async (malformedGroup) => {
+      const input = fixture('sop_smartio_list_forms');
+      Reflect.set(input, 'groupId', malformedGroup);
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName('sop_smartio_list_forms'),
+          input,
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([['764'], { value: '764' }, null, '', 764.5, Number.MAX_SAFE_INTEGER + 1])(
+    'does not coerce malformed owner Group identifiers: %j',
+    async (malformedGroup) => {
+      const fetchMock = mockHttp({
+        text: JSON.stringify({ ...formOwnerRow, group_id: malformedGroup }),
+      });
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName('sop_smartio_update_form_layout'),
+          fixture('sop_smartio_update_form_layout'),
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('WIKI_FORM_OWNER_REQUIRED');
+      expect(sent(fetchMock)).toEqual([
+        { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+      ]);
+    },
+  );
+
+  test('complete_task denies a shared-only Group after resolving the exact task/form pair', async () => {
+    const fetchMock = mockHttp(
+      {
+        text: JSON.stringify({
+          task_id: 'unit-task',
+          thread_id: 'unit-thread',
+          form_id: 'unit-form',
+        }),
+      },
+      {
+        text: JSON.stringify({
+          ...formOwnerRow,
+          group_id: '765',
+          shared_with_groups: ['764'],
+        }),
+      },
+    );
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_complete_task'),
+        fixture('sop_smartio_complete_task'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_FORM_OWNER_REQUIRED');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_get_task', arguments: { task_id: 'unit-task' } },
+      { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+    ]);
+  });
+
+  test('complete_task refuses a source task with a different task id before form lookup', async () => {
+    const fetchMock = mockHttp({
+      text: JSON.stringify({
+        task_id: 'other-task',
+        thread_id: 'unit-thread',
+        form_id: 'unit-form',
+      }),
+    });
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_complete_task'),
+        fixture('sop_smartio_complete_task'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_get_task', arguments: { task_id: 'unit-task' } },
+    ]);
+  });
+
+  test.each([['unit-task'], { value: 'unit-task' }, null, '', 0, 1.5])(
+    'complete_task rejects a malformed source task id before form lookup: %j',
+    async (malformedTaskId) => {
+      const fetchMock = mockHttp({
+        text: JSON.stringify({
+          task_id: malformedTaskId,
+          thread_id: 'unit-thread',
+          form_id: 'unit-form',
+        }),
+      });
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName('sop_smartio_complete_task'),
+          fixture('sop_smartio_complete_task'),
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+      expect(sent(fetchMock)).toEqual([
+        { name: 'sop_smartio_get_task', arguments: { task_id: 'unit-task' } },
+      ]);
+    },
+  );
+
+  test.each(['sop_smartio_submit_form', 'sop_smartio_update_form_layout'])(
+    '%s permits the owner Group only after an exact form row and schema read',
+    async (remote) => {
+      const input = fixture(remote);
+      const fetchMock = mockHttp(
+        { text: JSON.stringify(formOwnerRow) },
+        {
+          text: JSON.stringify({
+            thread_id: 'unit-thread',
+            form_id: 'unit-form',
+            schema: formSchema,
+          }),
+        },
+        { text: '{"success":true}' },
+      );
+      await client(fetchMock, 'unit-fixture-token').call(toolName(remote), input, ownerAuthContext);
+      expect(sent(fetchMock).map(({ name }) => name)).toEqual([
+        'sop_smartio_list_forms',
+        'sop_smartio_get_form',
+        remote,
+      ]);
+      expect(sent(fetchMock)[0].arguments).toEqual({ group_id: '764', limit: 500 });
+      if (remote === 'sop_smartio_submit_form') {
+        expect(sent(fetchMock)[2].arguments.group_id).toBe('764');
+      } else {
+        expect(sent(fetchMock)[2].arguments).toMatchObject({
+          thread_id: 'unit-thread',
+          form_id: 'unit-form',
+        });
+      }
+    },
+  );
+
+  test('complete_task permits the owner Group after exact task and form ownership checks', async () => {
+    const fetchMock = mockHttp(
+      {
+        text: JSON.stringify({
+          task_id: 'unit-task',
+          thread_id: 'unit-thread',
+          form_id: 'unit-form',
+        }),
+      },
+      { text: JSON.stringify(formOwnerRow) },
+      { text: '{"success":true}' },
+    );
+    await client(fetchMock, 'unit-fixture-token').call(
+      toolName('sop_smartio_complete_task'),
+      fixture('sop_smartio_complete_task'),
+      ownerAuthContext,
+    );
+    expect(sent(fetchMock).map(({ name }) => name)).toEqual([
+      'sop_smartio_get_task',
+      'sop_smartio_list_forms',
+      'sop_smartio_complete_task',
+    ]);
+  });
+
+  test('refuses crop_to_form because its source contract has no Group or exact form target', async () => {
+    const fetchMock = mockHttp();
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_crop_to_form'),
+        fixture('sop_smartio_crop_to_form'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('PMS scope and ownership preflights', () => {
+  test('assignment checks assignee scope after a valid exact Work Order source detail', async () => {
+    const fetchMock = mockHttp({ text: exactWorkOrder }, { text: '[]' });
+    await expect(
+      client(fetchMock).call(
+        toolName('assign_work_order_assignees'),
+        { groupId: '764', arguments: { id_work_order: 1016, user_ids: [92], mode: 'replace' } },
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WORK_ASSIGNEE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      {
+        name: 'get_work_orders',
+        arguments: {
+          id_group: 764,
+          work_order_id: 1016,
+          limit: 1,
+          include_total: false,
+          detail_level: 'full',
+        },
+      },
+      {
+        name: 'get_users_by_group',
+        arguments: { id_group: 764, for_work_order_assignee: 1, limit: 200 },
+      },
+    ]);
+  });
+  test.each([
+    { ai_tasks: { ai_tasks_id: 18, id_group: 764 } },
+    { ai_tasks: { ai_tasks_id: 17, id_group: 765 }, ai_subtasks: [{ id_group: 764 }] },
+    { ai_subtasks: [{ ai_tasks_id: 17, id_group: 764 }] },
+  ])('rejects task details with missing or unrelated target identity', async (data) => {
+    const fetchMock = mockHttp({ text: JSON.stringify(data) });
+    await expect(
+      client(fetchMock).call(
+        toolName('get_ai_task_details'),
+        fixture('get_ai_task_details'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+  });
+
+  test('returns verified official task detail without substituting nested identity', async () => {
+    const fetchMock = mockHttp({
+      text: '{"ai_tasks":{"ai_tasks_id":17,"id_group":764},"ai_subtasks":[]}',
+    });
+    const result = await client(fetchMock).call(
+      toolName('get_ai_task_details'),
+      fixture('get_ai_task_details'),
+      ownerAuthContext,
+    );
+    expect(result).toMatchObject({ sourceTool: 'get_ai_task_details', groupId: '764' });
+  });
+
+  test('returns verified exact Work Order detail with the full source contract', async () => {
+    const fetchMock = mockHttp({ text: exactWorkOrder });
+    const input = fixture('get_work_orders');
+    input.arguments.work_order_id = 1016;
+    const result = await client(fetchMock).call(
+      toolName('get_work_orders'),
+      input,
+      ownerAuthContext,
+    );
+    expect(result).toMatchObject({
+      requestedGroupId: '764',
+      requestedWorkOrderId: '1016',
+      sourceGroupId: 764,
+      sourceWorkOrderId: 1016,
+      sourceIdentity: 'pms:764:1016',
+      sourceTool: 'get_work_orders',
+      sourcePayload: exactWorkOrder,
+      sourceReadAt: expect.any(Date),
+    });
+    expect(sent(fetchMock)).toEqual([
+      {
+        name: 'get_work_orders',
+        arguments: {
+          id_group: 764,
+          work_order_id: 1016,
+          limit: 1,
+          include_total: false,
+          detail_level: 'full',
+        },
+      },
+    ]);
+  });
+  test('rejects a subcategory without its main category before HTTP', async () => {
+    const input = fixture('create_work_order');
+    input.arguments.sub_id_category = 98;
+    const fetchMock = mockHttp();
+    await expect(
+      client(fetchMock).call(toolName('create_work_order'), input, ownerAuthContext),
+    ).rejects.toThrow('WORK_CATEGORY_PARENT_REQUIRED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { id_main_category: 8, id_group: 765, subcategories: [] },
+    { id_main_category: 9, id_group: 764, subcategories: [] },
+  ])('rejects an unrelated main category without writing', async (category) => {
+    const input = fixture('create_work_order');
+    input.arguments.id_category = 8;
+    const fetchMock = mockHttp({ text: JSON.stringify([category]) });
+    await expect(
+      client(fetchMock).call(toolName('create_work_order'), input, ownerAuthContext),
+    ).rejects.toThrow('WORK_CATEGORY_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock).map((call) => call.name)).toEqual(['get_main_category']);
+  });
+
+  test.each([
+    { id_sub_category: 98, id_main_category: 9, id_group: 0 },
+    { id_sub_category: 98, id_main_category: 8, id_group: 765 },
+    { id_sub_category: 99, id_main_category: 8, id_group: 0 },
+  ])('rejects an unrelated subcategory without writing', async (child) => {
+    const input = fixture('create_work_order');
+    input.arguments.id_category = 8;
+    input.arguments.sub_id_category = 98;
+    const fetchMock = mockHttp({
+      text: JSON.stringify([{ id_main_category: 8, id_group: 0, subcategories: [child] }]),
+    });
+    await expect(
+      client(fetchMock).call(toolName('create_work_order'), input, ownerAuthContext),
+    ).rejects.toThrow('WORK_SUBCATEGORY_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock).map((call) => call.name)).toEqual(['get_main_category']);
+  });
+
+  test.each([0, 764])(
+    'permits a verified category relationship in Group %s',
+    async (sourceGroup) => {
+      const input = fixture('create_work_order');
+      input.arguments.id_category = 8;
+      input.arguments.sub_id_category = 98;
+      const fetchMock = mockHttp(
+        {
+          text: JSON.stringify([
+            {
+              id_main_category: 8,
+              id_group: sourceGroup,
+              subcategories: [{ id_sub_category: 98, id_main_category: 8, id_group: sourceGroup }],
+            },
+          ]),
+        },
+        { text: '{"success":true}' },
+      );
+      await client(fetchMock).call(toolName('create_work_order'), input, ownerAuthContext);
+      expect(sent(fetchMock).map((call) => call.name)).toEqual([
+        'get_main_category',
+        'create_work_order',
+      ]);
+    },
+  );
+  test.each(['', '0', '-1', '764.5', ' 764', '9007199254740992'])(
+    'denies invalid authorized Group %j before HTTP',
+    async (groupId) => {
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock).call(
+          'leaf_pms_create_work_order',
+          { ...fixture('create_work_order'), groupId },
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test('denies an unregistered tool before HTTP', async () => {
+    const fetchMock = mockHttp();
+    await expect(
+      client(fetchMock).call('leaf_pms_unregistered', fixture('get_work_orders'), ownerAuthContext),
+    ).rejects.toThrow('MCP_TOOL_NOT_ALLOWED');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test.each(['create_work_order', 'create_category', 'update_category'])(
+    '%s rejects a mismatched group with zero HTTP and zero writes',
+    async (remote) => {
+      const input = fixture(remote);
+      if (remote === 'create_work_order') input.arguments.id_group = 765;
+      else input.arguments.category = { category_name: 'Unit fixture', id_group: 765 };
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock).call(toolName(remote), input, ownerAuthContext),
+      ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test('updates a WorkOrder after validating the confirmed exact-detail source contract', async () => {
+    const fetchMock = mockHttp({ text: exactWorkOrder }, { text: '{"success":true}' });
+    const result = await client(fetchMock).call(
+      'leaf_pms_update_work_order',
+      fixture('update_work_order'),
+      ownerAuthContext,
+    );
+    expect(result).toMatchObject({ sourceTool: 'update_work_order', groupId: '764' });
+    expect(sent(fetchMock)).toEqual([
+      {
+        name: 'get_work_orders',
+        arguments: {
+          id_group: 764,
+          work_order_id: 1016,
+          limit: 1,
+          include_total: false,
+          detail_level: 'full',
+        },
+      },
+      {
+        name: 'update_work_order',
+        arguments: { id_work_order: '1016', title: 'Unit fixture update' },
+      },
+    ]);
+  });
+
+  test('looks up vendors in the current Group before requesting vendor contacts', async () => {
+    const fetchMock = mockHttp({ text: '[{"id_vendor":9,"id_group":764}]' }, { text: '[]' });
+    await client(fetchMock).call(
+      'leaf_pms_get_vendor_users_by_vendor',
+      fixture('get_vendor_users_by_vendor'),
+      ownerAuthContext,
+    );
+    expect(sent(fetchMock)).toEqual([
+      { name: 'get_vendors_by_group', arguments: { id_group: 764 } },
+      { name: 'get_vendor_users_by_vendor', arguments: { id_vendor: 9 } },
+    ]);
+  });
+
+  test('does not fetch contacts for a vendor absent from the Group lookup', async () => {
+    const fetchMock = mockHttp({ text: '[{"id_vendor":10,"id_group":764}]' });
+    await expect(
+      client(fetchMock).call(
+        'leaf_pms_get_vendor_users_by_vendor',
+        fixture('get_vendor_users_by_vendor'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'get_vendors_by_group', arguments: { id_group: 764 } },
+    ]);
+  });
+
+  test.each([{ id_vendor: 9, id_group: 765 }, { id_vendor: 9 }, { id_vendor: 9, id_group: null }])(
+    'does not fetch vendor contacts without a verified Group: %j',
+    async (vendor) => {
+      const fetchMock = mockHttp({ text: JSON.stringify([vendor]) });
+      await expect(
+        client(fetchMock).call(
+          'leaf_pms_get_vendor_users_by_vendor',
+          fixture('get_vendor_users_by_vendor'),
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+      expect(sent(fetchMock)).toEqual([
+        { name: 'get_vendors_by_group', arguments: { id_group: 764 } },
+      ]);
+    },
+  );
+
+  test('does not expose the unscoped AI task list to the assistant', () => {
+    expect(remoteDefinitions.some((definition) => definition.remote === 'get_ai_tasks')).toBe(
+      false,
+    );
+  });
+
+  test.each(['get_work_orders', 'get_vendors_by_group'])(
+    '%s does not force a limit when none was supplied',
+    async (remote) => {
+      const fetchMock = mockHttp({ text: '[]' });
+      await client(fetchMock).call(toolName(remote), fixture(remote), ownerAuthContext);
+      expect(sent(fetchMock)).toEqual([{ name: remote, arguments: { id_group: 764 } }]);
+    },
+  );
+
+  test('preserves an explicitly requested WorkOrder limit', async () => {
+    const fetchMock = mockHttp({ text: '[]' });
+    const input = fixture('get_work_orders');
+    input.arguments.limit = 3500;
+    await client(fetchMock).call('leaf_pms_get_work_orders', input, ownerAuthContext);
+    expect(sent(fetchMock)).toEqual([
+      { name: 'get_work_orders', arguments: { id_group: 764, limit: 3500 } },
+    ]);
+  });
+
+  test.each(['opaque-source-cursor', null])(
+    'passes the published WorkOrder cursor value %p unchanged',
+    async (cursor) => {
+      const fetchMock = mockHttp({ text: '[]' });
+      const input = fixture('get_work_orders');
+      input.arguments.id_group = 764;
+      input.arguments.limit = 1;
+      input.arguments.cursor = cursor;
+      await client(fetchMock).call('leaf_pms_get_work_orders', input, ownerAuthContext);
+      expect(sent(fetchMock)).toEqual([
+        {
+          name: 'get_work_orders',
+          arguments: {
+            id_group: 764,
+            limit: 1,
+            cursor,
+          },
+        },
+      ]);
+    },
+  );
+
+  test.each([1, true, {}])('rejects invalid WorkOrder cursor values %j', async (cursor) => {
+    const fetchMock = mockHttp();
+    const input = fixture('get_work_orders');
+    input.arguments.id_group = 764;
+    input.arguments.cursor = cursor;
+    await expect(
+      client(fetchMock).call('leaf_pms_get_work_orders', input, ownerAuthContext),
+    ).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('refuses booking creation attributed to another user after facility ownership lookup', async () => {
+    const fetchMock = mockHttp({ text: '[{"id_item":3,"id_group":764}]' });
+    const input = fixture('create_facility_booking');
+    input.arguments.id_user = 43;
+    await expect(
+      client(fetchMock).call('leaf_pms_create_facility_booking', input, ownerAuthContext),
+    ).rejects.toThrow('MCP_ACTOR_MISMATCH');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'get_eqp_items_by_group', arguments: { id_group: 764 } },
+    ]);
+  });
+
+  test('refuses a booking update attributed to another user', async () => {
+    const fetchMock = mockHttp({ text: '{"bookings":[{"id_booking":8,"id_user":42}]}' });
+    const input = fixture('update_facility_booking');
+    input.arguments.booking = { id_user: 43 };
+    input.verification = { dateFrom: '2026-10-07', dateTo: '2026-10-08' };
+    await expect(
+      client(fetchMock).call('leaf_pms_update_facility_booking', input, ownerAuthContext),
+    ).rejects.toThrow('MCP_ACTOR_MISMATCH');
+    expect(sent(fetchMock)).toEqual([
+      {
+        name: 'get_eqp_bookings_by_group',
+        arguments: {
+          id_group: 764,
+          date_from: '2026-10-07',
+          date_to: '2026-10-08',
+          include_canceled: true,
+        },
+      },
+    ]);
+  });
+
+  test.each<RemoteInput['verification']>([
+    undefined,
+    { dateFrom: '2026-10-08', dateTo: '2026-10-07' },
+    { dateFrom: '2026-10-07', dateTo: '2026-10-07' },
+  ])(
+    'requires an increasing booking verification window before lookup: %j',
+    async (verification) => {
+      const fetchMock = mockHttp();
+      const input = { ...fixture('update_facility_booking'), verification };
+      await expect(
+        client(fetchMock).call('leaf_pms_update_facility_booking', input, ownerAuthContext),
+      ).rejects.toThrow('BOOKING_VERIFICATION_WINDOW_REQUIRED');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([undefined, null, '', '   '])(
+    'refuses a missing or blank category name: %j',
+    async (category_name) => {
+      const fetchMock = mockHttp();
+      const input = fixture('create_category');
+      input.arguments.category = { category_name, id_group: 764 };
+      await expect(
+        client(fetchMock).call('leaf_pms_create_category', input, ownerAuthContext),
+      ).rejects.toThrow('MISSING_REQUIRED_FIELD');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('PMS write failures and RPC envelopes', () => {
+  test.each(['Error: denied', '  Failed: denied', 'Unable to read source'])(
+    'rejects a later standalone read failure line: %s',
+    async (failure) => {
+      const fetchMock = mockHttp({ text: `Vendor lookup status\r\n${failure}` });
+      const remoteClient = client(fetchMock);
+      const read = createLeafRemoteTools((name, input) =>
+        remoteClient.call(name, input, ownerAuthContext),
+      ).find(({ name }) => name === 'leaf_pms_get_vendors_by_group');
+      if (!read) throw new Error('Missing PMS read definition');
+      expect(JSON.parse(await read.invoke(fixture('get_vendors_by_group')))).toEqual({
+        success: false,
+        write_allowed: false,
+        code: 'MCP_SOURCE_FAILED',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test('does not classify error words inside ordinary read fields as source failure', async () => {
+    const fetchMock = mockHttp({ text: 'Vendor: Test\nAddress: Error: Road\nName: Failed Motors' });
+    await expect(
+      client(fetchMock).call(
+        'leaf_pms_get_vendors_by_group',
+        fixture('get_vendors_by_group'),
+        ownerAuthContext,
+      ),
+    ).resolves.toBeDefined();
+  });
+
+  test.each<HttpFixture>([
+    { isError: true, text: '{"success":true}' },
+    { text: '{"success":false,"error":"Unit fixture rejected write"}' },
+    { text: '{"ok":false,"error":"Unit fixture rejected write"}' },
+    { text: 'Error: Unit fixture rejected write' },
+    { text: 'Failed: Unit fixture rejected write' },
+    { text: 'Unable to write unit fixture' },
+    { text: 'Write status\nError: Unit fixture rejected write' },
+    { text: 'Write status\r\n  Failed: Unit fixture rejected write' },
+    { text: 'Write status\nUnable to write unit fixture' },
+    { text: '{"success":true}', error: { code: -32000, message: 'Unit fixture RPC failure' } },
+  ])('rejects unsuccessful external writes: %j', async (response) => {
+    const fetchMock = mockHttp(response);
+    await expect(
+      client(fetchMock).call(
+        'leaf_pms_create_work_order',
+        fixture('create_work_order'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_SOURCE_FAILED');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['isError', 'JSON success false'])(
+    'tool wrapper exposes %s as failure',
+    async (kind) => {
+      const fetchMock = mockHttp(
+        kind === 'isError'
+          ? { text: '{"success":true}', isError: true }
+          : { text: '{"success":false}' },
+      );
+      const remoteClient = client(fetchMock);
+      const write = createLeafRemoteTools((name, input) =>
+        remoteClient.call(name, input, ownerAuthContext),
+      ).find(({ name }) => name === 'leaf_pms_create_work_order');
+      if (!write) throw new Error('Missing PMS write definition');
+      expect(JSON.parse(await write.invoke(fixture('create_work_order')))).toEqual({
+        success: false,
+        write_allowed: false,
+        code: 'MCP_SOURCE_FAILED',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each<HttpFixture>([
+    { text: '[]', id: 'unrelated-request' },
+    { text: '[]', id: null },
+    { text: '[]', id: 123 },
+    { text: '[]', jsonrpc: '1.0' },
+  ])('denies a malformed or mismatched RPC envelope: %j', async (response) => {
+    const fetchMock = mockHttp(response);
+    await expect(
+      client(fetchMock).call(
+        'leaf_pms_get_work_orders',
+        fixture('get_work_orders'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('assigns after validating the confirmed exact Work Order source contract', async () => {
+    const fetchMock = mockHttp(
+      { text: exactWorkOrder },
+      { text: '[{"id_user":42,"id_group":764}]' },
+      { text: '{"success":true}' },
+    );
+    const result = await client(fetchMock).call(
+      'leaf_pms_assign_work_order_assignees',
+      { groupId: '764', arguments: { id_work_order: 1016, user_ids: [42], mode: 'replace' } },
+      ownerAuthContext,
+    );
+    expect(result).toMatchObject({ sourceTool: 'assign_work_order_assignees', groupId: '764' });
+    expect(sent(fetchMock)).toEqual([
+      {
+        name: 'get_work_orders',
+        arguments: {
+          id_group: 764,
+          work_order_id: 1016,
+          limit: 1,
+          include_total: false,
+          detail_level: 'full',
+        },
+      },
+      {
+        name: 'get_users_by_group',
+        arguments: { id_group: 764, for_work_order_assignee: 1, limit: 200 },
+      },
+      {
+        name: 'assign_work_order_assignees',
+        arguments: {
+          id_work_order: 1016,
+          user_ids: [42],
+          mode: 'replace',
+          by_id_user: 42,
+        },
+      },
+    ]);
+  });
+
+  test('does not retry a write when the HTTP transport fails', async () => {
+    const fetchMock = mockHttp();
+    fetchMock.mockRejectedValue(new Error('Unit fixture transport failure'));
+    await expect(
+      client(fetchMock).call(
+        'leaf_pms_create_work_order',
+        fixture('create_work_order'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_WRITE_OUTCOME_UNKNOWN');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

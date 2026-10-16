@@ -1,0 +1,533 @@
+[
+  {
+    "name": "sop_list_tree",
+    "description": "Lists the SOP directory tree for a group (nested, recursive). ALWAYS call this tool FIRST to discover the correct file path for a topic before calling sop_read_file, sop_write_file, or sop_delete_file. Returns the canonical path strings — never guess paths from the user's wording.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "path": {
+          "type": "string",
+          "description": "Optional sub-path to scope the listing. Omit to list the whole group."
+        }
+      },
+      "required": ["group_id"]
+    }
+  },
+  {
+    "name": "sop_read_file",
+    "description": "Reads the content of an SOP file. Requires an EXACT path that was returned by sop_list_tree — do NOT guess or invent the file path from the user's topic. If you do not yet know the path, call sop_list_tree first. YAML files are parsed into structured data; other files are returned as raw text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "path": {
+          "type": "string",
+          "description": "Exact relative path to an existing file inside the group, as returned by sop_list_tree. Must match the listing verbatim (case, spaces, extension). Do not guess or invent file paths — call sop_list_tree first."
+        }
+      },
+      "required": ["group_id", "path"]
+    }
+  },
+  {
+    "name": "sop_write_file",
+    "description": "Overwrites an existing SOP file with new content (the previous version is auto-archived). Requires an EXACT path from sop_list_tree — call sop_list_tree first to confirm the file exists and to get the correct path. To create a brand-new file, use sop_create_file instead. Do not guess paths.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "path": {
+          "type": "string",
+          "description": "Exact relative path to an existing file inside the group, as returned by sop_list_tree. Must match the listing verbatim (case, spaces, extension). Do not guess or invent file paths — call sop_list_tree first."
+        },
+        "data": {
+          "description": "For .yaml/.yml: an object (will be serialized to YAML). For all other files: a string written verbatim."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Short human-readable change reason captured in version history. Recommended."
+        }
+      },
+      "required": ["group_id", "path", "data"]
+    }
+  },
+  {
+    "name": "sop_create_file",
+    "description": "Creates a new empty file in a group. Errors if the file already exists — call sop_list_tree first to verify the path is free, and to confirm the parent folder you want already exists (use sop_create_folder if not). After creating, populate it with sop_write_file.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "path": {
+          "type": "string",
+          "description": "Relative path for the new file inside the group. The parent folder must already exist (verify via sop_list_tree, create via sop_create_folder)."
+        }
+      },
+      "required": ["group_id", "path"]
+    }
+  },
+  {
+    "name": "sop_create_folder",
+    "description": "Creates a directory in a group. Call sop_list_tree first to confirm the folder does not already exist and to choose a sensible parent location. Use this before sop_create_file when the target parent folder is missing.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "dir": {
+          "type": "string",
+          "description": "Relative directory path to create inside the group (e.g. \"Prompt/NewSection\")."
+        }
+      },
+      "required": ["group_id", "dir"]
+    }
+  },
+  {
+    "name": "sop_delete_file",
+    "description": "Soft-deletes a file (moves it to .trash; recoverable). Requires an EXACT path from sop_list_tree — call sop_list_tree first to confirm the file exists. Master files (master.*.yaml) are protected and cannot be deleted via this tool. Do not guess paths.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "path": {
+          "type": "string",
+          "description": "Exact relative path to an existing file inside the group, as returned by sop_list_tree. Must match the listing verbatim (case, spaces, extension). Do not guess or invent file paths — call sop_list_tree first."
+        }
+      },
+      "required": ["group_id", "path"]
+    }
+  },
+  {
+    "name": "sop_list_masters",
+    "description": "Lists all master files (canonical reference YAMLs at the group root, named master.<type>.yaml) for a group. Use this to discover the available master types BEFORE calling sop_create_master (to avoid duplicates) or sop_read_file on a master.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        }
+      },
+      "required": ["group_id"]
+    }
+  },
+  {
+    "name": "sop_create_master",
+    "description": "Creates a new master file type at the group root (master.<type>.yaml). Call sop_list_masters first to confirm the type does not already exist — re-creating an existing master will error. Choose a short, lowercase, descriptive type slug.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "type": {
+          "type": "string",
+          "description": "New master type slug — lowercase letters/digits/dash/underscore only, max 32 chars. Must not already exist (check via sop_list_masters)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional human-readable description of what this master represents."
+        }
+      },
+      "required": ["group_id", "type"]
+    }
+  },
+  {
+    "name": "sop_list_errors",
+    "description": "Lists captured server-side exceptions (the System Error Log). Use this to discover open bugs by section before attempting a repair. Returns lightweight summaries (id, section, exception class, message, file:line) — call sop_get_error with the id to fetch the full stack trace.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "section": {
+          "type": "string",
+          "description": "Optional section filter (e.g. \"FileManager/IO\", \"MCP\", \"RBAC/Roles\"). Omit for all sections."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "acknowledged", "resolved", "wontfix"],
+          "description": "Optional status filter. Defaults to all."
+        },
+        "since": {
+          "type": "string",
+          "description": "Optional ISO-8601 timestamp; only return errors at-or-after this moment."
+        },
+        "search": {
+          "type": "string",
+          "description": "Optional substring match across message/exception/url/file."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Max records to return (default 50, max 1000)."
+        },
+        "offset": {
+          "type": "integer",
+          "description": "Pagination offset (default 0)."
+        }
+      }
+    }
+  },
+  {
+    "name": "sop_get_error",
+    "description": "Fetches the full record for a single error — including the full stack trace and request context. Requires an EXACT error id from sop_list_errors. Do not guess error ids. Pair with sop_read_file (to inspect the offending file) before proposing a fix.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Exact error id returned by sop_list_errors."
+        }
+      },
+      "required": ["id"]
+    }
+  },
+  {
+    "name": "sop_get_manifest",
+    "description": "Returns the full file inventory for a group (path + sha1 + size + mtime, plus the current change-log seq). Use this to bootstrap an external index, or to reconcile after a long disconnection. After ingesting, save the returned `last_seq` and poll sop_changes_since with that checkpoint to keep up incrementally.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "include_archive": {
+          "type": "boolean",
+          "description": "Include archive/ and .trash/ entries. Default false (recommended)."
+        }
+      },
+      "required": ["group_id"]
+    }
+  },
+  {
+    "name": "sop_changes_since",
+    "description": "Replays SOP file change events for a group strictly after a checkpoint. Pair with sop_get_manifest: take the manifest first, save its last_seq, then call this tool with since=<that seq> on every poll. The response includes a fresh last_seq for the next call. If `manifest_hint` suggests a re-sync, fall back to sop_get_manifest.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "integer",
+          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+        },
+        "since": {
+          "type": "string",
+          "description": "Checkpoint — either an integer seq from a prior call, or an ISO-8601 timestamp. Omit to retrieve all retained events."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Max events per call (default 500, max 5000)."
+        }
+      },
+      "required": ["group_id"]
+    }
+  },
+  {
+    "name": "sop_resolve_error",
+    "description": "Updates the status of a captured error (e.g. mark as resolved after repairing the bug). Use this AFTER you have verified the fix works. Requires an EXACT error id from sop_list_errors. The note is appended to the audit trail and visible in the Feedback pane.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Exact error id returned by sop_list_errors."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "acknowledged", "resolved", "wontfix"],
+          "description": "New status. Defaults to \"resolved\"."
+        },
+        "note": {
+          "type": "string",
+          "description": "Short human-readable note (what was fixed, commit hash, follow-up needed, etc.). Recommended."
+        }
+      },
+      "required": ["id"]
+    }
+  },
+  {
+    "name": "sop_smartio_crop_to_form",
+    "description": "Generates a brand-new digital HTML form (fillable, mobile-friendly, with signature + A4 preview) that visually mirrors a cropped section of a property / SOP form. Input is the cropped PNG as base64. The form is rendered server-side and returned inline, plus persisted under a TEST-BENCH thread so it can be re-opened in the workspace. Uses the production crop-mode pipeline + gpt-5 — typical latency 60–180s. Prefer a tight crop of a single form section; multi-section crops also work but yield longer forms.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "image_base64": {
+          "type": "string",
+          "description": "Base64-encoded PNG bytes of the cropped image. Must start with the PNG magic bytes once decoded. Max 8 MB decoded."
+        },
+        "label": {
+          "type": "string",
+          "description": "Human label for the crop, used as the section heading in the generated form. Defaults to \"MCP crop\"."
+        },
+        "page": {
+          "type": "integer",
+          "description": "Source page number the crop came from (used as metadata only). Default 1."
+        },
+        "include_html": {
+          "type": "boolean",
+          "description": "Embed the full rendered HTML in the response (default true). Set false for a summary-only response when bandwidth matters."
+        }
+      },
+      "required": ["image_base64"]
+    }
+  },
+  {
+    "name": "sop_smartio_list_forms",
+    "description": "Lists generated digital forms across all threads. ALWAYS call this FIRST to discover the thread_id + form_id pair needed by sop_smartio_get_form / sop_smartio_submit_form. Each row includes group_id (the Leaf group the form belongs to). Pass group_id to list only ONE group's forms (\"all forms in this group\"); pass with_counts to include submission_count per form. Sorted newest-first; pass limit to cap.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "group_id": {
+          "type": "string",
+          "description": "Optional: only forms belonging to this Leaf group. Omit for every group."
+        },
+        "with_counts": {
+          "type": "boolean",
+          "description": "If true, include a submission_count per form. Default false."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Max forms to return (default 500)."
+        }
+      }
+    }
+  },
+  {
+    "name": "sop_smartio_get_form",
+    "description": "Returns a generated form's full schema (every field key, label, type, options, required flag) plus its persisted HTML URL. Use this to discover what fields a downstream system must supply BEFORE calling sop_smartio_submit_form. Requires exact thread_id + form_id from sop_smartio_list_forms — do not guess them.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "description": "Exact thread id from sop_smartio_list_forms."
+        },
+        "form_id": {
+          "type": "string",
+          "description": "Exact form id from sop_smartio_list_forms."
+        }
+      },
+      "required": ["thread_id", "form_id"]
+    }
+  },
+  {
+    "name": "sop_smartio_submit_form",
+    "description": "Submits filled-in data against a generated form. Pair the field values to the form's field_key values (call sop_smartio_get_form first to learn them). Persists the submission with full 3rd-party attribution (user_id, user_email, platform, group_id) so the same record can be retrieved later by tenant/user/channel. Returns submission_id + attribution; pair with sop_smartio_get_submission to read it back.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "description": "Exact thread id from sop_smartio_list_forms."
+        },
+        "form_id": {
+          "type": "string",
+          "description": "Exact form id from sop_smartio_list_forms."
+        },
+        "data": {
+          "type": "object",
+          "description": "Map of {field_key: value}. Keys MUST match the schema returned by sop_smartio_get_form. Unknown keys are stored verbatim; missing required fields are accepted but flagged in the response."
+        },
+        "source": {
+          "type": "string",
+          "description": "Optional free-text origin tag (e.g. \"telegram-bot\", \"ops-portal\"). Stored on the submission record."
+        },
+        "platform": {
+          "type": "string",
+          "description": "Originating channel/app (web, mobile-app, telegram, partner-crm, ...). Stored as a first-class column and filterable via sop_smartio_list_submissions { platform }. Falls back to source when omitted."
+        },
+        "user_id": {
+          "type": "string",
+          "description": "Third-party USER identifier (e.g. CRM user id) the submission is attributed to. Use the SAME id when querying back via sop_smartio_list_submissions { user_id } to round-trip a user's data."
+        },
+        "user_email": {
+          "type": "string",
+          "description": "Optional contact email for the submitter. `email` is accepted as an alias."
+        },
+        "email": {
+          "type": "string",
+          "description": "Alias for user_email."
+        },
+        "group_id": {
+          "type": "string",
+          "description": "Leaf group / tenant id this submission belongs to. Filter by it on list_submissions to scope reads per-tenant."
+        },
+        "sub_group_id": {
+          "type": "string",
+          "description": "Optional subgroup stored separately from group_id and filterable by sub_group_id."
+        },
+        "artifact_id": {
+          "type": "string",
+          "description": "Optional artifact provenance id when the submission came through a shared artifact."
+        }
+      },
+      "required": ["thread_id", "form_id", "data"]
+    }
+  },
+  {
+    "name": "sop_smartio_list_submissions",
+    "description": "Lists submissions, newest-first. Pass thread_id + form_id for one form, or omit both to aggregate across all forms. In both modes group_id filters the submission user group, and sub_group_id independently filters its subgroup. Combine filters to require both matches. Aggregate rows carry thread_id/form_id/form_label/form_group_id; form_group_id describes form ownership only. Also filter by user_id, user_email, platform, since; include_data=true embeds full answers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "description": "Optional. With form_id → single-form mode. Omit both → aggregate across all forms."
+        },
+        "form_id": {
+          "type": "string",
+          "description": "Optional. Pair with thread_id for single-form mode."
+        },
+        "group_id": {
+          "type": "string",
+          "description": "Filter by the submission user group in both modes, matching the returned group_id."
+        },
+        "sub_group_id": {
+          "type": "string",
+          "description": "Filter by the separate sub_group_id stored on the submission. Combined with group_id using AND."
+        },
+        "user_id": {
+          "type": "string",
+          "description": "Filter: only submissions whose user_id matches."
+        },
+        "user_email": {
+          "type": "string",
+          "description": "Filter: only submissions whose user_email matches (case-insensitive). `email` alias accepted."
+        },
+        "email": {
+          "type": "string",
+          "description": "Alias for user_email."
+        },
+        "platform": {
+          "type": "string",
+          "description": "Filter: only submissions whose platform (originating channel/app) matches."
+        },
+        "since": {
+          "type": "string",
+          "description": "Filter: only submissions submitted_at >= this ISO-8601 timestamp."
+        },
+        "include_data": {
+          "type": "boolean",
+          "description": "If true, includes the full data object per row. Default false (summaries only)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Max records (default 200)."
+        }
+      }
+    }
+  },
+  {
+    "name": "sop_smartio_get_submission",
+    "description": "Reads the full record for one submission: every field value, submitted_at, source, user_id, group_id, ip, user_agent. Requires an exact submission_id from sop_smartio_list_submissions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "form_id": {
+          "type": "string"
+        },
+        "submission_id": {
+          "type": "string",
+          "description": "Exact id from sop_smartio_list_submissions."
+        }
+      },
+      "required": ["thread_id", "form_id", "submission_id"]
+    }
+  },
+  {
+    "name": "sop_smartio_list_tasks",
+    "description": "Lists edit tasks users have opened against generated forms. Each task carries thread_id + form_id pointing at the form to edit, plus a human description of what the user wants changed. Filter by `status` (\"open\" is the typical pickup state) and/or `form_id` / `thread_id`. ALWAYS call this first to discover pickable tasks before reading/applying any.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["open", "in_progress", "completed", "wontfix"]
+        },
+        "form_id": {
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "sop_smartio_get_task",
+    "description": "Reads one task by id (description, target form_id+thread_id, status, created_at). Pair with sop_smartio_get_form to fetch the current schema, then call sop_smartio_update_form_layout to apply the change, then sop_smartio_complete_task. Requires an EXACT id from sop_smartio_list_tasks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string"
+        }
+      },
+      "required": ["task_id"]
+    }
+  },
+  {
+    "name": "sop_smartio_update_form_layout",
+    "description": "Overwrites the layout_html of a generated form and re-renders the form.html. Use this to apply an edit task. The new HTML must be a fragment for the A4 paper body (same shape the AI emits in `generate_form_schema.layout_html`) — preserve every `data-preview=\"field_key\"` placeholder so user input continues to mirror correctly. Do NOT include <html>/<head>/<body>/<script>. Pair with sop_smartio_get_form first to see the current layout; then call sop_smartio_complete_task after success.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string"
+        },
+        "form_id": {
+          "type": "string"
+        },
+        "layout_html": {
+          "type": "string",
+          "description": "Full replacement layout_html for the .a4-paper body."
+        }
+      },
+      "required": ["thread_id", "form_id", "layout_html"]
+    }
+  },
+  {
+    "name": "sop_smartio_complete_task",
+    "description": "Marks a task as completed (or wontfix) with an optional note for the user. Call AFTER successfully applying the edit via sop_smartio_update_form_layout. Requires an EXACT task_id from sop_smartio_list_tasks.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "wontfix"],
+          "description": "Default \"completed\"."
+        },
+        "note": {
+          "type": "string",
+          "description": "Short message summarising what was done / why it was rejected."
+        }
+      },
+      "required": ["task_id"]
+    }
+  }
+]
