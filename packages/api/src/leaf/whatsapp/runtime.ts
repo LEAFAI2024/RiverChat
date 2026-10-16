@@ -371,6 +371,50 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         .filter((account) => activeIds.has(account.id))
         .map((account) => ({ id: account.id, label: account.label }));
     },
+    async readAssignedCompanyLineAccounts(owner: WhatsAppOwner) {
+      return (await companyLines.listAccounts(owner, false)).map(({ id, label }) => ({
+        id,
+        label,
+      }));
+    },
+    async readAssignedCompanyLineChats(
+      owner: WhatsAppOwner,
+      accountId: string,
+      search?: string,
+      cursor?: string,
+    ) {
+      const scope = await companyLines.resolveReadScope(owner, accountId, false);
+      if (!scope) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      return {
+        accountId,
+        page: await companyLines.listChats(
+          scope,
+          { platformUserId: owner.riverUserId },
+          { search, cursor },
+        ),
+      };
+    },
+    async readAssignedCompanyLineMessages(
+      owner: WhatsAppOwner,
+      accountId: string,
+      chatId: string,
+      query: { search?: string; after?: string; before?: string },
+      cursor?: string,
+    ) {
+      const scope = await companyLines.resolveReadScope(owner, accountId, false);
+      if (!scope) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      return {
+        accountId,
+        chatId,
+        page: await companyLines.readMessages(
+          scope,
+          { platformUserId: owner.riverUserId },
+          chatId,
+          cursor,
+          query,
+        ),
+      };
+    },
     async listProviderAccounts(tenantId: string) {
       if (!connections) throw new FoundationError('WHATSAPP_CONNECTIONS_DISABLED');
       return connections.listProviderAccounts(tenantId);

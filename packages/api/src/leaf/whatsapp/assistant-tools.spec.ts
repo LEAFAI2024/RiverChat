@@ -1,8 +1,40 @@
 import { FoundationError } from '../foundation/types';
-import { createWhatsAppAssistantReadTools } from './assistant-tools';
-import type { WhatsAppReadInput, WhatsAppReadOperation } from './assistant-tools';
+import {
+  createWhatsAppAssistantReadTools,
+  createWhatsAppCompanyLineAssistantReadTools,
+} from './assistant-tools';
+import type {
+  WhatsAppCompanyLineReadInput,
+  WhatsAppCompanyLineReadOperation,
+  WhatsAppReadInput,
+  WhatsAppReadOperation,
+  WhatsAppReadPort,
+} from './assistant-tools';
 
 const accountId = '9f5036fd-0e12-4d36-8dce-8ef9a761e299';
+
+type StructuredToolCallInput = {
+  type: 'tool_call';
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+};
+
+type ToolCallInvoker = {
+  name: string;
+  invoke(input: StructuredToolCallInput): Promise<{ content: unknown }>;
+};
+
+async function invokeTool(tool: ToolCallInvoker, args: Record<string, unknown>): Promise<string> {
+  const result = await tool.invoke({
+    type: 'tool_call',
+    id: 'assistant-tools-spec',
+    name: tool.name,
+    args,
+  });
+  if (typeof result.content !== 'string') throw new Error('EXPECTED_TEXT_TOOL_OUTPUT');
+  return result.content;
+}
 
 describe('owner-scoped WhatsApp assistant read tools', () => {
   test('registers read-only account, chat and message tools', () => {
@@ -13,6 +45,57 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       'leaf_personal_whatsapp_messages',
       'leaf_personal_whatsapp_all_chat_window',
     ]);
+  });
+
+  test('keeps assigned company-line tools separate from personal WhatsApp tools', async () => {
+    const invoke = jest.fn(
+      async (operation: WhatsAppCompanyLineReadOperation, input: WhatsAppCompanyLineReadInput) => ({
+        operation,
+        input,
+      }),
+    );
+    const personal: WhatsAppReadPort = Object.assign(async () => null, { companyLine: invoke });
+    const tools = createWhatsAppAssistantReadTools(personal);
+    expect(tools.map((item) => item.name)).toEqual([
+      'leaf_personal_whatsapp_accounts',
+      'leaf_personal_whatsapp_chats',
+      'leaf_personal_whatsapp_messages',
+      'leaf_personal_whatsapp_all_chat_window',
+      'leaf_company_whatsapp_lines',
+      'leaf_company_whatsapp_chats',
+      'leaf_company_whatsapp_messages',
+    ]);
+    const output = JSON.parse(
+      await invokeTool(tools[5], {
+        groupId: '901',
+        accountId,
+        search: 'Facilities',
+        cursor: 'next-page',
+      }),
+    );
+    expect(output).toEqual({
+      success: true,
+      scope: 'assigned_company_whatsapp_line',
+      operation: 'chats',
+      data: {
+        operation: 'chats',
+        input: { groupId: '901', accountId, search: 'Facilities', cursor: 'next-page' },
+      },
+    });
+    expect(invoke).toHaveBeenCalledWith('chats', {
+      groupId: '901',
+      accountId,
+      search: 'Facilities',
+      cursor: 'next-page',
+    });
+  });
+
+  test('company-line tools return safe failures for denied reads', async () => {
+    const tool = createWhatsAppCompanyLineAssistantReadTools(async () => {
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    })[1];
+    const output = JSON.parse(await invokeTool(tool, { groupId: '901', accountId }));
+    expect(output).toEqual({ success: false, code: 'WHATSAPP_ACCOUNT_NOT_FOUND' });
   });
 
   test('reads an exact account and ISO interval across every chat on the page', async () => {
@@ -35,7 +118,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       };
     });
     const tools = createWhatsAppAssistantReadTools(invoke);
-    const output = JSON.parse(await tools[3].invoke({ accountId, after, before }));
+    const output = JSON.parse(await invokeTool(tools[3], { accountId, after, before }));
     expect(output.success).toBe(true);
     expect(output.data.coverage).toEqual({
       complete: true,
@@ -64,14 +147,14 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
           : { accountId, chatId: 'chat-a', page: { items: [], nextCursor: null } },
       );
     const tools = createWhatsAppAssistantReadTools(invoke);
-    await tools[3].invoke({ accountId, day: '2026-10-11', utcOffset: '+08:00' });
+    await invokeTool(tools[3], { accountId, day: '2026-10-11', utcOffset: '+08:00' });
     expect(invoke).toHaveBeenLastCalledWith('messages', {
       accountId,
       chatId: 'chat-a',
       after: '2026-10-10T15:59:59.999999Z',
       before: '2026-10-11T16:00:00.000Z',
     });
-    await tools[3].invoke({ accountId, weekStart: '2026-10-12', utcOffset: '+08:00' });
+    await invokeTool(tools[3], { accountId, weekStart: '2026-10-12', utcOffset: '+08:00' });
     expect(invoke).toHaveBeenLastCalledWith('messages', {
       accountId,
       chatId: 'chat-a',
@@ -100,7 +183,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       };
     });
     const output = JSON.parse(
-      await createWhatsAppAssistantReadTools(invoke)[3].invoke({
+      await invokeTool(createWhatsAppAssistantReadTools(invoke)[3], {
         accountId,
         after: '2026-10-11T00:00:00Z',
         before: '2026-10-12T00:00:00Z',
@@ -136,7 +219,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
           },
     );
     const output = JSON.parse(
-      await createWhatsAppAssistantReadTools(invoke)[3].invoke({
+      await invokeTool(createWhatsAppAssistantReadTools(invoke)[3], {
         accountId,
         after: '2026-10-11T00:00:00Z',
         before: '2026-10-12T00:00:00Z',
@@ -171,7 +254,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       };
     });
     const output = JSON.parse(
-      await createWhatsAppAssistantReadTools(invoke)[3].invoke({
+      await invokeTool(createWhatsAppAssistantReadTools(invoke)[3], {
         accountId,
         day: '2026-10-11',
         utcOffset: 'Z',
@@ -194,7 +277,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
         : { accountId, chatId: 'unused', page: { items: [], nextCursor: null } },
     );
     const output = JSON.parse(
-      await createWhatsAppAssistantReadTools(invoke)[3].invoke({
+      await invokeTool(createWhatsAppAssistantReadTools(invoke)[3], {
         accountId,
         day: '2026-10-11',
         utcOffset: 'Z',
@@ -212,7 +295,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       page: { items: [], nextCursor: null },
     }));
     const output = JSON.parse(
-      await createWhatsAppAssistantReadTools(invoke)[3].invoke({
+      await invokeTool(createWhatsAppAssistantReadTools(invoke)[3], {
         accountId,
         day: '2026-10-11',
         utcOffset: 'Z',
@@ -243,7 +326,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
         before: '2026-10-12T00:00:00Z',
       },
     ])
-      await expect(tool.invoke(input)).rejects.toThrow();
+      await expect(invokeTool(tool, input)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -253,14 +336,14 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       accountId: '4bf4087d-5aae-44b2-971e-7d4e3169b690',
       page: { items: [], nextCursor: null },
     }))[3];
-    expect(JSON.parse(await mismatched.invoke(input))).toEqual({
+    expect(JSON.parse(await invokeTool(mismatched, input))).toEqual({
       success: false,
       code: 'WHATSAPP_READ_UNAVAILABLE',
     });
     const denied = createWhatsAppAssistantReadTools(async () => {
       throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
     })[3];
-    expect(JSON.parse(await denied.invoke(input))).toEqual({
+    expect(JSON.parse(await invokeTool(denied, input))).toEqual({
       success: false,
       code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
     });
@@ -275,7 +358,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       after: '2026-10-11T00:00:00+08:00',
       before: '2026-10-12T00:00:00+08:00',
     };
-    const output = JSON.parse(await tools[2].invoke(input));
+    const output = JSON.parse(await invokeTool(tools[2], input));
     expect(invoke).toHaveBeenCalledWith('messages', input);
     expect(output).toEqual({
       success: true,
@@ -294,7 +377,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       before: '2026-10-11T16:00:00.123457Z',
     };
 
-    const output = JSON.parse(await tool.invoke(input));
+    const output = JSON.parse(await invokeTool(tool, input));
 
     expect(output.success).toBe(true);
     expect(invoke).toHaveBeenCalledWith('messages', input);
@@ -312,7 +395,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       before: '2026-10-11T16:00:00.123457Z',
     };
 
-    const output = JSON.parse(await createWhatsAppAssistantReadTools(invoke)[3].invoke(input));
+    const output = JSON.parse(await invokeTool(createWhatsAppAssistantReadTools(invoke)[3], input));
 
     expect(output.success).toBe(true);
     expect(invoke).toHaveBeenCalledWith('chats', { accountId });
@@ -328,9 +411,9 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
       before: '2026-10-11T16:00:00.123456Z',
     };
 
-    await expect(tools[2].invoke(inverted)).rejects.toThrow();
+    await expect(invokeTool(tools[2], inverted)).rejects.toThrow();
     await expect(
-      tools[3].invoke({
+      invokeTool(tools[3], {
         accountId,
         after: inverted.after,
         before: inverted.before,
@@ -342,16 +425,16 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
   test('does not invoke for missing IDs, inverted dates or injected ownership', async () => {
     const invoke = jest.fn();
     const tools = createWhatsAppAssistantReadTools(invoke);
-    await expect(tools[2].invoke({ accountId, chatId: '' })).rejects.toThrow();
+    await expect(invokeTool(tools[2], { accountId, chatId: '' })).rejects.toThrow();
     await expect(
-      tools[2].invoke({
+      invokeTool(tools[2], {
         accountId,
         chatId: 'chat',
         after: '2026-10-12T00:00:00+08:00',
         before: '2026-10-11T00:00:00+08:00',
       }),
     ).rejects.toThrow();
-    await expect(tools[1].invoke({ accountId, userId: 'someone-else' })).rejects.toThrow();
+    await expect(invokeTool(tools[1], { accountId, userId: 'someone-else' })).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -359,7 +442,7 @@ describe('owner-scoped WhatsApp assistant read tools', () => {
     const tools = createWhatsAppAssistantReadTools(async () => {
       throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
     });
-    const output = JSON.parse(await tools[1].invoke({ accountId }));
+    const output = JSON.parse(await invokeTool(tools[1], { accountId }));
     expect(output).toEqual({ success: false, code: 'WHATSAPP_ACCOUNT_NOT_FOUND' });
   });
 });

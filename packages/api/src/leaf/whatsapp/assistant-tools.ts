@@ -164,6 +164,35 @@ const inputs = {
   allChatWindow,
 };
 
+const companyLineInputs = {
+  accounts: z.object({ groupId: z.string().regex(/^[1-9][0-9]*$/) }).strict(),
+  chats: z
+    .object({
+      groupId: z.string().regex(/^[1-9][0-9]*$/),
+      accountId,
+      search: z.string().trim().min(1).max(256).optional(),
+      cursor: cursor.optional(),
+    })
+    .strict(),
+  messages: z
+    .object({
+      groupId: z.string().regex(/^[1-9][0-9]*$/),
+      accountId,
+      chatId,
+      search: z.string().trim().min(1).max(256).optional(),
+      after: timestamp.optional(),
+      before: timestamp.optional(),
+      cursor: cursor.optional(),
+    })
+    .strict()
+    .refine(
+      (value) =>
+        !value.after ||
+        !value.before ||
+        timestampMicroseconds(value.after) < timestampMicroseconds(value.before),
+    ),
+};
+
 export type WhatsAppReadInput =
   | {
       accountId?: never;
@@ -190,10 +219,98 @@ export type WhatsAppReadInput =
       cursor?: string;
     };
 export type WhatsAppReadOperation = 'accounts' | 'chats' | 'messages';
-export type WhatsAppReadPort = (
+export type WhatsAppReadPort = ((
   operation: WhatsAppReadOperation,
   input: WhatsAppReadInput,
+) => Promise<unknown>) & {
+  /** Optional, independently scoped company-line reads; personal tools never call this port. */
+  companyLine?: WhatsAppCompanyLineReadPort;
+};
+
+export type WhatsAppCompanyLineReadOperation = 'accounts' | 'chats' | 'messages';
+export type WhatsAppCompanyLineReadInput =
+  | {
+      groupId: string;
+      accountId?: never;
+      chatId?: never;
+      search?: never;
+      after?: never;
+      before?: never;
+      cursor?: never;
+    }
+  | {
+      groupId: string;
+      accountId: string;
+      chatId?: never;
+      search?: string;
+      after?: never;
+      before?: never;
+      cursor?: string;
+    }
+  | {
+      groupId: string;
+      accountId: string;
+      chatId: string;
+      search?: string;
+      after?: string;
+      before?: string;
+      cursor?: string;
+    };
+export type WhatsAppCompanyLineReadPort = (
+  operation: WhatsAppCompanyLineReadOperation,
+  input: WhatsAppCompanyLineReadInput,
 ) => Promise<unknown>;
+
+export function createWhatsAppCompanyLineAssistantReadTools(invoke: WhatsAppCompanyLineReadPort) {
+  const definitions = [
+    {
+      name: 'leaf_company_whatsapp_lines',
+      operation: 'accounts' as const,
+      description:
+        'List only company WhatsApp lines currently assigned to the authenticated user. Supply a LEAF Group from this conversation. A line assignment is checked independently of the Group context. Read-only.',
+      schema: companyLineInputs.accounts,
+    },
+    {
+      name: 'leaf_company_whatsapp_chats',
+      operation: 'chats' as const,
+      description:
+        'Page captured chats from one exact company WhatsApp line currently assigned to the authenticated user. Supply a LEAF Group from this conversation. Search matches chat identity, not message bodies. Follow nextCursor for more. Read-only.',
+      schema: companyLineInputs.chats,
+    },
+    {
+      name: 'leaf_company_whatsapp_messages',
+      operation: 'messages' as const,
+      description:
+        'Read one exact chat from a company WhatsApp line currently assigned to the authenticated user. Supply a LEAF Group from this conversation. Supports optional message-text search and ISO time boundaries. Follow nextCursor until null before claiming the requested page is complete. A failed or partial page is not an empty chat. Read-only; never sends.',
+      schema: companyLineInputs.messages,
+    },
+  ];
+  return definitions.map(({ name, operation, description, schema }) =>
+    tool(
+      async (unparsed) => {
+        try {
+          const input = schema.parse(unparsed);
+          const data = await invoke(operation, input as WhatsAppCompanyLineReadInput);
+          const output = JSON.stringify({
+            success: true,
+            scope: 'assigned_company_whatsapp_line',
+            operation,
+            data,
+          });
+          if (Buffer.byteLength(output, 'utf8') > 512 * 1024)
+            return JSON.stringify({ success: false, code: 'WHATSAPP_READ_RESULT_TOO_LARGE' });
+          return output;
+        } catch (error) {
+          return JSON.stringify({
+            success: false,
+            code: error instanceof FoundationError ? error.code : 'WHATSAPP_READ_UNAVAILABLE',
+          });
+        }
+      },
+      { name, description, schema },
+    ),
+  );
+}
 
 export function createWhatsAppAssistantReadTools(invoke: WhatsAppReadPort) {
   const definitions = [
@@ -226,7 +343,7 @@ export function createWhatsAppAssistantReadTools(invoke: WhatsAppReadPort) {
       schema: inputs.allChatWindow,
     },
   ];
-  return definitions.map(({ name, operation, description, schema }) =>
+  const personalTools = definitions.map(({ name, operation, description, schema }) =>
     tool(
       async (unparsed) => {
         try {
@@ -249,4 +366,7 @@ export function createWhatsAppAssistantReadTools(invoke: WhatsAppReadPort) {
       { name, description, schema },
     ),
   );
+  return invoke.companyLine
+    ? [...personalTools, ...createWhatsAppCompanyLineAssistantReadTools(invoke.companyLine)]
+    : personalTools;
 }
