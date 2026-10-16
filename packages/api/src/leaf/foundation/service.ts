@@ -1,0 +1,743 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { AccessClient } from './client';
+import type { AccessPayload } from './permissions';
+import type {
+  IdentityFence,
+  AuthContext,
+  Membership,
+  RefreshReason,
+  RoomRequest,
+  ScopeRequest,
+  SqlConnection,
+  SqlPool,
+  VerifiedIdentity,
+} from './types';
+import { FoundationError, requireId, validateContext } from './types';
+import { hasPermission, parseAccess } from './permissions';
+import { bootstrapSQL } from './migration';
+
+export const MAX_CACHE_AGE_MS: number = 72 * 60 * 60 * 1000;
+export const FRESH_AGE_MS: number = 24 * 60 * 60 * 1000;
+export const REFRESH_REASONS: readonly RefreshReason[] = [
+  'login',
+  'open',
+  'foreground',
+  'daily',
+  'manual',
+  'reconnect',
+  'high-risk',
+];
+
+export interface Snapshot {
+  payload: AccessPayload;
+  payloadHash: string;
+  version: string;
+  capturedAt: string;
+}
+export interface GroupState extends Membership {
+  state: 'SYNC_REQUIRED' | 'FRESH' | 'CACHED' | 'STALE' | 'REVOKED' | 'INVALID';
+  snapshot?: Snapshot;
+  lastError: string | null;
+}
+export interface RefreshResult {
+  success: boolean;
+  requestId: string;
+  reason: RefreshReason;
+  groups: { groupId: string; success: boolean; version?: string; errorCode?: string }[];
+}
+export interface ScopeResult {
+  scopeId: string;
+  type: 'single' | 'all-group';
+  groupIds: string[];
+  snapshotVersions: { groupId: string; version: string }[];
+  expiresAt: string;
+}
+export interface SavedRoom extends RoomRequest {
+  updatedAt: string;
+  state: 'READY' | 'SYNC_REQUIRED' | 'STALE' | 'REVOKED';
+}
+interface GroupRow {
+  group_id: string;
+  name: string;
+  roles: string[];
+  membership_revoked_at: Date | null;
+  payload: AccessPayload | null;
+  payload_hash: string | null;
+  version: string | null;
+  captured_at: Date | null;
+  status: string | null;
+  last_error: string | null;
+}
+
+export function hash(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+/** jsonb reorders object keys; canonical serialization keeps source hashes stable across reads. */
+export function payloadHash(payload: AccessPayload): string {
+  return hash(
+    JSON.stringify(payload, function (_key, value: unknown): unknown {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        return Object.fromEntries(
+          Object.entries(value).sort(([left], [right]) => {
+            if (left < right) return -1;
+            if (left > right) return 1;
+            return 0;
+          }),
+        );
+      }
+      return value;
+    }),
+  );
+}
+
+/** Corruption denies only the affected group; no invalid payload is exposed to consumers. */
+export function snapshotGroup(
+  row: GroupRow,
+  leafUserId: string,
+  now: Date,
+  cacheMaxAgeMs: number,
+): GroupState {
+  const group: GroupState = {
+    groupId: row.group_id,
+    name: row.name,
+    roles: row.roles,
+    state: 'SYNC_REQUIRED',
+    lastError: row.last_error,
+  };
+  if (row.membership_revoked_at || row.status === 'revoked') return { ...group, state: 'REVOKED' };
+  if (row.status === 'invalid') return { ...group, state: 'INVALID' };
+  if (row.status !== 'ready') return group;
+  if (!row.payload || !row.payload_hash || !row.version || !row.captured_at)
+    return { ...group, state: 'INVALID', lastError: 'SNAPSHOT_INTEGRITY_FAILED' };
+
+  let payload: AccessPayload;
+  try {
+    payload = parseAccess(row.payload, leafUserId, row.group_id);
+  } catch (error) {
+    if (!(error instanceof FoundationError)) throw error;
+    return { ...group, state: 'INVALID', lastError: error.code };
+  }
+  if (payloadHash(payload) !== row.payload_hash)
+    return { ...group, state: 'INVALID', lastError: 'SNAPSHOT_INTEGRITY_FAILED' };
+  const capturedAt = row.captured_at.getTime();
+  if (!Number.isFinite(capturedAt))
+    return { ...group, state: 'INVALID', lastError: 'SNAPSHOT_INTEGRITY_FAILED' };
+  const age = now.getTime() - capturedAt;
+  let state: GroupState['state'] = age < FRESH_AGE_MS ? 'FRESH' : 'CACHED';
+  if (age < 0 || age >= cacheMaxAgeMs) state = 'STALE';
+  return {
+    ...group,
+    state,
+    snapshot: {
+      payload,
+      payloadHash: row.payload_hash,
+      version: row.version,
+      capturedAt: row.captured_at.toISOString(),
+    },
+  };
+}
+
+/** Context must come from trusted RiverChat authentication, not client identity parameters. */
+export class LeafFoundation {
+  private readonly now: () => Date;
+  private readonly cacheMaxAgeMs: number;
+  constructor(
+    private readonly options: {
+      pool: SqlPool;
+      accessClient: AccessClient;
+      now?: () => Date;
+      cacheMaxAgeMs?: number;
+    },
+  ) {
+    this.now = options.now ?? (() => new Date());
+    this.cacheMaxAgeMs = options.cacheMaxAgeMs ?? MAX_CACHE_AGE_MS;
+    if (
+      !Number.isInteger(this.cacheMaxAgeMs) ||
+      this.cacheMaxAgeMs < 1 ||
+      this.cacheMaxAgeMs > MAX_CACHE_AGE_MS
+    ) {
+      throw new FoundationError('INVALID_CACHE_POLICY');
+    }
+  }
+
+  private owner(context: AuthContext): string[] {
+    return [context.tenantId, context.riverUserId];
+  }
+
+  private async transaction<T>(run: (connection: SqlConnection) => Promise<T>): Promise<T> {
+    const connection = await this.options.pool.connect();
+    try {
+      await connection.query('BEGIN');
+      const result = await run(connection);
+      await connection.query('COMMIT');
+      return result;
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  private async readOnlyTransaction<T>(run: (connection: SqlConnection) => Promise<T>): Promise<T> {
+    const connection = await this.options.pool.connect();
+    try {
+      await connection.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const result = await run(connection);
+      await connection.query('COMMIT');
+      return result;
+    } catch (error) {
+      await connection.query('ROLLBACK');
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  private async lock(connection: SqlConnection, context: AuthContext): Promise<void> {
+    validateContext(context);
+    await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      JSON.stringify(['leaf-foundation', context.tenantId, context.riverUserId]),
+    ]);
+  }
+
+  private async authenticate(connection: SqlConnection, context: AuthContext): Promise<void> {
+    const result = await connection.query<{ leaf_user_id: string }>(
+      `
+      SELECT i.leaf_user_id FROM leaf_foundation.identities i
+      JOIN leaf_foundation.sessions s USING (tenant_id, river_user_id)
+      WHERE i.tenant_id=$1 AND i.river_user_id=$2 AND i.leaf_user_id=$3
+        AND s.session_hash=$4 AND s.revoked_at IS NULL AND s.expires_at>$5`,
+      [...this.owner(context), context.leafUserId, hash(context.sessionId), this.now()],
+    );
+    if (result.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
+  }
+
+  private async audit(
+    connection: SqlConnection,
+    context: AuthContext,
+    event: string,
+    groupId: string | null = null,
+    errorCode: string | null = null,
+  ): Promise<void> {
+    await connection.query(
+      `INSERT INTO leaf_foundation.audits
+      (tenant_id,river_user_id,session_hash,event,group_id,error_code) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [...this.owner(context), hash(context.sessionId), event, groupId, errorCode],
+    );
+  }
+
+  async bootstrap(): Promise<void> {
+    await this.transaction(async (connection) => {
+      await connection.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('leaf-foundation-migration',0))",
+      );
+      await connection.query(bootstrapSQL);
+    });
+  }
+
+  /** Called only after LEAF authentication and membership retrieval succeed. No token is persisted. */
+  async bindSession(
+    context: AuthContext,
+    identity: VerifiedIdentity,
+    expiresAt: Date,
+    fence?: IdentityFence,
+  ): Promise<void> {
+    validateContext(context);
+    if (
+      identity.leafUserId !== context.leafUserId ||
+      !identity.email ||
+      typeof identity.name !== 'string' ||
+      !Number.isFinite(expiresAt.getTime()) ||
+      expiresAt <= this.now() ||
+      !Array.isArray(identity.memberships)
+    ) {
+      throw new FoundationError('INVALID_IDENTITY_BINDING');
+    }
+    const ids = new Set<string>();
+    for (const group of identity.memberships) {
+      requireId(group.groupId);
+      if (
+        typeof group.name !== 'string' ||
+        !Array.isArray(group.roles) ||
+        group.roles.some((role) => typeof role !== 'string' || !role.trim()) ||
+        ids.has(group.groupId)
+      ) {
+        throw new FoundationError('INVALID_MEMBERSHIP');
+      }
+      ids.add(group.groupId);
+    }
+    await this.transaction(async (connection) => {
+      await this.lock(connection, context);
+      await this.assertFence(connection, context, fence);
+      const existing = await connection.query<{ leaf_user_id: string }>(
+        'SELECT leaf_user_id FROM leaf_foundation.identities WHERE tenant_id=$1 AND river_user_id=$2',
+        this.owner(context),
+      );
+      if (existing.rows.length && existing.rows[0].leaf_user_id !== context.leafUserId) {
+        throw new FoundationError('IDENTITY_REBIND_FORBIDDEN');
+      }
+      await connection.query(
+        `INSERT INTO leaf_foundation.identities
+        (tenant_id,river_user_id,leaf_user_id,email,name,verified_at) VALUES ($1,$2,$3,$4,$5,$6)
+        ON CONFLICT (tenant_id,river_user_id) DO UPDATE SET email=EXCLUDED.email,name=EXCLUDED.name,verified_at=EXCLUDED.verified_at`,
+        [...this.owner(context), context.leafUserId, identity.email, identity.name, this.now()],
+      );
+      await connection.query(
+        `UPDATE leaf_foundation.memberships SET revoked_at=$3
+        WHERE tenant_id=$1 AND river_user_id=$2 AND NOT (group_id=ANY($4::text[]))`,
+        [...this.owner(context), this.now(), [...ids]],
+      );
+      await connection.query(
+        `UPDATE leaf_foundation.snapshots SET status='revoked',payload=NULL,payload_hash=NULL,version=NULL,captured_at=NULL,last_error='MEMBERSHIP_REVOKED'
+        WHERE tenant_id=$1 AND river_user_id=$2 AND NOT (group_id=ANY($3::text[]))`,
+        [...this.owner(context), [...ids]],
+      );
+      for (const group of identity.memberships) {
+        const previous = await connection.query<{ roles: string[]; revoked_at: Date | null }>(
+          'SELECT roles,revoked_at FROM leaf_foundation.memberships WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3',
+          [...this.owner(context), group.groupId],
+        );
+        if (
+          previous.rows.length &&
+          (previous.rows[0].revoked_at ||
+            JSON.stringify([...previous.rows[0].roles].sort()) !==
+              JSON.stringify([...group.roles].sort()))
+        ) {
+          await connection.query(
+            `UPDATE leaf_foundation.snapshots SET status='invalid',payload=NULL,payload_hash=NULL,version=NULL,captured_at=NULL,last_error='MEMBERSHIP_CHANGED'
+            WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3`,
+            [...this.owner(context), group.groupId],
+          );
+        }
+        await connection.query(
+          `INSERT INTO leaf_foundation.memberships
+          (tenant_id,river_user_id,group_id,name,roles,verified_at) VALUES ($1,$2,$3,$4,$5::jsonb,$6)
+          ON CONFLICT (tenant_id,river_user_id,group_id) DO UPDATE SET name=EXCLUDED.name,roles=EXCLUDED.roles,verified_at=EXCLUDED.verified_at,revoked_at=NULL`,
+          [
+            ...this.owner(context),
+            group.groupId,
+            group.name,
+            JSON.stringify(group.roles),
+            this.now(),
+          ],
+        );
+      }
+      const session = await connection.query<{ revoked_at: Date | null }>(
+        'SELECT revoked_at FROM leaf_foundation.sessions WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3',
+        [...this.owner(context), hash(context.sessionId)],
+      );
+      if (session.rows.length && session.rows[0].revoked_at)
+        throw new FoundationError('REVOKED_SESSION_REUSE');
+      await connection.query(
+        `INSERT INTO leaf_foundation.sessions (tenant_id,river_user_id,session_hash,expires_at)
+        VALUES ($1,$2,$3,$4) ON CONFLICT (tenant_id,river_user_id,session_hash) DO UPDATE SET expires_at=EXCLUDED.expires_at`,
+        [...this.owner(context), hash(context.sessionId), expiresAt],
+      );
+      await this.audit(connection, context, 'login');
+      fence?.assertActive();
+    });
+  }
+
+  private async assertFence(
+    connection: SqlConnection,
+    context: AuthContext,
+    fence?: IdentityFence,
+  ): Promise<void> {
+    if (!fence) return;
+    fence.assertActive();
+    const current = await connection.query<{ generation: string }>(
+      `SELECT generation::text FROM leaf_foundation.identity_leases
+      WHERE tenant_id=$1 AND leaf_user_id=$2 FOR UPDATE`,
+      [context.tenantId, context.leafUserId],
+    );
+    if (current.rows.length !== 1 || current.rows[0].generation !== fence.generation)
+      throw new FoundationError('IDENTITY_LEASE_SUPERSEDED');
+    fence.assertActive();
+  }
+
+  private async readGroups(connection: SqlConnection, context: AuthContext): Promise<GroupState[]> {
+    const rows = await connection.query<GroupRow>(
+      `SELECT m.group_id,m.name,m.roles,m.revoked_at AS membership_revoked_at,
+      s.payload,s.payload_hash,s.version,s.captured_at,s.status,s.last_error
+      FROM leaf_foundation.memberships m LEFT JOIN leaf_foundation.snapshots s USING (tenant_id,river_user_id,group_id)
+      WHERE m.tenant_id=$1 AND m.river_user_id=$2 ORDER BY m.group_id`,
+      this.owner(context),
+    );
+    const now = this.now();
+    return rows.rows.map((row) => snapshotGroup(row, context.leafUserId, now, this.cacheMaxAgeMs));
+  }
+
+  async listGroups(context: AuthContext): Promise<GroupState[]> {
+    return this.transaction(async (connection) => {
+      await this.lock(connection, context);
+      await this.authenticate(connection, context);
+      return (await this.readGroups(connection, context)).filter(
+        (group) => group.state !== 'REVOKED',
+      );
+    });
+  }
+
+  /**
+   * History reads a committed snapshot without waiting behind a refresh transaction's
+   * advisory lock. Refresh keeps that lock while calling the remote Access API; that
+   * network latency must not block read-only chat navigation. REPEATABLE READ keeps
+   * session validation and snapshot rows on one committed database view.
+   */
+  async listGroupsForHistory(context: AuthContext): Promise<GroupState[]> {
+    validateContext(context);
+    return this.readOnlyTransaction(async (connection) => {
+      await this.authenticate(connection, context);
+      return (await this.readGroups(connection, context)).filter(
+        (group) => group.state !== 'REVOKED',
+      );
+    });
+  }
+
+  async readWorkspaceContext(
+    context: AuthContext,
+  ): Promise<{ groups: GroupState[]; room: SavedRoom | null }> {
+    validateContext(context);
+    return this.readOnlyTransaction(async (connection) => {
+      await this.authenticate(connection, context);
+      const groups = await this.readGroups(connection, context);
+      const result = await connection.query<{ definition: RoomRequest; updated_at: Date }>(
+        'SELECT definition,updated_at FROM leaf_foundation.rooms WHERE tenant_id=$1 AND river_user_id=$2',
+        this.owner(context),
+      );
+      const saved = result.rows[0];
+      return {
+        groups: groups.filter((group) => group.state !== 'REVOKED'),
+        room: saved
+          ? {
+              ...saved.definition,
+              updatedAt: saved.updated_at.toISOString(),
+              state: this.roomState(groups, saved.definition),
+            }
+          : null,
+      };
+    });
+  }
+
+  private roomState(groups: GroupState[], request: RoomRequest): SavedRoom['state'] {
+    if (
+      !['single', 'all-group'].includes(request.type) ||
+      !Array.isArray(request.groupIds) ||
+      request.groupIds.length === 0 ||
+      new Set(request.groupIds).size !== request.groupIds.length ||
+      (request.type === 'single' && request.groupIds.length !== 1)
+    )
+      throw new FoundationError('INVALID_ROOM');
+    const selected = request.groupIds.map((id) => groups.find((group) => group.groupId === id));
+    if (selected.some((group) => !group || group.state === 'REVOKED')) return 'REVOKED';
+    if (selected.some((group) => group?.state === 'STALE')) return 'STALE';
+    if (selected.some((group) => !group?.snapshot || !['FRESH', 'CACHED'].includes(group.state)))
+      return 'SYNC_REQUIRED';
+    return 'READY';
+  }
+
+  /** Selection is conversation context only; consumers must authorize every resource separately. */
+  async selectRoom(context: AuthContext, request: RoomRequest): Promise<SavedRoom> {
+    const outcome = await this.transaction(async (connection) => {
+      await this.lock(connection, context);
+      await this.authenticate(connection, context);
+      const state = this.roomState(await this.readGroups(connection, context), request);
+      if (state !== 'READY') {
+        await this.audit(connection, context, 'room:denied', null, state);
+        return { error: `ROOM_${state}` };
+      }
+      const room: SavedRoom = {
+        type: request.type,
+        groupIds: [...request.groupIds],
+        updatedAt: this.now().toISOString(),
+        state,
+      };
+      await connection.query(
+        `INSERT INTO leaf_foundation.rooms (tenant_id,river_user_id,definition,updated_at)
+        VALUES ($1,$2,$3::jsonb,$4) ON CONFLICT (tenant_id,river_user_id) DO UPDATE SET definition=EXCLUDED.definition,updated_at=EXCLUDED.updated_at`,
+        [
+          ...this.owner(context),
+          JSON.stringify({ type: room.type, groupIds: room.groupIds }),
+          this.now(),
+        ],
+      );
+      await this.audit(connection, context, 'room:selected');
+      return { room };
+    });
+    if (outcome.error !== undefined) throw new FoundationError(outcome.error);
+    return outcome.room;
+  }
+
+  /** A saved room can be stale or incomplete after relogin and conveys no resource authorization. */
+  async getSavedRoom(context: AuthContext): Promise<SavedRoom | null> {
+    return this.transaction(async (connection) => {
+      await this.lock(connection, context);
+      await this.authenticate(connection, context);
+      const result = await connection.query<{ definition: RoomRequest; updated_at: Date }>(
+        'SELECT definition,updated_at FROM leaf_foundation.rooms WHERE tenant_id=$1 AND river_user_id=$2',
+        this.owner(context),
+      );
+      if (result.rows.length === 0) return null;
+      const saved = result.rows[0];
+      const state = this.roomState(await this.readGroups(connection, context), saved.definition);
+      return { ...saved.definition, updatedAt: saved.updated_at.toISOString(), state };
+    });
+  }
+
+  async refresh(
+    context: AuthContext,
+    reason: RefreshReason,
+    options: { requestId: string; groupIds?: string[]; fence?: IdentityFence },
+  ): Promise<RefreshResult> {
+    requireId(options.requestId);
+    if (!REFRESH_REASONS.includes(reason)) throw new FoundationError('INVALID_REFRESH_REASON');
+    return this.transaction(async (connection) => {
+      await this.lock(connection, context);
+      await this.authenticate(connection, context);
+      await this.assertFence(connection, context, options.fence);
+      const memberships = await connection.query<{ group_id: string }>(
+        'SELECT group_id FROM leaf_foundation.memberships WHERE tenant_id=$1 AND river_user_id=$2 AND revoked_at IS NULL ORDER BY group_id',
+        this.owner(context),
+      );
+      const allowed = new Set(memberships.rows.map((row) => row.group_id));
+      const ids = options.groupIds === undefined ? [...allowed] : options.groupIds;
+      if (
+        !Array.isArray(ids) ||
+        (ids.length === 0 && options.groupIds !== undefined) ||
+        new Set(ids).size !== ids.length ||
+        ids.some((id) => !allowed.has(id))
+      ) {
+        throw new FoundationError('INVALID_REFRESH_SCOPE');
+      }
+      const requestHash = hash(JSON.stringify([reason, [...ids].sort(), hash(context.sessionId)]));
+      const existing = await connection.query<{
+        request_hash: string;
+        result: RefreshResult | null;
+      }>(
+        'SELECT request_hash,result FROM leaf_foundation.jobs WHERE tenant_id=$1 AND river_user_id=$2 AND job_id=$3',
+        [...this.owner(context), options.requestId],
+      );
+      if (existing.rows.length) {
+        if (existing.rows[0].request_hash !== requestHash)
+          throw new FoundationError('IDEMPOTENCY_CONFLICT');
+        if (reason === 'high-risk') throw new FoundationError('HIGH_RISK_RECHECK_REPLAY');
+        if (!existing.rows[0].result) throw new FoundationError('INCOMPLETE_SYNC_JOB');
+        return existing.rows[0].result;
+      }
+      await connection.query(
+        `INSERT INTO leaf_foundation.jobs (tenant_id,river_user_id,job_id,request_hash,reason,started_at)
+        VALUES ($1,$2,$3,$4,$5,$6)`,
+        [...this.owner(context), options.requestId, requestHash, reason, this.now()],
+      );
+      const results = new Map<string, RefreshResult['groups'][number]>();
+      const freshGroups = new Map<string, string>();
+      if (reason === 'open') {
+        const currentGroups = await this.readGroups(connection, context);
+        for (const group of currentGroups) {
+          if (group.state === 'FRESH' && group.snapshot)
+            freshGroups.set(group.groupId, group.snapshot.version);
+        }
+      }
+      const idsToFetch = ids.filter((groupId) => !freshGroups.has(groupId));
+      for (const groupId of ids) {
+        const version = freshGroups.get(groupId);
+        if (!version) continue;
+        results.set(groupId, { groupId, success: true, version });
+        await this.audit(connection, context, `refresh:${reason}:cached`, groupId);
+      }
+      // Fetch independent group snapshots in small parallel batches. Writes remain ordered
+      // under the identity fence, but network latency no longer accumulates per group.
+      for (let start = 0; start < idsToFetch.length; start += 3) {
+        const batch = idsToFetch.slice(start, start + 3);
+        const fetched = await Promise.all(
+          batch.map(async (groupId) => {
+            try {
+              return {
+                raw: await this.options.accessClient.getUserAccess(context.leafUserId, groupId),
+              };
+            } catch (error) {
+              return { error };
+            }
+          }),
+        );
+        for (let index = 0; index < batch.length; index += 1) {
+          const groupId = batch[index];
+          let payload: AccessPayload;
+          try {
+            if ('error' in fetched[index]) throw fetched[index].error;
+            payload = parseAccess(fetched[index].raw, context.leafUserId, groupId);
+          } catch (error) {
+            const code = error instanceof FoundationError ? error.code : 'ACCESS_TRANSPORT_FAILED';
+            const preserved = [
+              'ACCESS_TRANSPORT_FAILED',
+              'ACCESS_SERVICE_AUTH_FAILED',
+              'ACCESS_SECRET_UNAVAILABLE',
+            ].includes(code);
+            if (!preserved) {
+              await connection.query(
+                `INSERT INTO leaf_foundation.snapshots
+              (tenant_id,river_user_id,group_id,status,last_error,last_attempt_at) VALUES ($1,$2,$3,$4,$5,$6)
+              ON CONFLICT (tenant_id,river_user_id,group_id) DO UPDATE SET status=EXCLUDED.status,payload=NULL,payload_hash=NULL,version=NULL,captured_at=NULL,last_error=EXCLUDED.last_error,last_attempt_at=EXCLUDED.last_attempt_at`,
+                [
+                  ...this.owner(context),
+                  groupId,
+                  code === 'ACCESS_REVOKED' ? 'revoked' : 'invalid',
+                  code,
+                  this.now(),
+                ],
+              );
+            } else {
+              await connection.query(
+                `UPDATE leaf_foundation.snapshots SET last_error=$4,last_attempt_at=$5
+              WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3`,
+                [...this.owner(context), groupId, code, this.now()],
+              );
+            }
+            await this.audit(connection, context, `refresh:${reason}:failed`, groupId, code);
+            results.set(groupId, { groupId, success: false, errorCode: code });
+            continue;
+          }
+          const timestamp = this.now();
+          const sourceHash = payloadHash(payload);
+          const version = `AR-${timestamp.toISOString()}-${sourceHash.slice(0, 16)}`;
+          await connection.query(
+            `INSERT INTO leaf_foundation.snapshots
+          (tenant_id,river_user_id,group_id,payload,payload_hash,version,captured_at,status,last_attempt_at)
+          VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,'ready',$7)
+          ON CONFLICT (tenant_id,river_user_id,group_id) DO UPDATE SET payload=EXCLUDED.payload,payload_hash=EXCLUDED.payload_hash,version=EXCLUDED.version,captured_at=EXCLUDED.captured_at,status='ready',last_error=NULL,last_attempt_at=EXCLUDED.last_attempt_at`,
+            [
+              ...this.owner(context),
+              groupId,
+              JSON.stringify(payload),
+              sourceHash,
+              version,
+              timestamp,
+            ],
+          );
+          await this.audit(connection, context, `refresh:${reason}:success`, groupId);
+          results.set(groupId, { groupId, success: true, version });
+        }
+      }
+      const groups = ids.flatMap((groupId) => {
+        const group = results.get(groupId);
+        return group ? [group] : [];
+      });
+      const result: RefreshResult = {
+        success: groups.every((group) => group.success),
+        requestId: options.requestId,
+        reason,
+        groups,
+      };
+      await this.authenticate(connection, context);
+      if (groups.length === 0) await this.audit(connection, context, `refresh:${reason}:no-groups`);
+      await connection.query(
+        `UPDATE leaf_foundation.jobs SET completed_at=$4,result=$5::jsonb
+        WHERE tenant_id=$1 AND river_user_id=$2 AND job_id=$3`,
+        [...this.owner(context), options.requestId, this.now(), JSON.stringify(result)],
+      );
+      options.fence?.assertActive();
+      return result;
+    });
+  }
+
+  /** Resolves locally. Side-effect authorization belongs to an online action-specific adapter.
+   * existingConnection must be inside a caller-owned transaction. Its scope/audit
+   * writes, including denial audits, remain provisional until that caller commits.
+   */
+  async createScope(
+    context: AuthContext,
+    request: ScopeRequest,
+    existingConnection?: SqlConnection,
+  ): Promise<ScopeResult> {
+    // A caller-owned transaction must not wait for a second pooled connection.
+    const run = async (connection: SqlConnection) => {
+      await this.lock(connection, context);
+      await this.authenticate(connection, context);
+      let failure: string | undefined;
+      if (
+        !['single', 'all-group'].includes(request.type) ||
+        !Array.isArray(request.groupIds) ||
+        request.groupIds.length === 0 ||
+        new Set(request.groupIds).size !== request.groupIds.length ||
+        (request.type === 'single' && request.groupIds.length !== 1)
+      )
+        failure = 'INVALID_SCOPE';
+      else if (
+        !request.permission ||
+        !request.permission.moduleCode ||
+        (request.permission.featureCode !== undefined && !request.permission.featureCode)
+      )
+        failure = 'INVALID_PERMISSION';
+      else if (!['read', 'analyze', 'draft'].includes(request.permission.capability))
+        failure = 'HIGH_RISK_ONLINE_REQUIRED';
+      const groups = failure ? [] : await this.readGroups(connection, context);
+      const selected = failure
+        ? []
+        : request.groupIds.map((id) => groups.find((group) => group.groupId === id));
+      if (!failure && selected.some((group) => !group || group.state === 'REVOKED'))
+        failure = 'GROUP_NOT_AUTHORIZED';
+      if (
+        !failure &&
+        selected.some((group) => !group?.snapshot || !['FRESH', 'CACHED'].includes(group.state))
+      )
+        failure = 'SNAPSHOT_NOT_USABLE';
+      if (
+        !failure &&
+        selected.some(
+          (group) => !group?.snapshot || !hasPermission(group.snapshot.payload, request.permission),
+        )
+      )
+        failure = 'PERMISSION_DENIED';
+      if (failure) {
+        await this.audit(connection, context, 'scope:denied', null, failure);
+        return { error: failure };
+      }
+      const snapshots = selected.map((group) => {
+        if (!group?.snapshot) throw new FoundationError('SNAPSHOT_NOT_USABLE');
+        return {
+          groupId: group.groupId,
+          version: group.snapshot.version,
+          capturedAt: group.snapshot.capturedAt,
+        };
+      });
+      const expiry = Math.min(
+        ...snapshots.map(
+          (snapshot) => new Date(snapshot.capturedAt).getTime() + this.cacheMaxAgeMs,
+        ),
+      );
+      const scope: ScopeResult = {
+        scopeId: randomUUID(),
+        type: request.type,
+        groupIds: [...request.groupIds],
+        snapshotVersions: snapshots.map(({ groupId, version }) => ({ groupId, version })),
+        expiresAt: new Date(expiry).toISOString(),
+      };
+      await connection.query(
+        `INSERT INTO leaf_foundation.scopes (tenant_id,river_user_id,scope_id,definition,created_at)
+        VALUES ($1,$2,$3,$4::jsonb,$5)`,
+        [...this.owner(context), scope.scopeId, JSON.stringify(scope), this.now()],
+      );
+      await this.audit(connection, context, 'scope:created');
+      return { scope };
+    };
+    const outcome = existingConnection
+      ? await run(existingConnection)
+      : await this.transaction(run);
+    if (outcome.error !== undefined) throw new FoundationError(outcome.error);
+    return outcome.scope;
+  }
+
+  async logout(context: AuthContext): Promise<void> {
+    await this.transaction(async (connection) => {
+      await this.lock(connection, context);
+      await this.authenticate(connection, context);
+      await connection.query(
+        `UPDATE leaf_foundation.sessions SET revoked_at=$4
+        WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
+        [...this.owner(context), hash(context.sessionId), this.now()],
+      );
+      await this.audit(connection, context, 'logout');
+    });
+  }
+}

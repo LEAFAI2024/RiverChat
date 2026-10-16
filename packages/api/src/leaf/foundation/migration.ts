@@ -1,0 +1,67 @@
+/** Additive migration; bootstrap serializes replicas and records the schema version. */
+export const bootstrapSQL = `
+CREATE SCHEMA IF NOT EXISTS leaf_foundation;
+CREATE TABLE IF NOT EXISTS leaf_foundation.migrations (
+  version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.identities (
+  tenant_id text NOT NULL, river_user_id text NOT NULL, leaf_user_id text NOT NULL,
+  email text NOT NULL, name text NOT NULL, verified_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, river_user_id), UNIQUE (tenant_id, leaf_user_id)
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.identity_leases (
+  tenant_id text NOT NULL, leaf_user_id text NOT NULL, generation bigint NOT NULL,
+  PRIMARY KEY (tenant_id,leaf_user_id)
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.sessions (
+  tenant_id text NOT NULL, river_user_id text NOT NULL, session_hash text NOT NULL,
+  expires_at timestamptz NOT NULL, revoked_at timestamptz,
+  PRIMARY KEY (tenant_id, river_user_id, session_hash),
+  FOREIGN KEY (tenant_id, river_user_id) REFERENCES leaf_foundation.identities
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.memberships (
+  tenant_id text NOT NULL, river_user_id text NOT NULL, group_id text NOT NULL,
+  name text NOT NULL, roles jsonb NOT NULL, verified_at timestamptz NOT NULL,
+  revoked_at timestamptz,
+  PRIMARY KEY (tenant_id, river_user_id, group_id),
+  FOREIGN KEY (tenant_id, river_user_id) REFERENCES leaf_foundation.identities
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.snapshots (
+  tenant_id text NOT NULL, river_user_id text NOT NULL, group_id text NOT NULL,
+  payload jsonb, payload_hash text, version text, captured_at timestamptz,
+  status text NOT NULL CHECK (status IN ('ready','revoked','invalid')),
+  last_error text, last_attempt_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, river_user_id, group_id),
+  FOREIGN KEY (tenant_id, river_user_id, group_id) REFERENCES leaf_foundation.memberships,
+  CHECK (status <> 'ready' OR (payload IS NOT NULL AND payload_hash IS NOT NULL AND version IS NOT NULL AND captured_at IS NOT NULL))
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.scopes (
+  tenant_id text NOT NULL, river_user_id text NOT NULL, scope_id text NOT NULL,
+  definition jsonb NOT NULL, created_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, river_user_id, scope_id),
+  FOREIGN KEY (tenant_id, river_user_id) REFERENCES leaf_foundation.identities
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.rooms (
+  tenant_id text NOT NULL, river_user_id text NOT NULL,
+  definition jsonb NOT NULL, updated_at timestamptz NOT NULL,
+  PRIMARY KEY (tenant_id, river_user_id),
+  FOREIGN KEY (tenant_id, river_user_id) REFERENCES leaf_foundation.identities
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.jobs (
+  tenant_id text NOT NULL, river_user_id text NOT NULL, job_id text NOT NULL,
+  request_hash text NOT NULL, reason text NOT NULL,
+  started_at timestamptz NOT NULL, completed_at timestamptz, result jsonb,
+  PRIMARY KEY (tenant_id, river_user_id, job_id),
+  FOREIGN KEY (tenant_id, river_user_id) REFERENCES leaf_foundation.identities
+);
+CREATE TABLE IF NOT EXISTS leaf_foundation.audits (
+  audit_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  tenant_id text NOT NULL, river_user_id text NOT NULL, session_hash text NOT NULL,
+  event text NOT NULL, group_id text, error_code text, occurred_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS leaf_foundation_sessions_expiry ON leaf_foundation.sessions (expires_at);
+CREATE INDEX IF NOT EXISTS leaf_foundation_audit_owner ON leaf_foundation.audits (tenant_id, river_user_id, occurred_at);
+INSERT INTO leaf_foundation.migrations (version) VALUES (1) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.migrations (version) VALUES (2) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.migrations (version) VALUES (3) ON CONFLICT DO NOTHING;
+`;
