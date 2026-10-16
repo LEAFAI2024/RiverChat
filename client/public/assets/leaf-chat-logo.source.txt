@@ -1,0 +1,3 @@
+Original source: LEAF design-standard logo artwork (local source path omitted).
+SHA256: 6045B9E761F64F05651969F023494EABD746A6E81D77B3B8E9C4FFAA0B6FF534
+Usage: LEAF assistant chat message icon (24 x 24 px display size).
