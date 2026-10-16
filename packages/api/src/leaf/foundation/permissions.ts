@@ -2,14 +2,16 @@ import { z } from 'zod';
 import type { PermissionRequest } from './types';
 import { FoundationError } from './types';
 
-const id = z.union([z.string().min(1), z.number().int().nonnegative()]);
+const nonBlank = z
+  .string()
+  .min(1)
+  .refine((value) => value.trim().length > 0);
+const id = z.union([nonBlank, z.number().int().nonnegative()]);
 const disabledValue = z.enum(['all', 'submit']);
 const actions = z
   .object({ disabled: z.union([z.literal(''), disabledValue, z.array(disabledValue)]) })
   .passthrough();
-const feature = z
-  .object({ id, code: z.string().min(1), name: z.string().min(1), actions })
-  .passthrough();
+const feature = z.object({ id, code: nonBlank, name: nonBlank, actions }).passthrough();
 const category = feature.extend({ features: z.array(feature) }).passthrough();
 const submodule = feature
   .extend({ categories: z.array(category), features: z.array(feature) })
@@ -54,13 +56,9 @@ export const accessSchema: z.ZodType<AccessPayload> = z
       z
         .object({
           package_id: id,
-          package_code: z.string().min(1),
-          package_name: z.string().min(1),
-          roles: z.array(
-            z
-              .object({ id, role_code: z.string().min(1), role_name: z.string().min(1) })
-              .passthrough(),
-          ),
+          package_code: nonBlank,
+          package_name: nonBlank,
+          roles: z.array(z.object({ id, role_code: nonBlank, role_name: nonBlank }).passthrough()),
           modules: z.array(moduleSchema),
         })
         .passthrough(),

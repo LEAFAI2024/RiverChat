@@ -107,6 +107,22 @@ describe('source permissions', () => {
       expect(() => parseAccess(value, '1', '1')).toThrow('INVALID_ACCESS_RESPONSE');
     },
   );
+  test('rejects a whitespace-only MCP role instead of treating it as a valid role', () => {
+    const payload = accessFixture();
+    payload.packages[0].modules = [];
+    payload.packages[0].roles[0].role_code = ' ';
+    expect(() => parseAccess(payload, '1', '1')).toThrow('INVALID_ACCESS_RESPONSE');
+  });
+  test.each(['role_name', 'package_code', 'package_name'] as const)(
+    'rejects whitespace-only %s without normalizing source data',
+    (field) => {
+      const payload = accessFixture();
+      if (field === 'role_name') payload.packages[0].roles[0].role_name = ' ';
+      if (field === 'package_code') payload.packages[0].package_code = ' ';
+      if (field === 'package_name') payload.packages[0].package_name = ' ';
+      expect(() => parseAccess(payload, '1', '1')).toThrow('INVALID_ACCESS_RESPONSE');
+    },
+  );
   test.each(['unknown', 'approve', false, null, ['submit', 'unknown']])(
     'rejects unknown disabled semantics %p',
     (disabled) => {
