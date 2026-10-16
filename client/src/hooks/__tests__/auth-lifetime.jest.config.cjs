@@ -7,6 +7,7 @@ module.exports = {
   rootDir: path.resolve(__dirname, '../../..'),
   testMatch: ['<rootDir>/src/hooks/__tests__/AuthContext.lifetime.spec.tsx'],
   testEnvironment: 'jsdom',
+  setupFilesAfterEnv: ['<rootDir>/test/setupTests.js'],
   moduleNameMapper: {
     '^~/(.*)$': '<rootDir>/src/$1',
     '^librechat-data-provider$': '<rootDir>/../packages/data-provider/src/index.ts',
