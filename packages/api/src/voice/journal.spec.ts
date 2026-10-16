@@ -1,0 +1,109 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createVoiceJournal, voiceJournalBatch } from './journal';
+
+const owner = {
+  tenantId: 'tenant-1',
+  riverUserId: 'river-1',
+  leafUserId: 'leaf-1',
+  sessionId: 'session-1',
+};
+const sessionId = '12345678-1234-4234-8234-123456789abc';
+const conversationId = '906c17f1-c7ad-51d9-97ef-c1f40b9490d1';
+const event = {
+  event_id: 'ddac9758-395b-4235-94f2-e5f94fe2b564',
+  event: 'native.cancel_start',
+  timestamp: '2026-10-10T17:24:23.000Z',
+  elapsed_ms: 250,
+  engine_initiated: true,
+};
+
+it('reads actual appended log files after replacing the service instance', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'riverchat-voice-journal-'));
+  try {
+    await createVoiceJournal(root).append(owner, sessionId, conversationId, [event]);
+    await createVoiceJournal(root).append(owner, sessionId, conversationId, [
+      { ...event, event_id: '5db17c62-05ec-47c9-afef-6491a7b54e13', event: 'answer.completed' },
+    ]);
+    const rows = await createVoiceJournal(root).read(owner, sessionId, 0);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].event).toEqual(event);
+    expect(rows[0].conversation_id).toBe(conversationId);
+    expect(Number.isFinite(Date.parse(rows[0].received_at))).toBe(true);
+    expect(await createVoiceJournal(root).read(owner, sessionId, 1)).toHaveLength(1);
+    await expect(
+      createVoiceJournal(root).read({ ...owner, riverUserId: 'other' }, sessionId, 0),
+    ).rejects.toThrow();
+    const file = join(root, 'not-a-directory');
+    await writeFile(file, 'occupied');
+    await expect(
+      createVoiceJournal(file).append(owner, sessionId, conversationId, [event]),
+    ).rejects.toThrow();
+    expect(await readFile(file, 'utf8')).toBe('occupied');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('preserves callback provenance without claiming an Engine cancellation cause', () => {
+  const { engine_initiated: _legacy, ...metadata } = event;
+  const callback = { ...metadata, bridge_callback_initiated: true };
+  const parsed = voiceJournalBatch.parse({
+    conversation_id: conversationId,
+    events: [callback, event],
+  });
+  expect(parsed.events[0]).toEqual(callback);
+  expect(parsed.events[0]).not.toHaveProperty('engine_initiated');
+  expect(parsed.events[1]).toEqual(event);
+  expect(
+    voiceJournalBatch.safeParse({
+      conversation_id: conversationId,
+      events: [{ ...callback, bridge_callback_initiated: 'turn.cancel' }],
+    }).success,
+  ).toBe(false);
+});
+
+it('rejects raw speech, missing timestamps, nonfinite times and oversized batches', () => {
+  expect(
+    voiceJournalBatch.safeParse({ conversation_id: conversationId, events: [event] }).success,
+  ).toBe(true);
+  for (const invalid of [
+    { ...event, text: 'Hello' },
+    { ...event, timestamp: undefined },
+    { ...event, elapsed_ms: NaN },
+    { ...event, elapsed_ms: -1 },
+  ])
+    expect(
+      voiceJournalBatch.safeParse({ conversation_id: conversationId, events: [invalid] }).success,
+    ).toBe(false);
+  expect(
+    voiceJournalBatch.safeParse({ conversation_id: conversationId, events: Array(33).fill(event) })
+      .success,
+  ).toBe(false);
+});
+
+it('preserves observed playback state and rejects invalid media measurements', () => {
+  const playback = {
+    ...event,
+    event: 'playback.playing',
+    audio_current_time: 1.25,
+    audio_ready_state: 4,
+    audio_paused: false,
+    sample_interval_ms: 16.7,
+  };
+  const result = voiceJournalBatch.parse({ conversation_id: conversationId, events: [playback] });
+  expect(result.events[0]).toEqual(playback);
+  for (const invalid of [
+    { ...playback, audio_current_time: NaN },
+    { ...playback, audio_current_time: -1 },
+    { ...playback, audio_ready_state: 5 },
+    { ...playback, audio_ready_state: 1.5 },
+    { ...playback, sample_interval_ms: -1 },
+    { ...playback, sample_interval_ms: NaN },
+  ]) {
+    expect(
+      voiceJournalBatch.safeParse({ conversation_id: conversationId, events: [invalid] }).success,
+    ).toBe(false);
+  }
+});

@@ -1,0 +1,1355 @@
+/* eslint-disable i18next/no-literal-string -- These labels belong to the controlled test harness. */
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { NaturalVoiceProvider, useNaturalVoice } from './Provider';
+import NaturalVoiceButton from './Button';
+import VoiceSettings from './Settings';
+import NaturalVoiceOption from './Option';
+import mockTranslations from '~/locales/en/translation.json';
+import {
+  acknowledgeNativeVoiceStart,
+  acknowledgeNativeVoiceAnswer,
+  forwardNativeVoice,
+  finishNativeVoice,
+} from './native';
+import { ContentTypes } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
+import type { Hooks } from '@leaf/voice-text-bridge';
+import { VoiceTurnError } from '@leaf/voice-text-bridge';
+import { useLayoutEffect } from 'react';
+import { RecoilRoot, useRecoilState } from 'recoil';
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
+import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import useChatFunctions from '~/hooks/Chat/useChatFunctions';
+import store from '~/store';
+import type { VoiceCaptionPorts } from './transcription';
+
+let mockConversation = {
+  conversationId: '11111111-1111-4111-8111-111111111111',
+  agent_id: 'agent',
+  model: 'model',
+  endpoint: 'agents',
+};
+let mockBoundGroup = '764';
+let mockBoundError = false;
+let mockBoundFetching = false;
+let mockIsSubmitting = false;
+let mockRealChat = false;
+let mockRecordingTest = false;
+let mockNativeRelease: (messages: TMessage[]) => void;
+const mockNativeSubmissions = jest.fn();
+
+function useMockNativeChat() {
+  const client = useQueryClient();
+  const [isSubmitting, setIsSubmitting] = useRecoilState(store.isSubmittingFamily(42));
+  const [submission, setSubmission] = useRecoilState(store.submissionByIndex(42));
+  const key = [QueryKeys.messages, mockConversation.conversationId];
+  const { data } = useQuery<TMessage[]>(key, { enabled: false });
+  const native = useChatFunctions({
+    index: 42,
+    isSubmitting,
+    conversation: {
+      ...mockConversation,
+      endpoint: EModelEndpoint.agents,
+      title: null,
+      createdAt: '2026-10-11T00:00:00.000Z',
+      updatedAt: '2026-10-11T00:00:00.000Z',
+    },
+    latestMessage: data?.at(-1) ?? null,
+    getMessages: (id) => client.getQueryData([QueryKeys.messages, id]),
+    setMessages: (messages) => client.setQueryData(key, messages),
+    setSubmission,
+  });
+  mockNativeRelease = (messages) => {
+    client.setQueryData(key, messages);
+    setIsSubmitting(false);
+  };
+  useLayoutEffect(() => {
+    if (submission) mockNativeSubmissions(submission);
+  }, [submission]);
+  return {
+    ...native,
+    conversation: mockConversation,
+    setConversation: mockSetConversation,
+    isSubmitting,
+  };
+}
+const mockNativeChat = useMockNativeChat;
+const mockAbortStream = jest.fn();
+const mockAsk = jest.fn();
+const mockNavigate = jest.fn();
+const mockSetConversation = jest.fn();
+const mockBootstrap = jest.fn();
+const mockArmBootstrap = jest.fn();
+const mockConsumeBootstrap = jest.fn(() => false);
+const mockCreate = jest.fn();
+const mockHoldRoomRefresh = jest.fn(
+  (_queryClient: object, _accountId: string, _conversationId: string) => jest.fn(),
+);
+const mockJoin = jest.fn();
+const mockClose = jest.fn();
+const mockConnect = jest.fn();
+const mockReady = jest.fn();
+const mockMicrophone = jest.fn();
+const mockDispose = jest.fn();
+let mockHooks: Hooks;
+let mockCaptionPorts: VoiceCaptionPorts;
+let mockRecordingFile: File | undefined;
+const mockBridge = {
+  accept: jest.fn().mockResolvedValue(undefined),
+  delta: jest.fn().mockResolvedValue(undefined),
+  complete: jest.fn().mockResolvedValue(undefined),
+  fail: jest.fn().mockResolvedValue(undefined),
+  reject: jest.fn().mockResolvedValue(undefined),
+};
+jest.mock('./mode', () => ({
+  isVoiceRecordingTestConversation: (conversationId?: string) =>
+    mockRecordingTest && conversationId === mockConversation.conversationId,
+}));
+jest.mock('~/hooks', () => ({
+  useAuthContext: () => ({ user: null }),
+  useLocalize: () =>
+    jest
+      .requireActual<typeof import('react')>('react')
+      .useCallback(
+        (key: keyof typeof mockTranslations, options?: Record<string, string>) =>
+          Object.entries(options ?? {}).reduce(
+            (value, [name, replacement]) => value.replaceAll(`{{${name}}}`, replacement),
+            mockTranslations[key],
+          ),
+        [],
+      ),
+}));
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => mockNavigate,
+}));
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { id: 'user', provider: 'leaf' } }),
+}));
+jest.mock('~/Providers/ChatContext', () => ({
+  useChatContext: () =>
+    mockRealChat
+      ? mockNativeChat()
+      : {
+          conversation: mockConversation,
+          setConversation: mockSetConversation,
+          ask: mockAsk,
+          isSubmitting: mockIsSubmitting,
+          submissionReady: !mockIsSubmitting,
+          canSubmit: () => !mockIsSubmitting,
+        },
+}));
+jest.mock('~/data-provider/SSE/mutations', () => ({
+  abortStream: (...args: unknown[]) => mockAbortStream(...args),
+}));
+jest.mock('./bootstrap', () => ({
+  bootstrapVoiceConversation: (...args: unknown[]) => mockBootstrap(...args),
+  armVoiceBootstrap: (...args: unknown[]) => mockArmBootstrap(...args),
+  consumeVoiceBootstrap: () => mockConsumeBootstrap(),
+  pendingVoiceBootstrap: () => undefined,
+  clearVoiceBootstrap: jest.fn(),
+}));
+jest.mock('~/data-provider/Leaf/provider', () => ({
+  useOptionalLeafLifecycle: () => ({
+    context: {
+      locked: false,
+      data: {
+        accountId: 'user',
+        room: null,
+        cacheMaxAgeMs: 3600000,
+        sessionExpiresAt: new Date(Date.now() + 3600000).toISOString(),
+        groups: [
+          {
+            groupId: mockBoundGroup,
+            name: 'Group',
+            roles: [],
+            state: 'FRESH',
+            lastError: null,
+            snapshot: {
+              version: '1',
+              payloadHash: 'fixture',
+              capturedAt: new Date().toISOString(),
+              payload: '{}',
+            },
+          },
+        ],
+      },
+    },
+  }),
+}));
+jest.mock('~/data-provider/Leaf/hooks', () => ({
+  holdLeafConversationRoomRefresh: (
+    queryClient: object,
+    accountId: string,
+    conversationId: string,
+  ) => mockHoldRoomRefresh(queryClient, accountId, conversationId),
+  useLeafConversationRoom: () => ({
+    data: { type: 'single', groupIds: [mockBoundGroup], state: 'READY' },
+    error: mockBoundError,
+    isLoading: false,
+    isFetching: mockBoundFetching,
+  }),
+}));
+jest.mock('~/data-provider/Leaf/requestRoom', () => ({
+  getLeafRequestRoom: () => ({ type: 'single', groupIds: [mockBoundGroup] }),
+}));
+jest.mock('@tanstack/react-query', () => ({
+  ...jest.requireActual('@tanstack/react-query'),
+  useQueryClient: () =>
+    mockRealChat ? jest.requireActual('@tanstack/react-query').useQueryClient() : {},
+}));
+jest.mock('~/hooks/Files/useSetFilesToDelete', () => () => jest.fn());
+jest.mock('~/hooks/Conversations/useGetSender', () => () => () => 'Assistant');
+jest.mock('~/hooks/Input/useUserKey', () => () => ({ getExpiry: () => undefined }));
+jest.mock('./api', () => ({
+  createVoiceApi: () => ({ create: mockCreate, join: mockJoin, close: mockClose }),
+}));
+jest.mock('./room', () => ({
+  createVoiceRoom: (
+    _audio: HTMLAudioElement,
+    hooks: Hooks,
+    _timeout: number,
+    _make: object,
+    _failure: object,
+    captions: VoiceCaptionPorts,
+    recordingFile?: File,
+  ) => {
+    mockHooks = hooks;
+    mockCaptionPorts = captions;
+    mockRecordingFile = recordingFile;
+    return {
+      ports: {
+        connect: mockConnect,
+        ready: mockReady,
+        startMicrophone: mockMicrophone,
+        disposeMedia: mockDispose,
+      },
+      getBridge: () => mockBridge,
+    };
+  },
+}));
+
+function Controls() {
+  const voice = useNaturalVoice();
+  return (
+    <>
+      <NaturalVoiceButton />
+      <button onClick={voice?.toggle}>Toggle</button>
+      <button onClick={() => voice?.setNativeBusy(true)}>Native busy</button>
+      <output>{voice?.active ? 'Waveform mode' : 'Microphone mode'}</output>
+      {mockRecordingTest && <output>{voice?.status}</output>}
+    </>
+  );
+}
+beforeEach(() => {
+  mockRecordingFile = undefined;
+  mockRecordingTest = false;
+  mockRealChat = false;
+  mockNativeSubmissions.mockReset();
+  jest.clearAllMocks();
+  mockBoundGroup = '764';
+  mockBoundError = false;
+  mockBoundFetching = false;
+  mockIsSubmitting = false;
+  mockAsk.mockReset();
+  mockAbortStream.mockReset();
+  mockConsumeBootstrap.mockReturnValue(false);
+  mockConversation.conversationId = '11111111-1111-4111-8111-111111111111';
+  mockConversation.endpoint = 'agents';
+  mockConversation.agent_id = 'agent';
+  mockCreate.mockImplementation(async (context) => ({
+    sessionId: 'session',
+    contextRef: context.conversationId,
+    expiresAt: Date.now() + 60000,
+  }));
+  mockJoin.mockImplementation(async () => ({
+    sessionId: 'session',
+    contextRef: mockConversation.conversationId,
+    serverUrl: 'wss://test.invalid',
+    token: 'fixture',
+  }));
+  for (const operation of [mockClose, mockConnect, mockReady, mockMicrophone, mockDispose])
+    operation.mockResolvedValue(undefined);
+});
+describe('long-answer recording selection', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+  it('keeps recording controls out of the composer layout while retaining the chat input', () => {
+    mockRecordingTest = true;
+    render(
+      <NaturalVoiceProvider index={36}>
+        <textarea aria-label="Message input" />
+      </NaturalVoiceProvider>,
+    );
+    const controls = screen.getByText(/Internal voice test/).parentElement;
+    expect(controls).toHaveClass('absolute', 'bottom-full', 'overflow-auto');
+    expect(screen.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+  });
+  it('does not expose internal recording controls in ordinary microphone mode', () => {
+    render(
+      <NaturalVoiceProvider index={36}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    expect(screen.queryByText(/Internal voice test/)).toBeNull();
+  });
+  it('uses a user-selected synthetic fixture without starting a call, then passes it to the existing room', async () => {
+    mockRecordingTest = true;
+    const file = new File(['test audio'], 'voice-long-sequence.wav', { type: 'audio/wav' });
+    render(
+      <NaturalVoiceProvider index={36}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    fireEvent.change(screen.getByLabelText(/Internal voice test/), {
+      target: { files: [file] },
+    });
+    await screen.findByText('voice-long-sequence.wav');
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mockMicrophone).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+    expect(mockRecordingFile?.name).toBe('voice-long-sequence.wav');
+    expect(mockRecordingFile?.size).toBe(file.size);
+  });
+  it.each([
+    new File(['not audio'], 'response.html', { type: 'text/html' }),
+    new File([], 'empty.wav', { type: 'audio/wav' }),
+  ])('rejects an invalid recording file', async (file) => {
+    mockRecordingTest = true;
+    render(
+      <NaturalVoiceProvider index={36}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    fireEvent.change(screen.getByLabelText(/Internal voice test/), {
+      target: { files: [file] },
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Voice failed/);
+    expect(screen.queryByText(file.name)).toBeNull();
+    fireEvent.click(screen.getByText('Toggle'));
+    await screen.findByText(mockTranslations.com_ui_voice_recording_required);
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+});
+it('does not open a room or physical microphone when recording mode has no selected file', async () => {
+  mockRecordingTest = true;
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByText(mockTranslations.com_ui_voice_recording_required)).toBeVisible(),
+  );
+  expect(mockCreate).not.toHaveBeenCalled();
+  expect(mockConnect).not.toHaveBeenCalled();
+  expect(mockMicrophone).not.toHaveBeenCalled();
+  expect(screen.getByText('Microphone mode')).toBeVisible();
+});
+it('uses the saved conversation Group instead of the unrelated account selection', async () => {
+  mockBoundGroup = '765';
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  expect(mockCreate.mock.calls[0][0].groupId).toBe('765');
+});
+it('keeps an active voice session during a background Group refetch', async () => {
+  const view = render(
+    <NaturalVoiceProvider index={37}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+
+  mockBoundFetching = true;
+  view.rerender(
+    <NaturalVoiceProvider index={37}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+
+  expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  expect(mockClose).not.toHaveBeenCalled();
+});
+it('closes an active voice session when the Group access recheck fails', async () => {
+  const view = render(
+    <NaturalVoiceProvider index={39}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+
+  mockBoundError = true;
+  view.rerender(
+    <NaturalVoiceProvider index={39}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+});
+it('blocks a failed saved-room read without substituting the account selection', () => {
+  mockBoundError = true;
+  render(
+    <NaturalVoiceProvider index={36}>
+      <NaturalVoiceOption />
+    </NaturalVoiceProvider>,
+  );
+  expect(screen.getByRole('switch')).toBeDisabled();
+  expect(screen.getByText(mockTranslations.com_ui_voice_requires_group)).toBeVisible();
+  expect(mockCreate).not.toHaveBeenCalled();
+});
+it('offers new-chat bootstrap without opening capture before the user clicks', () => {
+  mockConversation.conversationId = 'new';
+  render(
+    <NaturalVoiceProvider index={36}>
+      <NaturalVoiceOption />
+    </NaturalVoiceProvider>,
+  );
+  expect(screen.getByRole('switch')).toBeEnabled();
+  expect(mockCreate).not.toHaveBeenCalled();
+  expect(mockMicrophone).not.toHaveBeenCalled();
+});
+it('persists a new chat on explicit click before routing, without opening the microphone yet', async () => {
+  mockConversation.conversationId = 'new';
+  mockBootstrap.mockResolvedValue({
+    conversationId: '22222222-2222-4222-8222-222222222222',
+    agent_id: 'agent',
+    model: 'model',
+    endpoint: 'agents',
+  });
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(mockNavigate).toHaveBeenCalledWith('/c/22222222-2222-4222-8222-222222222222'),
+  );
+  expect(mockSetConversation).toHaveBeenCalled();
+  expect(mockArmBootstrap).toHaveBeenCalledWith(
+    'user',
+    '764',
+    '22222222-2222-4222-8222-222222222222',
+    'agent',
+    'model',
+    'agents',
+  );
+  expect(mockMicrophone).not.toHaveBeenCalled();
+});
+it('bootstraps the configured OpenAI model without inventing an Agent', async () => {
+  mockConversation.conversationId = 'new';
+  mockConversation.endpoint = 'openAI';
+  mockConversation.agent_id = '';
+  mockBootstrap.mockResolvedValue({
+    conversationId: '44444444-4444-4444-8444-444444444444',
+    model: 'model',
+    endpoint: 'openAI',
+  });
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
+  expect(mockBootstrap).toHaveBeenCalledWith(
+    'openAI',
+    undefined,
+    'model',
+    '764',
+    expect.any(AbortSignal),
+  );
+  expect(mockArmBootstrap).toHaveBeenCalledWith(
+    'user',
+    '764',
+    '44444444-4444-4444-8444-444444444444',
+    null,
+    'model',
+    'openAI',
+  );
+  expect(mockMicrophone).not.toHaveBeenCalled();
+});
+it('ignores a late bootstrap response after the selected Group changes', async () => {
+  mockConversation.conversationId = 'new';
+  let resolve: (value: unknown) => void = () => {};
+  mockBootstrap.mockImplementation(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  const view = render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockBootstrap).toHaveBeenCalledTimes(1));
+  mockBoundGroup = '765';
+  view.rerender(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  await act(async () => {
+    resolve({
+      conversationId: '33333333-3333-4333-8333-333333333333',
+      agent_id: 'agent',
+      model: 'model',
+      endpoint: 'agents',
+    });
+  });
+  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(mockMicrophone).not.toHaveBeenCalled();
+});
+it('explains why native capture blocks natural voice rather than reporting disconnection', () => {
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+      <NaturalVoiceOption />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Native busy'));
+  expect(screen.getByRole('switch')).toBeDisabled();
+  expect(screen.getByText(mockTranslations.com_ui_voice_native_busy)).toBeVisible();
+  expect(mockCreate).not.toHaveBeenCalled();
+});
+it('returns to the original microphone when End closes the voice session', async () => {
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+      <NaturalVoiceOption />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  const end = screen.getByRole('button', { name: 'End voice conversation' });
+  const toggle = screen.getByRole('switch', { name: 'Natural Voice Conversation' });
+  expect(toggle).toHaveAttribute('aria-checked', 'true');
+  expect(end).toHaveAttribute('aria-pressed', 'true');
+  expect(end).toHaveClass('bg-status-success-strong', 'text-text-on-status');
+  expect(end).not.toHaveClass('motion-safe:animate-pulse');
+  fireEvent.click(end);
+  await waitFor(() => {
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Microphone mode')).toBeVisible();
+  });
+  expect(
+    screen.queryByRole('button', { name: 'Start voice conversation' }),
+  ).not.toBeInTheDocument();
+});
+
+it.each(['server', 'media'])(
+  'keeps the switch Off after %s cleanup fails and never starts a second capture',
+  async (failure) => {
+    render(
+      <NaturalVoiceProvider index={41}>
+        <Controls />
+        <NaturalVoiceOption />
+      </NaturalVoiceProvider>,
+    );
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() => expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true'));
+    if (failure === 'server') mockClose.mockRejectedValue(new Error('close failed'));
+    else mockDispose.mockRejectedValue(new Error('dispose failed'));
+    fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      mockTranslations.com_ui_voice_cleanup_failed,
+    );
+    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    expect(
+      screen.getByText(failure === 'server' ? 'Microphone mode' : 'Waveform mode'),
+    ).toBeVisible();
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() =>
+      expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false'),
+    );
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockMicrophone).toHaveBeenCalledTimes(1);
+  },
+);
+it('connects sibling Settings to the sole primary owner and removes it when ChatForm unmounts', async () => {
+  const tree = (withChat: boolean) => (
+    <>
+      <aside>
+        <VoiceSettings />
+      </aside>
+      {withChat && (
+        <main>
+          <NaturalVoiceProvider index={0}>
+            <Controls />
+          </NaturalVoiceProvider>
+        </main>
+      )}
+    </>
+  );
+  const view = render(tree(true));
+  const control = screen.getByRole('switch', { name: 'Natural Voice Conversation' });
+  expect(control).toBeEnabled();
+  expect(control).toHaveAttribute('aria-checked', 'false');
+  fireEvent.click(control);
+  await waitFor(() => expect(control).toHaveAttribute('aria-checked', 'true'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  fireEvent.click(control);
+  await waitFor(() => expect(control).toHaveAttribute('aria-checked', 'false'));
+  expect(mockClose).toHaveBeenCalledWith('session');
+  view.rerender(tree(false));
+  expect(control).toBeDisabled();
+  expect(control).toHaveAttribute('aria-checked', 'false');
+  fireEvent.click(control);
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+});
+it('does not auto-start and uses one explicitly started session until End', async () => {
+  render(
+    <NaturalVoiceProvider index={31}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  expect(mockCreate).not.toHaveBeenCalled();
+  expect(screen.getByText('Microphone mode')).toBeVisible();
+  fireEvent.click(screen.getByText('Toggle'));
+  expect(screen.getByText('Waveform mode')).toBeVisible();
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  expect(mockMicrophone).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(screen.getByText('Microphone mode')).toBeVisible());
+  expect(mockClose).toHaveBeenCalledWith('session');
+});
+it('announces connecting, listening, speaking, and ending without changing the chat layout', async () => {
+  let finishClose!: () => void;
+  mockClose.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishClose = resolve;
+      }),
+  );
+  const { container } = render(
+    <NaturalVoiceProvider index={43}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+  expect(mockCreate.mock.calls[0][0]).toEqual(
+    expect.objectContaining({ conversationId: mockConversation.conversationId }),
+  );
+  await expect(mockCreate.mock.results[0].value).resolves.toEqual(
+    expect.objectContaining({ contextRef: mockConversation.conversationId }),
+  );
+  await waitFor(() => expect(mockJoin).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(mockConnect).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(mockReady).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+  const listeningStatus = await screen.findByText('Listening', { selector: 'p[role="status"]' });
+  expect(listeningStatus).toHaveAttribute('aria-live', 'polite');
+  expect(listeningStatus).toHaveAttribute('aria-atomic', 'true');
+  expect(container).not.toContainElement(listeningStatus);
+  const audio = container.querySelector('audio');
+  expect(audio).not.toBeNull();
+  fireEvent(audio!, new Event('playing'));
+  expect(screen.getByText('Speaking', { selector: 'p[role="status"]' })).toBeVisible();
+  fireEvent(audio!, new Event('ended'));
+  expect(screen.getByText('Listening', { selector: 'p[role="status"]' })).toBeVisible();
+
+  fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
+  expect(screen.getByText('Ending', { selector: 'p[role="status"]' })).toBeVisible();
+  await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
+  await act(async () => finishClose());
+  await waitFor(() =>
+    expect(
+      screen.queryByText(/^(Listening|Speaking|Ending)$/, { selector: 'p[role="status"]' }),
+    ).not.toBeInTheDocument(),
+  );
+});
+it('lets the user end while the voice connection is still pending', async () => {
+  let finishConnection!: () => void;
+  let finishClose!: () => void;
+  mockConnect.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishConnection = resolve;
+      }),
+  );
+  mockClose.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishClose = resolve;
+      }),
+  );
+  render(
+    <NaturalVoiceProvider index={44}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  expect(screen.getByText('Connecting', { selector: 'p[role="status"]' })).toBeVisible();
+  await waitFor(() => expect(mockConnect).toHaveBeenCalledTimes(1));
+  const end = screen.getByRole('button', { name: 'End voice conversation' });
+  expect(end).toBeEnabled();
+  expect(end).toHaveAttribute('title', 'Connecting');
+  fireEvent.click(end);
+  expect(screen.getByText('Ending', { selector: 'p[role="status"]' })).toBeVisible();
+  expect(end).toBeDisabled();
+
+  await act(async () => finishConnection());
+  await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  await act(async () => finishClose());
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('button', { name: 'End voice conversation' }),
+    ).not.toBeInTheDocument(),
+  );
+});
+it('closes the owned session when the chat changes without auto-starting another', async () => {
+  const view = render(
+    <NaturalVoiceProvider index={32}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  mockConversation = {
+    ...mockConversation,
+    conversationId: '22222222-2222-4222-8222-222222222222',
+  };
+  view.rerender(
+    <NaturalVoiceProvider index={32}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+});
+it('refuses to start while the original recorder owns capture', () => {
+  render(
+    <NaturalVoiceProvider index={33}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Native busy'));
+  fireEvent.click(screen.getByText('Toggle'));
+  expect(mockCreate).not.toHaveBeenCalled();
+  expect(mockMicrophone).not.toHaveBeenCalled();
+});
+it('shows admission failure without opening the microphone', async () => {
+  mockCreate.mockRejectedValue(new Error('denied'));
+  const { container } = render(
+    <NaturalVoiceProvider index={34}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  const failure = await screen.findByRole('alert');
+  expect(failure).toHaveTextContent(mockTranslations.com_ui_voice_failed);
+  expect(failure.parentElement).toHaveClass('fixed', 'top-4');
+  expect(failure.parentElement?.parentElement).toBe(document.body);
+  expect(container).not.toContainElement(failure);
+  fireEvent.click(
+    screen.getByRole('button', { name: mockTranslations.com_ui_voice_notification_dismiss }),
+  );
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(mockMicrophone).not.toHaveBeenCalled();
+});
+it('keeps the failure notification visible for fifteen seconds', async () => {
+  mockCreate.mockRejectedValue(new Error('VOICE_SESSION_NOT_READY'));
+  render(
+    <NaturalVoiceProvider index={39}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  jest.useFakeTimers();
+  try {
+    await act(async () => fireEvent.click(screen.getByText('Toggle')));
+    expect(screen.getByRole('alert')).toBeVisible();
+    act(() => jest.advanceTimersByTime(14999));
+    expect(screen.getByRole('alert')).toBeVisible();
+    act(() => jest.advanceTimersByTime(1));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+it('shows and logs a sanitized bridge error before closing the session', async () => {
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  render(
+    <NaturalVoiceProvider index={38}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+
+  act(() => mockHooks.onError(new Error('VOICE_TRANSPORT_FAILED')));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_failed);
+  expect(errorLog).toHaveBeenCalledWith(
+    '[NaturalVoice] Voice failed',
+    expect.stringContaining('"error_code":"VOICE_TRANSPORT_FAILED"'),
+  );
+  await waitFor(() => {
+    expect(mockClose).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole('button', { name: 'End voice conversation' }),
+    ).not.toBeInTheDocument();
+  });
+  expect(screen.getByText('Microphone mode')).toBeVisible();
+  errorLog.mockRestore();
+});
+it.each(['TERMINAL_TURN_REJECTED', 'VOICE_NATIVE_CANCELLATION_FAILED'])(
+  'announces identified %s outside the controls menu and keeps the call active',
+  async (code) => {
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { container } = render(
+      <NaturalVoiceProvider index={45}>
+        <Controls />
+        <NaturalVoiceOption />
+      </NaturalVoiceProvider>,
+    );
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() =>
+      expect(screen.getByText('Listening', { selector: 'p[role="status"]' })).toBeVisible(),
+    );
+
+    act(() => mockHooks.onError(new VoiceTurnError(code, 'turn-1', 'ref-1')));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Voice failed');
+    expect(alert.parentElement?.parentElement).toBe(document.body);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'title',
+      'Listening',
+    );
+    expect(screen.getByRole('switch', { name: 'Natural Voice Conversation' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(mockClose).not.toHaveBeenCalled();
+    errorLog.mockRestore();
+  },
+);
+it('closes the session for a VoiceTurnError without a request identity', async () => {
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  render(
+    <NaturalVoiceProvider index={46}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+
+  act(() => mockHooks.onError(new VoiceTurnError('TERMINAL_TURN_REJECTED', '')));
+
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+});
+it.each(['bridge-terminal', 'native-cancel-failed', 'native-refusal', 'cancelled'])(
+  'keeps the existing session after four %s failures and delivers the next turn',
+  async (kind) => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const index = 40;
+    const conversationId = mockConversation.conversationId;
+    render(
+      <NaturalVoiceProvider index={index}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'End voice conversation' })).toBeVisible(),
+    );
+    for (let i = 0; i < 4; i++) {
+      if (kind === 'native-refusal') {
+        mockAsk.mockReturnValueOnce(false);
+        await act(async () => {
+          await mockHooks.onTurn({
+            contract_version: '1',
+            type: 'turn.request',
+            voice_session_id: 'session',
+            request_id: `refused-${i}`,
+            platform_context_ref: conversationId,
+            text: 'refused question',
+          });
+        });
+        expect(mockBridge.reject).toHaveBeenCalledWith(`refused-${i}`, 'PLATFORM_ERROR');
+      } else if (kind === 'cancelled') {
+        await waitFor(() =>
+          expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+            'aria-pressed',
+            'true',
+          ),
+        );
+        act(() =>
+          mockHooks.onError(new VoiceTurnError('VOICE_TURN_CANCELLED', `old-${i}`, `ref-${i}`)),
+        );
+        expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+          'aria-pressed',
+          'true',
+        );
+      } else if (kind === 'native-cancel-failed') {
+        act(() =>
+          mockHooks.onError(
+            new VoiceTurnError('VOICE_NATIVE_CANCELLATION_FAILED', `old-${i}`, `ref-${i}`),
+          ),
+        );
+      } else {
+        act(() =>
+          mockHooks.onError(new VoiceTurnError('TERMINAL_TURN_REJECTED', `old-${i}`, `ref-${i}`)),
+        );
+      }
+    }
+    expect(mockClose).not.toHaveBeenCalled();
+    expect(mockDispose).not.toHaveBeenCalled();
+    expect(mockConnect).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Waveform mode')).toBeVisible();
+    await act(async () => {
+      await mockHooks.onTurn({
+        contract_version: '1',
+        type: 'turn.request',
+        voice_session_id: 'session',
+        request_id: 'next',
+        platform_context_ref: conversationId,
+        text: 'next question',
+      });
+      acknowledgeNativeVoiceStart(index, conversationId, 'next', 125);
+      acknowledgeNativeVoiceAnswer(index, conversationId, 'next', 125, [
+        { responseMessageId: 'next-response', partIndex: 0 },
+      ]);
+      const response: TMessage = {
+        messageId: 'next-response',
+        conversationId,
+        parentMessageId: 'next',
+        sender: 'Assistant',
+        isCreatedByUser: false,
+        text: 'next answer',
+        content: [{ type: ContentTypes.TEXT, text: 'next answer', phase: 'final_answer' }],
+      };
+      forwardNativeVoice(index, conversationId, 125, () => [response]);
+      finishNativeVoice(index, conversationId, 125, response, true);
+    });
+    await waitFor(() => expect(mockBridge.complete).toHaveBeenCalledWith('next'));
+    expect(mockClose).not.toHaveBeenCalled();
+    expect(mockMicrophone).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+  },
+);
+it('waits for the old abort response before handing off one replacement without reconnecting', async () => {
+  const index = 42;
+  const conversationId = mockConversation.conversationId;
+  mockAsk.mockImplementation(() => (mockIsSubmitting ? false : undefined));
+  let release!: () => void;
+  mockAbortStream.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve({ success: true });
+      }),
+  );
+  const tree = () => (
+    <NaturalVoiceProvider index={index}>
+      <Controls />
+    </NaturalVoiceProvider>
+  );
+  const view = render(tree());
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  const first = {
+    contract_version: '1' as const,
+    type: 'turn.request' as const,
+    voice_session_id: 'session',
+    request_id: 'old',
+    platform_context_ref: conversationId,
+    text: 'first question',
+  };
+  await act(async () => {
+    await mockHooks.onTurn(first);
+    acknowledgeNativeVoiceStart(index, conversationId, 'old', 123);
+  });
+  mockIsSubmitting = true;
+  view.rerender(tree());
+  let cancelling!: Promise<void>;
+  let nextTurn!: Promise<void>;
+  await act(async () => {
+    cancelling = mockHooks.onCancel('old');
+    nextTurn = mockHooks.onTurn({ ...first, request_id: 'next', text: 'next full question' });
+    await Promise.resolve();
+  });
+  expect(mockAsk).toHaveBeenCalledTimes(1);
+  expect(mockBridge.reject).not.toHaveBeenCalled();
+  await act(async () => {
+    release();
+    await cancelling;
+    await nextTurn;
+  });
+  mockIsSubmitting = false;
+  view.rerender(tree());
+  expect(mockAsk).toHaveBeenCalledTimes(2);
+  expect(mockAsk.mock.calls[1][0].text).toBe('next full question');
+  const response: TMessage = {
+    messageId: 'next-response',
+    conversationId,
+    parentMessageId: 'next',
+    sender: 'Assistant',
+    text: 'next answer',
+    isCreatedByUser: false,
+    content: [{ type: ContentTypes.TEXT, text: 'next answer', phase: 'final_answer' }],
+  };
+  await act(async () => {
+    acknowledgeNativeVoiceStart(index, conversationId, 'next', 124);
+    acknowledgeNativeVoiceAnswer(index, conversationId, 'next', 124, [
+      { responseMessageId: 'next-response', partIndex: 0 },
+    ]);
+    finishNativeVoice(index, conversationId, 124, response, true);
+  });
+  await waitFor(() => expect(mockBridge.complete).toHaveBeenCalledWith('next'));
+  expect(mockAbortStream).toHaveBeenCalledTimes(1);
+  expect(mockAbortStream).toHaveBeenCalledWith({ conversationId, generationCreatedAt: 123 });
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+  expect(mockConnect).toHaveBeenCalledTimes(1);
+  expect(mockMicrophone).toHaveBeenCalledTimes(1);
+  expect(mockClose).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+});
+
+it.each(['unloaded', 'revalidating', 'off'])(
+  'preserves a real native submission until history is ready (%s), without sending after Off',
+  async (mode) => {
+    mockRealChat = true;
+    const conversationId = mockConversation.conversationId;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = [QueryKeys.messages, conversationId];
+    if (mode === 'revalidating') {
+      client.setQueryData(key, []);
+      client
+        .getQueryCache()
+        .find(key)!
+        .setState({
+          isInvalidated: true,
+          fetchStatus: 'fetching',
+          dataUpdatedAt: Date.now() - 6000,
+        });
+    }
+    const view = render(
+      <RecoilRoot>
+        <QueryClientProvider client={client}>
+          <NaturalVoiceProvider index={42}>
+            <Controls />
+          </NaturalVoiceProvider>
+        </QueryClientProvider>
+      </RecoilRoot>,
+    );
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+    await act(async () =>
+      mockHooks.onTurn({
+        contract_version: '1',
+        type: 'turn.request',
+        voice_session_id: 'session',
+        request_id: 'history-wait',
+        platform_context_ref: conversationId,
+        text: 'the full spoken question',
+      }),
+    );
+    expect(mockNativeSubmissions).not.toHaveBeenCalled();
+    expect(mockBridge.reject).not.toHaveBeenCalled();
+    if (mode === 'off') {
+      fireEvent.click(screen.getByText('Toggle'));
+      await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+    }
+    await act(async () => {
+      client.setQueryData(key, []);
+      client.getQueryCache().find(key)!.setState({ fetchStatus: 'idle' });
+    });
+    if (mode === 'off') {
+      expect(mockNativeSubmissions).not.toHaveBeenCalled();
+      expect(mockAbortStream).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(mockNativeSubmissions).toHaveBeenCalledTimes(1));
+      expect(mockNativeSubmissions.mock.calls[0][0].clientRequestId).toBe('history-wait');
+      await act(async () => acknowledgeNativeVoiceStart(42, conversationId, 'history-wait', 125));
+      fireEvent.click(screen.getByText('Toggle'));
+      await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+    }
+    view.unmount();
+    client.clear();
+  },
+);
+
+it('uses real native ask, Recoil and history events to hand off a fast cancellation exactly once', async () => {
+  mockRealChat = true;
+  const index = 42;
+  const conversationId = mockConversation.conversationId;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData([QueryKeys.messages, conversationId], []);
+  let releaseAbort!: () => void;
+  mockAbortStream.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseAbort = () => resolve({ success: true });
+      }),
+  );
+  const view = render(
+    <RecoilRoot>
+      <QueryClientProvider client={client}>
+        <NaturalVoiceProvider index={index}>
+          <Controls />
+        </NaturalVoiceProvider>
+      </QueryClientProvider>
+    </RecoilRoot>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  const first = {
+    contract_version: '1' as const,
+    type: 'turn.request' as const,
+    voice_session_id: 'session',
+    request_id: 'real-old',
+    platform_context_ref: conversationId,
+    text: 'first complete question',
+  };
+  let cancellation!: Promise<void>;
+  let nextTurn!: Promise<void>;
+  await act(async () => {
+    await mockHooks.onTurn(first);
+    mockCaptionPorts.update({
+      role: 'user',
+      segmentId: 'busy-user',
+      text: 'heard while the previous request is busy',
+      final: false,
+    });
+    cancellation = mockHooks.onCancel(first.request_id);
+    nextTurn = mockHooks.onTurn({
+      ...first,
+      request_id: 'real-next',
+      text: 'Hello, can you hear me?',
+    });
+    await Promise.resolve();
+  });
+  expect(mockNativeSubmissions).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('Heard: heard while the previous request is busy')).toBeVisible();
+  expect(mockBridge.reject).not.toHaveBeenCalled();
+  await act(async () => acknowledgeNativeVoiceStart(index, conversationId, first.request_id, 123));
+  expect(mockAbortStream).toHaveBeenCalledWith({ conversationId, generationCreatedAt: 123 });
+  const preliminary = client.getQueryData<TMessage[]>([QueryKeys.messages, conversationId])!;
+  await act(async () => mockNativeRelease(preliminary));
+  expect(mockNativeSubmissions).toHaveBeenCalledTimes(1);
+  const finalized = preliminary.map((message) =>
+    message.isCreatedByUser
+      ? message
+      : {
+          ...message,
+          messageId: message.messageId.replace(/_+$/, ''),
+          createdAt: new Date().toISOString(),
+        },
+  );
+  await act(async () => client.setQueryData([QueryKeys.messages, conversationId], finalized));
+  expect(mockNativeSubmissions).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    releaseAbort();
+    await cancellation;
+    await nextTurn;
+  });
+  await waitFor(() => expect(mockNativeSubmissions).toHaveBeenCalledTimes(2));
+  const next = mockNativeSubmissions.mock.calls[1][0];
+  expect(next.clientRequestId).toBe('real-next');
+  expect(next.userMessage.text).toBe('Hello, can you hear me?');
+  expect(next.userMessage.parentMessageId).toBe(finalized.at(-1)!.messageId);
+  expect(mockAsk).not.toHaveBeenCalled();
+  const response: TMessage = {
+    ...next.initialResponse,
+    messageId: 'real-next-answer',
+    text: 'Yes, I can help.',
+    content: [{ type: ContentTypes.TEXT, phase: 'final_answer', text: 'Yes, I can help.' }],
+  };
+  await act(async () => {
+    acknowledgeNativeVoiceStart(index, conversationId, 'real-next', 124);
+    acknowledgeNativeVoiceAnswer(index, conversationId, 'real-next', 124, [
+      { responseMessageId: response.messageId, partIndex: 0 },
+    ]);
+    forwardNativeVoice(index, conversationId, 124, () => [response]);
+    finishNativeVoice(index, conversationId, 124, response, true);
+  });
+  await waitFor(() => expect(mockBridge.complete).toHaveBeenCalledWith('real-next'));
+  await act(async () => finishNativeVoice(index, conversationId, 123, response, true));
+  expect(mockNativeSubmissions).toHaveBeenCalledTimes(2);
+  expect(mockBridge.reject).not.toHaveBeenCalled();
+  expect(mockAbortStream).toHaveBeenCalledTimes(1);
+  expect(mockCreate).toHaveBeenCalledTimes(1);
+  expect(mockMicrophone).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+  view.unmount();
+  client.clear();
+});
+
+it('treats a mismatched answer epoch as a session binding fault through the real owner callback', async () => {
+  const index = 43;
+  const conversationId = mockConversation.conversationId;
+  render(
+    <NaturalVoiceProvider index={index}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  await act(async () => {
+    await mockHooks.onTurn({
+      contract_version: '1',
+      type: 'turn.request',
+      voice_session_id: 'session',
+      request_id: 'epoch-mismatch',
+      platform_context_ref: conversationId,
+      text: 'a complete spoken question',
+    });
+    acknowledgeNativeVoiceStart(index, conversationId, 'epoch-mismatch', 123);
+    acknowledgeNativeVoiceAnswer(index, conversationId, 'epoch-mismatch', 124, [
+      { responseMessageId: 'wrong-epoch-answer', partIndex: 0 },
+    ]);
+  });
+  await waitFor(() => expect(mockClose).toHaveBeenCalledTimes(1));
+  // Session cleanup disposes immediately and again after any late start settles.
+  // The real media port is idempotent; this mock records both calls.
+  expect(mockDispose).toHaveBeenCalledTimes(2);
+  expect(mockBridge.delta).not.toHaveBeenCalled();
+  expect(mockBridge.complete).not.toHaveBeenCalled();
+  expect(screen.getByText('Microphone mode')).toBeVisible();
+});
+
+it('connects transcript submission, exact native ack, live answer and completion through the owner', async () => {
+  const index = 35;
+  const conversationId = mockConversation.conversationId;
+  render(
+    <NaturalVoiceProvider index={index}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    ),
+  );
+  await mockHooks.onTurn({
+    contract_version: '1',
+    type: 'turn.request',
+    voice_session_id: 'session',
+    request_id: 'spoken-request',
+    platform_context_ref: conversationId,
+    text: 'spoken text',
+  });
+  expect(mockAsk).toHaveBeenCalledWith(
+    { text: 'spoken text', conversationId },
+    {
+      overrideClientRequestId: 'spoken-request',
+      overrideFiles: [],
+      overrideManualSkills: [],
+      overrideQuotes: [],
+    },
+  );
+  acknowledgeNativeVoiceStart(index, conversationId, 'spoken-request', 123);
+  acknowledgeNativeVoiceAnswer(index, conversationId, 'spoken-request', 123, [
+    { responseMessageId: 'response', partIndex: 0 },
+  ]);
+  const response: TMessage = {
+    messageId: 'response',
+    conversationId,
+    parentMessageId: 'spoken-request',
+    sender: 'Assistant',
+    isCreatedByUser: false,
+    text: 'answer',
+    content: [{ type: ContentTypes.TEXT, text: 'answer', phase: 'final_answer' }],
+  };
+  forwardNativeVoice(index, conversationId, 123, () => [response]);
+  finishNativeVoice(index, conversationId, 123, response, true);
+  await waitFor(() => expect(mockBridge.complete).toHaveBeenCalledWith('spoken-request'));
+  expect(mockBridge.delta).toHaveBeenCalledWith('spoken-request', 'answer');
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(screen.getByText('Microphone mode')).toBeVisible());
+});

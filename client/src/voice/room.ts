@@ -1,0 +1,342 @@
+import { Room, RoomEvent, Track } from 'livekit-client';
+import { VoiceTextBridge } from '@leaf/voice-text-bridge';
+import type { Hooks } from '@leaf/voice-text-bridge';
+import type { RemoteParticipant, TextStreamReader } from 'livekit-client';
+import type { SessionPorts } from './session';
+import { createVoiceMedia } from './media';
+import { createVoiceAudioLevelChannel } from './audioLevel';
+import type { VoiceFailurePhase } from './diagnostics';
+import { voiceFailureDetails } from './diagnostics';
+import { subscribeVoiceTranscriptions } from './transcription';
+import type { VoiceCaptionPorts } from './transcription';
+import { persistVoiceEvent } from './journal';
+import { createVoiceRecording } from './recording';
+import { createVoicePcmBenchmark } from './benchmark';
+
+/** One owned Room per explicit foreground session; no work occurs at construction. */
+export function createVoiceRoom(
+  audio: HTMLAudioElement,
+  hooks: Hooks,
+  timeoutMs: number,
+  makeRoom: () => Room = () => new Room(),
+  onFailure?: (phase: VoiceFailurePhase, error: Error) => void,
+  captions?: VoiceCaptionPorts,
+  recordingFile?: File,
+) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000)
+    throw new Error('VOICE_ROOM_TIMEOUT_INVALID');
+  let room: Room | undefined;
+  let bridge: VoiceTextBridge | undefined;
+  let media: ReturnType<typeof createVoiceMedia> | undefined;
+  let audioLevel: ReturnType<typeof createVoiceAudioLevelChannel> | undefined;
+  let activeSpeakersHandler:
+    ((speakers: Array<{ sid: string; audioLevel: number }>) => void) | undefined;
+  let closed = false;
+  let connectionSignal: AbortSignal | undefined;
+  let unsubscribeTranscriptions: (() => void) | undefined;
+  let identity: { voice_session_id: string; conversation_id: string } | undefined;
+  let began = 0;
+  let recording: ReturnType<typeof createVoiceRecording> | undefined;
+  let benchmark: ReturnType<typeof createVoicePcmBenchmark> | undefined;
+  let recordingDestination: MediaStreamAudioDestinationNode | undefined;
+  let openingStream:
+    { identity: string; reader: TextStreamReader; receive: () => void } | undefined;
+  const participantConnected = (participant: RemoteParticipant) => {
+    if (recordingFile) participantEvent('participant.connected', participant);
+    if (closed || connectionSignal?.aborted) return;
+    if (openingStream?.identity !== participant.identity) return;
+    const opening = openingStream;
+    openingStream = undefined;
+    opening.receive();
+  };
+  const participantDisconnected = (participant: RemoteParticipant) =>
+    participantEvent('participant.disconnected', participant);
+  const participantEvent = (event: string, participant: RemoteParticipant) => {
+    console.info(
+      '[NaturalVoice] Participant event',
+      JSON.stringify({
+        ...identity,
+        event,
+        timestamp: new Date().toISOString(),
+        participant_identity: participant.identity,
+        participant_kind: participant.kind,
+        is_agent: participant.isAgent,
+        connection_state: room?.state,
+      }),
+    );
+  };
+  const playbackEvents = [
+    'playing',
+    'pause',
+    'waiting',
+    'stalled',
+    'emptied',
+    'ended',
+    'error',
+  ] as const;
+  const playbackEvent = (event: Event) => {
+    mark(`playback.${event.type}`);
+    if (event.type === 'playing') {
+      void benchmark?.resume();
+    }
+  };
+  const mark = (event: string, error_code?: string, sample_interval_ms?: number) => {
+    if (!identity) return;
+    const entry = {
+      ...identity,
+      event,
+      timestamp: new Date().toISOString(),
+      elapsed_ms: performance.now() - began,
+      playback_allowed: room?.canPlaybackAudio ?? false,
+      audio_paused: audio.paused,
+      audio_muted: audio.muted,
+      audio_volume: audio.volume,
+      audio_current_time: audio.currentTime,
+      audio_ready_state: audio.readyState,
+      ...(sample_interval_ms === undefined ? {} : { sample_interval_ms }),
+      ...(error_code ? { error_code } : {}),
+    };
+    console.info('[NaturalVoice] Media event', JSON.stringify(entry));
+    persistVoiceEvent(entry);
+  };
+  const report = (phase: VoiceFailurePhase, error: Error) => {
+    if (phase === 'bridge')
+      console.info(
+        '[NaturalVoice] Bridge participant metadata',
+        JSON.stringify({
+          ...identity,
+          participants: Array.from(room?.remoteParticipants.values() ?? []).map((participant) => ({
+            kind: participant.kind,
+            is_agent: participant.isAgent,
+            pinned: participant.identity === bridge?.getAgentIdentity(),
+          })),
+        }),
+      );
+    mark(`${phase}.failed`, voiceFailureDetails(phase, error).error_code);
+    if (onFailure) onFailure(phase, error);
+    else hooks.onError(error);
+  };
+  const bounded = (operation: Promise<void>, signal: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', aborted);
+        if (error) reject(error);
+        else resolve();
+      };
+      const aborted = () => finish(new Error('VOICE_ROOM_OPERATION_ABORTED'));
+      const timer = setTimeout(() => finish(new Error('VOICE_ROOM_OPERATION_TIMEOUT')), timeoutMs);
+      signal.addEventListener('abort', aborted, { once: true });
+      if (signal.aborted) aborted();
+      operation.then(() => finish(), finish);
+    });
+  const disposeMedia = async () => {
+    mark('room.dispose_start');
+    closed = true;
+    const unsubscribe = unsubscribeTranscriptions;
+    unsubscribeTranscriptions = undefined;
+    const opening = openingStream;
+    openingStream = undefined;
+    if (room && activeSpeakersHandler)
+      room.off(RoomEvent.ActiveSpeakersChanged, activeSpeakersHandler);
+    room?.off(RoomEvent.ParticipantConnected, participantConnected);
+    room?.off(RoomEvent.ParticipantDisconnected, participantDisconnected);
+    audioLevel?.dispose();
+    activeSpeakersHandler = undefined;
+    audioLevel = undefined;
+    const results = await Promise.allSettled([
+      Promise.resolve().then(() => unsubscribe?.()),
+      Promise.resolve().then(() => media?.dispose()),
+      Promise.resolve().then(() => bridge?.dispose()),
+      Promise.resolve().then(() => room?.disconnect(true)),
+      Promise.resolve().then(() => recording?.dispose()),
+      Promise.resolve().then(() => benchmark?.dispose()),
+      Promise.resolve().then(async () => {
+        if (!opening) return;
+        const reason = new DOMException('Voice room closed', 'AbortError');
+        try {
+          await opening.reader.readAll({ signal: AbortSignal.abort(reason) });
+        } catch (error) {
+          if (error !== reason) throw error;
+        }
+      }),
+    ]);
+    for (const event of playbackEvents) audio.removeEventListener(event, playbackEvent);
+    const failures = results.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    );
+    if (failures.length) {
+      mark('room.dispose_failed', 'VOICE_ROOM_CLEANUP_FAILED');
+      throw new AggregateError(failures, 'VOICE_ROOM_CLEANUP_FAILED');
+    }
+    mark('room.dispose_complete');
+  };
+  const ports: Pick<SessionPorts, 'connect' | 'ready' | 'startMicrophone' | 'disposeMedia'> = {
+    async connect(grant, context, signal) {
+      if (closed || signal.aborted) throw new Error('VOICE_ROOM_CLOSED');
+      if (room) throw new Error('VOICE_ROOM_ALREADY_CREATED');
+      identity = { voice_session_id: grant.sessionId, conversation_id: context.conversationId };
+      connectionSignal = signal;
+      began = performance.now();
+      benchmark = createVoicePcmBenchmark((event, interval, code) => mark(event, code, interval));
+      for (const event of playbackEvents) audio.addEventListener(event, playbackEvent);
+      mark('room.connect_start');
+      const owned = makeRoom();
+      room = owned;
+      owned.on(RoomEvent.ParticipantConnected, participantConnected);
+      if (recordingFile) {
+        owned.on(RoomEvent.ParticipantDisconnected, participantDisconnected);
+      }
+      audioLevel = createVoiceAudioLevelChannel();
+      let localSpeaking = false;
+      let agentSpeaking = false;
+      activeSpeakersHandler = (speakers) => {
+        const local = speakers.find((speaker) => speaker.sid === owned.localParticipant.sid);
+        audioLevel?.report(local?.audioLevel ?? 0);
+        const agent = owned.remoteParticipants.get(bridge?.getAgentIdentity() ?? '');
+        const nextLocal = (local?.audioLevel ?? 0) > 0;
+        const nextAgent = !!agent && speakers.some((speaker) => speaker.sid === agent.sid);
+        if (nextLocal !== localSpeaking)
+          mark(nextLocal ? 'local.speech_activity_start' : 'local.speech_activity_end');
+        if (nextAgent !== agentSpeaking)
+          mark(nextAgent ? 'agent.audio_activity_start' : 'agent.audio_activity_end');
+        localSpeaking = nextLocal;
+        agentSpeaking = nextAgent;
+      };
+      owned.on(RoomEvent.ActiveSpeakersChanged, activeSpeakersHandler);
+      const registerTextStream = owned.registerTextStreamHandler;
+      owned.registerTextStreamHandler = (topic, callback) =>
+        registerTextStream.call(owned, topic, (reader, sender) => {
+          const participant = owned.remoteParticipants.get(sender.identity);
+          if (recordingFile)
+            console.info(
+              '[NaturalVoice] Sender at receive',
+              JSON.stringify({
+                ...identity,
+                timestamp: new Date().toISOString(),
+                sender_identity: sender.identity,
+                participant_found: participant !== undefined,
+                participant_kind: participant?.kind,
+                is_agent: participant?.isAgent,
+                pinned_identity: bridge?.getAgentIdentity(),
+                connection_state: owned.state,
+                topic,
+              }),
+            );
+          if (!closed && !participant && !bridge?.getAgentIdentity() && !openingStream) {
+            openingStream = {
+              identity: sender.identity,
+              reader,
+              receive: () => callback(reader, sender),
+            };
+            return;
+          }
+          return callback(reader, sender);
+        });
+      try {
+        bridge = new VoiceTextBridge(owned, grant.sessionId, context.conversationId, {
+          ...hooks,
+          onError: (error) => report('bridge', error),
+          onReady: () => {
+            mark('bridge.ready');
+            media?.refresh();
+            hooks.onReady();
+          },
+        });
+      } finally {
+        owned.registerTextStreamHandler = registerTextStream;
+      }
+      media = createVoiceMedia(
+        owned,
+        bridge,
+        audio,
+        (error) => report('media', error),
+        (event, track) => {
+          mark(event);
+          if (event === 'media.track_attached') benchmark?.attach('remote', track);
+          else {
+            benchmark?.remove('remote');
+          }
+        },
+      );
+      if (captions)
+        unsubscribeTranscriptions = subscribeVoiceTranscriptions(
+          owned,
+          () => bridge?.getAgentIdentity(),
+          captions,
+        );
+      const connecting = owned.connect(grant.serverUrl, grant.token, {
+        autoSubscribe: true,
+        websocketTimeout: timeoutMs,
+        peerConnectionTimeout: timeoutMs,
+      });
+      const connected = connecting.then(async () => {
+        if (closed || signal.aborted) {
+          await owned.disconnect(true);
+          throw new Error('VOICE_ROOM_CLOSED');
+        }
+      });
+      await bounded(connected, signal);
+      mark('room.connect_complete');
+      if (closed || signal.aborted) throw new Error('VOICE_ROOM_CLOSED');
+      await bounded(owned.startAudio(), signal);
+      mark('room.start_audio_complete');
+      media.refresh();
+    },
+    async ready(signal) {
+      if (closed || !media) throw new Error('VOICE_ROOM_NOT_CONNECTED');
+      mark('media.ready_wait_start');
+      try {
+        await bounded(media.wait(signal), signal);
+        mark('media.ready_wait_complete');
+      } catch (error) {
+        mark('media.ready_wait_failed', voiceFailureDetails('media', error).error_code);
+        throw error;
+      }
+    },
+    async startMicrophone(signal) {
+      if (closed || signal.aborted || !room || !media?.isReady())
+        throw new Error('VOICE_ROOM_NOT_READY');
+      const owned = room;
+      if (recordingFile) {
+        recording = createVoiceRecording(recordingFile, mark);
+        await bounded(
+          recording.start(owned, signal).then((value) => {
+            recordingDestination = value;
+          }),
+          signal,
+        );
+        return;
+      }
+      mark('microphone.start');
+      const capture = owned.localParticipant.setMicrophoneEnabled(true).then(async () => {
+        // Browser capture may settle after cancellation; release that exact owned Room again.
+        if (closed || signal.aborted) {
+          await owned.localParticipant.setMicrophoneEnabled(false);
+          await owned.disconnect(true);
+          throw new Error('VOICE_ROOM_CLOSED');
+        }
+      });
+      await bounded(capture, signal);
+      mark('microphone.ready');
+      benchmark?.attach(
+        'input',
+        owned.localParticipant.getTrackPublication(Track.Source.Microphone)?.track
+          ?.mediaStreamTrack,
+      );
+    },
+    disposeMedia,
+  };
+  return {
+    ports,
+    getBridge: () => (closed ? undefined : bridge),
+    playRecording: async () => {
+      if (closed || !recording || !recordingDestination)
+        throw new Error('VOICE_RECORDING_NOT_READY');
+      await recording.play(recordingDestination);
+    },
+  };
+}

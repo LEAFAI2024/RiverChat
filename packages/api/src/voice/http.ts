@@ -1,0 +1,386 @@
+import { randomUUID } from 'node:crypto';
+import { Router } from 'express';
+import { z } from 'zod';
+import type { Request, RequestHandler } from 'express';
+import type { EngineAdmission } from './client';
+import type { LeafConversationStore } from '../leaf/login/conversations';
+import type { LeafLoginBridge } from '../leaf/login/bridge';
+import type { VoiceAdmissionsStore } from './admissions';
+import type { VoiceSettingsStore } from './settings';
+import type { VoiceCredentialsStore } from './credentials';
+import { FoundationError } from '../leaf/foundation/types';
+import { LEAF_SESSION_COOKIE } from '../leaf/login/http';
+import { sessionIdSchema } from './schema';
+import { voiceJournalBatch, createVoiceJournal } from './journal';
+
+const createBody = z
+  .object({
+    groupId: z.string().regex(/^[1-9]\d*$/),
+    conversationId: z.string().uuid(),
+  })
+  .strict();
+
+export interface VoiceConversationIdentity {
+  endpoint: string;
+  model: string;
+  agentId: string | null;
+}
+
+export interface VoiceHttpOptions {
+  ready: Promise<void>;
+  requireAuth: RequestHandler;
+  isLeafUser: (request: Request) => boolean;
+  getNativeUserId: (request: Request) => string;
+  getOwnedConversation?: (riverUserId: string, conversationId: string) => Promise<boolean>;
+  getVoiceConversation?: (
+    riverUserId: string,
+    conversationId: string,
+  ) => Promise<VoiceConversationIdentity | null>;
+  canUseVoiceAgent?: (request: Request, agentId: string) => Promise<boolean>;
+  canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
+  bridge: Pick<LeafLoginBridge, 'context'>;
+  conversations: Pick<LeafConversationStore, 'get'>;
+  admissions: Pick<
+    VoiceAdmissionsStore,
+    | 'save'
+    | 'saveForCleanup'
+    | 'get'
+    | 'withOpenAdmission'
+    | 'claimClose'
+    | 'markEngineClosed'
+    | 'markClosed'
+    | 'reconcileClosed'
+  >;
+  journal?: ReturnType<typeof createVoiceJournal>;
+  settings: Pick<VoiceSettingsStore, 'isEnabled'>;
+  credentials: Pick<VoiceCredentialsStore, 'client'>;
+  publicOrigin: string;
+  reportFailure: (code: string) => void;
+}
+
+export function createVoiceRouter(options: VoiceHttpOptions): Router {
+  const router = Router();
+  const journal = options.journal ?? createVoiceJournal();
+  router.use(options.requireAuth);
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  function requireOrigin(req: Request): void {
+    if (req.get('Origin') !== options.publicOrigin)
+      throw new FoundationError('VOICE_ORIGIN_DENIED');
+  }
+
+  async function owner(req: Request) {
+    await options.ready;
+    if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
+    const cookie = req.cookies?.[LEAF_SESSION_COOKIE];
+    if (typeof cookie !== 'string') throw new FoundationError('SESSION_INVALID');
+    return options.bridge.context(options.getNativeUserId(req), cookie);
+  }
+
+  async function assertConversation(
+    req: Request,
+    principal: Awaited<ReturnType<typeof owner>>,
+    conversationId: string,
+    groupId: string,
+  ): Promise<VoiceConversationIdentity> {
+    if (!options.getOwnedConversation)
+      throw new FoundationError('CONVERSATION_OWNERSHIP_UNAVAILABLE');
+    if (!(await options.getOwnedConversation(principal.riverUserId, conversationId)))
+      throw new FoundationError('CONVERSATION_NOT_FOUND');
+    const room = await options.conversations.get(principal, conversationId);
+    if (
+      !room ||
+      room.state !== 'READY' ||
+      room.type !== 'single' ||
+      room.groupIds.length !== 1 ||
+      room.groupIds[0] !== groupId
+    )
+      throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
+    if (!(await options.settings.isEnabled(principal.tenantId, groupId)))
+      throw new FoundationError('VOICE_GROUP_DISABLED');
+    if (!options.getVoiceConversation)
+      throw new FoundationError('VOICE_AGENT_AUTHORIZATION_UNAVAILABLE');
+    const identity = await options.getVoiceConversation(principal.riverUserId, conversationId);
+    if (!identity?.model || identity.model !== identity.model.trim())
+      throw new FoundationError('VOICE_MODEL_DENIED');
+    if (identity.endpoint === 'openAI') {
+      if (!options.canUseOpenAIModel || !(await options.canUseOpenAIModel(req, identity.model)))
+        throw new FoundationError('VOICE_MODEL_DENIED');
+    } else if (identity.endpoint === 'agents') {
+      if (
+        !identity.agentId ||
+        identity.agentId !== identity.agentId.trim() ||
+        !options.canUseVoiceAgent ||
+        !(await options.canUseVoiceAgent(req, identity.agentId))
+      )
+        throw new FoundationError('VOICE_AGENT_DENIED');
+    } else {
+      throw new FoundationError('VOICE_ENDPOINT_DENIED');
+    }
+    return identity;
+  }
+
+  function sendFailure(res: Parameters<RequestHandler>[1], error: unknown): void {
+    const code = error instanceof FoundationError ? error.code : 'VOICE_SERVICE_UNAVAILABLE';
+    options.reportFailure(code);
+    let status = 403;
+    if (code === 'SESSION_INVALID') status = 401;
+    else if (
+      code === 'VOICE_ADMISSION_REQUEST_INVALID' ||
+      code === 'VOICE_SESSION_ID_INVALID' ||
+      code === 'VOICE_JOURNAL_REQUEST_INVALID'
+    )
+      status = 400;
+    else if (code === 'VOICE_ADMISSION_NOT_FOUND' || code === 'CONVERSATION_NOT_FOUND')
+      status = 404;
+    else if (
+      code.includes('UNAVAILABLE') ||
+      code === 'VOICE_ENGINE_NOT_AVAILABLE' ||
+      code === 'VOICE_ADMISSION_BINDING_FAILED' ||
+      code === 'VOICE_ADMISSION_COMPENSATION_FAILED' ||
+      code === 'VOICE_ADMISSION_ORPHANED' ||
+      code === 'VOICE_ADMISSION_CLEANUP_RECORD_FAILED' ||
+      code === 'VOICE_ADMISSION_CLOSE_FAILED' ||
+      code === 'VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN' ||
+      code === 'VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED' ||
+      code === 'VOICE_ADMISSION_EVENT_TRANSACTION_FAILED' ||
+      code === 'VOICE_JOURNAL_WRITE_FAILED'
+    )
+      status = 503;
+    else if (code === 'VOICE_ADMISSION_CLOSE_IN_PROGRESS') status = 409;
+    res.status(status).json({ success: false, error_code: code, write_allowed: false });
+  }
+
+  router.post('/admission/:sessionId/events', async (req, res) => {
+    try {
+      requireOrigin(req);
+      const session = sessionIdSchema.safeParse(req.params.sessionId);
+      const input = voiceJournalBatch.safeParse(req.body);
+      if (!session.success || !input.success)
+        throw new FoundationError('VOICE_JOURNAL_REQUEST_INVALID');
+      const principal = await owner(req);
+      const binding = await options.admissions.get(principal, session.data);
+      if (binding.conversationId !== input.data.conversation_id)
+        throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
+      if (binding.closedAt) throw new FoundationError('VOICE_ADMISSION_CLOSED');
+      if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
+      if (!(await options.settings.isEnabled(principal.tenantId, binding.groupId)))
+        throw new FoundationError('VOICE_GROUP_DISABLED');
+      await options.admissions.withOpenAdmission(principal, session.data, async (binding) => {
+        if (binding.conversationId !== input.data.conversation_id)
+          throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
+        await journal.append(principal, session.data, binding.conversationId, input.data.events);
+      });
+      res.status(201).json({ stored: input.data.events.length });
+    } catch (error) {
+      sendFailure(res, error);
+    }
+  });
+
+  router.get('/admission/:sessionId/events', async (req, res) => {
+    try {
+      const session = sessionIdSchema.safeParse(req.params.sessionId);
+      const offset = z.coerce
+        .number()
+        .int()
+        .min(0)
+        .max(1000000)
+        .safeParse(req.query.offset ?? 0);
+      if (!session.success || !offset.success)
+        throw new FoundationError('VOICE_JOURNAL_REQUEST_INVALID');
+      const principal = await owner(req);
+      const binding = await options.admissions.get(principal, session.data);
+      if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
+      if (!(await options.settings.isEnabled(principal.tenantId, binding.groupId)))
+        throw new FoundationError('VOICE_GROUP_DISABLED');
+      const events = await journal.read(principal, session.data, offset.data);
+      res.json({ events, next_offset: events.length === 500 ? offset.data + 500 : null });
+    } catch (error) {
+      sendFailure(res, error);
+    }
+  });
+
+  router.post('/admission', async (req, res) => {
+    try {
+      requireOrigin(req);
+      const input = createBody.safeParse(req.body);
+      if (!input.success) throw new FoundationError('VOICE_ADMISSION_REQUEST_INVALID');
+      const principal = await owner(req);
+      const identity = await assertConversation(
+        req,
+        principal,
+        input.data.conversationId,
+        input.data.groupId,
+      );
+      const engine = await options.credentials.client(principal.tenantId);
+      const capabilities = await engine.capabilities();
+      if (!capabilities.media_join_available)
+        throw new FoundationError('VOICE_ENGINE_NOT_AVAILABLE');
+      const requestId = randomUUID();
+      const created = await engine.create({
+        contract_version: '1',
+        request_id: requestId,
+        principal_ref: principal.riverUserId,
+        tenant_ref: principal.tenantId,
+        context_ref: input.data.conversationId,
+        browser_origin: options.publicOrigin,
+        language: 'en',
+      });
+      try {
+        await options.admissions.save(principal, {
+          sessionId: created.voice_session_id,
+          requestId,
+          conversationId: input.data.conversationId,
+          groupId: input.data.groupId,
+          agentId: identity.agentId,
+          endpoint: identity.endpoint,
+          model: identity.model,
+          expiresAt: created.expires_at,
+        });
+      } catch {
+        try {
+          await engine.close(created.voice_session_id);
+        } catch {
+          try {
+            await options.admissions.saveForCleanup(principal, {
+              sessionId: created.voice_session_id,
+              requestId,
+              conversationId: input.data.conversationId,
+              groupId: input.data.groupId,
+              agentId: identity.agentId,
+              endpoint: identity.endpoint,
+              model: identity.model,
+              expiresAt: created.expires_at,
+            });
+          } catch {
+            throw new FoundationError('VOICE_ADMISSION_ORPHANED');
+          }
+          throw new FoundationError('VOICE_ADMISSION_COMPENSATION_FAILED');
+        }
+        throw new FoundationError('VOICE_ADMISSION_BINDING_FAILED');
+      }
+      res.status(201).json({
+        contract_version: created.contract_version,
+        voice_session_id: created.voice_session_id,
+        request_id: created.request_id,
+        state: created.state,
+        expires_at: created.expires_at,
+        expired: created.expired,
+        media_ready: created.media_ready,
+        join_allowed: created.join_allowed,
+        context_ref: input.data.conversationId,
+      });
+    } catch (error) {
+      sendFailure(res, error);
+    }
+  });
+
+  router.get('/admission/:sessionId', async (req, res) => {
+    try {
+      const parsed = sessionIdSchema.safeParse(req.params.sessionId);
+      if (!parsed.success) throw new FoundationError('VOICE_SESSION_ID_INVALID');
+      const principal = await owner(req);
+      const binding = await options.admissions.get(principal, parsed.data);
+      if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
+      if (binding.closedAt) throw new FoundationError('VOICE_ADMISSION_CLOSED');
+      const identity = await assertConversation(
+        req,
+        principal,
+        binding.conversationId,
+        binding.groupId,
+      );
+      if (
+        identity.agentId !== binding.agentId ||
+        identity.endpoint !== binding.endpoint ||
+        identity.model !== binding.model
+      )
+        throw new FoundationError('VOICE_CONVERSATION_CHANGED');
+      const status = await (
+        await options.credentials.client(principal.tenantId)
+      ).status(parsed.data);
+      res.json({ ...status, context_ref: binding.conversationId });
+    } catch (error) {
+      sendFailure(res, error);
+    }
+  });
+
+  router.post('/admission/:sessionId/join', async (req, res) => {
+    try {
+      requireOrigin(req);
+      const parsed = sessionIdSchema.safeParse(req.params.sessionId);
+      if (!parsed.success) throw new FoundationError('VOICE_SESSION_ID_INVALID');
+      const principal = await owner(req);
+      const binding = await options.admissions.get(principal, parsed.data);
+      if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
+      if (binding.closedAt) throw new FoundationError('VOICE_ADMISSION_CLOSED');
+      const identity = await assertConversation(
+        req,
+        principal,
+        binding.conversationId,
+        binding.groupId,
+      );
+      if (
+        identity.agentId !== binding.agentId ||
+        identity.endpoint !== binding.endpoint ||
+        identity.model !== binding.model
+      )
+        throw new FoundationError('VOICE_CONVERSATION_CHANGED');
+      const grant = await (await options.credentials.client(principal.tenantId)).join(parsed.data);
+      res.json({ ...grant, context_ref: binding.conversationId });
+    } catch (error) {
+      sendFailure(res, error);
+    }
+  });
+
+  router.post('/admission/:sessionId/close', async (req, res) => {
+    try {
+      requireOrigin(req);
+      const parsed = sessionIdSchema.safeParse(req.params.sessionId);
+      if (!parsed.success) throw new FoundationError('VOICE_SESSION_ID_INVALID');
+      const principal = await owner(req);
+      const binding = await options.admissions.get(principal, parsed.data);
+      const engine = await options.credentials.client(principal.tenantId);
+      const claim = await options.admissions.claimClose(principal, parsed.data);
+      if (claim.state !== 'claimed') {
+        const status = await engine.status(parsed.data);
+        if (status.state !== 'closed') {
+          throw new FoundationError(
+            claim.state === 'closed' || claim.state === 'engine_confirmed'
+              ? 'VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED'
+              : 'VOICE_ADMISSION_CLOSE_IN_PROGRESS',
+          );
+        }
+        await options.admissions.reconcileClosed(principal, parsed.data);
+        res.json({ ...status, context_ref: binding.conversationId });
+        return;
+      }
+
+      let closed: EngineAdmission;
+      try {
+        closed = await engine.close(parsed.data);
+      } catch {
+        let observed: EngineAdmission;
+        try {
+          observed = await engine.status(parsed.data);
+        } catch {
+          throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
+        }
+        if (observed.state !== 'closed')
+          throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
+        await options.admissions.reconcileClosed(principal, parsed.data);
+        res.json({ ...observed, context_ref: binding.conversationId });
+        return;
+      }
+      await options.admissions.markEngineClosed(principal, parsed.data, claim.token);
+      await options.admissions.markClosed(principal, parsed.data, claim.token);
+      res.json({ ...closed, context_ref: binding.conversationId });
+    } catch (error) {
+      sendFailure(res, error);
+    }
+  });
+
+  return router;
+}
