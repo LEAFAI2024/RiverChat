@@ -348,14 +348,11 @@ export class LeafRemoteClient {
     let bytes = 0;
     try {
       while (true) {
-        let part: ReadableStreamReadResult<Uint8Array>;
-        try {
-          part = await reader.read();
-        } catch {
+        const part = await reader.read().catch(() => {
           throw new FoundationError(
             isMutation ? 'MCP_WRITE_OUTCOME_UNKNOWN' : 'MCP_TRANSPORT_FAILED',
           );
-        }
+        });
         if (part.done) break;
         bytes += part.value.byteLength;
         if (bytes > 1024 * 1024) {

@@ -1636,7 +1636,7 @@ describe('PMS write failures and RPC envelopes', () => {
     fetchMock.mockImplementation(async (_url, init) => {
       request(init);
       const body = new ReadableStream<Uint8Array>({
-        start(controller) {
+        pull(controller) {
           controller.error(new Error('Unit fixture response stream failure'));
         },
       });
