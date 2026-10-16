@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import MessageRow from '../MessageRow';
+import { hoverButtonClasses } from '../../styles';
 
 jest.mock('../MessageTimestamp', () => ({
   __esModule: true,
@@ -27,7 +28,11 @@ const renderRow = ({
       label={isCreatedByUser ? 'You' : 'Assistant'}
       hoverLabel={isCreatedByUser ? undefined : 'gpt-5.6'}
       icon={<span data-testid="message-icon" />}
-      footer={<div data-testid="message-actions" />}
+      footer={
+        <button data-testid="message-actions" className={hoverButtonClasses()}>
+          Copy
+        </button>
+      }
       ariaLabel={isCreatedByUser ? 'User message' : 'Assistant message'}
       headerPrefix="Message from "
       isCreatedByUser={isCreatedByUser}
@@ -46,7 +51,13 @@ describe('MessageRow', () => {
     expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(disclosure);
     expect(disclosure).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByTestId('message-actions').closest('.message-actions-popover')).toBeVisible();
+    const popover = screen.getByTestId('message-actions').closest('.message-actions-popover');
+    expect(popover).toBeVisible();
+    expect(popover).toHaveClass('message-actions-popover');
+    expect(screen.getByTestId('message-actions')).toHaveClass(
+      '[.message-actions-popover_&]:!visible',
+      '[.message-actions-popover_&]:!opacity-100',
+    );
   });
   it('renders user content as a right-aligned semantic surface without a visible avatar', () => {
     renderRow({ isCreatedByUser: true });
