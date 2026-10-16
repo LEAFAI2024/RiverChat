@@ -1595,4 +1595,61 @@ describe('PMS write failures and RPC envelopes', () => {
     ).rejects.toThrow('MCP_WRITE_OUTCOME_UNKNOWN');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  test('marks an ambiguous Wiki write transport failure as outcome unknown without retrying', async () => {
+    const fetchMock = mockHttp();
+    fetchMock.mockRejectedValue(new Error('Unit fixture transport failure'));
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        'leaf_sop_write_file',
+        fixture('sop_write_file'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_WRITE_OUTCOME_UNKNOWN');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('marks a Wiki write body-stream failure as outcome unknown without retrying', async () => {
+    const fetchMock = mockHttp();
+    fetchMock.mockImplementation(async (_url, init) => {
+      request(init);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new Error('Unit fixture response stream failure'));
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        'leaf_sop_write_file',
+        fixture('sop_write_file'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_WRITE_OUTCOME_UNKNOWN');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('marks a Wiki read body-stream failure as transport failed without retrying', async () => {
+    const fetchMock = mockHttp();
+    fetchMock.mockImplementation(async (_url, init) => {
+      request(init);
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new Error('Unit fixture response stream failure'));
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        'leaf_sop_list_tree',
+        fixture('sop_list_tree'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_TRANSPORT_FAILED');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

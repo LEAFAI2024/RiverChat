@@ -314,6 +314,7 @@ export class LeafRemoteClient {
     const token = wiki ? this.wikiToken() : undefined;
     if (wiki && !token) throw new FoundationError('WIKI_MCP_TOKEN_NOT_CONFIGURED');
     const id = randomUUID();
+    const isMutation = mutations.has(name) || wikiMutationNames.has(name);
     let response: Response;
     try {
       response = await this.fetchImpl(wiki ? this.wikiEndpoint : this.pmsEndpoint, {
@@ -333,9 +334,7 @@ export class LeafRemoteClient {
         }),
       });
     } catch {
-      throw new FoundationError(
-        mutations.has(name) ? 'MCP_WRITE_OUTCOME_UNKNOWN' : 'MCP_TRANSPORT_FAILED',
-      );
+      throw new FoundationError(isMutation ? 'MCP_WRITE_OUTCOME_UNKNOWN' : 'MCP_TRANSPORT_FAILED');
     }
     if (!response.ok) {
       await response.body?.cancel();
@@ -349,7 +348,14 @@ export class LeafRemoteClient {
     let bytes = 0;
     try {
       while (true) {
-        const part = await reader.read();
+        let part: ReadableStreamReadResult<Uint8Array>;
+        try {
+          part = await reader.read();
+        } catch {
+          throw new FoundationError(
+            isMutation ? 'MCP_WRITE_OUTCOME_UNKNOWN' : 'MCP_TRANSPORT_FAILED',
+          );
+        }
         if (part.done) break;
         bytes += part.value.byteLength;
         if (bytes > 1024 * 1024) {
