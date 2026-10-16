@@ -217,11 +217,16 @@ describe('streaming hover actions', () => {
     mockHoverButtonsRenderCount = 0;
   });
 
+  async function openMessageActions(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: 'Message actions' }));
+  }
+
   it('keeps actions mounted while an optimistic assistant row is replaced', async () => {
     const user = userEvent.setup();
     const queryClient = renderStreamingRow();
 
     await user.hover(screen.getByTestId('message-content'));
+    await openMessageActions(user);
 
     expect(screen.getByTestId('hover-buttons')).toBeInTheDocument();
     expect(mockHoverButtonsRenderCount).toBeGreaterThan(0);
@@ -242,6 +247,7 @@ describe('streaming hover actions', () => {
     const queryClient = renderStreamingRow(true);
 
     await user.hover(screen.getByTestId('structured-message-content'));
+    await openMessageActions(user);
 
     expect(screen.getByTestId('hover-buttons')).toBeInTheDocument();
 
@@ -263,8 +269,10 @@ describe('streaming hover actions', () => {
   it.each([
     ['a plain text', false],
     ['a structured', true],
-  ])('fades retry navigation to hover-only on %s streaming row', (_label, structured) => {
+  ])('fades retry navigation to hover-only on %s streaming row', async (_label, structured) => {
+    const user = userEvent.setup();
     renderStreamingRow(structured);
+    await openMessageActions(user);
 
     expect(screen.getByRole('navigation', { name: 'com_ui_sibling_navigation' })).toHaveClass(
       '[@media(hover:hover)]:opacity-0',
@@ -279,8 +287,10 @@ describe('streaming hover actions', () => {
   it.each([
     ['a plain text', false],
     ['a structured', true],
-  ])('holds the footer height while %s response streams', (_label, structured) => {
+  ])('holds the footer height while %s response streams', async (_label, structured) => {
+    const user = userEvent.setup();
     renderStreamingRow(structured);
+    await openMessageActions(user);
 
     expect(screen.getByTestId('hover-buttons').parentElement).toHaveClass('min-h-[31px]');
   });

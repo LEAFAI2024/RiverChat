@@ -10,6 +10,7 @@ jest.mock('~/components/Endpoints/ConvoIconURL', () => jest.fn());
 jest.mock('~/data-provider', () => ({ useGetEndpointsQuery: jest.fn(() => ({ data: {} })) }));
 jest.mock('~/utils', () => ({ getIconEndpoint: jest.fn(), logger: { log: jest.fn() } }));
 jest.mock('~/components/Endpoints/Icon', () => jest.fn());
+jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: jest.fn() }));
 
 import { arePropsEqual } from '../MessageIcon';
 

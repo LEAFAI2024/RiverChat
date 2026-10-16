@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { Constants, Tools } from 'librechat-data-provider';
 import { render, screen, within } from '@testing-library/react';
 import type { TokenUsageView } from '~/hooks/Chat/useTokenUsage';
+import { formatTokens } from '~/utils';
 import Breakdown from './Breakdown';
 
 jest.mock('~/hooks', () => ({
@@ -123,7 +124,9 @@ describe('TokenUsage Breakdown', () => {
     it('keeps the gauge readout visible while collapsed', () => {
       renderBreakdown({ view: snapshotView });
 
-      expect(within(toggle()).getByText('1K / 2K (50%)')).toBeInTheDocument();
+      expect(
+        within(toggle()).getByText(`${formatTokens(1000)} / ${formatTokens(2000)} (50%)`),
+      ).toBeInTheDocument();
     });
   });
 

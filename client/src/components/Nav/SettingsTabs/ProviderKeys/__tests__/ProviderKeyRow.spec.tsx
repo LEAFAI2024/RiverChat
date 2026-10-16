@@ -1,5 +1,6 @@
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import { changeLanguageSafely, initializeI18n } from '~/locales/i18n';
+import { formatDisplayDateTime } from '~/utils/date';
 import { render, screen } from 'test/layout-test-utils';
 import ProviderKeyRow from '../ProviderKeyRow';
 
@@ -29,7 +30,7 @@ describe('ProviderKeyRow', () => {
   it('interpolates a finite key expiry without leaving a placeholder', () => {
     render(<ProviderKeyRow endpoint="openAI" endpointsConfig={{} as TEndpointsConfig} />);
 
-    const formattedExpiry = new Date(mockExpiry).toLocaleString();
+    const formattedExpiry = formatDisplayDateTime(new Date(mockExpiry));
     expect(
       screen.getByText(`Current key is encrypted and will be deleted at ${formattedExpiry}`),
     ).toBeInTheDocument();
@@ -40,6 +41,8 @@ describe('ProviderKeyRow', () => {
     await changeLanguageSafely('fr');
     render(<ProviderKeyRow endpoint="openAI" endpointsConfig={{} as TEndpointsConfig} />);
 
-    expect(screen.getByText(new RegExp(new Date(mockExpiry).toLocaleString()))).toBeInTheDocument();
+    expect(
+      screen.getByText(new RegExp(formatDisplayDateTime(new Date(mockExpiry)))),
+    ).toBeInTheDocument();
   });
 });
