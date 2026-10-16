@@ -224,3 +224,4 @@ describe('DELETE /:conversationId/:messageId – route handler', () => {
     expect(response.body).toEqual({ error: 'Internal server error' });
   });
 });
+jest.mock('~/server/services/leaf', () => require('../__test-utils__/leaf-history-local'));

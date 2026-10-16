@@ -12,6 +12,7 @@ import type { UseMutationResult } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
 import { useGetStartupConfig } from '../Endpoints';
 import { useLocalize } from '~/hooks';
+import { isComposerUploadCurrent } from '~/data-provider/Leaf/native-composer';
 
 export const useUploadFileMutation = (
   _options?: t.UploadMutationOptions,
@@ -44,6 +45,7 @@ export const useUploadFileMutation = (
     },
     ...options,
     onSuccess: (data, formData, context) => {
+      if (!isComposerUploadCurrent(formData)) return;
       /** `temp_file_id` is the server's echo of the `file_id` the request was sent
        * with, and that request id is what every client-side handle for the upload
        * is keyed by — the composer's file map, the draft it saves, the delayed

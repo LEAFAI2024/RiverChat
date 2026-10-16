@@ -146,6 +146,7 @@ export const roleDefaults = defaultRolesSchema.parse({
     permissions: {
       [PermissionTypes.LEAF_CALENDAR]: {},
       [PermissionTypes.LEAF_EMAIL]: {},
+      [PermissionTypes.LEAF_VOICE]: {},
       [PermissionTypes.LEAF_TASKS]: {
         [Permissions.USE]: true,
         [Permissions.READ]: true,
@@ -277,6 +278,7 @@ export const roleDefaults = defaultRolesSchema.parse({
       [PermissionTypes.LEAF_CONTACTS]: {},
       [PermissionTypes.LEAF_CALENDAR]: {},
       [PermissionTypes.LEAF_EMAIL]: {},
+      [PermissionTypes.LEAF_VOICE]: {},
       [PermissionTypes.PROMPTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,

@@ -17,15 +17,13 @@ import { MobileHeader, MobileBottomBar, MobileShortcutTargets } from './mobile';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
+import { useAuthContext } from '~/hooks/AuthContext';
 import { useChatHelpers, useLocalize } from '~/hooks';
 import SidePanelNav from '~/components/SidePanel/Nav';
+import WhatsAppNavigation from '~/components/Leaf/WhatsApp/Navigation';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
-
-function getInitialWidth(): number {
-  const saved = localStorage.getItem('side:width');
-  return saved ? Math.max(Number(saved), EXPANDED_MIN) : EXPANDED_MIN;
-}
+import { readSidebarWidth, storeSidebarWidth } from './width';
 
 /**
  * Isolates useChatHelpers Recoil subscriptions from the sidebar layout.
@@ -47,16 +45,40 @@ function UnifiedSidebar() {
   const localize = useLocalize();
   const location = useLocation();
   const navigate = useNavigate();
+  const { user, isAuthenticated } = useAuthContext();
+  const ownerId = isAuthenticated ? user?.id : undefined;
+  const lastChatRoute = useRef<{ ownerId: string | undefined; route?: string }>({ ownerId });
   const { isSmallScreen, expanded } = useSidebarState();
   const { setSidebarOpen } = useSidebarToggle();
-  const [sidebarWidth, setSidebarWidth] = useState(getInitialWidth);
+  const [sidebarWidth, setSidebarWidth] = useState(readSidebarWidth);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [isResizing, setIsResizing] = useState(false);
   const resizeHandlers = useRef<{ move: (e: MouseEvent) => void; up: () => void } | null>(null);
 
   const links = useUnifiedSidebarLinks();
   const isInsightsRoute = location.pathname.startsWith('/insights');
-  const panelExpanded = expanded && !isInsightsRoute;
+  const isTasksRoute = location.pathname.startsWith('/tasks');
+  const isWhatsAppRoute =
+    location.pathname === '/whatsapp' || location.pathname.startsWith('/whatsapp/');
+  let routeActiveId: string | undefined;
+  if (isTasksRoute) routeActiveId = 'leaf-tasks';
+  else if (location.pathname === '/work-orders' || location.pathname.startsWith('/work-orders/'))
+    routeActiveId = 'leaf-work-orders';
+  else if (location.pathname === '/todos') routeActiveId = 'leaf-todos';
+  else if (location.pathname === '/notebook') routeActiveId = 'leaf-notebook';
+  else if (location.pathname === '/contacts') routeActiveId = 'leaf-contacts';
+  else if (isWhatsAppRoute) routeActiveId = 'leaf-whatsapp';
+  else if (isInsightsRoute) routeActiveId = 'insights';
+  const panelExpanded = expanded && !routeActiveId;
+
+  useEffect(() => {
+    if (lastChatRoute.current.ownerId !== ownerId) {
+      lastChatRoute.current = { ownerId };
+    }
+    if (ownerId && /^\/c(?:\/[^/]+)?\/?$/.test(location.pathname)) {
+      lastChatRoute.current.route = `${location.pathname}${location.search}${location.hash}`;
+    }
+  }, [ownerId, location.pathname, location.search, location.hash]);
 
   /** The aside's max width is a viewport percentage, so the announced range has to track
    *  the viewport rather than a render-time snapshot of it. */
@@ -86,15 +108,19 @@ function UnifiedSidebar() {
   }, [setSidebarOpen]);
 
   const handleLeaveInsights = useCallback(() => {
-    navigate('/c/new');
-  }, [navigate]);
+    const route =
+      ownerId && lastChatRoute.current.ownerId === ownerId
+        ? lastChatRoute.current.route
+        : undefined;
+    navigate(route ?? '/c/new');
+  }, [navigate, ownerId]);
 
   const handlePanelExpand = useCallback(() => {
-    if (isInsightsRoute) {
+    if (routeActiveId) {
       handleLeaveInsights();
     }
     handleExpand();
-  }, [handleExpand, handleLeaveInsights, isInsightsRoute]);
+  }, [handleExpand, handleLeaveInsights, routeActiveId]);
 
   const handleResizeStart = useCallback(() => {
     setIsResizing(true);
@@ -121,12 +147,12 @@ function UnifiedSidebar() {
       document.body.style.userSelect = '';
       setIsResizing(false);
       resizeHandlers.current = null;
-      setSidebarWidth((w) => {
-        localStorage.setItem('side:width', String(Math.round(w)));
-        return w;
-      });
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
+      setSidebarWidth((w) => {
+        storeSidebarWidth(w);
+        return w;
+      });
     };
 
     resizeHandlers.current = { move, up };
@@ -140,7 +166,7 @@ function UnifiedSidebar() {
         direction === 'shrink'
           ? Math.max(w - 20, EXPANDED_MIN)
           : Math.min(w + 20, window.innerWidth * 0.4);
-      localStorage.setItem('side:width', String(Math.round(next)));
+      storeSidebarWidth(next);
       return next;
     });
   }, []);
@@ -196,12 +222,13 @@ function UnifiedSidebar() {
       >
         <SidebarChatProvider>
           <ActivePanelProvider>
+            <WhatsAppNavigation />
             <MobileHeader
               links={links}
               expanded={expanded}
               onClose={handleCollapse}
               onLeaveInsights={handleLeaveInsights}
-              routeActiveId={isInsightsRoute ? 'insights' : undefined}
+              routeActiveId={routeActiveId}
             />
             <nav
               id="chat-history-nav"
@@ -212,7 +239,7 @@ function UnifiedSidebar() {
             <MobileShortcutTargets
               links={links}
               onLeaveInsights={handleLeaveInsights}
-              routeActiveId={isInsightsRoute ? 'insights' : undefined}
+              routeActiveId={routeActiveId}
             />
             <MobileBottomBar links={links} onNewChat={handleCollapse} />
           </ActivePanelProvider>
@@ -224,6 +251,7 @@ function UnifiedSidebar() {
   return (
     <SidebarChatProvider>
       <ActivePanelProvider>
+        <WhatsAppNavigation />
         <aside
           className="relative flex h-full flex-shrink-0 overflow-hidden"
           style={{

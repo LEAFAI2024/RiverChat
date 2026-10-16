@@ -367,6 +367,7 @@ const Conversations: FC<ConversationsProps> = ({
         return (
           <MeasuredRow key={key} {...rowProps}>
             <Convo
+              key={item.convo.conversationId}
               conversation={item.convo}
               retainView={moveToTop}
               toggleNav={toggleNav}

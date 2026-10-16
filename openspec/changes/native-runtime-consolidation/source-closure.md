@@ -477,7 +477,7 @@ Catalog disposition: imported schemas/tool catalogs are production inputs, inclu
 
 - Never commit actual env/private secret mounts, account/session/DPAPI credentials, WA SQLite/messages/media/uploads, PG/Mongo data/dumps/volumes, logs, node_modules/dist/coverage, or any .codex-temp (including nested schema/provider outputs). No private-file contents read.
 - Test/fixture source, not production authority: foundation/fixtures.ts, Leaf/whatsappUpload.fixture.tsx, specs/tests/Jest configs and test-utils/leaf-history-local.js. Preserve these with owners' test commits. Source-only tsc configs that include tests also need companion test dependencies; this production graph is not test-harness closure.
-- pnpm-lock.yaml/pnpm-workspace.yaml are not the native Dockerfile npm recipe. scripts/restore-unified-admin.ps1, scripts/unify-leaf-admin.ps1, legacy docker-compose.unified.yaml and infrastructure/code-interpreter checkout are not proved native production dependencies. Their contents were not read/executed; owners must explicitly retain/retire/pin separately.
+- pnpm-lock.yaml/pnpm-workspace.yaml are not the native Dockerfile npm recipe. The transitional admin restore/unify scripts and legacy unified Compose override were inspected and physically deleted on 2026-10-09; formal startup does not use them. The infrastructure/code-interpreter checkout still requires separate ownership/dependency review.
 - Existing modified conventional tests in the same diff follow. Pair with owner integration; not run, not claimed passed, not automatically approved. New owner specs likewise need a portable test-source integration plan; this audit does not authorize retaining temporary configs as production dependencies.
 
 ```text

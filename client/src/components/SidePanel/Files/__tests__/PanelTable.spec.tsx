@@ -121,6 +121,12 @@ function clickFilenameCell() {
 }
 
 describe('PanelTable handleFileClick', () => {
+  it('does not show a nonexistent first page for an empty file list', () => {
+    renderTable([]);
+    expect(screen.getByText('0 / 0')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_next' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_prev' })).toBeDisabled();
+  });
   beforeEach(() => {
     mockShowToast.mockClear();
     mockAddFile.mockClear();

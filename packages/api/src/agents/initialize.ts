@@ -1,4 +1,15 @@
 import { Providers } from '@librechat/agents';
+import { createNotebookTools } from '../notebook/tools';
+import { getLeafFeatureAuthorizer } from '../leaf/features/permissions';
+import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import { createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
+import { bindLeafExecutionTools } from '../leaf/work/execution-tools';
+import type { LeafWorkToolPort } from '../leaf/work/assistant-tools';
+import { createLeafCommunityTools } from '../leaf/work/community-tools';
+import type { CommunityToolPort } from '../leaf/work/community-tools';
+import { createWhatsAppAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
+import type { WhatsAppReadPort } from '../leaf/whatsapp/assistant-tools';
+import { remoteWriteNames } from '../leaf/mcp/tools';
 import { logger } from '@librechat/data-schemas';
 import {
   Tools,
@@ -113,8 +124,7 @@ function appendAdditionalInstructions(agent: Agent, text?: string | null): void 
 
 function getMaxCatalogSkills(req: ServerRequest): number | undefined {
   const endpoints = req.config?.endpoints as
-    | Record<string, { skills?: { maxCatalogSkills?: number } } | undefined>
-    | undefined;
+    Record<string, { skills?: { maxCatalogSkills?: number } } | undefined> | undefined;
   return endpoints?.[EModelEndpoint.agents]?.skills?.maxCatalogSkills;
 }
 
@@ -612,6 +622,32 @@ export async function initializeAgent(
     allowedProviders,
     isInitialAgent = false,
   } = params;
+  const leafScope = res.locals?.leafScope;
+  if (
+    req.user?.provider === 'leaf' &&
+    isInitialAgent &&
+    Array.isArray(leafScope?.groupIds) &&
+    leafScope.groupIds.length > 0 &&
+    leafScope.groupIds.every((id: unknown) => typeof id === 'string' && /^[1-9][0-9]*$/.test(id))
+  ) {
+    // Conversation admission already verified this server-owned scope. Do not
+    // depend on a Task keyword to supply it for facilities or resident queries.
+    appendAdditionalInstructions(
+      agent,
+      `Current authorized LEAF conversation Group IDs: ${JSON.stringify(leafScope.groupIds)}. ` +
+        'Use these exact IDs for community/work tool calls. Never guess a Group ID from examples or previous chats. ' +
+        'For a single Group, "this community" refers to that Group. For multiple Groups, clarify the target when ambiguous. ' +
+        'A GROUP_NOT_AUTHORIZED result for an ID outside this list means the call used the wrong scope, not that the user lacks access to the selected Group. ' +
+        'Facility catalog entries do not by themselves prove current availability; report source coverage and missing availability information explicitly.',
+    );
+  }
+  const leafWorkContext = res.locals?.leafWorkContext;
+  if (typeof leafWorkContext === 'string' && leafWorkContext.length > 0) {
+    appendAdditionalInstructions(
+      agent,
+      `Current authorized work context (read-only):\n${leafWorkContext}`,
+    );
+  }
   const requestFileOwnerId = req.user?.id;
   const requestFileOwnerScope: FileOwnerScope | undefined = requestFileOwnerId
     ? { userId: requestFileOwnerId, tenantId: req.user?.tenantId }
@@ -1107,7 +1143,7 @@ export async function initializeAgent(
     requestScopedConnections,
     hasDeferredTools,
     actionsEnabled,
-    tools: structuredTools,
+    tools: loadedStructuredTools,
     primedCodeFiles,
   } = loadToolsResult ?? {
     tools: [],
@@ -1124,6 +1160,48 @@ export async function initializeAgent(
   };
 
   let toolDefinitions = loadedToolDefinitions;
+  const structuredTools = loadedStructuredTools ?? [];
+
+  // Narrow LEAF extension: bind server-owned read tools to the primary chat
+  // only. Subagents cannot inherit the human's callback through shared locals.
+  if (req.user?.provider === 'leaf' && isInitialAgent) {
+    const notebookTools = createNotebookTools(
+      req.user.id,
+      conversationId ?? '',
+      getLeafFeatureAuthorizer(res),
+    );
+    const workTools: StructuredToolInterface[] =
+      typeof res.locals?.leafWorkToolPort === 'function'
+        ? createLeafWorkAssistantTools(res.locals.leafWorkToolPort as LeafWorkToolPort)
+        : [];
+    workTools.push(...notebookTools);
+    if (
+      typeof res.locals?.leafWorkToolPort === 'function' &&
+      typeof res.locals.leafCommunityToolPort === 'function'
+    ) {
+      workTools.push(
+        ...createLeafCommunityTools(res.locals.leafCommunityToolPort as CommunityToolPort),
+      );
+    }
+    if (
+      typeof res.locals?.leafWorkToolPort === 'function' &&
+      Array.isArray(res.locals.leafRemoteTools)
+    ) {
+      const policy = req.config?.endpoints?.agents?.toolApproval;
+      res.locals.leafRemoteWriteApproval =
+        policy?.enabled === true &&
+        remoteWriteNames.every((name) => policy.ask?.includes(name)) &&
+        /^\/api\/agents\/chat\//.test(req.originalUrl);
+      workTools.push(...res.locals.leafRemoteTools);
+    }
+    if (typeof res.locals?.leafWhatsAppReadPort === 'function') {
+      workTools.push(
+        ...createWhatsAppAssistantReadTools(res.locals.leafWhatsAppReadPort as WhatsAppReadPort),
+      );
+    }
+    structuredTools.push(...workTools);
+    bindLeafExecutionTools(res, agent.id, workTools);
+  }
 
   /**
    * Tolerant filter: anything `loadTools` couldn't resolve (capability

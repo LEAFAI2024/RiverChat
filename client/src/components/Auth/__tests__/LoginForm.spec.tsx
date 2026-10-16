@@ -27,6 +27,7 @@ const mockStartupConfig: TStartupConfig = {
   samlImageUrl: 'http://test-server.com',
   registrationEnabled: true,
   emailLoginEnabled: true,
+  leafLoginEnabled: false,
   socialLoginEnabled: true,
   passwordResetEnabled: true,
   serverDomain: 'mock-server',
@@ -105,6 +106,7 @@ const setup = ({
 };
 
 beforeEach(() => {
+  mockLogin.mockClear();
   setup();
 });
 
@@ -139,6 +141,23 @@ test('submits login form', async () => {
   await userEvent.click(submitButton);
 
   expect(mockLogin).toHaveBeenCalledWith({ email: 'test@example.com', password: 'password' });
+});
+
+test('pending login retains a visible signing-in label and prevents duplicate submission', async () => {
+  const { getByRole } = render(
+    <Login
+      onSubmit={mockLogin}
+      startupConfig={mockStartupConfig}
+      error={undefined}
+      setError={jest.fn()}
+      isLoginPending
+    />,
+  );
+  const button = getByRole('button', { name: 'Signing in…' });
+  expect(button).toBeDisabled();
+  expect(button).toHaveTextContent('Signing in…');
+  await userEvent.click(button);
+  expect(mockLogin).not.toHaveBeenCalled();
 });
 
 test('displays validation error messages', async () => {

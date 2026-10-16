@@ -23,6 +23,11 @@ import { hasInFlightUpload } from '~/hooks/Files/useFileHandling';
 import { useChatFormContext } from '~/Providers';
 import { useGetFiles } from '~/data-provider';
 import store from '~/store';
+import type { ComposerLease } from '~/data-provider/Leaf/composer';
+import { useNativeComposerScope } from '~/data-provider/Leaf/composer-provider';
+import { nativeComposer } from '~/data-provider/Leaf/native-composer';
+import { composerTargetKey } from '../../../../packages/data-provider/src/leaf-composer';
+import { isLeafSessionCurrent } from '~/data-provider/Leaf/session';
 
 export const useAutoSave = ({
   index = 0,
@@ -54,6 +59,12 @@ export const useAutoSave = ({
   const conversationDraftId =
     _conversationId === Constants.NEW_CONVO ? getNewConversationDraftId(index) : _conversationId;
   const conversationId = draftId ?? (isSubmitting ? pendingDraftId : conversationDraftId);
+  const composerLease = useNativeComposerScope(conversationId, _conversationId);
+  const previousComposerLease = useRef<ComposerLease | undefined>();
+  const restoredScope = useRef<string | null>(null);
+  const scopeKey = composerLease ? composerTargetKey(composerLease.target) : null;
+  const activeScope = useRef(scopeKey);
+  activeScope.current = scopeKey;
 
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
   const fileIds = useMemo(() => Array.from(files.keys()), [files]);
@@ -62,8 +73,8 @@ export const useAutoSave = ({
   filesRef.current = files;
 
   const restoreFiles = useCallback(
-    (id: string): PendingTextAttachmentDraft[] => {
-      const filesDraft = getFilesDraft(id);
+    (id: string, lease?: ComposerLease): PendingTextAttachmentDraft[] => {
+      const filesDraft = getFilesDraft(id, lease);
 
       /** Restoring adds what the draft holds; it never clears. The conversation
        * swap below owns that, and does it explicitly before calling here — while
@@ -127,18 +138,22 @@ export const useAutoSave = ({
         fileIdsToKeep.push(fileId);
       });
 
-      setFilesDraft(id, { fileIds: fileIdsToKeep, pendingPastes });
+      setFilesDraft(
+        id,
+        { fileIds: fileIdsToKeep, pendingPastes, pendingUploadIds: filesDraft.pendingUploadIds },
+        lease,
+      );
       return pastesToRecover;
     },
     [fileList, setFiles],
   );
 
   const restoreText = useCallback(
-    (id: string, pendingPastes: PendingTextAttachmentDraft[] = []) => {
-      const draftText = applyPendingPastesToDraft(getDraft(id) ?? '', pendingPastes);
+    (id: string, pendingPastes: PendingTextAttachmentDraft[] = [], lease?: ComposerLease) => {
+      const draftText = applyPendingPastesToDraft(getDraft(id, lease) ?? '', pendingPastes);
 
       if (pendingPastes.length > 0) {
-        setDraft({ id, value: draftText });
+        setDraft({ id, value: draftText, lease });
       }
       setValue('text', draftText);
     },
@@ -146,15 +161,15 @@ export const useAutoSave = ({
   );
 
   const saveText = useCallback(
-    (id: string) => {
+    (id: string, lease?: ComposerLease) => {
       if (!textAreaRef?.current) {
         return;
       }
       // Save the draft of the current conversation before switching
       if (textAreaRef.current.value === '' || textAreaRef.current.value.length === 1) {
-        clearDraft(id);
+        clearDraft(id, lease);
       } else {
-        setDraft({ id, value: textAreaRef.current.value });
+        setDraft({ id, value: textAreaRef.current.value, lease });
       }
     },
     [textAreaRef],
@@ -164,7 +179,7 @@ export const useAutoSave = ({
     // This useEffect is responsible for setting up and cleaning up the auto-save functionality
     // for the text area input. It saves the text to localStorage with a debounce to prevent
     // excessive writes.
-    if (!saveDrafts || conversationId == null || conversationId === '') {
+    if (!saveDrafts || conversationId == null || conversationId === '' || composerLease === null) {
       return;
     }
 
@@ -172,8 +187,15 @@ export const useAutoSave = ({
      *  when the event fired. A during-run steer/queue consumes the text and
      *  clears the composer programmatically, so a write still in flight would
      *  otherwise land after the submit and restore the just-sent text. */
-    const saveLatest = () =>
-      setDraft({ id: conversationId, value: textAreaRef?.current?.value ?? '' });
+    const textArea = textAreaRef?.current;
+    const saveLatest = () => {
+      if (!textArea) return;
+      setDraft({
+        id: conversationId,
+        value: textArea.value,
+        lease: composerLease,
+      });
+    };
 
     /** Use shorter debounce for saving text (25ms) to capture rapid typing */
     const handleInputFast = debounce(saveLatest, 25);
@@ -198,7 +220,6 @@ export const useAutoSave = ({
       }
     };
 
-    const textArea = textAreaRef?.current;
     if (textArea) {
       textArea.addEventListener('input', eventListener);
     }
@@ -207,10 +228,12 @@ export const useAutoSave = ({
       if (textArea) {
         textArea.removeEventListener('input', eventListener);
       }
+      handleInputFast.flush();
+      handleInputSlow.flush();
       handleInputFast.cancel();
       handleInputSlow.cancel();
     };
-  }, [conversationId, saveDrafts, textAreaRef]);
+  }, [conversationId, saveDrafts, textAreaRef, composerLease]);
 
   const prevConversationIdRef = useRef<string | null>(null);
 
@@ -220,15 +243,57 @@ export const useAutoSave = ({
     // It handles both text and file drafts, ensuring that the user's input is preserved
     // across different conversations.
 
-    if (!saveDrafts || conversationId == null || conversationId === '') {
+    if (
+      (!saveDrafts && !composerLease) ||
+      conversationId == null ||
+      conversationId === '' ||
+      composerLease === null
+    ) {
       return;
     }
-    if (conversationId === currentConversationId) {
+    if (conversationId === currentConversationId && restoredScope.current === scopeKey) {
       return;
     }
 
     // clear attachment files when switching conversation
     setFiles(new Map());
+    if (composerLease) {
+      let mounted = true;
+      const previous = previousComposerLease.current;
+      const owns = () =>
+        mounted && activeScope.current === scopeKey && nativeComposer.isCurrent(composerLease);
+      const restore = async () => {
+        let lease = composerLease;
+        if (
+          previous &&
+          prevConversationIdRef.current === pendingDraftId &&
+          !isAskAnswerDraftId(conversationId) &&
+          !isNewConversationDraftId(conversationId) &&
+          conversationId !== pendingDraftId
+        ) {
+          await nativeComposer.replay([previous.target, composerLease.target]);
+          if (!owns() || !nativeComposer.isCurrent(previous)) return;
+          await nativeComposer.move(previous, composerLease);
+          if (!isLeafSessionCurrent(composerLease.session)) return;
+          previousComposerLease.current = nativeComposer.capture(composerLease.target);
+          prevConversationIdRef.current = conversationId;
+          if (!mounted || activeScope.current !== scopeKey) return;
+          lease = nativeComposer.capture(composerLease.target);
+        }
+        if (!mounted || !nativeComposer.isCurrent(lease)) return;
+        restoreText(conversationId, restoreFiles(conversationId, lease), lease);
+        previousComposerLease.current = lease;
+        prevConversationIdRef.current = conversationId;
+        restoredScope.current = scopeKey;
+        setCurrentConversationId(conversationId);
+      };
+      void restore().catch((error: unknown) => {
+        console.error('Owned composer recovery failed', error);
+      });
+      return () => {
+        mounted = false;
+      };
+    }
 
     /** The key the attachments live under once the pending draft has been moved. A move that
      * storage refuses leaves them behind, and recovery has to read them where they still are. */
@@ -264,6 +329,7 @@ export const useAutoSave = ({
 
     prevConversationIdRef.current = conversationId;
     setCurrentConversationId(conversationId);
+    restoredScope.current = scopeKey;
   }, [
     currentConversationId,
     conversationId,
@@ -274,6 +340,8 @@ export const useAutoSave = ({
     saveDrafts,
     saveText,
     setFiles,
+    composerLease,
+    scopeKey,
   ]);
 
   useEffect(() => {
@@ -282,16 +350,25 @@ export const useAutoSave = ({
       conversationId == null ||
       conversationId === '' ||
       currentConversationId !== conversationId ||
-      fileList == null
+      fileList == null ||
+      composerLease === null
     ) {
       return;
     }
 
-    const pendingPastes = restoreFiles(conversationId);
+    const pendingPastes = restoreFiles(conversationId, composerLease);
     if (pendingPastes.length > 0) {
-      restoreText(conversationId, pendingPastes);
+      restoreText(conversationId, pendingPastes, composerLease);
     }
-  }, [conversationId, currentConversationId, fileList, restoreFiles, restoreText, saveDrafts]);
+  }, [
+    conversationId,
+    currentConversationId,
+    fileList,
+    restoreFiles,
+    restoreText,
+    saveDrafts,
+    composerLease,
+  ]);
 
   useEffect(() => {
     // This useEffect is responsible for saving or removing the current conversation's file drafts
@@ -303,20 +380,40 @@ export const useAutoSave = ({
       !saveDrafts ||
       conversationId == null ||
       conversationId === '' ||
-      currentConversationId !== conversationId
+      currentConversationId !== conversationId ||
+      composerLease === null
     ) {
       return;
     }
 
-    const existingDraft = getFilesDraft(conversationId);
+    const existingDraft = getFilesDraft(conversationId, composerLease);
     const pendingFileIds = Object.keys(existingDraft.pendingPastes);
+    const persistedFileIds = composerLease
+      ? fileIds.map((id) => {
+          const file = files.get(id);
+          return file?.progress === 1 && file.file_id ? file.file_id : id;
+        })
+      : fileIds;
     const draftFileIds = [
-      ...fileIds,
+      ...persistedFileIds,
       ...pendingFileIds.filter((fileId) => !fileIds.includes(fileId)),
     ];
-    setFilesDraft(conversationId, {
-      fileIds: draftFileIds,
-      pendingPastes: existingDraft.pendingPastes,
-    });
-  }, [conversationId, saveDrafts, currentConversationId, fileIds]);
+    setFilesDraft(
+      conversationId,
+      {
+        fileIds: draftFileIds,
+        pendingPastes: existingDraft.pendingPastes,
+        ...(composerLease
+          ? { pendingUploadIds: fileIds.filter((id) => files.get(id)?.progress !== 1) }
+          : {}),
+      },
+      composerLease,
+    );
+  }, [conversationId, saveDrafts, currentConversationId, fileIds, files, composerLease]);
+  if (
+    composerLease &&
+    (currentConversationId !== conversationId || restoredScope.current !== scopeKey)
+  )
+    return null;
+  return composerLease;
 };

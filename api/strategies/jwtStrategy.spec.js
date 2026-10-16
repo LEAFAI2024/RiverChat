@@ -21,6 +21,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   AGENT_TRIGGER_SCOPE: 'agent_trigger',
+  ...jest.requireActual('../../packages/api/src/leaf/login/guards'),
 }));
 
 jest.mock('~/models', () => ({
@@ -52,6 +53,11 @@ function invokeVerify(payload, req = request()) {
 }
 
 describe('jwtStrategy', () => {
+  const originalLeafFlag = process.env.LEAF_LOGIN_ENABLED;
+  afterEach(() => {
+    if (originalLeafFlag === undefined) delete process.env.LEAF_LOGIN_ENABLED;
+    else process.env.LEAF_LOGIN_ENABLED = originalLeafFlag;
+  });
   beforeEach(() => {
     jest.clearAllMocks();
     updateUser.mockResolvedValue({});
@@ -69,6 +75,103 @@ describe('jwtStrategy', () => {
     expect(user.id).toBe('user-1');
     expect(user.idOnTheSource).toBeNull();
     expect(capturedStrategyOptions.passReqToCallback).toBe(true);
+  });
+  it.each(['false', undefined])(
+    'rejects retained Leaf native principal when flag is %s before user mutation',
+    async (flag) => {
+      if (flag === undefined) delete process.env.LEAF_LOGIN_ENABLED;
+      else process.env.LEAF_LOGIN_ENABLED = flag;
+      const principal = { _id: { toString: () => 'synthetic-leaf-user' }, provider: 'leaf' };
+      getUserById.mockResolvedValue(principal);
+      const result = await invokeVerify({ id: 'synthetic-leaf-user' });
+      expect(result).toEqual({
+        user: false,
+        info: { message: 'LEAF login is disabled', code: 'LEAF_LOGIN_DISABLED' },
+      });
+      expect(updateUser).not.toHaveBeenCalled();
+      expect(principal).not.toHaveProperty('id');
+    },
+  );
+  it.each(['true', 'false', undefined])(
+    'retains local native authentication with flag %s',
+    async (flag) => {
+      if (flag === undefined) delete process.env.LEAF_LOGIN_ENABLED;
+      else process.env.LEAF_LOGIN_ENABLED = flag;
+      getUserById.mockResolvedValue({
+        _id: { toString: () => 'synthetic-local-user' },
+        provider: 'local',
+        role: SystemRoles.USER,
+      });
+      expect((await invokeVerify({ id: 'synthetic-local-user' })).user.id).toBe(
+        'synthetic-local-user',
+      );
+    },
+  );
+  describe.each(['false', undefined])('disabled cleanup authentication, flag %s', (flag) => {
+    beforeEach(() => {
+      if (flag === undefined) delete process.env.LEAF_LOGIN_ENABLED;
+      else process.env.LEAF_LOGIN_ENABLED = flag;
+      getUserById.mockResolvedValue({
+        _id: { toString: () => 'synthetic-leaf-owner' },
+        provider: 'leaf',
+        tenantId: 'tenant-a',
+      });
+    });
+    it.each(['/api/agents/chat/abort', '/api/agents/chat/steer/cancel'])(
+      'authenticates only POST cleanup %s without role writes',
+      async (url) => {
+        const result = await invokeVerify(
+          { id: 'synthetic-leaf-owner' },
+          request({ method: 'POST', originalUrl: `${url}?source=owner` }),
+        );
+        expect(result.user).toMatchObject({
+          id: 'synthetic-leaf-owner',
+          provider: 'leaf',
+          tenantId: 'tenant-a',
+        });
+        expect(updateUser).not.toHaveBeenCalled();
+      },
+    );
+    it.each([
+      ['GET', '/api/agents/chat/abort'],
+      ['POST', '/api/agents/chat/abort/extra'],
+      ['POST', '/other/api/agents/chat/abort'],
+      ['POST', '/api/agents/chat/agents?next=/api/agents/chat/abort'],
+      ['POST', '/api/agents/chat/resume'],
+      ['POST', '/api/agents/chat/steer'],
+      ['POST', '/api/agents/chat/steer/arm'],
+      ['POST', '/api/agents/chat/steer/deliver'],
+      ['GET', '/api/agents/chat/stream/conversation'],
+    ])('still rejects %s %s', async (method, originalUrl) => {
+      expect(
+        (await invokeVerify({ id: 'synthetic-leaf-owner' }, request({ method, originalUrl }))).user,
+      ).toBe(false);
+      expect(updateUser).not.toHaveBeenCalled();
+    });
+    it('does not extend trigger-scoped tokens to cleanup', async () => {
+      expect(
+        (
+          await invokeVerify(
+            { id: 'synthetic-leaf-owner', scope: 'agent_trigger' },
+            request({
+              method: 'POST',
+              originalUrl: '/api/agents/chat/abort',
+              headers: { 'x-lc-agent-trigger': '1' },
+            }),
+          )
+        ).user,
+      ).toBe(false);
+      expect(getUserById).not.toHaveBeenCalled();
+    });
+  });
+  it('enabled Leaf native principal remains authenticated for downstream scope enforcement', async () => {
+    process.env.LEAF_LOGIN_ENABLED = 'true';
+    getUserById.mockResolvedValue({
+      _id: { toString: () => 'synthetic-leaf-user' },
+      provider: 'leaf',
+      role: SystemRoles.USER,
+    });
+    expect((await invokeVerify({ id: 'synthetic-leaf-user' })).user.provider).toBe('leaf');
   });
 
   it('runs globally scoped authentication reads and writes in system context', async () => {

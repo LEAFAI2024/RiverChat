@@ -96,3 +96,16 @@ test('Access MCP rejects credentials, query strings, fragments and incorrect pat
     assert.doesNotMatch(JSON.stringify(errors), /secret|access.example/);
   }
 });
+
+test('voice configuration is managed in the admin page, not the legacy environment', () => {
+  const disabled = validateConfiguration({}, { VOICE_ENGINE_ENABLED: 'false' });
+  assert.ok(!disabled.includes('VOICE_LEGACY_ENV_CONFIGURATION_UNSUPPORTED'));
+  const enabled = validateConfiguration({}, { VOICE_ENGINE_ENABLED: 'true' });
+  assert.ok(enabled.includes('VOICE_LEGACY_ENV_CONFIGURATION_UNSUPPORTED'));
+});
+
+test('legacy voice secrets in api.env are rejected without disclosing them', () => {
+  const errors = validateConfiguration({}, { VOICE_ENGINE_SERVICE_KEY: 'private-test-value' });
+  assert.ok(errors.includes('VOICE_LEGACY_ENV_CONFIGURATION_UNSUPPORTED'));
+  assert.doesNotMatch(JSON.stringify(errors), /private-test-value/);
+});

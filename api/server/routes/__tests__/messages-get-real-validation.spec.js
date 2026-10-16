@@ -170,3 +170,4 @@ describe('GET /api/messages/:conversationId with real validation middleware', ()
     expect(response.body).toEqual([{ messageId: 'message-1', conversationId: 'convo-1' }]);
   });
 });
+jest.mock('~/server/services/leaf', () => require('../__test-utils__/leaf-history-local'));

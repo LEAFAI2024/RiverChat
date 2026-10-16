@@ -35,11 +35,20 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     cadence: {
       frequency: {
         type: String,
-        enum: ['hourly', 'daily', 'weekdays', 'weekly'],
+        enum: ['hourly', 'daily', 'weekdays', 'weekly', 'monthly'],
         required: true,
       },
       hour: { type: Number, min: 0, max: 23, required: true },
       minute: { type: Number, min: 0, max: 59, required: true },
+      dayOfMonth: {
+        type: Number,
+        min: 1,
+        max: 31,
+        validate: Number.isInteger,
+        required: function (this: IScheduleDocument) {
+          return this.cadence?.frequency === 'monthly';
+        },
+      },
       daysOfWeek: { type: [Number], default: undefined },
     },
     timezone: {

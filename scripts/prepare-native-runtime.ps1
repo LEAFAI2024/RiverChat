@@ -1,5 +1,9 @@
 [CmdletBinding()]
-param([switch]$CheckOnly)
+param(
+  [switch]$CheckOnly,
+  [string]$RelocationManifestPath,
+  [string]$RelocationManifestSha256
+)
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -104,6 +108,234 @@ function Read-PreservedBindings([string]$Json) {
   return ,$parsed
 }
 
+function Get-CanonicalWindowsPath([string]$Path) {
+  if ([string]::IsNullOrWhiteSpace($Path) -or $Path -notmatch '^[A-Za-z]:[\\/]' -or
+    $Path -match '[\x00-\x1f\x7f]' -or $Path.Substring(2).Contains(':')) {
+    throw 'RELOCATION_SOURCE_PATH_INVALID'
+  }
+  return [IO.Path]::GetFullPath($Path).TrimEnd([char[]]@('\','/'))
+}
+
+function Convert-RelocatedBindings($Bindings, $Manifest) {
+  $fields = @('format_version', 'tenant_id', 'relocation_verified', 'accounts')
+  if ($null -eq $Manifest -or
+    @($fields | Where-Object { $_ -cnotin @($Manifest.PSObject.Properties.Name) }).Count -ne 0 -or
+    $Manifest.format_version -isnot [long] -and $Manifest.format_version -isnot [int] -or
+    $Manifest.format_version -ne 1 -or $Manifest.tenant_id -cne $tenantId -or
+    $Manifest.relocation_verified -isnot [bool] -or $Manifest.relocation_verified -ne $true -or
+    $Manifest.accounts -isnot [array] -or $Manifest.accounts.Count -lt $Bindings.Count) {
+    throw 'RELOCATION_MANIFEST_INVALID'
+  }
+  $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  $sources = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $mapped = @{}
+  $accountFields = @('tenant_id', 'account_id', 'river_user_id', 'source_store_path', 'target_store_path', 'target_canonical_source_ref')
+  foreach ($entry in $Manifest.accounts) {
+    if ($null -eq $entry -or
+      @($accountFields | Where-Object { $_ -cnotin @($entry.PSObject.Properties.Name) }).Count -ne 0 -or
+      $entry.tenant_id -cne $tenantId -or $entry.target_files -isnot [array] -or
+      $entry.target_files.Count -eq 0) {
+      throw 'RELOCATION_ACCOUNT_INVALID'
+    }
+    foreach ($field in $accountFields) {
+      if ($entry.$field -isnot [string] -or [string]::IsNullOrWhiteSpace($entry.$field)) {
+        throw 'RELOCATION_ACCOUNT_INVALID'
+      }
+    }
+    if ($entry.account_id -cnotmatch '^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$') {
+      throw 'RELOCATION_ACCOUNT_ID_INVALID'
+    }
+    $source = Get-CanonicalWindowsPath $entry.source_store_path
+    $matches = @($Bindings | Where-Object { $_.accountId -ceq $entry.account_id })
+    $target = '/app/data/whatsapp/' + $entry.account_id
+    if ($matches.Count -gt 1 -or -not $ids.Add($entry.account_id) -or
+      -not $sources.Add($source) -or
+      $entry.target_store_path -cne $target -or
+      $entry.target_canonical_source_ref -cne ($target + '/wacli.db')) {
+      throw 'RELOCATION_BINDING_MISMATCH'
+    }
+    if ($matches.Count -eq 1) {
+      if ($matches[0].tenantId -cne $entry.tenant_id -or $matches[0].riverUserId -cne $entry.river_user_id -or
+        -not [StringComparer]::OrdinalIgnoreCase.Equals((Get-CanonicalWindowsPath $matches[0].storePath), $source)) {
+        throw 'RELOCATION_BINDING_MISMATCH'
+      }
+      $mapped[$entry.account_id] = $target
+    } else {
+      # The pinned parent manifest carries the original DB canonical reference.
+      if ($entry.source_canonical_source_ref -isnot [string] -or
+        -not [StringComparer]::OrdinalIgnoreCase.Equals(
+          (Get-CanonicalWindowsPath $entry.source_canonical_source_ref), (Join-Path $source 'wacli.db'))) {
+        throw 'RELOCATION_DATABASE_SOURCE_PROVENANCE_REQUIRED'
+      }
+    }
+  }
+  $result = foreach ($binding in $Bindings) {
+    if (-not $mapped.ContainsKey($binding.accountId)) { throw 'RELOCATION_BINDING_UNMAPPED' }
+    [pscustomobject][ordered]@{
+      tenantId = $binding.tenantId; riverUserId = $binding.riverUserId
+      accountId = $binding.accountId; label = $binding.label
+      storePath = $mapped[$binding.accountId]; timeZone = $binding.timeZone
+    }
+  }
+  return ,@($result)
+}
+
+function Assert-RelocationFiles($Account, [string]$HostRoot) {
+  $directory = [IO.Path]::GetFullPath((Join-Path $HostRoot $Account.account_id))
+  $prefix = $directory + [IO.Path]::DirectorySeparatorChar
+  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($file in $Account.target_files) {
+    if ($null -eq $file -or $file.relative -isnot [string] -or
+      [string]::IsNullOrWhiteSpace($file.relative) -or
+      $file.relative -match '(^|[\\/])\.{1,2}([\\/]|$)|[:\x00-\x1f\x7f]' -or
+      [IO.Path]::IsPathRooted($file.relative) -or
+      ($file.bytes -isnot [long] -and $file.bytes -isnot [int]) -or $file.bytes -lt 0 -or
+      $file.sha256 -isnot [string] -or $file.sha256 -cnotmatch '^[a-fA-F0-9]{64}$') {
+      throw 'RELOCATION_FILE_METADATA_INVALID'
+    }
+    $path = [IO.Path]::GetFullPath((Join-Path $directory $file.relative))
+    if (-not $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or -not $seen.Add($path)) {
+      throw 'RELOCATION_FILE_PATH_INVALID'
+    }
+    Assert-RegularSource $path
+    $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+      if ($stream.Length -ne $file.bytes) { throw 'RELOCATION_FILE_SIZE_MISMATCH' }
+      $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+      if ($hash -ine $file.sha256) { throw 'RELOCATION_FILE_DIGEST_MISMATCH' }
+    } finally { $stream.Dispose() }
+  }
+  foreach ($required in @('session.db', 'wacli.db')) {
+    if (-not $seen.Contains((Join-Path $directory $required))) { throw 'RELOCATION_SESSION_FILES_MISSING' }
+  }
+  $queue = [Collections.Generic.Queue[string]]::new()
+  $queue.Enqueue($directory)
+  while ($queue.Count -gt 0) {
+    foreach ($item in Get-ChildItem -LiteralPath $queue.Dequeue() -Force) {
+      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'RELOCATION_REPARSE_DENIED' }
+      if ($item -is [IO.DirectoryInfo]) { $queue.Enqueue($item.FullName) }
+      elseif (-not $seen.Contains($item.FullName)) { throw 'RELOCATION_UNMANIFESTED_FILE' }
+    }
+  }
+}
+
+function Read-RelocatedBindings($Bindings, [string]$Path, [string]$Sha256,
+  [string]$HostRoot = (Join-Path $repoRoot 'data/runtime/whatsapp')) {
+  if ([string]::IsNullOrWhiteSpace($Path) -or $Sha256 -cnotmatch '^[a-fA-F0-9]{64}$') {
+    throw 'RELOCATION_MANIFEST_PIN_REQUIRED'
+  }
+  Assert-RegularSource $Path
+  $bytes = [IO.File]::ReadAllBytes($Path)
+  $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+  if ($actual -ine $Sha256) { throw 'RELOCATION_MANIFEST_DIGEST_MISMATCH' }
+  $manifest = ConvertFrom-Json -InputObject ([Text.Encoding]::UTF8.GetString($bytes)) -NoEnumerate
+  $mapped = Convert-RelocatedBindings $Bindings $manifest
+  foreach ($account in $manifest.accounts) { Assert-RelocationFiles $account $HostRoot }
+  return ,$mapped
+}
+
+function Assert-OwnerOnlyAcl([string]$Path, [switch]$Directory) {
+  $item = Get-Item -LiteralPath $Path -Force
+  if ($Directory -and $item -isnot [IO.DirectoryInfo]) { throw 'PRIVATE_DIRECTORY_REQUIRED' }
+  $current = $item
+  while ($null -ne $current) {
+    if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'PRIVATE_REPARSE_DENIED' }
+    $current = if ($current -is [IO.FileInfo]) { $current.Directory } else { $current.Parent }
+  }
+  $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $sections = [Security.AccessControl.AccessControlSections]::Access -bor
+    [Security.AccessControl.AccessControlSections]::Owner
+  $acl = [IO.FileSystemAclExtensions]::GetAccessControl($item, $sections)
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid.Value -or
+    ($Directory -and -not $acl.AreAccessRulesProtected)) { throw 'PRIVATE_OWNER_OR_INHERITANCE_INVALID' }
+  $allowed = $false
+  foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+    if ($rule.IdentityReference.Value -cne $sid.Value -or
+      $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+      ($rule.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -ne
+        [Security.AccessControl.FileSystemRights]::FullControl -or
+      ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly)) {
+      throw 'PRIVATE_ACL_NOT_OWNER_ONLY'
+    }
+    if ($Directory -and
+      ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -eq 0) {
+      throw 'PRIVATE_FILE_INHERITANCE_REQUIRED'
+    }
+    $allowed = $true
+  }
+  if (-not $allowed) { throw 'PRIVATE_ACL_NOT_OWNER_ONLY' }
+}
+
+function Publish-PrivateConfiguration([string]$Root, [byte[]]$ApiBytes, [byte[]]$YamlBytes) {
+  Assert-OwnerOnlyAcl $Root -Directory
+  $created = [Collections.Generic.List[string]]::new()
+  try {
+    foreach ($entry in @(@{name='api.env';bytes=$ApiBytes}, @{name='librechat.yaml';bytes=$YamlBytes})) {
+      $path = Join-Path $Root $entry.name
+      $stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+      $created.Add($path)
+      try {
+        Assert-OwnerOnlyAcl $path
+        $stream.Write($entry.bytes, 0, $entry.bytes.Length)
+        $stream.Flush($true)
+      } finally { $stream.Dispose() }
+      Assert-OwnerOnlyAcl $path
+    }
+  } catch {
+    foreach ($path in $created) { [IO.File]::Delete($path) }
+    throw 'PRIVATE_CONFIGURATION_PUBLICATION_FAILED'
+  }
+}
+
+function Add-PreservedConfiguration($Values, [string[]]$Sources) {
+  $preserved = @{}
+  foreach ($path in $Sources) {
+    Assert-RegularSource $path
+    foreach ($line in [IO.File]::ReadAllLines($path)) {
+      $match = [regex]::Match($line, '^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*)$')
+      if (-not $match.Success) { continue }
+      $name = $match.Groups[1].Value
+      $raw = $match.Groups[2].Value.Trim()
+      if ($raw -match '^(?:""|''''|)(?:\s*#.*)?$') { continue }
+      $flag = $name -match 'ENABLED|DISABLED|^ALLOW_|^USE_|_TOOLS$|^SCHEDULES_SINGLE_PROCESS$' -or
+        $raw -match '^(?:true|false|"true"|"false"|''true''|''false'')(?:\s*#.*)?$'
+      $voiceOrSop = $name -in @('VOICE_ENGINE_BASE_URL','VOICE_ENGINE_SERVICE_KEY',
+        'VOICE_ENGINE_TIMEOUT_MS','AI_SOP_MCP_TOKEN','LEAF_SOP_MCP_URL')
+      if (-not ($flag -or $voiceOrSop)) { continue }
+      if ($name -match '^LEAF_CANDIDATE') { throw 'TEMPORARY_CONFIGURATION_DENIED' }
+      $value = Read-LiteralAssignment $path $name
+      if ($preserved.ContainsKey($name) -and $preserved[$name] -cne $value) {
+        throw 'PRESERVED_CONFIGURATION_SOURCE_CONFLICT'
+      }
+      $preserved[$name] = $value
+    }
+  }
+  foreach ($name in $preserved.Keys) { $Values[$name] = $preserved[$name] }
+  if (-not $Values.Contains('VOICE_ENGINE_ENABLED')) { $Values.VOICE_ENGINE_ENABLED = 'false' }
+  if ($Values.VOICE_ENGINE_ENABLED -cnotin @('true','false')) { throw 'PRESERVED_VOICE_FLAG_INVALID' }
+  if ($Values.VOICE_ENGINE_ENABLED -ceq 'true') {
+    foreach ($name in @('VOICE_ENGINE_BASE_URL','VOICE_ENGINE_SERVICE_KEY','VOICE_ENGINE_TIMEOUT_MS')) {
+      if (-not $Values.Contains($name)) { throw 'PRESERVED_VOICE_CONFIGURATION_MISSING' }
+    }
+  }
+}
+
+function Get-PreservedSopState($Values) {
+  $hasToken = $Values.Contains('AI_SOP_MCP_TOKEN')
+  $hasEndpoint = $Values.Contains('LEAF_SOP_MCP_URL')
+  if ($hasToken -and ($Values.AI_SOP_MCP_TOKEN -ceq 'user_provided' -or
+    [string]::IsNullOrWhiteSpace($Values.AI_SOP_MCP_TOKEN) -or $Values.AI_SOP_MCP_TOKEN -match '\s')) {
+    throw 'PRESERVED_SOP_CREDENTIAL_INVALID'
+  }
+  [pscustomobject]@{
+    requiredCredentialsMissing = $hasEndpoint -and -not $hasToken
+    status = if ($hasToken) { 'credentials_preserved_access_policy_unconfigured' }
+      elseif ($hasEndpoint) { 'configured_endpoint_credentials_missing' }
+      else { 'not_configured_in_original_sources' }
+    featureReady = $false
+  }
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }
 $stage = 'platform'
 try {
@@ -129,6 +361,12 @@ try {
   $bindingsPath = Join-Path $sourceRoot "secrets/$tenantId/personal-whatsapp-bindings.json"
   Assert-RegularSource $bindingsPath
   $bindings = Read-PreservedBindings ([IO.File]::ReadAllText($bindingsPath))
+  $relocationAccepted = $false
+  if (-not $CheckOnly -or $RelocationManifestPath -or $RelocationManifestSha256) {
+    $stage = 'relocation-manifest'
+    $bindings = Read-RelocatedBindings $bindings $RelocationManifestPath $RelocationManifestSha256
+    $relocationAccepted = $true
+  }
   $stage = 'preserved-credentials'
   $values = [ordered]@{
     JWT_SECRET = Read-PreservedKey 'jwt-access'
@@ -149,11 +387,18 @@ try {
     LEAF_ALL_MCP_TOOLS = 'true'
     SCHEDULES_SINGLE_PROCESS = 'true'
     DEPLOYMENT_SKILLS_DIR = '/app/skill'
+    DEPLOYMENT_PLUGINS_DIR = '/opt/riverchat/plugins-empty'
+    DEPLOYMENT_PLUGIN_DATA_DIR = '/app/data/plugins-empty'
     OPENAI_API_KEY = Read-LiteralAssignment (Join-Path $repoRoot '.env') 'OPENAI_API_KEY'
     USE_REDIS = 'false'
     USE_REDIS_STREAMS = 'false'
     USE_REDIS_CLUSTER = 'false'
   }
+  $stage = 'preserved-sop-credentials'
+  Add-PreservedConfiguration $values @($credsPath, (Join-Path $repoRoot '.env'))
+  $sopState = Get-PreservedSopState $values
+  $sopMissing = $sopState.requiredCredentialsMissing
+  if ($sopMissing -and -not $CheckOnly) { throw 'PRESERVED_SOP_CREDENTIAL_MISSING' }
   if ($values.CREDS_KEY -cnotmatch '^[a-fA-F0-9]{64}$' -or $values.CREDS_IV -cnotmatch '^[a-fA-F0-9]{32}$' -or
     $values.OPENAI_API_KEY -ceq 'user_provided' -or $values.OPENAI_API_KEY -match '[\s$`"''\\]') {
     throw 'PRESERVED_PROVIDER_OR_CREDENTIAL_INVALID'
@@ -168,25 +413,36 @@ try {
     throw 'NATIVE_YAML_HOST_PATH_PRESENT'
   }
   if (-not $CheckOnly) {
-    $stage = 'verified-relocation-and-private-publication'
-    throw 'WHATSAPP_RELOCATION_AND_ATOMIC_PUBLICATION_UNVERIFIED'
+    $stage = 'private-publication'
+    Publish-PrivateConfiguration $privateRoot $envBytes $yamlBytes
   }
   [pscustomobject]@{
     configuration_sources_verified = $false
     preserved_sources_parsed = $true
+    # Source parsing does not attest source ownership or ACLs.
     source_acl_verified = $false
-    native_configuration_ready = $false
+    output_acl_verified = -not [bool]$CheckOnly
+    relocation_manifest_accepted = $relocationAccepted
+    relocation_target_files_verified = $relocationAccepted
+    required_sop_credentials_missing = $sopMissing
+    sop_configuration_status = $sopState.status
+    sop_feature_ready = $sopState.featureReady
+    # Only the private API/YAML pair was published; not release/DB/live readiness.
+    native_configuration_ready = -not [bool]$CheckOnly
+    readiness_scope = 'private_api_and_yaml_publication_only'
     private_api_config_written = -not [bool]$CheckOnly
     keys_generated = $false; database_changed = $false
-    whatsapp_paths_migrated = $false; deployment_verified = $false
+    whatsapp_paths_mapped = $relocationAccepted
+    whatsapp_external_session_verified = $false; deployment_verified = $false
     operator_bindings_preserved = $bindings.Count
   } | ConvertTo-Json -Compress
 } catch {
+  $safeError = if ($_.Exception.Message -cmatch '^[A-Z][A-Z0-9_]{0,127}$') {
+    $_.Exception.Message
+  } else { 'NATIVE_CONFIG_PREPARATION_FAILED' }
   [pscustomobject]@{
     configuration_sources_verified = $false; deployment_verified = $false
-    error_code = if ($stage -ceq 'verified-relocation-and-private-publication') {
-      'WHATSAPP_RELOCATION_AND_ATOMIC_PUBLICATION_UNVERIFIED'
-    } else { 'NATIVE_CONFIG_PREPARATION_FAILED' }
+    error_code = $safeError
     failed_stage = $stage
   } | ConvertTo-Json -Compress
   exit 1

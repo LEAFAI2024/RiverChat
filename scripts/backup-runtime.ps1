@@ -10,8 +10,8 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $privateRoot = Join-Path $repoRoot 'infrastructure/runtime/private'
 $backupRoot = Join-Path $privateRoot 'backups'
-$mongoContainer = 'leaf-login-g1a-mongo-20260929'
-$pgContainer = 'leaf-login-g1a-pg-20260929'
+$mongoContainer = 'riverchat-mongodb-1'
+$pgContainer = 'riverchat-leaf-postgres-1'
 $mongoDatabases = @('leaf_app_g1b2_20260929', 'leaf_app_g1b2_v2_20260929')
 $pgDatabases = @('leaf_app_g1b2_20260929', 'leaf_app_g1b2_v2_20260929',
   'leaf_foundation_test', 'leaf_foundation_test_continuation_20260929', 'postgres')
@@ -42,7 +42,11 @@ function Invoke-OwnedDocker {
       $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($stream)
     } else { $stdoutTask = $process.StandardOutput.ReadToEndAsync() }
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-      # Do not kill docker exec or a source process: remote completion is unverified.
+      # Terminate only the local client; remote dump completion remains unverified.
+      try {
+        if (-not $process.HasExited) { $process.Kill($true) }
+        if (-not $process.WaitForExit(5000)) { throw 'DOCKER_CLIENT_CLEANUP_FAILED_OUTCOME_UNVERIFIED' }
+      } catch { throw 'DOCKER_CLIENT_CLEANUP_FAILED_OUTCOME_UNVERIFIED' }
       throw 'DOCKER_TIMEOUT_REMOTE_STATUS_UNVERIFIED'
     }
     $output = $stdoutTask.GetAwaiter().GetResult()
@@ -68,6 +72,27 @@ function Assert-OwnedContainer {
   $container = $rows[0]
   if ($container.Name -cne "/$Name" -or $container.State.Status -cne 'running' -or
     $container.Config.Image -cne $ExpectedImage) { throw 'CONTAINER_IDENTITY_DRIFT' }
+  $service = if ($Name -ceq $mongoContainer) { 'mongodb' } elseif ($Name -ceq $pgContainer) { 'leaf-postgres' } else { throw 'CONTAINER_IDENTITY_DRIFT' }
+  $labels = $container.Config.Labels
+  $composePaths = @([string]$labels.'com.docker.compose.project.config_files' -split ',')
+  $expectedPaths = @((Join-Path $repoRoot 'infrastructure/runtime/compose.yaml'),
+    (Join-Path $repoRoot 'infrastructure/runtime/voice-compose.yaml'))
+  $composeOwned = $composePaths.Count -in @(1, 2)
+  if ($composeOwned) {
+    for ($index = 0; $index -lt $composePaths.Count; $index++) {
+      if (-not [IO.Path]::IsPathFullyQualified($composePaths[$index]) -or
+        [IO.Path]::GetFullPath($composePaths[$index]) -ine [IO.Path]::GetFullPath($expectedPaths[$index])) {
+        $composeOwned = $false
+        break
+      }
+    }
+  }
+  if ($labels.'com.docker.compose.project' -cne 'riverchat' -or
+    $labels.'com.docker.compose.service' -cne $service -or
+    -not $composeOwned -or
+    $container.Id -cnotmatch '^[a-f0-9]{64}$' -or
+    $container.Image -cnotmatch '^sha256:[a-f0-9]{64}$' -or
+    @($container.Mounts).Count -ne $ExpectedMounts.Count) { throw 'CONTAINER_OWNERSHIP_DRIFT' }
   foreach ($destination in $ExpectedMounts.Keys) {
     $mounts = @($container.Mounts | Where-Object { $_.Destination -ceq $destination })
     if ($mounts.Count -ne 1 -or $mounts[0].Type -cne 'volume' -or
@@ -103,8 +128,16 @@ function Set-PrivateBackupDirectory {
   param([Parameter(Mandatory)][string]$Directory)
   if (-not $IsWindows) { throw 'WINDOWS_ACL_REQUIRED' }
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  $sections = [Security.AccessControl.AccessControlSections]::Owner -bor
+    [Security.AccessControl.AccessControlSections]::Access
+  $directoryInfo = [IO.DirectoryInfo]::new($Directory)
+  $existing = [IO.FileSystemAclExtensions]::GetAccessControl($directoryInfo, $sections)
+  if ($existing.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $identity.Value) {
+    throw 'BACKUP_DIRECTORY_OWNER_MISMATCH'
+  }
+  # Set-Acl first attempts a full descriptor. Persist only the modified DACL,
+  # leaving privileged audit sections and the existing owner/group untouched.
   $acl = [Security.AccessControl.DirectorySecurity]::new()
-  $acl.SetOwner($identity)
   $acl.SetAccessRuleProtection($true, $false)
   foreach ($sid in @($identity.Value, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique) {
     $rule = [Security.AccessControl.FileSystemAccessRule]::new(
@@ -112,8 +145,8 @@ function Set-PrivateBackupDirectory {
       'ContainerInherit, ObjectInherit', 'None', 'Allow')
     $acl.AddAccessRule($rule)
   }
-  Set-Acl -LiteralPath $Directory -AclObject $acl
-  $actual = Get-Acl -LiteralPath $Directory
+  [IO.FileSystemAclExtensions]::SetAccessControl($directoryInfo, $acl)
+  $actual = [IO.FileSystemAclExtensions]::GetAccessControl($directoryInfo, $sections)
   $allowed = @($identity.Value, 'S-1-5-18', 'S-1-5-32-544') | Select-Object -Unique
   $rules = @($actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
   if (-not $actual.AreAccessRulesProtected -or
@@ -122,7 +155,8 @@ function Set-PrivateBackupDirectory {
   foreach ($rule in $rules) {
     if ($rule.IdentityReference.Value -notin $allowed -or $rule.IsInherited -or
       $rule.AccessControlType -ne 'Allow' -or $rule.FileSystemRights -ne 'FullControl' -or
-      $rule.InheritanceFlags -ne 'ContainerInherit, ObjectInherit') { throw 'BACKUP_ACL_VERIFICATION_FAILED' }
+      $rule.InheritanceFlags -ne 'ContainerInherit, ObjectInherit' -or
+      $rule.PropagationFlags -ne 'None') { throw 'BACKUP_ACL_VERIFICATION_FAILED' }
   }
 }
 
@@ -197,8 +231,15 @@ print(JSON.stringify(r.databases.map(x=>x.name).filter(x=>!['admin','config','lo
   } 'postgres:17-alpine') -cne $pgId) { throw 'SOURCE_CONTAINER_CHANGED_DURING_BACKUP' }
   Assert-ExactDatabaseSet @(Invoke-OwnedDocker @('exec', $mongoId, 'mongosh', '--quiet', '--eval', $mongoQuery) | ConvertFrom-Json) $mongoDatabases
   Assert-ExactDatabaseSet @((Invoke-OwnedDocker @('exec', $pgId, 'sh', '-c', $pgQuery)).Trim() -split '\r?\n') $pgDatabases
-  $manifest = @{ format_version = 1; created_utc = [DateTime]::UtcNow.ToString('o')
+  $sourceImages = @()
+  foreach ($id in @($mongoId, $pgId)) {
+    $source = @(Invoke-OwnedDocker @('inspect', $id) | ConvertFrom-Json)
+    if ($source.Count -ne 1 -or $source[0].Id -cne $id -or $source[0].Image -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'SOURCE_IMAGE_IDENTITY_INVALID' }
+    $sourceImages += $source[0].Image
+  }
+  $manifest = @{ format_version = 2; created_utc = [DateTime]::UtcNow.ToString('o')
     current_database = $CurrentDatabase; source_container_ids = @($mongoId, $pgId)
+    source_image_ids = $sourceImages
     mongo_tool = '100.16.0'; postgres_tool = '17.11'; artifacts = $artifacts
     restore_verified = $false; cutover_allowed = $false; whatsapp_backed_up = $false
     consistency = 'Live per-database logical dumps; not a cross-system point-in-time snapshot' }
@@ -213,6 +254,9 @@ try {
   Invoke-BackupPreparation | ConvertTo-Json -Depth 5
 } catch {
   # Never print native stderr, configuration, source paths or exception text.
-  Write-Output '{"success":false,"error_code":"BACKUP_PREPARATION_FAILED","restore_verified":false,"cutover_allowed":false,"whatsapp_backed_up":false}'
+  $failureCode = if ($_.Exception.Message -cmatch '^[A-Z][A-Z0-9_]+$') { $_.Exception.Message } else { 'BACKUP_PREPARATION_FAILED' }
+  @{ success = $false; error_code = $failureCode; failure_line = $_.InvocationInfo.ScriptLineNumber;
+    exception_type = $_.Exception.GetType().Name; restore_verified = $false;
+    cutover_allowed = $false; whatsapp_backed_up = $false } | ConvertTo-Json -Compress
   exit 1
 }

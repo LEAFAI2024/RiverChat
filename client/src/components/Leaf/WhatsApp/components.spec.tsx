@@ -6,15 +6,17 @@ import i18next from 'i18next';
 import userEvent from '@testing-library/user-event';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import type {
   WhatsAppAccountsResponse,
   WhatsAppAccount,
+  WhatsAppChat,
   WhatsAppMessage,
   WhatsAppSyncResponse,
 } from 'librechat-data-provider';
+import type { WhatsAppPreferredChat } from '../../../../../packages/data-provider/src/whatsapp';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Workspace from './Workspace';
@@ -41,6 +43,7 @@ jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
   ...jest.requireActual('../../../../../packages/client/src/svgs'),
   ...jest.requireActual('../../../../../packages/client/src/components/Select'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Switch'),
   ...jest.requireActual('../../../../../packages/client/src/components/Tooltip'),
 }));
 
@@ -51,6 +54,7 @@ const account: WhatsAppAccount = {
   settings: {
     mode: 'off',
     dailySummaryEnabled: false,
+    voiceTranscriptionEnabled: false,
     summaryTime: '22:00',
     timeZone: 'Asia/Singapore',
   },
@@ -183,7 +187,9 @@ function mount(children: ReactNode) {
   return {
     ...render(
       <I18nextProvider i18n={i18n}>
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        <QueryClientProvider client={client}>
+          <MemoryRouter>{children}</MemoryRouter>
+        </QueryClientProvider>
       </I18nextProvider>,
     ),
     client,
@@ -198,14 +204,18 @@ async function select(label: string, option: string) {
 function mockWorkspaceAccounts(
   owned = [account, { ...account, id: 'second', label: 'Second account' }],
 ) {
-  return jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts')
-      return { data: { accounts: owned, capabilities } };
-    const selected = owned.find((item) =>
-      url.startsWith(`/api/auth/leaf/whatsapp/accounts/${item.id}/`),
-    );
-    if (selected && url.endsWith('/chats')) return { data: { items: [], nextCursor: null } };
-    if (selected && url.endsWith('/connection'))
+  return jest.spyOn(axios, 'get').mockImplementation(async (url) => workspaceResponse(url, owned));
+}
+
+function workspaceResponse(url: string, owned: WhatsAppAccount[]) {
+  if (url === '/api/auth/leaf/whatsapp/accounts')
+    return { data: { accounts: owned, capabilities } };
+  if (url === '/api/auth/leaf/whatsapp/features')
+    return { data: { connections: false, dailySummary: false, manualSend: false } };
+  for (const selected of owned) {
+    const root = `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(selected.id)}`;
+    if (url === `${root}/chats/preferred`) return { data: { items: [], nextCursor: null } };
+    if (url === `${root}/connection`)
       return {
         data: {
           connection: {
@@ -216,8 +226,22 @@ function mockWorkspaceAccounts(
           },
         },
       };
-    throw new Error(`UNEXPECTED_WORKSPACE_GET:${url}`);
-  });
+  }
+  throw new Error(`UNEXPECTED_WORKSPACE_GET:${url}`);
+}
+
+function preferredChat(chat: WhatsAppChat, unreadCount: number): WhatsAppPreferredChat {
+  return {
+    ...chat,
+    preferences: {
+      chatId: chat.id,
+      pinned: false,
+      dailySummaryEnabled: false,
+      readPosition: null,
+      unreadCount,
+      unreadScope: 'captured_history',
+    },
+  };
 }
 
 function expectSyncOverlay(feedback: HTMLElement, variant: 'success' | 'error') {
@@ -247,14 +271,17 @@ test('multiple accounts require explicit selection and the compact header has no
   const settings = within(header).getByRole('button', { name: 'Participation settings' });
   expect(settings).toHaveAttribute('aria-expanded', 'false');
   await userEvent.hover(settings);
+  fireEvent.mouseMove(settings, { screenX: 1, screenY: 1 });
   expect(await screen.findByRole('tooltip')).toHaveTextContent(
     translation.com_ui_whatsapp_settings,
   );
   await userEvent.unhover(settings);
   await userEvent.click(screen.getByRole('button', { name: 'Navigation' }));
   expect(mockSetSidebarOpen).toHaveBeenCalledWith(true);
-  expect(selector).toHaveClass('min-w-0', 'flex-1', 'h-10', 'sm:w-48');
-  expect(selector.parentElement).toHaveClass('flex-wrap', 'w-full', 'sm:w-auto');
+  expect(selector).toHaveClass('min-w-0', 'h-8', 'w-44', 'sm:w-48');
+  expect(selector.parentElement).toHaveClass('ml-auto', 'flex', 'min-w-0', 'items-center');
+  expect(header).toHaveClass('md:col-start-2', 'py-1');
+  expect(screen.getByRole('main')).toHaveClass('grid', 'md:grid-cols-[18rem_minmax(0,1fr)]');
   expect(post).toHaveBeenCalledTimes(1);
   expect(post.mock.calls[0][0]).toBe('/api/auth/leaf/whatsapp/accounts/personal/sync');
   expect(sessionStorage.getItem('leaf-whatsapp-account:user-A')).toBe('personal');
@@ -277,6 +304,12 @@ test('automatic sync shows pending and actual counts without consuming inbox hei
   const inbox = screen.getByRole('region', { name: 'Chats' }).parentElement?.parentElement;
   expect(main.children).toHaveLength(2);
   expect(main.lastElementChild).toBe(inbox);
+  expect(inbox).toHaveClass('contents');
+  expect(screen.getByRole('region', { name: 'Chats' }).parentElement).toHaveClass(
+    'md:col-start-1',
+    'md:row-start-1',
+    'md:row-span-2',
+  );
   expect(screen.queryByRole('button', { name: 'Sync captured messages' })).not.toBeInTheDocument();
   expect(
     screen.getByRole('banner').querySelector('svg.motion-safe\\:animate-spin'),
@@ -291,7 +324,9 @@ test('automatic sync shows pending and actual counts without consuming inbox hei
   view.rerender(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={view.client}>
-        <Workspace />
+        <MemoryRouter>
+          <Workspace />
+        </MemoryRouter>
       </QueryClientProvider>
     </I18nextProvider>,
   );
@@ -595,11 +630,7 @@ test.each([
     mockAuth.user = { id: 'user-A', provider };
     const get = mockWorkspaceAccounts([account]);
     const post = jest.spyOn(axios, 'post');
-    mount(
-      <MemoryRouter>
-        <Workspace />
-      </MemoryRouter>,
-    );
+    mount(<Workspace />);
     await act(async () => {
       await Promise.resolve();
     });
@@ -743,9 +774,7 @@ test.each([false, true])(
   'accounts background refetch with cached data has no loading row (empty=%s)',
   async (empty) => {
     const data: WhatsAppAccountsResponse = { accounts: empty ? [] : [account], capabilities };
-    const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => ({
-      data: url.endsWith('/accounts') ? data : { items: [], nextCursor: null },
-    }));
+    const get = mockWorkspaceAccounts(data.accounts);
     const { client } = mount(<Workspace />);
     expect(screen.getByRole('status')).toHaveTextContent('Loading');
     if (empty) await screen.findByText('No personal account is linked.');
@@ -764,7 +793,8 @@ test.each([false, true])(
       finish = resolve;
     });
     get.mockImplementation((url) => {
-      if (!url.endsWith('/accounts')) throw new Error(`UNEXPECTED_BACKGROUND_REQUEST: ${url}`);
+      if (url !== '/api/auth/leaf/whatsapp/accounts')
+        throw new Error(`UNEXPECTED_BACKGROUND_REQUEST: ${url}`);
       return response;
     });
     let pending!: Promise<void>;
@@ -863,7 +893,14 @@ test.each([
     if (type === 'document') expect(screen.queryByText('Attachment details')).toBeNull();
     else
       expect(screen.getByText('Attachment details').closest('details')).not.toHaveAttribute('open');
-    if (playable) {
+    if (type === 'audio') {
+      expect(
+        screen.getByRole('button', { name: translation.com_ui_whatsapp_media_play }),
+      ).toBeEnabled();
+      expect(screen.queryByRole('button', { name: 'Transcribe' })).toBeNull();
+      expect(get).not.toHaveBeenCalled();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    } else if (playable) {
       act(() => {
         for (const show of mediaVisibility.values()) show();
       });
@@ -877,7 +914,11 @@ test.each([
       expect(get).toHaveBeenCalledTimes(1);
       expect(get).toHaveBeenCalledWith(
         '/api/auth/leaf/whatsapp/accounts/personal/chats/room/messages/m1/media',
-        { responseType: 'blob', signal: expect.any(AbortSignal) },
+        {
+          responseType: 'blob',
+          timeout: 50_000,
+          signal: expect.any(AbortSignal),
+        },
       );
     } else {
       expect(screen.getByText('Attachment: document')).toBeInTheDocument();
@@ -906,11 +947,33 @@ test.each([
     expect(
       Array.from(article.querySelectorAll('p.whitespace-pre-wrap')).map((item) => item.textContent),
     ).toEqual(duplicate ? [text] : [text, caption]);
-    expect(within(article).getAllByRole('link')).toHaveLength(duplicate ? 1 : 2);
+    expect(within(article).getAllByRole('link')).toHaveLength(duplicate ? 2 : 3);
     expect(screen.getByText('Attachment processing is not connected')).toBeInTheDocument();
     expect(article.querySelector('img, video, audio, source, iframe, object, embed')).toBeNull();
   },
 );
+
+test.each([
+  { text: 'Photo', count: 2 },
+  { text: 'https://user:secret@example.com/private', count: 2 },
+  { text: 'Body https://example.com/body', count: 3 },
+])('caption creates one URL card only when the body has no safe URL %#', ({ text, count }) => {
+  const { container } = mount(
+    <Message
+      message={{
+        ...message,
+        text,
+        media: { type: 'image', caption: 'https://example.com/caption' },
+      }}
+    />,
+  );
+  expect(screen.getAllByRole('link')).toHaveLength(count);
+  expect(container.querySelectorAll('p.whitespace-pre-wrap')[0].textContent).toBe(text);
+  expect(
+    screen.getByRole('link', { name: count === 2 ? 'example.com /caption' : 'example.com /body' }),
+  ).toBeInTheDocument();
+  expect(container.querySelector('img, iframe, [src]')).toBeNull();
+});
 
 test('attachment details start collapsed and reveal literal filename and MIME without requesting media', async () => {
   const filename = '<img src=https://example.com/private.jpg> original.jpg';
@@ -937,7 +1000,11 @@ test('attachment details start collapsed and reveal literal filename and MIME wi
   expect(screen.getByText(filename).textContent).toBe(filename);
   expect(screen.getByText(filename)).not.toBeVisible();
   expect(screen.getByText(mimeType)).not.toBeVisible();
-  expect(screen.getByRole('link')).toHaveAttribute('href', 'https://example.com/source.jpg');
+  expect(screen.getByRole('link', { name: 'https://example.com/source.jpg' })).toHaveAttribute(
+    'href',
+    'https://example.com/source.jpg',
+  );
+  expect(screen.getAllByRole('link')).toHaveLength(2);
   expect(screen.getByText('Attachment processing is not connected')).toBeVisible();
   await userEvent.click(summary);
   expect(details).toHaveAttribute('open');
@@ -951,7 +1018,7 @@ test('attachment details start collapsed and reveal literal filename and MIME wi
 });
 
 test('no operator binding is an empty state and performs no pairing or sync', async () => {
-  jest.spyOn(axios, 'get').mockResolvedValue({ data: { accounts: [], capabilities } });
+  mockWorkspaceAccounts([]);
   const post = jest.spyOn(axios, 'post');
   mount(<Workspace />);
   expect(screen.getByRole('status')).toHaveTextContent('Loading');
@@ -962,9 +1029,9 @@ test('no operator binding is an empty state and performs no pairing or sync', as
 });
 
 test('failed accounts are shown with retry and never shown as unlinked', async () => {
-  const get = jest
-    .spyOn(axios, 'get')
-    .mockRejectedValueOnce(new Error('WHATSAPP_DATABASE_UNAVAILABLE'));
+  const get = mockWorkspaceAccounts([]).mockRejectedValueOnce(
+    new Error('WHATSAPP_DATABASE_UNAVAILABLE'),
+  );
   mount(<Workspace />);
   expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_DATABASE_UNAVAILABLE');
   expect(screen.queryByText('No personal account is linked.')).not.toBeInTheDocument();
@@ -973,15 +1040,19 @@ test('failed accounts are shown with retry and never shown as unlinked', async (
   expect(await screen.findByText('No personal account is linked.')).toBeInTheDocument();
 });
 
-test('settings read server values, disable Auto and summary, and save Draft only as a preference', async () => {
+test('settings save account-scoped voice transcription alongside participation preferences', async () => {
   const patch = jest.spyOn(axios, 'patch').mockResolvedValue({
-    data: { ...account, settings: { ...account.settings, mode: 'draft' }, revision: 8 },
+    data: {
+      ...account,
+      settings: { ...account.settings, mode: 'draft', voiceTranscriptionEnabled: true },
+      revision: 8,
+    },
   });
   mount(<Settings userId="user-A" account={account} reload={jest.fn()} />);
   expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
   expect(screen.getByLabelText('Account time zone')).toHaveValue(account.settings.timeZone);
   expect(screen.getByText(/Draft generation is not connected/)).toBeInTheDocument();
-  expect(screen.getByText(/summaries cannot be enabled here/)).toBeInTheDocument();
+  expect(screen.queryByText(/summaries cannot be enabled here/)).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Save preference' })).toBeDisabled();
   await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
   expect(screen.getByRole('option', { name: 'Auto (unavailable)' })).toHaveAttribute(
@@ -989,11 +1060,14 @@ test('settings read server values, disable Auto and summary, and save Draft only
     'true',
   );
   await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
+  await userEvent.click(
+    screen.getByRole('switch', { name: 'Enable voice transcription for this account' }),
+  );
   await userEvent.click(screen.getByRole('button', { name: 'Save preference' }));
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
   expect(patch.mock.calls[0][1]).toBe(
     JSON.stringify({
-      settings: { ...account.settings, mode: 'draft' },
+      settings: { ...account.settings, mode: 'draft', voiceTranscriptionEnabled: true },
       expectedRevision: 7,
     }),
   );
@@ -1001,21 +1075,28 @@ test('settings read server values, disable Auto and summary, and save Draft only
 });
 
 test('conversation has responsive single-pane navigation and resets when the account changes', async () => {
+  const owned = [account, { ...account, id: 'second', label: 'Second account' }];
   const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url.endsWith('/accounts'))
+    if (url === '/api/auth/leaf/whatsapp/accounts/personal/chats/room/messages')
+      return { data: { items: [message], nextCursor: null } };
+    if (
+      owned.some(
+        (item) =>
+          url === `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(item.id)}/chats/preferred`,
+      )
+    )
       return {
         data: {
-          accounts: [account, { ...account, id: 'second', label: 'Second account' }],
-          capabilities,
+          items: [
+            preferredChat(
+              { id: 'room', title: 'Source chat', lastMessageAt: message.timestamp, mode: null },
+              1,
+            ),
+          ],
+          nextCursor: null,
         },
       };
-    if (url.endsWith('/messages')) return { data: { items: [message], nextCursor: null } };
-    return {
-      data: {
-        items: [{ id: 'room', title: 'Source chat', lastMessageAt: message.timestamp, mode: null }],
-        nextCursor: null,
-      },
-    };
+    return workspaceResponse(url, owned);
   });
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
@@ -1026,15 +1107,16 @@ test('conversation has responsive single-pane navigation and resets when the acc
   expect(back).toHaveClass('md:hidden');
   expect(screen.getByRole('region', { name: 'Chats' }).parentElement).toHaveClass(
     'hidden',
-    'md:block',
+    'md:flex',
+    'md:row-span-2',
   );
   await userEvent.click(back);
   expect(screen.queryByText(/original text/)).not.toBeInTheDocument();
-  expect(screen.getByRole('region', { name: 'Chats' }).parentElement).toHaveClass('block');
+  expect(screen.getByRole('region', { name: 'Chats' }).parentElement).toHaveClass('flex');
   await select('Personal account', 'Second account');
   await waitFor(() =>
     expect(get).toHaveBeenCalledWith(
-      '/api/auth/leaf/whatsapp/accounts/second/chats',
+      '/api/auth/leaf/whatsapp/accounts/second/chats/preferred',
       expect.any(Object),
     ),
   );
@@ -1042,11 +1124,7 @@ test('conversation has responsive single-pane navigation and resets when the acc
 });
 
 test('sync schema failure is visible and retries strict empty-object requests', async () => {
-  jest.spyOn(axios, 'get').mockImplementation(async (url) => ({
-    data: url.endsWith('/accounts')
-      ? { accounts: [account], capabilities }
-      : { items: [], nextCursor: null },
-  }));
+  mockWorkspaceAccounts([account]);
   const post = jest.spyOn(axios, 'post').mockRejectedValue(
     new AxiosError(
       'Request failed with status code 503',
@@ -1117,7 +1195,7 @@ test('sync schema failure is visible and retries strict empty-object requests', 
 });
 
 test('logout removes original messages and account controls synchronously', async () => {
-  jest.spyOn(axios, 'get').mockResolvedValue({ data: { accounts: [account], capabilities } });
+  mockWorkspaceAccounts([account]);
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
   act(() => lockActiveLeafSession());
@@ -1126,31 +1204,41 @@ test('logout removes original messages and account controls synchronously', asyn
 });
 
 test('chat and message load-more buttons follow real cursors and disappear at the last page', async () => {
-  const chat = { id: 'room', title: 'Source chat', lastMessageAt: message.timestamp, mode: null };
+  const chat: WhatsAppChat = {
+    id: 'room',
+    title: 'Source chat',
+    lastMessageAt: message.timestamp,
+    mode: null,
+  };
+  const root = '/api/auth/leaf/whatsapp/accounts/personal';
   const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url.endsWith('/accounts')) return { data: { accounts: [account], capabilities } };
-    if (url.includes('/messages'))
+    if (url === `${root}/chats/room/messages`)
+      return { data: { items: [message], nextCursor: 'older/+1' } };
+    if (url === `${root}/chats/room/messages?cursor=older%2F%2B1`)
       return {
-        data: url.includes('?cursor=')
-          ? {
-              items: [
-                {
-                  ...message,
-                  id: 'older',
-                  timestamp: '2026-10-05T01:00:00Z',
-                  text: 'Earlier source message',
-                  fromMe: true,
-                },
-              ],
-              nextCursor: null,
-            }
-          : { items: [message], nextCursor: 'older/+1' },
+        data: {
+          items: [
+            {
+              ...message,
+              id: 'older',
+              timestamp: '2026-10-05T01:00:00Z',
+              text: 'Earlier source message',
+              fromMe: true,
+            },
+          ],
+          nextCursor: null,
+        },
       };
-    return {
-      data: url.includes('?cursor=')
-        ? { items: [{ ...chat, id: 'second-room', title: 'Second chat' }], nextCursor: null }
-        : { items: [chat], nextCursor: 'chats/+1' },
-    };
+    if (url === `${root}/chats/preferred`)
+      return { data: { items: [preferredChat(chat, 1)], nextCursor: 'chats/+1' } };
+    if (url === `${root}/chats/preferred?cursor=chats%2F%2B1`)
+      return {
+        data: {
+          items: [preferredChat({ ...chat, id: 'second-room', title: 'Second chat' }, 0)],
+          nextCursor: null,
+        },
+      };
+    return workspaceResponse(url, [account]);
   });
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
@@ -1159,7 +1247,7 @@ test('chat and message load-more buttons follow real cursors and disappear at th
   expect(await screen.findByRole('button', { name: /Second chat/ })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Load more chats' })).not.toBeInTheDocument();
   expect(get).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal/chats?cursor=chats%2F%2B1',
+    '/api/auth/leaf/whatsapp/accounts/personal/chats/preferred?cursor=chats%2F%2B1',
     expect.any(Object),
   );
   await userEvent.click(screen.getByRole('button', { name: /Source chat/ }));

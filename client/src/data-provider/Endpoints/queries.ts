@@ -2,7 +2,7 @@ import { useRecoilValue } from 'recoil';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import type { QueryObserverResult, UseQueryOptions } from '@tanstack/react-query';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import { normalizeStartupConfigModelSpecs } from '~/utils';
 import store from '~/store';
 

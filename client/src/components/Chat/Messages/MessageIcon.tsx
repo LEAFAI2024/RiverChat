@@ -7,6 +7,7 @@ import { useGetEndpointsQuery } from '~/data-provider';
 import { getIconEndpoint } from '~/utils';
 import { isImageURL } from '~/utils/icons';
 import Icon from '~/components/Endpoints/Icon';
+import { useAuthContext } from '~/hooks/AuthContext';
 
 type MessageIconProps = {
   iconData?: TMessageIcon;
@@ -42,6 +43,7 @@ export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): b
 
 const MessageIcon = memo(({ iconData, assistant, agent }: MessageIconProps) => {
   const { data: endpointsConfig } = useGetEndpointsQuery();
+  const { user } = useAuthContext();
 
   const agentName = agent?.name ?? '';
   const agentAvatar = agent?.avatar?.filepath ?? '';
@@ -64,6 +66,10 @@ const MessageIcon = memo(({ iconData, assistant, agent }: MessageIconProps) => {
     () => getEndpointField(endpointsConfig, endpoint, 'iconURL'),
     [endpointsConfig, endpoint],
   );
+
+  if (user?.provider === 'leaf' && iconData?.isCreatedByUser !== true) {
+    return <img src="/assets/leaf-chat-logo.jpg" alt="" className="size-6 object-contain" />;
+  }
 
   if (iconData?.isCreatedByUser !== true && isImageURL(iconURL)) {
     return (

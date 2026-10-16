@@ -149,6 +149,151 @@ describe('hydrated native composer persistence with real AES cache and session r
     return { controller, fixture, candidate, operation, cloud };
   }
 
+  test('reload without typing retains a confirmed conflict without posting the stale operation again', async () => {
+    const { controller, fixture, candidate, operation } = await conflictingSave();
+    expect(fixture.save).toHaveBeenCalledTimes(1);
+    controller.lock();
+    await controller.initialize(context('A'));
+    await expect(controller.replay()).rejects.toThrow();
+    expect(fixture.save).toHaveBeenCalledTimes(1);
+    expect(controller.getStatus()).toBe('conflict');
+    expect(controller.getConflicts()).toEqual([
+      { id: operation.input.operationId, targets: [operation.input] },
+    ]);
+    const cached = await cache.read<{
+      records: LeafComposerRecord[];
+      operations: (typeof operation)[];
+    }>('A', 'composer-v1');
+    expect(cached?.records).toEqual([candidate]);
+    expect(cached?.operations).toEqual([operation]);
+    expect(() => controller.capture(target)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+    const other = { ...target, slot: { kind: 'new' as const, index: 1 } };
+    expect(controller.isCurrent(controller.capture(other))).toBe(true);
+  });
+
+  test('scoped replay preserves an unrelated conflict without rejecting the current draft', async () => {
+    const { controller, fixture, operation } = await conflictingSave();
+    const current = { ...target, slot: { kind: 'conversation' as const, id: 'current-chat' } };
+    const pending = { ...target, slot: { kind: 'pending' as const, index: 0 } };
+    const before = await cache.read('A', 'composer-v1');
+
+    await expect(controller.replay([pending, current])).resolves.toBeUndefined();
+    expect(controller.isCurrent(controller.capture(current))).toBe(true);
+    expect(fixture.save).toHaveBeenCalledTimes(1);
+    expect(await cache.read('A', 'composer-v1')).toEqual(before);
+    expect(controller.getConflicts()[0].id).toBe(operation.input.operationId);
+    await expect(controller.replay([target])).rejects.toThrow();
+    await expect(controller.replay()).rejects.toThrow();
+    expect(() => controller.capture(target)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+  });
+
+  test('a read-only reload with no pending operations never posts or moves its draft', async () => {
+    await login();
+    const cloud = { ...target, revision: 4, state };
+    await cache.write('A', 'composer-v1', { version: 1, records: [cloud], operations: [] });
+    const fixture = serverFixture();
+    fixture.transport.list = jest.fn(async () => [cloud]);
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    const lease = controller.capture(target);
+    await controller.write(lease, controller.read(lease));
+    expect(fixture.save).not.toHaveBeenCalled();
+    expect(fixture.transport.move).not.toHaveBeenCalled();
+    expect(controller.read(lease)).toEqual(state);
+  });
+
+  test('durable conflicts preserve linked moves while unrelated outbox saves still replay', async () => {
+    await login();
+    const destination = { ...target, slot: { kind: 'pending' as const, index: 0 } };
+    const unrelated = { ...target, slot: { kind: 'new' as const, index: 1 } };
+    const move = {
+      kind: 'move' as const,
+      input: {
+        operationId: crypto.randomUUID(),
+        from: { ...target, expectedRevision: 1 },
+        to: { ...destination, expectedRevision: 0 },
+      },
+    };
+    const save = {
+      kind: 'save' as const,
+      input: { ...unrelated, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+    };
+    const records = [
+      { ...target, state, revision: 1 },
+      { ...destination, state: { ...state, text: 'Destination retained' }, revision: 0 },
+      { ...unrelated, state, revision: 1 },
+    ];
+    await cache.write('A', 'composer-v1', {
+      version: 1,
+      records,
+      operations: [move, save],
+      revisionConflicts: [move.input.operationId],
+    });
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    expect(fixture.transport.move).not.toHaveBeenCalled();
+    expect(fixture.save).toHaveBeenCalledTimes(1);
+    expect(fixture.save).toHaveBeenCalledWith(save.input);
+    const retained = await cache.read<{
+      records: LeafComposerRecord[];
+      operations: (typeof move)[];
+      revisionConflicts: string[];
+    }>('A', 'composer-v1');
+    expect(retained?.operations).toEqual([move]);
+    expect(retained?.revisionConflicts).toEqual([move.input.operationId]);
+    expect(retained?.records).toEqual(expect.arrayContaining(records.slice(0, 2)));
+    expect(() => controller.capture(target)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+    expect(() => controller.capture(destination)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+  });
+
+  test('a conflict marker referencing no retained operation fails closed without cache writes', async () => {
+    await login();
+    const envelope = {
+      version: 1,
+      records: [{ ...target, revision: 1, state }],
+      operations: [],
+      revisionConflicts: [crypto.randomUUID()],
+    };
+    await cache.write('A', 'composer-v1', envelope);
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    const write = jest.spyOn(cache, 'write');
+    await expect(controller.initialize(context('A'))).rejects.toThrow(
+      'LEAF_COMPOSER_CONFLICT_INVALID',
+    );
+    expect(write).not.toHaveBeenCalled();
+    expect(fixture.save).not.toHaveBeenCalled();
+    expect(await cache.read('A', 'composer-v1')).toEqual(envelope);
+  });
+
+  test('a failed conflict-marker write reports failure without discarding the original outbox', async () => {
+    await login();
+    const operation = {
+      kind: 'save' as const,
+      input: { ...target, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+    };
+    const envelope = {
+      version: 1,
+      records: [{ ...target, state, revision: 1 }],
+      operations: [operation],
+    };
+    await cache.write('A', 'composer-v1', envelope);
+    const fixture = serverFixture();
+    fixture.save.mockRejectedValue(rejection());
+    const controller = new LeafComposerController(cache, fixture.transport);
+    const persist = cache.write.bind(cache);
+    const write = jest
+      .spyOn(cache, 'write')
+      .mockImplementationOnce(persist)
+      .mockRejectedValueOnce(new Error('QuotaExceededError'));
+    await expect(controller.initialize(context('A'))).rejects.toThrow('QuotaExceededError');
+    write.mockRestore();
+    expect(controller.getStatus()).toBe('failed');
+    expect(await cache.read('A', 'composer-v1')).toEqual(envelope);
+    expect(fixture.save).toHaveBeenCalledTimes(1);
+  });
+
   test('a stale save blocks only its target, retains its complete operation, and admits another scoped chat', async () => {
     const { controller, operation, candidate } = await conflictingSave();
     expect(controller.getStatus()).toBe('conflict');
@@ -327,6 +472,7 @@ describe('hydrated native composer persistence with real AES cache and session r
       version: 1,
       records,
       operations: [operation],
+      revisionConflicts: [operation.input.operationId],
     });
   });
 

@@ -189,7 +189,9 @@ test('one explicit document retrieval click saves the verified Blob exactly once
   });
   const saved: { filename: string; href: string }[] = [];
   // Browser download boundary only; actual component/hook/request validation runs.
-  const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
+  const click = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
     saved.push({ filename: this.download, href: this.href });
   });
   mount(true, { type: 'document', filename: 'Quotation.pdf' });
@@ -357,6 +359,7 @@ test.each([
     expect(view.container.querySelector('a, iframe, embed, object')).toBeNull();
     expect(get).toHaveBeenCalledWith(url, {
       responseType: 'blob',
+      timeout: 50_000,
       signal: expect.any(AbortSignal),
     });
     expect(axios.post).not.toHaveBeenCalled();
@@ -403,7 +406,11 @@ test('expected missing cache renders only Download while pending and actual POST
   expect(post).not.toHaveBeenCalled();
   await userEvent.click(button);
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  expect(post).toHaveBeenCalledWith(url, '{}', { headers: { 'Content-Type': 'application/json' } });
+  expect(post).toHaveBeenCalledWith(url, '{}', {
+    headers: { 'Content-Type': 'application/json' },
+    signal: expect.any(AbortSignal),
+    timeout: 50_000,
+  });
   expect(get).toHaveBeenCalledTimes(1);
   expectNoViewer(container);
   expect(screen.queryByRole('button')).not.toBeInTheDocument();

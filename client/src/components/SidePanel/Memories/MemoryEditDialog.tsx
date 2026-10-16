@@ -15,6 +15,7 @@ import type { TUserMemory } from 'librechat-data-provider';
 import { getMemoryKeyError, getMemoryValueError, getMemoryApiErrorMessage } from '~/utils/memory';
 import { useUpdateMemoryMutation, useMemoriesQuery } from '~/data-provider';
 import { useLocalize, useHasAccess } from '~/hooks';
+import { formatDisplayDate } from '~/utils/date';
 import MemoryUsageBadge from './MemoryUsageBadge';
 
 interface MemoryEditDialogProps {
@@ -26,7 +27,7 @@ interface MemoryEditDialogProps {
 }
 
 const formatDateTime = (dateString: string): string => {
-  return new Date(dateString).toLocaleDateString(undefined, {
+  return formatDisplayDate(new Date(dateString), {
     month: 'short',
     day: 'numeric',
     year: 'numeric',

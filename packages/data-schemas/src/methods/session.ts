@@ -30,7 +30,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     options?: t.UpdateExpirationOptions,
   ) => Promise<t.ISession>;
   countActiveSessions: (userId: string) => Promise<number>;
-  generateRefreshToken: (session: t.ISession) => Promise<string>;
+  generateRefreshToken: (session: t.ISession, refreshToken?: string) => Promise<string>;
   deleteAllUserSessions: (
     userId: string | { userId: string },
     options?: t.DeleteAllSessionsOptions,
@@ -224,14 +224,33 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
   }
 
   /**
-   * Generates a refresh token for a session
+   * Creates a token for a new session; existing sessions reuse only their current,
+   * hash-matched token so overlapping responses cannot invalidate each other's cookie.
    */
-  async function generateRefreshToken(session: t.ISession): Promise<string> {
+  async function generateRefreshToken(
+    session: t.ISession,
+    currentRefreshToken?: string,
+  ): Promise<string> {
     if (!session || !session.user) {
       throw new SessionError('Invalid session object', 'INVALID_SESSION');
     }
 
     try {
+      if (!session.isNew) {
+        if (!currentRefreshToken) {
+          throw new SessionError('Current refresh token is required', 'INVALID_REFRESH_TOKEN');
+        }
+        const current = await findSession({
+          sessionId: String(session._id),
+          userId: String(session.user),
+          refreshToken: currentRefreshToken,
+        });
+        if (!current) {
+          throw new SessionError('Session is no longer valid', 'INVALID_SESSION');
+        }
+        return currentRefreshToken;
+      }
+
       const expiresIn = session.expiration
         ? session.expiration.getTime()
         : Date.now() + DEFAULT_REFRESH_TOKEN_EXPIRY;

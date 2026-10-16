@@ -1,4 +1,7 @@
 import React from 'react';
+import { render, waitFor } from '@testing-library/react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import type { RouteObject } from 'react-router-dom';
 
 jest.mock('~/components/Auth', () => ({
   Login: () => null,
@@ -61,10 +64,37 @@ function flattenPaths(routes: RouteNode[]): string[] {
   ]);
 }
 
+function flattenRoutes(routes: RouteObject[]): RouteObject[] {
+  return routes.flatMap((route) => [route, ...flattenRoutes(route.children ?? [])]);
+}
+
 describe('skills routes', () => {
   it('registers the explicit /skills/new route', () => {
     const paths = flattenPaths((router as unknown as { routes: RouteNode[] }).routes);
 
     expect(paths).toContain('skills/new');
+  });
+});
+
+describe('chat entry routes', () => {
+  it.each(['/c', '/c/'])('redirects %s to an explicit new conversation', async (entry) => {
+    const routes = flattenRoutes(router.routes).filter(
+      (route) => route.path === 'c' || route.path === 'c/:conversationId',
+    );
+    const memoryRouter = createMemoryRouter(routes, { initialEntries: [entry] });
+    render(<RouterProvider router={memoryRouter} />);
+    await waitFor(() => expect(memoryRouter.state.location.pathname).toBe('/c/new'));
+    expect(memoryRouter.state.historyAction).toBe('REPLACE');
+    memoryRouter.dispose();
+  });
+
+  it('preserves an explicit conversation ID without redirecting', () => {
+    const routes = flattenRoutes(router.routes).filter(
+      (route) => route.path === 'c' || route.path === 'c/:conversationId',
+    );
+    const memoryRouter = createMemoryRouter(routes, { initialEntries: ['/c/existing-id'] });
+    render(<RouterProvider router={memoryRouter} />);
+    expect(memoryRouter.state.location.pathname).toBe('/c/existing-id');
+    memoryRouter.dispose();
   });
 });

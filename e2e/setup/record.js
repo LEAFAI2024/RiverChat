@@ -4,7 +4,11 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const rootPath = path.resolve(__dirname, '../..');
-const baseURL = process.env.E2E_BASE_URL || 'http://localhost:3080';
+const baseURL = process.env.E2E_BASE_URL;
+if (!baseURL) throw new Error('E2E_BASE_URL_REQUIRED: specify an isolated test endpoint');
+if (['3050', '3080', '3090', '33080', '33090'].includes(new URL(baseURL).port)) {
+  throw new Error('E2E_ISOLATED_PORT_REQUIRED');
+}
 const storageStatePath = path.resolve(rootPath, 'e2e/storageState.json');
 const configTemplatePath = path.resolve(rootPath, 'e2e/config/librechat.e2e.yaml');
 const configPath = path.resolve(rootPath, 'e2e/.generated/librechat.e2e.yaml');

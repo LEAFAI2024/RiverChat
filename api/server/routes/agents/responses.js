@@ -20,6 +20,7 @@
  * @see https://openresponses.org/specification
  */
 const express = require('express');
+const { rejectUnsupportedLeafGeneration } = require('@librechat/api');
 const {
   createResponse,
   getResponse,
@@ -81,7 +82,7 @@ router.use(checkRemoteAgentsFeature);
  *   "usage": { ... }
  * }
  */
-router.post('/', checkAgentPermission, createResponse);
+router.post('/', rejectUnsupportedLeafGeneration, checkAgentPermission, createResponse);
 
 /**
  * @route GET /v1/responses/models

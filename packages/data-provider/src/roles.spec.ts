@@ -22,11 +22,23 @@ const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
   PermissionTypes.LEAF_CONTACTS,
   PermissionTypes.LEAF_CALENDAR,
   PermissionTypes.LEAF_EMAIL,
+  PermissionTypes.LEAF_VOICE,
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
 ];
 
 describe('roleDefaults', () => {
+  it('keeps voice disabled for both system roles until explicitly configured', () => {
+    for (const systemRole of [SystemRoles.ADMIN, SystemRoles.USER]) {
+      expect(roleDefaults[systemRole].permissions.LEAF_VOICE).toEqual({
+        USE: false,
+        READ: false,
+        CREATE: false,
+        UPDATE: false,
+        DELETE: false,
+      });
+    }
+  });
   describe('USER role', () => {
     const userPerms = roleDefaults[SystemRoles.USER].permissions;
 

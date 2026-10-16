@@ -1,8 +1,13 @@
-import { useEffect, useMemo } from 'react';
+import { useContext, useEffect, useMemo } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilCallback, useRecoilValue } from 'recoil';
-import { Spinner, useToastContext } from '@librechat/client';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { Button, Spinner, useToastContext } from '@librechat/client';
+import {
+  UNSAFE_DataRouterContext,
+  useLocation,
+  useParams,
+  useSearchParams,
+} from 'react-router-dom';
 import { useGetModelsQuery } from 'librechat-data-provider/react-query';
 import { Constants, EModelEndpoint, PermissionBits } from 'librechat-data-provider';
 import type { TPreset, TAgentsMap } from 'librechat-data-provider';
@@ -24,6 +29,7 @@ import {
   useGetEndpointsQuery,
   useListAgentsQuery,
   useProjectQuery,
+  useGetMessagesByConvoId,
 } from '~/data-provider';
 import {
   useAssistantListMap,
@@ -38,12 +44,18 @@ import { NotificationSeverity } from '~/common';
 import useAuthRedirect from './useAuthRedirect';
 import temporaryStore from '~/store/temporary';
 import store from '~/store';
+import { AuthPending, useAuthContext } from '~/hooks/AuthContext';
 
 const isValidChatProjectId = (projectId: string | null): projectId is string =>
   projectId != null && /^[a-f\d]{24}$/i.test(projectId);
 
 export default function ChatRoute() {
-  const { data: startupConfig } = useGetStartupConfig();
+  const dataRouter = useContext(UNSAFE_DataRouterContext)?.router;
+  const location = useLocation();
+  const routeIsCurrent = !dataRouter || dataRouter.state.location.pathname === location.pathname;
+  const startupQuery = useGetStartupConfig();
+  const startupConfig = startupQuery.data;
+  const { roleLoadFailed, retryRoles } = useAuthContext();
   const { isAuthenticated, user, roles } = useAuthRedirect();
   const queryClient = useQueryClient();
 
@@ -60,10 +72,25 @@ export default function ChatRoute() {
   const index = 0;
   const [searchParams, setSearchParams] = useSearchParams();
   const { conversationId = '' } = useParams();
+  const isSubmitting = useRecoilValue(store.isSubmittingFamily(index));
+  const messagesQuery = useGetMessagesByConvoId(
+    conversationId,
+    {
+      enabled: isAuthenticated && Boolean(conversationId) && conversationId !== Constants.SEARCH,
+      refetchOnMount: true,
+    },
+    { isStreaming: isSubmitting },
+  );
   const projectIdParam = searchParams.get('projectId');
   const chatProjectId = isValidChatProjectId(projectIdParam) ? projectIdParam : null;
   useIdChangeEffect(conversationId);
   const { hasSetConversation, conversation } = store.useCreateConversationAtom(index);
+  const conversationMatchesRoute = conversation?.conversationId === conversationId;
+  const existingConvoNeedsInit =
+    Boolean(conversationId) &&
+    conversationId !== Constants.NEW_CONVO &&
+    conversationId !== Constants.SEARCH &&
+    !conversationMatchesRoute;
   const { newConversation } = useNewConvo();
   const { showToast } = useToastContext();
   const localize = useLocalize();
@@ -123,7 +150,12 @@ export default function ChatRoute() {
   });
   const initialConvoQuery = useGetConvoIdQuery(conversationId, {
     enabled:
-      isAuthenticated && conversationId !== Constants.NEW_CONVO && !hasSetConversation.current,
+      routeIsCurrent &&
+      isAuthenticated &&
+      Boolean(conversationId) &&
+      conversationId !== Constants.NEW_CONVO &&
+      conversationId !== Constants.SEARCH &&
+      (!hasSetConversation.current || existingConvoNeedsInit),
   });
   const endpointsQuery = useGetEndpointsQuery({ enabled: isAuthenticated });
   const assistantListMap = useAssistantListMap();
@@ -154,9 +186,22 @@ export default function ChatRoute() {
    *  Adjusting this may have unintended consequences on the conversation state.
    */
   useEffect(() => {
+    // Recoil can commit the selected conversation before the router render catches up.
+    // Never let a passive initializer for the departed route navigate back to it.
+    if (dataRouter && dataRouter.state.location.pathname !== location.pathname) return;
     // Wait for roles to load so hasAgentAccess has a definitive value in useNewConvo
+    if (
+      !isAuthenticated ||
+      roleLoadFailed ||
+      startupQuery.isError ||
+      endpointsQuery.isError ||
+      modelsQuery.isError
+    )
+      return;
+    if (initialConvoQuery.isError && !isNotFoundError(initialConvoQuery.error)) return;
     const rolesLoaded = roles?.USER != null;
     const isNewConvo = conversationId === Constants.NEW_CONVO;
+    const initialConvoMatchesRoute = initialConvoQuery.data?.conversationId === conversationId;
     const isDraftNewConvo = conversation?.conversationId === Constants.NEW_CONVO;
     const draftProjectMismatch = verifiedChatProjectId
       ? conversation?.chatProjectId !== verifiedChatProjectId
@@ -166,7 +211,7 @@ export default function ChatRoute() {
     const shouldSetConvo =
       (startupConfig &&
         rolesLoaded &&
-        (!hasSetConversation.current || newConvoNeedsInit) &&
+        (!hasSetConversation.current || newConvoNeedsInit || existingConvoNeedsInit) &&
         !modelsQuery.data?.initial) ??
       false;
     /* Early exit if startupConfig is not loaded and conversation is already set and only initial models have loaded */
@@ -239,7 +284,12 @@ export default function ChatRoute() {
       });
 
       hasSetConversation.current = true;
-    } else if (initialConvoQuery.data && endpointsQuery.data && modelsQuery.data) {
+    } else if (
+      initialConvoMatchesRoute &&
+      initialConvoQuery.data &&
+      endpointsQuery.data &&
+      modelsQuery.data
+    ) {
       logger.log('conversation', 'ChatRoute initialConvoQuery', initialConvoQuery.data);
       newConversation({
         template: initialConvoQuery.data,
@@ -287,6 +337,7 @@ export default function ChatRoute() {
       });
       hasSetConversation.current = true;
     } else if (
+      initialConvoMatchesRoute &&
       assistantListMap[EModelEndpoint.assistants] &&
       assistantListMap[EModelEndpoint.azureAssistants]
     ) {
@@ -301,12 +352,21 @@ export default function ChatRoute() {
     /* Creates infinite render if all dependencies included due to newConversation invocations exceeding call stack before hasSetConversation.current becomes truthy */
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    dataRouter,
+    location.pathname,
+    isAuthenticated,
+    existingConvoNeedsInit,
+    roleLoadFailed,
+    startupQuery.isError,
+    endpointsQuery.isError,
+    modelsQuery.isError,
     roles,
     agentsMap,
     agentsQuery.isError,
     startupConfig,
     initialConvoQuery.data,
     initialConvoQuery.isError,
+    initialConvoQuery.error,
     endpointsQuery.data,
     modelsQuery.data,
     assistantListMap,
@@ -317,36 +377,79 @@ export default function ChatRoute() {
     queryClient,
     conversation?.chatProjectId,
     conversation?.conversationId,
+    conversationId,
   ]);
 
-  if (endpointsQuery.isLoading || modelsQuery.isLoading) {
+  const conversationFailed = initialConvoQuery.isError && !isNotFoundError(initialConvoQuery.error);
+  const readFailed =
+    roleLoadFailed ||
+    startupQuery.isError ||
+    endpointsQuery.isError ||
+    modelsQuery.isError ||
+    conversationFailed;
+  const retryReads = () => {
+    if (roleLoadFailed) retryRoles();
+    if (startupQuery.isError) void startupQuery.refetch();
+    if (endpointsQuery.isError) void endpointsQuery.refetch();
+    if (modelsQuery.isError) void modelsQuery.refetch();
+    if (conversationFailed) void initialConvoQuery.refetch();
+  };
+
+  if (!isAuthenticated) return <AuthPending />;
+
+  const readFailure = readFailed ? (
+    <div
+      className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-text-primary"
+      role="alert"
+    >
+      <p>{localize('com_agents_error_generic')}</p>
+      <Button variant="outline" onClick={retryReads}>
+        {localize('com_ui_leaf_retry')}
+      </Button>
+    </div>
+  ) : null;
+  const hasUsableConversation =
+    conversation &&
+    !existingConvoNeedsInit &&
+    conversation.conversationId !== Constants.SEARCH &&
+    conversationId &&
+    startupConfig &&
+    roles?.USER &&
+    endpointsQuery.data &&
+    modelsQuery.data &&
+    !modelsQuery.data.initial;
+  if (readFailed && (roleLoadFailed || !hasUsableConversation || conversationFailed))
+    return readFailure;
+
+  if (
+    endpointsQuery.isLoading ||
+    modelsQuery.isLoading ||
+    !startupConfig ||
+    !roles?.USER ||
+    modelsQuery.data?.initial ||
+    !conversation ||
+    existingConvoNeedsInit ||
+    !conversationId ||
+    conversation.conversationId === Constants.SEARCH
+  ) {
     return (
       <div className="flex h-screen items-center justify-center" aria-live="polite" role="status">
         <Spinner className="text-text-primary" />
+        <span className="sr-only">{localize('com_ui_loading')}</span>
       </div>
     );
   }
 
-  if (!isAuthenticated) {
-    return null;
-  }
-
-  // if not a conversation
-  if (conversation?.conversationId === Constants.SEARCH) {
-    return null;
-  }
-  // if conversationId not match
-  if (conversation?.conversationId !== conversationId && !conversation) {
-    return null;
-  }
-  // if conversationId is null
-  if (!conversationId) {
-    return null;
-  }
-
   return (
-    <ToolCallsMapProvider conversationId={conversation.conversationId ?? ''}>
-      <ChatView index={index} project={verifiedChatProjectId ? projectQuery.data : undefined} />
-    </ToolCallsMapProvider>
+    <>
+      {readFailure}
+      <ToolCallsMapProvider conversationId={conversation.conversationId ?? ''}>
+        <ChatView
+          index={index}
+          messagesQuery={messagesQuery}
+          project={verifiedChatProjectId ? projectQuery.data : undefined}
+        />
+      </ToolCallsMapProvider>
+    </>
   );
 }

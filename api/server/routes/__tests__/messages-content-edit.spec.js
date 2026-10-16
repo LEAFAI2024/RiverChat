@@ -187,3 +187,4 @@ describe('PUT /:conversationId/:messageId content edit', () => {
     expect(countTokens).toHaveBeenCalledWith('Original response', 'gpt-5');
   });
 });
+jest.mock('~/server/services/leaf', () => require('../__test-utils__/leaf-history-local'));

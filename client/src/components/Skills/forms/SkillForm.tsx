@@ -153,8 +153,19 @@ export default function SkillForm({ skillId }: SkillFormProps) {
   if (skillQuery.isError || !skill) {
     return (
       <div className="w-full px-4 py-6 text-sm text-text-secondary">
-        <p className="font-medium text-text-primary">{localize('com_ui_skill_not_found')}</p>
-        <p>{localize('com_ui_skill_not_found_description')}</p>
+        <p role="alert" className="font-medium text-text-primary">
+          {localize(skillQuery.isError ? 'com_ui_error_connection' : 'com_ui_skill_not_found')}
+        </p>
+        {!skillQuery.isError && <p>{localize('com_ui_skill_not_found_description')}</p>}
+        {skillQuery.isError && (
+          <Button
+            variant="outline"
+            disabled={skillQuery.isFetching}
+            onClick={() => skillQuery.refetch()}
+          >
+            {localize(skillQuery.isFetching ? 'com_ui_loading' : 'com_ui_retry')}
+          </Button>
+        )}
       </div>
     );
   }

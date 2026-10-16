@@ -49,6 +49,15 @@ const logoutController = async (req, res) => {
       tenantId: req.user?.tenantId,
     });
     const response = { message };
+    if (res.locals.leafLogoutFailure) {
+      return res.status(503).json({
+        ...response,
+        success: false,
+        error_code: res.locals.leafLogoutFailure,
+        native_logout_completed: status === 200,
+        leaf_session_revocation_completed: false,
+      });
+    }
     if (
       isOpenIdUser &&
       isEnabled(process.env.OPENID_USE_END_SESSION_ENDPOINT) &&

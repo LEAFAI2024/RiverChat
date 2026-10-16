@@ -47,8 +47,10 @@ const injectAgentIntoAgentsMap = (queryClient: QueryClient, agent: any) => {
  */
 export default function useQueryParams({
   textAreaRef,
+  enabled = true,
 }: {
   textAreaRef: React.RefObject<HTMLTextAreaElement>;
+  enabled?: boolean;
 }) {
   const maxAttempts = 50;
   const attemptsRef = useRef(0);
@@ -222,7 +224,12 @@ export default function useQueryParams({
    * Has internal guards to ensure it only executes once regardless of how many times it's called.
    */
   const processSubmission = useCallback(() => {
-    if (submissionHandledRef.current || !pendingSubmitRef.current || !promptTextRef.current) {
+    if (
+      !enabled ||
+      submissionHandledRef.current ||
+      !pendingSubmitRef.current ||
+      !promptTextRef.current
+    ) {
       return;
     }
 
@@ -239,9 +246,10 @@ export default function useQueryParams({
     })();
 
     setSearchParams(getPreservedSearchParams(), { replace: true });
-  }, [methods, submitMessage, setSearchParams, getPreservedSearchParams]);
+  }, [enabled, methods, submitMessage, setSearchParams, getPreservedSearchParams]);
 
   useEffect(() => {
+    if (!enabled) return;
     const processQueryParams = () => {
       const queryParams: Record<string, string> = {};
       searchParams.forEach((value, key) => {
@@ -358,6 +366,7 @@ export default function useQueryParams({
       }
     };
   }, [
+    enabled,
     searchParams,
     methods,
     textAreaRef,
@@ -374,6 +383,7 @@ export default function useQueryParams({
   useEffect(() => {
     // Only proceed if we've already processed URL parameters but haven't yet handled submission
     if (
+      !enabled ||
       !processedRef.current ||
       submissionHandledRef.current ||
       settingsAppliedRef.current ||
@@ -396,7 +406,7 @@ export default function useQueryParams({
         processSubmission();
       }
     }
-  }, [conversation, processSubmission, areSettingsApplied]);
+  }, [enabled, conversation, processSubmission, areSettingsApplied]);
 
   const { isAuthenticated } = useAuthContext();
   const agentsMap = useAgentsMap({ isAuthenticated });

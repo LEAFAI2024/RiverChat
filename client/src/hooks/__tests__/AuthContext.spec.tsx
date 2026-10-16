@@ -75,6 +75,7 @@ function TestConsumer() {
     <div
       data-testid="consumer"
       data-authenticated={ctx.isAuthenticated}
+      data-token={ctx.token}
       data-roles={JSON.stringify(ctx.roles ?? {})}
     />
   );
@@ -262,6 +263,7 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
 
   it('navigates to stored sessionStorage redirect after successful token refresh', () => {
     jest.useFakeTimers();
+    window.history.replaceState({}, '', '/login');
     sessionStorage.setItem(SESSION_KEY, '/c/new?endpoint=bedrock&model=claude-sonnet-4-6');
 
     renderProviderLive();
@@ -286,11 +288,11 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
     jest.useRealTimers();
   });
 
-  it('navigates to current URL when no stored redirect exists', () => {
+  it('publishes authentication without replaying the protected current URL', () => {
     jest.useFakeTimers();
     window.history.replaceState({}, '', '/c/new');
 
-    renderProviderLive();
+    const view = renderProviderLive();
 
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
@@ -305,12 +307,16 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
       jest.advanceTimersByTime(100);
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(view.getByTestId('consumer').getAttribute('data-authenticated')).toBe('true');
+    expect(view.getByTestId('consumer').getAttribute('data-token')).toBe('new-token');
+    expect(window.location.pathname).toBe('/c/new');
     jest.useRealTimers();
   });
 
   it('does not re-trigger silentRefresh after successful redirect', () => {
     jest.useFakeTimers();
+    window.history.replaceState({}, '', '/login');
     sessionStorage.setItem(SESSION_KEY, '/c/abc?endpoint=bedrock');
 
     renderProviderLive();
@@ -335,12 +341,12 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
     jest.useRealTimers();
   });
 
-  it('falls back to current URL for unsafe stored redirect', () => {
+  it('does not consume or replay unsafe stored redirect on a protected route', () => {
     jest.useFakeTimers();
     window.history.replaceState({}, '', '/c/new');
     sessionStorage.setItem(SESSION_KEY, 'https://evil.com/steal');
 
-    renderProviderLive();
+    const view = renderProviderLive();
 
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
@@ -355,9 +361,9 @@ describe('AuthContextProvider — silentRefresh post-login redirect', () => {
       jest.advanceTimersByTime(100);
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/c/new', { replace: true });
-    expect(mockNavigate).not.toHaveBeenCalledWith('https://evil.com/steal', expect.anything());
-    expect(sessionStorage.getItem(SESSION_KEY)).toBeNull();
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(view.getByTestId('consumer').getAttribute('data-authenticated')).toBe('true');
+    expect(sessionStorage.getItem(SESSION_KEY)).toBe('https://evil.com/steal');
     jest.useRealTimers();
   });
 });
@@ -375,11 +381,11 @@ describe('AuthContextProvider — silentRefresh subdirectory deployment', () => 
     window.history.replaceState({}, '', '/');
   });
 
-  it('strips base path from window.location.pathname before navigating (prevents /chat/chat doubling)', () => {
+  it('preserves a protected subdirectory URL without redundant navigation', () => {
     jest.useFakeTimers();
     window.history.replaceState({}, '', '/chat/c/abc123?model=gpt-4');
 
-    renderProviderLive();
+    const view = renderProviderLive();
 
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
@@ -394,19 +400,17 @@ describe('AuthContextProvider — silentRefresh subdirectory deployment', () => 
       jest.advanceTimersByTime(100);
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/c/abc123?model=gpt-4', { replace: true });
-    expect(mockNavigate).not.toHaveBeenCalledWith(
-      expect.stringContaining('/chat/c/'),
-      expect.anything(),
-    );
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(view.getByTestId('consumer').getAttribute('data-authenticated')).toBe('true');
+    expect(window.location.pathname + window.location.search).toBe('/chat/c/abc123?model=gpt-4');
     jest.useRealTimers();
   });
 
-  it('falls back to root when window.location.pathname equals the base path', () => {
+  it('publishes authentication at the basename root without replaying navigation', () => {
     jest.useFakeTimers();
     window.history.replaceState({}, '', '/chat');
 
-    renderProviderLive();
+    const view = renderProviderLive();
 
     const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
       unknown,
@@ -420,7 +424,9 @@ describe('AuthContextProvider — silentRefresh subdirectory deployment', () => 
       jest.advanceTimersByTime(100);
     });
 
-    expect(mockNavigate).toHaveBeenCalledWith('/', { replace: true });
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(view.getByTestId('consumer').getAttribute('data-authenticated')).toBe('true');
+    expect(window.location.pathname).toBe('/chat');
     jest.useRealTimers();
   });
 });

@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   isEnabled,
+  rejectDisabledLeafGeneration,
   GenerationJobManager,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
   hasPersistableAbortContent,
@@ -106,6 +107,8 @@ async function sendJoblessStatus(req, res, conversationId) {
 }
 
 const router = express.Router();
+const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
+const leafGuards = leaf ? [leaf.existingConversation] : [];
 
 /**
  * Open Responses API routes (API key authentication handled in route file)
@@ -122,6 +125,7 @@ router.use('/v1/responses', responses);
 router.use('/v1', openai);
 
 router.use(requireJwtAuth);
+router.use(rejectDisabledLeafGeneration);
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {
@@ -144,7 +148,7 @@ router.use(uaParser);
  * @description Sends sync event with resume state, replays missed chunks, then streams live
  * @query resume=true - Indicates this is a reconnection (sends sync event)
  */
-router.get('/chat/stream/:streamId', async (req, res) => {
+router.get('/chat/stream/:streamId', ...leafGuards, async (req, res) => {
   const { streamId } = req.params;
   const isResume = req.query.resume === 'true';
   const requestProtocolVersion = negotiateRequestGenerationProtocol(req);
@@ -1006,6 +1010,7 @@ if (isEnabled(LIMIT_MESSAGE_USER)) {
 }
 router.post(
   '/chat/steer',
+  ...leafGuards,
   configMiddleware,
   ...steerLimiters,
   createMessageFilterPii({ getConfig: (req) => req.config?.messageFilter?.pii }),
@@ -1022,6 +1027,7 @@ router.post(
  */
 router.post(
   '/chat/steer/deliver',
+  ...leafGuards,
   configMiddleware,
   ...steerLimiters,
   createMessageFilterPii({ getConfig: (req) => req.config?.messageFilter?.pii }),
@@ -1050,6 +1056,7 @@ router.post(
  */
 router.post(
   '/chat/steer/arm',
+  ...leafGuards,
   configMiddleware,
   ...steerLimiters,
   SteerController.SteerArmController,

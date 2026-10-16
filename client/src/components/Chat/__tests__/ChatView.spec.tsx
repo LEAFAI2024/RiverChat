@@ -1,6 +1,8 @@
 import React from 'react';
 import '@testing-library/jest-dom';
 import { render, screen } from 'test/layout-test-utils';
+import { dataService } from 'librechat-data-provider';
+import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
 
 const mockParams = jest.fn();
@@ -15,10 +17,6 @@ jest.mock('react-router-dom', () => ({
 jest.mock('~/hooks/AuthContext', () => ({
   AuthContextProvider: ({ children }: { children: React.ReactNode }) => children,
   useAuthContext: () => ({ isAuthenticated: false, user: null, roles: {} }),
-}));
-
-jest.mock('~/data-provider', () => ({
-  useGetMessagesByConvoId: () => ({ data: null, isLoading: false, isFetching: false }),
 }));
 
 /**
@@ -42,9 +40,13 @@ jest.mock('../Presentation', () => ({
 jest.mock('../Header', () => ({ __esModule: true, default: () => <div /> }));
 jest.mock('../Footer', () => ({ __esModule: true, default: () => <div /> }));
 jest.mock('../Landing', () => ({ __esModule: true, default: () => <div /> }));
-jest.mock('../Messages/MessagesView', () => ({ __esModule: true, default: () => <div /> }));
+jest.mock('../Messages/MessagesView', () => ({
+  __esModule: true,
+  default: () => <div data-testid="messages-view" />,
+}));
 jest.mock('../Input/ChatForm', () => ({ __esModule: true, default: () => <div /> }));
 jest.mock('../Input/ConversationStarters', () => ({ __esModule: true, default: () => <div /> }));
+jest.mock('../Selection/ApprovalHistory', () => ({ __esModule: true, default: () => <div /> }));
 
 describe('ChatView page heading', () => {
   beforeEach(() => {
@@ -53,20 +55,20 @@ describe('ChatView page heading', () => {
   });
 
   test('exposes a single h1 to assistive technology', () => {
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     const headings = screen.getAllByRole('heading', { level: 1 });
     expect(headings).toHaveLength(1);
   });
 
   test('keeps the heading visually hidden', () => {
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.getByRole('heading', { level: 1 })).toHaveClass('sr-only');
   });
 
   test('announces a localized new chat heading on the landing page', () => {
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'New chat' })).toBeInTheDocument();
   });
@@ -75,7 +77,7 @@ describe('ChatView page heading', () => {
     mockParams.mockReturnValue({ conversationId: 'convo-1' });
     mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Deploy checklist' });
 
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'Deploy checklist' })).toBeInTheDocument();
   });
@@ -84,7 +86,7 @@ describe('ChatView page heading', () => {
     mockParams.mockReturnValue({ conversationId: 'convo-1' });
     mockConversation.mockReturnValue({ conversationId: 'convo-1', title: '   ' });
 
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'New chat' })).toBeInTheDocument();
   });
@@ -92,7 +94,7 @@ describe('ChatView page heading', () => {
   test('prefers the localized heading over a stale title on the landing page', () => {
     mockConversation.mockReturnValue({ conversationId: 'new', title: 'New Chat' });
 
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'New chat' })).toBeInTheDocument();
   });
@@ -101,7 +103,7 @@ describe('ChatView page heading', () => {
     mockParams.mockReturnValue({ conversationId: 'convo-2' });
     mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Previous chat' });
 
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'New chat' })).toBeInTheDocument();
     expect(
@@ -121,12 +123,81 @@ describe('ChatView composer column', () => {
      run. The gutter that lines the column up with the messages has to be
      reserved with padding instead. */
   test('reserves the message column gutter without becoming a scroll container', () => {
-    const { container } = render(<ChatView />);
+    const { container } = render(
+      <ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />,
+    );
 
     const composerColumn = container.querySelector('.scrollbar-gutter-spacer');
 
     expect(composerColumn).not.toBeNull();
     expect(composerColumn).not.toHaveClass('overflow-y-auto');
     expect(composerColumn).not.toHaveClass('scrollbar-gutter-stable');
+  });
+
+  test('allocates remaining height to messages and prevents the composer from shrinking', () => {
+    const { container } = render(
+      <ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />,
+    );
+    const composerColumn = container.querySelector('.scrollbar-gutter-spacer');
+    expect(composerColumn).toHaveClass('min-w-0', 'shrink-0');
+    expect(composerColumn?.parentElement).toHaveClass('min-h-0', 'min-w-0', 'flex-1');
+    expect(composerColumn?.parentElement).not.toHaveClass('h-full');
+    expect(screen.getByRole('heading', { level: 1 }).parentElement).toHaveClass(
+      'min-h-0',
+      'min-w-0',
+      'overflow-hidden',
+    );
+  });
+});
+
+describe('ChatView route-owned message acquisition', () => {
+  test('stops the loading spinner when a saved voice conversation has no messages', () => {
+    mockParams.mockReturnValue({ conversationId: 'voice-convo' });
+    mockConversation.mockReturnValue({ conversationId: 'voice-convo', title: 'New Chat' });
+    render(<ChatView messagesQuery={{ data: [], isLoading: false, isFetching: false }} />);
+
+    expect(screen.getByTestId('messages-view')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  test('shows a retryable error when the message read fails', () => {
+    mockParams.mockReturnValue({ conversationId: 'voice-convo' });
+    mockConversation.mockReturnValue({ conversationId: 'voice-convo', title: 'New Chat' });
+    const refetch = jest.fn();
+    render(
+      <ChatView
+        messagesQuery={{
+          data: undefined,
+          isLoading: false,
+          isFetching: false,
+          isError: true,
+          refetch: refetch as never,
+        }}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    screen.getByRole('button', { name: 'com_ui_leaf_retry' }).click();
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('messages-view')).not.toBeInTheDocument();
+  });
+
+  test('does not acquire messages itself and keeps resume gated through background revalidation', () => {
+    mockParams.mockReturnValue({ conversationId: 'convo-1' });
+    mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Deploy checklist' });
+    const read = jest.spyOn(dataService, 'getMessagesByConvoId');
+    const { rerender, unmount } = render(
+      <ChatView messagesQuery={{ data: [], isLoading: false, isFetching: true }} />,
+    );
+    try {
+      expect(read).not.toHaveBeenCalled();
+      expect(useResumeOnLoad).toHaveBeenLastCalledWith('convo-1', undefined, 0, false);
+      rerender(<ChatView messagesQuery={{ data: [], isLoading: false, isFetching: false }} />);
+      expect(useResumeOnLoad).toHaveBeenLastCalledWith('convo-1', undefined, 0, true);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      read.mockRestore();
+    }
   });
 });

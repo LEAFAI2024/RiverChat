@@ -5,6 +5,7 @@ import { Constants } from 'librechat-data-provider';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize } from '~/hooks';
+import { useAuthContext } from '~/hooks/AuthContext';
 
 type FooterProps = {
   className?: string;
@@ -20,6 +21,7 @@ function Footer({ className, startupConfig }: FooterProps) {
   const { data: fetchedConfig } = useGetStartupConfig({ enabled: shouldFetchConfig });
   const config = shouldFetchConfig ? fetchedConfig : startupConfig;
   const localize = useLocalize();
+  const { user } = useAuthContext();
 
   const privacyPolicy = config?.interface?.privacyPolicy;
   const termsOfService = config?.interface?.termsOfService;
@@ -36,14 +38,15 @@ function Footer({ className, startupConfig }: FooterProps) {
     </a>
   );
 
-  const mainContentParts = (
-    typeof config?.customFooter === 'string'
-      ? config.customFooter
-      : '[LibreChat ' +
-        Constants.VERSION +
-        '](https://librechat.ai) - ' +
-        localize('com_ui_latest_footer')
-  ).split('|');
+  let footerText = '';
+  if (typeof config?.customFooter === 'string') footerText = config.customFooter;
+  else if (user?.provider !== 'leaf')
+    footerText =
+      '[LibreChat ' +
+      Constants.VERSION +
+      '](https://librechat.ai) - ' +
+      localize('com_ui_latest_footer');
+  const mainContentParts = footerText.split('|');
 
   useEffect(() => {
     if (config?.analyticsGtmId != null && typeof window.google_tag_manager === 'undefined') {
@@ -54,35 +57,39 @@ function Footer({ className, startupConfig }: FooterProps) {
     }
   }, [config?.analyticsGtmId]);
 
-  const mainContentRender = mainContentParts.map((text, index) => (
-    <React.Fragment key={`main-content-part-${index}`}>
-      <ReactMarkdown
-        components={{
-          a: ({ node: _n, href, children, ...otherProps }) => {
-            return (
-              <a
-                className="text-text-secondary underline"
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                {...otherProps}
-              >
-                {children}
-              </a>
-            );
-          },
+  const mainContentRender = mainContentParts
+    .filter((text) => text.trim())
+    .map((text, index) => (
+      <React.Fragment key={`main-content-part-${index}`}>
+        <ReactMarkdown
+          components={{
+            a: ({ node: _n, href, children, ...otherProps }) => {
+              return (
+                <a
+                  className="text-text-secondary underline"
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  {...otherProps}
+                >
+                  {children}
+                </a>
+              );
+            },
 
-          p: ({ node: _n, ...props }) => <span {...props} />,
-        }}
-      >
-        {text.trim()}
-      </ReactMarkdown>
-    </React.Fragment>
-  ));
+            p: ({ node: _n, ...props }) => <span {...props} />,
+          }}
+        >
+          {text.trim()}
+        </ReactMarkdown>
+      </React.Fragment>
+    ));
 
   const footerElements = [...mainContentRender, privacyPolicyRender, termsOfServiceRender].filter(
     Boolean,
   );
+
+  if (footerElements.length === 0) return null;
 
   return (
     <div className="relative w-full">

@@ -1369,6 +1369,7 @@ const initializeClient = async ({
     usageCost,
     contextUsageSink,
     usageEmitSink,
+    startupTelemetry,
   });
 
   const client = new AgentClient({

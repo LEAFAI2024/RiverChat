@@ -1,8 +1,10 @@
 import type { ISchedule } from '@librechat/data-schemas';
+import { createHash } from 'crypto';
 import type { Response } from 'express';
 import type { SchedulesHandlersDeps } from './handlers';
 import type { ServerRequest } from '~/types';
 import { createSchedulesHandlers, toWireSchedule, computeCreateDigest } from './handlers';
+import { scheduleFileHold } from './types';
 
 /** A lean schedule doc carrying both public fields and internal bookkeeping. */
 function fullScheduleDoc(): ISchedule {
@@ -359,6 +361,63 @@ describe('createSchedule late-create compensation', () => {
 });
 
 describe('create idempotency', () => {
+  it.each([false, true])(
+    'rejects monthly day changes on replay (digest present: %s)',
+    async (withDigest) => {
+      const cadence = { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth: 31 } as const;
+      const original = fullScheduleDoc();
+      original.file_ids = undefined;
+      original.cadence = cadence;
+      if (withDigest)
+        original.clientRequestDigest = computeCreateDigest({
+          ...CREATE_BODY,
+          cadence,
+          target: 'new',
+          enabled: true,
+        });
+      const deps = makeCreateDeps({ isUserDeleting: async () => false });
+      jest.spyOn(deps.methods, 'getScheduleByClientRequestId').mockResolvedValue(original);
+      const req = makeCreateReq();
+      Object.assign(req, { body: { ...CREATE_BODY, cadence: { ...cadence, dayOfMonth: 30 } } });
+      const { res, captured } = makeRes();
+      await createSchedulesHandlers(deps).createSchedule(req, res);
+      expect(captured.status).toBe(409);
+      expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
+      expect(deps.methods.armSchedule).not.toHaveBeenCalled();
+    },
+  );
+
+  it('replays the same monthly day without inserting or arming another schedule', async () => {
+    const original = fullScheduleDoc();
+    original.file_ids = undefined;
+    original.cadence = { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth: 31 };
+    const deps = makeCreateDeps({ isUserDeleting: async () => false });
+    jest.spyOn(deps.methods, 'getScheduleByClientRequestId').mockResolvedValue(original);
+    jest.spyOn(deps.methods, 'getScheduleById').mockResolvedValue(original);
+    const req = makeCreateReq();
+    Object.assign(req, { body: { ...CREATE_BODY, cadence: original.cadence } });
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).createSchedule(req, res);
+    expect(captured.body).toEqual(expect.objectContaining({ cadence: original.cadence }));
+    expect(captured.status).not.toBe(409);
+    expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
+    expect(deps.methods.armSchedule).not.toHaveBeenCalled();
+    expect(toWireSchedule(original).cadence.dayOfMonth).toBe(31);
+  });
+
+  it('preserves the pre-monthly daily create digest', () => {
+    const canonical = JSON.stringify({
+      name: 'Digest',
+      prompt: 'Summarize',
+      agent_id: 'agent-1',
+      timezone: 'America/New_York',
+      target: 'new',
+      enabled: true,
+      cadence: { frequency: 'daily', hour: 8, minute: 0, daysOfWeek: null },
+      file_ids: null,
+    });
+    expect(createBodyDigest()).toBe(createHash('sha256').update(canonical).digest('hex'));
+  });
   /** The row the FIRST attempt committed for CREATE_BODY, digest-less (legacy shape). */
   const originalRow = (): ISchedule =>
     ({
@@ -766,12 +825,63 @@ describe('attachment id deduplication', () => {
 });
 
 describe('updateSchedule re-enable attachment revalidation', () => {
+  it('extends stored attachments when an enabled rule changes to monthly', async () => {
+    const markFilesUsed = jest.fn(async () => undefined);
+    const deps = makeCreateDeps({ isUserDeleting: async () => false, markFilesUsed });
+    const stored = fullScheduleDoc();
+    stored.file_ids = ['file-a'];
+    jest.spyOn(deps.methods, 'getScheduleById').mockResolvedValue(stored);
+    const req = makeCreateReq();
+    req.params = { id: stored.id };
+    const cadence = { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth: 31 } as const;
+    Object.assign(req, { body: { cadence } });
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).updateSchedule(req, res);
+    expect(markFilesUsed).toHaveBeenCalledWith(['file-a'], 'user-1', scheduleFileHold(cadence));
+    expect(captured.status ?? 200).toBe(200);
+    expect(deps.methods.updateScheduleById).toHaveBeenCalled();
+  });
+
+  it('does not persist a monthly cadence edit if the stored attachment cannot be retained', async () => {
+    const markFilesUsed = jest.fn(async () => {
+      throw new Error('retention unavailable');
+    });
+    const deps = makeCreateDeps({ isUserDeleting: async () => false, markFilesUsed });
+    const stored = fullScheduleDoc();
+    stored.file_ids = ['file-a'];
+    jest.spyOn(deps.methods, 'getScheduleById').mockResolvedValue(stored);
+    const req = makeCreateReq();
+    req.params = { id: stored.id };
+    Object.assign(req, {
+      body: { cadence: { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth: 31 } },
+    });
+    const { res, captured } = makeRes();
+    await createSchedulesHandlers(deps).updateSchedule(req, res);
+    expect(captured.status).toBe(500);
+    expect(deps.methods.updateScheduleById).not.toHaveBeenCalled();
+  });
+
+  it('retains monthly attachments with the longer hold before inserting a rule', async () => {
+    const markFilesUsed = jest.fn(async () => undefined);
+    const deps = makeCreateDeps({ isUserDeleting: async () => false, markFilesUsed });
+    const req = makeCreateReq();
+    const cadence = { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth: 31 } as const;
+    Object.assign(req, { body: { ...CREATE_BODY, cadence, file_ids: ['file-a'] } });
+    const { res } = makeRes();
+    await createSchedulesHandlers(deps).createSchedule(req, res);
+    expect(markFilesUsed).toHaveBeenCalledWith(['file-a'], 'user-1', scheduleFileHold(cadence));
+    expect(deps.methods.createScheduleWithSlot).toHaveBeenCalled();
+    expect(markFilesUsed.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(deps.methods.createScheduleWithSlot).mock.invocationCallOrder[0],
+    );
+  });
+
   const disabledWithFiles = () =>
     ({
       id: 'sched-1',
       enabled: false,
       agent_id: 'agent-1',
-      cadence: { type: 'daily', hour: 9, minute: 0 },
+      cadence: { frequency: 'daily', hour: 9, minute: 0 },
       timezone: 'UTC',
       nextRunAt: new Date('2026-07-31T09:00:00Z'),
       configRevision: 3,
@@ -813,7 +923,10 @@ describe('updateSchedule re-enable attachment revalidation', () => {
 
     await createSchedulesHandlers(deps).updateSchedule(makeReEnableReq(), res);
 
-    expect(markFilesUsed).toHaveBeenCalledWith(['file-a', 'file-b'], 'user-1');
+    expect(markFilesUsed).toHaveBeenCalledWith(['file-a', 'file-b'], 'user-1', {
+      renewMs: 14 * 24 * 60 * 60 * 1000,
+      maxLifetimeMs: 90 * 24 * 60 * 60 * 1000,
+    });
     expect(captured.status ?? 200).toBe(200);
     expect(deps.methods.updateScheduleById).toHaveBeenCalled();
   });

@@ -3,6 +3,7 @@ jest.mock('~/cache/getLogStores');
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   loadYaml: jest.fn(),
+  redactConfigSecrets: jest.fn(),
 }));
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -57,10 +58,36 @@ jest.mock('@librechat/data-schemas', () => {
 });
 
 const axios = require('axios');
-const { loadYaml } = require('@librechat/api');
+const path = require('node:path');
+const { compileFunction } = require('node:vm');
+const { transformFileSync } = require('@babel/core');
+const { loadYaml, redactConfigSecrets } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { ReasoningParameterFormat, ReasoningResponseKey } = require('librechat-data-provider');
 const loadCustomConfig = require('./loadCustomConfig');
+
+/** API Jest transforms JS only; load the real TS secret module without rebuilding shared dist. */
+function loadApiSource(relativePath) {
+  const filename = path.resolve(__dirname, '../../../../packages/api/src', relativePath);
+  const { code } = transformFileSync(filename, {
+    babelrc: false,
+    configFile: false,
+    presets: [['@babel/preset-env', { targets: { node: 'current' } }], '@babel/preset-typescript'],
+  });
+  const sourceModule = { exports: {} };
+  const sourceRequire = (name) =>
+    name === '~/utils/common' ? loadApiSource('utils/common.ts') : require(name);
+  compileFunction(code, ['require', 'module', 'exports'], { filename })(
+    sourceRequire,
+    sourceModule,
+    sourceModule.exports,
+  );
+  return sourceModule.exports;
+}
+
+const { redactConfigSecrets: sourceRedactConfigSecrets } = loadApiSource('admin/secrets.ts');
+const { redactConfigSecretMaps: compiledRedactConfigSecretMaps } =
+  jest.requireActual('@librechat/api');
 
 describe('loadCustomConfig', () => {
   const originalExit = process.exit;
@@ -78,11 +105,88 @@ describe('loadCustomConfig', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    redactConfigSecrets.mockImplementation(sourceRedactConfigSecrets);
     // Re-apply the exit mock implementation after resetAllMocks
     mockExit.mockImplementation((code) => {
       throw new Error(`process.exit called with "${code}"`);
     });
     delete process.env.CONFIG_PATH;
+  });
+
+  it('composes the source scalar redactor with compiled map masking without modifying returned config', async () => {
+    const secret = 'test-only-startup-stt-secret';
+    const mapSecret = 'test-only-gateway-header-secret';
+    const mockConfig = {
+      version: '1.0',
+      speech: { stt: { openai: { apiKey: secret, model: 'whisper-1' } } },
+      langfuse: { headers: { 'X-Test-Key': mapSecret } },
+    };
+    const mapOnly = compiledRedactConfigSecretMaps(mockConfig);
+    expect(mapOnly.speech.stt.openai.apiKey).toBe(secret);
+    expect(mapOnly.langfuse.headers['X-Test-Key']).toBe('***');
+    expect(mockConfig.langfuse.headers['X-Test-Key']).toBe(mapSecret);
+    loadYaml.mockReturnValueOnce(mockConfig);
+    const result = await loadCustomConfig();
+    const expectedLogConfig = {
+      version: '1.0',
+      speech: { stt: { openai: { model: 'whisper-1' } } },
+      langfuse: { headers: { 'X-Test-Key': '***' } },
+    };
+    expect(redactConfigSecrets).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(JSON.stringify(expectedLogConfig, null, 2));
+    expect(logger.debug).toHaveBeenCalledWith('Custom config:', expectedLogConfig);
+    for (const calls of [logger.info.mock.calls, logger.debug.mock.calls]) {
+      expect(JSON.stringify(calls)).not.toContain(secret);
+      expect(JSON.stringify(calls)).not.toContain(mapSecret);
+    }
+    expect(result).toBe(mockConfig);
+    expect(result.speech.stt.openai.apiKey).toBe(secret);
+    expect(result.langfuse.headers['X-Test-Key']).toBe(mapSecret);
+  });
+
+  it('preserves the explicit STT environment reference in logging and returned config', async () => {
+    const mockConfig = {
+      version: '1.0',
+      speech: { stt: { openai: { apiKey: '${ELEVENLABS_STT_API_KEY}', model: 'whisper-1' } } },
+    };
+    loadYaml.mockReturnValueOnce(mockConfig);
+    const result = await loadCustomConfig();
+    expect(logger.info).toHaveBeenCalledWith(JSON.stringify(mockConfig, null, 2));
+    expect(logger.debug).toHaveBeenCalledWith('Custom config:', mockConfig);
+    expect(result).toBe(mockConfig);
+    expect(result.speech.stt.openai.apiKey).toBe('${ELEVENLABS_STT_API_KEY}');
+    for (const calls of [logger.info.mock.calls, logger.debug.mock.calls]) {
+      expect(JSON.stringify(calls)).toContain('${ELEVENLABS_STT_API_KEY}');
+    }
+  });
+
+  it('uses the new source ElevenLabs scalar boundary before info/debug while compiled map masking remains real', async () => {
+    const secret = 'test-only-elevenlabs-loader-secret';
+    const mockConfig = {
+      version: '1.0',
+      speech: { stt: { elevenlabs: { apiKey: secret, model: 'scribe_v2' } } },
+    };
+    expect(compiledRedactConfigSecretMaps(mockConfig).speech.stt.elevenlabs.apiKey).toBe(secret);
+    loadYaml.mockReturnValueOnce(mockConfig);
+    const result = await loadCustomConfig();
+    const expectedLogConfig = {
+      version: '1.0',
+      speech: { stt: { elevenlabs: { model: 'scribe_v2' } } },
+    };
+    expect(redactConfigSecrets).toHaveBeenCalledTimes(1);
+    expect(logger.info).toHaveBeenCalledWith(JSON.stringify(expectedLogConfig, null, 2));
+    expect(logger.debug).toHaveBeenCalledWith('Custom config:', expectedLogConfig);
+    expect(redactConfigSecrets.mock.invocationCallOrder[0]).toBeLessThan(
+      logger.info.mock.invocationCallOrder[0],
+    );
+    expect(redactConfigSecrets.mock.invocationCallOrder[0]).toBeLessThan(
+      logger.debug.mock.invocationCallOrder[0],
+    );
+    for (const calls of [logger.info.mock.calls, logger.debug.mock.calls]) {
+      expect(JSON.stringify(calls)).not.toContain(secret);
+    }
+    expect(result).toBe(mockConfig);
+    expect(mockConfig.speech.stt.elevenlabs.apiKey).toBe(secret);
   });
 
   it('should return null and log error if remote config fetch fails', async () => {
@@ -283,7 +387,6 @@ describe('loadCustomConfig', () => {
     }
 
     beforeEach(() => {
-      jest.resetAllMocks();
       process.env.CONFIG_PATH = 'validConfig.yaml';
     });
 
@@ -310,12 +413,13 @@ describe('loadCustomConfig', () => {
         defaultParamsEndpoint: 'google',
         paramDefinitions: [
           { key: 'temperature', default: 0.5 },
-          { key: 'unsupportedKey', range: 0.5 },
+          { key: 'unsupportedKey', default: 0.5 },
         ],
       };
       await expect(loadCustomParams(malformedCustomParams)).rejects.toThrow(
         'paramDefinitions of "Google" endpoint contains invalid key(s). Valid parameter keys are pressure, temperature',
       );
+      expect(mockExit).not.toHaveBeenCalled();
     });
 
     it('throws an error when paramDefinitions is malformed', async () => {
@@ -324,8 +428,8 @@ describe('loadCustomConfig', () => {
         paramDefinitions: [
           {
             key: 'temperature',
-            type: 'noomba',
-            component: 'inpoot',
+            type: 'number',
+            component: 'tags',
             optionType: 'custom',
           },
         ],
@@ -333,6 +437,7 @@ describe('loadCustomConfig', () => {
       await expect(loadCustomParams(malformedCustomParams)).rejects.toThrow(
         /Custom parameter definitions for "Google" endpoint is malformed:/,
       );
+      expect(mockExit).not.toHaveBeenCalled();
     });
 
     it('defaults defaultParamsEndpoint when only reasoningFormat is provided', async () => {

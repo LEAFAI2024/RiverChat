@@ -5,7 +5,7 @@ import type {
   UseQueryOptions,
   UseInfiniteQueryOptions,
 } from '@tanstack/react-query';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import { isEphemeralAgent } from '~/common';
 
 /**
@@ -27,8 +27,13 @@ const WALK_PAGE_SIZE = 1000;
 /** Walk the cursor pagination and return all pages flattened into one `AgentListResponse`. */
 async function fetchAllAgentPages(params: t.AgentListParams): Promise<t.AgentListResponse> {
   const pages: t.AgentListResponse[] = [];
+  const visitedCursors = new Set<string>();
   let cursor: string | null | undefined = params.cursor;
   do {
+    if (cursor) {
+      if (visitedCursors.has(cursor)) throw new Error('AGENT_PAGINATION_CURSOR_REPEATED');
+      visitedCursors.add(cursor);
+    }
     const page = await dataService.listAgents({
       ...params,
       ...(cursor ? { cursor } : {}),

@@ -1,10 +1,11 @@
-import { memo, useCallback } from 'react';
+import { memo, useMemo, useEffect, useState } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
-import { Spinner } from '@librechat/client';
+import { Button, Spinner } from '@librechat/client';
 import { useParams } from 'react-router-dom';
 import { Constants, buildTree } from 'librechat-data-provider';
 import type { TChatProject, TMessage } from 'librechat-data-provider';
+import type { QueryObserverResult } from '@tanstack/react-query';
 import type { ChatFormValues } from '~/common';
 import {
   useAddedResponse,
@@ -16,12 +17,18 @@ import {
 } from '~/hooks';
 import { ChatContext, AddedChatContext, ChatFormProvider, useFileMapContext } from '~/Providers';
 import ConversationStarters from './Input/ConversationStarters';
-import { useGetMessagesByConvoId } from '~/data-provider';
 import MessagesView from './Messages/MessagesView';
 import Presentation from './Presentation';
 import ChatForm from './Input/ChatForm';
 import Landing from './Landing';
 import Header from './Header';
+import { GroupSwitch, WorkPanel } from '~/components/Leaf';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { WorkSelectionProvider, useWorkSelection } from './Selection/context';
+import WorkSelectionTray from './Selection/Tray';
+import ReplySheet from './Selection/ReplySheet';
+import ApprovalHistory from './Selection/ApprovalHistory';
+import type { WhatsAppChatReference, WorkReference } from './Selection/work';
 import Footer from './Footer';
 import { cn } from '~/utils';
 import store from '~/store';
@@ -36,11 +43,48 @@ function LoadingSpinner() {
   );
 }
 
-function ChatView({ index = 0, project }: { index?: number; project?: TChatProject }) {
+function ReplySheetHost({ userId, conversationId }: { userId: string; conversationId: string }) {
+  const selection = useWorkSelection();
+  const draft = selection?.replyDraft;
+  if (!selection || !draft) return null;
+  const chats = draft.references.filter(
+    (reference): reference is WhatsAppChatReference => reference.kind === 'whatsapp_chat',
+  );
+  const references = draft.references.filter(
+    (reference): reference is WorkReference => reference.kind !== 'whatsapp_chat',
+  );
+  if (!chats.length) return null;
+  return (
+    <ReplySheet
+      key={draft.messageId}
+      userId={userId}
+      conversationId={conversationId}
+      messageId={draft.messageId}
+      draft={draft.text}
+      recoveredFromStorage={draft.recoveredFromStorage}
+      chats={chats}
+      references={references}
+      onDismiss={selection.dismissReplyDraft}
+    />
+  );
+}
+
+function ChatView({
+  index = 0,
+  project,
+  messagesQuery,
+}: {
+  index?: number;
+  project?: TChatProject;
+  messagesQuery: Pick<QueryObserverResult<TMessage[]>, 'data' | 'isLoading' | 'isFetching'> &
+    Partial<Pick<QueryObserverResult<TMessage[]>, 'isError' | 'refetch'>>;
+}) {
+  const [workOpen, setWorkOpen] = useState(false);
   const { conversationId } = useParams();
+  const { user } = useAuthContext();
+  useEffect(() => setWorkOpen(false), [conversationId]);
   const localize = useLocalize();
   const rootSubmission = useRecoilValue(store.submissionByIndex(index));
-  const isSubmitting = useRecoilValue(store.isSubmittingFamily(index));
   const centerFormOnLanding = useRecoilValue(store.centerFormOnLanding);
 
   const methods = useForm<ChatFormValues>({
@@ -49,28 +93,12 @@ function ChatView({ index = 0, project }: { index?: number; project?: TChatProje
 
   const fileMap = useFileMapContext();
 
-  const {
-    data: messagesTree = null,
-    isLoading,
-    isFetching,
-  } = useGetMessagesByConvoId(
-    conversationId ?? '',
-    {
-      select: useCallback(
-        (data: TMessage[]) => {
-          const dataTree = buildTree({ messages: data, fileMap });
-          return dataTree?.length === 0 ? null : (dataTree ?? null);
-        },
-        [fileMap],
-      ),
-      enabled: !!conversationId && conversationId !== Constants.SEARCH,
-      /** Refetch stale caches on mount: navigation invalidates (not removes)
-       * messages now, so a warm conversation renders instantly from cache and
-       * reconciles in the background instead of unmounting into a spinner. */
-      refetchOnMount: true,
-    },
-    { isStreaming: isSubmitting },
-  );
+  const { data: messages, isLoading, isFetching, isError, refetch } = messagesQuery;
+  const messagesTree = useMemo(() => {
+    if (messages == null) return null;
+    const dataTree = buildTree({ messages, fileMap });
+    return dataTree?.length === 0 ? null : (dataTree ?? null);
+  }, [messages, fileMap]);
 
   const chatHelpers = useChatHelpers(index, conversationId);
   const addedChatHelpers = useAddedResponse();
@@ -96,14 +124,24 @@ function ChatView({ index = 0, project }: { index?: number; project?: TChatProje
   const isLandingPage =
     (!messagesTree || messagesTree.length === 0) &&
     (conversationId === Constants.NEW_CONVO || !conversationId);
-  const isNavigating = (!messagesTree || messagesTree.length === 0) && conversationId != null;
   const isProjectLandingPage = isLandingPage && project != null;
 
-  if (isLoading && conversationId !== Constants.NEW_CONVO) {
-    content = <LoadingSpinner />;
-  } else if ((isLoading || isNavigating) && !isLandingPage) {
+  if (isError && !isLandingPage && messages == null) {
+    content = (
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4" role="alert">
+        <p>{localize('com_agents_error_generic')}</p>
+        {refetch && (
+          <Button variant="outline" onClick={() => void refetch()}>
+            {localize('com_ui_leaf_retry')}
+          </Button>
+        )}
+      </div>
+    );
+  } else if (isLoading && conversationId !== Constants.NEW_CONVO) {
     content = <LoadingSpinner />;
   } else if (!isLandingPage) {
+    // A saved conversation may legitimately have no messages (voice bootstrap).
+    // Once the read settles, an empty list is not a navigation/loading state.
     content = <MessagesView messagesTree={messagesTree} />;
   } else {
     content = <Landing centerFormOnLanding={centerFormOnLanding} />;
@@ -129,58 +167,80 @@ function ChatView({ index = 0, project }: { index?: number; project?: TChatProje
   const isSubagentThreadReadOnly = activeSubagentThread != null;
 
   return (
-    <ChatFormProvider {...methods}>
-      <ChatContext.Provider value={chatHelpers}>
-        <AddedChatContext.Provider value={addedChatHelpers}>
-          <Presentation>
-            <div className="relative flex h-full w-full flex-col">
-              <h1 className="sr-only">{pageHeading}</h1>
-              <Header
-                parentConversationId={parentConversationId}
-                readOnly={isSubagentThreadReadOnly}
-              />
-              <>
-                <div
-                  className={cn(
-                    'flex flex-col',
-                    isLandingPage
-                      ? 'flex-1 items-center justify-end sm:justify-center'
-                      : 'h-full overflow-y-auto',
-                  )}
-                >
-                  {content}
+    <WorkSelectionProvider
+      key={`${user?.id ?? ''}:${conversationId ?? 'new'}`}
+      userId={user?.id ?? ''}
+      messages={messages}
+    >
+      <ReplySheetHost userId={user?.id ?? ''} conversationId={conversationId ?? ''} />
+      <ChatFormProvider {...methods}>
+        <ChatContext.Provider value={chatHelpers}>
+          <AddedChatContext.Provider value={addedChatHelpers}>
+            <Presentation>
+              <div className="relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
+                <h1 className="sr-only">{pageHeading}</h1>
+                <Header
+                  parentConversationId={parentConversationId}
+                  readOnly={isSubagentThreadReadOnly}
+                />
+                {index === 0 && <GroupSwitch workOpen={workOpen} onWorkOpenChange={setWorkOpen} />}
+                {index === 0 && !isLandingPage && !isSubagentThreadReadOnly && conversationId && (
+                  <div className="flex justify-end px-4 py-1">
+                    <ApprovalHistory userId={user?.id ?? ''} conversationId={conversationId} />
+                  </div>
+                )}
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
                   <div
                     className={cn(
-                      'w-full',
-                      !isLandingPage && 'scrollbar-gutter-spacer',
-                      isLandingPage && 'max-w-3xl transition-all duration-200 xl:max-w-4xl',
+                      'flex min-h-0 min-w-0 flex-1 flex-col',
+                      isLandingPage
+                        ? 'flex-1 items-center justify-end sm:justify-center'
+                        : 'overflow-hidden',
                     )}
                   >
-                    {isLandingPage && <ConversationStarters />}
-                    {isSubagentThreadReadOnly ? (
-                      <div
-                        className="mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm text-text-secondary xl:max-w-4xl"
-                        role="note"
-                      >
-                        {localize('com_ui_subagent_thread_read_only')}
-                      </div>
-                    ) : (
-                      <ChatForm
-                        index={index}
-                        placeholder={chatFormPlaceholder}
-                        project={isProjectLandingPage ? project : undefined}
-                      />
-                    )}
-                    {!isLandingPage && <Footer />}
+                    {content}
+                    <div
+                      className={cn(
+                        'w-full min-w-0 shrink-0',
+                        !isLandingPage && 'scrollbar-gutter-spacer',
+                        isLandingPage && 'max-w-3xl transition-all duration-200 xl:max-w-4xl',
+                      )}
+                    >
+                      {isLandingPage && <ConversationStarters />}
+                      {isSubagentThreadReadOnly ? (
+                        <div
+                          className="mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm text-text-secondary xl:max-w-4xl"
+                          role="note"
+                        >
+                          {localize('com_ui_subagent_thread_read_only')}
+                        </div>
+                      ) : (
+                        <div className="relative">
+                          <WorkSelectionTray />
+                          <ChatForm
+                            index={index}
+                            placeholder={chatFormPlaceholder}
+                            project={isProjectLandingPage ? project : undefined}
+                          />
+                        </div>
+                      )}
+                      {!isLandingPage && <Footer />}
+                    </div>
                   </div>
+                  {isLandingPage && <Footer />}
+                  {index === 0 &&
+                    workOpen &&
+                    conversationId &&
+                    conversationId !== Constants.NEW_CONVO && (
+                      <WorkPanel onClose={() => setWorkOpen(false)} />
+                    )}
                 </div>
-                {isLandingPage && <Footer />}
-              </>
-            </div>
-          </Presentation>
-        </AddedChatContext.Provider>
-      </ChatContext.Provider>
-    </ChatFormProvider>
+              </div>
+            </Presentation>
+          </AddedChatContext.Provider>
+        </ChatContext.Provider>
+      </ChatFormProvider>
+    </WorkSelectionProvider>
   );
 }
 

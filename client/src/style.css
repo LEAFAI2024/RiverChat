@@ -178,6 +178,8 @@ html {
   --surface-tertiary-alt: var(--white);
   --surface-dialog: var(--white);
   --surface-overlay: var(--gray-500);
+  --surface-action: var(--blue-600);
+  --surface-action-hover: var(--blue-700);
   --surface-submit: var(--green-700);
   --surface-submit-hover: var(--green-800);
   --surface-destructive: var(--red-700);
@@ -276,6 +278,8 @@ html {
   --surface-tertiary-alt: var(--gray-700);
   --surface-dialog: var(--gray-875);
   --surface-overlay: 0 0 0;
+  --surface-action: var(--blue-800);
+  --surface-action-hover: var(--blue-900);
   --surface-submit: var(--green-700);
   --surface-submit-hover: var(--green-800);
   --surface-destructive: var(--red-800);

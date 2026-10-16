@@ -1,4 +1,15 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
+import { webcrypto } from 'node:crypto';
+import { TextEncoder, TextDecoder } from 'node:util';
+import { serialize, deserialize } from 'node:v8';
+import { leafCache } from '~/data-provider/Leaf/cache';
+import type { CachedLeafContext } from '~/data-provider/Leaf/cache';
+import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import {
+  nativeComposer,
+  configureNativeComposer,
+  captureNativeComposerLease,
+} from '~/data-provider/Leaf/native-composer';
 import { Constants, EToolResources } from 'librechat-data-provider';
 import type { UploadLifecycleCallbacks } from '~/hooks/Files/useFileHandling';
 import type { PasteAsFileContext } from '~/utils/files';
@@ -23,6 +34,10 @@ const mockSetActivePrompt = jest.fn();
 
 let useTextarea: typeof import('./useTextarea').default;
 let mockIndex = 0;
+let mockProvider = 'local';
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { provider: mockProvider } }),
+}));
 let mockIsSubmitting = false;
 let mockIsUploadConfigPending = false;
 let mockConversation: { endpoint: string; conversationId?: string } = {
@@ -163,6 +178,7 @@ describe('useTextarea long-paste fallback', () => {
     jest.clearAllMocks();
     localStorage.clear();
     mockIndex = 0;
+    mockProvider = 'local';
     mockIsSubmitting = false;
     mockIsUploadConfigPending = false;
     mockConversation = { endpoint: 'openAI', conversationId: 'convo-1' };
@@ -171,6 +187,144 @@ describe('useTextarea long-paste fallback', () => {
       file: new File([text], 'pasted-text.txt', { type: 'text/plain' }),
       toolResource: EToolResources.context,
     }));
+  });
+
+  test('LEAF uses a generic assistant placeholder without exposing a model sender', async () => {
+    mockProvider = 'leaf';
+    const hook = renderTextareaHook();
+    await waitFor(() =>
+      expect(hook.textArea).toHaveAttribute('placeholder', 'com_ui_leaf_message_assistant'),
+    );
+    expect(mockLocalize).not.toHaveBeenCalledWith('com_endpoint_message_new', expect.anything());
+    hook.unmount();
+  });
+  test('native accounts retain their model sender placeholder', async () => {
+    const hook = renderTextareaHook();
+    await waitFor(() =>
+      expect(hook.textArea).toHaveAttribute('placeholder', 'com_endpoint_message_new'),
+    );
+    expect(mockLocalize).toHaveBeenCalledWith('com_endpoint_message_new', { 0: 'Assistant' });
+    hook.unmount();
+  });
+
+  describe('real Leaf paste recovery owner lifetime', () => {
+    const activate = async (accountId: string, text: string) => {
+      const now = new Date().toISOString();
+      const view: CachedLeafContext = {
+        accountId,
+        room: { type: 'single', groupIds: ['1'], state: 'READY', updatedAt: now },
+        groups: [
+          {
+            groupId: '1',
+            name: 'Synthetic',
+            roles: [],
+            state: 'FRESH',
+            lastError: null,
+            snapshot: {
+              version: 'synthetic',
+              payloadHash: 'synthetic',
+              payload: '{}',
+              capturedAt: now,
+            },
+          },
+        ],
+        cacheMaxAgeMs: 86400000,
+        servedAt: now,
+        sessionExpiresAt: new Date(Date.now() + 86400000).toISOString(),
+      };
+      beginLeafSession(accountId);
+      await leafCache.unlock(accountId, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+      configureNativeComposer('leaf', view);
+      nativeComposer.setTransport({
+        list: async () => [],
+        save: async (input) => ({
+          operationId: input.operationId,
+          records: [
+            {
+              room: input.room,
+              slot: input.slot,
+              revision: input.expectedRevision + 1,
+              state: input.state,
+            },
+          ],
+        }),
+        move: async () => {
+          throw new Error('Unexpected synthetic move');
+        },
+      });
+      await nativeComposer.initialize(view);
+      await nativeComposer.write(captureNativeComposerLease('new')!, {
+        text,
+        files: { fileIds: [], pendingPastes: {} },
+      });
+    };
+    beforeEach(async () => {
+      Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+      Object.defineProperty(globalThis, 'TextEncoder', { value: TextEncoder, configurable: true });
+      Object.defineProperty(globalThis, 'TextDecoder', { value: TextDecoder, configurable: true });
+      Object.defineProperty(globalThis, 'structuredClone', {
+        value: (value: unknown) => deserialize(serialize(value)),
+        configurable: true,
+      });
+      mockConversation = { endpoint: 'openAI', conversationId: Constants.NEW_CONVO as string };
+      await activate('A', 'before selected after');
+      mockInsertTextAtCursor.mockImplementation((element: HTMLTextAreaElement, text: string) => {
+        element.setRangeText(text, element.selectionStart, element.selectionEnd, 'end');
+      });
+    });
+    afterEach(() => {
+      lockActiveLeafSession();
+      configureNativeComposer('native');
+    });
+    it('restores a rejected paste to its current owned slot using the real utilities', async () => {
+      mockRouteFiles.mockResolvedValueOnce(false);
+      const { result, textArea, unmount } = renderTextareaHook();
+      textArea.value = 'before selected after';
+      textArea.setSelectionRange(7, 15);
+      act(() => {
+        result.current.handlePaste(
+          createPasteEvent() as unknown as React.ClipboardEvent<HTMLTextAreaElement>,
+        );
+      });
+      await waitFor(() => expect(getDraft('new')).toBe(`before ${pastedText} after`));
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+      expect(getFilesDraft('new')?.pendingPastes).toEqual({});
+      unmount();
+    });
+    it('does not restore or remove new A paste metadata when an old A callback returns after B/A', async () => {
+      let release!: (accepted: boolean) => void;
+      let callbacks: UploadLifecycleCallbacks | undefined;
+      mockRouteFiles.mockImplementationOnce(
+        (_files: File[], _resource: EToolResources, lifecycle?: UploadLifecycleCallbacks) => {
+          callbacks = lifecycle;
+          return new Promise<boolean>((resolve) => {
+            release = resolve;
+          });
+        },
+      );
+      const { result, textArea, unmount } = renderTextareaHook();
+      textArea.value = 'before selected after';
+      textArea.setSelectionRange(7, 15);
+      act(() => {
+        result.current.handlePaste(
+          createPasteEvent() as unknown as React.ClipboardEvent<HTMLTextAreaElement>,
+        );
+      });
+      await waitFor(() => expect(mockRouteFiles).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+      await activate('B', 'B text');
+      await activate('A', 'New A text');
+      mockInsertTextAtCursor.mockClear();
+      await act(async () => {
+        callbacks?.onError?.(callbacks.fileId!);
+        release(false);
+      });
+      expect(callbacks?.shouldCommit?.()).toBe(false);
+      expect(mockInsertTextAtCursor).not.toHaveBeenCalled();
+      expect(getDraft('new')).toBe('New A text');
+      expect(textArea.value).toBe('before  after');
+      unmount();
+    });
   });
 
   it('keeps long pasted text inline while the composer is the answer box', () => {

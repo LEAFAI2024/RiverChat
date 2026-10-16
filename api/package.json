@@ -8,13 +8,13 @@
     "test": "cross-env NODE_ENV=test jest",
     "b:test": "NODE_ENV=test bun jest",
     "test:ci": "jest --ci --logHeapUsage",
-    "add-balance": "node ./add-balance.js",
-    "list-balances": "node ./list-balances.js",
-    "user-stats": "node ./user-stats.js",
-    "create-user": "node ./create-user.js",
-    "invite-user": "node ./invite-user.js",
-    "ban-user": "node ./ban-user.js",
-    "delete-user": "node ./delete-user.js"
+    "add-balance": "node ../config/maintenance.js add-balance",
+    "list-balances": "node ../config/maintenance.js list-balances",
+    "user-stats": "node ../config/maintenance.js user-stats",
+    "create-user": "node ../config/maintenance.js create-user",
+    "invite-user": "node ../config/maintenance.js invite-user",
+    "ban-user": "node ../config/maintenance.js ban-user",
+    "delete-user": "node ../config/maintenance.js delete-user"
   },
   "repository": {
     "type": "git",

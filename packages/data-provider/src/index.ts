@@ -40,6 +40,7 @@ export * from './accessPermissions';
 export * from './keys';
 /* api call helpers */
 export * from './headers-helpers';
+export * from './auth-lifetime';
 export {
   loginPage,
   registerPage,
@@ -48,6 +49,8 @@ export {
   buildLoginRedirectUrl,
 } from './api-endpoints';
 export { default as request } from './request';
+export * from './todo';
+export * from './notebook';
 export { dataService };
 import * as dataService from './data-service';
 /* general helpers */
@@ -62,3 +65,13 @@ export * from './parameterSettings';
 export * from './agentToolOptions';
 /* code-execution sandbox */
 export * from './codeEnvRef';
+export * from './leaf';
+export * from './leaf-composer';
+export * from './whatsapp';
+export * from './whatsappSearch';
+export * from './whatsappGroup';
+export * from './whatsappConnection';
+export * from './whatsappSummary';
+export * from './whatsappSend';
+export * from './workorders';
+export * from './contacts';

@@ -10,6 +10,7 @@ export const agentStartupMilestones = [
   'run_input_prepared',
   'run_created',
   'stream_processing_started',
+  'model_started',
   'request_message_queued',
   'first_response_event_queued',
   'first_content_delta_queued',

@@ -122,6 +122,7 @@ class STTService {
     this.providerStrategies = {
       [STTProviders.OPENAI]: this.openAIProvider,
       [STTProviders.AZURE_OPENAI]: this.azureOpenAIProvider,
+      [STTProviders.ELEVENLABS]: this.elevenLabsProvider,
     };
   }
 
@@ -222,6 +223,40 @@ class STTService {
     return [url, data, headers];
   }
 
+  /** Prepares the synchronous ElevenLabs batch API request. */
+  elevenLabsProvider(sttSchema, audioReadStream, audioFile, language) {
+    if (
+      typeof sttSchema?.apiKey !== 'string' ||
+      !sttSchema.apiKey.trim() ||
+      typeof sttSchema?.model !== 'string' ||
+      !sttSchema.model.trim()
+    ) {
+      throw new Error('ElevenLabs STT requires an API key reference and model');
+    }
+    const apiKey = resolveConfigSecret(sttSchema.apiKey);
+    if (typeof apiKey !== 'string' || !apiKey.trim() || /\$\{[^}]+\}/.test(apiKey)) {
+      throw new Error('ElevenLabs STT API key could not be resolved');
+    }
+
+    const data = new FormData();
+    data.append('file', audioReadStream, {
+      filename: audioFile.originalname,
+      contentType: audioFile.mimetype,
+      knownLength: audioFile.size,
+    });
+    data.append('model_id', sttSchema.model.trim());
+    const validLanguage = getValidatedLanguageCode(language);
+    if (validLanguage) {
+      data.append('language_code', validLanguage);
+    }
+
+    return [
+      'https://api.elevenlabs.io/v1/speech-to-text',
+      data,
+      { ...data.getHeaders(), 'xi-api-key': apiKey },
+    ];
+  }
+
   /**
    * Prepares the request for the Azure OpenAI STT provider.
    * @param {Object} sttSchema - The STT schema for Azure OpenAI.
@@ -315,6 +350,17 @@ class STTService {
     try {
       const response = await axios.post(url, data, options);
 
+      if (provider === STTProviders.ELEVENLABS) {
+        if (
+          response.status !== 200 ||
+          typeof response.data?.text !== 'string' ||
+          !response.data.text.trim()
+        ) {
+          throw new Error('Invalid ElevenLabs STT transcription response');
+        }
+        return response.data.text.trim();
+      }
+
       if (response.status !== 200) {
         throw new Error('Invalid response from the STT API');
       }
@@ -325,6 +371,12 @@ class STTService {
 
       return response.data.text.trim();
     } catch (error) {
+      if (provider === STTProviders.ELEVENLABS) {
+        // Axios errors can hold API-key headers, audio streams and transcripts.
+        // Keep the failure explicit, but never propagate those private fields.
+        logger.error('ElevenLabs STT request failed');
+        throw new Error('ElevenLabs STT request failed');
+      }
       logAxiosError({ message: `STT request failed for provider ${provider}:`, error });
       throw error;
     }

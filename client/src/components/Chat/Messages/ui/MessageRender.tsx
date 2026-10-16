@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, memo } from 'react';
 import { useRecoilValue } from 'recoil';
+import { Button } from '@librechat/client';
 import type { TMessage } from 'librechat-data-provider';
 import type { TMessageProps, TMessageIcon, TMessageChatContext } from '~/common';
 import {
@@ -19,6 +20,7 @@ import MessageIcon from '~/components/Chat/Messages/MessageIcon';
 import SubRow from '~/components/Chat/Messages/SubRow';
 import { MessageContext } from '~/Providers';
 import store from '~/store';
+import { useWorkSelection } from '../../Selection/context';
 
 type MessageRenderProps = {
   message?: TMessage;
@@ -77,6 +79,8 @@ const MessageRender = memo(function MessageRender({
   chatContext,
 }: MessageRenderProps) {
   const localize = useLocalize();
+  const workSelection = useWorkSelection();
+  const replyText = typeof msg?.text === 'string' ? msg.text : '';
   const {
     ask,
     edit,
@@ -195,6 +199,28 @@ const MessageRender = memo(function MessageRender({
             handleFeedback={handleFeedback}
             isLast={isLast}
           />
+          {!msg.isCreatedByUser &&
+            !isSubmitting &&
+            !msg.error &&
+            msg.messageId &&
+            replyText.trim().length > 0 &&
+            replyText.length <= 10000 &&
+            workSelection?.canPrepareReplyFromAssistant(msg.parentMessageId) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  workSelection.prepareReplyFromAssistant(
+                    msg.messageId,
+                    msg.parentMessageId,
+                    replyText,
+                  )
+                }
+              >
+                {localize('com_ui_leaf_use_as_whatsapp_draft')}
+              </Button>
+            )}
         </SubRow>
       }
     >

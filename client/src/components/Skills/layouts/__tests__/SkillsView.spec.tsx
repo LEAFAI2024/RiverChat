@@ -1,5 +1,6 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { useGetSkillByIdQuery } from '~/data-provider';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import SkillsView from '../SkillsView';
 
@@ -12,6 +13,9 @@ jest.mock('librechat-data-provider', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button {...props}>{children}</button>
+  ),
   Spinner: () => <div data-testid="spinner" />,
   useMediaQuery: (query: string) => mockUseMediaQuery(query),
 }));
@@ -90,5 +94,37 @@ describe('SkillsView', () => {
     render(<RouterProvider router={router} />);
 
     expect(screen.queryByTestId('open-sidebar')).not.toBeInTheDocument();
+  });
+
+  it('reports a failed read as a connection error and offers retry, not not-found', () => {
+    const refetch = jest.fn();
+    (useGetSkillByIdQuery as jest.Mock).mockReturnValueOnce({
+      isLoading: false,
+      isError: true,
+      error: { response: { status: 503 } },
+      refetch,
+    });
+    const router = createMemoryRouter([{ path: '/skills/:skillId', element: <SkillsView /> }], {
+      initialEntries: ['/skills/read-failure'],
+    });
+    render(<RouterProvider router={router} />);
+    expect(screen.queryByText('com_ui_skill_not_found')).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_error')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a genuine 404 separate from transient read failure', () => {
+    (useGetSkillByIdQuery as jest.Mock).mockReturnValueOnce({
+      isLoading: false,
+      isError: true,
+      error: { response: { status: 404 } },
+    });
+    const router = createMemoryRouter([{ path: '/skills/:skillId', element: <SkillsView /> }], {
+      initialEntries: ['/skills/missing'],
+    });
+    render(<RouterProvider router={router} />);
+    expect(screen.getByText('com_ui_skill_not_found')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_retry' })).not.toBeInTheDocument();
   });
 });

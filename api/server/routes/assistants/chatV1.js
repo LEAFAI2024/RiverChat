@@ -1,4 +1,5 @@
 const express = require('express');
+const { rejectUnsupportedLeafGeneration } = require('@librechat/api');
 
 const router = express.Router();
 const {
@@ -24,6 +25,7 @@ router.post('/abort', handleAbort());
  */
 router.post(
   '/',
+  rejectUnsupportedLeafGeneration,
   validateModel,
   buildEndpointOption,
   validateAssistant,

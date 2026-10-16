@@ -20,6 +20,7 @@ const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve
 
 describe('setupGracefulShutdown', () => {
   let server: http.Server;
+  let originalShutdownMode: string | undefined;
   let exitSpy: jest.SpyInstance;
   let originalSigterm: NodeJS.SignalsListener[];
   let originalSigint: NodeJS.SignalsListener[];
@@ -27,6 +28,8 @@ describe('setupGracefulShutdown', () => {
   let originalSighup: NodeJS.SignalsListener[];
 
   beforeEach(() => {
+    originalShutdownMode = process.env.LIBRECHAT_SHUTDOWN_MODE;
+    delete process.env.LIBRECHAT_SHUTDOWN_MODE;
     server = http.createServer();
     // Most tests exercise the close path, so we fake `listening` to true.
     // Tests that want to exercise the not-listening short-circuit override
@@ -45,6 +48,11 @@ describe('setupGracefulShutdown', () => {
   });
 
   afterEach(() => {
+    if (originalShutdownMode === undefined) {
+      delete process.env.LIBRECHAT_SHUTDOWN_MODE;
+    } else {
+      process.env.LIBRECHAT_SHUTDOWN_MODE = originalShutdownMode;
+    }
     process.removeAllListeners('SIGTERM');
     process.removeAllListeners('SIGINT');
     process.removeAllListeners('SIGQUIT');
@@ -406,4 +414,29 @@ describe('setupGracefulShutdown', () => {
       jest.useRealTimers();
     }
   });
+  it('cooperative mode keeps a pending drain alive beyond the bounded deadline', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate'] });
+    process.env.LIBRECHAT_SHUTDOWN_MODE = 'cooperative';
+    let releaseClose: (() => void) | undefined;
+    jest.spyOn(server, 'close').mockImplementation((cb?: (err?: Error) => void) => {
+      releaseClose = () => cb?.();
+      return server;
+    });
+    setupGracefulShutdown(server);
+    triggerSignal('SIGTERM');
+    jest.advanceTimersByTime(120_000);
+    await flush();
+    expect(exitSpy).not.toHaveBeenCalled();
+    releaseClose?.();
+    await flush();
+    expect(exitSpy).toHaveBeenCalledWith(0);
+  });
+
+  it('rejects an invalid explicit mode before registering any signal handler', () => {
+    process.env.LIBRECHAT_SHUTDOWN_MODE = '';
+    expect(() => setupGracefulShutdown(server)).toThrow('INVALID_SHUTDOWN_MODE');
+    expect(process.listenerCount('SIGTERM')).toBe(0);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
 });

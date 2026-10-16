@@ -50,6 +50,7 @@ type ScheduleFormValues = {
   minute: number;
   meridiem: Meridiem;
   dayOfWeek: number;
+  dayOfMonth?: number;
 };
 
 const FREQUENCY_LABELS: Record<ScheduleFrequency, TranslationKeys> = {
@@ -57,6 +58,7 @@ const FREQUENCY_LABELS: Record<ScheduleFrequency, TranslationKeys> = {
   daily: 'com_ui_schedule_daily',
   weekdays: 'com_ui_schedule_weekdays',
   weekly: 'com_ui_schedule_weekly',
+  monthly: 'com_ui_schedule_monthly',
 };
 
 const BASE_MINUTES = [0, 15, 30, 45];
@@ -74,6 +76,7 @@ const getDefaultValues = (schedule?: TSchedule): ScheduleFormValues => {
       minute: 0,
       meridiem: 'AM',
       dayOfWeek: 1,
+      dayOfMonth: 1,
     };
   }
   const { hour12, meridiem } = to12Hour(schedule.cadence.hour);
@@ -86,12 +89,14 @@ const getDefaultValues = (schedule?: TSchedule): ScheduleFormValues => {
     minute: schedule.cadence.minute,
     meridiem,
     dayOfWeek: schedule.cadence.daysOfWeek?.[0] ?? 1,
+    // Keep a missing stored monthly day blank; never invent a replacement date.
+    dayOfMonth: schedule.cadence.frequency === 'monthly' ? schedule.cadence.dayOfMonth : 1,
   };
 };
 
 type CadenceFormValues = Pick<
   ScheduleFormValues,
-  'frequency' | 'hour12' | 'minute' | 'meridiem' | 'dayOfWeek'
+  'frequency' | 'hour12' | 'minute' | 'meridiem' | 'dayOfWeek' | 'dayOfMonth'
 >;
 
 const buildCadence = (values: CadenceFormValues, overrideDays?: number[]): TScheduleCadence => {
@@ -99,6 +104,9 @@ const buildCadence = (values: CadenceFormValues, overrideDays?: number[]): TSche
     return { frequency: 'hourly', hour: 0, minute: values.minute };
   }
   const hour = to24Hour(values.hour12, values.meridiem);
+  if (values.frequency === 'monthly') {
+    return { frequency: 'monthly', hour, minute: values.minute, dayOfMonth: values.dayOfMonth };
+  }
   if (values.frequency === 'weekly') {
     // `overrideDays` preserves a stored multi-day set (which this single-day
     // picker can't represent) when only the time — not the day — was changed.
@@ -144,6 +152,7 @@ export default function ScheduleDialog({
   const minute = watch('minute');
   const meridiem = watch('meridiem');
   const dayOfWeek = watch('dayOfWeek');
+  const dayOfMonth = watch('dayOfMonth');
 
   const { data: agents } = useListAgentsQuery(
     { requiredPermission: PermissionBits.VIEW },
@@ -262,7 +271,8 @@ export default function ScheduleDialog({
         dirtyFields.hour12 ||
         dirtyFields.minute ||
         dirtyFields.meridiem ||
-        dirtyFields.dayOfWeek;
+        dirtyFields.dayOfWeek ||
+        dirtyFields.dayOfMonth;
       const cadence = buildCadence(values, resolvePreservedWeeklyDays(values.frequency));
       // PATCH only the fields the user actually touched, like the cadence handling
       // above: submitting the whole form snapshot silently overwrites fields another
@@ -324,7 +334,7 @@ export default function ScheduleDialog({
   };
 
   const summaryCadence = buildCadence(
-    { frequency, hour12, minute, meridiem, dayOfWeek },
+    { frequency, hour12, minute, meridiem, dayOfWeek, dayOfMonth },
     resolvePreservedWeeklyDays(frequency),
   );
   const summary = `${describeCadence(summaryCadence, localize, locale)} · ${timezone}`;
@@ -342,6 +352,36 @@ export default function ScheduleDialog({
         main={
           <form id={FORM_ID} onSubmit={handleSubmit(onSubmit)} className="space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
+              {frequency === 'monthly' && (
+                <div className="space-y-2">
+                  <Label htmlFor="schedule-month-day">
+                    {localize('com_ui_schedule_month_day')}
+                  </Label>
+                  <Input
+                    id="schedule-month-day"
+                    type="number"
+                    min={1}
+                    max={31}
+                    aria-invalid={errors.dayOfMonth != null}
+                    aria-describedby="schedule-month-day-message"
+                    {...register('dayOfMonth', {
+                      valueAsNumber: true,
+                      required: localize('com_ui_field_required'),
+                      min: { value: 1, message: localize('com_ui_schedule_invalid_month_day') },
+                      max: { value: 31, message: localize('com_ui_schedule_invalid_month_day') },
+                      validate: (value) =>
+                        Number.isInteger(value) || localize('com_ui_schedule_invalid_month_day'),
+                    })}
+                  />
+                  <FieldMessage
+                    id="schedule-month-day-message"
+                    message={errors.dayOfMonth?.message}
+                  />
+                  <p className="text-xs text-text-secondary">
+                    {localize('com_ui_schedule_missing_month_day')}
+                  </p>
+                </div>
+              )}
               <div className="space-y-2">
                 <Label htmlFor="schedule-name" className="text-sm font-medium text-text-primary">
                   {localize('com_ui_name')}

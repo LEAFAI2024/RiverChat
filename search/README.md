@@ -73,14 +73,15 @@ qualification requirements onto track 4.
 
 ## Port map
 
-Chosen to conflict with none of the ports already used by the repo's other
-compose files. Existing ports (unchanged by this stack):
+Chosen to conflict with none of the ports used by the repository's development
+and test Compose files. These are not the formal RiverChat runtime ports.
+Existing ports (unchanged by this stack):
 
 | Port | Service | Where |
 |---|---|---|
-| 3080 | LibreChat API | `docker-compose.yml`, `deploy-compose.yml` |
-| 80, 443 | nginx client | `deploy-compose.yml`, `utils/docker/test-compose.yml` |
-| 3000 | admin-panel | `docker-compose.yml`, `deploy-compose.yml` |
+| 3080 | LibreChat API (development) | `docker-compose.yml` |
+| 80, 443 | nginx client (test) | `utils/docker/test-compose.yml` |
+| 3000 | admin-panel (development) | `docker-compose.yml` |
 | 27018 | mongodb (optional host expose) | `docker-compose.override.yml`, `utils/docker/test-compose.yml` |
 | 7700 | meilisearch | `docker-compose.override.yml`, `utils/docker/test-compose.yml` |
 | 5432 | `vectordb` (pgvector, pg15) | `docker-compose.override.yml` |

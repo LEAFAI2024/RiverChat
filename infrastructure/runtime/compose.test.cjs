@@ -1,11 +1,42 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
+const { readFileSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 const YAML = require('yaml');
 
 const text = readFileSync(join(__dirname, 'compose.yaml'), 'utf8');
 const compose = YAML.parse(text);
+
+test('voice transport is opt-in, private-CA validated and uses no published port', () => {
+  const voice = YAML.parse(readFileSync(join(__dirname, 'voice-compose.yaml'), 'utf8'));
+  assert.equal(voice.networks['voice-control'].external, true);
+  assert.equal(voice.networks['voice-control'].name, 'leaf-voice-control');
+  assert.deepEqual(voice.services.api.networks, ['default', 'voice-control']);
+  assert.equal(voice.services.api.ports, undefined);
+  assert.equal(voice.services.api.environment.NODE_EXTRA_CA_CERTS, '/opt/voice-control/ca.crt');
+  const ca = voice.services.api.volumes[0];
+  assert.equal(ca.target, '/opt/voice-control/ca.crt');
+  assert.equal(ca.read_only, true);
+  assert.equal(ca.bind.create_host_path, false);
+  assert.match(ca.source, /RIVERCHAT_VOICE_CA_FILE:\?/);
+  const startup = readFileSync(join(__dirname, '../../scripts/start-native-runtime.ps1'), 'utf8');
+  assert.match(startup, /if \(\$voiceCaPath\)/);
+  assert.match(startup, /\$script:composeArgs \+= @\('--file', \$voiceComposeFile\)/);
+});
+
+test('retired administration launchers cannot start a second runtime', () => {
+  const root = join(__dirname, '../..');
+  for (const path of [
+    'docker-compose.unified.yaml',
+    'scripts/unify-leaf-admin.ps1',
+    'scripts/restore-unified-admin.ps1',
+  ]) {
+    assert.equal(existsSync(join(root, path)), false, path);
+  }
+  const historical = YAML.parse(readFileSync(join(root, 'docker-compose.yml'), 'utf8'));
+  assert.equal(historical.services['admin-panel'], undefined);
+  assert.equal(historical.services.api, undefined);
+});
 
 test('one API owns the web and administration paths', () => {
   assert.deepEqual(Object.keys(compose.services).sort(), [
@@ -20,6 +51,9 @@ test('one API owns the web and administration paths', () => {
     readFileSync(join(__dirname, 'nginx.conf'), 'utf8'),
     /proxy_pass http:\/\/api:33080;/,
   );
+  const gateway = readFileSync(join(__dirname, 'nginx.conf'), 'utf8');
+  assert.doesNotMatch(gateway, /\b(?:root|alias)\s+[^;]+;/);
+  assert.doesNotMatch(text, /vite\s+preview|frontend-dist|leaf-workorder-tasklinks/);
 });
 
 test('API waits for both authoritative databases', () => {

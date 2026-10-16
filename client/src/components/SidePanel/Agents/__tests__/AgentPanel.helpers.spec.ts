@@ -1,10 +1,12 @@
 /**
  * @jest-environment jsdom
  */
-import { Constants, type Agent } from 'librechat-data-provider';
+import { Constants, ArtifactModes } from 'librechat-data-provider';
+import type { Agent } from 'librechat-data-provider';
 import type { AgentModelParameters } from 'librechat-data-provider';
 import type { FieldNamesMarkedBoolean } from 'react-hook-form';
 import type { AgentForm } from '~/common';
+import { composeAgentSelectionFields } from '../AgentSelect';
 import {
   composeAgentUpdatePayload,
   persistAvatarChanges,
@@ -38,7 +40,7 @@ const createForm = (): AgentForm => ({
   recursion_limit: undefined,
   category: 'general',
   support_contact: undefined,
-  artifacts: '',
+  artifacts: undefined,
   execute_code: false,
   file_search: false,
   web_search: false,
@@ -47,7 +49,92 @@ const createForm = (): AgentForm => ({
   avatar_action: null,
 });
 
+describe('composeAgentSelectionFields', () => {
+  const selectedAgent = (): Agent => ({
+    id: 'agent_123',
+    name: 'Agent',
+    description: null,
+    created_at: 0,
+    avatar: null,
+    provider: 'openai',
+    model: 'gpt-4',
+    model_parameters: createForm().model_parameters,
+  });
+
+  it('keeps the canonical agent provider separate from the form dropdown option', () => {
+    const agent = selectedAgent();
+    const fields = composeAgentSelectionFields(agent);
+
+    expect(fields.agent.provider).toBe('openai');
+    expect(fields.provider).toEqual({ label: 'openai', value: 'openai' });
+    expect(fields.model_parameters).toBe(agent.model_parameters);
+  });
+
+  it('retains typed complex fields including explicit empty collections', () => {
+    const agent = selectedAgent();
+    agent.edges = [];
+    agent.subagents = { enabled: true, agent_ids: ['agent_child'] };
+    agent.tool_options = { search: { defer_loading: true } };
+    const fields = composeAgentSelectionFields(agent);
+
+    expect(fields.edges).toBe(agent.edges);
+    expect(fields.subagents).toBe(agent.subagents);
+    expect(fields.tool_options).toBe(agent.tool_options);
+  });
+
+  it('clears absent complex fields when resetting to another agent', () => {
+    const fields = composeAgentSelectionFields(selectedAgent());
+
+    expect(fields).toHaveProperty('edges', undefined);
+    expect(fields).toHaveProperty('subagents', undefined);
+    expect(fields).toHaveProperty('tool_options', undefined);
+  });
+});
+
 describe('composeAgentUpdatePayload', () => {
+  it.each(Object.values(ArtifactModes))('preserves supported artifact mode %s', (mode) => {
+    const form = createForm();
+    form.artifacts = mode;
+
+    expect(composeAgentUpdatePayload(form).payload.artifacts).toBe(mode);
+  });
+
+  it('preserves an absent artifact mode', () => {
+    expect(composeAgentUpdatePayload(createForm()).payload.artifacts).toBeUndefined();
+  });
+
+  it('preserves the existing disabled artifact mode for creation and clearing', () => {
+    const form = createForm();
+    form.artifacts = '';
+
+    expect(composeAgentUpdatePayload(form).payload.artifacts).toBe('');
+    expect(composeAgentUpdatePayload(form, 'agent_123').payload.artifacts).toBe('');
+  });
+
+  it.each(['unsupported', 'DEFAULT', ' default '])(
+    'rejects unsupported artifact mode %j before returning a payload',
+    (mode) => {
+      const form = createForm();
+      form.artifacts = mode;
+
+      expect(() => composeAgentUpdatePayload(form)).toThrow(`Unsupported artifact mode: ${mode}`);
+    },
+  );
+
+  it('extracts the canonical provider from the form dropdown option', () => {
+    const form = createForm();
+    form.provider = { label: 'OpenAI', value: 'openai' };
+
+    expect(composeAgentUpdatePayload(form).payload.provider).toBe('openai');
+  });
+
+  it('rejects a numeric provider option rather than coercing it into a provider name', () => {
+    const form = createForm();
+    form.provider = { label: 'Invalid provider', value: 123 };
+
+    expect(() => composeAgentUpdatePayload(form)).toThrow('Unsupported agent provider: 123');
+  });
+
   it('includes avatar: null when resetting a persistent agent', () => {
     const form = createForm();
     form.avatar_action = 'reset';

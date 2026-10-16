@@ -20,6 +20,7 @@ import ProjectDeleteDialog from './ProjectDeleteDialog';
 import ProjectEditDialog from './ProjectEditDialog';
 import ProjectsNavBar from './ProjectsNavBar';
 import { useLocalize } from '~/hooks';
+import { formatDisplayDate } from '~/utils/date';
 import { cn } from '~/utils';
 
 type ProjectSort = 'name' | 'createdAt' | 'lastConversationAt';
@@ -58,7 +59,7 @@ function formatActivity(project: TChatProject) {
   if (Number.isNaN(date.getTime())) {
     return null;
   }
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  return formatDisplayDate(date, { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function ProjectCard({
@@ -198,11 +199,12 @@ export default function ProjectsView() {
   const [isSortMenuOpen, setIsSortMenuOpen] = useState(false);
   const deferredSearch = useDeferredValue(search);
 
-  const { data, fetchNextPage, isFetchingNextPage, isLoading } = useProjectsInfiniteQuery({
-    search: deferredSearch || undefined,
-    sortBy,
-    sortDirection: sortBy === 'name' ? 'asc' : 'desc',
-  });
+  const { data, fetchNextPage, isFetchingNextPage, isLoading, isError, isFetching, refetch } =
+    useProjectsInfiniteQuery({
+      search: deferredSearch || undefined,
+      sortBy,
+      sortDirection: sortBy === 'name' ? 'asc' : 'desc',
+    });
 
   const projects = useMemo(() => data?.pages.flatMap((page) => page.projects) ?? [], [data?.pages]);
   const hasNextPage = data?.pages[data.pages.length - 1]?.nextCursor != null;
@@ -312,6 +314,14 @@ export default function ProjectsView() {
         />
 
         <div className="mt-4 flex flex-1 flex-col">
+          {isError && (
+            <div role="alert" className="mb-4 flex items-center gap-3 text-text-primary">
+              <p>{localize('com_ui_error_connection')}</p>
+              <Button variant="outline" disabled={isFetching} onClick={() => refetch()}>
+                {localize(isFetching ? 'com_ui_loading' : 'com_ui_retry')}
+              </Button>
+            </div>
+          )}
           {isLoading && <ProjectGridSkeleton />}
           {!isLoading && projects.length > 0 && (
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -325,7 +335,7 @@ export default function ProjectsView() {
               ))}
             </div>
           )}
-          {!isLoading && projects.length === 0 && (
+          {!isLoading && !isError && projects.length === 0 && (
             <div className="flex flex-1 flex-col items-center justify-center rounded-2xl bg-surface-secondary px-6 py-16 text-center">
               <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-tertiary text-text-secondary">
                 <FolderPlus className="h-7 w-7" aria-hidden="true" />

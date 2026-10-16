@@ -1,6 +1,7 @@
 import type { TUserMemory } from 'librechat-data-provider';
 import MemoryCardActions from './MemoryCardActions';
 import { useLocalize } from '~/hooks';
+import { formatDisplayDate } from '~/utils/date';
 import { cn } from '~/utils';
 
 interface MemoryCardProps {
@@ -9,7 +10,7 @@ interface MemoryCardProps {
 }
 
 const formatDate = (dateString: string): string => {
-  return new Date(dateString).toLocaleDateString(undefined, {
+  return formatDisplayDate(new Date(dateString), {
     month: 'short',
     day: 'numeric',
     year: 'numeric',

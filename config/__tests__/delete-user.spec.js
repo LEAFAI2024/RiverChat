@@ -28,8 +28,12 @@ const mockAbortJob = jest.fn();
 const mockDestroy = jest.fn();
 const mockSilentExit = jest.fn();
 const mockAskQuestion = jest.fn();
+const mockCompanyLineOffboard = jest.fn();
 
 jest.mock('../connect', () => jest.fn(async () => undefined));
+jest.mock('../company-line-user-offboarding', () => ({
+  offboardCompanyWhatsAppLineUser: (...args) => mockCompanyLineOffboard(...args),
+}));
 jest.mock('mongoose', () => ({ disconnect: jest.fn(async () => undefined) }));
 jest.mock('@librechat/data-schemas', () => ({
   createModels: () => new Proxy({}, { get: (_target, prop) => mockModelFor(prop) }),
@@ -37,6 +41,7 @@ jest.mock('@librechat/data-schemas', () => ({
   runAsSystem: (operation) => operation(),
 }));
 jest.mock('@librechat/api', () => ({
+  getAuthUserDocCacheMode: jest.fn(() => 'off'),
   waitForKeyvRedisClient: jest.fn(async () => undefined),
   createStreamServices: jest.fn(() => ({ isRedis: true })),
   GenerationJobManager: {
@@ -73,9 +78,12 @@ const runCli = () =>
 
 describe('Delete user CLI', () => {
   const originalArgv = process.argv;
+  const originalCompanyLinesEnabled = process.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED;
   let logSpy;
 
   beforeEach(() => {
+    delete process.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED;
+    require('@librechat/api').getAuthUserDocCacheMode.mockReset().mockReturnValue('off');
     process.argv = ['node', 'delete-user.js', 'deleted@example.com'];
     logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -104,10 +112,16 @@ describe('Delete user CLI', () => {
     mockAbortJob.mockReset().mockResolvedValue({ success: true });
     mockDestroy.mockReset().mockResolvedValue(undefined);
     mockAskQuestion.mockReset().mockResolvedValueOnce('y').mockResolvedValueOnce('n');
+    mockCompanyLineOffboard.mockReset().mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     process.argv = originalArgv;
+    if (originalCompanyLinesEnabled === undefined) {
+      delete process.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED;
+    } else {
+      process.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED = originalCompanyLinesEnabled;
+    }
     logSpy.mockRestore();
     jest.restoreAllMocks();
   });
@@ -158,6 +172,31 @@ describe('Delete user CLI', () => {
     );
   });
 
+  it('offboards company WhatsApp lines before deleting personal MongoDB records', async () => {
+    process.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED = 'true';
+
+    expect(await runCli()).toBe(0);
+
+    expect(mockCompanyLineOffboard).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'tenant-1' }),
+      USER_ID,
+    );
+    expect(mockCompanyLineOffboard.mock.invocationCallOrder[0]).toBeLessThan(
+      mockModelFor('Message').deleteMany.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('preserves personal records and releases deletion fences when company-line offboarding fails', async () => {
+    process.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED = 'true';
+    mockCompanyLineOffboard.mockRejectedValueOnce(new Error('line assignment revoke failed'));
+
+    expect(await runCli()).toBe(1);
+
+    expect(mockModelFor('Message').deleteMany).not.toHaveBeenCalled();
+    expect(mockMethods.deleteUserById).not.toHaveBeenCalled();
+    expect(mockMethods.cancelAgentTriggerUserDeletion).toHaveBeenCalled();
+  });
+
   it('deletes nothing and releases both fences when schedule quiescing fails', async () => {
     mockMethods.suspendUserSchedulesForDeletion.mockRejectedValueOnce(
       new Error('schedule write failed'),
@@ -198,6 +237,15 @@ describe('Delete user CLI', () => {
 
     expect(mockMethods.deleteSchedulesByUser).toHaveBeenCalledWith(USER_ID);
     expect(mockMethods.restoreUserSchedulesFromDeletion).not.toHaveBeenCalled();
+  });
+
+  it('reports cache invalidation failure after deletion without restoring schedules or releasing fences', async () => {
+    require('@librechat/api').getAuthUserDocCacheMode.mockReturnValue('on');
+    expect(await runCli()).toBe(1);
+    expect(mockMethods.deleteUserById).toHaveBeenCalled();
+    expect(mockMethods.restoreUserSchedulesFromDeletion).not.toHaveBeenCalled();
+    expect(mockMethods.cancelAgentTriggerUserDeletion).not.toHaveBeenCalled();
+    expect(mockMethods.cancelAgentTriggerUserPurge).not.toHaveBeenCalled();
   });
 
   it('deletes nothing and releases both fences when provider drain fails', async () => {

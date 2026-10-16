@@ -15,6 +15,7 @@ const ctx: SettingsContextValue = {
   hasMultiConvo: false,
   hasPrompts: false,
   isLocalProvider: true,
+  isLeafProvider: false,
   twoFactorEnabled: false,
   allowAccountDeletion: true,
   aboutEnabled: false,
@@ -39,6 +40,15 @@ function setup(extra: Partial<SettingsContextValue> = {}, query = '') {
 }
 
 describe('Sidebar', () => {
+  it('shows Connections only for LEAF users', () => {
+    setup({ isLeafProvider: true });
+    expect(screen.getByRole('tab', { name: 'Connections' })).toBeInTheDocument();
+  });
+
+  it('hides Connections for other providers', () => {
+    setup();
+    expect(screen.queryByRole('tab', { name: 'Connections' })).not.toBeInTheDocument();
+  });
   it('hides the About tab when build info is disabled', () => {
     setup();
     expect(screen.queryByText('About')).not.toBeInTheDocument();

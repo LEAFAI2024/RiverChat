@@ -2,6 +2,8 @@ import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
+import { ChatContext } from '~/Providers/ChatContext';
+import store from '~/store';
 import ApprovalProvider from '../ApprovalContext';
 import ToolApproval from '../ToolApproval';
 
@@ -25,8 +27,9 @@ jest.mock('~/hooks', () => ({
   },
 }));
 
+const mockApprovalMutate = jest.fn();
 jest.mock('~/data-provider', () => ({
-  useSubmitToolApprovalMutation: () => ({ mutate: jest.fn() }),
+  useSubmitToolApprovalMutation: () => ({ mutate: mockApprovalMutate }),
   useSubmitAskAnswerMutation: () => ({ mutate: jest.fn() }),
 }));
 
@@ -49,6 +52,39 @@ const renderCards = (cards: React.ReactNode) =>
   );
 
 describe('ToolApproval', () => {
+  beforeEach(() => mockApprovalMutate.mockClear());
+  test('Approve submits the exact action once without another Submit click', () => {
+    const context = {
+      conversation: { conversationId: 'conversation-1', endpoint: 'agents', agent_id: 'agent-1' },
+    } as React.ContextType<typeof ChatContext>;
+    render(
+      <RecoilRoot
+        initializeState={(snapshot) =>
+          snapshot.set(store.activeGenerationCreatedAtByConvoId('conversation-1'), 1000)
+        }
+      >
+        <ChatContext.Provider value={context}>
+          <ApprovalProvider>
+            <ToolApproval approval={approval()} toolCallId="call-1" args={{ a: 1 }} />
+          </ApprovalProvider>
+        </ChatContext.Provider>
+      </RecoilRoot>,
+    );
+    expect(mockApprovalMutate).not.toHaveBeenCalled();
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    expect(mockApprovalMutate).toHaveBeenCalledTimes(1);
+    expect(mockApprovalMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: 'conversation-1',
+        generationCreatedAt: 1000,
+        actionId: 'action-1',
+        decisions: [{ tool_call_id: 'call-1', decision: 'approve' }],
+      }),
+      expect.any(Object),
+    );
+  });
   test('enables Submit immediately after Approve is the first decision (#14390)', () => {
     renderCards(<ToolApproval approval={approval()} toolCallId="call-1" args={{ a: 1 }} />);
 
@@ -60,14 +96,14 @@ describe('ToolApproval', () => {
     expect(submit).toBeEnabled();
   });
 
-  test('deselecting the active decision disables Submit again', () => {
+  test('deselecting a reject decision disables Submit again', () => {
     renderCards(<ToolApproval approval={approval()} toolCallId="call-1" args={{ a: 1 }} />);
 
-    const approve = screen.getByRole('button', { name: 'Approve' });
-    fireEvent.click(approve);
+    const reject = screen.getByRole('button', { name: 'Reject' });
+    fireEvent.click(reject);
     expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
 
-    fireEvent.click(approve);
+    fireEvent.click(reject);
     expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled();
   });
 

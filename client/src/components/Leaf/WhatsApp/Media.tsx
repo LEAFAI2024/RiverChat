@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Dialog, DialogContent, DialogTitle } from '@librechat/client';
-import { FileText } from 'lucide-react';
+import { FileText, Play } from 'lucide-react';
 import type { WhatsAppMedia } from 'librechat-data-provider';
 import { useWhatsAppMedia } from '~/data-provider/Leaf/whatsappMedia';
 import useLocalize from '~/hooks/useLocalize';
+import Transcribe from './Transcribe';
 
 interface MediaProps {
   userId: string;
@@ -14,6 +15,7 @@ interface MediaProps {
   mediaType?: string;
   compact?: boolean;
   expanded?: boolean;
+  transcriptionEnabled?: boolean;
   onOpen?: () => void;
 }
 
@@ -41,12 +43,19 @@ export default function Media(props: MediaProps) {
             {localize('com_ui_whatsapp_media_preview_unsupported')}
           </p>
         )}
-        <Attachment
-          key={JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId])}
-          {...props}
-          automatic={automatic}
-          visible={visible}
-        />
+        {props.mediaType === 'audio' ? (
+          <Audio
+            key={JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId])}
+            {...props}
+          />
+        ) : (
+          <Attachment
+            key={JSON.stringify([props.userId, props.accountId, props.chatId, props.messageId])}
+            {...props}
+            automatic={automatic}
+            visible={visible}
+          />
+        )}
       </div>
     );
   return (
@@ -63,6 +72,131 @@ export default function Media(props: MediaProps) {
         </div>
       </div>
       <Attachment {...props} />
+    </div>
+  );
+}
+
+function Audio({ userId, accountId, chatId, messageId, transcriptionEnabled = false }: MediaProps) {
+  const localize = useLocalize();
+  const media = useWhatsAppMedia(userId, accountId, chatId, messageId, { lazy: true });
+  const audio = useRef<HTMLAudioElement>(null);
+  const requestedPlayback = useRef<string>();
+  const [resource, setResource] = useState<{ blob: Blob; url: string; owner: string }>();
+  const [playbackFailed, setPlaybackFailed] = useState(false);
+  const { data, owner, active, isCurrent } = media;
+  useEffect(() => {
+    requestedPlayback.current = undefined;
+    setPlaybackFailed(false);
+  }, [owner]);
+  useEffect(() => {
+    if (!active || !data?.type.startsWith('audio/')) return;
+    const url = URL.createObjectURL(data);
+    setResource({ blob: data, url, owner });
+    return () => URL.revokeObjectURL(url);
+  }, [data, owner, active]);
+  const ready =
+    active && resource?.owner === owner && resource.blob === data ? resource : undefined;
+  useEffect(() => {
+    if (!ready || !audio.current) return;
+    const player = audio.current;
+    return () => {
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+    };
+  }, [ready]);
+  const currentPlayback = useRef(isCurrent);
+  currentPlayback.current = isCurrent;
+  useEffect(() => {
+    if (
+      !active ||
+      media.download.isError ||
+      (media.download.isSuccess && !media.loading && data && !data.type.startsWith('audio/'))
+    )
+      requestedPlayback.current = undefined;
+    if (!ready || !media.download.isSuccess || requestedPlayback.current !== owner) return;
+    requestedPlayback.current = undefined;
+    const player = audio.current;
+    if (!player || !currentPlayback.current()) return;
+    const checkCurrent = currentPlayback.current;
+    const current = () =>
+      checkCurrent() && audio.current === player && player.getAttribute('src') === ready.url;
+    const play = async () => {
+      try {
+        await player.play();
+        if (!current()) player.pause();
+      } catch {
+        if (current()) setPlaybackFailed(true);
+        else player.pause();
+      }
+    };
+    void play();
+  }, [active, data, owner, ready, media.loading, media.download.isError, media.download.isSuccess]);
+  const error = media.download.error ?? media.error;
+  const invalid = !!data && !data.type.startsWith('audio/');
+  const pending = media.loading || media.download.isLoading || (!!data && !invalid && !ready);
+  const failed = !!error || invalid || playbackFailed;
+  let feedback = localize('com_ui_whatsapp_media_unavailable');
+  if (pending) feedback = localize('com_ui_loading');
+  else if (playbackFailed) feedback = localize('com_ui_whatsapp_media_playback_failed');
+  else if (error?.message === 'WHATSAPP_MEDIA_RECEIVER_RUNNING')
+    feedback = localize('com_ui_whatsapp_media_receiver_busy');
+  return (
+    <div className="min-w-0 space-y-1 text-xs text-text-secondary">
+      {(pending || failed) && <p role={pending ? 'status' : 'alert'}>{feedback}</p>}
+      <div className="flex min-w-0 flex-wrap items-start gap-1">
+        {ready ? (
+          // Original voice messages have no verified caption track.
+          // eslint-disable-next-line jsx-a11y/media-has-caption
+          <audio
+            ref={audio}
+            src={ready.url}
+            controls
+            preload="none"
+            aria-label={localize('com_ui_whatsapp_media_audio')}
+            className="h-8 w-64 max-w-full shrink-0"
+            onPlaying={(event) => {
+              if (
+                media.isCurrent() &&
+                ready.owner === media.owner &&
+                audio.current === event.currentTarget &&
+                event.currentTarget.getAttribute('src') === ready.url
+              )
+                setPlaybackFailed(false);
+            }}
+            onError={() => setPlaybackFailed(true)}
+          />
+        ) : (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="shrink-0"
+            disabled={!active || pending}
+            aria-busy={pending}
+            aria-label={localize(failed ? 'com_ui_whatsapp_retry' : 'com_ui_whatsapp_media_play')}
+            title={localize(failed ? 'com_ui_whatsapp_retry' : 'com_ui_whatsapp_media_play')}
+            onClick={() => {
+              if (!media.isCurrent() || requestedPlayback.current === owner) return;
+              requestedPlayback.current = owner;
+              setPlaybackFailed(false);
+              media.download.mutate();
+            }}
+          >
+            <Play aria-hidden="true" className="size-4" />
+          </Button>
+        )}
+        {transcriptionEnabled && (
+          <div className="min-w-0 max-w-full flex-1 basis-24">
+            <Transcribe key={media.owner} media={media} accountId={accountId} />
+          </div>
+        )}
+      </div>
+      {error && (
+        <details>
+          <summary className="cursor-pointer">{localize('com_ui_whatsapp_error_details')}</summary>
+          <p className="break-words">{error.message}</p>
+        </details>
+      )}
     </div>
   );
 }
@@ -231,7 +365,7 @@ function Attachment({
         controls
         preload="none"
         aria-label={localize('com_ui_whatsapp_media_audio')}
-        className="max-w-full"
+        className="h-8 w-64 max-w-full"
         onError={() => setPlaybackFailed(true)}
       />
     );

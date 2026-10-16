@@ -17,7 +17,7 @@ import type { BalanceUpdateFields } from '../types/balance';
 import type { GetAppConfigOptions } from '../app/service';
 import {
   DEFAULT_SCHEDULE_LIMITS,
-  SCHEDULE_FILE_HOLD,
+  scheduleFileHold,
   hasResumeHandoffInFlight,
   hasAbortInFlight,
 } from './types';
@@ -490,13 +490,16 @@ export function createSchedulesService(
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.
     agentAccess: (agentId, user) => deps.resolveAgentFireAccess(agentId, user),
-    resolveFiles: async (fileIds, user) => {
+    resolveFiles: async (fileIds, user, cadence) => {
       // Renew the bounded upload hold at every fire preflight, BEST-EFFORT: the hold
       // only has to bridge upload -> first consumption (a real send clears the TTL
       // permanently), and a failed renewal must not fail the fire — at worst the hold
       // lapses later and resolveFiles drops the reaped file (droppedFileIds records it).
       await methods
-        .extendFilesTTL(fileIds, SCHEDULE_FILE_HOLD, { user: user.id, tenantId: user.tenantId })
+        .extendFilesTTL(fileIds, scheduleFileHold(cadence), {
+          user: user.id,
+          tenantId: user.tenantId,
+        })
         .catch((err) => logger.warn('[schedules] attachment hold renewal failed:', err));
       const files = await methods.getFiles(
         { file_id: { $in: fileIds }, user: user.id },

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Outlet, useNavigate, useLocation } from 'react-router-dom';
+import { Button, Spinner } from '@librechat/client';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { TranslationKeys, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
@@ -22,6 +23,7 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
     data,
     isFetching,
     error: startupConfigError,
+    refetch,
   } = useGetStartupConfig({
     enabled: isAuthenticated ? startupConfig === null : true,
   });
@@ -71,6 +73,17 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
       pathname={location.pathname}
       error={error}
     >
+      {!startupConfig && !startupConfigError && (
+        <div role="status" aria-live="polite" className="flex items-center gap-2 text-text-primary">
+          <Spinner />
+          <span>{localize('com_ui_loading')}</span>
+        </div>
+      )}
+      {startupConfigError != null && (
+        <Button variant="outline" disabled={isFetching} onClick={() => void refetch()}>
+          {localize('com_ui_leaf_retry')}
+        </Button>
+      )}
       <Outlet context={contextValue} />
     </AuthLayout>
   );

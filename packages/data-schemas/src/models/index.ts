@@ -39,12 +39,15 @@ import { createUserModel } from './user';
 import { createRoleModel } from './role';
 import { createFileModel } from './file';
 import { createKeyModel } from './key';
+import { createTodoModel } from './todo';
+import { createNotebookModel } from './notebook';
 import logger from '~/config/winston';
 
 /**
  * Creates all database models for all collections
  */
 export function createModels(mongoose: typeof import('mongoose')): {
+  Notebook: ReturnType<typeof createNotebookModel>;
   User: ReturnType<typeof createUserModel>;
   Token: ReturnType<typeof createTokenModel>;
   Session: ReturnType<typeof createSessionModel>;
@@ -87,6 +90,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   AgentTriggerUserPurge: ReturnType<typeof createAgentTriggerUserPurgeModel>;
   Schedule: ReturnType<typeof createScheduleModel>;
   ScheduleRun: ReturnType<typeof createScheduleRunModel>;
+  Todo: ReturnType<typeof createTodoModel>;
 } {
   const models = {
     User: createUserModel(mongoose),
@@ -131,6 +135,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
     AgentTriggerUserPurge: createAgentTriggerUserPurgeModel(mongoose),
     Schedule: createScheduleModel(mongoose),
     ScheduleRun: createScheduleRunModel(mongoose),
+    Todo: createTodoModel(mongoose),
+    Notebook: createNotebookModel(mongoose),
   };
   /**
    * Background index builds fail silently unless an 'index' listener is

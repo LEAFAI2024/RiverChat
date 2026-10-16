@@ -4,6 +4,7 @@ import { TooltipAnchor } from '@librechat/client';
 import { Zap, Circle, CheckCircle2 } from 'lucide-react';
 import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
+import { formatDisplayDateTime } from '~/utils/date';
 import { cn } from '~/utils';
 
 const VersionBadge = ({
@@ -142,7 +143,7 @@ const VersionCard = ({
         <time
           className="mt-1 text-xs text-text-secondary"
           dateTime={prompt.createdAt}
-          title={new Date(prompt.createdAt).toLocaleString()}
+          title={formatDisplayDateTime(new Date(prompt.createdAt))}
         >
           {formatDistanceToNow(new Date(prompt.createdAt), { addSuffix: true })}
         </time>

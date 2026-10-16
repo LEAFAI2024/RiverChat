@@ -1,4 +1,16 @@
 export enum QueryKeys {
+  workOrders = 'workOrders',
+  notebook = 'notebook',
+  todos = 'todos',
+  leafContext = 'leafContext',
+  leafConversationRoom = 'leafConversationRoom',
+  leafDrafts = 'leafDrafts',
+  leafWorkTasks = 'leafWorkTasks',
+  leafWorkTask = 'leafWorkTask',
+  leafTaskConversations = 'leafTaskConversations',
+  leafWorkOrder = 'leafWorkOrder',
+  leafWorkOrderReferences = 'leafWorkOrderReferences',
+  leafRelatedWork = 'leafRelatedWork',
   messages = 'messages',
   sharedMessages = 'sharedMessages',
   sharedStartupConfig = 'sharedStartupConfig',
@@ -101,6 +113,16 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  submitWorkOrder = 'submitWorkOrder',
+  createTodo = 'createTodo',
+  createNotebook = 'createNotebook',
+  updateNotebook = 'updateNotebook',
+  deleteNotebook = 'deleteNotebook',
+  generateNotebookDaily = 'generateNotebookDaily',
+  updateTodo = 'updateTodo',
+  leafRoom = 'leafRoom',
+  leafRefresh = 'leafRefresh',
+  leafDraft = 'leafDraft',
   updateLangfuseConnection = 'updateLangfuseConnection',
   testLangfuseConnection = 'testLangfuseConnection',
   createAgentApiKey = 'createAgentApiKey',

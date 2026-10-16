@@ -1,3 +1,4 @@
+require('./maintenance-gate').assertMaintenanceContext();
 const path = require('path');
 require('module-alias/register');
 const moduleAlias = require('module-alias');
@@ -28,9 +29,12 @@ async function connect() {
   try {
     console.orange('Warming up the engines...');
     await connectDb();
+    await require('./user-cache').prepareUserCache();
     clearTimeout(timeout);
-  } catch (e) {
-    console.error(e);
+  } catch {
+    console.error(
+      'Maintenance database/cache connection failed; private configuration is not printed.',
+    );
     process.exit(1);
   }
 }

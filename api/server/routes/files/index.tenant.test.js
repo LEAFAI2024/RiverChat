@@ -22,6 +22,10 @@ jest.mock('~/server/middleware', () => ({
     fileUploadUserLimiter: (req, res, next) => next(),
   })),
   createFileUsageLimiter: jest.fn(() => (req, res, next) => next()),
+  createSTTLimiters: jest.fn(() => ({
+    sttIpLimiter: (req, res, next) => next(),
+    sttUserLimiter: (req, res, next) => next(),
+  })),
   configMiddleware: (req, res, next) => {
     req.config = {
       fileStrategy: 'local',

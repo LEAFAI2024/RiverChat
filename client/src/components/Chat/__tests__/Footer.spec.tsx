@@ -2,6 +2,10 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/extend-expect';
 import Footer from '../Footer';
+let mockProvider = 'local';
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { provider: mockProvider } }),
+}));
 
 jest.mock('react-gtm-module', () => ({
   __esModule: true,
@@ -23,6 +27,30 @@ jest.mock('~/hooks', () => ({
 }));
 
 describe('Footer', () => {
+  beforeEach(() => {
+    mockProvider = 'local';
+  });
+  test('LEAF has no default LibreChat promotional version footer', () => {
+    mockProvider = 'leaf';
+    const { container } = render(<Footer startupConfig={null} />);
+    expect(screen.queryByRole('link', { name: /LibreChat/ })).toBeNull();
+    expect(container).toBeEmptyDOMElement();
+  });
+  test('LEAF retains configured policy links', () => {
+    mockProvider = 'leaf';
+    render(
+      <Footer
+        startupConfig={{
+          interface: { privacyPolicy: { externalUrl: 'https://example.com/privacy' } },
+        }}
+      />,
+    );
+    expect(screen.getByRole('link', { name: 'Privacy policy' })).toHaveAttribute(
+      'href',
+      'https://example.com/privacy',
+    );
+    expect(screen.queryByText(/LibreChat/)).toBeNull();
+  });
   test('opens the default LibreChat site link in a new tab', () => {
     render(<Footer startupConfig={null} />);
     const link = screen.getByRole('link', { name: /LibreChat/ });

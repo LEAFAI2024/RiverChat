@@ -52,7 +52,19 @@ function Get-NativeCompanyTableSql {
   return $pairs -join ",`n"
 }
 function Test-NativeCompanyTableSetVersion {param($Value)
-  return (($Value -is [int] -or $Value -is [long]) -and $Value -eq 1)
+  return (($Value -is [int] -or $Value -is [long]) -and $Value -in @(0,1))
+}
+function Get-NativeCompanyTableSetMode {param([string]$PgId,[string]$User,[string]$Database)
+  $sql="SELECT json_build_object('schema_exists',EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='leaf_whatsapp_company'),'tables',coalesce((SELECT json_agg(table_name ORDER BY table_name) FROM information_schema.tables WHERE table_schema='leaf_whatsapp_company'),'[]'::json));"
+  $shell='export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -X -q -A -t -U "$POSTGRES_USER" -d leaf_app_g1b2_v2_20260929 -v ON_ERROR_STOP=1 --file=-'
+  if($User -cne 'leaf_test' -and $User -cnotmatch '^verify_[a-f0-9]{32}$'){throw 'NATIVE_BACKUP_COMPANY_DATABASE_IDENTITY'}
+  if($Database -cne 'leaf_app_g1b2_v2_20260929'){throw 'NATIVE_BACKUP_COMPANY_DATABASE_IDENTITY'}
+  $result=Invoke-OwnedDockerProcess @('exec','-i',$PgId,'sh','-c',$shell) $sql|ConvertFrom-Json
+  $actual=@($result.tables|Sort-Object -CaseSensitive)
+  if($result.schema_exists -ceq $false -and $actual.Count -eq 0){return 0}
+  $expected=@($companyLineTables.Keys|ForEach-Object {($_ -split '\.')[1]}|Sort-Object -CaseSensitive)
+  if($result.schema_exists -ceq $true -and ($actual -join "`n") -ceq ($expected -join "`n")){return 1}
+  throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'
 }
 function Assert-NativeCompanyTableSnapshot {
   param($Snapshot)
@@ -60,6 +72,10 @@ function Assert-NativeCompanyTableSnapshot {
     throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'
   }
   $actualTables=@($Snapshot.company_tables.PSObject.Properties|ForEach-Object Name|Sort-Object -CaseSensitive)
+  if($Snapshot.company_table_set_version -eq 0){
+    if($actualTables.Count -ne 0){throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'}
+    return $true
+  }
   $requiredTables=@($companyLineTables.Keys|Sort-Object -CaseSensitive)
   if(($actualTables -join "`n") -cne ($requiredTables -join "`n")){throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'}
   foreach($table in $companyLineTables.Keys){
@@ -79,6 +95,8 @@ function Assert-NativeCompanyTables {
   param($Expected,$Actual)
   [void](Assert-NativeCompanyTableSnapshot $Expected)
   [void](Assert-NativeCompanyTableSnapshot $Actual)
+  if($Expected.company_table_set_version -ne $Actual.company_table_set_version){throw 'NATIVE_BACKUP_COMPANY_TABLE_RESTORE_MISMATCH'}
+  if($Expected.company_table_set_version -eq 0){return @{table_set_version=0;tables=@();row_counts=[ordered]@{}}}
   $counts=[ordered]@{}
   foreach($table in $companyLineTables.Keys){
     $expectedRows=$Expected.company_tables.PSObject.Properties[$table].Value
@@ -108,6 +126,7 @@ function Invoke-NativeProcess {
     $text=$stdout.GetAwaiter().GetResult();$null=$stderr.GetAwaiter().GetResult()
     if($process.ExitCode -ne 0){
       try{$failure=$text|ConvertFrom-Json}catch{throw 'NATIVE_BACKUP_PROCESS_FAILED'}
+      if($null -eq $failure){throw 'NATIVE_BACKUP_PROCESS_FAILED'}
       $property=$failure.PSObject.Properties['error_code']
       if($null -ne $property -and $property.Value -is [string] -and $property.Value -cmatch '^NATIVE_BACKUP_[A-Z_]+$'){throw $property.Value}
       throw 'NATIVE_BACKUP_PROCESS_FAILED'
@@ -177,6 +196,33 @@ function Get-NativeTaskActionsSha256 {param($Actions)
   $json=ConvertTo-Json -InputObject @($Actions) -Depth 32 -Compress
   return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($json))).ToLowerInvariant()
 }
+function Get-NativeHardlinkInventory {param([string]$DataRoot)
+  if($DataRoot -ine (Join-Path $repoRoot 'data/runtime')){throw 'NATIVE_BACKUP_SOURCE_ROOT'}
+  $fsutil=Join-Path $env:WINDIR 'System32/fsutil.exe'
+  Assert-NoReparseParents $fsutil
+  $rows=[Collections.Generic.List[string]]::new()
+  foreach($rootName in @('whatsapp','whatsapp-uploads')){
+    $root=Join-Path $DataRoot $rootName
+    foreach($file in @(Get-ChildItem -LiteralPath $root -File -Recurse -Force -ErrorAction Stop)){
+      if($file.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'NATIVE_BACKUP_SOURCE_REPARSE'}
+      $links=@(& $fsutil hardlink list $file.FullName 2>$null)
+      if($LASTEXITCODE -ne 0 -or $links.Count -notin @(1,2)){throw 'NATIVE_BACKUP_HARDLINK_UNVERIFIED'}
+      $self='\'+$file.FullName.Substring(3)
+      if(@($links|Where-Object {$_ -ieq $self}).Count -ne 1){throw 'NATIVE_BACKUP_HARDLINK_UNVERIFIED'}
+      if($links.Count -eq 2){
+        $alias=@($links|Where-Object {$_ -ine $self})[0]
+        if($alias -cnotmatch '^\\LIN_RD\\\.tmp\.driveupload\\[0-9]+$' -or
+          -not (Test-Path -LiteralPath ('D:'+$alias) -PathType Leaf)){
+          throw 'NATIVE_BACKUP_HARDLINK_UNVERIFIED'
+        }
+        $rows.Add($file.FullName.Substring($DataRoot.Length+1)+'='+$alias)
+      }
+    }
+  }
+  $ordered=@($rows|Sort-Object -CaseSensitive)
+  $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($ordered -join "`n")))).ToLowerInvariant()
+  return @{sha256=$digest;count=$rows.Count}
+}
 function Set-NativeDockerPin {param([string]$Path,[string]$Sha256)
   if(-not [IO.Path]::IsPathFullyQualified($Path) -or $Path -cne [IO.Path]::GetFullPath($Path)){throw 'NATIVE_BACKUP_DOCKER_PATH'}
   if($Sha256 -cnotmatch '^[a-f0-9]{64}$'){throw 'NATIVE_BACKUP_REQUIRED_PIN'}
@@ -240,8 +286,21 @@ function Assert-NativeApi {param($Api,$Plan,$Release)
   if($Api.Id -cne $Plan.api_container_id -or $Api.Name -cne '/riverchat-api-1' -or $Api.Image -cne $Release.image -or
     $Api.State.Running -or $Api.State.Restarting -or $Api.State.Paused -or $Api.State.Status -cne 'exited'){throw 'NATIVE_BACKUP_API_NOT_STOPPED'}
   $labels=$Api.Config.Labels
+  $composePaths=@([string]$labels.'com.docker.compose.project.config_files' -split ',')
+  $expectedPaths=@((Join-Path $repoRoot 'infrastructure/runtime/compose.yaml'),
+    (Join-Path $repoRoot 'infrastructure/runtime/voice-compose.yaml'))
+  $composeOwned=$composePaths.Count -in @(1,2)
+  if($composeOwned){
+    for($index=0;$index -lt $composePaths.Count;$index++){
+      if(-not [IO.Path]::IsPathFullyQualified($composePaths[$index]) -or
+        [IO.Path]::GetFullPath($composePaths[$index]) -ine [IO.Path]::GetFullPath($expectedPaths[$index])){
+        $composeOwned=$false
+        break
+      }
+    }
+  }
   if($labels.'com.docker.compose.project' -cne 'riverchat' -or $labels.'com.docker.compose.service' -cne 'api' -or
-    [IO.Path]::GetFullPath($labels.'com.docker.compose.project.config_files') -ine (Join-Path $repoRoot 'infrastructure/runtime/compose.yaml')){throw 'NATIVE_BACKUP_API_OWNERSHIP'}
+    -not $composeOwned){throw 'NATIVE_BACKUP_API_OWNERSHIP'}
   $mounts=@($Api.Mounts|Where-Object {$_.Destination -ceq '/app/data'})
   if($mounts.Count -ne 1 -or $mounts[0].Type -cne 'bind' -or $mounts[0].RW -ne $true -or [IO.Path]::GetFullPath($mounts[0].Source) -ine $Release.data -or
     @($Api.Mounts|Where-Object {$_.Destination.StartsWith('/app/data/')}).Count){throw 'NATIVE_BACKUP_SOURCE_MOUNT'}
@@ -262,13 +321,13 @@ function Test-NativeCuaBootstrap {param([string[]]$Arguments,[string]$EntryHash,
   }
   if($Arguments.Count -eq 5){
     return ($Arguments[1] -ceq '--eval' -and [IO.Path]::GetFileName($Arguments[3]) -ceq 'trusted-worker.js' -and
-      $Arguments[4] -ieq $repoRoot -and $EntryHash -ceq '791eb9b2a6f98b4c722a770ba34f991977eb4f879df4aa1a578e2d5ae3b3002b')
+      $Arguments[4] -ieq $repoRoot -and $EntryHash -ceq 'a518a0d1cdeced0022737998e221dfc29b5c948d0be01e516ed4baa83534777c')
   }
   return $false
 }
 function Test-NativeCuaWorkspaceProcess {param($Process,$Processes)
   foreach($field in @('ExecutablePath','ParentProcessId','CommandLine')){if(-not $Process.PSObject.Properties[$field]){return $false}}
-  $runtime=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenAI/Codex/runtimes/cua_node/3dd31cfff853001c/bin'
+  $runtime=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenAI/Codex/runtimes/cua_node/a9ba6825a525118c/bin'
   $node=Join-Path $runtime 'node.exe'
   if($Process.ExecutablePath -ine $node){return $false}
   $args=@(Convert-NativeProcessArguments $Process.CommandLine)
@@ -346,7 +405,9 @@ function Assert-NativeFence {param($Plan,$Release)
   if($pg -cne $Plan.postgres_container_id -or $mongo -cne $Plan.mongo_container_id){throw 'NATIVE_BACKUP_DATABASE_CONTAINER_CHANGED'}
 }
 function Get-NativeSnapshot {param([string]$PgId)
-  $companySql=Get-NativeCompanyTableSql
+  $mode=Get-NativeCompanyTableSetMode $PgId 'leaf_test' 'leaf_app_g1b2_v2_20260929'
+  $companySql=if($mode -eq 1){Get-NativeCompanyTableSql}else{''}
+  $companyVersionSql=if($mode -eq 1){'1'}else{"CASE WHEN to_regnamespace('leaf_whatsapp_company') IS NULL THEN 0 ELSE -1 END"}
   $sql=@"
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='10s';
@@ -359,26 +420,32 @@ SELECT json_build_object('database',current_database(),'role',current_user,
 'connections',(SELECT coalesce(json_agg(r ORDER BY account_id),'[]'::json) FROM (SELECT * FROM leaf_whatsapp.connections ORDER BY account_id LIMIT 10001) r),
 'manual_sends',(SELECT coalesce(json_agg(r ORDER BY account_id,client_request_id),'[]'::json) FROM (SELECT * FROM leaf_whatsapp.manual_sends ORDER BY account_id,client_request_id LIMIT 10001) r),
 'uploads',(SELECT coalesce(json_agg(r ORDER BY account_id,upload_id),'[]'::json) FROM (SELECT * FROM leaf_whatsapp.uploads ORDER BY account_id,upload_id LIMIT 10001) r),
-'company_table_set_version',1,
+'company_table_set_version',$companyVersionSql,
 'company_tables',json_build_object($companySql));
 ROLLBACK;
 "@
   $shell='test "$POSTGRES_USER" = leaf_test && test "$POSTGRES_DB" = leaf_app_g1b2_v2_20260929 || exit 12; export PGPASSWORD="$POSTGRES_PASSWORD"; exec psql -X -q -A -t -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 --file=-'
   $text=Invoke-OwnedDockerProcess @('exec','-i',$PgId,'sh','-c',$shell) $sql
-  return $text|ConvertFrom-Json
+  $snapshot=$text|ConvertFrom-Json
+  if($snapshot.company_table_set_version -ne $mode){throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'}
+  return $snapshot
 }
 function Get-NativeCompanyTableSnapshot {param([string]$PgId,[string]$Database,[string]$User)
   if($PgId -cnotmatch '^[a-f0-9]{64}$' -or $Database -cne 'leaf_app_g1b2_v2_20260929' -or $User -cnotmatch '^verify_[a-f0-9]{32}$'){throw 'NATIVE_BACKUP_COMPANY_DATABASE_IDENTITY'}
-  $companySql=Get-NativeCompanyTableSql
+  $mode=Get-NativeCompanyTableSetMode $PgId $User $Database
+  $companySql=if($mode -eq 1){Get-NativeCompanyTableSql}else{''}
+  $companyVersionSql=if($mode -eq 1){'1'}else{"CASE WHEN to_regnamespace('leaf_whatsapp_company') IS NULL THEN 0 ELSE -1 END"}
   $sql=@"
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='10s';
 SET LOCAL TIME ZONE 'UTC';
-SELECT json_build_object('company_table_set_version',1,'company_tables',json_build_object($companySql));
+SELECT json_build_object('company_table_set_version',$companyVersionSql,'company_tables',json_build_object($companySql));
 ROLLBACK;
 "@
   $text=Invoke-OwnedDockerProcess @('exec','-i',$PgId,'psql','-X','-q','-A','-t','-U',$User,'-d',$Database,'-v','ON_ERROR_STOP=1','--file=-') $sql 30
-  return $text|ConvertFrom-Json
+  $snapshot=$text|ConvertFrom-Json
+  if($snapshot.company_table_set_version -ne $mode){throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'}
+  return $snapshot
 }
 function Invoke-NativeWorker {param($Plan,$Request)
   $json=Invoke-NativeProcess $Plan.node_path @('--no-warnings',$worker) ($Request|ConvertTo-Json -Depth 100 -Compress) 900
@@ -391,29 +458,34 @@ function Write-NativeJson {param([string]$Path,$Value)
   try{Assert-PrivatePath $Path;$bytes=[Text.UTF8Encoding]::new($false).GetBytes(($Value|ConvertTo-Json -Depth 100 -Compress));$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)}finally{$stream.Dispose()}
 }
 function Assert-NativeIsolation {param($Container,[string]$Name,[string]$Image,[string]$Archive)
+  if($Container.State.Status -cnotin @('created','running','exited')){throw 'NATIVE_BACKUP_ISOLATION_DRIFT'}
+  $mountCount=@($Container.Mounts).Count
   if($Container.Name -cne ('/'+$Name) -or $Container.Id -cnotmatch '^[a-f0-9]{64}$' -or $Container.Image -cne $Image -or
     $Container.Config.Labels.'riverchat.whatsapp-verification' -cne $Name -or $Container.HostConfig.NetworkMode -cne 'none' -or
     $Container.HostConfig.RestartPolicy.Name -cne 'no' -or $Container.HostConfig.Privileged -or $Container.Config.User -cne '1000:1000' -or
     -not $Container.HostConfig.ReadonlyRootfs -or $Container.HostConfig.Memory -ne 2147483648 -or $Container.HostConfig.PidsLimit -ne 64 -or
     $Container.HostConfig.NanoCpus -ne 1000000000 -or @($Container.Config.Entrypoint).Count -ne 1 -or $Container.Config.Entrypoint[0] -cne 'node' -or
     @($Container.HostConfig.CapDrop).Count -ne 1 -or $Container.HostConfig.CapDrop[0] -cne 'ALL' -or
-    $Container.HostConfig.SecurityOpt -cnotcontains 'no-new-privileges' -or @($Container.Mounts).Count -ne 2 -or
+    $Container.HostConfig.SecurityOpt -cnotcontains 'no-new-privileges' -or $mountCount -notin @(1,2) -or
     @($Container.HostConfig.PortBindings.PSObject.Properties).Count){throw 'NATIVE_BACKUP_ISOLATION_DRIFT'}
   $binds=@($Container.HostConfig.Mounts)
   if($binds.Count -ne 1 -or $binds[0].Type -cne 'bind' -or $binds[0].Target -cne '/backup' -or -not $binds[0].ReadOnly -or $binds[0].Source -cne $Archive){throw 'NATIVE_BACKUP_ISOLATION_BIND'}
   $tmp=@($Container.HostConfig.Tmpfs.PSObject.Properties)
   if($tmp.Count -ne 1 -or $tmp[0].Name -cne '/app/data' -or $tmp[0].Value -cne 'rw,nosuid,noexec,size=1073741824,uid=1000,gid=1000,mode=0700'){throw 'NATIVE_BACKUP_ISOLATION_TMPFS'}
+  if(@($Container.Mounts|ForEach-Object Destination|Select-Object -Unique).Count -ne $mountCount){throw 'NATIVE_BACKUP_ISOLATION_MOUNTS'}
   foreach($mount in $Container.Mounts){if($mount.Destination -cnotin @('/backup','/app/data') -or
-    ($mount.Destination -ceq '/backup' -and ($mount.Type -cne 'bind' -or $mount.RW)) -or
+    ($mount.Destination -ceq '/backup' -and ($mount.Type -cne 'bind' -or $mount.RW -or $mount.Source -cne $Archive)) -or
     ($mount.Destination -ceq '/app/data' -and $mount.Type -cne 'tmpfs')){throw 'NATIVE_BACKUP_ISOLATION_MOUNTS'}}
 }
 function Assert-NativeCompanyPostgresIsolation {param($Container,[string]$Name,[string]$Image,[string]$Archive)
+  if($Container.State.Status -cnotin @('created','running','exited')){throw 'NATIVE_BACKUP_COMPANY_RESTORE_ISOLATION'}
+  $mountCount=@($Container.Mounts).Count
   if($Container.Name -cne ('/'+$Name) -or $Container.Id -cnotmatch '^[a-f0-9]{64}$' -or $Container.Image -cne $Image -or
     $Container.Config.Labels.'riverchat.whatsapp-company-verification' -cne $Name -or $Container.HostConfig.NetworkMode -cne 'none' -or
     $Container.HostConfig.RestartPolicy.Name -cne 'no' -or $Container.HostConfig.Privileged -or -not $Container.HostConfig.ReadonlyRootfs -or
     $Container.HostConfig.Memory -ne 2147483648 -or $Container.HostConfig.PidsLimit -ne 64 -or $Container.HostConfig.NanoCpus -ne 1000000000 -or
     @($Container.HostConfig.PortBindings.PSObject.Properties).Count -or @($Container.HostConfig.Mounts).Count -ne 1 -or
-    @($Container.Mounts).Count -ne 4){throw 'NATIVE_BACKUP_COMPANY_RESTORE_ISOLATION'}
+    $mountCount -notin @(1,4)){throw 'NATIVE_BACKUP_COMPANY_RESTORE_ISOLATION'}
   $bind=@($Container.HostConfig.Mounts)
   if($bind[0].Type -cne 'bind' -or $bind[0].Target -cne '/backup' -or -not $bind[0].ReadOnly -or $bind[0].Source -cne $Archive){throw 'NATIVE_BACKUP_COMPANY_RESTORE_BIND'}
   $expectedTmpfs=[ordered]@{
@@ -427,14 +499,15 @@ function Assert-NativeCompanyPostgresIsolation {param($Container,[string]$Name,[
     $actual=$actualTmpfs.PSObject.Properties[$entry.Key]
     if($null -eq $actual -or $actual.Value -cne $entry.Value){throw 'NATIVE_BACKUP_COMPANY_RESTORE_TMPFS'}
   }
+  if(@($Container.Mounts|ForEach-Object Destination|Select-Object -Unique).Count -ne $mountCount){throw 'NATIVE_BACKUP_COMPANY_RESTORE_MOUNTS'}
   foreach($mount in $Container.Mounts){
     if($mount.Destination -cnotin @('/backup','/var/lib/postgresql/data','/var/run/postgresql','/tmp') -or
-      ($mount.Destination -ceq '/backup' -and ($mount.Type -cne 'bind' -or $mount.RW)) -or
+      ($mount.Destination -ceq '/backup' -and ($mount.Type -cne 'bind' -or $mount.RW -or $mount.Source -cne $Archive)) -or
       ($mount.Destination -cne '/backup' -and $mount.Type -cne 'tmpfs')){throw 'NATIVE_BACKUP_COMPANY_RESTORE_MOUNTS'}
   }
 }
 function Invoke-NativeIsolatedCompanyRestore {param($Manifest,[string]$Archive,[string]$Image)
-  if($Image -cnotmatch '^sha256:[a-f0-9]{64}$' -or $Manifest.snapshot.company_table_set_version -ne 1){throw 'NATIVE_BACKUP_COMPANY_RESTORE_IDENTITY'}
+  if($Image -cnotmatch '^sha256:[a-f0-9]{64}$' -or -not (Test-NativeCompanyTableSetVersion $Manifest.snapshot.company_table_set_version)){throw 'NATIVE_BACKUP_COMPANY_RESTORE_IDENTITY'}
   $imageObject=Get-NativeObject @('image','inspect',$Image)
   if($imageObject.Id -cne $Image){throw 'NATIVE_BACKUP_IMAGE_PIN'}
   $token=[guid]::NewGuid().ToString('N');$name='riverchat-wa-company-verify-'+$token;$id=$null
@@ -527,12 +600,20 @@ function Invoke-NativeBackup {param([string]$PlanPath,[string]$PlanSha256,[switc
   if($release.image -cne $plan.image_id){throw 'NATIVE_BACKUP_PLAN_IMAGE'}
   Assert-NativeFence $plan $release
   $logical=Get-NativeLogical $plan
+  $hardlinks=Get-NativeHardlinkInventory $release.data
   $snapshot=Get-NativeSnapshot $plan.postgres_container_id
   $snapshot|Add-Member -NotePropertyName captured_at -NotePropertyValue $plan.established_utc
-  $request=@{mode='inspect';source=$release.data;snapshot=$snapshot;max_entries=$plan.max_entries;max_bytes=$plan.max_bytes}
+  $request=@{mode='inspect-source';source=$release.data;snapshot=$snapshot;max_entries=$plan.max_entries;max_bytes=$plan.max_bytes}
   $inventory=Invoke-NativeWorker $plan $request
   Assert-NativeFence $plan $release
-  if(-not $ExecuteBackup){return @{success=$true;backup_executed=$false;restore_verified=$false;writer_fence_verified=$true;session_network_verified=$false}}
+  $afterHardlinks=Get-NativeHardlinkInventory $release.data
+  if($afterHardlinks.sha256 -cne $hardlinks.sha256 -or $afterHardlinks.count -ne $hardlinks.count){throw 'NATIVE_BACKUP_HARDLINK_CHANGED'}
+  # Process command lines cannot prove the absence of every possible host writer.
+  # Report only the scoped checks we actually performed; consistency is tested
+  # again against source bytes and database snapshots during the real copy.
+  if(-not $ExecuteBackup){return @{success=$true;backup_executed=$false;restore_verified=$false;
+    known_writer_scan_passed=$true;operator_fence_attested=$true;writer_fence_verified=$false;
+    session_network_verified=$false}}
   Assert-NoReparseParents $nativeRoot
   if(-not(Test-Path -LiteralPath $nativeRoot)){[void](New-Item -ItemType Directory -Path $nativeRoot)}
   Set-PrivateBackupDirectory $nativeRoot
@@ -552,6 +633,8 @@ function Invoke-NativeBackup {param([string]$PlanPath,[string]$PlanSha256,[switc
     $destination=Join-Path $archive 'data';[void](New-Item -ItemType Directory -Path $destination)
     $request.mode='copy';$request.destination=$destination
     $copied=Invoke-NativeWorker $plan $request
+    $afterHardlinks=Get-NativeHardlinkInventory $release.data
+    if($afterHardlinks.sha256 -cne $hardlinks.sha256 -or $afterHardlinks.count -ne $hardlinks.count){throw 'NATIVE_BACKUP_HARDLINK_CHANGED'}
     if(($copied.stores|ConvertTo-Json -Depth 20 -Compress) -cne ($inventory.stores|ConvertTo-Json -Depth 20 -Compress) -or
       ($copied.uploads|ConvertTo-Json -Depth 20 -Compress) -cne ($inventory.uploads|ConvertTo-Json -Depth 20 -Compress)){throw 'NATIVE_BACKUP_SOURCE_CHANGED'}
     $logicalCopy=Join-Path $archive 'logical';[void](New-Item -ItemType Directory -Path $logicalCopy)
@@ -564,13 +647,16 @@ function Invoke-NativeBackup {param([string]$PlanPath,[string]$PlanSha256,[switc
     $after=Get-NativeSnapshot $plan.postgres_container_id
     $after|Add-Member -NotePropertyName captured_at -NotePropertyValue $plan.established_utc
     if(($snapshot|ConvertTo-Json -Depth 100 -Compress) -cne ($after|ConvertTo-Json -Depth 100 -Compress)){throw 'NATIVE_BACKUP_DB_CHANGED'}
-    $request.mode='inspect';$final=Invoke-NativeWorker $plan $request
+    $request.mode='inspect-source';$final=Invoke-NativeWorker $plan $request
     if(($final|ConvertTo-Json -Depth 30 -Compress) -cne ($inventory|ConvertTo-Json -Depth 30 -Compress)){throw 'NATIVE_BACKUP_SOURCE_CHANGED'}
     [void](Get-NativeLogical $plan)
-    $manifest=@{format_version=4;kind='native-whatsapp-backup';company_table_set_version=1;created_utc=[datetime]::UtcNow.ToString('o');fence_id=$plan.fence_id;
+    $afterHardlinks=Get-NativeHardlinkInventory $release.data
+    if($afterHardlinks.sha256 -cne $hardlinks.sha256 -or $afterHardlinks.count -ne $hardlinks.count){throw 'NATIVE_BACKUP_HARDLINK_CHANGED'}
+    $manifest=@{format_version=4;kind='native-whatsapp-backup';company_table_set_version=$snapshot.company_table_set_version;created_utc=[datetime]::UtcNow.ToString('o');fence_id=$plan.fence_id;
       approval_ref=$plan.approval_ref;plan_sha256=$PlanSha256;release_sha256=$plan.release_sha256;image_id=$release.image;
       node_path=$plan.node_path;node_sha256=$plan.node_sha256;docker_path=$plan.docker_path;docker_sha256=$plan.docker_sha256;max_entries=$plan.max_entries;max_bytes=$plan.max_bytes;
       logical_run=$plan.logical_run;logical_manifest_sha256=$plan.logical_manifest_sha256;snapshot=$snapshot;stores=$copied.stores;uploads=$copied.uploads;
+      source_hardlink_inventory_sha256=$hardlinks.sha256;source_hardlink_count=$hardlinks.count;
       worker_sha256=(Get-FileHash -LiteralPath (Join-Path $archive 'worker.cjs')).Hash.ToLowerInvariant();backup_executed=$true;restore_verified=$false;session_network_verified=$false}
     foreach($file in @(Get-ChildItem -LiteralPath $archive -Recurse -Force)){Assert-PrivatePath $file.FullName}
     Assert-NativeFence $plan $release

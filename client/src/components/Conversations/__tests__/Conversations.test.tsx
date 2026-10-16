@@ -1,15 +1,18 @@
 import React, { createRef } from 'react';
-import { render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { RecoilRoot } from 'recoil';
+import { EModelEndpoint } from 'librechat-data-provider';
 import type { CellMeasurerCache, List } from 'react-virtualized';
 import type { TConversation } from 'librechat-data-provider';
 import Conversations from '../Conversations';
 import store from '~/store';
 
 let mockCapturedCache: CellMeasurerCache | null = null;
+const mockNavigateConversation = jest.fn();
 
 jest.mock('react-virtualized', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
   const actual = jest.requireActual('react-virtualized');
   return {
     ...actual,
@@ -18,21 +21,24 @@ jest.mock('react-virtualized', () => {
     }: {
       children: (opts: { registerChild: () => void }) => React.ReactNode;
     }) => children({ registerChild: () => {} }),
-    List: ({
-      rowRenderer,
-      rowCount,
-      deferredMeasurementCache,
-    }: {
-      rowRenderer: (opts: {
-        index: number;
-        key: string;
-        style: object;
-        parent: object;
-      }) => React.ReactNode;
-      rowCount: number;
-      deferredMeasurementCache: CellMeasurerCache;
-      [key: string]: unknown;
-    }) => {
+    List: React.forwardRef(function VirtualList(
+      {
+        rowRenderer,
+        rowCount,
+        deferredMeasurementCache,
+      }: {
+        rowRenderer: (opts: {
+          index: number;
+          key: string;
+          style: object;
+          parent: object;
+        }) => React.ReactNode;
+        rowCount: number;
+        deferredMeasurementCache: CellMeasurerCache;
+        [key: string]: unknown;
+      },
+      _ref: React.ForwardedRef<List>,
+    ) {
       mockCapturedCache = deferredMeasurementCache;
       return (
         <div data-testid="virtual-list" data-row-count={rowCount}>
@@ -41,7 +47,7 @@ jest.mock('react-virtualized', () => {
           )}
         </div>
       );
-    },
+    }),
   };
 });
 
@@ -82,7 +88,10 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/utils', () => ({
-  groupConversationsByDate: () => [],
+  groupConversationsByDate: (conversations: TConversation[]) => {
+    const unpinned = conversations.filter((conversation) => !conversation.pinned);
+    return unpinned.length ? [['today', unpinned]] : [];
+  },
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
 }));
 
@@ -91,10 +100,98 @@ jest.mock('~/components/Nav/Favorites/FavoritesList', () => ({
   default: () => <div data-testid="favorites-list" />,
 }));
 
-jest.mock('../Convo', () => ({
-  __esModule: true,
-  default: () => <div data-testid="convo" />,
-}));
+// This stateful substitute tests React identity, not real Convo hooks or pointer geometry.
+jest.mock('../Convo', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
+  const labels = { popover: 'Open popover', rename: 'Rename', select: 'Select conversation' };
+  function StatefulConvo({ conversation }: { conversation: TConversation }) {
+    const [interaction, setInteraction] = React.useState('idle');
+    return (
+      <div data-testid="convo">
+        <output data-testid="row-interaction">
+          {conversation.conversationId}:{interaction}
+        </output>
+        <button type="button" onClick={() => setInteraction('popover')}>
+          {labels.popover}
+        </button>
+        <button type="button" onClick={() => setInteraction('rename')}>
+          {labels.rename}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (interaction === 'idle') mockNavigateConversation(conversation.conversationId);
+          }}
+        >
+          {labels.select}
+        </button>
+      </div>
+    );
+  }
+  return { __esModule: true, default: StatefulConvo };
+});
+
+describe('Conversations: same-position row identity (stateful Convo substitute)', () => {
+  beforeEach(() => {
+    mockFavoritesState.favorites = [];
+    mockFavoritesState.isLoading = false;
+    mockShowMarketplace = false;
+  });
+
+  const row = (conversationId: string): TConversation => ({
+    conversationId,
+    title: conversationId,
+    endpoint: EModelEndpoint.openAI,
+    createdAt: '2026-10-08T00:00:00.000Z',
+    updatedAt: '2026-10-08T00:00:00.000Z',
+  });
+
+  const containerRef = createRef<List>();
+  const list = (conversation: TConversation) => (
+    <RecoilRoot>
+      <Conversations
+        conversations={[conversation]}
+        moveToTop={jest.fn()}
+        toggleNav={jest.fn()}
+        containerRef={containerRef}
+        loadMoreConversations={jest.fn()}
+        isLoading={false}
+        isSearchLoading={false}
+        isChatsExpanded={true}
+        setIsChatsExpanded={jest.fn()}
+        showFavorites={false}
+      />
+    </RecoilRoot>
+  );
+
+  it.each(['Open popover', 'Rename'])(
+    'retires A state when B replaces its position: %s',
+    (action) => {
+      const { rerender } = render(list(row('A')));
+      fireEvent.click(screen.getByRole('button', { name: action }));
+      expect(screen.getByTestId('row-interaction')).not.toHaveTextContent('A:idle');
+
+      rerender(list(row('B')));
+      expect(screen.getByTestId('row-interaction')).toHaveTextContent('B:idle');
+      fireEvent.click(screen.getByRole('button', { name: 'Select conversation' }));
+      expect(mockNavigateConversation).toHaveBeenCalledWith('B');
+    },
+  );
+
+  it.each(['Open popover', 'Rename'])(
+    'preserves A state during an A metadata update: %s',
+    (action) => {
+      const { rerender } = render(list(row('A')));
+      fireEvent.click(screen.getByRole('button', { name: action }));
+      const interaction = screen.getByTestId('row-interaction').textContent;
+
+      rerender(list({ ...row('A'), title: 'Updated A' }));
+      expect(screen.getByTestId('row-interaction').textContent).toBe(interaction);
+      fireEvent.click(screen.getByRole('button', { name: 'Select conversation' }));
+      expect(mockNavigateConversation).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe('Conversations – favorites CellMeasurerCache key invalidation', () => {
   const containerRef = createRef<List>();

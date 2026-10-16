@@ -649,9 +649,16 @@ const setCloudFrontAuthCookies = (req, res, user, options = {}) => {
  * @param {ServerResponse} res
  * @param {ISession | null} [_session=null]
  * @param {ServerRequest | null} [req=null]
+ * @param {string | undefined} [currentRefreshToken] Exact native token presented for an existing session
  * @returns
  */
-const setAuthTokens = async (userId, res, _session = null, req = null) => {
+const setAuthTokens = async (
+  userId,
+  res,
+  _session = null,
+  req = null,
+  currentRefreshToken = undefined,
+) => {
   try {
     let session = _session;
     let refreshToken;
@@ -660,7 +667,7 @@ const setAuthTokens = async (userId, res, _session = null, req = null) => {
 
     if (session && session._id && session.expiration != null) {
       refreshTokenExpires = session.expiration.getTime();
-      refreshToken = await generateRefreshToken(session);
+      refreshToken = await generateRefreshToken(session, currentRefreshToken);
     } else {
       const result = await createSession(userId, { expiresIn });
       session = result.session;

@@ -551,14 +551,14 @@ endpoints:
   #     allowedEnvironments: ["user", "agent-user", "conversation"]
   #   # "run_in_background" makes Code Interpreter tools eligible by default and enables per-tool MCP opt-in.
   #   # "tool_intents" enables live model-written labels for native tools and opted-in MCP tools.
-  #   # (optional) Require user approval before matching tool calls. Disabled by default.
+  #   # (optional) Tool-call approval policy. Disabled by default.
   #   toolApproval:
   #     enabled: true
-  #     mode: default # default, dontAsk, or bypass
-  #     allow: ["mcp:trusted-server:read_*"]
-  #     deny: ["mcp:*:delete_*"] # Deny rules always take precedence
-  #     ask: ["mcp:*:*"]
-  #     reason: "Review {tool} before it runs."
+  #     mode: bypass # Execute by default; default mode asks for unmatched tools.
+  #     ask: ["mcp:server:sensitive_tool"] # Optional: prompt only for these tools.
+  #     deny: ["mcp:server:forbidden_tool"] # Optional: block these tools entirely.
+  #     # Exact tool names or globs are accepted. deny > ask > allow > bypass.
+  #     # Tool approval is separate from feature permissions and action-specific confirmation.
   #   # (optional) Persist Agent runs paused for approval or Ask User. MongoDB is the durable default.
   #   checkpointer:
   #     type: mongo # mongo (default) or memory (single-process development only)

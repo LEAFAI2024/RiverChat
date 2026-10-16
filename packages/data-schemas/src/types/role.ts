@@ -1,12 +1,13 @@
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { DeepPartial } from 'librechat-data-provider';
+import type { LeafFeaturePermissionType, TLeafFeaturePermissions } from 'librechat-data-provider';
 import type { Document } from 'mongoose';
 import { CursorPaginationParams } from '~/common';
 
 export interface IRole extends Document {
   name: string;
   description?: string;
-  permissions: {
+  permissions: Partial<Record<LeafFeaturePermissionType, TLeafFeaturePermissions>> & {
     [PermissionTypes.BOOKMARKS]?: {
       [Permissions.USE]?: boolean;
     };

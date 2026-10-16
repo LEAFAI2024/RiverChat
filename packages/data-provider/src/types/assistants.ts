@@ -1,10 +1,10 @@
 import type { OpenAPIV3 } from 'openapi-types';
-import type { AssistantsEndpoint, AgentProvider, MemoryScope } from 'src/schemas';
+import type { AssistantsEndpoint, AgentProvider, MemoryScope } from '../schemas';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { Agents, GraphEdge } from './agents';
 import type { ContentTypes } from './runs';
 import type { TFile } from './files';
-import { ArtifactModes } from 'src/artifacts';
+import { ArtifactModes } from '../artifacts';
 export {
   STATEFUL_CODE_ENVIRONMENTS,
   resolveStatefulCodeEnvironment,
@@ -337,7 +337,8 @@ export type Agent = {
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
   stateful_code_environment?: StatefulCodeEnvironment;
-  artifacts?: ArtifactModes;
+  /** Empty string is the existing form/API representation for disabled artifacts. */
+  artifacts?: ArtifactModes | '';
   recursion_limit?: number;
   isPublic?: boolean;
   /**

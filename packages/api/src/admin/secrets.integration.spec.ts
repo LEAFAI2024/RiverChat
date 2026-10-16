@@ -96,6 +96,14 @@ const SECRET_FIELD_CASES: SecretFieldCase[] = [
     siblingValue: 'inst-2',
   },
   {
+    path: 'speech.stt.elevenlabs.apiKey',
+    previewPath: 'speech.stt.elevenlabs.apiKeyPreview',
+    section: 'speech',
+    object: { stt: { elevenlabs: { apiKey: SECRET, model: 'scribe_v2' } } },
+    siblingPath: 'speech.stt.elevenlabs.model',
+    siblingValue: 'scribe_v1',
+  },
+  {
     path: 'webSearch.serperApiKey',
     previewPath: 'webSearch.serperApiKeyPreview',
     section: 'webSearch',
@@ -165,6 +173,7 @@ const SECRET_FIELD_CASES: SecretFieldCase[] = [
 const PLACEHOLDER_CASES = [
   { path: 'ocr.apiKey', placeholder: '${OCR_API_KEY}' },
   { path: 'speech.tts.openai.apiKey', placeholder: '${TTS_API_KEY}' },
+  { path: 'speech.stt.elevenlabs.apiKey', placeholder: '${ELEVENLABS_STT_API_KEY}' },
   { path: 'webSearch.serperApiKey', placeholder: '${SERPER_API_KEY}' },
   { path: 'endpoints.assistants.apiKey', placeholder: '${ASSISTANTS_API_KEY}' },
 ];

@@ -21,6 +21,7 @@ jest.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({
     getQueryData: mockGetQueryData,
     getQueryState: jest.fn(() => undefined),
+    getQueryCache: () => ({ subscribe: () => () => undefined }),
   }),
 }));
 
@@ -31,7 +32,7 @@ jest.mock('recoil', () => ({
   useRecoilCallback: (factory: any) =>
     factory({
       snapshot: {
-        getLoadable: () => ({ state: 'hasValue', contents: [] }),
+        getLoadable: () => ({ state: 'hasValue', contents: [], getValue: () => false }),
       },
       set: jest.fn(),
       reset: jest.fn(),

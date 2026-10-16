@@ -6,6 +6,7 @@ import { useWatch, useForm, FormProvider } from 'react-hook-form';
 import { useGetModelsQuery } from 'librechat-data-provider/react-query';
 import {
   Tools,
+  ArtifactModes,
   MemoryScope,
   SystemRoles,
   ResourceType,
@@ -18,7 +19,7 @@ import {
 import type { Agent, AgentUpdateParams } from 'librechat-data-provider';
 import type { FieldNamesMarkedBoolean } from 'react-hook-form';
 import type { TranslationKeys } from '~/hooks/useLocalize';
-import type { AgentForm, StringOption } from '~/common';
+import type { AgentForm } from '~/common';
 import {
   useCreateAgentMutation,
   useUpdateAgentMutation,
@@ -60,7 +61,7 @@ function getUpdateToastMessage(
  * Handles avatar reset requests for persistent agents independently of avatar uploads.
  * @param {AgentForm} data - Form data from the agent configuration form.
  * @param {string | null} [agent_id] - Agent identifier, if the agent already exists.
- * @returns {{ payload: Partial<AgentForm>; provider: string; model: string }} Payload metadata.
+ * @throws {Error} When the form contains an unsupported artifact mode.
  */
 export function composeAgentUpdatePayload(data: AgentForm, agent_id?: string | null) {
   const {
@@ -88,6 +89,16 @@ export function composeAgentUpdatePayload(data: AgentForm, agent_id?: string | n
     avatar_action: avatarActionState,
   } = data;
 
+  if (
+    artifacts !== undefined &&
+    artifacts !== '' &&
+    artifacts !== ArtifactModes.DEFAULT &&
+    artifacts !== ArtifactModes.SHADCNUI &&
+    artifacts !== ArtifactModes.CUSTOM
+  ) {
+    throw new Error(`Unsupported artifact mode: ${artifacts}`);
+  }
+
   /* stateful_code_sessions requires Code Interpreter; force it off on save when
    * execute_code is disabled so a stale opt-in can't silently reactivate later. */
   const normalizedStatefulCodeSessions =
@@ -99,8 +110,10 @@ export function composeAgentUpdatePayload(data: AgentForm, agent_id?: string | n
   const shouldResetAvatar =
     avatarActionState === 'reset' && Boolean(agent_id) && !isEphemeralAgent(agent_id);
   const model = _model ?? '';
-  const provider =
-    (typeof _provider === 'string' ? _provider : (_provider as StringOption).value) ?? '';
+  const provider = (typeof _provider === 'string' ? _provider : _provider?.value) ?? '';
+  if (typeof provider !== 'string') {
+    throw new Error(`Unsupported agent provider: ${provider}`);
+  }
 
   return {
     payload: {
@@ -128,10 +141,10 @@ export function composeAgentUpdatePayload(data: AgentForm, agent_id?: string | n
        *  runtime partitioning keys off memory_scope alone. */
       memory_scope: data.memory === true ? memory_scope : MemoryScope.user,
       ...(shouldResetAvatar ? { avatar: null } : {}),
-    },
+    } satisfies AgentUpdateParams,
     provider,
     model,
-  } as const;
+  };
 }
 
 type UploadAvatarFn = (variables: { agent_id: string; formData: FormData }) => Promise<Agent>;
@@ -497,6 +510,14 @@ export default function AgentPanel() {
 
   const onSubmit = useCallback(
     async (data: AgentForm) => {
+      let composedPayload: ReturnType<typeof composeAgentUpdatePayload>;
+      try {
+        composedPayload = composeAgentUpdatePayload(data, agent_id);
+      } catch (error) {
+        console.error('[AgentPanel] Agent payload validation failed', error);
+        showToast({ message: localize('com_ui_error'), status: 'error' });
+        return;
+      }
       const tools = data.tools ?? [];
 
       if (data.execute_code === true) {
@@ -512,7 +533,7 @@ export default function AgentPanel() {
         tools.push(Tools.memory);
       }
 
-      const { payload: basePayload, provider, model } = composeAgentUpdatePayload(data, agent_id);
+      const { payload: basePayload, provider, model } = composedPayload;
 
       if (agent_id) {
         if (data.avatar_action === 'upload' && isAvatarUploadOnlyDirty(dirtyFields)) {

@@ -1,5 +1,21 @@
 ## ADDED Requirements
 
+### Requirement: Existing native group identity and member snapshots
+The system MUST distinguish an original WhatsApp group conversation from its individual speakers and from each speaker's private conversation. All/Individuals/Groups filtering MUST apply before owner-scoped server pagination and MUST be part of cursor and query identity. A group inspector MUST expose only source-backed names, roles and timestamps from the selected account's available membership snapshot. It MUST NOT invent member counts, portraits, application permissions or live completeness. Missing or incompatible source information MUST fail explicitly. No membership mutation or AI auto reply is authorized by viewing group information.
+
+#### Scenario: The same person speaks in two groups and a private chat
+- **WHEN** the selected account contains these three conversation contexts
+- **THEN** each retains its own original chat ID and message history
+- **AND** a speaker ID never becomes a replacement conversation ID or grants PMS Group access.
+
+#### Scenario: A quoted original belongs to another conversation
+- **WHEN** the same message ID exists only outside the selected owner's chat
+- **THEN** quote lookup returns unavailable without searching or disclosing the other conversation.
+
+#### Scenario: The owner changes filters or signs out
+- **WHEN** a group/list/quote read is pending
+- **THEN** retired results and cursors cannot repopulate the new scope or leave private group/reference dialogs visible.
+
 ### Requirement: Compact photo previews and scoped draft recovery
 The WhatsApp conversation MUST present original images as bounded thumbnails that open an enlarged viewer on explicit selection. Consecutive photos from the same known sender, chat, direction and local day, with at most a sixty-second consecutive gap, MAY be displayed as a compact photo group without creating a source album identifier. The group MUST show at most four preview tiles and a remaining-photo count; other originals MUST be retrieved only when selected. Original message IDs, bodies, captions and timestamps MUST remain available.
 
@@ -100,6 +116,9 @@ The system SHALL preserve source messages while AI is Off. It SHALL keep per-acc
 - **WHEN** the owner changes participation to Off
 - **THEN** incoming messages remain accessible and the participation revision invalidates pending AI output.
 
+### Deferred scope: WhatsApp message handoff
+WhatsApp message selection and handoff to AI or Task are explicitly deferred by the product decision dated 2026-10-08. No selection UI, handoff endpoint, AI composer write, Task lookup, or relationship mutation is in scope until message grouping, section boundaries, direction, and the appropriate multi-message context are defined.
+
 ### Requirement: Complete and truthful source capture
 The system SHALL preserve exact source IDs, timestamps, direction and available content. Source traversal SHALL use persistent cursors without treating a page size as a total cap. Missing required fields, failed reads and incompatible schemas SHALL fail explicitly. Source edits, tombstones and purges SHALL be reconciled before retained messages are represented as current.
 
@@ -108,19 +127,44 @@ The system SHALL preserve exact source IDs, timestamps, direction and available 
 - **THEN** the system traverses every batch and reports the actual captured count and cursor, not a fabricated total.
 
 ### Requirement: Independent daily work summary
-The system SHALL summarize once daily at the configured 22:00 cutoff, persist the last successful boundary, and catch up after offline periods. Summary participation SHALL be separate from reply participation. Headquarters reports SHALL include only explicitly approved work-linked material.
+The account-level summary schedule SHALL default to disabled, and every conversation SHALL default to excluded. The system SHALL summarize only conversations explicitly enabled by the authenticated owner within that account. Conversation selection SHALL be part of the source hash so changing the selection invalidates a previous summary. With no selected conversations, generation SHALL return an empty result without invoking the model. Summary participation SHALL remain separate from reply participation. Headquarters reports SHALL include only explicitly approved work-linked material.
+
+#### Scenario: Unselected conversation stays private from the summary
+- **WHEN** the daily summary runs for an account with one or more selected conversations
+- **THEN** messages from every unselected conversation are excluded from the model input and summary source references.
+
+#### Scenario: No conversations are selected
+- **WHEN** the summary runs while all conversations remain excluded
+- **THEN** it returns an empty result and does not invoke the model.
 
 #### Scenario: Offline at the cutoff
 - **WHEN** the account worker resumes after 22:00
 - **THEN** it processes the uncovered interval without duplicating a successful report or exporting private conversations.
 
-### Requirement: Authenticated private agent reads
-The system SHALL bind private WhatsApp read tools to the authenticated request owner, independently of PMS Group permission. It SHALL verify the native LEAF session before each invocation and before returning private results. Tools SHALL expose only configured, captured accounts and messages, with explicit captured-only provenance and traversable cursors. Model-supplied owners, filesystem paths and session keys SHALL be rejected.
+### Requirement: Account-scoped on-demand speech transcription
+Speech transcription SHALL remain an explicit, on-demand capability. It SHALL default off independently for every WhatsApp account, and the transcription action SHALL only be available for audio messages belonging to an account where the owner enabled it. Audio SHALL not be fetched or transcribed automatically for transcription. Disabling the setting SHALL remove the action without changing the captured audio.
 
-#### Scenario: Logout during a tool read
-- **WHEN** the owner logs out while a private message tool is reading stored messages
-- **THEN** the result is discarded and subsequent invocations return no private data.
+#### Scenario: Existing account migration
+- **WHEN** an existing account has no stored transcription preference
+- **THEN** migration sets the preference to disabled before the account settings are returned.
 
-#### Scenario: Personal account without a selected PMS Group
-- **WHEN** an authenticated user with an explicitly configured personal binding has no selected PMS Group
-- **THEN** personal read tools can be bound without granting access to another user's messages or bypassing conversation authorization.
+### Deferred scope: WhatsApp agent query tools
+The system SHALL NOT expose agent tools that query WhatsApp accounts, chats, contacts, or messages. Daily summaries and account-selected on-demand transcription remain the only WhatsApp-specific AI capabilities in this scope. Direct WhatsApp-to-AI message selection/handoff and WhatsApp-to-Task handoff remain deferred as stated above.
+
+### Requirement: Compact live workspace and chronological chat ordering
+The system SHALL place desktop chat-list controls at the top of their own column without a full-width duplicate title row. It SHALL default to newest actual message time, expose chronological newest/oldest controls, apply search and group filters before server pagination, and retain exact owner/account/filter/order-bound cursors. It SHALL reset list position when search, group filter or order changes without resetting the user during ordinary live refresh.
+
+#### Scenario: Group filter after reading an older list position
+- **WHEN** the user changes the chat category, search or chronological order
+- **THEN** the new list starts at the top in the selected server order rather than retaining the previous list's scroll position.
+
+### Requirement: Evidence-based live account preference
+The system SHALL prefer the authenticated owner's most recently paired managed connection on entry, ahead of an archived-account browser preference. It SHALL retain historical accounts and messages without deleting them. A missing or ambiguous pairing preference SHALL not infer an account from its label, another owner or a guessed ID. Opening a conversation SHALL load its latest page; earlier pages SHALL remain an explicit user action, not an automatic history drain.
+
+#### Scenario: Archived account remembered from an earlier visit
+- **WHEN** the server identifies an owned most recently paired managed account
+- **THEN** entering WhatsApp selects that account automatically, while an explicit account switch remains available.
+
+#### Scenario: Invalid or ambiguous default
+- **WHEN** a preferred account is outside the authenticated account list or pairing evidence is ambiguous
+- **THEN** an outside ID is rejected and ambiguous evidence leaves account choice explicit rather than fetching another account's private messages.

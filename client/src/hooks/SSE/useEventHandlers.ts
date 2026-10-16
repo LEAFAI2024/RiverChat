@@ -23,6 +23,8 @@ import type { InfiniteData } from '@tanstack/react-query';
 import type { SetterOrUpdater } from 'recoil';
 import type { TResData, TFinalResData, ConvoGenerator } from '~/common';
 import type { ConversationCursorData } from '~/utils';
+import type { ComposerLease } from '~/data-provider/Leaf/composer';
+import { isNativeLeafComposer } from '~/data-provider/Leaf/native-composer';
 import {
   logger,
   setDraft,
@@ -687,7 +689,11 @@ export default function useEventHandlers({
   );
 
   const finalHandler = useCallback(
-    (data: TFinalResData, submission: EventSubmission) => {
+    (
+      data: TFinalResData,
+      submission: EventSubmission,
+      composerLeases?: Map<string, ComposerLease>,
+    ) => {
       const { requestMessage, responseMessage, conversation, runMessages } = data;
       const {
         messages,
@@ -720,7 +726,12 @@ export default function useEventHandlers({
               [QueryKeys.messages, currentConvoId],
               abortMessages,
             );
-            setDraft({ id: currentConvoId, value: requestMessage?.text });
+            if (!isNativeLeafComposer() || composerLeases?.has(currentConvoId))
+              setDraft({
+                id: currentConvoId,
+                value: requestMessage?.text,
+                lease: composerLeases?.get(currentConvoId),
+              });
             restorePendingQuotes(currentConvoId, requestMessage?.quotes);
             return;
           }
@@ -732,10 +743,15 @@ export default function useEventHandlers({
           }
           setMessages([]);
           queryClient.setQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO], []);
-          setDraft({
-            id: getConversationDraftId(runIndex, Constants.NEW_CONVO),
-            value: requestMessage?.text,
-          });
+          if (
+            !isNativeLeafComposer() ||
+            composerLeases?.has(getConversationDraftId(runIndex, Constants.NEW_CONVO))
+          )
+            setDraft({
+              id: getConversationDraftId(runIndex, Constants.NEW_CONVO),
+              value: requestMessage?.text,
+              lease: composerLeases?.get(getConversationDraftId(runIndex, Constants.NEW_CONVO)),
+            });
           restorePendingQuotes(String(Constants.NEW_CONVO), requestMessage?.quotes);
           if (location.pathname !== `/c/${Constants.NEW_CONVO}`) {
             navigate(`/c/${Constants.NEW_CONVO}`, { replace: true });
@@ -800,10 +816,15 @@ export default function useEventHandlers({
             currentConvoId === Constants.NEW_CONVO;
 
           setFinalMessages(currentConvoId, isNewChat ? [] : [...messages]);
-          setDraft({
-            id: getConversationDraftId(runIndex, currentConvoId),
-            value: requestMessage?.text,
-          });
+          if (
+            !isNativeLeafComposer() ||
+            composerLeases?.has(getConversationDraftId(runIndex, currentConvoId))
+          )
+            setDraft({
+              id: getConversationDraftId(runIndex, currentConvoId),
+              value: requestMessage?.text,
+              lease: composerLeases?.get(getConversationDraftId(runIndex, currentConvoId)),
+            });
           restorePendingQuotes(currentConvoId, requestMessage?.quotes);
           if (isNewChat) {
             requestChatFocus();

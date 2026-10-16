@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { logger } from '@librechat/data-schemas';
 import type { Span, Tracer } from '@opentelemetry/api';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
@@ -75,6 +76,25 @@ afterEach(() => {
 });
 
 describe('createAgentStartupTelemetry', () => {
+  it('records only the first model start in a multi-model run', () => {
+    const span = createSpan();
+    mockTracer(span);
+    let now = 100;
+    const telemetry = createAgentStartupTelemetry({ now: () => now })!;
+
+    now = 125;
+    telemetry.mark('model_started');
+    now = 140;
+    telemetry.mark('model_started');
+    telemetry.end('completed_without_delta');
+
+    expect(span.addEvent).toHaveBeenCalledTimes(1);
+    expect(span.addEvent).toHaveBeenCalledWith('model_started', {
+      'librechat.agent.startup.elapsed_ms': 25,
+    });
+    expect(recordAgentStartupMilestone).toHaveBeenCalledWith('model_started', 0.025);
+  });
+
   it('records cumulative milestones once and ends on the first renderable delta', () => {
     const span = createSpan();
     const startSpan = mockTracer(span);
@@ -195,6 +215,62 @@ describe('createAgentStartupTelemetry', () => {
     expect(span.end).toHaveBeenCalledTimes(1);
   });
 
+  it('records agent startup milestones after the generation event without tracing or metrics', async () => {
+    const span = createSpan();
+    span.isRecording.mockReturnValue(false);
+    jest.mocked(isMetricsConfigured).mockReturnValueOnce(false);
+    mockTracer(span);
+    const log = jest.spyOn(logger, 'info').mockImplementation(() => logger);
+    let now = 100;
+    const requestId = '69f7a53c-5083-43bc-a7b6-6bf28a26e800';
+    const telemetry = createAgentStartupTelemetry({
+      now: () => now,
+      clientRequestId: requestId,
+    })!;
+
+    now = 125;
+    telemetry.mark('job_created');
+    now = 180;
+    telemetry.recordGenerationEvent({
+      event: 'on_message_delta',
+      data: { delta: { content: { text: 'Hello' } } },
+    });
+    expect(log).not.toHaveBeenCalled();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(log).toHaveBeenCalledWith(`[agent-startup-timing] ${JSON.stringify({
+      client_request_id: requestId,
+      result: 'content_queued',
+      duration_ms: 80,
+      milestones_ms: {
+        job_created: 25,
+        first_response_event_queued: 80,
+        first_content_delta_queued: 80,
+      },
+    })}`);
+    expect(recordAgentStartupMilestone).not.toHaveBeenCalled();
+    expect(recordAgentStartupResult).not.toHaveBeenCalled();
+  });
+
+  it('reports a timing-log failure without changing the completed response', async () => {
+    const span = createSpan();
+    span.isRecording.mockReturnValue(false);
+    jest.mocked(isMetricsConfigured).mockReturnValueOnce(false);
+    mockTracer(span);
+    jest.spyOn(logger, 'info').mockImplementation(() => {
+      throw new Error('logging unavailable');
+    });
+    const warn = jest.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const telemetry = createAgentStartupTelemetry({
+      now: () => 10,
+      clientRequestId: '69f7a53c-5083-43bc-a7b6-6bf28a26e800',
+    })!;
+
+    expect(() => telemetry.end('content_queued')).not.toThrow();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(warn).toHaveBeenCalledWith('AGENT_STARTUP_TIMING_LOG_FAILED');
+  });
+
   it('skips span work when only metrics are enabled', () => {
     const span = createSpan();
     span.isRecording.mockReturnValue(false);
@@ -229,6 +305,26 @@ describe('createAgentStartupTelemetry', () => {
 });
 
 describe('agentStartupTelemetryMiddleware', () => {
+  it('only enables standalone timing for a valid request ID', () => {
+    const span = createSpan();
+    span.isRecording.mockReturnValue(false);
+    jest.mocked(isMetricsConfigured).mockReturnValueOnce(false).mockReturnValueOnce(false);
+    mockTracer(span);
+    const req = createRequest();
+    req.body = { clientRequestId: '69f7a53c-5083-43bc-a7b6-6bf28a26e800' };
+    const res = createResponse();
+    agentStartupIngressMiddleware(req, res as Response, jest.fn());
+    agentStartupTelemetryMiddleware(req, res as Response, jest.fn());
+    expect(getAgentStartupTelemetry(req)).toBeDefined();
+
+    const invalid = createRequest();
+    invalid.body = { clientRequestId: 'bad\nlog' };
+    const invalidRes = createResponse();
+    agentStartupIngressMiddleware(invalid, invalidRes as Response, jest.fn());
+    agentStartupTelemetryMiddleware(invalid, invalidRes as Response, jest.fn());
+    expect(getAgentStartupTelemetry(invalid)).toBeUndefined();
+  });
+
   it('carries the outer ingress timestamp into the recorder', () => {
     const span = createSpan();
     const startSpan = mockTracer(span);

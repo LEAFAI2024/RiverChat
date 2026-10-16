@@ -9,6 +9,7 @@ const {
 } = require('librechat-data-provider');
 const {
   toPendingSteer,
+  allowLeafGeneration,
   getViolationInfo,
   buildMessageFiles,
   getReferencedQuotes,
@@ -30,6 +31,7 @@ const {
   getAttachmentTitleText,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
+const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
 const {
   getMCPRequestContext,
   cleanupMCPRequestContextForReq,
@@ -341,8 +343,9 @@ function rejectMissingTriggerParentMessageId(res, generationProtocolVersion) {
  * Returns streamId immediately, client subscribes separately via SSE.
  */
 const ResumableAgentController = async (req, res, next, initializeClient, addTitle) => {
-  const startupTelemetry = getAgentStartupTelemetry(req);
   let generationProtocolVersion = negotiateNewGenerationProtocol(req, GenerationJobManager);
+  if (!allowLeafGeneration(req, res, generationProtocolVersion)) return;
+  const startupTelemetry = getAgentStartupTelemetry(req);
   const {
     text,
     isRegenerate,
@@ -547,6 +550,23 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   // Treat "new" as a placeholder that needs a real UUID (frontend may send "new" for new convos)
   const streamId = conversationId;
   req.body.conversationId = conversationId;
+  if (
+    leaf &&
+    !(await leaf.captureConversation(
+      req,
+      res,
+      conversationId,
+      isNewConvo,
+      generationProtocolVersion,
+    ))
+  ) {
+    return;
+  }
+  if (leaf) {
+    if (!(await leaf.addConversationWorkContext(req, res, conversationId))) {
+      return;
+    }
+  }
 
   /** A durable continuation trigger appends below a completed parent response. If
    * that response belongs to a still-running or paused generation, admitting

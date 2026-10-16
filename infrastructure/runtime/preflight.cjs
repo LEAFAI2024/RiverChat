@@ -176,6 +176,11 @@ function validateConfiguration(release, api) {
       errors.push(`OFFICIAL_SERVICE_URL_INVALID_${name}`);
     }
   }
+  if (
+    api.VOICE_ENGINE_ENABLED === 'true' ||
+    ['VOICE_ENGINE_BASE_URL', 'VOICE_ENGINE_SERVICE_KEY', 'VOICE_ENGINE_TIMEOUT_MS']
+      .some((name) => api[name] !== undefined)
+  ) errors.push('VOICE_LEGACY_ENV_CONFIGURATION_UNSUPPORTED');
   if (!/^[a-f0-9]{64}$/.test(release.WACLI_LINUX_SHA256 || '')) errors.push('WACLI_DIGEST_INVALID');
   return [...new Set(errors)];
 }

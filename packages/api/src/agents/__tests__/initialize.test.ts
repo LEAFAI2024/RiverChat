@@ -33,6 +33,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 import { Providers } from '@librechat/agents';
+import type { GenericTool } from '@librechat/agents';
 import {
   Constants,
   ErrorTypes,
@@ -110,6 +111,7 @@ jest.mock('../resources', () => ({
 }));
 
 import { initializeAgent } from '../initialize';
+import { resolveLeafExecutionTools } from '../../leaf/work/execution-tools';
 import { isFatalAgentInitializationError } from '../errors';
 
 const realUtils = jest.requireActual<typeof import('~/utils')>('~/utils');
@@ -257,6 +259,145 @@ function countUrlContextTools(tools: unknown[] | undefined): number {
       .length ?? 0
   );
 }
+
+describe('initializeAgent — scoped LEAF work tool registration', () => {
+  test('never installs legacy WhatsApp agent tools, even if stale request locals contain them', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    const names = ['leaf_whatsapp_accounts', 'leaf_whatsapp_chats', 'leaf_whatsapp_messages'];
+    res.locals = {
+      leafWhatsAppTools: names.map((name) => ({ name })),
+    };
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+
+    const installed: readonly GenericTool[] = result.tools;
+    expect(
+      installed.filter(
+        (item) => typeof item !== 'string' && 'name' in item && names.includes(item.name),
+      ),
+    ).toEqual([]);
+    expect(resolveLeafExecutionTools(res, 'leaf', agent.id, names)).toEqual([]);
+  });
+  test('installs owner-scoped personal WhatsApp reads only on the primary LEAF agent', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    res.locals = { leafWhatsAppReadPort: jest.fn().mockResolvedValue([]) };
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    const installed: readonly GenericTool[] = result.tools;
+    const names = installed
+      .map((item) => item.name)
+      .filter((name) => name.startsWith('leaf_personal_whatsapp_'));
+    expect(names).toEqual([
+      'leaf_personal_whatsapp_accounts',
+      'leaf_personal_whatsapp_chats',
+      'leaf_personal_whatsapp_messages',
+      'leaf_personal_whatsapp_all_chat_window',
+    ]);
+    const [accounts] = resolveLeafExecutionTools(res, 'leaf', agent.id, [names[0]]);
+    await accounts.invoke({});
+    expect(res.locals.leafWhatsAppReadPort).toHaveBeenCalledWith('accounts', {});
+  });
+  test.each([
+    ['leaf', true, 10],
+    ['leaf', false, 0],
+    ['local', true, 0],
+  ])('provider=%s primary=%s exposes %s work tools', async (provider, isInitialAgent, count) => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider } as ServerRequest['user'];
+    res.locals = {
+      leafWorkToolPort: jest.fn().mockResolvedValue({ items: [] }),
+      leafCommunityToolPort: jest.fn().mockResolvedValue({ content: [] }),
+    };
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: Boolean(isInitialAgent),
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    const installed: readonly GenericTool[] = result.tools;
+    expect(
+      installed.filter(
+        (item) => typeof item !== 'string' && 'name' in item && item.name.startsWith('leaf_'),
+      ),
+    ).toHaveLength(count);
+    const executionTools = resolveLeafExecutionTools(res, provider, agent.id, [
+      'leaf_query_local_work_sql',
+    ]);
+    expect(executionTools).toHaveLength(count ? 1 : 0);
+    if (count) {
+      const request = { groupId: '764', sources: ['tasks'], sql: 'SELECT * FROM tasks' };
+      await executionTools[0].invoke(request);
+      expect(res.locals.leafWorkToolPort).toHaveBeenCalledWith({
+        groupId: '764',
+        sources: ['tasks'],
+        sql: 'SELECT * FROM tasks',
+      });
+    }
+    expect(resolveLeafExecutionTools(res, provider, agent.id, ['leaf_list_tasks'])).toEqual([]);
+  });
+});
+
+describe('initializeAgent — Notebook execution binding', () => {
+  test.each([
+    ['leaf', true, 2],
+    ['leaf', false, 0],
+    ['local', true, 0],
+  ])('provider=%s primary=%s binds %s Notebook tools', async (provider, primary, count) => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, id: '507f1f77bcf86cd799439011', provider } as ServerRequest['user'];
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: Boolean(primary),
+        conversationId: 'notebook-acceptance-conversation',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    const names = ['leaf_save_note', 'leaf_search_notes'];
+    const installed: readonly GenericTool[] = result.tools;
+    expect(
+      installed.filter(
+        (item) => typeof item !== 'string' && 'name' in item && names.includes(item.name),
+      ),
+    ).toHaveLength(count);
+    expect(resolveLeafExecutionTools(res, provider, agent.id, names)).toHaveLength(count);
+    expect(resolveLeafExecutionTools(res, provider, 'another-agent', names)).toHaveLength(0);
+  });
+});
 
 describe('initializeAgent — custom provider token lookup', () => {
   const CUSTOM_PROVIDER = 'EduGPT';
@@ -732,6 +873,63 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
 
     expect(result.instructions).toBeUndefined();
     expect(result.additional_instructions).toBe('Conversation opened at 2023-12-31T23:59:58.000Z');
+  });
+
+  it('supplies the admitted Group for facility questions without a work snapshot', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user!.provider = 'leaf';
+    res.locals = { leafScope: { type: 'single', groupIds: ['764'] } };
+    req.body = { text: '你知道社區有多少設施可以使用嗎?' };
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    expect(result.additional_instructions).toContain('Group IDs: ["764"]');
+    expect(result.additional_instructions).toContain('Never guess a Group ID');
+    expect(result.additional_instructions).toContain(
+      'do not by themselves prove current availability',
+    );
+  });
+
+  it('adds the authorized LEAF work snapshot from the current request to model context', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    (res as unknown as { locals: { leafWorkContext: string } }).locals = {
+      leafWorkContext: [
+        'Group 764: 100 captured Tasks.',
+        'When asked how many Tasks are available in this snapshot, answer with the exact captured count above; do not say you cannot access the count.',
+        'This context contains counts only, not individual Task details. Do not infer assignments, status, priority, urgency, Subtasks, or Work Orders from these counts.',
+      ].join('\n'),
+    };
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.additional_instructions).toContain('Group 764: 100 captured Tasks.');
+    expect(result.additional_instructions).toContain('Current authorized work context (read-only)');
+    expect(result.additional_instructions).toContain(
+      'answer with the exact captured count above; do not say you cannot access the count',
+    );
+    expect(result.additional_instructions).toContain(
+      'Do not infer assignments, status, priority, urgency, Subtasks, or Work Orders from these counts.',
+    );
   });
 
   it('resolves temporal special vars in the request timezone', async () => {

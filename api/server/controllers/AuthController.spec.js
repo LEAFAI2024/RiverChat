@@ -22,6 +22,7 @@ jest.mock('~/models', () => ({
   findUser: jest.fn(),
 }));
 jest.mock('@librechat/api', () => ({
+  observeAuthRefresh: jest.fn(),
   OPENID_EXPIRY_BUFFER_SECONDS: 30,
   math: jest.fn((value, fallback) => fallback),
   isEnabled: jest.fn(),
@@ -782,6 +783,22 @@ describe('refreshController – LibreChat path', () => {
     }
   });
 
+  it('rejects a signed token whose session hash no longer matches without issuing cookies', async () => {
+    getUserById.mockResolvedValue({ _id: 'local-user-id' });
+    findSession.mockResolvedValue(null);
+    await refreshController(req, res);
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(setAuthTokens).not.toHaveBeenCalled();
+  });
+
+  it('rejects an invalid token signature before session lookup', async () => {
+    req.headers.cookie = 'refreshToken=invalid-signed-token';
+    await refreshController(req, res);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(findSession).not.toHaveBeenCalled();
+    expect(setAuthTokens).not.toHaveBeenCalled();
+  });
+
   it('sanitizes user documents before returning local refresh responses', async () => {
     getUserById.mockResolvedValue({
       toObject: () => ({
@@ -803,11 +820,13 @@ describe('refreshController – LibreChat path', () => {
       res,
       { expiration: expect.any(Date) },
       req,
+      require('cookie').parse(req.headers.cookie).refreshToken,
     );
     expect(sentPayload).toEqual({
       token: 'local-app-token',
       user: {
         _id: 'local-user-id',
+        id: 'local-user-id',
         email: 'local@example.com',
       },
     });
@@ -836,6 +855,7 @@ describe('refreshController – LibreChat path', () => {
       token: 'local-app-token',
       user: {
         _id: 'local-user-id',
+        id: 'local-user-id',
         email: 'local@example.com',
       },
     });

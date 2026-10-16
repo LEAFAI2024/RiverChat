@@ -4,7 +4,7 @@ import { logger } from '@librechat/data-schemas';
 import type { IUser } from '@librechat/data-schemas';
 
 /** Default admin panel URL for local development */
-const DEFAULT_ADMIN_PANEL_URL = 'http://localhost:3000';
+const DEFAULT_ADMIN_PANEL_URL = 'http://127.0.0.1:3050';
 
 /**
  * Gets the admin panel URL from environment or falls back to default.

@@ -835,6 +835,39 @@ describe('createAdminRolesHandlers', () => {
   });
 
   describe('updateRolePermissions', () => {
+    it.each([
+      { LEAF_NOTEBOOK: { READ: 'true' } },
+      { LEAF_NOTEBOOK: { OWNER_OVERRIDE: true } },
+      { LEAF_CALENDAR: { USE: true } },
+      { LEAF_EMAIL: { CREATE: true } },
+    ])(
+      'rejects invalid or unimplemented feature permissions before writing: %j',
+      async (permissions) => {
+        const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(mockRole()) });
+        const { req, res, status } = createReqRes({
+          params: { name: 'editor' },
+          body: { permissions },
+        });
+        await createAdminRolesHandlers(deps).updateRolePermissions(req, res);
+        expect(status).toHaveBeenCalledWith(400);
+        expect(deps.updateAccessPermissions).not.toHaveBeenCalled();
+      },
+    );
+
+    it('passes an explicit read-only Notebook role patch unchanged', async () => {
+      const permissions = {
+        LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+      };
+      const role = mockRole();
+      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(role) });
+      const { req, res, status } = createReqRes({
+        params: { name: 'editor' },
+        body: { permissions },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissions(req, res);
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.updateAccessPermissions).toHaveBeenCalledWith('editor', permissions, role);
+    });
     it('updates permissions and returns 200 with updated role', async () => {
       const role = mockRole();
       const updatedRole = mockRole({

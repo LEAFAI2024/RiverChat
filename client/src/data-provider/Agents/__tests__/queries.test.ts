@@ -48,6 +48,7 @@ const renderListAgents = (params: Parameters<typeof useListAgentsQuery>[0]) => {
 describe('useListAgentsQuery', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    listAgents.mockReset();
   });
 
   it('requests the server maximum page size so a typical agent set resolves in one round trip', async () => {
@@ -88,4 +89,59 @@ describe('useListAgentsQuery', () => {
     expect(result.current.data?.data.map((agent) => agent.id)).toEqual(['a', 'b', 'c']);
     expect(result.current.data?.has_more).toBe(false);
   });
+
+  it('walks distinct cursors from a supplied start cursor and returns the complete catalog', async () => {
+    listAgents
+      .mockResolvedValueOnce(page(['a'], 'B'))
+      .mockResolvedValueOnce(page(['b'], 'C'))
+      .mockResolvedValueOnce(page(['c'], null));
+
+    const { result } = renderListAgents({ cursor: 'A', requiredPermission: PermissionBits.VIEW });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(listAgents.mock.calls.map(([params]) => params?.cursor)).toEqual(['A', 'B', 'C']);
+    expect(result.current.data).toEqual({
+      object: 'list',
+      data: [...page(['a'], null).data, ...page(['b'], null).data, ...page(['c'], null).data],
+      has_more: false,
+      after: undefined,
+      first_id: 'a',
+      last_id: 'c',
+    });
+  });
+
+  it.each([
+    { name: 'A -> A', start: undefined, after: ['A', 'A'], requested: [undefined, 'A'] },
+    {
+      name: 'A -> B -> A',
+      start: undefined,
+      after: ['A', 'B', 'A'],
+      requested: [undefined, 'A', 'B'],
+    },
+    { name: 'repeated start cursor A -> A', start: 'A', after: ['A'], requested: ['A'] },
+    {
+      name: 'return to start cursor A -> B -> A',
+      start: 'A',
+      after: ['B', 'A'],
+      requested: ['A', 'B'],
+    },
+  ])(
+    'rejects $name without requesting the cursor again or publishing partial data',
+    async ({ start, after, requested }) => {
+      listAgents.mockRejectedValue(new Error('Unexpected repeated cursor request'));
+      for (const cursor of after) listAgents.mockResolvedValueOnce(page(['agent'], cursor));
+
+      const { result } = renderListAgents({
+        cursor: start,
+        requiredPermission: PermissionBits.VIEW,
+      });
+
+      await waitFor(() => expect(result.current.isError).toBe(true));
+      expect(result.current.error).toEqual(new Error('AGENT_PAGINATION_CURSOR_REPEATED'));
+      expect(listAgents.mock.calls.map(([params]) => params?.cursor)).toEqual(requested);
+      expect(result.current.isSuccess).toBe(false);
+      expect(result.current.isFetching).toBe(false);
+      expect(result.current.data).toBeUndefined();
+    },
+  );
 });

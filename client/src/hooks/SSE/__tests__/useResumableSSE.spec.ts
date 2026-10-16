@@ -1,10 +1,25 @@
 import { renderHook, act, waitFor } from '@testing-library/react';
+import { webcrypto } from 'node:crypto';
+import { TextEncoder, TextDecoder } from 'node:util';
+import { serialize, deserialize } from 'node:v8';
+import { leafCache } from '~/data-provider/Leaf/cache';
+import type { CachedLeafContext } from '~/data-provider/Leaf/cache';
+import {
+  nativeComposer,
+  configureNativeComposer,
+  bindNativeComposer,
+} from '~/data-provider/Leaf/native-composer';
+import { getDraft } from '~/utils/drafts';
+import { attachNativeVoice, needsNativeVoiceAnswer } from '~/voice/native';
+import { createVoiceRequests } from '~/voice/requests';
+import { createVoiceTurn } from '~/voice/turn';
 import {
   Constants,
   ContentTypes,
   LocalStorageKeys,
   QueryKeys,
   StepEvents,
+  ApprovalEvents,
   request,
 } from 'librechat-data-provider';
 import type { TMessage, TSubmission } from 'librechat-data-provider';
@@ -166,12 +181,14 @@ jest.mock('~/store', () => ({
   },
 }));
 
+let mockLeafUser: { id: string; provider: string } | undefined;
 jest.mock('~/hooks/AuthContext', () => ({
-  useAuthContext: () => ({ token: 'test-token', isAuthenticated: true }),
+  useAuthContext: () => ({ token: 'test-token', isAuthenticated: true, user: mockLeafUser }),
 }));
 
 const mockFetchStreamStatus = jest.fn();
 const mockGetConversationById = jest.fn();
+const mockGetMessagesByConvoId = jest.fn();
 const mockConvertSteersToQueued = jest.fn();
 const mockPostGenerationRequest = jest.fn();
 
@@ -208,12 +225,18 @@ const mockStepHandler = jest.fn();
 const mockTitleHandler = jest.fn();
 const mockSetIsSubmitting = jest.fn();
 const mockClearStepMaps = jest.fn();
+const mockFlushPendingDeltas = jest.fn();
 
 jest.mock('~/hooks/SSE/useEventHandlers', () => {
   const actual = jest.requireActual('~/hooks/SSE/useEventHandlers');
   return {
     __esModule: true,
     ...actual,
+    // Resolve after module initialization: the utils/hooks barrel can visit this
+    // fixture while the actual handler module is still initializing.
+    startedAsNewConversation: (
+      ...args: Parameters<typeof import('../useEventHandlers').startedAsNewConversation>
+    ) => jest.requireActual('../useEventHandlers').startedAsNewConversation(...args),
     default: jest.fn(() => ({
       errorHandler: mockErrorHandler,
       finalHandler: mockFinalHandler,
@@ -225,7 +248,8 @@ jest.mock('~/hooks/SSE/useEventHandlers', () => {
       resetContentHandler: jest.fn(),
       syncStepMessage: jest.fn(),
       clearStepMaps: mockClearStepMaps,
-      flushPendingDeltas: jest.fn(),
+      flushPendingDeltas: mockFlushPendingDeltas,
+      cancelPendingDeltaFlush: jest.fn(),
       messageHandler: jest.fn(),
       setIsSubmitting: mockSetIsSubmitting,
       setShowStopButton: jest.fn(),
@@ -240,6 +264,7 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       getConversationById: (...args: unknown[]) => mockGetConversationById(...args),
+      getMessagesByConvoId: (...args: unknown[]) => mockGetMessagesByConvoId(...args),
     },
     createPayload: jest.fn(() => ({
       payload: { model: 'gpt-4o' },
@@ -259,6 +284,14 @@ jest.mock('librechat-data-provider', () => {
 });
 
 import useResumableSSE from '~/hooks/SSE/useResumableSSE';
+import useSSE from '~/hooks/SSE/useSSE';
+import {
+  beginAuthAttempt,
+  captureAuthAttempt,
+  finishAuthAttempt,
+  beginLeafSession,
+  lockActiveLeafSession,
+} from '~/data-provider/Leaf/session';
 
 const CONV_ID = 'conv-abc-123';
 
@@ -338,7 +371,300 @@ const advanceRetryTimer = async (ms: number) => {
 };
 
 describe('useResumableSSE', () => {
+  it('a pending approval ends only its voice wait and leaves the platform action submitting', async () => {
+    const bridge = {
+      accept: jest.fn().mockResolvedValue(undefined),
+      delta: jest.fn().mockResolvedValue(undefined),
+      complete: jest.fn().mockResolvedValue(undefined),
+      fail: jest.fn().mockResolvedValue(undefined),
+      reject: jest.fn().mockResolvedValue(undefined),
+    };
+    const cancelNative = jest.fn().mockResolvedValue(undefined);
+    const onError = jest.fn();
+    const flow = createVoiceRequests({
+      index: 0,
+      conversationId: CONV_ID,
+      ask: jest.fn(),
+      bridge,
+      cancelNative,
+      onError,
+      timeoutMs: 1000,
+    });
+    await flow.onTurn({
+      contract_version: '1',
+      type: 'turn.request',
+      voice_session_id: 'session',
+      request_id: 'voice-review',
+      platform_context_ref: CONV_ID,
+      text: 'Hello?',
+    });
+    const submission = buildSubmission({ clientRequestId: 'voice-review' });
+    const { unmount } = renderHook(() => useResumableSSE(submission, buildChatHelpers()));
+    await flushMicrotasks();
+    expect(needsNativeVoiceAnswer(0, 'voice-review')).toBe(true);
+    await act(async () => {
+      getLastSSE()._emit('message', {
+        data: JSON.stringify({
+          event: ApprovalEvents.ON_PENDING_ACTION,
+          data: { actionId: 'approval-1', payload: { type: 'tool_approval', toolCalls: [] } },
+        }),
+      });
+    });
+    expect(needsNativeVoiceAnswer(0, 'voice-review')).toBe(false);
+    expect(bridge.reject).toHaveBeenCalledWith('voice-review', 'CANCELLED');
+    expect(cancelNative).not.toHaveBeenCalled();
+    expect(mockSetIsSubmitting).toHaveBeenLastCalledWith(true);
+    expect(onError).not.toHaveBeenCalled();
+    await flow.close();
+    unmount();
+  });
+  it('routes a live main answer and persisted FINAL into the bound voice turn', async () => {
+    const generation = {
+      conversationId: CONV_ID,
+      generationCreatedAt: 1000,
+      responseMessageId: 'resp-1',
+      partIndex: 0,
+    };
+    const bridge = {
+      accept: jest.fn().mockResolvedValue(undefined),
+      delta: jest.fn().mockResolvedValue(undefined),
+      complete: jest.fn().mockResolvedValue(undefined),
+      fail: jest.fn().mockResolvedValue(undefined),
+      reject: jest.fn().mockResolvedValue(undefined),
+    };
+    const onError = jest.fn();
+    const turn = createVoiceTurn({
+      requestId: 'voice-request',
+      generationRef: 'native-ref',
+      generation,
+      bridge,
+      cancelNative: jest.fn().mockResolvedValue(undefined),
+    });
+    await turn.ready;
+    const detach = attachNativeVoice(0, { generation, turn, onError });
+    const response: TMessage = {
+      messageId: 'resp-1',
+      conversationId: CONV_ID,
+      parentMessageId: 'msg-1',
+      sender: 'Assistant',
+      text: '',
+      content: [{ type: ContentTypes.TEXT, text: { value: 'live answer' }, phase: 'final_answer' }],
+      isCreatedByUser: false,
+      unfinished: false,
+    };
+    const submission = buildSubmission();
+    submission.userMessage.parentMessageId = 'previous-message';
+    const helpers = buildChatHelpers();
+    helpers.getMessages.mockReturnValue([response]);
+    const { unmount } = renderHook(() => useResumableSSE(submission, helpers));
+    await flushMicrotasks();
+    await act(async () => {
+      getLastSSE()._emit('message', {
+        data: JSON.stringify({
+          created: true,
+          message: { messageId: 'msg-1', conversationId: CONV_ID },
+        }),
+      });
+      getLastSSE()._emit('message', {
+        data: JSON.stringify({
+          event: StepEvents.ON_MESSAGE_DELTA,
+          data: {
+            id: 'step',
+            delta: { content: [{ type: ContentTypes.TEXT, text: 'live answer' }] },
+          },
+        }),
+      });
+    });
+    expect(bridge.delta).toHaveBeenCalledWith('voice-request', 'live answer');
+    mockFlushPendingDeltas.mockImplementation(() => {
+      helpers.getMessages.mockReturnValue([
+        {
+          ...response,
+          content: [
+            { type: ContentTypes.TEXT, text: { value: 'live answer tail' }, phase: 'final_answer' },
+          ],
+        },
+      ]);
+    });
+    await act(async () => {
+      getLastSSE()._emit('message', {
+        data: JSON.stringify({
+          final: true,
+          conversation: { conversationId: CONV_ID },
+          requestMessage: submission.userMessage,
+          responseMessage: {
+            ...response,
+            content: [
+              {
+                type: ContentTypes.TEXT,
+                text: { value: 'live answer tail' },
+                phase: 'final_answer',
+              },
+            ],
+          },
+        }),
+      });
+    });
+    expect(bridge.complete).toHaveBeenCalledTimes(1);
+    expect(bridge.delta.mock.calls.map((call) => call[1])).toEqual(['live answer', ' tail']);
+    expect(onError).not.toHaveBeenCalled();
+    detach();
+    unmount();
+  });
+  it('reconnect preserves the bound voice and sends only the new suffix after SYNC', async () => {
+    jest.useFakeTimers();
+    const generation = {
+      conversationId: CONV_ID,
+      generationCreatedAt: 1000,
+      responseMessageId: 'resp-1',
+      partIndex: 0,
+    };
+    const bridge = {
+      accept: jest.fn().mockResolvedValue(undefined),
+      delta: jest.fn().mockResolvedValue(undefined),
+      complete: jest.fn().mockResolvedValue(undefined),
+      fail: jest.fn().mockResolvedValue(undefined),
+      reject: jest.fn().mockResolvedValue(undefined),
+    };
+    const cancelNative = jest.fn().mockResolvedValue(undefined);
+    const onError = jest.fn();
+    const turn = createVoiceTurn({
+      requestId: 'voice-request',
+      generationRef: 'native-ref',
+      generation,
+      bridge,
+      cancelNative,
+    });
+    await turn.ready;
+    const detach = attachNativeVoice(0, { generation, turn, onError });
+    const submission = buildSubmission();
+    submission.userMessage.parentMessageId = 'previous-message';
+    const helpers = buildChatHelpers();
+    const response: TMessage = {
+      messageId: 'resp-1',
+      conversationId: CONV_ID,
+      parentMessageId: 'msg-1',
+      sender: 'Assistant',
+      text: '',
+      content: [{ type: ContentTypes.TEXT, text: { value: 'first' }, phase: 'final_answer' }],
+      isCreatedByUser: false,
+      unfinished: false,
+    };
+    helpers.getMessages.mockReturnValue([response]);
+    const { unmount } = renderHook(() => useResumableSSE(submission, helpers));
+    await flushMicrotasks();
+    const initialSSE = getLastSSE();
+    initialSSE.close.mockImplementation(() => initialSSE._emit('abort'));
+    await act(async () => {
+      initialSSE._emit('message', {
+        data: JSON.stringify({
+          created: true,
+          message: { messageId: 'msg-1', conversationId: CONV_ID },
+        }),
+      });
+      initialSSE._emit('message', {
+        data: JSON.stringify({ event: StepEvents.ON_MESSAGE_DELTA, data: { id: 'step' } }),
+      });
+    });
+    expect(bridge.delta.mock.calls.map((call) => call[1])).toEqual(['first']);
+    await act(async () => initialSSE._emit('error', { responseCode: 0 }));
+    expect(cancelNative).not.toHaveBeenCalled();
+    expect(bridge.fail).not.toHaveBeenCalled();
+    await advanceRetryTimer(1000);
+    const resumedSSE = getLastSSE();
+    expect(resumedSSE).not.toBe(initialSSE);
+    await act(async () => {
+      resumedSSE._emit('message', {
+        data: JSON.stringify({
+          sync: true,
+          resumeState: {
+            runSteps: [],
+            aggregatedContent: response.content,
+          },
+        }),
+      });
+    });
+    expect(bridge.delta.mock.calls.map((call) => call[1])).toEqual(['first']);
+    // A delayed close from the superseded transport must not cancel this turn.
+    await act(async () => initialSSE._emit('abort'));
+    helpers.getMessages.mockReturnValue([
+      {
+        ...response,
+        content: [
+          { type: ContentTypes.TEXT, text: { value: 'first second' }, phase: 'final_answer' },
+        ],
+      },
+    ]);
+    await act(async () => {
+      resumedSSE._emit('message', {
+        data: JSON.stringify({ event: StepEvents.ON_MESSAGE_DELTA, data: { id: 'step' } }),
+      });
+    });
+    expect(bridge.delta.mock.calls.map((call) => call[1])).toEqual(['first', ' second']);
+    expect(cancelNative).not.toHaveBeenCalled();
+    expect(bridge.fail).not.toHaveBeenCalled();
+    await act(async () => {
+      resumedSSE._emit('message', {
+        data: JSON.stringify({
+          final: true,
+          conversation: { conversationId: CONV_ID },
+          requestMessage: submission.userMessage,
+          responseMessage: helpers.getMessages()[0],
+        }),
+      });
+    });
+    expect(bridge.complete).toHaveBeenCalledTimes(1);
+    expect(bridge.delta.mock.calls.map((call) => call[1])).toEqual(['first', ' second']);
+    expect(onError).not.toHaveBeenCalled();
+    detach();
+    unmount();
+  });
+  it.each(['intentional abort', 'server error', 'terminal 404'])(
+    'still cancels the exact bound voice on %s',
+    async (reason) => {
+      const generation = {
+        conversationId: CONV_ID,
+        generationCreatedAt: 1000,
+        responseMessageId: 'resp-1',
+        partIndex: 0,
+      };
+      const bridge = {
+        accept: jest.fn().mockResolvedValue(undefined),
+        delta: jest.fn().mockResolvedValue(undefined),
+        complete: jest.fn().mockResolvedValue(undefined),
+        fail: jest.fn().mockResolvedValue(undefined),
+        reject: jest.fn().mockResolvedValue(undefined),
+      };
+      const cancelNative = jest.fn().mockResolvedValue(undefined);
+      const onError = jest.fn();
+      const turn = createVoiceTurn({
+        requestId: 'voice-terminal',
+        generationRef: 'native-ref',
+        generation,
+        bridge,
+        cancelNative,
+      });
+      await turn.ready;
+      const detach = attachNativeVoice(0, { generation, turn, onError });
+      const submission = buildSubmission();
+      const { unmount } = renderHook(() => useResumableSSE(submission, buildChatHelpers()));
+      await flushMicrotasks();
+      await act(async () => {
+        if (reason === 'intentional abort') getLastSSE()._emit('abort');
+        else if (reason === 'terminal 404') getLastSSE()._emit('error', { responseCode: 404 });
+        else getLastSSE()._emit('error', { data: JSON.stringify({ error: 'failed' }) });
+      });
+      await waitFor(() => expect(bridge.fail).toHaveBeenCalledWith('voice-terminal', 'CANCELLED'));
+      expect(cancelNative).toHaveBeenCalledTimes(1);
+      expect(cancelNative).toHaveBeenCalledWith(generation);
+      expect(onError).not.toHaveBeenCalled();
+      detach();
+      unmount();
+    },
+  );
   beforeEach(() => {
+    mockLeafUser = undefined;
+    finishAuthAttempt(beginAuthAttempt('login'));
     mockSSEInstances.length = 0;
     localStorage.clear();
     mockErrorHandler.mockClear();
@@ -347,12 +673,17 @@ describe('useResumableSSE', () => {
     mockStepHandler.mockClear();
     mockTitleHandler.mockClear();
     mockClearStepMaps.mockClear();
+    mockFlushPendingDeltas.mockReset();
     mockSetIsSubmitting.mockClear();
     mockSetQueryData.mockClear();
     mockGetQueryData.mockReset();
     mockFetchQuery.mockReset();
     mockFetchQuery.mockImplementation(({ queryKey }: { queryKey: unknown[] }) =>
       Promise.resolve(mockGetQueryData(queryKey) ?? []),
+    );
+    mockGetMessagesByConvoId.mockReset();
+    mockGetMessagesByConvoId.mockImplementation((id: string) =>
+      mockFetchQuery({ queryKey: [QueryKeys.messages, id] }),
     );
     mockInvalidateQueries.mockClear();
     mockRemoveQueries.mockClear();
@@ -402,6 +733,121 @@ describe('useResumableSSE', () => {
     localStorage.setItem(`${LocalStorageKeys.TEXT_DRAFT}${conversationId}`, 'draft text');
     localStorage.setItem(`${LocalStorageKeys.FILES_DRAFT}${conversationId}`, '[]');
   };
+
+  describe.each([
+    ['useSSE', useSSE],
+    ['useResumableSSE', useResumableSSE],
+  ] as const)('%s real Leaf composer terminal ownership', (_name, streamHook) => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const activate = async (accountId: string, text: string) => {
+      const now = new Date().toISOString();
+      const view: CachedLeafContext = {
+        accountId,
+        room: { type: 'single', groupIds: ['1'], state: 'READY', updatedAt: now },
+        groups: [
+          {
+            groupId: '1',
+            name: 'Synthetic',
+            roles: [],
+            state: 'FRESH',
+            lastError: null,
+            snapshot: {
+              version: 'synthetic',
+              payloadHash: 'synthetic',
+              payload: '{}',
+              capturedAt: now,
+            },
+          },
+        ],
+        cacheMaxAgeMs: 86400000,
+        servedAt: now,
+        sessionExpiresAt: new Date(Date.now() + 86400000).toISOString(),
+      };
+      beginLeafSession(accountId);
+      await leafCache.unlock(accountId, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+      configureNativeComposer('leaf', view);
+      nativeComposer.setTransport({
+        list: async () => [],
+        save: async (input) => ({
+          operationId: input.operationId,
+          records: [
+            {
+              room: input.room,
+              slot: input.slot,
+              revision: input.expectedRevision + 1,
+              state: input.state,
+            },
+          ],
+        }),
+        move: async () => {
+          throw new Error('Unexpected synthetic move');
+        },
+      });
+      await nativeComposer.initialize(view);
+      const lease = bindNativeComposer(id, {
+        room: { type: 'single', groupIds: ['1'] },
+        slot: { kind: 'conversation', id },
+      });
+      await nativeComposer.write(lease, { text, files: { fileIds: [], pendingPastes: {} } });
+      mockLeafUser = { id: accountId, provider: 'leaf' };
+      mockGetQueryData.mockImplementation((key: unknown[]) =>
+        key[0] === QueryKeys.leafContext ? view : undefined,
+      );
+    };
+    beforeEach(async () => {
+      Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+      Object.defineProperty(globalThis, 'TextEncoder', { value: TextEncoder, configurable: true });
+      Object.defineProperty(globalThis, 'TextDecoder', { value: TextDecoder, configurable: true });
+      Object.defineProperty(globalThis, 'structuredClone', {
+        value: (value: unknown) => deserialize(serialize(value)),
+        configurable: true,
+      });
+      await activate('A', 'Synthetic A unfinished text');
+    });
+    afterEach(() => {
+      lockActiveLeafSession();
+      configureNativeComposer('native');
+      mockLeafUser = undefined;
+    });
+    const terminal = () => ({
+      data: JSON.stringify({
+        final: true,
+        conversation: { conversationId: id },
+        requestMessage: { messageId: 'msg-1', conversationId: id },
+        responseMessage: { messageId: 'resp-1', conversationId: id, unfinished: false },
+      }),
+    });
+    it('clears the captured current owned slot on actual stream FINAL', async () => {
+      const submission = buildSubmission({ conversation: { conversationId: id } });
+      const helpers = buildChatHelpers();
+      const { unmount } = renderHook(() => streamHook(submission, helpers));
+      await flushMicrotasks();
+      await act(async () => {
+        getLastSSE()._emit('message', terminal());
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(getDraft(id)).toBe(''));
+      expect(mockFinalHandler).toHaveBeenCalled();
+      unmount();
+    });
+    it('does not clear new A text when the old stream finishes after logout/B/A', async () => {
+      const submission = buildSubmission({ conversation: { conversationId: id } });
+      const helpers = buildChatHelpers();
+      const { unmount } = renderHook(() => streamHook(submission, helpers));
+      await flushMicrotasks();
+      const old = getLastSSE();
+      finishAuthAttempt(beginAuthAttempt('logout'));
+      await activate('B', 'Synthetic B text');
+      await activate('A', 'Synthetic new A text');
+      await act(async () => {
+        old._emit('message', terminal());
+        await Promise.resolve();
+      });
+      expect(getDraft(id)).toBe('Synthetic new A text');
+      expect(mockFinalHandler).not.toHaveBeenCalled();
+      unmount();
+    });
+  });
 
   const render404Scenario = async (
     conversationId = CONV_ID,
@@ -603,6 +1049,67 @@ describe('useResumableSSE', () => {
     const { sse, unmount } = await render404Scenario();
 
     expect(sse.close).toHaveBeenCalled();
+    unmount();
+  });
+
+  it('replaces an early-cancelled optimistic tail with durable history after terminal 404', async () => {
+    const submission = buildSubmission();
+    const helpers = buildChatHelpers();
+    const optimistic = [submission.userMessage, submission.initialResponse] as TMessage[];
+    helpers.getMessages.mockReturnValue(optimistic);
+    // The ordinary messages query protects the optimistic tail while submitting.
+    // A terminal read must not reuse that protected result.
+    mockFetchQuery.mockResolvedValue(optimistic);
+    mockGetMessagesByConvoId.mockResolvedValue([]);
+    mockFetchStreamStatus.mockResolvedValue({ active: false, generationProtocolVersion: 2 });
+    const { unmount } = renderHook(() => useResumableSSE(submission, helpers));
+    await flushMicrotasks();
+    await act(async () => {
+      getLastSSE()._emit('error', { responseCode: 404 });
+    });
+    expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(CONV_ID);
+    expect(helpers.setMessages).toHaveBeenCalledWith([]);
+    expect(mockSetQueryData).toHaveBeenCalledWith([QueryKeys.messages, CONV_ID], []);
+    expect(mockSetIsSubmitting).toHaveBeenLastCalledWith(false);
+    unmount();
+  });
+
+  it('does not replace a live generation with shorter durable history after stream 404', async () => {
+    mockGetMessagesByConvoId.mockResolvedValue([]);
+    mockFetchStreamStatus.mockResolvedValue({
+      active: true,
+      streamId: 'stream-123',
+      createdAt: 1000,
+      generationProtocolVersion: 2,
+    });
+    const { unmount, chatHelpers } = await render404Scenario();
+    expect(chatHelpers.setMessages).not.toHaveBeenCalledWith([]);
+    expect(mockSetIsSubmitting).toHaveBeenLastCalledWith(true);
+    unmount();
+  });
+
+  it('does not apply an old terminal history read after a replacement submission starts', async () => {
+    let resolveHistory!: (messages: TMessage[]) => void;
+    mockGetMessagesByConvoId.mockReturnValue(
+      new Promise<TMessage[]>((resolve) => {
+        resolveHistory = resolve;
+      }),
+    );
+    const helpers = buildChatHelpers();
+    const { rerender, unmount } = renderHook(
+      ({ submission }) => useResumableSSE(submission, helpers),
+      { initialProps: { submission: buildSubmission() } },
+    );
+    await flushMicrotasks();
+    await act(async () => {
+      getLastSSE()._emit('error', { responseCode: 404 });
+    });
+    expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(CONV_ID);
+    rerender({ submission: buildSubmission({ clientRequestId: 'replacement-request' }) });
+    await flushMicrotasks();
+    await act(async () => resolveHistory([]));
+    expect(helpers.setMessages).not.toHaveBeenCalledWith([]);
+    expect(mockSetIsSubmitting).toHaveBeenLastCalledWith(true);
     unmount();
   });
 
@@ -1336,9 +1843,85 @@ describe('useResumableSSE', () => {
       Authorization: 'Bearer refreshed-token',
       'X-LibreChat-Generation-Protocol': '2',
     });
-    expect(request.dispatchTokenUpdatedEvent).toHaveBeenCalledWith('refreshed-token');
+    expect(request.dispatchTokenUpdatedEvent).toHaveBeenCalledWith(
+      'refreshed-token',
+      captureAuthAttempt(),
+    );
     expect(sse.stream).toHaveBeenCalledTimes(2);
     unmount();
+  });
+
+  describe.each([
+    ['legacy', useSSE],
+    ['resumable', useResumableSSE],
+  ] as const)('%s SSE refresh auth lifetime', (_name, useStream) => {
+    test.each(['replacement success', 'replacement failure', 'logout', 'unmount'] as const)(
+      'does not publish or retry a deferred refresh after %s',
+      async (transition) => {
+        let resolveRefresh!: (value: { token: string }) => void;
+        let rejectRefresh!: (error: Error) => void;
+        (request.refreshToken as jest.Mock).mockReturnValueOnce(
+          new Promise<{ token: string }>((resolve, reject) => {
+            resolveRefresh = resolve;
+            rejectRefresh = reject;
+          }),
+        );
+        const submission = buildSubmission();
+        const helpers = buildChatHelpers();
+        const { unmount } = renderHook(() => useStream(submission, helpers));
+        await flushMicrotasks();
+        const sse = getLastSSE();
+        const originalHeaders = { ...sse.headers };
+        act(() => {
+          sse._emit('error', { responseCode: 401, data: '{}' });
+        });
+        expect(request.refreshToken).toHaveBeenCalledTimes(1);
+        if (transition === 'unmount') unmount();
+        else {
+          beginAuthAttempt('logout');
+          if (transition.startsWith('replacement')) {
+            finishAuthAttempt(beginAuthAttempt('login'));
+          }
+        }
+        await act(async () => {
+          if (transition === 'replacement failure') rejectRefresh(new Error('retired refresh'));
+          else resolveRefresh({ token: 'retired-A-token' });
+        });
+        expect(sse.headers).toEqual(originalHeaders);
+        expect(request.dispatchTokenUpdatedEvent).not.toHaveBeenCalled();
+        expect(sse.stream).toHaveBeenCalledTimes(1);
+        expect(mockErrorHandler).not.toHaveBeenCalled();
+        unmount();
+      },
+    );
+    test('does not start refresh from an already retired subscription', async () => {
+      const submission = buildSubmission();
+      const { unmount } = renderHook(() => useStream(submission, buildChatHelpers()));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+      finishAuthAttempt(beginAuthAttempt('login'));
+      await act(async () => sse._emit('error', { responseCode: 401, data: '{}' }));
+      expect(request.refreshToken).not.toHaveBeenCalled();
+      expect(request.dispatchTokenUpdatedEvent).not.toHaveBeenCalled();
+      expect(mockErrorHandler).not.toHaveBeenCalled();
+      unmount();
+    });
+    test('publishes the original current attempt and retries its subscription', async () => {
+      const originalAttempt = captureAuthAttempt();
+      (request.refreshToken as jest.Mock).mockResolvedValueOnce({ token: 'current-token' });
+      const submission = buildSubmission();
+      const { unmount } = renderHook(() => useStream(submission, buildChatHelpers()));
+      await flushMicrotasks();
+      const sse = getLastSSE();
+      await act(async () => sse._emit('error', { responseCode: 401, data: '{}' }));
+      expect(sse.headers.Authorization).toBe('Bearer current-token');
+      expect(request.dispatchTokenUpdatedEvent).toHaveBeenCalledWith(
+        'current-token',
+        originalAttempt,
+      );
+      expect(sse.stream).toHaveBeenCalledTimes(2);
+      unmount();
+    });
   });
 
   it('withholds live Stop until the start response installs a generation epoch', async () => {
@@ -2506,6 +3089,50 @@ describe('useResumableSSE', () => {
     unmount();
   });
 
+  it.each(['resp-1', 'msg-1_'])(
+    'recovers a LEAF answer when the blank card ID is %s',
+    async (blankId) => {
+      mockLeafUser = { id: 'leaf-user', provider: 'leaf' };
+      const previousPath = window.location.pathname;
+      window.history.replaceState({}, '', `/c/${CONV_ID}`);
+      const blank = {
+        messageId: blankId,
+        parentMessageId: 'msg-1',
+        conversationId: CONV_ID,
+        text: '',
+        isCreatedByUser: false,
+      } as TMessage;
+      const recovered = { ...blank, messageId: 'resp-1', text: '已保存的回覆' };
+      mockGetQueryData.mockReturnValue([blank]);
+      mockFetchQuery.mockResolvedValue([recovered]);
+      const chatHelpers = buildChatHelpers();
+      chatHelpers.getMessages.mockReturnValue([blank]);
+      const { unmount } = renderHook(() =>
+        useResumableSSE(buildSubmission({ initialResponse: blank }), chatHelpers),
+      );
+      try {
+        await flushMicrotasks();
+        await act(async () => {
+          getLastSSE()._emit('message', {
+            data: JSON.stringify({
+              final: true,
+              conversation: { conversationId: CONV_ID },
+              requestMessage: { messageId: 'msg-1', conversationId: CONV_ID },
+              responseMessage: recovered,
+            }),
+          });
+        });
+        await waitFor(() => expect(chatHelpers.setMessages).toHaveBeenCalledWith([recovered]));
+        expect(mockFetchQuery).toHaveBeenCalledWith({
+          queryKey: [QueryKeys.messages, CONV_ID],
+        });
+      } finally {
+        unmount();
+        window.history.replaceState({}, '', previousPath);
+      }
+    },
+  );
+
   it('continues retrying chat start while the server reports startup readiness pending', async () => {
     jest.useFakeTimers();
     for (let i = 0; i < 9; i++) {
@@ -3560,6 +4187,30 @@ describe('useResumableSSE', () => {
 
   it('hands off to a newer epoch discovered at the reconnect retry ceiling', async () => {
     jest.useFakeTimers();
+    const generation = {
+      conversationId: CONV_ID,
+      generationCreatedAt: 1000,
+      responseMessageId: 'resp-1',
+      partIndex: 0,
+    };
+    const bridge = {
+      accept: jest.fn().mockResolvedValue(undefined),
+      delta: jest.fn().mockResolvedValue(undefined),
+      complete: jest.fn().mockResolvedValue(undefined),
+      fail: jest.fn().mockResolvedValue(undefined),
+      reject: jest.fn().mockResolvedValue(undefined),
+    };
+    const cancelNative = jest.fn().mockResolvedValue(undefined);
+    const onError = jest.fn();
+    const turn = createVoiceTurn({
+      requestId: 'voice-old-generation',
+      generationRef: 'old-ref',
+      generation,
+      bridge,
+      cancelNative,
+    });
+    await turn.ready;
+    const detachOld = attachNativeVoice(0, { generation, turn, onError });
     const pendingSteers = [
       { steerId: 'replacement-steer', text: 'belongs to replacement', createdAt: 2 },
     ];
@@ -3608,8 +4259,32 @@ describe('useResumableSSE', () => {
     expect(mockSeedSteerChips).toHaveBeenCalledWith(CONV_ID, pendingSteers, 2000, 2);
     expect(mockSetSubmission).toHaveBeenCalledWith(null);
     expect(mockSetRunEnd).not.toHaveBeenCalled();
+    expect(bridge.fail).toHaveBeenCalledTimes(1);
+    expect(bridge.fail).toHaveBeenCalledWith('voice-old-generation', 'CANCELLED');
+    expect(cancelNative).not.toHaveBeenCalled();
+    const replacement = { ...generation, generationCreatedAt: 2000 };
+    const newTurn = createVoiceTurn({
+      requestId: 'voice-new-generation',
+      generationRef: 'new-ref',
+      generation: replacement,
+      bridge,
+      cancelNative,
+    });
+    await newTurn.ready;
+    const detachNew = attachNativeVoice(0, { generation: replacement, turn: newTurn, onError });
+    await act(async () => getLastSSE()._emit('abort'));
+    await newTurn.live(replacement, 'new generation remains active');
+    expect(bridge.delta).toHaveBeenCalledWith(
+      'voice-new-generation',
+      'new generation remains active',
+    );
+    expect(bridge.fail).toHaveBeenCalledTimes(1);
+    expect(cancelNative).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
     await advanceRetryTimer(30_000);
     expect(mockSSEInstances).toHaveLength(countAtCeiling);
+    detachOld();
+    detachNew();
     unmount();
   });
 

@@ -1,53 +1,152 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowLeft, Send } from 'lucide-react';
-import { Button, Label, Textarea } from '@librechat/client';
-import type { WhatsAppChat, WhatsAppMessage } from 'librechat-data-provider';
+import * as Ariakit from '@ariakit/react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  Forward,
+  Ellipsis,
+  Reply,
+  Search,
+  Send,
+  UserRound,
+  UsersRound,
+  X,
+} from 'lucide-react';
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  Label,
+  Textarea,
+} from '@librechat/client';
+import type { WhatsAppChat } from 'librechat-data-provider';
+import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
+import type { WhatsAppUploadResult } from '../../../../../packages/data-provider/src/whatsappSend';
 import { useWhatsAppMessages } from '~/data-provider/Leaf/whatsapp';
+import { useWhatsAppGroupInfo, useWhatsAppQuotedMessage } from '~/data-provider/Leaf/whatsappGroup';
 import {
   useWhatsAppConnection,
   useWhatsAppFeatures,
+  useWhatsAppOwnerScope,
 } from '~/data-provider/Leaf/whatsappConnection';
 import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
+import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
 import { SettingsDialog } from '~/components/Nav/Settings/index';
 import useLocalize from '~/hooks/useLocalize';
 import Status from './Status';
-import Text from './Text';
+import Text, { hasSourceURL } from './Text';
 import Media from './Media';
+import Record from './Record';
+import ForwardDialog from './Forward';
+import ReadPosition from './ReadPosition';
 import PhotoAlbum from './PhotoAlbum';
 import { groupPhotoMessages } from './photoGroups';
+import GroupInfo from './GroupInfo';
+import MessageSearch from './MessageSearch';
+import { FilePicker, FileStrip, MemberSelector, ReplyStrip } from './ComposerControls';
+import {
+  editMentionText,
+  emptyMentionDraft,
+  hasVisibleMention,
+  selectMentionMembers,
+} from './composerMentions';
 
 export function Composer({
   userId,
   accountId,
   chatId,
   openSettings,
+  reply,
+  cancelReply,
 }: {
   userId: string;
   accountId: string;
   chatId: string;
   openSettings: () => void;
+  reply?: WhatsAppMessage;
+  cancelReply?: () => void;
 }) {
   const localize = useLocalize();
   const id = useId();
-  const [text, setText] = useState('');
+  const [draft, setDraft] = useState(emptyMentionDraft);
+  const { text, mentions } = draft;
+  const [file, setFile] = useState<File>();
+  const [voice, setVoice] = useState(false);
+  const [staged, setStaged] = useState<{ file: File; result: WhatsAppUploadResult }>();
+  const [uploadError, setUploadError] = useState<Error>();
   const input = useRef<HTMLTextAreaElement>(null);
   const features = useWhatsAppFeatures(userId);
   const connection = useWhatsAppConnection(userId, accountId, features.data?.connections === true);
   const send = useWhatsAppSend(userId, accountId, chatId);
+  const upload = useWhatsAppUpload(userId, accountId, chatId);
+  const scope = useWhatsAppOwnerScope(userId, accountId);
+  const group = useWhatsAppGroupInfo(userId, accountId, chatId, mentions.length > 0);
+  const operationIdentity = JSON.stringify([userId, accountId, chatId, scope.session.generation]);
+  const operation = useMemo(
+    () => ({ identity: operationIdentity, retired: false, version: 0, busy: false }),
+    [operationIdentity],
+  );
+  const replyTo = useMemo(
+    () =>
+      reply && reply.chatId === chatId && reply.id.trim()
+        ? { messageId: reply.id, ...(reply.senderId ? { senderId: reply.senderId } : {}) }
+        : undefined,
+    [reply, chatId],
+  );
+  const options = {
+    ...(replyTo ? { replyTo } : {}),
+    ...(mentions.length ? { mentions } : {}),
+    ...(file && staged?.file === file
+      ? {
+          attachment: {
+            uploadId: staged.result.uploadId,
+            ...(voice ? { voice: true as const } : {}),
+          },
+        }
+      : {}),
+  };
   const unlinked = connection.data?.verifiedConnected === false;
   const unavailable = features.data?.manualSend !== true;
   const knownUnavailable = features.data?.manualSend === false;
   const pending =
     send.isLoading ||
+    upload.isLoading ||
     features.isLoading ||
     (features.data?.connections === true && connection.isLoading);
   useEffect(() => {
-    if (send.data?.status === 'sent')
-      setText((current) => (current === send.acknowledgedText ? '' : current));
-  }, [send.data, send.acknowledgedText]);
+    const acknowledged = send.acknowledgedInput;
+    if (
+      !acknowledged ||
+      text !== acknowledged.text ||
+      JSON.stringify(replyTo) !== JSON.stringify(acknowledged.replyTo) ||
+      JSON.stringify([...mentions].sort()) !==
+        JSON.stringify([...(acknowledged.mentions ?? [])].sort()) ||
+      (file ? staged?.result.uploadId : undefined) !== acknowledged.attachment?.uploadId
+    )
+      return;
+    setDraft(emptyMentionDraft());
+    setFile(undefined);
+    setVoice(false);
+    setStaged(undefined);
+    cancelReply?.();
+  }, [send.acknowledgedInput, text, replyTo, mentions, file, staged, cancelReply]);
   useEffect(() => {
-    setText('');
-  }, [userId, accountId, chatId, send.active]);
+    setDraft(emptyMentionDraft());
+    setFile(undefined);
+    setVoice(false);
+    setStaged(undefined);
+    setUploadError(undefined);
+  }, [userId, accountId, chatId, scope.session.generation, send.active]);
+  useEffect(() => {
+    operation.retired = false;
+    return () => {
+      operation.retired = true;
+      operation.version += 1;
+    };
+  }, [operation]);
   useEffect(() => {
     if (!input.current) return;
     input.current.style.height = 'auto';
@@ -58,14 +157,99 @@ export function Composer({
     send.errorCode === 'WHATSAPP_SEND_NOT_CONNECTED' ||
     send.errorCode === 'WHATSAPP_CONNECTION_NOT_READY';
   const queryError = features.error || connection.error;
-  const diagnostic = send.errorCode || queryError?.message || send.archiveError?.message;
-  const canSendNew = !pending && !queryError && !inactive && !unavailable && send.canSendNew(text);
+  const diagnostic = uploadError?.message || send.errorCode || send.archiveError?.message;
+  const invalidReply = !!reply && !replyTo;
+  const unsupportedMentions = !!file && mentions.length > 0;
+  const invalidVoice = voice && (!!text.trim() || !!replyTo || mentions.length > 0);
+  const invalidMentions =
+    mentions.length > 0 &&
+    (!group.data ||
+      !mentions.every(
+        (id) =>
+          hasVisibleMention(text, id) &&
+          group.data?.participants.some((member) => member.id === id),
+      ));
+  const ready =
+    send.active &&
+    !pending &&
+    !queryError &&
+    !inactive &&
+    !unavailable &&
+    !invalidReply &&
+    !invalidVoice &&
+    !unsupportedMentions &&
+    !invalidMentions;
+  const canSendNew = ready && (!file || staged?.file === file) && send.canSendNew(text, options);
+  const selectFile = (selected: File) => {
+    if (!ready || file || operation.busy) return;
+    setFile(selected);
+    setVoice(false);
+    setUploadError(undefined);
+  };
+  const removeFile = () => {
+    if (!send.active || send.isLoading) return;
+    operation.version += 1;
+    operation.busy = false;
+    upload.cancel();
+    setFile(undefined);
+    setVoice(false);
+    setStaged(undefined);
+    setUploadError(undefined);
+  };
+  const submit = async (kind: 'send' | 'new' | 'upload') => {
+    if (
+      !ready ||
+      operation.retired ||
+      operation.busy ||
+      (kind === 'send' && send.unresolved) ||
+      (kind === 'new' && !canSendNew) ||
+      (!text.trim() && !file)
+    )
+      return;
+    operation.busy = true;
+    const version = ++operation.version;
+    try {
+      let attachment = options.attachment;
+      if (attachment && staged && Date.parse(staged.result.expiresAt) <= Date.now())
+        throw new Error('WHATSAPP_UPLOAD_EXPIRED');
+      if (file && staged?.file !== file) {
+        const result = await upload.upload(file);
+        scope.check();
+        if (operation.retired || operation.version !== version) return;
+        setStaged({ file, result });
+        attachment = { uploadId: result.uploadId, ...(voice ? { voice: true as const } : {}) };
+      }
+      if (operation.retired || operation.version !== version) return;
+      scope.check();
+      setUploadError(undefined);
+      if (kind === 'upload') return;
+      const content = { ...options, ...(attachment ? { attachment } : {}) };
+      if (kind === 'new') send.sendNew(text, content);
+      else send.send(text, content);
+    } catch (error) {
+      if (!operation.retired && operation.version === version)
+        setUploadError(error instanceof Error ? error : new Error('WHATSAPP_UPLOAD_FAILED'));
+    } finally {
+      if (operation.version === version) operation.busy = false;
+    }
+  };
   let feedback = '';
   let alert = false;
   let action: (() => void) | undefined;
   let actionLabel = '';
   if (!send.active) {
     feedback = localize('com_ui_leaf_session_locked');
+    alert = true;
+  } else if (upload.isLoading) {
+    feedback = localize('com_ui_whatsapp_upload_pending');
+  } else if (uploadError) {
+    feedback = localize('com_ui_whatsapp_upload_failed');
+    alert = true;
+  } else if (invalidMentions) {
+    feedback = localize('com_ui_whatsapp_mentions_unavailable');
+    alert = true;
+  } else if (unsupportedMentions) {
+    feedback = localize('com_ui_whatsapp_attachment_mentions_unsupported');
     alert = true;
   } else if (send.isLoading) {
     feedback = localize('com_ui_whatsapp_send_pending');
@@ -105,24 +289,121 @@ export function Composer({
   return (
     <form
       className="space-y-1"
+      onDragOver={(event) => {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        selectFile(event.dataTransfer.files[0]);
+      }}
+      onPaste={(event) => {
+        const image = Array.from(event.clipboardData.files).find((candidate) =>
+          candidate.type.startsWith('image/'),
+        );
+        if (!image) return;
+        event.preventDefault();
+        selectFile(image);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
-        if (send.active && !pending && !unlinked && !unavailable && !send.unresolved)
-          send.send(text);
+        void submit('send');
       }}
     >
+      {reply && reply.chatId === chatId && (
+        <ReplyStrip
+          message={reply}
+          cancel={() => cancelReply?.()}
+          disabled={!send.active || pending}
+        />
+      )}
+      {file && (
+        <FileStrip file={file} remove={removeFile} disabled={!send.active || send.isLoading} />
+      )}
+      {mentions.length > 0 && (
+        <div className="flex flex-wrap gap-1 px-2 text-xs">
+          {mentions.map((memberId) => (
+            <Button
+              key={memberId}
+              variant="ghost"
+              size="sm"
+              className="h-auto max-w-full py-1 text-xs"
+              disabled={!send.active || pending}
+              aria-label={localize('com_ui_whatsapp_mention_remove', { member: memberId })}
+              onClick={() =>
+                setDraft((current) =>
+                  selectMentionMembers(
+                    current,
+                    current.mentions.filter((id) => id !== memberId),
+                  ),
+                )
+              }
+            >
+              <span className="truncate">@{memberId}</span>
+              <X aria-hidden="true" className="size-3" />
+            </Button>
+          ))}
+        </div>
+      )}
       <Label htmlFor={`${id}-message`} className="sr-only">
         {localize('com_ui_whatsapp_message')}
       </Label>
       <div className="flex items-end gap-2 rounded-theme-surface border border-border-medium bg-surface-primary p-1">
+        <FilePicker select={selectFile} disabled={!ready || !!file} />
+        <Record
+          ownerKey={operationIdentity}
+          disabled={
+            !ready || !!file || !!text.trim() || !!reply || mentions.length > 0 || send.unresolved
+          }
+          onConfirm={(recording) => {
+            scope.check();
+            if (
+              !ready ||
+              file ||
+              operation.retired ||
+              operation.busy ||
+              text.trim() ||
+              reply ||
+              mentions.length
+            )
+              throw new Error('WHATSAPP_RECORD_SCOPE_CHANGED');
+            setFile(recording);
+            setVoice(true);
+            setUploadError(undefined);
+          }}
+        />
+        {chatId.endsWith('@g.us') && (
+          <MemberSelector
+            userId={userId}
+            accountId={accountId}
+            chatId={chatId}
+            selected={mentions}
+            onChange={(ids) => setDraft((current) => selectMentionMembers(current, ids))}
+            disabled={!ready || voice}
+          />
+        )}
         <Textarea
           id={`${id}-message`}
           ref={input}
           rows={1}
           className="max-h-32 min-h-10 min-w-0 flex-1 overflow-y-auto py-2"
+          onKeyDown={(event) => {
+            if (
+              event.key !== 'Enter' ||
+              event.shiftKey ||
+              event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229
+            )
+              return;
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }}
           value={text}
-          onChange={(event) => setText(event.target.value)}
-          disabled={!send.active || pending || unlinked || unavailable}
+          onChange={(event) => {
+            const value = event.target.value;
+            setDraft((current) => editMentionText(current, value));
+          }}
+          disabled={!send.active || voice}
           placeholder={localize('com_ui_whatsapp_message_placeholder')}
         />
         <Button
@@ -130,7 +411,17 @@ export function Composer({
           size="icon"
           aria-label={localize('com_ui_whatsapp_send')}
           disabled={
-            !send.active || pending || unlinked || unavailable || send.unresolved || !text.trim()
+            !send.active ||
+            pending ||
+            !!queryError ||
+            unlinked ||
+            unavailable ||
+            send.unresolved ||
+            invalidReply ||
+            invalidVoice ||
+            unsupportedMentions ||
+            invalidMentions ||
+            (!text.trim() && !file)
           }
         >
           <Send aria-hidden="true" className="size-4" />
@@ -147,7 +438,7 @@ export function Composer({
             </Button>
           )}
           {canSendNew && (
-            <Button variant="outline" size="sm" onClick={() => send.sendNew(text)}>
+            <Button variant="outline" size="sm" onClick={() => void submit('new')}>
               {localize('com_ui_whatsapp_send_new')}
             </Button>
           )}
@@ -160,6 +451,11 @@ export function Composer({
             </details>
           )}
         </div>
+      )}
+      {send.unresolved && file && staged?.file !== file && (
+        <Button variant="outline" size="sm" disabled={!ready} onClick={() => void submit('upload')}>
+          {localize('com_ui_whatsapp_upload_confirm')}
+        </Button>
       )}
       {(canSendNew || send.uncertainHistory.length > 0) && (
         <p role="alert" className="text-xs leading-4 text-text-secondary">
@@ -174,14 +470,40 @@ export function Message({
   message,
   mediaOwner,
   album,
+  quotedMessage,
+  onQuote,
+  onReply,
+  onForward,
 }: {
   message: WhatsAppMessage;
-  mediaOwner?: { userId: string; accountId: string };
+  mediaOwner?: { userId: string; accountId: string; transcriptionEnabled?: boolean };
   album?: WhatsAppMessage[];
+  quotedMessage?: WhatsAppMessage;
+  onQuote?: (messageId: string) => void;
+  onReply?: (message: WhatsAppMessage) => void;
+  onForward?: (message: WhatsAppMessage) => void;
 }) {
   const localize = useLocalize();
+  const actionsStore = Ariakit.usePopoverStore({ placement: 'bottom-start' });
   const timestamp = new Date(message.timestamp);
+  const quotePrefix =
+    message.replyTo &&
+    quotedMessage?.chatId === message.chatId &&
+    quotedMessage.id === message.replyTo.messageId &&
+    quotedMessage.text !== undefined &&
+    quotedMessage.text.trim().length > 0
+      ? `> ${quotedMessage.text}\n`
+      : undefined;
+  const bodyText =
+    quotePrefix !== undefined && message.text?.startsWith(quotePrefix)
+      ? message.text.slice(quotePrefix.length)
+      : message.text;
+  const compactAudio = message.media?.type === 'audio';
+  const bodyHasURL = useMemo(() => hasSourceURL(bodyText), [bodyText]);
   const showSender = !message.fromMe && message.chatId.endsWith('@g.us');
+  const senderId =
+    message.senderId !== message.chatId && message.senderId?.trim() ? message.senderId : undefined;
+  const sender = message.senderName?.trim() ? message.senderName : senderId;
   const retrievable =
     mediaOwner &&
     message.media &&
@@ -190,27 +512,128 @@ export function Message({
     album && album.length > 1 && mediaOwner ? (
       <PhotoAlbum messages={album} {...mediaOwner} />
     ) : null;
+  const footer = (
+    <div className="flex items-center justify-end gap-1">
+      <time
+        dateTime={message.timestamp}
+        title={timestamp.toLocaleString('en')}
+        className="block text-right text-xs leading-4 text-text-secondary"
+      >
+        {timestamp.toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' })}
+      </time>
+    </div>
+  );
+  const actions = (onReply || onForward) && (
+    <>
+      <Ariakit.PopoverDisclosure
+        store={actionsStore}
+        aria-label="Message actions"
+        className="absolute -right-2 -top-2 flex size-6 items-center justify-center rounded-theme-control bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
+      >
+        <Ellipsis className="size-4" aria-hidden="true" />
+      </Ariakit.PopoverDisclosure>
+      <Ariakit.Popover
+        store={actionsStore}
+        portal
+        unmountOnHide
+        gutter={4}
+        className="z-50 flex flex-col rounded-theme-surface border border-border-medium bg-surface-primary p-1 shadow-lg"
+      >
+        {onForward &&
+          (message.media
+            ? ['image', 'document'].includes(message.media.type)
+            : !!message.text?.trim()) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={localize('com_ui_whatsapp_forward')}
+              className="justify-start gap-2"
+              onClick={() => {
+                actionsStore.hide();
+                onForward(message);
+              }}
+            >
+              <Forward aria-hidden="true" className="size-4" />
+              {localize('com_ui_whatsapp_forward')}
+            </Button>
+          )}
+        {onReply && (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={localize('com_ui_whatsapp_reply')}
+            className="justify-start gap-2"
+            onClick={() => {
+              actionsStore.hide();
+              onReply(message);
+            }}
+          >
+            <Reply aria-hidden="true" className="size-4" />
+            {localize('com_ui_whatsapp_reply')}
+          </Button>
+        )}
+      </Ariakit.Popover>
+    </>
+  );
   return (
     <article
       aria-label={localize(
         message.fromMe ? 'com_ui_whatsapp_outgoing' : 'com_ui_whatsapp_incoming',
       )}
-      className={`w-fit min-w-0 max-w-[90%] space-y-1 rounded-theme-surface px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'ml-auto rounded-br-theme-control bg-accent-primary/15' : 'mr-auto rounded-bl-theme-control bg-surface-primary'}`}
+      className={`group relative w-fit min-w-0 max-w-[90%] space-y-1 rounded-theme-surface px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'ml-auto rounded-br-theme-control bg-accent-primary/15' : 'mr-auto rounded-bl-theme-control bg-surface-primary'}`}
     >
-      {showSender && message.senderId !== undefined && (
-        <header className="break-all text-xs font-semibold text-text-secondary">
-          {message.senderId}
+      {actions}
+      {showSender && (
+        <header className="flex items-center gap-2 text-xs font-semibold text-text-secondary">
+          <UserRound aria-hidden="true" className="size-4 shrink-0" />
+          <span className="break-all">{sender ?? localize('com_ui_whatsapp_sender_missing')}</span>
         </header>
       )}
-      {message.text !== undefined && <Text text={message.text} />}
+      {message.forwarded === true && (
+        <p className="flex items-center gap-1 text-xs text-text-secondary">
+          <Forward aria-hidden="true" className="size-3" />
+          {localize('com_ui_whatsapp_forwarded')}
+        </p>
+      )}
+      {message.replyTo && (
+        <Button
+          variant="ghost"
+          className="h-auto w-full flex-col items-start whitespace-normal border-l-2 border-border-medium px-2 py-1 text-left"
+          aria-label={localize('com_ui_whatsapp_quote_open')}
+          disabled={!onQuote}
+          onClick={() => onQuote?.(message.replyTo!.messageId)}
+        >
+          <span className="break-all text-xs text-text-secondary">
+            {quotedMessage?.senderName ||
+              (quotedMessage?.senderId !== message.chatId ? quotedMessage?.senderId : undefined) ||
+              message.replyTo.messageId}
+          </span>
+          <span className="line-clamp-2 break-words text-xs">
+            {quotedMessage?.text ?? localize('com_ui_whatsapp_quote_open')}
+          </span>
+        </Button>
+      )}
+      {bodyText !== undefined && <Text text={bodyText} preview />}
       {message.media && (
-        <div className="space-y-1 text-sm text-text-secondary">
+        <div
+          className={
+            compactAudio
+              ? 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-text-secondary'
+              : 'space-y-1 text-sm text-text-secondary'
+          }
+        >
           {!retrievable && (
             <p>{localize('com_ui_whatsapp_attachment', { type: message.media.type })}</p>
           )}
-          {message.media.caption !== undefined && message.media.caption !== message.text && (
-            <Text text={message.media.caption} />
-          )}
+          {message.media.caption !== undefined &&
+            message.media.caption !== bodyText &&
+            (compactAudio ? (
+              <div className="w-full min-w-0">
+                <Text text={message.media.caption} preview={!bodyHasURL} />
+              </div>
+            ) : (
+              <Text text={message.media.caption} preview={!bodyHasURL} />
+            ))}
           {retrievable && mediaOwner ? (
             albumView || (
               <Media
@@ -226,7 +649,7 @@ export function Message({
           )}
           {!(retrievable && message.media.type === 'document') &&
             (message.media.filename !== undefined || message.media.mimeType !== undefined) && (
-              <details className="text-xs">
+              <details className={compactAudio ? 'min-w-0 text-xs' : 'text-xs'}>
                 <summary className="cursor-pointer">
                   {localize('com_ui_whatsapp_attachment_details')}
                 </summary>
@@ -236,19 +659,61 @@ export function Message({
                 {message.media.mimeType !== undefined && <p>{message.media.mimeType}</p>}
               </details>
             )}
+          {compactAudio && footer}
         </div>
       )}
       {message.text === undefined && message.media === undefined && (
         <p className="text-sm text-text-secondary">{localize('com_ui_whatsapp_no_content')}</p>
       )}
-      <time
-        dateTime={message.timestamp}
-        title={timestamp.toLocaleString('en')}
-        className="block text-right text-xs leading-4 text-text-secondary"
-      >
-        {timestamp.toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' })}
-      </time>
+      {!compactAudio && footer}
     </article>
+  );
+}
+
+export function QuotePreview({
+  userId,
+  accountId,
+  chatId,
+  messageId,
+  close,
+}: {
+  userId: string;
+  accountId: string;
+  chatId: string;
+  messageId: string;
+  close: () => void;
+}) {
+  const localize = useLocalize();
+  const quote = useWhatsAppQuotedMessage(userId, accountId, chatId, messageId);
+  if (!quote.active) return null;
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+    >
+      <DialogContent showCloseButton={false} className="max-h-full max-w-lg overflow-y-auto">
+        <DialogHeader>
+          <div className="flex items-center justify-between gap-2">
+            <DialogTitle>{localize('com_ui_whatsapp_quote_preview')}</DialogTitle>
+            <Button variant="ghost" size="sm" onClick={close}>
+              {localize('com_ui_close')}
+            </Button>
+          </div>
+          <DialogDescription>{localize('com_ui_whatsapp_quote_snapshot')}</DialogDescription>
+        </DialogHeader>
+        <div className="min-w-0 space-y-2 px-6">
+          <Status
+            loading={quote.isLoading && quote.isFetching}
+            error={quote.error}
+            retry={() => void quote.refetch()}
+          />
+          {quote.isError && <p role="status">{localize('com_ui_whatsapp_quote_unavailable')}</p>}
+          {quote.data && <Message message={quote.data} mediaOwner={{ userId, accountId }} />}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -259,6 +724,7 @@ export default function Conversation({
   back,
   live = false,
   mediaEnabled = false,
+  transcriptionEnabled = false,
 }: {
   userId: string;
   accountId: string;
@@ -266,10 +732,25 @@ export default function Conversation({
   back: () => void;
   live?: boolean;
   mediaEnabled?: boolean;
+  transcriptionEnabled?: boolean;
 }) {
   const localize = useLocalize();
   const messages = useWhatsAppMessages(userId, accountId, chat.id, live);
+  const scope = useWhatsAppOwnerScope(userId, accountId);
   const [showSettings, setShowSettings] = useState(false);
+  const [showGroup, setShowGroup] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [reply, setReply] = useState<WhatsAppMessage>();
+  const [forward, setForward] = useState<WhatsAppMessage>();
+  const [selectedQuote, setSelectedQuote] = useState<string>();
+  const listId = useId();
+  const isGroup = chat.id.endsWith('@g.us');
+  useEffect(() => {
+    setReply(undefined);
+    setForward(undefined);
+    setSelectedQuote(undefined);
+    setShowSearch(false);
+  }, [userId, accountId, chat.id, scope.active, scope.session.generation]);
   const viewport = useRef<HTMLDivElement>(null);
   const messageList = useRef<HTMLOListElement>(null);
   const nearBottom = useRef(true);
@@ -296,10 +777,26 @@ export default function Conversation({
         }),
     [messages.data],
   );
-  const groups = useMemo(
+  const groups = useMemo<WhatsAppMessage[][]>(
     () => (mediaEnabled ? groupPhotoMessages(items ?? []) : (items?.map((item) => [item]) ?? [])),
     [items, mediaEnabled],
   );
+  const messageById = useMemo(
+    () => new Map(items?.filter((item) => item.chatId === chat.id).map((item) => [item.id, item])),
+    [items, chat.id],
+  );
+  const openQuote = (id: string) => {
+    const target = messageById.has(id)
+      ? document.getElementById(`${listId}-${encodeURIComponent(id)}`)
+      : null;
+    if (target) {
+      nearBottom.current = false;
+      target.scrollIntoView({ block: 'center' });
+      rememberPosition();
+      return;
+    }
+    setSelectedQuote(id);
+  };
   const rememberPosition = useCallback(() => {
     const element = viewport.current;
     if (!element) return;
@@ -380,8 +877,75 @@ export default function Conversation({
         >
           <ArrowLeft className="size-4" aria-hidden="true" />
         </Button>
-        <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
+        {isGroup ? (
+          <Button
+            variant="row-action"
+            className="h-auto min-w-0 justify-start whitespace-normal text-left"
+            aria-label={localize('com_ui_whatsapp_group_info')}
+            onClick={() => setShowGroup(true)}
+          >
+            <UsersRound aria-hidden="true" className="size-6 shrink-0 text-text-secondary" />
+            <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
+          </Button>
+        ) : (
+          <>
+            <UserRound aria-hidden="true" className="size-6 shrink-0 text-text-secondary" />
+            <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
+          </>
+        )}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="shrink-0"
+          aria-label={localize('com_ui_whatsapp_message_search')}
+          onClick={() => setShowSearch(true)}
+        >
+          <Search aria-hidden="true" className="size-4" />
+        </Button>
       </header>
+      {showSearch && (
+        <MessageSearch
+          key={`${userId}:${accountId}:${chat.id}`}
+          userId={userId}
+          accountId={accountId}
+          chatId={chat.id}
+          open={showSearch}
+          onOpenChange={setShowSearch}
+          onSelect={(messageId) => {
+            setSelectedQuote(messageId);
+            setShowSearch(false);
+          }}
+        />
+      )}
+      {showGroup && (
+        <GroupInfo
+          key={`${userId}:${accountId}:${chat.id}`}
+          userId={userId}
+          accountId={accountId}
+          chatId={chat.id}
+          open={showGroup}
+          onOpenChange={setShowGroup}
+        />
+      )}
+      {selectedQuote && (
+        <QuotePreview
+          key={`${userId}:${accountId}:${chat.id}:${selectedQuote}`}
+          userId={userId}
+          accountId={accountId}
+          chatId={chat.id}
+          messageId={selectedQuote}
+          close={() => setSelectedQuote(undefined)}
+        />
+      )}
+      {forward && scope.active && (
+        <ForwardDialog
+          key={`${userId}:${scope.session.generation}:${accountId}:${chat.id}:${forward.id}`}
+          userId={userId}
+          accountId={accountId}
+          source={forward}
+          close={() => setForward(undefined)}
+        />
+      )}
       <div
         ref={viewport}
         onScroll={rememberPosition}
@@ -420,9 +984,18 @@ export default function Conversation({
             return (
               <li
                 key={message.id}
+                id={`${listId}-${encodeURIComponent(message.id)}`}
                 data-message-id={message.id}
+                data-message-last-id={group[group.length - 1].id}
                 data-message-ids={JSON.stringify(group.map((item) => item.id))}
               >
+                {group.slice(1).map((item) => (
+                  <span
+                    key={item.id}
+                    id={`${listId}-${encodeURIComponent(item.id)}`}
+                    aria-hidden="true"
+                  />
+                ))}
                 {startsDay && (
                   <div className="flex justify-center py-2">
                     <time
@@ -439,8 +1012,16 @@ export default function Conversation({
                 )}
                 <Message
                   message={message}
-                  mediaOwner={mediaEnabled ? { userId, accountId } : undefined}
+                  mediaOwner={
+                    mediaEnabled ? { userId, accountId, transcriptionEnabled } : undefined
+                  }
                   album={group.length > 1 ? group : undefined}
+                  quotedMessage={
+                    message.replyTo ? messageById.get(message.replyTo.messageId) : undefined
+                  }
+                  onQuote={openQuote}
+                  onReply={scope.active ? setReply : undefined}
+                  onForward={scope.active ? setForward : undefined}
                 />
               </li>
             );
@@ -456,12 +1037,24 @@ export default function Conversation({
         </div>
       )}
       <footer className="bg-surface-secondary px-3 py-3 sm:px-5">
+        {scope.active && (
+          <ReadPosition
+            key={`read:${userId}:${scope.session.generation}:${accountId}:${chat.id}`}
+            userId={userId}
+            accountId={accountId}
+            chatId={chat.id}
+            viewport={viewport}
+            messages={messageById}
+          />
+        )}
         <Composer
-          key={`${userId}:${accountId}:${chat.id}`}
+          key={`composer:${userId}:${scope.session.generation}:${accountId}:${chat.id}`}
           userId={userId}
           accountId={accountId}
           chatId={chat.id}
           openSettings={() => setShowSettings(true)}
+          reply={reply}
+          cancelReply={() => setReply(undefined)}
         />
         {showSettings && (
           <SettingsDialog

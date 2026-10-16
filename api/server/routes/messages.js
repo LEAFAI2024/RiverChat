@@ -26,9 +26,11 @@ const {
   prepareMessageRequestValidation,
 } = require('~/server/middleware');
 const db = require('~/models');
+const { history: leafHistory } = require('~/server/services/leaf');
 
 const router = express.Router();
 router.use(requireJwtAuth);
+router.use(leafHistory.prepare);
 
 async function rejectSubagentThreadWrite(req, res, conversationId) {
   const blocked = await isSubagentThreadWriteBlocked(
@@ -61,6 +63,7 @@ router.get('/', async (req, res) => {
       search,
     } = req.query;
     const pageSize = parseInt(pageSizeRaw, 10) || 25;
+    if (conversationId && !leafHistory.permits(req, res, conversationId)) return;
 
     let response;
     const sortField = ['endpoint', 'createdAt', 'updatedAt'].includes(sortBy)
@@ -81,7 +84,13 @@ router.get('/', async (req, res) => {
 
       const messages = searchResults.hits || [];
 
-      const result = await db.getConvosQueried(req.user.id, messages, cursor);
+      const result = await db.getConvosQueried(
+        req.user.id,
+        messages,
+        cursor,
+        pageSize,
+        leafHistory.ids(res),
+      );
 
       const messageIds = [];
       const cleanedMessages = [];
@@ -96,6 +105,9 @@ router.get('/', async (req, res) => {
       const dbMessages = await db.getMessages({
         user,
         messageId: { $in: messageIds },
+        ...(leafHistory.ids(res) !== undefined && {
+          conversationId: { $in: Object.keys(result.convoMap) },
+        }),
       });
 
       const dbMessageMap = {};
@@ -107,6 +119,12 @@ router.get('/', async (req, res) => {
       for (const message of cleanedMessages) {
         const convo = result.convoMap[message.conversationId];
         const dbMessage = dbMessageMap[message.messageId];
+        if (
+          leafHistory.ids(res) !== undefined &&
+          (!dbMessage || dbMessage.conversationId !== message.conversationId)
+        ) {
+          continue;
+        }
 
         activeMessages.push({
           ...message,
@@ -119,11 +137,22 @@ router.get('/', async (req, res) => {
         });
       }
 
-      response = { messages: activeMessages, nextCursor: null };
+      if (
+        leafHistory.ids(res) !== undefined &&
+        result.nextCursor !== null &&
+        typeof result.nextCursor !== 'string'
+      ) {
+        throw new Error('Invalid authorized search cursor');
+      }
+      response = {
+        messages: activeMessages,
+        nextCursor: leafHistory.ids(res) === undefined ? null : result.nextCursor,
+      };
     } else {
       response = { messages: [], nextCursor: null };
     }
 
+    if (!(await leafHistory.verify(req, res))) return;
     res.status(200).json(response);
   } catch (error) {
     logger.error('Error fetching messages:', error);
@@ -315,6 +344,7 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
   try {
     const { conversationId } = req.params;
     const validation = req.messageRequestValidation;
+    if (validation.shouldFetchMessages && !leafHistory.permits(req, res, conversationId)) return;
     // This intentionally starts a user-scoped read before validation resolves;
     // the response remains gated on validation success below.
     const messagesPromise = validation.shouldFetchMessages
@@ -335,6 +365,7 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     }
 
     const messages = messagesResult?.messages ?? [];
+    if (!(await leafHistory.verify(req, res))) return;
     res.status(200).json(messages);
   } catch (error) {
     logger.error('Error fetching messages:', error);
@@ -380,6 +411,7 @@ router.post('/:conversationId', validateMessageReq, async (req, res) => {
 router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) => {
   try {
     const { conversationId, messageId } = req.params;
+    if (!leafHistory.permits(req, res, conversationId)) return;
     const message = await db.getMessages(
       { conversationId, messageId, user: req.user.id },
       CLIENT_MESSAGE_SELECT,
@@ -387,6 +419,7 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });
     }
+    if (!(await leafHistory.verify(req, res))) return;
     res.status(200).json(message);
   } catch (error) {
     logger.error('Error fetching message:', error);

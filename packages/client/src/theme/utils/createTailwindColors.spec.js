@@ -18,6 +18,10 @@ describe('createTailwindColors', () => {
     expect(colors['surface-composer-hover']).toBe(
       'rgb(var(--surface-composer-hover) / <alpha-value>)',
     );
+    expect(colors['surface-action']).toBe('rgb(var(--surface-action) / <alpha-value>)');
+    expect(colors['surface-action-hover']).toBe(
+      'rgb(var(--surface-action-hover) / <alpha-value>)',
+    );
   });
 
   it('combines intrinsic border alpha with Tailwind opacity modifiers', () => {

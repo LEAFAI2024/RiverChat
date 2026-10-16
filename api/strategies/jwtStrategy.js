@@ -1,4 +1,8 @@
-const { AGENT_TRIGGER_SCOPE } = require('@librechat/api');
+const {
+  AGENT_TRIGGER_SCOPE,
+  isDisabledLeafPrincipal,
+  isLeafOwnerCleanupRequest,
+} = require('@librechat/api');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const { SystemRoles } = require('librechat-data-provider');
 const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
@@ -48,6 +52,15 @@ const jwtLogin = () =>
           return;
         }
         if (user) {
+          if (isDisabledLeafPrincipal(user)) {
+            if (isLeafOwnerCleanupRequest(req)) {
+              user.id = user._id.toString();
+              done(null, user);
+              return;
+            }
+            done(null, false, { message: 'LEAF login is disabled', code: 'LEAF_LOGIN_DISABLED' });
+            return;
+          }
           user.id = user._id.toString();
           /** Absent on the full doc means local user; null skips getUserPrincipals' fallback lookup */
           user.idOnTheSource ??= null;

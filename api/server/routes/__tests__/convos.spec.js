@@ -1,8 +1,10 @@
 const express = require('express');
 const request = require('supertest');
+jest.mock('~/server/services/leaf', () => require('../__test-utils__/leaf-history-local'));
+jest.mock('~/server/services/PermissionService', () => ({ checkPermission: jest.fn() }));
 
 const MOCKS = '../__test-utils__/convos-route-mocks';
-const { archiveAllHandler } = require(MOCKS);
+const { archiveAllHandler, configMiddleware } = require(MOCKS);
 
 jest.mock('@librechat/agents', () => require(MOCKS).agents());
 jest.mock('@librechat/api', () => require(MOCKS).api());
@@ -50,6 +52,13 @@ describe('Convos Routes', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('loads app configuration before voice bootstrap', async () => {
+    const response = await request(app).post('/api/convos/voice-bootstrap').send({});
+
+    expect(response.status).toBe(501);
+    expect(configMiddleware).toHaveBeenCalledTimes(1);
   });
 
   describe('DELETE /all', () => {

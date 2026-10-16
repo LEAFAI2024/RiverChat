@@ -9,6 +9,7 @@ const {
   getOpenIdIssuer,
   buildOpenIDRefreshParams,
   OPENID_EXPIRY_BUFFER_SECONDS,
+  observeAuthRefresh,
 } = require('@librechat/api');
 const {
   requestPasswordReset,
@@ -63,6 +64,9 @@ const sanitizeUserForAuthResponse = (user) => {
     federatedTokens: _ft,
     ...safeUser
   } = source;
+  if (safeUser.id == null && safeUser._id != null) {
+    safeUser.id = String(safeUser._id);
+  }
   return safeUser;
 };
 
@@ -153,6 +157,7 @@ const resetPasswordController = async (req, res) => {
 };
 
 const refreshController = async (req, res) => {
+  observeAuthRefresh(req, res);
   const parsedCookies = req.headers.cookie ? cookies.parse(req.headers.cookie) : {};
   const token_provider = parsedCookies.token_provider;
 
@@ -285,7 +290,7 @@ const refreshController = async (req, res) => {
     );
 
     if (session && session.expiration > new Date()) {
-      const token = await setAuthTokens(userId, res, session, req);
+      const token = await setAuthTokens(userId, res, session, req, refreshToken);
 
       res.status(200).send({ token, user: sanitizeUserForAuthResponse(user) });
     } else if (req?.query?.retry) {

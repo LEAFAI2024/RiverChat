@@ -1,4 +1,11 @@
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { ReactNode } from 'react';
 import { Button, Spinner } from '@librechat/client';
 import { useQueryClient, useMutation, useQuery } from '@tanstack/react-query';
@@ -9,6 +16,7 @@ import type { LeafComposerTarget } from '../../../../packages/data-provider/src/
 import {
   canonicalComposerTarget,
   composerSlotSchema,
+  composerTargetSchema,
 } from '../../../../packages/data-provider/src/leaf-composer';
 import type { ComposerLease } from './composer';
 import type { CachedLeafContext } from './cache';
@@ -23,6 +31,7 @@ import {
   nativeComposer,
   updateNativeComposerContext,
   composerTransport,
+  captureNativeComposerLease,
   resolveNativeComposerPane,
 } from './native-composer';
 
@@ -399,10 +408,60 @@ export function useNativeComposerScope(
   const roomKey = JSON.stringify(owner?.context.room);
   const pane = id ? resolveNativeComposerPane(id) : null;
   const existing = pane || id?.startsWith('ask-answer:') ? conversationId : id;
-  const bindingQuery = useQuery<LeafRoom | null>(
-    [QueryKeys.leafConversationRoom, owner?.context.accountId, existing],
-    { enabled: false },
-  );
+  const bindingKey = [QueryKeys.leafConversationRoom, owner?.context.accountId, existing];
+  const bindingQuery = useQuery<LeafRoom | null>(bindingKey, { enabled: false });
+  const queryClient = useQueryClient();
+  const needsBinding = !!existing && existing !== Constants.NEW_CONVO;
+  const bindingReady =
+    !needsBinding ||
+    (bindingQuery.isSuccess &&
+      !bindingQuery.isError &&
+      !bindingQuery.isFetching &&
+      !queryClient.getQueryState(bindingKey)?.isInvalidated);
+  const warmLease = useMemo(() => {
+    if (!owner?.ready || !id || !needsBinding || !bindingReady) return null;
+    try {
+      const lease = captureNativeComposerLease(id);
+      return lease?.session.accountId === owner.context.accountId ? lease : null;
+    } catch {
+      return null;
+    }
+  }, [owner?.ready, owner?.context.accountId, id, needsBinding, bindingReady]);
+  const matchesCurrentScope = (lease: ComposerLease): boolean => {
+    if (
+      !owner?.ready ||
+      !id ||
+      !bindingReady ||
+      lease.session.accountId !== owner.context.accountId
+    )
+      return false;
+    if (!isLeafSessionCurrent(lease.session) || !leafCache.isUnlocked(owner.context.accountId))
+      return false;
+    const room = needsBinding ? bindingQuery.data : owner.context.room;
+    if (!room) return false;
+    const admitted = currentContext({ ...owner.context, room }).room;
+    if (!admitted || admitted.state !== 'READY') return false;
+    const slot = composerSlotSchema.safeParse(
+      pane ??
+        (id.startsWith('ask-answer:')
+          ? {
+              kind: 'ask-answer',
+              conversationId: existing,
+              actionId: id.slice('ask-answer:'.length),
+            }
+          : { kind: 'conversation', id }),
+    );
+    if (!slot.success) return false;
+    const target = composerTargetSchema.safeParse({
+      room: { type: admitted.type, groupIds: admitted.groupIds },
+      slot: slot.data,
+    });
+    if (!target.success) return false;
+    return (
+      JSON.stringify(canonicalComposerTarget(lease.target)) ===
+        JSON.stringify(canonicalComposerTarget(target.data)) && nativeComposer.isCurrent(lease)
+    );
+  };
   useEffect(() => {
     let mounted = true;
     setResolved(null);
@@ -441,12 +500,13 @@ export function useNativeComposerScope(
     bindingQuery.dataUpdatedAt,
   ]);
   if (!owner) return undefined;
+  if (warmLease && matchesCurrentScope(warmLease)) return warmLease;
   return owner.ready &&
     !bindingQuery.isError &&
     resolved &&
     resolved.id === id &&
     resolved.conversationId === conversationId &&
-    nativeComposer.isCurrent(resolved.lease)
+    matchesCurrentScope(resolved.lease)
     ? resolved.lease
     : null;
 }

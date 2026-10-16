@@ -1261,6 +1261,30 @@ describe('CloudFront cookie integration', () => {
   });
 
   describe('setAuthTokens', () => {
+    it('passes the exact existing token for session revalidation without creating another session', async () => {
+      const session = { _id: 'session-1', expiration: new Date(Date.now() + 604800000) };
+      generateRefreshToken.mockResolvedValueOnce('presented-current-token');
+      const res = mockResponse();
+      const req = mockRequest();
+      await setAuthTokens('user-123', res, session, req, 'presented-current-token');
+      expect(generateRefreshToken).toHaveBeenCalledWith(session, 'presented-current-token');
+      expect(createSession).not.toHaveBeenCalled();
+      expect(res._cookies.refreshToken.value).toBe('presented-current-token');
+      expect(res._cookies.refreshToken.options.expires).toEqual(session.expiration);
+    });
+
+    it('does not publish cookies or access tokens when session revalidation fails', async () => {
+      const session = { _id: 'session-1', expiration: new Date(Date.now() + 604800000) };
+      generateRefreshToken.mockRejectedValueOnce(new Error('Session is no longer valid'));
+      const res = mockResponse();
+      await expect(setAuthTokens('user-123', res, session, null, 'revoked-token')).rejects.toThrow(
+        'Session is no longer valid',
+      );
+      expect(res.cookie).not.toHaveBeenCalled();
+      expect(generateToken).not.toHaveBeenCalled();
+      expect(createSession).not.toHaveBeenCalled();
+    });
+
     beforeEach(() => {
       getUserById.mockResolvedValue({ _id: 'user-123', tenantId: 'tenantA' });
       generateToken.mockResolvedValue('mock-access-token');

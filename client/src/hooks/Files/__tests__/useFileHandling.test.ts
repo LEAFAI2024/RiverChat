@@ -1,4 +1,11 @@
 import { renderHook, act } from '@testing-library/react';
+import { webcrypto } from 'node:crypto';
+import { TextEncoder, TextDecoder } from 'node:util';
+import { serialize, deserialize } from 'node:v8';
+import { leafCache } from '~/data-provider/Leaf/cache';
+import type { CachedLeafContext } from '~/data-provider/Leaf/cache';
+import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import { nativeComposer, configureNativeComposer } from '~/data-provider/Leaf/native-composer';
 import {
   megabyte,
   Constants,
@@ -190,6 +197,154 @@ describe('useFileHandling', () => {
   });
 
   const loadHook = async () => (await import('../useFileHandling')).default;
+
+  describe('real Leaf owner admission at delayed upload boundaries', () => {
+    const activate = async (accountId: string) => {
+      const now = new Date().toISOString();
+      const view: CachedLeafContext = {
+        accountId,
+        room: { type: 'single', groupIds: ['1'], state: 'READY', updatedAt: now },
+        groups: [
+          {
+            groupId: '1',
+            name: 'Synthetic',
+            roles: [],
+            state: 'FRESH',
+            lastError: null,
+            snapshot: {
+              version: 'synthetic',
+              payloadHash: 'synthetic',
+              payload: '{}',
+              capturedAt: now,
+            },
+          },
+        ],
+        cacheMaxAgeMs: 86400000,
+        servedAt: now,
+        sessionExpiresAt: new Date(Date.now() + 86400000).toISOString(),
+      };
+      beginLeafSession(accountId);
+      await leafCache.unlock(accountId, btoa(String.fromCharCode(...new Uint8Array(32).fill(7))));
+      configureNativeComposer('leaf', view);
+      nativeComposer.setTransport({
+        list: async () => [],
+        save: async (input) => ({
+          operationId: input.operationId,
+          records: [
+            {
+              room: input.room,
+              slot: input.slot,
+              revision: input.expectedRevision + 1,
+              state: input.state,
+            },
+          ],
+        }),
+        move: async () => {
+          throw new Error('Unexpected synthetic move');
+        },
+      });
+      await nativeComposer.initialize(view);
+    };
+    beforeEach(async () => {
+      Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+      Object.defineProperty(globalThis, 'TextEncoder', { value: TextEncoder, configurable: true });
+      Object.defineProperty(globalThis, 'TextDecoder', { value: TextDecoder, configurable: true });
+      Object.defineProperty(globalThis, 'structuredClone', {
+        value: (value: unknown) => deserialize(serialize(value)),
+        configurable: true,
+      });
+      localStorage.clear();
+      await activate('A');
+    });
+    afterEach(() => {
+      lockActiveLeafSession();
+      configureNativeComposer('native');
+      jest.useRealTimers();
+    });
+    it('rejects an old A batch after a config await and A/B/A fresh lifetimes', async () => {
+      let release!: () => void;
+      mockIsConfigPending = true;
+      mockWaitForConfig.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      const useFileHandling = await loadHook();
+      const { result } = renderHook(() => useFileHandling());
+      let handling!: Promise<boolean>;
+      await act(async () => {
+        handling = result.current.handleFiles([
+          new File(['image'], 'photo.jpg', { type: 'image/jpeg' }),
+        ]);
+        await Promise.resolve();
+      });
+      expect(mockWaitForConfig).toHaveBeenCalledTimes(1);
+      await activate('B');
+      await activate('A');
+      await act(async () => {
+        release();
+        expect(await handling).toBe(false);
+      });
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(mockAddFile).not.toHaveBeenCalled();
+      expect(mockSetFilesLoading).not.toHaveBeenCalled();
+    });
+    it('does not publish an old upload success into a new B lifetime', async () => {
+      const useFileHandling = await loadHook();
+      const { result } = renderHook(() => useFileHandling());
+      await act(async () => {
+        await result.current.handleFiles([new File(['hello'], 'test.txt', { type: 'text/plain' })]);
+      });
+      const body = mockMutate.mock.calls[0][0] as FormData;
+      mockUpdateFileById.mockClear();
+      await activate('B');
+      await act(async () => {
+        mockUploadOptions.onSuccess?.(
+          {
+            temp_file_id: String(body.get('file_id')),
+            file_id: 'durable-id',
+            filepath: '/synthetic',
+            type: 'text/plain',
+            filename: 'test.txt',
+            source: 'local',
+            embedded: false,
+          },
+          body,
+        );
+      });
+      expect(mockUpdateFileById).not.toHaveBeenCalled();
+    });
+    it('publishes the durable server file id only while the original lifetime remains current', async () => {
+      const useFileHandling = await loadHook();
+      const { result } = renderHook(() => useFileHandling());
+      await act(async () => {
+        await result.current.handleFiles([new File(['hello'], 'test.txt', { type: 'text/plain' })]);
+      });
+      const body = mockMutate.mock.calls[0][0] as FormData;
+      jest.useFakeTimers();
+      await act(async () => {
+        mockUploadOptions.onSuccess?.(
+          {
+            temp_file_id: String(body.get('file_id')),
+            file_id: 'durable-id',
+            filepath: '/synthetic',
+            type: 'text/plain',
+            filename: 'test.txt',
+            source: 'local',
+            embedded: false,
+          },
+          body,
+        );
+        jest.advanceTimersByTime(301);
+      });
+      expect(mockUpdateFileById).toHaveBeenCalledWith(
+        String(body.get('file_id')),
+        expect.objectContaining({ file_id: 'durable-id', progress: 1 }),
+        false,
+      );
+    });
+  });
 
   describe('endpointOverride', () => {
     it('clears the loading state when file validation throws', async () => {

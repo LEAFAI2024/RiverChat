@@ -4,7 +4,10 @@ Scheduled chats remain experimental and default-off.
 
 ## Must-have product follow-ups
 
-- Add one-time and monthly schedules; current cadences are hourly, daily, weekdays, and weekly.
+- Add one-time schedules. Current cadences are hourly, daily, weekdays, weekly, and monthly.
+  Monthly requires an explicit `dayOfMonth` from 1 through 31. Months without that date
+  are skipped (for example, day 31 skips April); dates are never clamped to month-end.
+  Croner calculates occurrences in the configured timezone; deterministic jitter is unchanged.
 - Add non-agent chat targets and existing-conversation continuation; current schedules require
   `agent_id` and always target `new`.
 

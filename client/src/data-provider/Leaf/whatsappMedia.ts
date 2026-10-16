@@ -4,6 +4,9 @@ import { isAxiosError } from 'axios';
 import { request } from 'librechat-data-provider';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { connectionSchema, useWhatsAppOwnerScope, whatsappAccountUrl } from './whatsappConnection';
+import { isLeafSessionCurrent } from './session';
+
+const MEDIA_REQUEST_TIMEOUT_MS = 50_000;
 
 // Automatic previews share the account's single provider store. Do not race
 // uncached downloads against each other or a receiver that is still resuming.
@@ -29,7 +32,7 @@ export function useWhatsAppMedia(
   accountId: string,
   chatId: string,
   messageId: string,
-  options: { enabled?: boolean; automatic?: boolean } = {},
+  options: { enabled?: boolean; automatic?: boolean; lazy?: boolean } = {},
 ) {
   const scope = useWhatsAppOwnerScope(userId, accountId);
   const baseKey = [...scope.key, 'media', chatId, messageId];
@@ -39,6 +42,8 @@ export function useWhatsAppMedia(
     version: number;
     mounted: boolean;
     connectionRead?: AbortController;
+    downloadRequest?: AbortController;
+    binaryRead?: AbortController;
   }>({ key: ownerKey, version: 0, mounted: true });
   if (currentOwner.current.key !== ownerKey)
     currentOwner.current = {
@@ -54,10 +59,16 @@ export function useWhatsAppMedia(
     return () => {
       lifetime.mounted = false;
       lifetime.connectionRead?.abort();
+      lifetime.downloadRequest?.abort();
+      lifetime.binaryRead?.abort();
     };
   }, [lifetime]);
   useEffect(() => {
-    if (options.enabled === false) lifetime.connectionRead?.abort();
+    if (options.enabled === false) {
+      lifetime.connectionRead?.abort();
+      lifetime.downloadRequest?.abort();
+      lifetime.binaryRead?.abort();
+    }
   }, [options.enabled, lifetime]);
   const key = [...baseKey, lifetime.version];
   const owner = JSON.stringify(key);
@@ -71,16 +82,32 @@ export function useWhatsAppMedia(
     key,
     async ({ signal }) => {
       check();
+      const controller = options.lazy ? new AbortController() : undefined;
+      const abort = () => controller?.abort();
+      if (controller) {
+        lifetime.binaryRead = controller;
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) controller.abort();
+      }
+      const checkRead = () => {
+        check();
+        if (signal?.aborted || controller?.signal.aborted) throw new Error('WHATSAPP_READ_RETIRED');
+      };
       let blob: Blob;
       try {
-        blob = await request.get<Blob>(url, { responseType: 'blob', signal });
+        checkRead();
+        blob = await request.get<Blob>(url, {
+          responseType: 'blob',
+          timeout: MEDIA_REQUEST_TIMEOUT_MS,
+          signal: controller?.signal ?? signal,
+        });
       } catch (error) {
-        check();
+        checkRead();
         if (!isAxiosError<Blob>(error) || !(error.response?.data instanceof Blob)) throw error;
         if (error.response.data.type.split(';')[0].trim() !== 'application/json')
           throw new Error('WHATSAPP_MEDIA_ERROR_RESPONSE_INVALID');
         const raw = await error.response.data.text();
-        check();
+        checkRead();
         let failure: { success: false; error_code: string; write_allowed: false };
         try {
           failure = z
@@ -97,8 +124,13 @@ export function useWhatsAppMedia(
         if (failure.error_code === 'WHATSAPP_MEDIA_NOT_DOWNLOADED' && error.response.status !== 503)
           throw new Error('WHATSAPP_MEDIA_ERROR_RESPONSE_INVALID');
         throw new Error(failure.error_code);
+      } finally {
+        if (controller) {
+          signal?.removeEventListener('abort', abort);
+          if (lifetime.binaryRead === controller) lifetime.binaryRead = undefined;
+        }
       }
-      check();
+      checkRead();
       if (
         !(blob instanceof Blob) ||
         !blob.size ||
@@ -129,7 +161,7 @@ export function useWhatsAppMedia(
       return blob;
     },
     {
-      enabled: scope.active && options.enabled !== false,
+      enabled: scope.active && options.enabled !== false && !options.lazy,
       retry: false,
       cacheTime: 0,
       refetchOnWindowFocus: false,
@@ -178,10 +210,23 @@ export function useWhatsAppMedia(
         }
       }
       let response: { available: true };
+      // Automatic previews are still owned by the visible message component.
+      // Abort their provider request when that owner retires, rather than
+      // leaving a stale POST running after the message scrolls out of view.
+      const controller = new AbortController();
+      lifetime.downloadRequest = controller;
       try {
-        response = await request.post(url, {});
+        response = await request.post(
+          url,
+          {},
+          {
+            timeout: MEDIA_REQUEST_TIMEOUT_MS,
+            signal: controller.signal,
+          },
+        );
       } catch (error) {
         check();
+        if (controller.signal.aborted || !enabled.current) throw new Error('WHATSAPP_READ_RETIRED');
         if (!isAxiosError(error) || !error.response) throw error;
         const failure = z
           .object({
@@ -200,13 +245,16 @@ export function useWhatsAppMedia(
         )
           throw new Error('WHATSAPP_MEDIA_ERROR_RESPONSE_INVALID');
         throw new Error(failure.data.error_code);
+      } finally {
+        if (lifetime.downloadRequest === controller) lifetime.downloadRequest = undefined;
       }
       check();
       z.object({ available: z.literal(true) })
         .strict()
         .parse(response);
       check();
-      await scope.queryClient.invalidateQueries(key);
+      if (options.lazy) await query.refetch({ throwOnError: true });
+      else await scope.queryClient.invalidateQueries(key);
       check();
     };
     if (options.automatic) {
@@ -250,6 +298,9 @@ export function useWhatsAppMedia(
     previewError,
   ]);
   return {
+    owner,
+    isCurrent: () =>
+      currentOwner.current === lifetime && lifetime.mounted && isLeafSessionCurrent(scope.session),
     active: scope.active,
     data: scope.active && !query.isError ? query.data : undefined,
     error: query.error,
@@ -267,6 +318,15 @@ export function useWhatsAppMedia(
       mutate: () => {
         check();
         download.mutate(owner);
+      },
+      retrieve: async () => {
+        check();
+        await download.mutateAsync(owner);
+        check();
+        const original = scope.queryClient.getQueryData<Blob>(key);
+        if (!(original instanceof Blob) || !original.size)
+          throw new Error('WHATSAPP_MEDIA_BINARY_INVALID');
+        return original;
       },
     },
   };

@@ -41,16 +41,18 @@ const ErrorBox = ({
   children: React.ReactNode;
   className?: string;
 }) => (
-  <div
+  <Alert
+    variant="error"
+    icon={false}
     role="alert"
     aria-live="assertive"
     className={cn(
-      'rounded-xl border border-status-error-border bg-status-error-subtle px-3 py-2 text-sm text-text-secondary',
+      'min-w-0 max-w-full whitespace-pre-wrap break-words px-3 py-2 text-text-secondary [overflow-wrap:anywhere]',
       className,
     )}
   >
     {children}
-  </div>
+  </Alert>
 );
 
 const ConnectionError = ({ message }: { message?: TMessage }) => {

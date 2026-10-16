@@ -6,6 +6,7 @@ const { User } = require('@librechat/data-schemas').createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const { askSilentQuestion } = require('./helpers');
 const connect = require('./connect');
+const { updateUserDocuments } = require('./user-cache');
 
 const question = (query) => {
   const rl = readline.createInterface({
@@ -55,8 +56,9 @@ const resetPassword = async () => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(newPassword, salt);
 
-    await User.updateOne(
-      { email },
+    await updateUserDocuments(
+      User,
+      { _id: user._id },
       {
         password: hashedPassword,
         passwordVersion: Date.now(), // Invalidate old sessions

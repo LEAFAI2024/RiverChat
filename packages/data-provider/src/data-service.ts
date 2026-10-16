@@ -1,4 +1,49 @@
 import type { AxiosResponse } from 'axios';
+import type {
+  WorkOrderListResponse,
+  WorkOrderDetailResponse,
+  WorkOrderInput,
+  WorkOrderMutationResponse,
+  WorkOrderCategoriesResponse,
+  WorkOrderUsersResponse,
+  WorkOrderAssigneesResponse,
+  WorkOrderAssignRequest,
+} from './workorders';
+import type { TodoInput, TodoEdit, TodoItem, TodoPage } from './todo';
+import type {
+  NotebookInput,
+  NotebookEdit,
+  NotebookItem,
+  NotebookPage,
+  NotebookFilters,
+  NotebookCategories,
+} from './notebook';
+import type { NotebookDailyInput, NotebookDailyResult } from './notebook';
+import {
+  notebookDailyInputSchema,
+  notebookDailyResultSchema,
+  notebookCategoriesSchema,
+  notebookDeleteSchema,
+} from './notebook';
+import type {
+  LeafDraft,
+  LeafContext,
+  LeafRoom,
+  LeafRoomRequest,
+  LeafRefreshRequest,
+  LeafRefreshResponse,
+  LeafWorkSearch,
+  LeafWorkTask,
+  LeafTaskConversationsResponse,
+  LeafWorkTasksResponse,
+  LeafWorkOrderReferencesResponse,
+  LeafWorkOrderDetailResponse,
+  LeafRelatedWorkResponse,
+  LeafWorkLink,
+  LeafWorkCaptureRequest,
+  LeafWorkCaptureResponse,
+  LeafWorkAttemptsResponse,
+} from './leaf';
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { TFileConfig } from './file-config';
 import type * as t from './types';
@@ -28,6 +73,35 @@ export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResp
   const suffix = query.toString() ? `?${query.toString()}` : '';
   return request.get(`${endpoints.insights()}${suffix}`);
 }
+
+export const getWorkOrders = (groupId: string): Promise<WorkOrderListResponse> =>
+  request.get(endpoints.workOrders(groupId));
+export const getWorkOrderDetail = (groupId: string, id: number): Promise<WorkOrderDetailResponse> =>
+  request.get(endpoints.workOrderDetail(groupId, id));
+export const getWorkOrderCategories = (groupId: string): Promise<WorkOrderCategoriesResponse> =>
+  request.get(endpoints.workOrderCategories(groupId));
+export const getWorkOrderUsers = (groupId: string): Promise<WorkOrderUsersResponse> =>
+  request.get(endpoints.workOrderUsers(groupId));
+export const getWorkOrderAssignees = (
+  groupId: string,
+  id: number,
+): Promise<WorkOrderAssigneesResponse> => request.get(endpoints.workOrderAssignees(groupId, id));
+export const assignWorkOrderAssignees = (
+  groupId: string,
+  id: number,
+  input: WorkOrderAssignRequest,
+): Promise<WorkOrderMutationResponse> =>
+  request.put(endpoints.workOrderAssignees(groupId, id), input);
+export const createWorkOrder = (
+  groupId: string,
+  input: WorkOrderInput,
+): Promise<WorkOrderMutationResponse> => request.post(endpoints.workOrders(groupId), input);
+export const updateWorkOrder = (
+  groupId: string,
+  id: number,
+  input: WorkOrderInput,
+): Promise<WorkOrderMutationResponse> =>
+  request.patch(endpoints.workOrderDetail(groupId, id), input);
 
 export function getInsightsAccess(): Promise<TInsightsAccessResponse> {
   return request.get(endpoints.insightsAccess());
@@ -204,8 +278,67 @@ export const updateTokenCount = (text: string) => {
 };
 
 export const login = (payload: t.TLoginUser): Promise<t.TLoginResponse> => {
-  return request.post(endpoints.login(), payload);
+  const { provider, ...credentials } = payload;
+  return request.post(provider === 'leaf' ? endpoints.leafLogin() : endpoints.login(), credentials);
 };
+
+export const getLeafContext = (): Promise<LeafContext> => request.get(endpoints.leafContext());
+export const getLeafConversationRoom = (id: string): Promise<LeafRoom | null> =>
+  request.get(endpoints.leafConversationRoom(id));
+export const selectLeafRoom = (payload: LeafRoomRequest): Promise<LeafRoom> =>
+  request.post(endpoints.leafRoom(), payload);
+export const refreshLeafAccess = (payload: LeafRefreshRequest): Promise<LeafRefreshResponse> =>
+  request.post(endpoints.leafRefresh(), payload);
+
+export const getLeafDrafts = (): Promise<LeafDraft[]> => request.get(endpoints.leafDrafts());
+export const getLeafWorkTasks = (search: LeafWorkSearch): Promise<LeafWorkTasksResponse> =>
+  request.get(
+    endpoints.leafWorkTasks(
+      search.groupId,
+      search.query ?? '',
+      search.limit,
+      search.offset,
+      search.status,
+    ),
+  );
+export const getLeafWorkTask = (groupId: string, taskId: number): Promise<LeafWorkTask | null> =>
+  request.get(endpoints.leafWorkTask(groupId, taskId));
+export const getLeafTaskConversations = (
+  groupId: string,
+  taskId: number,
+  limit = 25,
+  offset = 0,
+): Promise<LeafTaskConversationsResponse> =>
+  request.get(endpoints.leafTaskConversations(groupId, taskId, limit, offset));
+export const captureLeafWork = (
+  payload: LeafWorkCaptureRequest,
+): Promise<LeafWorkCaptureResponse> => request.post(endpoints.leafWorkCapture(), payload);
+export const getLeafWorkAttempts = (
+  groupId: string,
+  limit?: number,
+): Promise<LeafWorkAttemptsResponse> => request.get(endpoints.leafWorkAttempts(groupId, limit));
+export const getLeafWorkOrderReferences = (
+  groupId: string,
+  workOrderId: number,
+  offset = 0,
+  limit = 25,
+): Promise<LeafWorkOrderReferencesResponse> =>
+  request.get(endpoints.leafWorkOrderReferences(groupId, workOrderId, offset, limit));
+export const getLeafWorkOrder = (
+  groupId: string,
+  workOrderId: number,
+  offset = 0,
+  limit = 25,
+): Promise<LeafWorkOrderDetailResponse> =>
+  request.get(endpoints.leafWorkOrder(groupId, workOrderId, offset, limit));
+export const getLeafRelatedWork = (conversationId: string): Promise<LeafRelatedWorkResponse> =>
+  request.get(endpoints.leafRelatedWork(conversationId));
+export const linkLeafWork = (conversationId: string, link: LeafWorkLink): Promise<void> =>
+  request.post(endpoints.leafWorkLinks(conversationId), link);
+export const unlinkLeafWork = (conversationId: string, link: LeafWorkLink): Promise<void> =>
+  request.delete(endpoints.leafWorkLink(conversationId, link.groupId, link.taskId));
+export const upsertLeafDraft = (payload: LeafDraft): Promise<LeafDraft> =>
+  request.post(endpoints.leafDrafts(), payload);
 
 export const logout = (): Promise<m.TLogoutResponse> => {
   return request.post(endpoints.logout());
@@ -1493,3 +1626,55 @@ export interface ActiveJobsResponse {
 export const getActiveJobs = (): Promise<ActiveJobsResponse> => {
   return request.get(endpoints.activeJobs());
 };
+
+export const getTodos = (cursor?: string): Promise<TodoPage> =>
+  request.get(`${endpoints.todos()}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+export const getNotebook = (
+  kind: 'note' | 'daily_log',
+  q: string,
+  cursor?: string,
+  signal?: AbortSignal,
+  filters?: NotebookFilters,
+): Promise<NotebookPage> => {
+  const params = new URLSearchParams({ kind, q });
+  if (cursor) params.set('cursor', cursor);
+  if (filters?.state) params.set('state', filters.state);
+  if (filters?.categoryPath) params.set('categoryPath', JSON.stringify(filters.categoryPath));
+  return request.get(`${endpoints.notebook()}?${params}`, { signal });
+};
+export const getNotebookCategories = async (signal?: AbortSignal): Promise<NotebookCategories> =>
+  notebookCategoriesSchema.parse(
+    await request.get(`${endpoints.notebook()}/categories`, { signal }),
+  );
+export const deleteNotebook = async (id: string, revision: number): Promise<{ id: string }> => {
+  if (!id.trim()) throw new Error('INVALID_NOTE_ID');
+  const input = notebookDeleteSchema.parse({ revision });
+  const result = await request.deleteWithOptions<{ id: string }>(
+    `${endpoints.notebook()}/${encodeURIComponent(id)}`,
+    { data: input },
+  );
+  if (!result || result.id !== id) throw new Error('NOTE_DELETE_RESPONSE_MISMATCH');
+  return result;
+};
+export const createNotebook = (input: NotebookInput): Promise<NotebookItem> =>
+  request.post(endpoints.notebook(), input);
+export const updateNotebook = (id: string, input: NotebookEdit): Promise<NotebookItem> =>
+  request.patch(`${endpoints.notebook()}/${encodeURIComponent(id)}`, input);
+export const generateNotebookDaily = async (
+  input: NotebookDailyInput,
+): Promise<NotebookDailyResult> => {
+  const values = notebookDailyInputSchema.parse(input);
+  const timezone = new Intl.DateTimeFormat('en', { timeZone: values.timezone }).resolvedOptions()
+    .timeZone;
+  const result = notebookDailyResultSchema.parse(
+    await request.post(`${endpoints.notebook()}/daily`, values),
+  );
+  const recorded = result.status === 'empty' ? result : result.provenance;
+  if (recorded.day !== values.day || recorded.timezone !== timezone)
+    throw new Error('DAILY_LOG_RESPONSE_MISMATCH');
+  return result;
+};
+export const createTodo = (input: TodoInput): Promise<TodoItem> =>
+  request.post(endpoints.todos(), input);
+export const updateTodo = (id: string, input: TodoEdit): Promise<TodoItem> =>
+  request.patch(`${endpoints.todos()}/${encodeURIComponent(id)}`, input);

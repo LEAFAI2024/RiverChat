@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { ApprovalEvents, StepEvents } from 'librechat-data-provider';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { logger } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { AgentStartupMilestone, AgentStartupResult } from './phases';
 import type { ServerRequest, ServerSentEvent } from '~/types';
@@ -45,6 +46,7 @@ interface AgentStartupTelemetryOptions {
   now?: () => number;
   startedAt?: number;
   spanStartedAt?: number;
+  clientRequestId?: string;
 }
 
 interface AgentStartupState {
@@ -117,10 +119,13 @@ export function createAgentStartupTelemetry(
   if (!tracingEnabled) {
     span.end();
   }
-  if (!tracingEnabled && !metricsEnabled) {
+  if (!tracingEnabled && !metricsEnabled && !options.clientRequestId) {
     return undefined;
   }
   const milestones = new Set<AgentStartupMilestone>();
+  const loggedMilestones = options.clientRequestId
+    ? new Map<AgentStartupMilestone, number>()
+    : undefined;
   let ended = false;
 
   const elapsedMilliseconds = (): number => Math.max(0, now() - startedAt);
@@ -132,6 +137,7 @@ export function createAgentStartupTelemetry(
 
     milestones.add(milestone);
     const elapsedMs = elapsedMilliseconds();
+    loggedMilestones?.set(milestone, elapsedMs);
     if (tracingEnabled) {
       span.addEvent(milestone, {
         'librechat.agent.startup.elapsed_ms': elapsedMs,
@@ -158,9 +164,25 @@ export function createAgentStartupTelemetry(
 
     ended = true;
     const normalizedResult: AgentStartupResult = RESULTS.has(result) ? result : 'error';
+    const durationMs = elapsedMilliseconds();
+    if (options.clientRequestId && loggedMilestones) {
+      const record = {
+        client_request_id: options.clientRequestId,
+        result: normalizedResult,
+        duration_ms: durationMs,
+        milestones_ms: Object.fromEntries(loggedMilestones),
+      };
+      setImmediate(() => {
+        try {
+          logger.info(`[agent-startup-timing] ${JSON.stringify(record)}`);
+        } catch {
+          process.emitWarning('AGENT_STARTUP_TIMING_LOG_FAILED');
+        }
+      });
+    }
     if (tracingEnabled) {
       span.setAttributes({
-        'librechat.agent.startup.duration_ms': elapsedMilliseconds(),
+        'librechat.agent.startup.duration_ms': durationMs,
         'librechat.agent.startup.milestones.count': milestones.size,
         'librechat.agent.startup.result': normalizedResult,
       });
@@ -251,6 +273,13 @@ export function agentStartupTelemetryMiddleware(
   const telemetry = createAgentStartupTelemetry({
     startedAt: ingressTime?.monotonic,
     spanStartedAt: ingressTime?.epoch,
+    clientRequestId:
+      typeof req.body?.clientRequestId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        req.body.clientRequestId,
+      )
+        ? req.body.clientRequestId
+        : undefined,
   });
   if (!telemetry) {
     next();

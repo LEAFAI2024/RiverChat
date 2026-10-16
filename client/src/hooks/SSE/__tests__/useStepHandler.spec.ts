@@ -156,6 +156,35 @@ describe('useStepHandler', () => {
   /** Delta cache flushes are rAF-coalesced; run them synchronously so the
    * merged-output assertions below observe the flushed state. The dedicated
    * coalescing test overrides this with a manual queue. */
+  it.each(['final_answer', 'commentary', undefined] as const)(
+    'returns exact root text metadata only for explicit %s',
+    (phase) => {
+      const response = createResponseMessage();
+      mockGetMessages.mockReturnValue([response]);
+      const { result } = renderHook(() => useStepHandler(createHookParams()));
+      const submission = createSubmission();
+      const step = createRunStep({
+        index: 2,
+        stepDetails: {
+          type: StepTypes.MESSAGE_CREATION,
+          message_creation: { message_id: 'msg-1', phase },
+        },
+      });
+      let ack: ReturnType<typeof result.current.stepHandler>;
+      act(() => {
+        result.current.stepHandler({ event: StepEvents.ON_RUN_STEP, data: step }, submission);
+        ack = result.current.stepHandler(
+          { event: StepEvents.ON_MESSAGE_DELTA, data: createMessageDelta('step-1', 'answer') },
+          submission,
+          true,
+        );
+      });
+      if (phase === 'final_answer') {
+        expect(ack).toEqual([{ responseMessageId: 'response-msg-1', partIndex: 2 }]);
+      } else expect(ack).toEqual([]);
+    },
+  );
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockLastAnnouncementTimeRef.current = 0;

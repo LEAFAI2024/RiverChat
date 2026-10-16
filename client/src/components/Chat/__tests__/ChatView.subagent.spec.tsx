@@ -8,6 +8,10 @@ jest.mock('react-router-dom', () => ({
   useParams: () => ({ conversationId: 'child-thread' }),
 }));
 
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: null }),
+}));
+
 jest.mock('recoil', () => ({
   useRecoilValue: () => false,
 }));
@@ -49,13 +53,7 @@ jest.mock('~/Providers', () => {
   };
 });
 
-jest.mock('~/data-provider', () => ({
-  useGetMessagesByConvoId: () => ({
-    data: [{ messageId: 'message-1' }],
-    isLoading: false,
-    isFetching: false,
-  }),
-}));
+jest.mock('~/components/Leaf', () => ({ GroupSwitch: () => null, WorkPanel: () => null }));
 
 jest.mock('../Input/ConversationStarters', () => () => null);
 jest.mock('../Messages/MessagesView', () => () => <div data-testid="messages" />);
@@ -96,7 +94,7 @@ describe('ChatView child-thread execution identity', () => {
       },
     };
 
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.queryByTestId('chat-form')).not.toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent('com_ui_subagent_thread_read_only');
@@ -112,7 +110,7 @@ describe('ChatView child-thread execution identity', () => {
       },
     };
 
-    render(<ChatView />);
+    render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.queryByTestId('chat-form')).not.toBeInTheDocument();
     expect(screen.getByRole('note')).toHaveTextContent('com_ui_subagent_thread_read_only');

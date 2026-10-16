@@ -92,26 +92,27 @@ function AttachFileChat({
     () => supportsFiles[endpointType ?? endpoint ?? ''] ?? false,
     [endpointType, endpoint],
   );
+  const isUploadPolicyDisabled = endpointFileConfig?.disabled === true;
   const isUploadDisabled = useMemo(
-    () => (disableInputs || endpointFileConfig?.disabled) ?? false,
-    [disableInputs, endpointFileConfig?.disabled],
+    () => disableInputs || isUploadPolicyDisabled,
+    [disableInputs, isUploadPolicyDisabled],
   );
 
-  if (isAssistants && endpointSupportsFiles && !isUploadDisabled) {
+  if (isAssistants && endpointSupportsFiles && !isUploadPolicyDisabled) {
     return (
       <AttachFile
-        disabled={disableInputs}
+        disabled={isUploadDisabled}
         files={files}
         setFiles={setFiles}
         setFilesLoading={setFilesLoading}
         conversation={conversation}
       />
     );
-  } else if ((isAgents || endpointSupportsFiles) && !isUploadDisabled) {
+  } else if ((isAgents || endpointSupportsFiles) && !isUploadPolicyDisabled) {
     return (
       <AttachFileMenu
         endpoint={endpoint}
-        disabled={disableInputs}
+        disabled={isUploadDisabled}
         endpointType={endpointType}
         conversationId={conversationId}
         agentId={conversation?.agent_id}

@@ -208,7 +208,18 @@ export default function ToolApproval({
               variant={active === decision ? 'default' : 'outline'}
               disabled={locked}
               aria-pressed={active === decision}
-              onClick={() => setActive((prev) => (prev === decision ? null : decision))}
+              onClick={() => {
+                if (decision === 'approve') {
+                  setActive('approve');
+                  setDecision(actionId, toolCallId, {
+                    tool_call_id: toolCallId,
+                    decision: 'approve',
+                  });
+                  if (isReady(actionId)) submitToolApproval(actionId);
+                  return;
+                }
+                setActive((prev) => (prev === decision ? null : decision));
+              }}
               className="inline-flex items-center gap-1.5"
             >
               <Icon className="h-4 w-4" aria-hidden="true" />

@@ -176,16 +176,23 @@ Multi-line imports count total character length across all lines. Consolidate va
 |---|---|
 | `npm run smart-reinstall` | Install deps (if lockfile changed) + build via Turborepo |
 | `npm run reinstall` | Clean install — wipe `node_modules` and reinstall from scratch |
-| `npm run backend` | Start the backend server |
-| `npm run backend:dev` | Start backend with file watching (development) |
+| `npm run start:deployed` | Start the formal native runtime through the guarded root wrapper |
+| `npm run stop:deployed` / `npm run backend:stop` | Stop the formal runtime through the wrapper, preserving volumes |
+| `npm run backend` | Native Docker image entrypoint; not a host deployment startup command |
+| `npm run backend:dev` | Development only; requires explicit isolated PORT and database configuration |
 | `npm run build` | Build all compiled code via Turborepo (parallel, cached) |
 | `npm run frontend` | Build all compiled code sequentially (legacy fallback) |
-| `npm run frontend:dev` | Start frontend dev server with HMR (port 3090, requires backend running) |
+| `npm run frontend:dev` | Development HMR only; requires explicit isolated FRONTEND_PORT and BACKEND_PORT |
 | `npm run build:data-provider` | Rebuild `packages/data-provider` after changes |
 
 - Node.js: v24.16.0
 - Database: MongoDB
-- Backend runs on `http://localhost:3080/`; frontend dev server on `http://localhost:3090/`
+- Formal runtime: API `http://127.0.0.1:33080/`, web `http://127.0.0.1:33090/`, administration `http://127.0.0.1:3050/`.
+- `start-leaf-chat.ps1` delegates to `scripts/start-native-runtime.ps1`, which validates private configuration and runtime ownership before operating `infrastructure/runtime/compose.yaml`. Do not bypass these checks with direct Compose startup.
+- Docker/single/sudo update modes and the old subdirectory proxy helper are retired and return nonzero. Local reinstall/build commands remain supported; a local build does not update the running image.
+- User/account/permission maintenance npm scripts delegate to `config/maintenance.js`: only the owned, healthy, immutable-pinned native API container is allowed, with preserved MongoDB/PostgreSQL volumes, original container environment, verified database DNS and exact maintenance source hashes. Host `.env` maintenance is prohibited. Run `npm run maintenance -- --check-only list-users` for read-only gates; it does not execute the account CLI. A new image containing these maintenance sources must be released by the runtime owner before these gates can pass.
+- Maintenance runs in explicit system context, retains interactive stdin/TTY, and has a 30-minute in-container deadline (31-minute host bound). Ctrl+C in the interactive terminal cancels the CLI; interruption is not rollback, so inspect before retrying. Terms timestamp migration refuses missing acceptance evidence instead of substituting account-creation/current dates.
+- Release changes require an inspected immutable image and `scripts/update-runtime-image.ps1` with the exact existing release SHA256. Do not print private configuration.
 
 ---
 

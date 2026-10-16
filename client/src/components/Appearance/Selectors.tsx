@@ -50,12 +50,14 @@ export const ThemeSelector = ({
 export const LangSelector = ({
   langcode,
   onChange,
+  disabled = false,
   portal = true,
   portalElement,
   popoverClassName,
 }: {
   langcode: string;
   onChange: (value: string) => void;
+  disabled?: boolean;
   portal?: boolean;
   portalElement?: PortalElement;
   popoverClassName?: string;
@@ -132,6 +134,7 @@ export const LangSelector = ({
           aria-labelledby={labelId}
           portal={portal}
           portalElement={portalElement}
+          disabled={disabled}
           searchable
           searchPlaceholder={localize('com_ui_search_language')}
           searchEmptyText={localize('com_ui_no_results_found')}

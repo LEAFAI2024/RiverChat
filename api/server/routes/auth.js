@@ -28,6 +28,8 @@ const setBalanceConfig = createSetBalanceConfig({
 });
 
 const router = express.Router();
+const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
+if (leaf) router.use('/leaf', leaf.router);
 const getCloudFrontAuthCookieRefreshResult = (req, res) => {
   const warmedResult = req.cloudFrontAuthCookieRefreshResult;
   if (warmedResult && (warmedResult.attempted || !warmedResult.enabled)) {
@@ -39,7 +41,7 @@ const getCloudFrontAuthCookieRefreshResult = (req, res) => {
 
 const ldapAuth = !!process.env.LDAP_URL && !!process.env.LDAP_USER_SEARCH_BASE;
 //Local
-router.post('/logout', middleware.requireJwtAuth, logoutController);
+router.post('/logout', middleware.requireJwtAuth, ...(leaf ? [leaf.logout] : []), logoutController);
 router.post(
   '/login',
   middleware.logHeaders,

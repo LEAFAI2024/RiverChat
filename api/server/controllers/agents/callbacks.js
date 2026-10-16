@@ -352,6 +352,7 @@ function feedSubagentAggregator(aggregator, event) {
  *   used to persist the breakdown only when the final call emitted usage.
  * @param {Array<TTokenUsageEvent>} [options.usageEmitSink] - Array collecting each emitted
  *   `on_token_usage` payload (incl. cost) so the response's usage rollup can be persisted.
+ * @param {{ mark: (milestone: string) => void }} [options.startupTelemetry]
  * @returns {Record<string, t.EventHandler>} The default handlers.
  * @throws {Error} If the request is not found.
  */
@@ -372,6 +373,7 @@ function getDefaultHandlers({
   usageCost = null,
   contextUsageSink = null,
   usageEmitSink = null,
+  startupTelemetry = null,
 }) {
   if (!res || !aggregateContent) {
     throw new Error(
@@ -412,6 +414,11 @@ function getDefaultHandlers({
     return emitForJob({ event: UsageEvents.ON_TOKEN_USAGE, data: payload });
   };
   const handlers = {
+    ...(startupTelemetry && {
+      [GraphEvents.CHAT_MODEL_START]: {
+        handle: () => startupTelemetry.mark('model_started'),
+      },
+    }),
     [GraphEvents.CHAT_MODEL_END]: new ModelEndHandler(
       collectedUsage,
       collectedThoughtSignatures,

@@ -5,8 +5,10 @@ import { ThemeContext } from '@librechat/client';
 import type { ComponentType } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { ThemeSelector, LangSelector } from '~/components/Appearance';
+import { useGetStartupConfig } from '~/data-provider';
 import ToggleSwitch from '../SettingsTabs/ToggleSwitch';
 import store from '~/store';
+import { isLeafEnglishOnlyPolicy } from '~/locales/i18n';
 
 export function toggleControl(opts: {
   stateAtom: Parameters<typeof ToggleSwitch>[0]['stateAtom'];
@@ -34,6 +36,8 @@ export function ThemeSetting() {
 
 export function LangSetting() {
   const [langcode, setLangcode] = useRecoilState(store.lang);
+  const { data: startupConfig } = useGetStartupConfig();
+  const englishOnly = isLeafEnglishOnlyPolicy || startupConfig?.leafLoginEnabled === true;
   const onChange = useCallback(
     (value: string) => {
       const userLang =
@@ -46,5 +50,11 @@ export function LangSetting() {
     },
     [setLangcode],
   );
-  return <LangSelector langcode={langcode} onChange={onChange} />;
+  return (
+    <LangSelector
+      langcode={englishOnly ? 'en-US' : langcode}
+      onChange={onChange}
+      disabled={englishOnly}
+    />
+  );
 }

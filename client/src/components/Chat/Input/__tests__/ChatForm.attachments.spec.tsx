@@ -160,6 +160,23 @@ describe('ChatForm attachments', () => {
     );
   });
 
+  test('keeps attachment controls on the left while retaining one-line text input', async () => {
+    const { container } = renderComposer();
+    const textarea = await screen.findByTestId('text-input');
+
+    expect(textarea).toHaveAttribute('rows', '1');
+    expect(textarea).toHaveStyle({ height: '40px' });
+    expect(textarea.parentElement?.parentElement?.parentElement).toHaveClass('flex-col');
+    expect(textarea.parentElement?.parentElement?.parentElement).not.toHaveClass('sm:flex-row');
+    const attachmentInput = container.querySelector('input[type="file"]');
+    expect(attachmentInput).toBeInTheDocument();
+    if (!attachmentInput) throw new Error('Attachment input missing');
+    expect(
+      attachmentInput.compareDocumentPosition(sendButton()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(sendButton()).toBeInTheDocument();
+  });
+
   test('re-enables send once an attachment finishes uploading', async () => {
     const { container } = renderComposer();
 

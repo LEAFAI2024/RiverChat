@@ -92,6 +92,8 @@
 - [x] Serialize automatic media requests per account/session and wait for receiver readiness after original retrieval; retain scoped errors and explicit retries.
 - [x] Load video metadata without autoplay and preserve existing verified Blob/URL cleanup behavior.
 - [x] Complete focused tests and independent QC for visible/off-screen media, serialization, retirement and documents (245 media/gallery/message tests passed; live video/group acceptance remains separate).
+- [x] Cancel in-flight automatic preview requests when their message retires offscreen, unmounts or logs out; propagate disconnect cancellation through the API to the bounded provider process and verify scoped lock release (75 frontend regressions, 43 isolated media HTTP tests; native process and live receiver recovery remain unverified).
+- [ ] Verify actual provider-process termination and receiver restoration during an authorized live media fetch; isolated HTTP mocks prove signal propagation, not live process or receiver behavior.
 - [ ] Verify automatic original-image display and video preview on the existing visible browser.
 
 ## 13. Compact photos and non-disruptive draft recovery
@@ -100,3 +102,92 @@
 - [x] Preserve photo text/captions, viewer navigation, and exact account/chat/message ownership; do not mount hidden photo originals until selected.
 - [ ] Complete gallery integration tests, independent QC and visible-browser acceptance.
 - [x] Remove global draft-recovery UI and isolate retained version conflicts to the affected AI composer; verify unaffected input and viewport layout without deleting drafts or declaring a conflict saved (73 composer regressions passed; actual AI input enabled, empty and within viewport).
+
+## 14. Existing native WhatsApp groups
+
+- [x] Preserve account/chat/speaker separation and optional original sender, reference and forwarded metadata during source capture.
+- [x] Add owner-isolated local group/member snapshot reads and exact same-chat captured-message lookup, with explicit missing/schema failures.
+- [x] Filter All/Individuals/Groups before server pagination; bind search/filter to cursors and client query identity, without a total-result cap.
+- [x] Add compact conversation filters, source speaker labels, a searchable shared group inspector and scoped quote navigation.
+- [x] Complete real SQLite/PostgreSQL/HTTP and frontend regression tests, followed by independent QC (493 backend worker tests; independent 73 backend / 282 frontend regressions passed; final QC has no local-activation blocker).
+- [x] Build/activate the verified candidate and inspect group filters/member information on the existing visible desktop/mobile browser; keep provider membership freshness and outbound delivery separate (2026-10-07: member search/roles, scoped missing quote, 50-to-100 chat pagination/order, 390x844 layout passed; no outbound test).
+
+See `native-groups-20261007.md`. AI response policy, automatic replies, membership changes and inferred Task/Project associations are excluded.
+
+## 15. Compact live workspace and chronological sort controls
+
+- [x] Restore newest/oldest actual-message server ordering with scoped microsecond cursors; reset list scroll only on search/category/order changes.
+- [x] Place desktop title/search/filter/sort in the list column and compact account/settings in the conversation column, using shared semantic primitives.
+- [x] Prefer the owner's most recently paired managed account without guessing from names or deleting archived accounts; retain explicit account switching and manual older-message paging.
+- [x] Complete independent regression QC, exact frozen source/pin checks and live desktop/mobile acceptance (276 frontend / 140 main backend tests, 3 immutable integration checks, real chronological paging, Live default and compact composer layout passed; no outbound acceptance claim).
+
+See `compact-live-workspace-20261007.md`. Contact-directory UI and Google/iPhone contact authorization remain outside this slice.
+
+## 16. Manual conversation actions, attachment sending and scoped history search
+
+- [x] Add genuine same-conversation quoted replies and group mentions validated against captured source members; preserve unknown send outcomes and idempotency.
+- [x] Add owner/account/conversation-scoped staged uploads and explicit image/video/document sending, with original bytes/type checks and cancellation/expiry handling.
+- [x] Add literal message/caption/filename search plus image/video/audio/document/link filters before pagination, without a total-result cap or automatic older-history loading.
+- [x] Add compact source-result navigation, quoted composer strip, actual group-member picker and single-file preview using shared semantic controls (preview has component-test proof; Chrome file-picker automation was permission-blocked).
+- [x] Complete isolated PostgreSQL/HTTP/provider and frontend regressions, followed by independent QC and source-content inspection (212 backend / 576 frontend tests).
+- [x] Build an isolated candidate preserving the active auth/session/notebook overlays, activate through canonical pinned startup and inspect the existing visible browser without real sends (search/filter/original-message/reply/@member passed; real delivery remains separate).
+- [ ] Verify a separately authorized real quoted/mentioned/attachment send and recipient delivery; local tests and provider acceptance must not be called delivery proof.
+
+See `conversation-actions-20261007.md`. AI replies, automatic forwarding, contact authorization, voice recording and changes to phone group membership are excluded from this first batch.
+
+## 17. Lazy voice playback and compact source URL cards
+
+- [x] Replace audio download-first bubbles with an explicit Play action; no audio binary retrieval before the click, scoped cancellation and real playback/error controls (44 focused audio tests; live provider/codec proof separate).
+- [x] Add a compact card for the first actual safe URL, preserving literal source text and avoiding remote tracking loads or fabricated metadata.
+- [x] Verify pinned provider/local schema metadata availability; rich website titles, summaries and thumbnails are not persisted and are not claimed by source cards.
+- [x] Complete audio/link/media regressions and independent QC, then coordinate one frontend activation with the parallel RiverChat deployment owner (29 suites / 628 regressions passed; unchanged four source hashes; independent artifact dependency/Notebook/auth/session compatibility QC passed; canonical paired pins and served asset hashes verified on 2026-10-07).
+- [x] Verify actual browser load, URL card and on-demand audio behavior; preserve explicit distinctions from codec/audible acceptance (actual captured Facebook source cards; click-bound media POST 200 then binary GET 200; three native audio resources decoded and reached their actual 21.6865s / 9.5865s / 7.9465s ends without media errors, including one retrieval with receiving enabled; Notebook loaded with categories and Active/Archived; speaker/acoustic acceptance is not claimed).
+
+See `voice-links-20261007.md`. Recording, AI transcription, external webpage scraping and outgoing test messages are excluded.
+
+## 18. Complete all approved communication features
+
+The human resumed and expanded construction to all unfinished features on 2026-10-07. The exclusions in historical slices describe those releases, not this new completion scope. See `completion-20261007.md`.
+
+Evidence classification updated 2026-10-08: see `acceptance-audit-20261008.md`.
+Unchecked top-level completion gates below include runtime/live proof, not
+absence of source implementation. The historical v3 activation does not
+activate the later frozen compact update or forwarding preview-version repair.
+Both source fixes need a coherent activation and live acceptance; the
+owner-owned Loading investigation remains an independent release gate.
+
+- [ ] Complete confirmed text/image/document forwarding with scoped durable acknowledgement and uncertain-result handling.
+  - [x] Trace source recipient picker, final confirmation, HTTP/service/provider, exact source and uncertain-attempt paths; prior source tests recorded.
+  - [x] Bind final confirmation to authoritative preview version and independently verify preview-to-POST mutation rejection with zero provider dispatch; backend 83 pass/10 skipped followed by isolated PG 30 pass including those 10; final frontend 130 pass and independent P1/P2 source QC closed. Checkpoints overlap, not a total; source-freeze-final.json, not activation.
+  - [ ] Verify actual self-created text/image/document forwarding after coherent deployment and exact self-chat identity verification.
+- [ ] Deferred by product decision (2026-10-08): WhatsApp message handoff to AI or Task is out of scope until section boundaries, direction, and multi-message context are defined. Do not ship selection UI, a handoff endpoint, AI composer writes, Task lookup, or Task relationship changes.
+- [x] Remove the WhatsApp account/chat/message agent-query tools and their runtime registration. Keep AI access limited to explicitly opted-in daily summaries and account-enabled, user-triggered transcription; do not add message-selection handoff.
+- [x] Keep daily summaries opt-in at account level and require separate per-conversation selection. New accounts and conversations default off; only selected owner/account/chat rows enter the summary snapshot, and an empty selection returns without a model call (isolated PostgreSQL preferences/summary suites: 29/29 passed).
+- [x] Keep on-demand transcription, but gate its button by an explicit per-account setting. New accounts default off; existing accounts without the field migrate to off; playback/transcription remains user-triggered (focused client tests: 113/113 passed).
+- [ ] Complete voice record/stop/preview/cancel/confirm and verified audio upload/send; retain explicit-send-only policy.
+  - [x] Trace click-only mic, local preview/cancel/staging and separate Send path with codec/encoder validation; existing source tests recorded.
+  - [ ] Obtain separate actual microphone authority and verify real recording plus approved recipient receipt; do not open mic automatically.
+- [ ] Verify actual configured STT under separate authority; do not invent a transcript or treat an absent configuration as success.
+- [ ] Complete durable unread/read-position and pin controls across server paging and reloads; no invented phone read receipts.
+  - [x] Inspect durable owner/account/chat scope, monotonic exact visible-source markers and pinned/timestamp cursor ordering in source.
+  - [ ] Verify persistence across actual reload, new reception and full paging after deployment; these are application read positions, not phone receipts.
+- [ ] Complete sender/date/type/filename search UI and source/server scope checks (focused UI/provider regression: 17/17 pass plus 3 isolated New York DST probes; visible acceptance pending).
+  - [x] Record bounded v3 visible type/sender/date UI checks and current server-before-pagination filters; preserve historical source test evidence.
+  - [x] Apply type, text, sender and local-date drafts together only on explicit Search; add one-action reset for all filters. Focused UI/provider suites pass 17/17, with 3 isolated DST probes.
+  - [x] Re-run the complete WhatsApp client component folder after the filter fix: 31 suites / 612 tests pass (source regression only, 2026-10-09).
+  - [ ] Complete combined-filter/reset/paging and desktop/mobile regression for the new served candidate.
+- [ ] Compact native voice controls and audio bubble without losing playback/download/cleanup behavior.
+  - [x] Freeze compact Media/Message source and tests; Main 131/130/231 checkpoints separately pass, scoped lint/format/hash checks pass and independent static QC completed.
+  - [ ] Deploy the frozen update through the sole owner and verify narrow/mobile lazy click/play/pause/retirement; older v3 player is not acceptance of this patch.
+- [ ] Diagnose and correct the reproduced Loading failure; instrumented browser acceptance required and global owner coordination retained.
+  - [x] Preserve historical normal-control traces and route cold-refresh/wrong-conversation investigation to the sole deployment owner.
+  - [ ] Verify traced root fix with repeated actual refresh/navigation; source review or readiness alone is insufficient.
+- [ ] Perform independent integrated QC and scoped regression tests; build/activate a paired candidate only through the unique canonical deployment owner.
+  - [x] Record historical v3 paired activation separately from source-only compact QC; retain immutable manifests and failed invocation evidence.
+  - [ ] Obtain new coherent candidate including accepted compact and preview-version fixes; no independent pin/service/build changes by this window.
+- [ ] Verify visible desktop/mobile and authorized reply/attachment/forward/recorded-audio delivery; no unapproved third-party test sends.
+  - [x] Retain human authority for clearly labelled self-chat text/reply/own-test-forward/test-attachment acceptance after unified deployment.
+  - [ ] Verify actual self-send provider contract and authoritative self-chat identity; no browser lease or send execution yet.
+- [ ] Audit every requirement above against current source, runtime and acceptance evidence before marking this extension complete.
+  - [x] Publish dated eight-requirement source/runtime/acceptance audit and new independent P1 finding.
+  - [ ] Close every required acceptance gap before checking this overall completion gate.

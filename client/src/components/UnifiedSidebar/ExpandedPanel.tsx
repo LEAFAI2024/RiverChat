@@ -140,6 +140,15 @@ function ExpandedPanel({
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = location.pathname.startsWith('/insights');
+  const isTasksRoute = location.pathname.startsWith('/tasks');
+  let routeActiveId: string | undefined;
+  if (isTasksRoute) routeActiveId = 'leaf-tasks';
+  else if (location.pathname === '/work-orders' || location.pathname.startsWith('/work-orders/'))
+    routeActiveId = 'leaf-work-orders';
+  else if (location.pathname === '/todos') routeActiveId = 'leaf-todos';
+  else if (location.pathname === '/notebook') routeActiveId = 'leaf-notebook';
+  else if (location.pathname === '/contacts') routeActiveId = 'leaf-contacts';
+  else if (isInsightsRoute) routeActiveId = 'insights';
 
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
   const toggleClick = expanded ? onCollapse : onExpand;
@@ -174,17 +183,13 @@ function ExpandedPanel({
           <NavIconButton
             key={link.id}
             link={link}
-            isActive={
-              link.id === 'insights'
-                ? isInsightsRoute
-                : !isInsightsRoute && link.id === effectiveActive
-            }
+            isActive={routeActiveId ? link.id === routeActiveId : link.id === effectiveActive}
             expanded={expanded ?? true}
             setActive={setActive}
             onExpand={onExpand}
             onCollapse={onCollapse}
             onNavigate={onNavigate}
-            onLeaveInsights={isInsightsRoute ? onLeaveInsights : undefined}
+            onLeaveInsights={routeActiveId ? onLeaveInsights : undefined}
           />
         ))}
       </div>

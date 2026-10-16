@@ -339,7 +339,9 @@ export async function fireSchedule(
     const requestedFileIds = schedule.file_ids ?? [];
     let files: Awaited<ReturnType<ScheduleEngineDeps['resolveFiles']>>;
     try {
-      files = requestedFileIds.length ? await deps.resolveFiles(requestedFileIds, user) : [];
+      files = requestedFileIds.length
+        ? await deps.resolveFiles(requestedFileIds, user, schedule.cadence)
+        : [];
     } catch (fileError) {
       logger.error(
         `[schedules] file resolution failed for ${schedule.id} (will retry):`,

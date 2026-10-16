@@ -603,7 +603,9 @@ export default function useStepHandler({
   };
 
   const stepHandler = useCallback(
-    (stepEvent: TStepEvent, submission: EventSubmission) => {
+    (stepEvent: TStepEvent, submission: EventSubmission, captureMainAnswer = false) => {
+      const mainAnswers: { responseMessageId: string; partIndex: number }[] | undefined =
+        captureMainAnswer ? [] : undefined;
       const submissionMessages = submission.messages ?? [];
       const getEventMessages = (candidateMessages: TMessage[]) =>
         submission.isRegenerate ? candidateMessages : getCurrentMessages(candidateMessages);
@@ -1030,6 +1032,13 @@ export default function useStepHandler({
               false,
               getStepMetadata(runStep),
             );
+            if (
+              mainAnswers &&
+              runStep.groupId == null &&
+              phase === 'final_answer' &&
+              phasedContentPart.type === ContentTypes.TEXT
+            )
+              mainAnswers.push({ responseMessageId, partIndex: currentIndex });
             hasUpdate = true;
           }
           if (hasUpdate) {
@@ -1365,6 +1374,7 @@ export default function useStepHandler({
         const _exhaustive: never = stepEvent;
         console.warn('Unhandled step event', (_exhaustive as TStepEvent).event);
       }
+      return mainAnswers;
     },
     [
       getMessages,

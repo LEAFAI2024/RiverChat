@@ -1,4 +1,10 @@
-import { PrincipalType, SystemRoles } from 'librechat-data-provider';
+import {
+  PrincipalType,
+  SystemRoles,
+  PermissionTypes,
+  leafFeaturePermissionTypes,
+  leafFeaturePermissionPatchSchema,
+} from 'librechat-data-provider';
 import { logger, isValidObjectIdString, RoleConflictError } from '@librechat/data-schemas';
 import type {
   IRole,
@@ -16,6 +22,22 @@ import { parsePagination } from './pagination';
 import { buildAuditContext } from './context';
 
 const systemRoleValues = new Set<string>(Object.values(SystemRoles));
+const leafPermissionTypes = new Set<string>(leafFeaturePermissionTypes);
+
+function validateLeafPermissions(permissions: IRole['permissions']): string | undefined {
+  for (const [type, block] of Object.entries(permissions)) {
+    if (!leafPermissionTypes.has(type)) continue;
+    const parsed = leafFeaturePermissionPatchSchema.safeParse(block);
+    if (!parsed.success) return `Invalid permissions for ${type}`;
+    if (
+      (type === PermissionTypes.LEAF_CALENDAR || type === PermissionTypes.LEAF_EMAIL) &&
+      Object.values(parsed.data).some((value) => value === true)
+    ) {
+      return `${type} is not available yet`;
+    }
+  }
+  return undefined;
+}
 
 /** Case-insensitive check — the legacy roles route uppercases params. */
 function isSystemRoleName(name: string): boolean {
@@ -261,6 +283,10 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         name: (name as string).trim(),
         permissions: permissions ?? {},
       };
+      if (permissions !== undefined) {
+        const permissionError = validateLeafPermissions(permissions);
+        if (permissionError) return res.status(400).json({ error: permissionError });
+      }
       if (description !== undefined) {
         roleData.description = description;
       }
@@ -422,6 +448,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(404).json({ error: 'Role not found' });
       }
 
+      const permissionError = validateLeafPermissions(permissions);
+      if (permissionError) return res.status(400).json({ error: permissionError });
       await updateAccessPermissions(name, permissions, existing);
       const updated = await getRoleByName(name);
       if (!updated) {

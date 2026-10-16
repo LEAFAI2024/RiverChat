@@ -2,6 +2,7 @@ const multer = require('multer');
 const express = require('express');
 const { sleep } = require('@librechat/agents');
 const {
+  createVoiceBootstrapHandler,
   isEnabled,
   deleteAgentCheckpoints,
   createArchiveAllHandler,
@@ -11,7 +12,14 @@ const {
   deleteConvoSharedLinksWithCleanup,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
-const { CacheKeys, EModelEndpoint } = require('librechat-data-provider');
+const {
+  CacheKeys,
+  EModelEndpoint,
+  PermissionTypes,
+  Permissions,
+  PermissionBits,
+  ResourceType,
+} = require('librechat-data-provider');
 const {
   createImportLimiters,
   validateConvoAccess,
@@ -25,6 +33,9 @@ const { importConversations } = require('~/server/utils/import');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
 const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
+const leaf = require('~/server/services/leaf');
+const { history: leafHistory } = leaf;
+const { checkPermission } = require('~/server/services/PermissionService');
 
 const assistantClients = {
   [EModelEndpoint.azureAssistants]: require('~/server/services/Endpoints/azureAssistants'),
@@ -34,6 +45,45 @@ const assistantClients = {
 const router = express.Router();
 const archiveAllHandler = createArchiveAllHandler({ archiveAllConvos: db.archiveAllConvos });
 router.use(requireJwtAuth);
+router.use(leafHistory.prepare);
+
+/** Create a real owner- and Group-bound chat before a new-chat voice call starts. */
+router.post(
+  '/voice-bootstrap',
+  configMiddleware,
+  createVoiceBootstrapHandler({
+    isLeafUser: (req) => req.user?.provider === 'leaf',
+    getModelSpecs: (req) => req.config?.modelSpecs,
+    canUseOpenAIModel: leaf.canUseOpenAIModel,
+    resolveAuthorizedAgentModel: async (req, agentId) => {
+      const role = await db.getRoleByName(req.user.role);
+      if (role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] !== true) return null;
+      const agent = await db.getAgent({ id: agentId });
+      if (!agent?._id || !agent.model) return null;
+      const allowed = await checkPermission({
+        userId: req.user.id,
+        role: req.user.role,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        requiredPermission: PermissionBits.VIEW,
+      });
+      return allowed ? agent.model : null;
+    },
+    captureConversation: leaf.captureConversation,
+    saveConversation: (req, convo) =>
+      db.saveConvo(
+        { userId: req.user.id, isTemporary: false, interfaceConfig: req.config?.interfaceConfig },
+        convo,
+        { context: `POST /api/convos/voice-bootstrap ${convo.conversationId}` },
+      ),
+    rollbackConversation: async (req, conversationId) => {
+      if (await db.getConvo(req.user.id, conversationId))
+        await db.deleteConvos(req.user.id, { conversationId });
+      await leaf.releaseNewConversation(req, conversationId);
+    },
+    reportFailure: (error) => logger.error('Error creating voice conversation', error),
+  }),
+);
 
 const isValidProjectFilter = (projectId) =>
   !projectId || projectId === 'unassigned' || /^[a-f\d]{24}$/i.test(projectId);
@@ -71,7 +121,9 @@ router.get('/', async (req, res) => {
       sortBy,
       sortDirection,
       projectId,
+      allowedConversationIds: leafHistory.ids(res),
     });
+    if (!(await leafHistory.verify(req, res))) return;
     res.status(200).json(result);
   } catch (error) {
     logger.error('Error fetching conversations', error);
@@ -81,7 +133,9 @@ router.get('/', async (req, res) => {
 
 router.get('/:conversationId', async (req, res) => {
   const { conversationId } = req.params;
+  if (!leafHistory.permits(req, res, conversationId)) return;
   const convo = await db.getConvo(req.user.id, conversationId);
+  if (!(await leafHistory.verify(req, res))) return;
 
   if (convo) {
     res.status(200).json(convo);
@@ -92,6 +146,7 @@ router.get('/:conversationId', async (req, res) => {
 
 router.get('/gen_title/:conversationId', async (req, res) => {
   const { conversationId } = req.params;
+  if (!leafHistory.permits(req, res, conversationId)) return;
   const titleCache = getLogStores(CacheKeys.GEN_TITLE);
   const key = `${req.user.id}-${conversationId}`;
   let title = await titleCache.get(key);
@@ -108,6 +163,7 @@ router.get('/gen_title/:conversationId', async (req, res) => {
     }
   }
 
+  if (!(await leafHistory.verify(req, res))) return;
   if (title) {
     await titleCache.delete(key);
     res.status(200).json({ title });

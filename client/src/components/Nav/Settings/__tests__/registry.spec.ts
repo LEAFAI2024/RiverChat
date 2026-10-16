@@ -17,6 +17,7 @@ const settingsContext: SettingsContextValue = {
   hasMultiConvo: false,
   hasPrompts: false,
   isLocalProvider: true,
+  isLeafProvider: false,
   twoFactorEnabled: false,
   allowAccountDeletion: true,
   aboutEnabled: false,
@@ -26,6 +27,15 @@ const settingsContext: SettingsContextValue = {
 };
 
 describe('settings registry', () => {
+  it('places personal WhatsApp in Connections and gates both entry and tab to LEAF users', () => {
+    const entry = registry.find((setting) => setting.id === 'personalWhatsAppConnection');
+    const tab = TABS.find((setting) => setting.id === 'connections');
+    expect(entry).toMatchObject({ tab: 'connections', section: 'whatsapp' });
+    expect(entry?.show?.({ ...settingsContext, isLeafProvider: true })).toBe(true);
+    expect(tab?.show?.({ ...settingsContext, isLeafProvider: true })).toBe(true);
+    expect(entry?.show?.(settingsContext)).toBe(false);
+    expect(tab?.show?.(settingsContext)).toBe(false);
+  });
   it('has unique ids', () => {
     const ids = registry.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -98,6 +108,15 @@ describe('settings registry', () => {
 
     it('hides the setting when stateful code sessions are unavailable', () => {
       expect(entry?.show?.({ ...settingsContext, hasStatefulCodeSessions: false })).toBe(false);
+    });
+  });
+
+  describe('LEAF access diagnostics visibility', () => {
+    const entry = registry.find((setting) => setting.id === 'leafAccessStatus');
+
+    it('shows LEAF synchronization diagnostics only for LEAF users', () => {
+      expect(entry?.show?.({ ...settingsContext, isLeafProvider: true })).toBe(true);
+      expect(entry?.show?.({ ...settingsContext, isLeafProvider: false })).toBe(false);
     });
   });
 });

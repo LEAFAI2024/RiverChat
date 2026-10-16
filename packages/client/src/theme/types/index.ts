@@ -41,6 +41,8 @@ export interface IThemeRGB {
   'rgb-surface-tertiary-alt'?: string;
   'rgb-surface-dialog'?: string;
   'rgb-surface-overlay'?: string;
+  'rgb-surface-action'?: string;
+  'rgb-surface-action-hover'?: string;
   'rgb-surface-submit'?: string;
   'rgb-surface-submit-hover'?: string;
   'rgb-surface-destructive'?: string;
@@ -136,6 +138,8 @@ export interface IThemeVariables {
   '--surface-tertiary-alt': string;
   '--surface-dialog': string;
   '--surface-overlay': string;
+  '--surface-action': string;
+  '--surface-action-hover': string;
   '--surface-submit': string;
   '--surface-submit-hover': string;
   '--surface-destructive': string;
@@ -223,6 +227,8 @@ export interface IThemeColors {
   'surface-tertiary-alt'?: string;
   'surface-dialog'?: string;
   'surface-overlay'?: string;
+  'surface-action'?: string;
+  'surface-action-hover'?: string;
   'surface-submit'?: string;
   'surface-submit-hover'?: string;
   'surface-destructive'?: string;

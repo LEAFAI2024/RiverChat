@@ -28,7 +28,9 @@ jest.mock('~/utils', () => ({
 }));
 
 import React from 'react';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook as renderActualHook, act } from '@testing-library/react';
+import type { RenderHookOptions } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useRecoilValue } from 'recoil';
 import { Constants, LocalStorageKeys } from 'librechat-data-provider';
 import { useChatFormContext } from '~/Providers';
@@ -48,6 +50,24 @@ import { useAutoSave } from '~/hooks';
 const mockSetValue = jest.fn();
 const mockGetDraft = getDraft as jest.Mock;
 const mockSetDraft = setDraft as jest.Mock;
+const queryClients = new Set<QueryClient>();
+
+function renderHook<Result, Props>(
+  callback: (props: Props) => Result,
+  options?: RenderHookOptions<Props>,
+) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClients.add(client);
+  return renderActualHook(callback, {
+    ...options,
+    wrapper: ({ children }) => React.createElement(QueryClientProvider, { client }, children),
+  });
+}
+
+afterEach(() => {
+  for (const client of queryClients) client.clear();
+  queryClients.clear();
+});
 
 const makeTextAreaRef = (value = '') =>
   ({

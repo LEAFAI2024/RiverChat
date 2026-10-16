@@ -133,6 +133,39 @@ describe('resumable event generation fencing', () => {
   });
 });
 
+describe('agent startup model timing', () => {
+  it('marks the first model start without emitting or changing stream content', () => {
+    const { GraphEvents } = jest.requireActual('@librechat/agents');
+    const { getDefaultHandlers } = require('../callbacks');
+    const mark = jest.fn();
+    const aggregateContent = jest.fn();
+    const handlers = getDefaultHandlers({
+      res: { write: jest.fn() },
+      aggregateContent,
+      startupTelemetry: { mark },
+      collectedUsage: [],
+    });
+
+    handlers[GraphEvents.CHAT_MODEL_START].handle(GraphEvents.CHAT_MODEL_START, {});
+
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith('model_started');
+    expect(aggregateContent).not.toHaveBeenCalled();
+  });
+
+  it('does not install a timing handler without startup telemetry', () => {
+    const { GraphEvents } = jest.requireActual('@librechat/agents');
+    const { getDefaultHandlers } = require('../callbacks');
+    const handlers = getDefaultHandlers({
+      res: { write: jest.fn() },
+      aggregateContent: jest.fn(),
+      collectedUsage: [],
+    });
+
+    expect(handlers[GraphEvents.CHAT_MODEL_START]).toBeUndefined();
+  });
+});
+
 describe('createToolEndCallback', () => {
   let req, res, artifactPromises, createToolEndCallback;
   let logger;

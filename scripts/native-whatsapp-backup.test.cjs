@@ -138,6 +138,40 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
   const snapshot = validSnapshot();
   assert.equal(worker.validateSnapshot(snapshot), snapshot);
 });
+test('pre-migration company schema absence is explicit and cannot hide invented tables', () => {
+  const snapshot = validSnapshot();
+  snapshot.company_table_set_version = 0;
+  snapshot.company_tables = {};
+  assert.equal(worker.validateSnapshot(snapshot), snapshot);
+  snapshot.company_tables[worker.COMPANY_TABLES[0]] = {
+    row_count: 0,
+    row_fingerprint: 'd41d8cd98f00b204e9800998ecf8427e',
+  };
+  assert.throws(() => worker.validateSnapshot(snapshot), /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/);
+  assert.match(
+    ps(`
+      $empty=[pscustomobject]@{company_table_set_version=0;company_tables=[pscustomobject]@{}}
+      [void](Assert-NativeCompanyTableSnapshot $empty)
+      $verified=Assert-NativeCompanyTables $empty $empty
+      if($verified.table_set_version -ne 0 -or @($verified.tables).Count -ne 0){throw 'PRE_MIGRATION_COMPARISON_FAILED'}
+      'PRE_MIGRATION_COMPARISON_PASSED'
+    `),
+    /PRE_MIGRATION_COMPARISON_PASSED/,
+  );
+});
+test('company schema presence discovery rejects partial schemas', () => {
+  assert.match(
+    ps(`
+      function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);return '{"schema_exists":false,"tables":[]}' }
+      if((Get-NativeCompanyTableSetMode ('a'*64) 'leaf_test' 'leaf_app_g1b2_v2_20260929') -ne 0){throw 'ABSENCE_NOT_DETECTED'}
+      function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);return '{"schema_exists":true,"tables":["lines"]}' }
+      try{[void](Get-NativeCompanyTableSetMode ('a'*64) 'leaf_test' 'leaf_app_g1b2_v2_20260929');throw 'PARTIAL_SCHEMA_ACCEPTED'}
+      catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'){throw}}
+      'SCHEMA_DISCOVERY_PASSED'
+    `),
+    /SCHEMA_DISCOVERY_PASSED/,
+  );
+});
 test('native snapshot validation fails closed on missing, invented, malformed or oversized company tables', () => {
   for (const mutate of [
     (snapshot) => {
@@ -186,7 +220,7 @@ test('company table SQL is read-only, bounded, deterministic and covers the sche
  if($sql -cne (Get-NativeCompanyTableSql)){throw 'COMPANY_TABLE_QUERY_NONDETERMINISTIC'}
  foreach($table in $companyLineTables.Keys){$prefix="'$table',(SELECT json_build_object('row_count',count(*),'row_fingerprint'";if(-not $sql.Contains($prefix)){throw 'COMPANY_TABLE_QUERY_MISSING'};$bounded="FROM (SELECT * FROM $table ORDER BY "+$companyLineTables[$table]+" LIMIT 100001) r)";if(-not $sql.Contains($bounded)){throw 'COMPANY_TABLE_QUERY_UNBOUNDED'}}
  $script:capturedSql=''
- function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":1,"company_tables":{}}'}
+ function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":1,"company_tables":{}}'}
  [void](Get-NativeSnapshot ('a'*64))
  if($capturedSql -cnotmatch 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' -or $capturedSql -cnotmatch "SET LOCAL TIME ZONE 'UTC';" -or $capturedSql -cnotmatch 'ROLLBACK;' -or $capturedSql -cnotmatch 'company_tables'){throw 'COMPANY_TABLE_QUERY_NOT_READ_ONLY'}
  `);
@@ -243,8 +277,11 @@ test('company database identity and isolated restore guard reject scope or write
   ps(`
  $failed=$false;try{Get-NativeCompanyTableSnapshot ('a'*64) 'foreign_database' ('verify_'+('b'*32))}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_DATABASE_IDENTITY'){throw};$failed=$true};if(-not $failed){throw 'FOREIGN_COMPANY_DATABASE_ACCEPTED'}
  $name='riverchat-wa-company-verify-'+('a'*32);$image='sha256:'+('b'*64);$archive='D:\\private\\archive'
- $c=[pscustomobject]@{Id=('c'*64);Name=('/'+$name);Image=$image;Config=@{Labels=@{'riverchat.whatsapp-company-verification'=$name}};HostConfig=@{NetworkMode='none';RestartPolicy=@{Name='no'};Privileged=$false;ReadonlyRootfs=$true;Memory=2147483648;PidsLimit=64;NanoCpus=1000000000;PortBindings=[pscustomobject]@{};Mounts=@(@{Type='bind';Target='/backup';ReadOnly=$true;Source=$archive});Tmpfs=[pscustomobject]@{'/var/lib/postgresql/data'='rw,nosuid,noexec,size=1073741824,mode=1777';'/var/run/postgresql'='rw,nosuid,noexec,size=16777216,mode=1777';'/tmp'='rw,nosuid,noexec,size=67108864,mode=1777'}};Mounts=@(@{Destination='/backup';Type='bind';RW=$false},@{Destination='/var/lib/postgresql/data';Type='tmpfs';RW=$true},@{Destination='/var/run/postgresql';Type='tmpfs';RW=$true},@{Destination='/tmp';Type='tmpfs';RW=$true})}
+ $c=[pscustomobject]@{Id=('c'*64);Name=('/'+$name);Image=$image;State=@{Status='running'};Config=@{Labels=@{'riverchat.whatsapp-company-verification'=$name}};HostConfig=@{NetworkMode='none';RestartPolicy=@{Name='no'};Privileged=$false;ReadonlyRootfs=$true;Memory=2147483648;PidsLimit=64;NanoCpus=1000000000;PortBindings=[pscustomobject]@{};Mounts=@(@{Type='bind';Target='/backup';ReadOnly=$true;Source=$archive});Tmpfs=[pscustomobject]@{'/var/lib/postgresql/data'='rw,nosuid,noexec,size=1073741824,mode=1777';'/var/run/postgresql'='rw,nosuid,noexec,size=16777216,mode=1777';'/tmp'='rw,nosuid,noexec,size=67108864,mode=1777'}};Mounts=@(@{Destination='/backup';Type='bind';Source=$archive;RW=$false},@{Destination='/var/lib/postgresql/data';Type='tmpfs';RW=$true},@{Destination='/var/run/postgresql';Type='tmpfs';RW=$true},@{Destination='/tmp';Type='tmpfs';RW=$true})}
  Assert-NativeCompanyPostgresIsolation $c $name $image $archive
+ $c.State.Status='created';$c.Mounts=@($c.Mounts[0]);Assert-NativeCompanyPostgresIsolation $c $name $image $archive
+ $c.State.Status='running';Assert-NativeCompanyPostgresIsolation $c $name $image $archive
+ $c.State.Status='running';$c.Mounts+=@(@{Destination='/var/lib/postgresql/data';Type='tmpfs';RW=$true},@{Destination='/var/run/postgresql';Type='tmpfs';RW=$true},@{Destination='/tmp';Type='tmpfs';RW=$true})
  $c.HostConfig.NetworkMode='bridge';$failed=$false;try{Assert-NativeCompanyPostgresIsolation $c $name $image $archive}catch{$failed=$true};if(-not $failed){throw 'NETWORKED_COMPANY_RESTORE_ACCEPTED'}
  `);
 });
@@ -292,6 +329,11 @@ test('API source validator accepts only exact stopped owned container and data b
  $repoRoot='D:\\owned';$p=@{api_container_id=('a'*64)};$release=@{image=('sha256:'+('b'*64));data='D:\\owned\\data\\runtime'}
  $c=[pscustomobject]@{Id=$p.api_container_id;Name='/riverchat-api-1';Image=$release.image;State=@{Running=$false;Restarting=$false;Paused=$false;Status='exited'};Config=@{Labels=@{'com.docker.compose.project'='riverchat';'com.docker.compose.service'='api';'com.docker.compose.project.config_files'='D:/owned/infrastructure/runtime/compose.yaml'}};Mounts=@(@{Destination='/app/data';Type='bind';Source=$release.data;RW=$true})}
  Assert-NativeApi $c $p $release
+ $c.Config.Labels['com.docker.compose.project.config_files']='D:/owned/infrastructure/runtime/compose.yaml,D:/owned/infrastructure/runtime/voice-compose.yaml';Assert-NativeApi $c $p $release
+ foreach($paths in @('D:/owned/infrastructure/runtime/voice-compose.yaml,D:/owned/infrastructure/runtime/compose.yaml','D:/owned/infrastructure/runtime/compose.yaml,D:/foreign/voice-compose.yaml')){
+  $c.Config.Labels['com.docker.compose.project.config_files']=$paths;$failed=$false;try{Assert-NativeApi $c $p $release}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_API_OWNERSHIP'){throw};$failed=$true};if(-not $failed){throw 'FOREIGN_COMPOSE_ACCEPTED'}
+ }
+ $c.Config.Labels['com.docker.compose.project.config_files']='D:/owned/infrastructure/runtime/compose.yaml'
  $c.State.Running=$true;$failed=$false;try{Assert-NativeApi $c $p $release}catch{$failed=$true};if(-not $failed){throw 'LIVE_API_ACCEPTED'};$c.State.Running=$false
  $c.Config.Labels['com.docker.compose.project']='foreign';$failed=$false;try{Assert-NativeApi $c $p $release}catch{$failed=$true};if(-not $failed){throw 'FOREIGN_API_ACCEPTED'}
  `);
@@ -311,8 +353,11 @@ test('JSON duplicate and case-colliding keys fail; real UTC JSON clock is not sh
 test('actual isolated guard rejects network, privileged, bind, tmpfs, command, volume and ownership drift', () => {
   ps(`
  $name='riverchat-wa-verify-offline';$image='sha256:'+('b'*64);$root='D:\\private\\archive'
- $c=[pscustomobject]@{Id=('a'*64);Name=('/'+$name);Image=$image;Config=@{User='1000:1000';Entrypoint=@('node');Labels=@{'riverchat.whatsapp-verification'=$name}};HostConfig=@{NetworkMode='none';RestartPolicy=@{Name='no'};Privileged=$false;ReadonlyRootfs=$true;Memory=2147483648;PidsLimit=64;NanoCpus=1000000000;CapDrop=@('ALL');SecurityOpt=@('no-new-privileges');PortBindings=[pscustomobject]@{};Mounts=@(@{Type='bind';Target='/backup';ReadOnly=$true;Source=$root});Tmpfs=[pscustomobject]@{'/app/data'='rw,nosuid,noexec,size=1073741824,uid=1000,gid=1000,mode=0700'}};Mounts=@(@{Destination='/backup';Type='bind';RW=$false},@{Destination='/app/data';Type='tmpfs';RW=$true})}
+ $c=[pscustomobject]@{Id=('a'*64);Name=('/'+$name);Image=$image;State=@{Status='running'};Config=@{User='1000:1000';Entrypoint=@('node');Labels=@{'riverchat.whatsapp-verification'=$name}};HostConfig=@{NetworkMode='none';RestartPolicy=@{Name='no'};Privileged=$false;ReadonlyRootfs=$true;Memory=2147483648;PidsLimit=64;NanoCpus=1000000000;CapDrop=@('ALL');SecurityOpt=@('no-new-privileges');PortBindings=[pscustomobject]@{};Mounts=@(@{Type='bind';Target='/backup';ReadOnly=$true;Source=$root});Tmpfs=[pscustomobject]@{'/app/data'='rw,nosuid,noexec,size=1073741824,uid=1000,gid=1000,mode=0700'}};Mounts=@(@{Destination='/backup';Type='bind';Source=$root;RW=$false},@{Destination='/app/data';Type='tmpfs';RW=$true})}
  Assert-NativeIsolation $c $name $image $root
+ $c.State.Status='created';$c.Mounts=@($c.Mounts[0]);Assert-NativeIsolation $c $name $image $root
+ $c.State.Status='running';Assert-NativeIsolation $c $name $image $root
+ $c.State.Status='running';$c.Mounts+=@{Destination='/app/data';Type='tmpfs';RW=$true}
  foreach($key in @('NetworkMode','Privileged','ReadonlyRootfs','Memory','PidsLimit','CapDrop','SecurityOpt','Tmpfs')){
   $old=$c.HostConfig[$key];$c.HostConfig[$key]=if($key -ceq 'Privileged'){$true}elseif($key -ceq 'ReadonlyRootfs'){$false}else{'foreign'}
   $failed=$false;try{Assert-NativeIsolation $c $name $image $root}catch{$failed=$true};if(-not $failed){throw 'ISOLATION_DRIFT_ACCEPTED'};$c.HostConfig[$key]=$old
@@ -334,11 +379,13 @@ test('timed out actual client and child are gone and no success is returned', (t
 test('check modes cannot reach write, create, restore or publication functions', () => {
   ps(`
  function Read-NativePinnedJson {return [pscustomobject]@{release_sha256='hash';image_id='image';postgres_container_id='pg';node_path='node';max_entries=1;max_bytes=1;established_utc='2026-01-01T00:00:00Z'}}
- function Assert-NativePlan {};function Read-NativeRelease {return @{image='image';data='data'}};function Assert-NativeFence {};function Get-NativeLogical {return @{}}
+ function Assert-NativePlan {};function Read-NativeRelease {return @{image='image';data='data'}};function Assert-NativeFence {};function Get-NativeLogical {return @{}};function Get-NativeHardlinkInventory {return @{sha256=('a'*64);count=0}}
  function Get-NativeSnapshot {return [pscustomobject]@{accounts=@()}}
  function Invoke-NativeWorker {return @{success=$true;stores=@();uploads=@()}}
  function New-Item {throw 'CHECK_WRITE'};function Set-PrivateBackupDirectory {throw 'CHECK_ACL_WRITE'};function Write-NativeJson {throw 'CHECK_PUBLICATION'}
- $r=Invoke-NativeBackup 'private-plan' 'hash';if($r.backup_executed -or -not $r.success){throw 'CHECK_WRONG_RESULT'}
+ $r=Invoke-NativeBackup 'private-plan' 'hash';if($r.backup_executed -or -not $r.success -or
+   $r.known_writer_scan_passed -ne $true -or $r.operator_fence_attested -ne $true -or
+   $r.writer_fence_verified -ne $false){throw 'CHECK_WRONG_RESULT'}
  `);
 });
 test('DB verifier timeout cleanup requires exact token identity and existing isolation guard before rm', () => {
@@ -358,7 +405,7 @@ test('reviewed CUA bootstrap requires exact workspace argv and source pins', () 
   ps(`
  $bootstrap='980f3f13e69297d356ae138401fa8a17fac7e47a2bdd49910d98ce97fc5f2540'
  $kernelHash='e8c0a6195aaaa2de21ad80cf1e22bcba5b1ee4721f1f143fce76c5e24d3458ec'
- $workerHash='791eb9b2a6f98b4c722a770ba34f991977eb4f879df4aa1a578e2d5ae3b3002b'
+ $workerHash='a518a0d1cdeced0022737998e221dfc29b5c948d0be01e516ed4baa83534777c'
  $a=@('node.exe','--eval','reviewed inline bootstrap','--experimental-vm-modules','C:\\offline\\kernel.js','--session-id',('a'*32),'--working-dir',$repoRoot)
  if(-not (Test-NativeCuaBootstrap $a $kernelHash $bootstrap)){throw 'KERNEL_REJECTED'}
  $w=@('node.exe','--eval','reviewed inline bootstrap','C:\\offline\\trusted-worker.js',$repoRoot)
@@ -374,7 +421,7 @@ test('reviewed CUA bootstrap requires exact workspace argv and source pins', () 
 });
 test('CUA provenance rejects wrong executable, supervisor, extra argv and source drift', () => {
   ps(`
- $runtime=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenAI/Codex/runtimes/cua_node/3dd31cfff853001c/bin'
+ $runtime=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenAI/Codex/runtimes/cua_node/a9ba6825a525118c/bin'
  $node=Join-Path $runtime 'node.exe';$serverEntry=Join-Path $runtime 'node_modules/@oai/cua-repl/bin/cua-repl.mjs'
  $p=[pscustomobject]@{ExecutablePath=$node;CommandLine='kernel';ParentProcessId=2}
  $parent=[pscustomobject]@{ProcessId=2;Name='node_repl.exe';ExecutablePath=(Join-Path $runtime 'node_repl.exe');ParentProcessId=3}

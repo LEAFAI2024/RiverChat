@@ -238,6 +238,20 @@ test('hardlinks, unknown stores and limits fail closed', (t) => {
   fs.mkdirSync(path.join(f.sourceDir, 'whatsapp', 'foreign'));
   assert.throws(() => worker.checkContent(f.sourceDir, f.snapshot), /UNREGISTERED_STORE/);
 });
+test('reviewed source hardlinks copy independently but archived hardlinks remain forbidden', (t) => {
+  const f = fixture(t);
+  const sourceMedia = path.join(f.sourceDir, 'whatsapp', f.id, 'media.bin');
+  fs.linkSync(sourceMedia, path.join(path.dirname(f.sourceDir), 'external-alias'));
+  assert.equal(worker.run({ ...f, mode: 'inspect-source', source: f.sourceDir }).success, true);
+  const copied = worker.run({ ...f, mode: 'copy', source: f.sourceDir, destination: f.archive });
+  const archivedMedia = path.join(f.archive, 'whatsapp', f.id, 'media.bin');
+  assert.equal(fs.statSync(sourceMedia).nlink, 2);
+  assert.equal(fs.statSync(archivedMedia).nlink, 1);
+  assert.equal(worker.run({ ...f, ...copied, mode: 'restore', source: f.archive, destination: f.restored }).success, true);
+  fs.linkSync(archivedMedia, path.join(path.dirname(f.sourceDir), 'archive-alias'));
+  assert.throws(() => worker.tree(f.archive, f), /TREE_UNSAFE/);
+  assert.throws(() => worker.run({ ...f, mode: 'inspect', source: f.archive }), /TREE_UNSAFE/);
+});
 test('raw WAL and shm bytes are preserved; only a disposable copy is opened for integrity', (t) => {
   const f = fixture(t),
     database = new DatabaseSync(path.join(f.sourceDir, 'whatsapp', f.id, 'wacli.db'));
@@ -365,6 +379,7 @@ test('actual native orchestration creates a private fresh complete run and reado
  $planPath=Join-Path $privateRoot 'plan.json';Write-NativeJson $planPath $plan;$pin=(Get-FileHash $planPath).Hash.ToLowerInvariant()
  function Read-NativeRelease {return @{image=('sha256:'+('f'*64));data='${f.sourceDir.replaceAll("'", "''")}'}}
  function Assert-NativeFence {}
+ function Get-NativeHardlinkInventory {return @{sha256=('a'*64);count=0}}
  function Get-NativeSnapshot {$s=Get-Content -Raw -LiteralPath '${snapshotFile}'|ConvertFrom-Json;$s.PSObject.Properties.Remove('captured_at');return $s}
  $originalWorker=\${function:Invoke-NativeWorker};$script:sourceWriteRejected=$false
  function Invoke-NativeWorker {param($Plan,$Request)

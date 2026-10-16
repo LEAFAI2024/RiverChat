@@ -2585,6 +2585,66 @@ describe('Conversation Operations', () => {
   });
 
   describe('getConvosByCursor pagination', () => {
+    describe('LEAF history constraints in real MongoDB', () => {
+      const insertHistory = async () => {
+        const ids = [uuidv4(), uuidv4(), uuidv4(), uuidv4()];
+        await Conversation.collection.insertMany(
+          ids.map((conversationId, index) => ({
+            conversationId,
+            user: 'user123',
+            title: `History ${index}`,
+            endpoint: EModelEndpoint.openAI,
+            expiredAt: null,
+            createdAt: new Date(2026, 0, index + 1),
+            updatedAt: new Date(2026, 0, index + 1),
+          })),
+        );
+        return ids;
+      };
+
+      it('applies authorized IDs before the limit and builds a cursor only from permitted rows', async () => {
+        const ids = await insertHistory();
+        const first = await getConvosByCursor('user123', {
+          allowedConversationIds: [ids[0], ids[2]],
+          limit: 1,
+        });
+        expect(first.conversations.map((row) => row.conversationId)).toEqual([ids[2]]);
+        expect(first.nextCursor).not.toBeNull();
+        const second = await getConvosByCursor('user123', {
+          allowedConversationIds: [ids[0], ids[2]],
+          limit: 1,
+          cursor: first.nextCursor,
+        });
+        expect(second.conversations.map((row) => row.conversationId)).toEqual([ids[0]]);
+        expect(second.nextCursor).toBeNull();
+      });
+
+      it('treats an explicit empty allow set as no rows and leaves non-LEAF queries unchanged', async () => {
+        await insertHistory();
+        expect(await getConvosByCursor('user123', { allowedConversationIds: [] })).toEqual({
+          conversations: [],
+          nextCursor: null,
+        });
+        expect((await getConvosByCursor('user123')).conversations).toHaveLength(4);
+      });
+
+      it('intersects search IDs with Group scope before pagination and preserves native ownership', async () => {
+        const ids = await insertHistory();
+        const hits = ids.map((conversationId) => ({ conversationId }));
+        const first = await getConvosQueried('user123', hits, null, 1, [ids[0], ids[2]]);
+        expect(first.conversations.map((row) => row.conversationId)).toEqual([ids[2]]);
+        const second = await getConvosQueried('user123', hits, first.nextCursor, 1, [
+          ids[0],
+          ids[2],
+        ]);
+        expect(second.conversations.map((row) => row.conversationId)).toEqual([ids[0]]);
+        expect((await getConvosQueried('user123', hits, null, 25, [])).conversations).toEqual([]);
+        expect((await getConvosQueried('other-user', hits, null, 25, ids)).conversations).toEqual(
+          [],
+        );
+      });
+    });
+
     /**
      * Helper to create conversations with specific timestamps
      * Uses collection.insertOne to bypass Mongoose timestamps entirely

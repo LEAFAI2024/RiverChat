@@ -208,6 +208,26 @@ describe('useQueryParams', () => {
   };
 
   // Test cases remain the same
+  it('does not fill or auto-submit URL prompts until the composer is enabled', () => {
+    const textAreaRef = { current: document.createElement('textarea') };
+    const methods = (useChatFormContext as jest.Mock).mock.results[0]?.value;
+    (useQueryClient as jest.Mock).mockReturnValue({
+      getQueryData: () => ({ modelSpecs: { list: [] } }),
+    });
+    setUrlParams({ q: 'hello', submit: 'true' });
+    const { rerender } = renderHook(({ enabled }) => useQueryParams({ textAreaRef, enabled }), {
+      initialProps: { enabled: false },
+    });
+    const form = methods ?? (useChatFormContext as jest.Mock).mock.results.at(-1)?.value;
+    const submit = (useSubmitMessage as jest.Mock).mock.results.at(-1)?.value.submitMessage;
+    act(() => jest.advanceTimersByTime(6000));
+    expect(form.setValue).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    rerender({ enabled: true });
+    act(() => jest.advanceTimersByTime(100));
+    expect(form.setValue).toHaveBeenCalledWith('text', 'hello', { shouldValidate: true });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
   it('should process query parameters on initial render', () => {
     // Setup
     const mockSetValue = jest.fn();

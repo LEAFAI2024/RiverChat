@@ -1,11 +1,13 @@
 import { createElement } from 'react';
-import { MessageSquare, Info } from 'lucide-react';
+import { MessageSquare, Info, Plug } from 'lucide-react';
 import { SettingsTabValues } from 'librechat-data-provider';
 import { GearIcon, DataIcon, UserIcon, SpeechIcon } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 
 export type SettingsTab =
+  | 'voiceEngine'
+  | 'connections'
   | SettingsTabValues.GENERAL
   | SettingsTabValues.CHAT
   | SettingsTabValues.SPEECH
@@ -15,10 +17,13 @@ export type SettingsTab =
   | SettingsTabValues.ABOUT;
 
 export type SectionId =
+  | 'voiceEngine'
+  | 'whatsapp'
   | 'appearance'
   | 'layout'
   | 'accessibility'
   | 'admin'
+  | 'leafAccess'
   | 'sending'
   | 'commands'
   | 'messages'
@@ -47,6 +52,7 @@ export interface SettingsContextValue {
   hasMultiConvo: boolean;
   hasPrompts: boolean;
   isLocalProvider: boolean;
+  isLeafProvider: boolean;
   twoFactorEnabled: boolean;
   allowAccountDeletion: boolean;
   aboutEnabled: boolean;
@@ -93,6 +99,12 @@ function createLangfuseIcon(className: string): ReactNode {
 
 export const TABS: TabMeta[] = [
   {
+    id: 'voiceEngine',
+    labelKey: 'com_ui_voice_engine',
+    icon: createElement(SpeechIcon, { className: 'icon-sm' }),
+    sections: [{ id: 'voiceEngine', labelKey: 'com_ui_voice_engine' }],
+  },
+  {
     id: SettingsTabValues.GENERAL,
     labelKey: 'com_nav_setting_general',
     icon: createElement(GearIcon),
@@ -101,6 +113,7 @@ export const TABS: TabMeta[] = [
       { id: 'layout', labelKey: 'com_ui_settings_section_layout' },
       { id: 'accessibility', labelKey: 'com_ui_settings_section_accessibility' },
       { id: 'admin', labelKey: 'com_ui_settings_section_admin' },
+      { id: 'leafAccess', labelKey: 'com_ui_settings_section_leaf_access' },
     ],
   },
   {
@@ -123,6 +136,13 @@ export const TABS: TabMeta[] = [
       { id: 'stt', labelKey: 'com_ui_settings_section_stt' },
       { id: 'tts', labelKey: 'com_ui_settings_section_tts' },
     ],
+  },
+  {
+    id: 'connections',
+    labelKey: 'com_ui_settings_tab_connections',
+    icon: createElement(Plug, { className: 'icon-sm', 'aria-hidden': true }),
+    sections: [{ id: 'whatsapp', labelKey: 'com_ui_whatsapp_title' }],
+    show: (ctx) => ctx.isLeafProvider,
   },
   {
     id: SettingsTabValues.LANGFUSE,

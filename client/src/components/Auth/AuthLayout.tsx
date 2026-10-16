@@ -60,14 +60,14 @@ function AuthLayout({
   };
 
   return (
-    <div className="relative flex min-h-screen flex-col bg-surface-primary">
+    <div className="relative flex min-h-screen flex-col bg-surface-primary-alt">
       <Banner />
       <BlinkAnimation active={isFetching}>
-        <div className="mt-6 h-10 w-full bg-cover">
+        <div className="mt-8 flex w-full justify-center px-6">
           <img
-            src="assets/logo.svg"
-            className="h-full w-full object-contain"
-            alt={localize('com_ui_logo', { 0: startupConfig?.appTitle ?? 'LibreChat' })}
+            src="/assets/leaf-logo.png"
+            className="h-auto w-[172px] object-contain"
+            alt={localize('com_ui_logo', { 0: 'LEAF' })}
           />
         </div>
       </BlinkAnimation>
@@ -76,12 +76,11 @@ function AuthLayout({
         <ThemeSelector />
       </div>
 
-      <main className="flex flex-grow items-center justify-center">
-        <div className="w-authPageWidth overflow-hidden bg-surface-primary px-6 py-4 sm:max-w-md sm:rounded-lg">
+      <main className="flex flex-grow items-center justify-center px-4 py-8">
+        <div className="w-full max-w-md overflow-hidden rounded-theme-surface border border-border-light bg-surface-primary px-6 py-8 sm:px-8">
           {!hasStartupConfigError && !isFetching && header && (
             <h1
-              className="mb-4 text-center text-3xl font-semibold text-text-primary"
-              style={{ userSelect: 'none' }}
+              className="mb-5 select-none text-center text-3xl font-semibold text-text-primary"
             >
               {header}
             </h1>

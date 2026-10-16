@@ -11,7 +11,12 @@ import {
 } from '~/utils/approval';
 import { useGetMessagesByConvoId } from '~/data-provider';
 import { useOptionalChatFormContext } from '~/Providers';
-import { getAskAnswerDraftId } from '~/utils';
+import { getAskAnswerDraftId, clearAllDrafts } from '~/utils';
+import {
+  captureNativeComposerLease,
+  captureComposerPublication,
+} from '~/data-provider/Leaf/native-composer';
+import type { ComposerLease } from '~/data-provider/Leaf/composer';
 import store from '~/store';
 
 /** Dismissed action ids — recoil so every consumer reacts. */
@@ -225,11 +230,20 @@ export default function useAskAnswerMode(conversationId?: string | null) {
       const submittedConversationId = conversationId;
       const submittedActionId = liveAsk.actionId;
       const submittedComposerText = formContext?.getValues('text') ?? '';
+      const ownedDraftId = getAskAnswerDraftId(submittedActionId);
+      let lease: ComposerLease | undefined;
+      try {
+        lease = captureNativeComposerLease(ownedDraftId);
+      } catch {
+        /* A card-only answer does not imply that an answer composer exists. */
+      }
+      const ownsPublication = captureComposerPublication(lease);
       submitAskAnswer(liveAsk.actionId, values.join(', '), {
         onSuccess: () => {
           const currentScope = currentScopeRef.current;
           if (
             !mountedRef.current ||
+            !ownsPublication() ||
             currentScope.conversationId !== submittedConversationId ||
             currentScope.actionId !== submittedActionId
           ) {
@@ -237,6 +251,7 @@ export default function useAskAnswerMode(conversationId?: string | null) {
           }
           setSelected(null);
           setChecked([]);
+          if (lease) clearAllDrafts(ownedDraftId, lease);
           if (
             (consumedComposerText || (wasActive && saveDrafts)) &&
             currentScope.formContext?.getValues('text') === submittedComposerText

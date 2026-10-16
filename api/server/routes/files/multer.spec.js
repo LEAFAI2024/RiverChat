@@ -265,6 +265,18 @@ describe('Multer Configuration', () => {
       expect(typeof multerInstance.single).toBe('function');
     });
 
+    it('should accept audio for account-scoped WhatsApp transcription only', () => {
+      const { mergeFileConfig } = require('librechat-data-provider');
+      const fileFilter = createFileFilter(mergeFileConfig());
+      mockReq.originalUrl = '/api/files/speech/whatsapp/21a1f592-6d7e-4e86-a2b9-f21efea08d43/stt';
+      const audioFile = { ...mockFile, originalname: 'voice.ogg', mimetype: 'audio/ogg' };
+      const cb = jest.fn();
+
+      fileFilter(mockReq, audioFile, cb);
+
+      expect(cb).toHaveBeenCalledWith(null, true);
+    });
+
     it('should reject unsupported file types using real config', async () => {
       // Mock defaultFileConfig for this specific test
       const originalCheckType = require('librechat-data-provider').fileConfig.checkType;

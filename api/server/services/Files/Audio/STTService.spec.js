@@ -1,16 +1,139 @@
 // Mock all external dependencies so we can test getFileExtensionFromMime in isolation
 jest.mock('axios');
-jest.mock('form-data');
 jest.mock('https-proxy-agent');
 jest.mock('@librechat/data-schemas', () => ({ logger: { warn: jest.fn(), error: jest.fn() } }));
-jest.mock('@librechat/api', () => ({ genAzureEndpoint: jest.fn(), logAxiosError: jest.fn() }));
+jest.mock('@librechat/api', () => ({
+  genAzureEndpoint: jest.fn(),
+  logAxiosError: jest.fn(),
+  resolveConfigSecret: jest.fn((reference) => reference),
+  applyAxiosProxyConfig: jest.fn(),
+  applySSRFSafeAgentIfDirect: jest.fn(),
+}));
 jest.mock('librechat-data-provider', () => ({
   extractEnvVariable: jest.fn(),
-  STTProviders: {},
+  STTProviders: { OPENAI: 'openai', AZURE_OPENAI: 'azureOpenAI', ELEVENLABS: 'elevenlabs' },
 }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 const { STTService, getFileExtensionFromMime, MIME_TO_EXTENSION_MAP } = require('./STTService');
+const axios = require('axios');
+const { Readable } = require('stream');
+const {
+  resolveConfigSecret,
+  applySSRFSafeAgentIfDirect,
+  logAxiosError,
+} = require('@librechat/api');
+
+describe('ElevenLabs batch STT contract', () => {
+  const schema = { apiKey: 'test-only-secret-reference', model: 'scribe_v2' };
+  const audioFile = {
+    originalname: 'LEAF-test.wav',
+    mimetype: 'audio/wav',
+    size: 4,
+  };
+  const request = { audioBuffer: Buffer.from([1, 2, 3, 4]), audioFile, language: 'zh-TW' };
+
+  beforeEach(() => {
+    axios.post.mockReset();
+    resolveConfigSecret.mockImplementation((reference) => reference);
+  });
+
+  it('uses explicit provider, real multipart file/model_id and xi-api-key, not Bearer/model', async () => {
+    const service = new STTService();
+    expect(service.providerStrategies.elevenlabs).toEqual(expect.any(Function));
+    const audio = Readable.from(request.audioBuffer);
+    const [url, form, headers] = service.elevenLabsProvider(schema, audio, audioFile, 'zh-TW');
+    expect(url).toBe('https://api.elevenlabs.io/v1/speech-to-text');
+    expect(headers['xi-api-key']).toBe(schema.apiKey);
+    expect(headers.Authorization).toBeUndefined();
+    expect(headers['content-type']).toContain('multipart/form-data; boundary=');
+    const chunks = [];
+    const bytes = new Promise((resolve, reject) => {
+      form.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+      form.on('end', () => resolve(Buffer.concat(chunks)));
+      form.on('error', reject);
+    });
+    form.resume();
+    const multipart = (await bytes).toString('utf8');
+    expect(multipart).toContain('name="file"; filename="LEAF-test.wav"');
+    expect(multipart).toContain('name="model_id"');
+    expect(multipart).toContain('scribe_v2');
+    expect(multipart).toContain('name="language_code"');
+    expect(multipart).toContain('zh');
+    expect(multipart).not.toContain('name="model"');
+    expect(multipart).not.toContain(schema.apiKey);
+  });
+
+  it('returns only actual trimmed provider text and preserves transport guard', async () => {
+    axios.post.mockResolvedValue({ status: 200, data: { text: ' LEAF 功能驗收測試。 ' } });
+    const service = new STTService();
+    await expect(service.sttRequest('elevenlabs', schema, request)).resolves.toBe(
+      'LEAF 功能驗收測試。',
+    );
+    expect(applySSRFSafeAgentIfDirect).toHaveBeenCalledWith(
+      expect.any(Object),
+      'https://api.elevenlabs.io/v1/speech-to-text',
+      undefined,
+    );
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, null, '', '   ', 42])(
+    'rejects invalid text %p, never returns success',
+    async (text) => {
+      axios.post.mockResolvedValue({ status: 200, data: { text } });
+      await expect(new STTService().sttRequest('elevenlabs', schema, request)).rejects.toThrow();
+      expect(axios.post).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('rejects asynchronous/non-200 response', async () => {
+    axios.post.mockResolvedValue({ status: 202, data: { text: 'not completed' } });
+    await expect(new STTService().sttRequest('elevenlabs', schema, request)).rejects.toThrow();
+  });
+
+  it('does not pass provider secret/header/audio/response through error logging or thrown error', async () => {
+    const privateError = Object.assign(new Error('secret audio payload'), {
+      config: { headers: { 'xi-api-key': schema.apiKey }, data: 'private audio' },
+      response: { status: 401, data: { private: 'private transcript' } },
+    });
+    axios.post.mockRejectedValue(privateError);
+    const result = await new STTService()
+      .sttRequest('elevenlabs', schema, request)
+      .catch((error) => error);
+    expect(result).toBeInstanceOf(Error);
+    expect(result.message).toBe('ElevenLabs STT request failed');
+    expect(result.config).toBeUndefined();
+    expect(result.response).toBeUndefined();
+    expect(logAxiosError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { apiKey: '', model: 'scribe_v2' },
+    { apiKey: '   ', model: 'scribe_v2' },
+    { model: 'scribe_v2' },
+    { apiKey: 'test-only', model: '' },
+    { apiKey: 'test-only', model: '   ' },
+    { apiKey: 'test-only' },
+  ])('rejects missing mandatory configuration before provider request: %p', async (invalid) => {
+    await expect(new STTService().sttRequest('elevenlabs', invalid, request)).rejects.toThrow();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unresolved secret reference before request', async () => {
+    resolveConfigSecret.mockReturnValue(undefined);
+    await expect(new STTService().sttRequest('elevenlabs', schema, request)).rejects.toThrow();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('rejects a retained unresolved environment placeholder instead of using it as a key', async () => {
+    resolveConfigSecret.mockReturnValue('${ELEVENLABS_STT_API_KEY}');
+    await expect(new STTService().sttRequest('elevenlabs', schema, request)).rejects.toThrow(
+      'API key could not be resolved',
+    );
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+});
 
 describe('getFileExtensionFromMime', () => {
   it('should normalize audio/x-m4a to m4a', () => {

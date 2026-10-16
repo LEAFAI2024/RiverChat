@@ -16,7 +16,9 @@ services:
       context: .
       dockerfile: otel/langfuse-fanout/Dockerfile
     image: librechat-langfuse-fanout:local
-    restart: always
+    restart: "no"
+    mem_limit: 512m
+    cpus: "0.5"
     depends_on:
       - langfuse-fanout-otel
       - langfuse-fanout-redis
@@ -42,7 +44,9 @@ services:
 
   langfuse-fanout-redis:
     image: redis:7.4-alpine
-    restart: always
+    restart: "no"
+    mem_limit: 256m
+    cpus: "0.25"
     expose:
       - '6379'
     networks:
@@ -50,7 +54,9 @@ services:
 
   langfuse-fanout-otel:
     image: otel/opentelemetry-collector-contrib:0.143.0
-    restart: always
+    restart: "no"
+    mem_limit: 512m
+    cpus: "0.5"
     command: ['--config=/etc/otelcol/otelcol.yaml']
     env_file:
       - .env

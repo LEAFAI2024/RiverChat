@@ -168,7 +168,7 @@ function cleanTurboCache() {
   console.log('');
   console.green('─'.repeat(45));
   console.green(`  Done (${elapsed}s)`);
-  console.green('  Start the app with:  npm run backend');
+  console.green('  Local build only. Formal deployment requires a verified immutable image and release update; startup: npm run start:deployed');
   console.green('─'.repeat(45));
 })().catch((err) => {
   console.red(`\nError: ${err.message}`);

@@ -99,6 +99,8 @@ function createTailwindColors() {
     'surface-tertiary-alt': cssVar('--surface-tertiary-alt'),
     'surface-dialog': cssVar('--surface-dialog'),
     'surface-overlay': cssVar('--surface-overlay'),
+    'surface-action': cssVar('--surface-action'),
+    'surface-action-hover': cssVar('--surface-action-hover'),
     'surface-submit': cssVar('--surface-submit'),
     'surface-submit-hover': cssVar('--surface-submit-hover'),
     'surface-destructive': cssVar('--surface-destructive'),

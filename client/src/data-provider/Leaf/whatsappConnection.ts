@@ -6,6 +6,7 @@ import type {
   WhatsAppConnectionCreateInput,
   WhatsAppConnectionCreateResponse,
   WhatsAppConnectionResponse,
+  WhatsAppConnectionState,
 } from 'librechat-data-provider';
 import type { LeafSessionLifetime } from './session';
 import { isLeafSessionCurrent, subscribeLeafSession } from './session';
@@ -69,7 +70,7 @@ export function useWhatsAppOwnerScope(userId: string, accountId?: string) {
 
 export function useWhatsAppFeatures(userId: string) {
   const scope = useWhatsAppOwnerScope(userId);
-  const query = useQuery(
+  const query = useQuery<z.infer<typeof featuresSchema>, Error>(
     [...scope.key, 'features'],
     async () => {
       scope.check();
@@ -90,7 +91,7 @@ export function useWhatsAppConnection(userId: string, accountId: string, enabled
     [userId, generation, accountId],
   );
   const readable = scope.active && !!accountId && enabled;
-  const query = useQuery(
+  const query = useQuery<WhatsAppConnectionState, Error>(
     queryKey,
     async ({ signal }) => {
       const check = () => {

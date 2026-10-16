@@ -1,8 +1,29 @@
 # Native runtime consolidation
 
-Status: **implementation in progress; not the active deployment**.
+Status: **native Compose is active; full acceptance is still in progress**.
 Do not start this stack alongside the existing Windows API/WhatsApp writer.
-The root launcher still uses acceptance artifacts. It has not been retired.
+The root `start-leaf-chat.ps1` delegates to
+`scripts/start-native-runtime.ps1`. Local startup is manual only; the Windows
+`LEAF Local Chat Startup` logon task is disabled. `-InstallStartupTask` and
+`-FromStartupTask` are blocked by the helper while this policy is active. Start
+on demand with `./start-leaf-chat.ps1`; use `-CheckOnly` for read-only checks.
+The native API, browser gateway and administration panel have passed runtime
+readiness and paired-page checks. This does not establish
+complete browser, messaging, cold-boot or security acceptance.
+
+All formal runtime containers use Docker restart policy `no`. The five service
+definitions do not currently set per-service memory or CPU limits; the running
+containers inspected on 2026-10-15 report `HostConfig.Memory=0` and
+`HostConfig.NanoCpus=0`. Startup records the current Docker memory, CPU count,
+and Windows free memory. It rejects unavailable readings, but does not use the
+unverified legacy thresholds of 8320 MiB, 7 CPUs, and 10368 MiB as an admission
+gate. Those values were not approved allocations and were not container caps.
+The previous
+`RUNTIME_BUDGET projectMemoryMiB=8320 projectCpus=6.25` output was misleading:
+6.25 was not used by the former gate, and neither value was applied to containers.
+Per-service limits remain pending measured peaks and an approved allocation.
+Optional local Compose stacks are not started by the formal launcher. AWS
+deployment restart policy is managed separately.
 
 ## Target contract
 
@@ -19,15 +40,24 @@ old RAG pgvector database. Do not point LEAF at that database.
 
 ## Build
 
-Build from the repository root with the normal Dockerfile and npm lockfile:
+Build from the repository root with the normal Dockerfile and npm lockfile.
+Set the explicit local-build admission for this one invocation; the build helper
+refuses overlapping calls and does not retry a failed build:
 
 ```powershell
-docker build --build-arg NODE_MAX_OLD_SPACE_SIZE=4096 -t riverchat:native .
+$env:LIBRECHAT_LOCAL_BUILD_APPROVED = '1'
+$env:LIBRECHAT_LOCAL_IMAGE = 'riverchat:native'
+& 'C:\Program Files\Git\bin\bash.exe' utils/docker/docker-build.sh
+$buildExit = $LASTEXITCODE
+Remove-Item Env:\LIBRECHAT_LOCAL_BUILD_APPROVED, Env:\LIBRECHAT_LOCAL_IMAGE
+if ($buildExit -ne 0) { throw "Local Docker build failed (exit $buildExit)." }
 node --test infrastructure/runtime/compose.test.cjs
 ```
 
-Run only one memory-intensive build at a time. Record the resulting image ID
-and source revision. The release configuration must use the immutable image
+The Dockerfile already defaults `NODE_MAX_OLD_SPACE_SIZE` to 4096 MiB. If the
+build fails, investigate the failure before retrying; do not start another
+build in parallel. Record the resulting image ID and source revision. The
+release configuration must use the immutable image
 digest, not the mutable build tag. Build the administration image from its
 documented pinned upstream revision and patch; its permissions contract must
 be tested against the same API before activation.
@@ -67,12 +97,50 @@ MCP configuration, provider credentials and WhatsApp bindings/settings.
 Do not generate replacement keys during consolidation. Do not require test
 user lists or read another project's `.env` at service startup.
 
-`scripts/prepare-native-runtime.ps1 -CheckOnly` currently verifies preserved
-credential sources in memory without publishing files or rotating keys. It is
-an incomplete migration preparation tool, not the startup path. Publication
-is blocked until source ACLs, atomic publication and WhatsApp relocation are
-verified. Multiple bindings must be processed individually; no Windows store
-path may be treated as migrated merely by substituting a Linux path.
+Real-time voice is configured by an authorized administrator on the 3050
+`/voice` page. The Engine URL and service key are submitted to the API and
+stored server-side in LEAF PostgreSQL; the key is encrypted at rest with the
+existing credential key and is never returned to the browser. The API reads
+the latest saved configuration for each request, so changing it does not require
+an API restart. A saved key does not grant voice access: global and exact
+LEAF Group ID switches must both be enabled. There is no company-level switch.
+The page's connection test reports actual Engine capabilities or a failure;
+it is not a live microphone or media-session acceptance test.
+
+For the local Engine test entry, the startup wrapper includes
+`voice-compose.yaml` when the trusted public CA path is present in the formal
+release configuration. This is one-time infrastructure wiring, not the
+administrator's Engine key-entry mechanism. The overlay adds
+only the API container to the external `leaf-voice-control` Docker network and
+mounts the public CA from `RIVERCHAT_VOICE_CA_FILE` in the protected
+`private/release.env` at `/opt/voice-control/ca.crt`, read-only. Node uses that
+file through `NODE_EXTRA_CA_CERTS`; TLS verification remains enabled. The
+matching local base URL is `https://leaf-voice-control:8443/`. The CA file
+must be the public `ca.crt` only, not the TLS private key or its directory.
+Startup fails if the selected overlay, CA file or external network is absent.
+When this local voice overlay is selected, normal RiverChat startup also verifies
+the existing `leaf-voice-control-proxy` container belongs to the voice-control
+Compose project, has no published ports, and is attached to that network. It
+starts the stopped container only after a clean exit, then checks from the API
+container that the TLS proxy reaches the Engine endpoint before reporting
+`RUNTIME_READY`. A missing, foreign, crashed or unreachable proxy fails startup
+instead of claiming voice is ready. `-CheckOnly` does not start the proxy.
+The proxy remains Engine-owned; this does not build, configure or restart the
+Engine backend, worker, LiveKit or Kokoro.
+This local test endpoint is not an AWS/public deployment address. Engine Test
+environment activation and service-key issuance still require an authorized
+operator in the Engine's own administration UI. Do not enter an unissued key
+or enable RiverChat voice before that step.
+
+`scripts/prepare-native-runtime.ps1 -CheckOnly` verifies preserved credential
+sources in memory without publishing files or rotating keys. The implemented
+publication mode requires `-RelocationManifestPath` and
+`-RelocationManifestSha256`, validates relocation targets and private output
+ACLs, and publishes `private/api.env` and `private/librechat.yaml` without
+overwriting existing files. Its reported readiness scope is private API/YAML
+publication only; it does not attest source ownership/ACLs, publish
+`release.env`, migrate database rows, or start services. Multiple bindings are
+processed individually; substituting a Linux path alone is not relocation proof.
 
 The published Access Right MCP currently uses HTTP at `/api/mcp`. Preflight
 accepts its existing client's HTTP/HTTPS contract, without changing the source
@@ -119,8 +187,8 @@ not the chat origin (local 33090). The gateway permits the native default
 7. Validate and start the sole stack:
 
    ```powershell
-   docker compose --env-file infrastructure/runtime/private/release.env -f infrastructure/runtime/compose.yaml config --quiet
-   docker compose --env-file infrastructure/runtime/private/release.env -f infrastructure/runtime/compose.yaml up -d --wait --wait-timeout 180
+   ./start-leaf-chat.ps1 -CheckOnly
+   ./start-leaf-chat.ps1
    ```
 
 8. Test visible login/reload, both chat histories after refresh, Task/Subtask/
@@ -128,15 +196,29 @@ not the chat origin (local 33090). The gateway permits the native default
    Contacts, administration access/revocation and WhatsApp continuity. Verify
    denial returns 403 rather than a login loop. Then stop/start and repeat.
    Health checks alone do not satisfy acceptance.
-9. Only after acceptance, replace the root/default deployment callers with this
-   single contract and physically remove executable acceptance launchers and
-   resolver chains. Archive sanitized evidence, not live code or credentials.
+9. The root caller replacement is implemented. After acceptance, verify all
+   remaining default deployment callers use this contract and physically remove
+   executable acceptance launchers and resolver chains. Archive sanitized
+   evidence, not live code or credentials.
    Search scheduled tasks, package scripts and documentation for old callers.
    Commit the reviewed integrated source without runtime data or secrets.
 
 For an AWS deployment, replace loopback publishing with the approved TLS/load
 balancer ingress, set the exact public origin and secure cookies, and provision
 verified deployment storage. Local Compose parsing is not AWS acceptance.
+
+The helper's `-CheckOnly` performs read-only preflight, quiet Compose validation,
+local image/existing external-volume checks and running-container/port ownership
+checks. For storage, it checks inside the running API when available; after a cold
+stop it uses a short-lived nonroot, network-disabled container from the pinned
+API image to inspect the same mounted directories without applying ownership
+changes. The isolated check container is removed before the command returns.
+It refuses foreign or duplicate database-volume mounts. Normal startup
+uses `up --no-build --pull never --wait`, then checks the frontend/API pair and
+administration `/health` before reporting ready. Logs use the configured formal
+log directory. `-Stop` uses Compose stop and preserves volumes. Automatic task
+installation is blocked under the manual-start policy. Do not invoke Compose
+directly to bypass these checks.
 
 ## Current verification and remaining work
 
@@ -181,20 +263,83 @@ critical. These require dependency/reachability review; no automatic force
 upgrade or vulnerability-free claim was made. PWA precache emitted icon warnings
 before post-build icon copy; offline icon behavior has not been accepted.
 
-Private configuration migration, data restore proof,
-WhatsApp platform/path migration, permission/browser acceptance, stop/start,
-old-launcher removal and final integration commit are **not completed**.
-No live service or database was switched by preparing this contract.
+The inventory/build results above are historical evidence, not a refreshed
+maintenance baseline. Private publication and database migration tooling are
+implemented; their presence does not establish completed production migration.
+Main API activation, permission/browser acceptance, stop/start acceptance,
+remaining old-launcher removal and final integration completion still require
+parent cutover evidence. This documentation update does not start or switch any
+service or database.
 
-## Code Integrity Compliance Report
+## October 9 native startup verification
+
+The formal root startup completed with `RUNTIME_READY` using API image
+`sha256:87d5a9d1ea5814b4d3b5354d4f110bea2817e5f9378126c8f980b6f661d84177`.
+The API is healthy and the 33080/33090 HTML pairing check passed. The existing
+browser session survived reload; this is not full authentication acceptance.
+
+`scripts/update-runtime-image.ps1` changes only the immutable API image value
+in the protected release file, retaining an exact private backup. Supply the
+current release file SHA256 explicitly and run `-CheckOnly` before applying.
+Startup initializes only the verified upload/log directory roots, then verifies
+their permissions as UID 1000 before Compose starts. It does not recursively
+rewrite existing files or change database contents.
+
+Storage verification initially failed because Docker omitted the optional
+`Config.Volumes` property. StrictMode-safe inspection and empty cleanup-output
+handling were repaired and the live initialization and startup both passed.
+
+Remaining acceptance items include A/B conversation navigation (the browser
+title changes but the URL/content can remain on A), credential compatibility,
+all-page functional testing, cold boot, old-launcher retirement and integration
+commit. Credential keys match the original runtime, but all four stored marker
+fingerprints already disagreed before cutover. Do not rotate keys or overwrite
+the marker without proving compatibility with existing encrypted data.
+
+### Current verification integrity report
+
+- Skill: code-integrity-no-fabrication.
+- Task/files: formal image updater and tests; storage/startup helpers and tests;
+  Dockerfile plugin-directory isolation and this runbook.
+- Fabrication risk: service pairing, live startup and partial browser checks are
+  reported separately; full QC and 500ms performance acceptance are not claimed.
+- Hidden fallback: no substitute database, mutable image or foreign env source.
+- Silent errors: storage failures expose bounded phase/type/line diagnostics,
+  without printing private settings; failure prevents Compose activation.
+- Cosmetic reframing: deployment success is not all-page acceptance.
+- Required fields/source evidence: exact image identity, protected release hash,
+  original credential comparisons and owned storage mounts verified.
+- Fail closed: image/config/ownership mismatch stops the workflow.
+- Physical deletion: only owned ephemeral storage containers/fixtures removed;
+  old launchers and preserved database volumes have not been deleted.
+- Inspection/search: root/helper, Compose, image, storage and conversation
+  navigation paths inspected; historical marker mismatch verified independently.
+- Tests: 30 runtime contract/preflight/pair/relocation checks passed; the refreshed
+  updater/storage/startup suite passed 52 checks with one opt-in container test
+  skipped in the default run. The storage author separately ran the opt-in check.
+  Live storage/startup passed again after timeout and readiness repairs.
+- Blocking issues: conversation navigation acceptance remains unresolved.
+- Remaining risks: credential compatibility, cold boot, broad functional QC,
+  dependency findings, old entrypoint retirement and integration commit.
+- Release decision: native deployment operational; overall QC incomplete.
+
+Independent QC identified a storage subprocess timeout leak, lack of bounded
+Docker readiness waiting, and incorrect readiness failure phases. The helpers
+now terminate and await the timed-out client process tree, retain an unverified
+outcome on timeout, wait within a 60-second budget for Docker without launching
+it, and report separate storage/Compose/pair/admin phases. These changes passed
+offline regressions and the formal live startup. Actual reboot remains untested
+and the scheduled startup task remains disabled during acceptance.
+
+## Historical preparation Code Integrity Compliance Report
 
 - Skill: code-integrity-no-fabrication; governance and test-plan checks.
 - Task Summary: native build and complete target Compose contract preparation.
 - Files Changed: Dockerfile, .dockerignore, .gitignore; runtime compose, nginx,
   contract tests and this runbook; native-runtime-consolidation OpenSpec files.
 - Fabrication Risk Removed: no invented account, permission or migration data.
-- Hidden Fallback Removed: no resolver fallback in the new contract. Active old
-  startup is not yet removed; missing settings/volumes fail instead of creating
+- Hidden Fallback Removed: no resolver fallback in the new root/helper contract;
+  missing settings/volumes fail instead of creating
   replacement application data.
 - Silent Error Handling Removed: frontend build failure now stops the Docker
   layer; health-check exceptions return failure exit status.
@@ -213,7 +358,8 @@ No live service or database was switched by preparing this contract.
   database inventory obtained read-only by the scoped reviewer.
 - Search Evidence: temp, historical ports, host bridge and catch patterns searched
   in infrastructure/runtime; only test assertions and fail-status health handling
-  remain. Old active root launcher dependencies remain outside that contract.
+  remain. The root no longer references acceptance artifacts or resolver chains;
+  repository-wide old caller retirement is still a separate acceptance item.
 - Tests Added/Updated: eight contract tests; secret-free Compose parsing; complete
   native image build and isolated ordinary-package/frontend smoke check passed.
 - Blocking Issues: private config/data/WA migration, restore and live/restart

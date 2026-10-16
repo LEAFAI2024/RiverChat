@@ -1,6 +1,7 @@
 import { formatDistanceToNow } from 'date-fns';
 
 import type { TranslationKeys } from '~/hooks';
+import { formatDisplayDate } from '~/utils/date';
 
 export const EXPIRY_NEVER = 'never';
 export const DEFAULT_EXPIRY = '30';
@@ -32,7 +33,7 @@ export function formatDate(dateStr: string): string {
   if (isNaN(date.getTime())) {
     return '';
   }
-  return date.toLocaleDateString(undefined, {
+  return formatDisplayDate(date, {
     year: 'numeric',
     month: 'short',
     day: 'numeric',

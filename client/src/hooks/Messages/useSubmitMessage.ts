@@ -28,6 +28,7 @@ export default function useSubmitMessage() {
       overrideRecoverySteerId?: string;
       overrideExpectedPredecessorCreatedAt?: number;
       overrideQueuedMessageOrigin?: unknown;
+      submittedUserMessageId?: string;
     }) => {
       if (!data) {
         return console.warn('No data provided to submitMessage');
@@ -44,8 +45,8 @@ export default function useSubmitMessage() {
       const submitted = ask(
         {
           text: data.text,
-          ...(data.overrideRecoverySteerId != null && {
-            overrideUserMessageId: data.overrideRecoverySteerId,
+          ...((data.overrideRecoverySteerId ?? data.submittedUserMessageId) != null && {
+            overrideUserMessageId: data.overrideRecoverySteerId ?? data.submittedUserMessageId,
           }),
         },
         {
@@ -65,6 +66,7 @@ export default function useSubmitMessage() {
         return false;
       }
       methods.reset();
+      return data.submittedUserMessageId;
     },
     [ask, methods, addedConvo, setMessages, getMessages, getLatestMessage],
   );

@@ -7,6 +7,7 @@ import { useOptionalMessagesOperations } from '~/Providers';
 import { useLocalize, useExpandCollapse } from '~/hooks';
 import UIResourceCarousel from './UIResourceCarousel';
 import { OutputRenderer } from './ToolOutput';
+import WorkSelectionResults from '../../Selection/Results';
 import { handleUIAction, cn } from '~/utils';
 
 function isSimpleObject(obj: unknown): obj is Record<string, string | number | boolean | null> {
@@ -96,10 +97,12 @@ export default function ToolCallInfo({
   input,
   output,
   attachments,
+  toolName,
 }: {
   input: string;
   output?: string | null;
   attachments?: TAttachment[];
+  toolName?: string;
 }) {
   const localize = useLocalize();
   const { ask } = useOptionalMessagesOperations();
@@ -132,6 +135,7 @@ export default function ToolCallInfo({
   return (
     <div className="w-full px-3 py-3.5">
       {output && <OutputRenderer text={output} />}
+      {toolName && <WorkSelectionResults name={toolName} output={output} />}
       {output && hasParams && <div className="my-2 border-t border-border-light" />}
       {hasParams && (
         <>

@@ -26,7 +26,7 @@ export default {
     '\\.manual\\.spec\\.[jt]sx?$',
   ],
   coverageReporters: ['text', 'cobertura'],
-  testResultsProcessor: 'jest-junit',
+  testResultsProcessor: '<rootDir>/../../config/junit.cjs',
   transform: {
     '\\.[jt]sx?$': [
       'babel-jest',

@@ -152,3 +152,4 @@ describe('message mutation policy for durable subagent threads', () => {
     expect(db.updateMessage).not.toHaveBeenCalled();
   });
 });
+jest.mock('~/server/services/leaf', () => require('../__test-utils__/leaf-history-local'));

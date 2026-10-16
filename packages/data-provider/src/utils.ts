@@ -54,8 +54,8 @@ export function extractEnvVariable(value: string) {
   const regex = /\${([^}]+)}/g;
   let result = trimmed;
 
-  const matches = [];
-  let match;
+  const matches: { fullMatch: string; varName: string; index: number }[] = [];
+  let match: RegExpExecArray | null;
   while ((match = regex.exec(trimmed)) !== null) {
     matches.push({
       fullMatch: match[0],

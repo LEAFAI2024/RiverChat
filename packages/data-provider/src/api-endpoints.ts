@@ -19,6 +19,9 @@ if (BASE_URL && BASE_URL.endsWith('/')) {
   BASE_URL = BASE_URL.slice(0, -1);
 }
 
+export const todos = (): string => `${BASE_URL}/api/todos`;
+export const notebook = (): string => `${BASE_URL}/api/notebook`;
+
 export const apiBaseUrl = () => BASE_URL;
 
 // Testing this buildQuery function
@@ -164,6 +167,51 @@ export const models = () => `${BASE_URL}/api/models`;
 export const tokenizer = () => `${BASE_URL}/api/tokenizer`;
 
 export const login = () => `${BASE_URL}/api/auth/login`;
+export const leafLogin = () => `${BASE_URL}/api/auth/leaf/login`;
+export const leafContext = () => `${BASE_URL}/api/auth/leaf/context`;
+export const leafRoom = () => `${BASE_URL}/api/auth/leaf/room`;
+export const leafRefresh = () => `${BASE_URL}/api/auth/leaf/sync`;
+export const leafDrafts = () => `${BASE_URL}/api/auth/leaf/drafts`;
+export const leafWorkTasks = (
+  groupId: string,
+  query: string,
+  limit: number,
+  offset: number,
+  status?: string,
+) =>
+  `${BASE_URL}/api/auth/leaf/work/tasks?groupId=${encodeURIComponent(groupId)}&query=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}${status ? `&status=${encodeURIComponent(status)}` : ''}`;
+export const leafWorkTask = (groupId: string, taskId: number) =>
+  `${BASE_URL}/api/auth/leaf/work/tasks/${encodeURIComponent(groupId)}/${encodeURIComponent(String(taskId))}`;
+export const leafTaskConversations = (groupId: string, taskId: number, limit = 25, offset = 0) =>
+  `${BASE_URL}/api/auth/leaf/work/tasks/${encodeURIComponent(groupId)}/${encodeURIComponent(String(taskId))}/conversations?limit=${limit}&offset=${offset}`;
+export const leafWorkCapture = () => `${BASE_URL}/api/auth/leaf/work/capture`;
+export const workOrders = (groupId: string) =>
+  `${BASE_URL}/api/auth/leaf/work-orders/${encodeURIComponent(groupId)}`;
+export const workOrderDetail = (groupId: string, id: number) =>
+  `${workOrders(groupId)}/${encodeURIComponent(String(id))}`;
+export const workOrderCategories = (groupId: string) => `${workOrders(groupId)}/categories`;
+export const workOrderUsers = (groupId: string) => `${workOrders(groupId)}/users`;
+export const workOrderAssignees = (groupId: string, id: number) =>
+  `${workOrderDetail(groupId, id)}/assignees`;
+export const leafWorkAttempts = (groupId: string, limit?: number) =>
+  `${BASE_URL}/api/auth/leaf/work/attempts?groupId=${encodeURIComponent(groupId)}${limit !== undefined ? `&limit=${limit}` : ''}`;
+export const leafWorkOrderReferences = (
+  groupId: string,
+  workOrderId: number,
+  offset = 0,
+  limit = 25,
+) =>
+  `${BASE_URL}/api/auth/leaf/work/orders/${encodeURIComponent(groupId)}/${encodeURIComponent(String(workOrderId))}/references?limit=${limit}&offset=${offset}`;
+export const leafWorkOrder = (groupId: string, workOrderId: number, offset = 0, limit = 25) =>
+  `${BASE_URL}/api/auth/leaf/work/orders/${encodeURIComponent(groupId)}/${encodeURIComponent(String(workOrderId))}?limit=${limit}&offset=${offset}`;
+export const leafRelatedWork = (conversationId: string) =>
+  `${BASE_URL}/api/auth/leaf/work/conversations/${encodeURIComponent(conversationId)}/related`;
+export const leafWorkLinks = (conversationId: string) =>
+  `${BASE_URL}/api/auth/leaf/work/conversations/${encodeURIComponent(conversationId)}/links`;
+export const leafWorkLink = (conversationId: string, groupId: string, taskId: number) =>
+  `${leafWorkLinks(conversationId)}/${encodeURIComponent(groupId)}/${encodeURIComponent(String(taskId))}`;
+export const leafConversationRoom = (id: string) =>
+  `${BASE_URL}/api/auth/leaf/conversation/${encodeURIComponent(id)}`;
 
 export const logout = () => `${BASE_URL}/api/auth/logout`;
 

@@ -50,10 +50,30 @@ import ApiKeys from '../SettingsTabs/ApiKeys';
 import MemoryToggle from './MemoryToggle';
 import { TTSEndpoints } from '~/common';
 import store from '~/store';
+import LeafAccessStatus from './LeafAccessStatus';
+import Connections from './Connections';
+import VoiceSettings from '~/voice/Settings';
 
 const { GENERAL, CHAT, SPEECH, DATA, ACCOUNT, ABOUT } = SettingsTabValues;
 
 export const registry: SettingEntry[] = [
+  {
+    id: 'voiceEngine',
+    tab: 'voiceEngine',
+    section: 'voiceEngine',
+    labelKey: 'com_ui_voice_engine',
+    keywords: ['voice', 'engine', 'natural', 'speech'],
+    Component: VoiceSettings,
+  },
+  {
+    id: 'personalWhatsAppConnection',
+    tab: 'connections',
+    section: 'whatsapp',
+    labelKey: 'com_ui_whatsapp_title',
+    keywords: ['whatsapp', 'connection', 'qr', 'pairing', 'account', 'messages'],
+    show: (ctx) => ctx.isLeafProvider,
+    Component: Connections,
+  },
   // General · Appearance
   {
     id: 'theme',
@@ -150,6 +170,15 @@ export const registry: SettingEntry[] = [
     keywords: ['admin', 'panel', 'dashboard'],
     Component: AdminPanel,
     show: (ctx) => ctx.adminPanelURL !== '',
+  },
+  {
+    id: 'leafAccessStatus',
+    tab: GENERAL,
+    section: 'leafAccess',
+    labelKey: 'com_ui_leaf_settings_title',
+    keywords: ['leaf', 'group', 'access', 'sync', 'drafts'],
+    show: (ctx) => ctx.isLeafProvider,
+    Component: LeafAccessStatus,
   },
 
   // Chat · Sending

@@ -31,6 +31,7 @@ COPY --chown=node:node packages/data-provider/package.json ./packages/data-provi
 COPY --chown=node:node packages/data-schemas/package.json ./packages/data-schemas/package.json
 COPY --chown=node:node packages/api/package.json ./packages/api/package.json
 COPY --chown=node:node packages/client/package.json ./packages/client/package.json
+COPY --chown=node:node vendor/voice ./vendor/voice
 
 RUN \
     # Allow mounting of these files, which have no default
@@ -64,11 +65,21 @@ RUN chown node:node /app/api /app/client /app/packages \
     /app/packages/data-provider /app/packages/data-schemas
 USER node
 
+ARG VITE_LEAF_ENGLISH_ONLY=false
+ENV VITE_LEAF_ENGLISH_ONLY=${VITE_LEAF_ENGLISH_ONLY}
+
 RUN set -eu; \
     # React client build with configurable memory
     NODE_OPTIONS="--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE}" npm run frontend; \
     npm prune --production; \
     npm cache clean --force
+
+# Preserve the original LEAF deployment's explicit empty-plugin policy.
+USER root
+RUN mkdir -p /opt/riverchat/plugins-empty && chown node:node /opt/riverchat/plugins-empty
+USER node
+ENV DEPLOYMENT_PLUGINS_DIR=/opt/riverchat/plugins-empty
+ENV DEPLOYMENT_PLUGIN_DATA_DIR=/app/data/plugins-empty
 
 # Optional build metadata surfaced in Settings -> About for support triage.
 # Declared here (after the heavy install/build steps) so that commit/date

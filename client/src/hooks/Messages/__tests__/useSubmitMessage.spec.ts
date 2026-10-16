@@ -74,7 +74,7 @@ describe('useSubmitMessage', () => {
 
     const { result } = renderHook(() => useSubmitMessage());
 
-    let submitted: false | void = undefined;
+    let submitted: false | string | void = undefined;
     act(() => {
       submitted = result.current.submitMessage({ text: 'dictated follow-up' });
     });
@@ -149,6 +149,23 @@ describe('useSubmitMessage', () => {
         overrideClientRequestId: 'attempt-uuid',
         overrideRecoverySteerId: 'source-steer',
       }),
+    );
+  });
+
+  it('returns the exact supplied user-message ID only when ask accepts the submission', () => {
+    const { result } = renderHook(() => useSubmitMessage());
+    ask.mockReturnValue(false);
+    expect(
+      result.current.submitMessage({ text: 'draft', submittedUserMessageId: 'user-row-1' }),
+    ).toBe(false);
+    expect(reset).not.toHaveBeenCalled();
+    ask.mockReturnValue(undefined);
+    expect(
+      result.current.submitMessage({ text: 'draft', submittedUserMessageId: 'user-row-2' }),
+    ).toBe('user-row-2');
+    expect(ask).toHaveBeenLastCalledWith(
+      { text: 'draft', overrideUserMessageId: 'user-row-2' },
+      expect.any(Object),
     );
   });
 });

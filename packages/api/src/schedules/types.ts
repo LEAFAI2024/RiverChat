@@ -5,6 +5,7 @@ import type {
   AgentTriggerDeliveryFailure,
 } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { TScheduleCadence } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions, AgentTriggerEnvelope } from '../agents/triggers';
 import type { SlotClaimResult } from './capacity';
 
@@ -137,6 +138,14 @@ export const SCHEDULE_FILE_HOLD: { renewMs: number; maxLifetimeMs: number } = {
   maxLifetimeMs: 90 * 24 * 60 * 60 * 1000,
 };
 
+/** A 31st-day monthly rule can wait 61 days across a missing-date month.
+ * Keep the existing shorter hold for non-monthly rules and the same lifetime cap. */
+export function scheduleFileHold(cadence?: TScheduleCadence): typeof SCHEDULE_FILE_HOLD {
+  return cadence?.frequency === 'monthly'
+    ? { ...SCHEDULE_FILE_HOLD, renewMs: 63 * 24 * 60 * 60 * 1000 }
+    : SCHEDULE_FILE_HOLD;
+}
+
 export interface ScheduleFileRef {
   file_id: string;
   filepath?: string;
@@ -163,7 +172,11 @@ export interface ScheduleEngineDeps {
   /** Whether the owning user's current role still grants SCHEDULES access. */
   hasScheduleAccess: (user: ScheduleUserContext) => Promise<boolean>;
   /** Re-resolves stored file_ids to attachment payloads; missing files are simply absent. */
-  resolveFiles: (fileIds: string[], user: ScheduleUserContext) => Promise<ScheduleFileRef[]>;
+  resolveFiles: (
+    fileIds: string[],
+    user: ScheduleUserContext,
+    cadence?: TScheduleCadence,
+  ) => Promise<ScheduleFileRef[]>;
   /** Persists a trusted trigger delivery before this occurrence releases its claim. */
   enqueueTrigger: (
     envelope: AgentTriggerEnvelope,

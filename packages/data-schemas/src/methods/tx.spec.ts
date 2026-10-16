@@ -464,6 +464,19 @@ describe('getMultiplier', () => {
     );
   });
 
+  it('uses documented gpt-6-luna text and cache rates', () => {
+    expect(getValueKey('gpt-6-luna')).toBe('gpt-6-luna');
+    expect(getMultiplier({ model: 'gpt-6-luna', tokenType: 'prompt' })).toBe(0.1);
+    expect(getMultiplier({ model: 'gpt-6-luna', tokenType: 'completion' })).toBe(0.5);
+    expect(getCacheMultiplier({ model: 'gpt-6-luna', cacheType: 'write' })).toBe(0.125);
+    expect(getCacheMultiplier({ model: 'gpt-6-luna', cacheType: 'read' })).toBe(0.01);
+    expect(premiumTokenValues['gpt-6-luna']).toEqual({
+      threshold: 272000,
+      prompt: 0.2,
+      completion: 0.75,
+    });
+  });
+
   it('should bill gpt-5.6 cache writes at the documented 1.25x input surcharge', () => {
     for (const model of ['gpt-5.6', 'gpt-5.6-terra', 'gpt-5.6-luna']) {
       expect(cacheTokenValues[model].write).toBeCloseTo(tokenValues[model].prompt * 1.25);

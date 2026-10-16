@@ -70,7 +70,10 @@ configureMessageFilterRegexValidator();
 const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = process.env ?? {};
 
 /** Allow PORT=0 to be used for automatic free port assignment */
-const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
+const port = PORT === undefined ? 33080 : Number(PORT);
+if (PORT === '' || !Number.isInteger(port) || port < 0 || port > 65535) {
+  throw new Error('INVALID_API_PORT');
+}
 const host = HOST || 'localhost';
 const trusted_proxy = Number(TRUST_PROXY) || 1;
 

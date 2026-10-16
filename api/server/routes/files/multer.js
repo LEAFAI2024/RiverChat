@@ -63,7 +63,10 @@ const createFileFilter = (customFileConfig) => {
 
     const mimeType = normalizeUploadMimeType(file);
 
-    if (req.originalUrl.endsWith('/speech/stt') && mimeType.startsWith('audio/')) {
+    if (
+      /\/speech\/(?:stt|whatsapp\/[^/]+\/stt)\/?(?:\?.*)?$/.test(req.originalUrl) &&
+      mimeType.startsWith('audio/')
+    ) {
       return cb(null, true);
     }
 

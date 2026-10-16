@@ -1,22 +1,21 @@
 import debounce from 'lodash/debounce';
 import { Constants, LocalStorageKeys } from 'librechat-data-provider';
-
-export type PendingTextAttachmentDraft = {
-  text: string;
-  selectionStart: number;
-  selectionEnd?: number;
-  replacedText?: string;
-  sequence?: number;
-  /** True when TEXT_DRAFT was written after the selection was already removed. */
-  replacedApplied?: boolean;
-  anchorBefore?: string;
-  anchorAfter?: string;
-};
-
-export type FilesDraft = {
-  fileIds: string[];
-  pendingPastes: Record<string, PendingTextAttachmentDraft>;
-};
+import type {
+  PendingTextAttachmentDraft,
+  FilesDraft,
+} from '../../../packages/data-provider/src/leaf-composer';
+import type { ComposerLease } from '~/data-provider/Leaf/composer';
+import {
+  captureNativeComposerLease,
+  isNativeLeafComposer,
+  nativeComposer,
+  readNativeComposer,
+  writeNativeComposer,
+} from '~/data-provider/Leaf/native-composer';
+export type {
+  PendingTextAttachmentDraft,
+  FilesDraft,
+} from '../../../packages/data-provider/src/leaf-composer';
 
 type StoredPendingTextAttachmentDraft = {
   encodedText: string;
@@ -267,13 +266,34 @@ const removeLocalStorageItem = (key: string): void => {
   }
 };
 
-export const clearDraft = debounce((id?: string | null) => {
+const delayedClearDraft = debounce((id?: string | null, lease?: ComposerLease) => {
+  if (lease || isNativeLeafComposer()) {
+    if (lease && nativeComposer.isCurrent(lease))
+      writeNativeComposer(id ?? '', { text: '' }, lease, true);
+    return;
+  }
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${id ?? ''}`);
 }, 2500);
+export const clearDraft = Object.assign(
+  (id?: string | null, lease?: ComposerLease) => {
+    delayedClearDraft(id, lease ?? captureNativeComposerLease(id ?? ''));
+  },
+  { cancel: delayedClearDraft.cancel, flush: delayedClearDraft.flush },
+);
 
 /** Synchronously removes both text and file drafts for a conversation (or NEW_CONVO fallback) */
-export const clearAllDrafts = (conversationId?: string | null) => {
+export const clearAllDrafts = (conversationId?: string | null, lease?: ComposerLease) => {
   const key = conversationId || Constants.NEW_CONVO;
+  if (lease || isNativeLeafComposer()) {
+    if (!lease || nativeComposer.isCurrent(lease))
+      writeNativeComposer(
+        key,
+        { text: '', files: { fileIds: [], pendingPastes: {} } },
+        lease,
+        true,
+      );
+    return;
+  }
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`);
   removeLocalStorageItem(`${LocalStorageKeys.FILES_DRAFT}${key}`);
 };
@@ -282,7 +302,7 @@ export const clearAllDrafts = (conversationId?: string | null) => {
 export const clearComposerDrafts = (
   index = 0,
   conversationId?: string | null,
-  options?: { includeNewChatDraft?: boolean },
+  options?: { includeNewChatDraft?: boolean; leases?: Map<string, ComposerLease> },
 ): void => {
   const originatedFromNewChat =
     options?.includeNewChatDraft ??
@@ -301,7 +321,8 @@ export const clearComposerDrafts = (
     }
   }
   for (const key of keys) {
-    clearAllDrafts(key);
+    if (options?.leases && !options.leases.has(key)) continue;
+    clearAllDrafts(key, options?.leases?.get(key));
   }
 };
 
@@ -335,7 +356,8 @@ export const decodeBase64 = (base64String: string): string => {
   }
 };
 
-export const getFilesDraft = (id: string): FilesDraft => {
+export const getFilesDraft = (id: string, lease?: ComposerLease): FilesDraft => {
+  if (lease || isNativeLeafComposer()) return readNativeComposer(id, lease).files;
   const storedValue = getLocalStorageItem(`${LocalStorageKeys.FILES_DRAFT}${id}`);
   if (!storedValue) {
     return { fileIds: [], pendingPastes: {} };
@@ -382,7 +404,11 @@ export const getFilesDraft = (id: string): FilesDraft => {
   }
 };
 
-export const setFilesDraft = (id: string, draft: FilesDraft): void => {
+export const setFilesDraft = (id: string, draft: FilesDraft, lease?: ComposerLease): void => {
+  if (lease || isNativeLeafComposer()) {
+    if (!lease || nativeComposer.isCurrent(lease)) writeNativeComposer(id, { files: draft }, lease);
+    return;
+  }
   const key = `${LocalStorageKeys.FILES_DRAFT}${id}`;
   const pendingPasteEntries = Object.entries(draft.pendingPastes);
   if (draft.fileIds.length === 0 && pendingPasteEntries.length === 0) {
@@ -430,6 +456,7 @@ export const setFilesDraft = (id: string, draft: FilesDraft): void => {
 
 /** Moves a text draft between keys, reporting whether there was one to move. */
 export const migrateTextDraft = (fromId: string, toId: string): boolean => {
+  if (isNativeLeafComposer()) throw new Error('LEAF_COMPOSER_ATOMIC_MOVE_REQUIRED');
   const key = `${LocalStorageKeys.TEXT_DRAFT}${fromId}`;
   const draftText = getLocalStorageItem(key);
   removeLocalStorageItem(key);
@@ -448,6 +475,7 @@ export const migrateTextDraft = (fromId: string, toId: string): boolean => {
  * it can still recover from the key that kept it.
  */
 export const migrateFilesDraft = (fromId: string, toId: string): string => {
+  if (isNativeLeafComposer()) throw new Error('LEAF_COMPOSER_ATOMIC_MOVE_REQUIRED');
   const key = `${LocalStorageKeys.FILES_DRAFT}${fromId}`;
   const record = getLocalStorageItem(key);
   if (!record) {
@@ -476,6 +504,7 @@ export const setPendingTextAttachmentDraft = ({
   replacedApplied,
   anchorBefore,
   anchorAfter,
+  lease,
 }: {
   id: string;
   fileId: string;
@@ -486,59 +515,79 @@ export const setPendingTextAttachmentDraft = ({
   replacedApplied?: boolean;
   anchorBefore?: string;
   anchorAfter?: string;
+  lease?: ComposerLease;
 }): void => {
-  const draft = getFilesDraft(id);
+  if (lease && !nativeComposer.isCurrent(lease)) return;
+  const draft = getFilesDraft(id, lease);
   const existing = draft.pendingPastes[fileId];
   const sequence =
     existing?.sequence ??
     Math.max(0, ...Object.values(draft.pendingPastes).map((paste) => paste.sequence ?? 0)) + 1;
-  setFilesDraft(id, {
-    fileIds: draft.fileIds.includes(fileId) ? draft.fileIds : [...draft.fileIds, fileId],
-    pendingPastes: {
-      ...draft.pendingPastes,
-      [fileId]: {
-        text,
-        selectionStart,
-        sequence,
-        ...(selectionEnd != null ? { selectionEnd } : {}),
-        ...(replacedText ? { replacedText } : {}),
-        ...(replacedApplied ? { replacedApplied: true } : {}),
-        ...(anchorBefore != null ? { anchorBefore } : {}),
-        ...(anchorAfter != null ? { anchorAfter } : {}),
+  setFilesDraft(
+    id,
+    {
+      fileIds: draft.fileIds.includes(fileId) ? draft.fileIds : [...draft.fileIds, fileId],
+      pendingPastes: {
+        ...draft.pendingPastes,
+        [fileId]: {
+          text,
+          selectionStart,
+          sequence,
+          ...(selectionEnd != null ? { selectionEnd } : {}),
+          ...(replacedText ? { replacedText } : {}),
+          ...(replacedApplied ? { replacedApplied: true } : {}),
+          ...(anchorBefore != null ? { anchorBefore } : {}),
+          ...(anchorAfter != null ? { anchorAfter } : {}),
+        },
       },
     },
-  });
+    lease,
+  );
 };
 
 export const removePendingTextAttachmentDraft = ({
   id,
   fileId,
   removeFile = false,
+  lease,
 }: {
   id: string;
   fileId: string;
   removeFile?: boolean;
+  lease?: ComposerLease;
 }): void => {
-  const draft = getFilesDraft(id);
+  if (lease && !nativeComposer.isCurrent(lease)) return;
+  const draft = getFilesDraft(id, lease);
   const pendingPastes = { ...draft.pendingPastes };
   delete pendingPastes[fileId];
-  setFilesDraft(id, {
-    fileIds: removeFile
-      ? draft.fileIds.filter((draftFileId) => draftFileId !== fileId)
-      : draft.fileIds,
-    pendingPastes,
-  });
+  setFilesDraft(
+    id,
+    {
+      fileIds: removeFile
+        ? draft.fileIds.filter((draftFileId) => draftFileId !== fileId)
+        : draft.fileIds,
+      pendingPastes,
+    },
+    lease,
+  );
 };
 
 export const setDraft = ({
   id,
   value,
   persistExact = false,
+  lease,
 }: {
   id: string;
   value?: string;
   persistExact?: boolean;
+  lease?: ComposerLease;
 }) => {
+  if (lease || isNativeLeafComposer()) {
+    if (!lease || nativeComposer.isCurrent(lease))
+      writeNativeComposer(id, { text: value ?? '' }, lease);
+    return;
+  }
   const shouldPersist = persistExact
     ? value != null && value.length > 0
     : value && value.length > 1;
@@ -549,8 +598,12 @@ export const setDraft = ({
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${id}`);
 };
 
-export const getDraft = (id?: string): string | null =>
-  decodeBase64((getLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${id ?? ''}`) ?? '') || '');
+export const getDraft = (id?: string, lease?: ComposerLease): string | null => {
+  if (lease || isNativeLeafComposer()) return readNativeComposer(id ?? '', lease).text;
+  return decodeBase64(
+    (getLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${id ?? ''}`) ?? '') || '',
+  );
+};
 
 /**
  * Draft-key prefix for a live `ask_user_question` answer phase. While the

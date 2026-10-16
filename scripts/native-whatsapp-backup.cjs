@@ -40,12 +40,13 @@ function safeRoot(root) {
     if (p === path.dirname(p)) break;
   }
 }
-function tree(root, limits) {
+function tree(root, limits, allowSourceHardlinks = false) {
   safeRoot(root);
   const rows = [], queue = ['']; let bytes = 0;
   while (queue.length) {
     const relative = queue.pop(), file = path.join(root, relative), stat = fs.lstatSync(file);
-    if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) || (stat.isFile() && stat.nlink !== 1)) fail('TREE_UNSAFE');
+    if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile()) ||
+      (stat.isFile() && stat.nlink !== 1 && !(allowSourceHardlinks && stat.nlink === 2))) fail('TREE_UNSAFE');
     if (rows.length >= limits.max_entries) fail('ENTRY_LIMIT');
     if (stat.isDirectory()) {
       rows.push({path:relative.split(path.sep).join('/'),type:'directory'});
@@ -61,14 +62,18 @@ function tree(root, limits) {
 function equal(a,b,code) { if (JSON.stringify(a) !== JSON.stringify(b)) fail(code); }
 function validateSnapshot(s) {
   if (!s || s.database !== 'leaf_app_g1b2_v2_20260929' || s.role !== 'leaf_test' || !/^\d+$/.test(s.system_identifier) || s.advisory_locks !== 0 || s.other_sessions !== 0 || !Number.isFinite(Date.parse(s.captured_at))) fail('DB_FENCE_INVALID');
-  if (s.company_table_set_version !== COMPANY_TABLE_SET_VERSION || !s.company_tables || typeof s.company_tables !== 'object' || Array.isArray(s.company_tables)) fail('COMPANY_TABLE_SET_INVALID');
+  if (![0, COMPANY_TABLE_SET_VERSION].includes(s.company_table_set_version) || !s.company_tables || typeof s.company_tables !== 'object' || Array.isArray(s.company_tables)) fail('COMPANY_TABLE_SET_INVALID');
   const companyTables = Object.keys(s.company_tables);
+  if (s.company_table_set_version === 0) {
+    if (companyTables.length !== 0) fail('COMPANY_TABLE_SET_INVALID');
+  } else {
   if (companyTables.length !== COMPANY_TABLES.length || COMPANY_TABLES.some(table => !Object.hasOwn(s.company_tables, table))) fail('COMPANY_TABLE_SET_INVALID');
   for (const table of COMPANY_TABLES) {
     const snapshot = s.company_tables[table];
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || Object.keys(snapshot).length !== 2 ||
       !Number.isSafeInteger(snapshot.row_count) || snapshot.row_count < 0 || snapshot.row_count > 100000 ||
       typeof snapshot.row_fingerprint !== 'string' || !/^[a-f0-9]{32}$/.test(snapshot.row_fingerprint)) fail('COMPANY_TABLE_SNAPSHOT_INVALID');
+  }
   }
   for (const table of ['accounts','connections','manual_sends','uploads'])
     if (!Array.isArray(s[table]) || s[table].length > 10000) fail('SNAPSHOT_INVALID');
@@ -94,13 +99,13 @@ function validateSnapshot(s) {
   }
   return s;
 }
-function copyTree(source,destination,limits) {
-  const before=tree(source,limits);
+function copyTree(source,destination,limits,allowSourceHardlinks = false) {
+  const before=tree(source,limits,allowSourceHardlinks);
   if (fs.existsSync(destination)) fail('DESTINATION_EXISTS');
   safeRoot(path.dirname(destination));
   fs.cpSync(source,destination,{recursive:true,errorOnExist:true,force:false,dereference:false});
   equal(tree(destination,limits),before,'COPY_MISMATCH');
-  equal(tree(source,limits),before,'SOURCE_CHANGED');
+  equal(tree(source,limits,allowSourceHardlinks),before,'SOURCE_CHANGED');
   return before;
 }
 function mapped(root,linux) {
@@ -151,11 +156,12 @@ function checkContent(root,snapshot) {
   return {databases,media,uploads};
 }
 function run(input) {
-  if (!input || !['inspect','copy','restore'].includes(input.mode)) fail('MODE_INVALID');
+  if (!input || !['inspect','inspect-source','copy','restore'].includes(input.mode)) fail('MODE_INVALID');
   if (!Number.isSafeInteger(input.max_entries) || input.max_entries < 1 || input.max_entries > 100000 || !Number.isSafeInteger(input.max_bytes) || input.max_bytes < 1 || input.max_bytes > 1073741824) fail('LIMITS_INVALID');
   validateSnapshot(input.snapshot);
-  if (input.mode === 'inspect') {
-    const stores=tree(path.join(input.source,'whatsapp'),input),uploads=tree(path.join(input.source,'whatsapp-uploads'),input);
+  if (input.mode === 'inspect' || input.mode === 'inspect-source') {
+    const sourceHardlinks=input.mode === 'inspect-source';
+    const stores=tree(path.join(input.source,'whatsapp'),input,sourceHardlinks),uploads=tree(path.join(input.source,'whatsapp-uploads'),input,sourceHardlinks);
     equal(fs.readdirSync(path.join(input.source,'whatsapp')).sort(),input.snapshot.accounts.map(a=>a.account_id).sort(),'UNREGISTERED_STORE');
     for (const a of input.snapshot.accounts) for (const name of ['session.db','wacli.db'])
       if (!stores.some(r=>r.type==='file' && r.path===`${a.account_id}/${name}`)) fail('SESSION_OR_STORE_MISSING');
@@ -166,8 +172,8 @@ function run(input) {
   }
   if (input.mode === 'copy') {
     safeRoot(input.source);safeRoot(input.destination);
-    const stores=copyTree(path.join(input.source,'whatsapp'),path.join(input.destination,'whatsapp'),input);
-    const uploads=copyTree(path.join(input.source,'whatsapp-uploads'),path.join(input.destination,'whatsapp-uploads'),input);
+    const stores=copyTree(path.join(input.source,'whatsapp'),path.join(input.destination,'whatsapp'),input,true);
+    const uploads=copyTree(path.join(input.source,'whatsapp-uploads'),path.join(input.destination,'whatsapp-uploads'),input,true);
     return {success:true,stores,uploads};
   }
   safeRoot(input.source);safeRoot(input.destination);

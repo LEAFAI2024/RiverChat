@@ -137,6 +137,7 @@ export interface ConversationMethods {
       sortBy?: string;
       sortDirection?: string;
       projectId?: string;
+      allowedConversationIds?: string[];
     },
   ): Promise<{ conversations: IConversation[]; nextCursor: string | null }>;
   getConvosQueried(
@@ -144,6 +145,7 @@ export interface ConversationMethods {
     convoIds: Array<{ conversationId: string }> | null,
     cursor?: string | null,
     limit?: number,
+    allowedConversationIds?: string[],
   ): Promise<{
     conversations: IConversation[];
     nextCursor: string | null;
@@ -1005,6 +1007,7 @@ export function createConversationMethods(
       sortBy = 'updatedAt',
       sortDirection = 'desc',
       projectId,
+      allowedConversationIds,
     }: {
       cursor?: string | null;
       limit?: number;
@@ -1015,10 +1018,14 @@ export function createConversationMethods(
       sortBy?: string;
       sortDirection?: string;
       projectId?: string;
+      allowedConversationIds?: string[];
     } = {},
   ) {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const filters: FilterQuery<IConversation>[] = [{ user } as FilterQuery<IConversation>];
+    if (allowedConversationIds !== undefined) {
+      filters.push({ conversationId: { $in: allowedConversationIds } });
+    }
     if (isArchived) {
       filters.push({ isArchived: true } as FilterQuery<IConversation>);
     } else {
@@ -1223,6 +1230,7 @@ export function createConversationMethods(
     convoIds: Array<{ conversationId: string }> | null,
     cursor: string | null = null,
     limit = 25,
+    allowedConversationIds?: string[],
   ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
@@ -1230,7 +1238,10 @@ export function createConversationMethods(
         return { conversations: [], nextCursor: null, convoMap: {} };
       }
 
-      const conversationIds = convoIds.map((convo) => convo.conversationId);
+      const allowed = allowedConversationIds === undefined ? null : new Set(allowedConversationIds);
+      const conversationIds = convoIds.flatMap((convo) =>
+        allowed === null || allowed.has(convo.conversationId) ? [convo.conversationId] : [],
+      );
 
       const results = await Conversation.find({
         user,

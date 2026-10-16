@@ -26,6 +26,7 @@ import type {
 } from 'librechat-data-provider';
 import { useRegenerateBackupCodesMutation } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { formatDisplayDate } from '~/utils/date';
 import store from '~/store';
 
 const BackupCodesItem: React.FC = () => {
@@ -125,7 +126,7 @@ const BackupCodesItem: React.FC = () => {
                     const isUsed = code.used;
                     const description = `Backup code number ${index + 1}, ${
                       isUsed
-                        ? `used on ${code.usedAt ? new Date(code.usedAt).toLocaleDateString() : 'an unknown date'}`
+                        ? `used on ${code.usedAt ? formatDisplayDate(new Date(code.usedAt)) : 'an unknown date'}`
                         : 'not used yet'
                     }`;
 
@@ -156,7 +157,7 @@ const BackupCodesItem: React.FC = () => {
                           </span>
                           <TooltipAnchor
                             description={
-                              code.usedAt ? new Date(code.usedAt).toLocaleDateString() : ''
+                              code.usedAt ? formatDisplayDate(new Date(code.usedAt)) : ''
                             }
                             disabled={!isUsed}
                             focusable={false}

@@ -34,6 +34,8 @@ import { useUploadModalContext } from '~/Providers';
 import { globalAudioId } from '~/common';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
+import { captureNativeComposerLease, nativeComposer } from '~/data-provider/Leaf/native-composer';
+import { useAuthContext } from '~/hooks/AuthContext';
 
 type KeyEvent = KeyboardEvent<HTMLTextAreaElement>;
 
@@ -42,6 +44,7 @@ export default function useTextarea({
   submitButtonRef,
   setIsScrollable,
   disabled = false,
+  preparing = false,
   placeholder,
   allowSubmitWhileGenerating = false,
   onDuringRunModifier,
@@ -51,6 +54,7 @@ export default function useTextarea({
   submitButtonRef: React.RefObject<HTMLButtonElement>;
   setIsScrollable: React.Dispatch<React.SetStateAction<boolean>>;
   disabled?: boolean;
+  preparing?: boolean;
   placeholder?: string;
   /** Lets Enter submit during a run (during-run steering/queuing routes it). */
   allowSubmitWhileGenerating?: boolean;
@@ -61,6 +65,8 @@ export default function useTextarea({
   answerModeActive?: boolean;
 }) {
   const localize = useLocalize();
+  const { user } = useAuthContext();
+  const leafAccount = user?.provider === 'leaf';
   const getSender = useGetSender();
   const isComposing = useRef(false);
   const agentsMap = useAgentsMapContext();
@@ -122,6 +128,7 @@ export default function useTextarea({
     }
 
     const getPlaceholderText = () => {
+      if (preparing) return localize('com_ui_leaf_composer_loading');
       if (disabled) {
         return localize('com_endpoint_config_placeholder');
       }
@@ -140,6 +147,8 @@ export default function useTextarea({
       if (isNotAppendable) {
         return localize('com_endpoint_message_not_appendable');
       }
+
+      if (leafAccount) return localize('com_ui_leaf_message_assistant');
 
       if (placeholder) {
         return placeholder;
@@ -188,6 +197,8 @@ export default function useTextarea({
     latestMessage,
     isNotAppendable,
     placeholder,
+    leafAccount,
+    preparing,
   ]);
 
   const handleKeyDown = useCallback(
@@ -388,6 +399,7 @@ export default function useTextarea({
       reservedPasteFilenames.current.add(pastedFilename);
       const conversationId = conversation?.conversationId;
       const draftId = getComposerDraftId(index, conversationId, isSubmitting);
+      const composerLease = captureNativeComposerLease(draftId);
       const draftToken = getNewConversationDraftToken(index);
       const selectionStart = textArea.selectionStart;
       const selectionEnd = textArea.selectionEnd;
@@ -402,9 +414,10 @@ export default function useTextarea({
       const pendingFileId = v4();
       if (saveDrafts) {
         try {
-          setDraft({ id: draftId, value: composerValue, persistExact: true });
+          setDraft({ id: draftId, value: composerValue, persistExact: true, lease: composerLease });
           setPendingTextAttachmentDraft({
             id: draftId,
+            lease: composerLease,
             fileId: pendingFileId,
             text: pastedText,
             selectionStart,
@@ -425,6 +438,7 @@ export default function useTextarea({
       };
       /** The composer that owns this paste: same conversation, same unsaved-chat identity. */
       const isOriginatingComposer = (): boolean =>
+        (!composerLease || nativeComposer.isCurrent(composerLease)) &&
         conversationIdRef.current === conversationId &&
         getNewConversationDraftToken(index) === draftToken;
       const restorePasteAfterUploadFailure = (): boolean => {
@@ -443,6 +457,7 @@ export default function useTextarea({
           setDraft({
             id: getComposerDraftId(index, conversationIdRef.current, isSubmittingRef.current),
             value: currentTextArea.value,
+            lease: composerLease,
           });
         }
         return true;
@@ -451,18 +466,20 @@ export default function useTextarea({
         if (!saveDrafts) {
           return;
         }
-        removePendingTextAttachmentDraft({ id: draftId, fileId, removeFile });
+        if (composerLease && !nativeComposer.isCurrent(composerLease)) return;
+        removePendingTextAttachmentDraft({ id: draftId, fileId, removeFile, lease: composerLease });
         const currentDraftId = getComposerDraftId(
           index,
           conversationIdRef.current,
           isSubmittingRef.current,
         );
-        if (currentDraftId !== draftId) {
+        if (!composerLease && currentDraftId !== draftId) {
           removePendingTextAttachmentDraft({ id: currentDraftId, fileId, removeFile });
         }
       };
       const uploadLifecycle: UploadLifecycleCallbacks = {
         fileId: pendingFileId,
+        composerLease,
         shouldCommit: isOriginatingComposer,
         onStart: (fileId) => {
           if (!saveDrafts || fileId === pendingFileId) {
@@ -471,11 +488,13 @@ export default function useTextarea({
           try {
             removePendingTextAttachmentDraft({
               id: draftId,
+              lease: composerLease,
               fileId: pendingFileId,
               removeFile: true,
             });
             setPendingTextAttachmentDraft({
               id: draftId,
+              lease: composerLease,
               fileId,
               text: pastedText,
               selectionStart,

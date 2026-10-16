@@ -6,6 +6,7 @@ require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const { askQuestion, silentExit } = require('./helpers');
 const banViolation = require('~/cache/banViolation');
 const connect = require('./connect');
+const { invalidateUsers } = require('./user-cache');
 
 (async () => {
   await connect();
@@ -74,6 +75,7 @@ const connect = require('./connect');
   };
 
   await banViolation(req, res, errorMessage);
+  await invalidateUsers([user._id]);
 
   silentExit(0);
 })();

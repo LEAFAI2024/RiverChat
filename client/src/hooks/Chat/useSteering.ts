@@ -25,6 +25,7 @@ import useSteerConvert from '~/hooks/Chat/useSteerConvert';
 import { useSetFilesToDelete } from '~/hooks/Files';
 import useLocalize from '~/hooks/useLocalize';
 import store from '~/store';
+import { captureNativeComposerLease } from '~/data-provider/Leaf/native-composer';
 
 /** During-run submit routes: inject into the live run, or queue for after it. */
 export type DuringRunAction = 'steer' | 'queue';
@@ -632,7 +633,9 @@ export default function useSteering({
    *  onto the conversation and restores it: resurfacing text the user already
    *  sent. */
   const takeComposerDraft = useCallback(() => {
-    clearAllDrafts(getPendingDraftId(index));
+    const id = getPendingDraftId(index);
+    const lease = captureNativeComposerLease(id);
+    clearAllDrafts(id, lease);
   }, [index]);
 
   const removeQueued = useRecoilCallback(

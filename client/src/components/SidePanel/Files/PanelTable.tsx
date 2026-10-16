@@ -341,7 +341,7 @@ export default function DataTable<TData, TValue>({ columns, data }: DataTablePro
             {localize('com_ui_prev')}
           </Button>
           <div aria-live="polite" className="text-sm">
-            {`${pageIndex + 1} / ${table.getPageCount()}`}
+            {`${table.getPageCount() === 0 ? 0 : pageIndex + 1} / ${table.getPageCount()}`}
           </div>
           <Button
             variant="outline"

@@ -5,7 +5,7 @@
     "module": "esnext",
     "noImplicitAny": true,
     "outDir": "./types",
-    "target": "es2015",
+    "target": "es2020",
     "moduleResolution": "bundler",
     "allowSyntheticDefaultImports": true,
     "lib": ["es2017", "dom", "ES2021.String", "ES2021.WeakRef"],

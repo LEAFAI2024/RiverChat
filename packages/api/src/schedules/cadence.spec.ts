@@ -1,5 +1,10 @@
 import type { TScheduleCadence } from 'librechat-data-provider';
 import {
+  scheduleCadenceSchema,
+  createSchedulePayloadSchema,
+  updateSchedulePayloadSchema,
+} from 'librechat-data-provider';
+import {
   cadenceToCron,
   computeNextRunAt,
   isValidTimezone,
@@ -9,6 +14,88 @@ import {
 } from './cadence';
 
 const NEW_YORK = 'America/New_York';
+
+describe('monthly cadence', () => {
+  const monthly = {
+    frequency: 'monthly',
+    hour: 8,
+    minute: 15,
+    dayOfMonth: 31,
+  } satisfies TScheduleCadence;
+
+  it('requires an explicit day on create and update without a weekly fallback', () => {
+    const missing = { frequency: 'monthly', hour: 8, minute: 15 } satisfies TScheduleCadence;
+    expect(scheduleCadenceSchema.safeParse(missing).success).toBe(false);
+    expect(
+      createSchedulePayloadSchema.safeParse({
+        name: 'Monthly',
+        prompt: 'Run',
+        agent_id: 'agent-1',
+        timezone: 'UTC',
+        clientRequestId: 'monthly-1',
+        cadence: missing,
+      }).success,
+    ).toBe(false);
+    expect(updateSchedulePayloadSchema.safeParse({ cadence: missing }).success).toBe(false);
+    expect(() => cadenceToCron(missing)).toThrow('dayOfMonth');
+    expect(() => cadenceIntervalMinutes(missing)).toThrow('dayOfMonth');
+    expect(
+      computeNextRunAt({ cadence: missing, timezone: 'UTC', scheduleId: 'invalid-monthly' }),
+    ).toBeNull();
+  });
+
+  it.each([0, 32, 1.5, NaN])('rejects invalid monthly day %s', (dayOfMonth) => {
+    const invalid = { ...monthly, dayOfMonth };
+    expect(scheduleCadenceSchema.safeParse(invalid).success).toBe(false);
+    expect(() => cadenceToCron(invalid)).toThrow('dayOfMonth');
+    expect(() => cadenceIntervalMinutes(invalid)).toThrow('dayOfMonth');
+  });
+
+  it('compiles the explicit day and preserves it through payload parsing', () => {
+    expect(cadenceToCron(monthly)).toBe('15 8 31 * *');
+    expect(scheduleCadenceSchema.parse(monthly)).toEqual(monthly);
+    expect(updateSchedulePayloadSchema.parse({ cadence: monthly }).cadence).toEqual(monthly);
+  });
+
+  it.each([
+    [31, '2026-01-31T09:00:00Z', '2026-03-31T08:15:00.000Z'],
+    [31, '2026-03-31T09:00:00Z', '2026-05-31T08:15:00.000Z'],
+    [29, '2026-01-29T09:00:00Z', '2026-03-29T08:15:00.000Z'],
+    [29, '2028-01-29T09:00:00Z', '2028-02-29T08:15:00.000Z'],
+    [1, '2026-12-01T09:00:00Z', '2027-01-01T08:15:00.000Z'],
+  ])('uses Croner to skip absent dates: day %s after %s', (dayOfMonth, after, expected) => {
+    expect(
+      nextRun({
+        cadence: { ...monthly, dayOfMonth },
+        timezone: 'UTC',
+        after: new Date(after),
+      }).toISOString(),
+    ).toBe(expected);
+  });
+
+  it('uses the configured timezone across DST and leaves jitter unchanged', () => {
+    const params = {
+      cadence: monthly,
+      timezone: NEW_YORK,
+      scheduleId: 'monthly-dst',
+      after: new Date('2026-01-31T14:00:00Z'),
+    };
+    const bare = nextRun(params);
+    expect(bare.toISOString()).toBe('2026-03-31T12:15:00.000Z');
+    expect(computeNextRunAt(params)?.getTime()).toBe(
+      bare.getTime() + scheduleJitterMs(params.scheduleId),
+    );
+  });
+
+  it.each([1, 28, 29, 30, 31])(
+    'reports the conservative shortest interval for day %s',
+    (dayOfMonth) => {
+      expect(cadenceIntervalMinutes({ ...monthly, dayOfMonth })).toBe(
+        Math.max(28, dayOfMonth) * 24 * 60 - 120,
+      );
+    },
+  );
+});
 
 function cadence(overrides: Partial<TScheduleCadence>): TScheduleCadence {
   return { frequency: 'daily', hour: 0, minute: 0, ...overrides };

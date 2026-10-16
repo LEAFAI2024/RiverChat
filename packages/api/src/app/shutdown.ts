@@ -2,6 +2,19 @@ import { logger } from '@librechat/data-schemas';
 import type { Server } from 'http';
 
 const SHUTDOWN_TIMEOUT_MS = 60_000;
+type ShutdownMode = 'bounded' | 'cooperative';
+let shutdownMode: ShutdownMode = 'bounded';
+
+function readShutdownMode(): ShutdownMode {
+  const value = process.env.LIBRECHAT_SHUTDOWN_MODE;
+  if (value === undefined || value === 'bounded') {
+    return 'bounded';
+  }
+  if (value === 'cooperative') {
+    return 'cooperative';
+  }
+  throw new Error('INVALID_SHUTDOWN_MODE');
+}
 const SIGNALS: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGQUIT', 'SIGHUP'];
 
 export type ShutdownPhase = 'pre-drain' | 'post-drain';
@@ -53,11 +66,13 @@ export function isShutdownInProgress(): boolean {
  * sequence: initiate HTTP server close to stop accepting new connections,
  * run pre-drain tasks while in-flight requests settle, await the HTTP drain,
  * run post-drain tasks, then `process.exit(0)`. After
- * SHUTDOWN_TIMEOUT_MS the process is force-exited with code 1 — a
+ * SHUTDOWN_TIMEOUT_MS in bounded mode the process is force-exited with code 1 — a
  * safety net for long-lived connections such as SSE streams that may
  * not finish in time.
  */
 export function setupGracefulShutdown(server: Server): void {
+  shutdownMode = readShutdownMode();
+  logger.info(`Shutdown mode: ${shutdownMode}`);
   httpServer = server;
   for (const signal of SIGNALS) {
     process.on(signal, () => {
@@ -115,11 +130,11 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
 
   /** Owned locally so a late `finally` from a superseded drain cannot clear the
    *  safety net belonging to a shutdown that started after it. */
-  const forceExit = setTimeout(() => {
+  const forceExit = shutdownMode === 'bounded' ? setTimeout(() => {
     logger.warn(`Graceful shutdown exceeded ${SHUTDOWN_TIMEOUT_MS}ms, forcing exit`);
     process.exit(1);
-  }, SHUTDOWN_TIMEOUT_MS);
-  forceExit.unref();
+  }, SHUTDOWN_TIMEOUT_MS) : null;
+  forceExit?.unref();
   forceExitTimer = forceExit;
 
   let exitCode = 0;
@@ -134,7 +149,9 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     await serverClosePromise;
     await runShutdownTasks('post-drain');
   } finally {
-    clearTimeout(forceExit);
+    if (forceExit) {
+      clearTimeout(forceExit);
+    }
     if (forceExitTimer === forceExit) {
       forceExitTimer = null;
     }

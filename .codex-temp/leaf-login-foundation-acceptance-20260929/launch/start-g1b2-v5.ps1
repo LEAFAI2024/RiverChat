@@ -27,8 +27,8 @@ $personalBindingsValidatorHash = '11555B9689F7929276143E363F66A873F3D00706C78F12
 $personalBindingsPath = Join-Path $launchRoot 'secrets\leaf-g1b2-v2-20260929\personal-whatsapp-bindings.json'
 $backendScript = Join-Path $launchRoot 'run-backend-g1b2.ps1'
 $frontendScript = Join-Path $launchRoot 'run-frontend-g1b2.ps1'
-$frontendConfig = Join-Path $repo '.codex-temp\leaf-whatsapp-completion-frontend-v7-20261008\vite.candidate.mjs'
-$frontendDist = Join-Path $repo '.codex-temp\leaf-whatsapp-completion-frontend-v7-20261008\frontend-dist'
+$frontendConfig = Join-Path $repo '.codex-temp\leaf-workorder-tasklinks-frontend-v12-20261008\vite.candidate.mjs'
+$frontendDist = Join-Path $repo '.codex-temp\leaf-workorder-tasklinks-frontend-v12-20261008\frontend-dist'
 . (Join-Path $launchRoot 'frontend-assets.ps1')
 $frontendBuild = Get-LeafFrontendBuild $frontendDist
 $frontendConfigHash = (Get-FileHash -LiteralPath $frontendConfig -Algorithm SHA256).Hash

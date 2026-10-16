@@ -38,6 +38,7 @@ const {
 } = require('@librechat/api');
 const getLogStores = require('~/cache/getLogStores');
 const { askQuestion, silentExit } = require('./helpers');
+const { offboardCompanyWhatsAppLineUser } = require('./company-line-user-offboarding');
 const connect = require('./connect');
 
 const TRIGGER_DRAIN_TIMEOUT_MS = 35_000;
@@ -194,6 +195,10 @@ async function gracefulExit(code = 0) {
       );
     }
 
+    // Revoke company-line assignments before deleting any personal MongoDB records.
+    // If the company-line transaction fails, stop here and preserve the account data.
+    await offboardCompanyWhatsAppLineUser(user, uid);
+
     // 5) Build and run deletion tasks
     const tasks = [
       Action.deleteMany({ user: uid }),
@@ -234,6 +239,7 @@ async function gracefulExit(code = 0) {
       throw new Error('User disappeared before account deletion could commit');
     }
     userDeleted = true;
+    await require('./user-cache').invalidateUsers([uid]);
     await runAsSystem(() => methods.deleteAgentTriggerDeliveriesByUser(uid));
   } finally {
     // RESTORE BEFORE RELEASING THE FENCE. While the user-deletion fence is still armed, new

@@ -70,6 +70,33 @@ function scheduleData(overrides: Partial<ISchedule> = {}): Partial<ISchedule> {
   };
 }
 
+describe('monthly schedule model', () => {
+  it.each([undefined, 0, 32, 1.5])(
+    'rejects missing or invalid monthly day %s before persistence',
+    async (dayOfMonth) => {
+      await expect(
+        Schedule.create(
+          scheduleData({ cadence: { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth } }),
+        ),
+      ).rejects.toThrow();
+      expect(await Schedule.countDocuments({})).toBe(0);
+    },
+  );
+
+  it.each([1, 29, 31])('persists and reads explicit monthly day %s', async (dayOfMonth) => {
+    const doc = await Schedule.create(
+      scheduleData({ cadence: { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth } }),
+    );
+    const loaded = await methods.getScheduleById(doc.id);
+    expect(loaded?.cadence).toEqual({ frequency: 'monthly', hour: 8, minute: 0, dayOfMonth });
+  });
+
+  it('retains daily schedules without a monthly day', async () => {
+    const doc = await Schedule.create(scheduleData());
+    expect(doc.cadence.dayOfMonth).toBeUndefined();
+  });
+});
+
 function runData(
   schedule: Pick<ISchedule, 'id' | 'user'>,
   overrides: Partial<IScheduleRun> = {},

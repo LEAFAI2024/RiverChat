@@ -160,3 +160,4 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
     );
   });
 });
+jest.mock('~/server/services/leaf', () => require('../__test-utils__/leaf-history-local'));

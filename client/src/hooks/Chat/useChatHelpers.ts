@@ -12,6 +12,7 @@ import useNewConvo from '~/hooks/useNewConvo';
 import { getMessageCacheIds } from './cache';
 import { useAbortCleanup } from './abort';
 import store from '~/store';
+import { stopNativeVoice } from '~/voice/native';
 
 // this to be set somewhere else
 export default function useChatHelpers(index = 0, paramId?: string) {
@@ -145,7 +146,12 @@ export default function useChatHelpers(index = 0, paramId?: string) {
 
   const setSubmission = useSetRecoilState(store.submissionByIndex(index));
 
-  const { ask: _ask, regenerate: _regenerate } = useChatFunctions({
+  const {
+    ask: _ask,
+    regenerate: _regenerate,
+    submissionReady,
+    canSubmit,
+  } = useChatFunctions({
     index,
     files,
     setFiles,
@@ -219,6 +225,7 @@ export default function useChatHelpers(index = 0, paramId?: string) {
       // start the NEXT submission) while the abort response is in flight —
       // the fallback clear below must not tear down that new run.
       const submissionAtAbort = captureSubmission();
+      stopNativeVoice(index, conversationId, activeGenerationCreatedAt, true);
       try {
         console.log('[useChatHelpers] Calling abort mutation for:', conversationId);
         const response = await abortStream({
@@ -328,6 +335,7 @@ export default function useChatHelpers(index = 0, paramId?: string) {
     }
   }, [
     conversationId,
+    index,
     endpoint,
     endpointType,
     activeGenerationCreatedAt,
@@ -383,6 +391,8 @@ export default function useChatHelpers(index = 0, paramId?: string) {
       conversation,
       setConversation,
       isSubmitting,
+      submissionReady,
+      canSubmit,
       setIsSubmitting,
       getMessages,
       setMessages,
@@ -414,6 +424,8 @@ export default function useChatHelpers(index = 0, paramId?: string) {
       conversation,
       setConversation,
       isSubmitting,
+      submissionReady,
+      canSubmit,
       setIsSubmitting,
       getMessages,
       setMessages,

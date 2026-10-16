@@ -4,13 +4,14 @@ services:
   api:
     image: ${RIVERCHAT_IMAGE:?Set an immutable paired application image}
     init: true
-    restart: unless-stopped
+    restart: "no"
     env_file:
       - ./private/api.env
     environment:
       HOST: 0.0.0.0
       PORT: "33080"
       NODE_ENV: production
+      LIBRECHAT_SHUTDOWN_MODE: cooperative
       NODE_OPTIONS: --max-old-space-size=4096
       LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS: "true"
       LEAF_LOGIN_ENABLED: "true"
@@ -75,7 +76,7 @@ services:
 
   web:
     image: nginx:1.28-alpine
-    restart: unless-stopped
+    restart: "no"
     ports:
       - "127.0.0.1:33090:80"
     volumes:
@@ -86,7 +87,7 @@ services:
 
   admin-panel:
     image: ${RIVERCHAT_ADMIN_IMAGE:?Set the paired admin image digest}
-    restart: unless-stopped
+    restart: "no"
     ports:
       - "127.0.0.1:3050:3000"
     environment:
@@ -101,7 +102,7 @@ services:
 
   mongodb:
     image: mongo:8.0.20
-    restart: unless-stopped
+    restart: "no"
     volumes:
       - mongo-data:/data/db
       - mongo-config:/data/configdb
@@ -113,7 +114,7 @@ services:
 
   leaf-postgres:
     image: postgres:17-alpine
-    restart: unless-stopped
+    restart: "no"
     environment:
       POSTGRES_DB: ${RIVERCHAT_DATABASE}
       POSTGRES_USER: ${LEAF_POSTGRES_USER:?Preserve the existing database user}

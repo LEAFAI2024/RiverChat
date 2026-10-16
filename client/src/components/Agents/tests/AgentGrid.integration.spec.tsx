@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import AgentGrid from '../AgentGrid';
 
 // Mock the marketplace agent query hook

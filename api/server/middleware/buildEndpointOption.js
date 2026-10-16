@@ -4,6 +4,7 @@ const {
   findModelSpecByName,
   isModelSpecEndpointMatch,
   resolveModelSpecPromptPrefixVariables,
+  leafModelSelectionError,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const {
@@ -26,6 +27,19 @@ const buildFunction = {
 };
 
 async function buildEndpointOption(req, res, next) {
+  const modelFailure = leafModelSelectionError(
+    req.user?.provider,
+    req.config?.modelSpecs,
+    req.body,
+  );
+  if (modelFailure) {
+    return res.status(403).json({
+      success: false,
+      code: modelFailure,
+      error_code: modelFailure,
+      write_allowed: false,
+    });
+  }
   const { endpoint, endpointType } = req.body;
   const isAgents =
     isAgentsEndpoint(endpoint) || req.baseUrl.startsWith(EndpointURLs[EModelEndpoint.agents]);
@@ -61,7 +75,10 @@ async function buildEndpointOption(req, res, next) {
     /** @type {{ list: TModelSpec[] }}*/
     const { list } = appConfig.modelSpecs;
     const rawSpec = req.body.spec;
-    const spec = parsedBody.spec ?? (typeof rawSpec === 'string' ? rawSpec : undefined);
+    const spec =
+      req.user?.provider === 'leaf' && list.length === 1
+        ? list[0].name
+        : (parsedBody.spec ?? (typeof rawSpec === 'string' ? rawSpec : undefined));
     const rawChatProjectId = req.body.chatProjectId;
     const parsedBodyForModelSpec =
       parsedBody.chatProjectId === undefined &&

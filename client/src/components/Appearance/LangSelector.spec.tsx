@@ -70,4 +70,21 @@ describe('LangSelector', () => {
 
     expect(getByRole('status', { name: 'Loading...' })).toBeInTheDocument();
   });
+
+  it('does not allow language changes when English-only policy is active', () => {
+    global.ResizeObserver = class MockedResizeObserver {
+      observe = jest.fn();
+      unobserve = jest.fn();
+      disconnect = jest.fn();
+    };
+    const { getByRole, getByTestId } = render(
+      <RecoilRoot>
+        <LangSelector langcode="en-US" onChange={mockOnChange} disabled />
+      </RecoilRoot>,
+    );
+
+    expect(getByRole('combobox')).toBeDisabled();
+    fireEvent.click(getByTestId('dropdown-menu'));
+    expect(mockOnChange).not.toHaveBeenCalled();
+  });
 });

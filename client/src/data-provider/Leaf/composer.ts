@@ -23,7 +23,13 @@ import { captureLeafSession, isLeafSessionCurrent, lockActiveLeafSession } from 
 import { validateLocalRoom } from './context';
 
 export type ComposerStatus =
-  'loading' | 'pending' | 'local' | 'cloud-confirmed' | 'failed' | 'conflict' | 'locked';
+  | 'loading'
+  | 'pending'
+  | 'local'
+  | 'cloud-confirmed'
+  | 'failed'
+  | 'conflict'
+  | 'locked';
 export type ComposerLease = {
   session: LeafSessionLifetime;
   target: LeafComposerTarget;
@@ -65,6 +71,7 @@ const envelopeSchema = z
     records: z.array(composerRecordSchema).max(1000),
     operations: z.array(operationSchema).max(1000),
     recoveries: z.array(recoverySchema).max(1000).optional(),
+    revisionConflicts: z.array(z.string().uuid()).max(1000).optional(),
   })
   .strict();
 const emptyState = (): LeafComposerState => ({
@@ -254,6 +261,13 @@ export class LeafComposerController {
       records: [...this.records.values()],
       operations: this.operations,
       ...(this.recoveries.length ? { recoveries: this.recoveries } : {}),
+      ...(this.conflicts.some((entry) => !this.resolvedOperations.has(entry.id))
+        ? {
+            revisionConflicts: this.conflicts
+              .filter((entry) => !this.resolvedOperations.has(entry.id))
+              .map((entry) => entry.id),
+          }
+        : {}),
     });
     const accountId = this.accountId!;
     try {
@@ -306,7 +320,9 @@ export class LeafComposerController {
       this.lock();
       return;
     }
-    const conflict = isAxiosError(error) && error.response?.status === 409;
+    const conflict =
+      (error === this.conflictError && this.conflicts.length > 0) ||
+      (isAxiosError(error) && error.response?.status === 409);
     let status: ComposerStatus = 'failed';
     if (conflict) status = 'conflict';
     else if (isAxiosError(error) && !error.response && this.hydrated) status = 'local';
@@ -410,6 +426,12 @@ export class LeafComposerController {
               this.records.set(composerTargetKey(target), candidate);
             }
       if (unreadable) this.cache.preserveUnreadable(context.accountId, 'composer-v1');
+      for (const id of cached?.revisionConflicts ?? []) {
+        const operation = this.operations.find((entry) => entry.input.operationId === id);
+        if (!operation) throw new Error('LEAF_COMPOSER_CONFLICT_INVALID');
+        if (!this.resolvedOperations.has(id))
+          this.blockConflict(operation, new Error('LEAF_COMPOSER_REVISION_CONFLICT'));
+      }
       this.hydrated = true;
       await this.persist(lifetime);
       let status: ComposerStatus = 'cloud-confirmed';
@@ -417,15 +439,22 @@ export class LeafComposerController {
       else if (this.operations.some((op) => !this.resolvedOperations.has(op.input.operationId)))
         status = 'pending';
       else if (this.recoveries.some((recovery) => recovery.choice === 'local')) status = 'local';
-      this.notify(status);
+      if (this.conflicts.length) status = 'conflict';
+      this.notify(status, this.conflicts.length ? this.conflictError : null);
       if (
         cloud !== null &&
-        this.operations.some((op) => !this.resolvedOperations.has(op.input.operationId))
+        this.operations.some(
+          (op) =>
+            !this.resolvedOperations.has(op.input.operationId) &&
+            !operationTargets(op).some((target) =>
+              this.blockedTargets.has(composerTargetKey(target)),
+            ),
+        )
       ) {
         try {
           await this.replay();
         } catch (error) {
-          if (!isRevisionConflict(error) || !this.conflicts.length) throw error;
+          if (error !== this.conflictError || !this.conflicts.length) throw error;
           this.assertLifetime(lifetime);
           if (!this.cache.isUnlocked(context.accountId)) throw new Error('LEAF_CACHE_LOCKED');
         }
@@ -556,10 +585,10 @@ export class LeafComposerController {
     }, from.lifetime);
   }
 
-  async replay(): Promise<void> {
+  async replay(requiredTargets?: LeafComposerTarget[]): Promise<void> {
     const lifetime = this.lifetime;
     this.assertLifetime(lifetime);
-    return this.schedule(() => this.drain(lifetime), lifetime);
+    return this.schedule(() => this.drain(lifetime, requiredTargets), lifetime);
   }
 
   private blockConflict(operation: Operation, error: Error): void {
@@ -686,6 +715,7 @@ export class LeafComposerController {
         this.assertLifetime(lifetime);
         if (!isRevisionConflict(error)) throw error;
         this.blockConflict(operation, error);
+        await this.persist(lifetime);
         continue;
       }
       this.assertLifetime(lifetime);

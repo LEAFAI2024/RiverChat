@@ -4,6 +4,7 @@ const { User } = require('@librechat/data-schemas').createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
 const { askQuestion, silentExit } = require('./helpers');
 const connect = require('./connect');
+const { updateUserDocuments } = require('./user-cache');
 
 (async () => {
   await connect();
@@ -21,9 +22,11 @@ const connect = require('./connect');
   }
 
   try {
-    const result = await User.updateMany(
+    const result = await updateUserDocuments(
+      User,
       {},
       { $set: { termsAccepted: false, termsAcceptedAt: null } },
+      { many: true },
     );
     console.green(`Updated ${result.modifiedCount} user(s).`);
   } catch (error) {

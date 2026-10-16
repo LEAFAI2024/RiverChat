@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from 'react';
 import { v4 } from 'uuid';
 import { cloneDeep } from 'lodash';
 import { useNavigate } from 'react-router-dom';
@@ -85,6 +86,36 @@ const hasPendingAssistantParent = (message: TMessage | null) =>
   message.createdAt == null &&
   message.updatedAt == null &&
   !hasStreamStartFailed(message);
+
+export function getHistorySubmissionBlock({
+  conversationId,
+  messages,
+  latestMessage,
+  parentMessageId = null,
+  isInvalidated,
+  fetchStatus,
+  dataUpdatedAt,
+}: {
+  conversationId: string | null;
+  messages: TMessage[] | undefined;
+  latestMessage: TMessage | null;
+  parentMessageId?: string | null;
+  isInvalidated?: boolean;
+  fetchStatus?: string;
+  dataUpdatedAt?: number;
+}) {
+  const existing = conversationId != null && conversationId !== Constants.NEW_CONVO;
+  if (existing && messages == null) return 'history_loading';
+  if (
+    existing &&
+    isInvalidated === true &&
+    fetchStatus === 'fetching' &&
+    Date.now() - (dataUpdatedAt ?? 0) > STALE_SEND_REVALIDATION_MS
+  )
+    return 'history_revalidating';
+  if (parentMessageId == null && hasPendingAssistantParent(latestMessage)) return 'parent_pending';
+  return null;
+}
 
 type RegenerateTargetResponseArgs = {
   messages: TMessage[];
@@ -221,6 +252,34 @@ export default function useChatFunctions({
   const setIsSubmitting = useSetRecoilState(store.isSubmittingFamily(index));
   const setShowStopButton = useSetRecoilState(store.showStopButtonByIndex(index));
   const focusRegeneratedResponse = useFocusRegeneratedResponse();
+  const isNativeSubmitting = useRecoilCallback(
+    ({ snapshot }) =>
+      () =>
+        snapshot.getLoadable(store.isSubmittingFamily(index)).getValue(),
+    [index],
+  );
+
+  const subscribeHistory = useCallback(
+    (notify: () => void) => queryClient.getQueryCache().subscribe(notify),
+    [queryClient],
+  );
+  const readSubmissionReady = () => {
+    const conversationId = immutableConversation?.conversationId ?? null;
+    return (
+      !isSubmitting &&
+      !isNativeSubmitting() &&
+      immutableConversation != null &&
+      immutableConversation.endpoint != null &&
+      conversationId !== 'search' &&
+      getHistorySubmissionBlock({
+        conversationId,
+        messages: getMessages(conversationId),
+        latestMessage,
+        ...queryClient.getQueryState<TMessage[]>([QueryKeys.messages, conversationId]),
+      }) == null
+    );
+  };
+  const submissionReady = useSyncExternalStore(subscribeHistory, readSubmissionReady);
 
   /**
    * Atomically read + reset the per-conversation queue of manually-invoked
@@ -303,6 +362,7 @@ export default function useChatFunctions({
     const replayFileCount = overrideFiles?.length ?? 0;
     if (
       !!isSubmitting ||
+      isNativeSubmitting() ||
       (!isRegenerate && !isSubmittableMessage(text, (files?.size ?? 0) + replayFileCount))
     ) {
       return false;
@@ -324,11 +384,6 @@ export default function useChatFunctions({
 
     const cachedMessages = getMessages(conversationId);
     const isExistingConversation = conversationId != null && conversationId !== Constants.NEW_CONVO;
-    if (isExistingConversation && overrideMessages == null && cachedMessages == null) {
-      logger.warn('[useChatFunctions] Refusing to send before existing conversation history loads');
-      return false;
-    }
-
     /**
      * Warm-switch revalidation guard: a navigation invalidates the target's
      * cache and renders it while a background refetch reconciles. Deriving
@@ -338,18 +393,22 @@ export default function useChatFunctions({
      * `dataUpdatedAt`) is locally authoritative, and gating it would block
      * rapid follow-ups during the post-run reconcile.
      */
-    if (isExistingConversation && overrideMessages == null) {
-      const messagesQueryState = queryClient.getQueryState<TMessage[]>([
-        QueryKeys.messages,
-        conversationId,
-      ]);
-      const isRevalidating =
-        messagesQueryState?.isInvalidated === true && messagesQueryState.fetchStatus === 'fetching';
-      const cacheAgeMs = Date.now() - (messagesQueryState?.dataUpdatedAt ?? 0);
-      if (isRevalidating && cacheAgeMs > STALE_SEND_REVALIDATION_MS) {
-        logger.warn('[useChatFunctions] Refusing to send while conversation history revalidates');
-        return false;
-      }
+    const historyBlock = getHistorySubmissionBlock({
+      conversationId,
+      messages: overrideMessages ?? cachedMessages,
+      latestMessage,
+      parentMessageId,
+      ...(isExistingConversation && overrideMessages == null
+        ? queryClient.getQueryState<TMessage[]>([QueryKeys.messages, conversationId])
+        : undefined),
+    });
+    if (historyBlock === 'history_loading') {
+      logger.warn('[useChatFunctions] Refusing to send before existing conversation history loads');
+      return false;
+    }
+    if (historyBlock === 'history_revalidating') {
+      logger.warn('[useChatFunctions] Refusing to send while conversation history revalidates');
+      return false;
     }
 
     if (isContinued && !latestMessage) {
@@ -357,7 +416,7 @@ export default function useChatFunctions({
       return false;
     }
 
-    if (parentMessageId == null && hasPendingAssistantParent(latestMessage)) {
+    if (historyBlock === 'parent_pending') {
       logger.warn(
         '[useChatFunctions] Refusing to append to a preliminary assistant message',
         latestMessage,
@@ -754,6 +813,8 @@ export default function useChatFunctions({
 
   return {
     ask,
+    canSubmit: readSubmissionReady,
+    submissionReady,
     regenerate,
   };
 }

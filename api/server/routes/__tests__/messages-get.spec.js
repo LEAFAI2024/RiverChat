@@ -1,6 +1,7 @@
 const { CLIENT_MESSAGE_SELECT } = require('@librechat/data-schemas');
 const express = require('express');
 const request = require('supertest');
+jest.mock('~/server/services/leaf', () => require('../__test-utils__/leaf-history-local'));
 
 jest.mock('@librechat/agents', () => ({
   sleep: jest.fn(),

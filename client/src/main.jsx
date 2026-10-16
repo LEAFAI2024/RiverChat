@@ -1,6 +1,8 @@
 import './polyfills/regeneratorRuntime';
+import './voice/mode';
 import { createRoot } from 'react-dom/client';
-import { initializeI18n } from './locales/i18n';
+import { initializeI18n, isLeafEnglishOnlyPolicy } from './locales/i18n';
+import { resolveEnglishOnlyPolicy } from './locales/englishOnly';
 import App from './App';
 import '@librechat/client/style.css';
 import './style.css';
@@ -19,7 +21,17 @@ const container = document.getElementById('root');
 const root = createRoot(container);
 
 async function bootstrap() {
-  await initializeI18n();
+  const englishOnly = await resolveEnglishOnlyPolicy(
+    (signal) =>
+      fetch('/api/config', {
+        signal,
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      }),
+    isLeafEnglishOnlyPolicy,
+  );
+
+  await initializeI18n({ englishOnly });
 
   root.render(
     <ApiErrorBoundaryProvider>

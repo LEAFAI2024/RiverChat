@@ -1,6 +1,7 @@
 # Native WhatsApp backup and isolated restore
 
-This is the formal post-cutover Windows-host/native-Docker maintenance contract.
+This is the formal Windows-host/native-Docker maintenance contract, including
+the explicitly verified pre-migration schema-absent case.
 The old Windows receiver/launcher relocation plan is **not** accepted. Existing
 historical backups/manifests are not rewritten. No tool stops or starts the live
 API, disables tasks/services, clears leases, restores into live storage, sends a
@@ -27,21 +28,31 @@ Two paired, immutable-by-convention backup runs must be retained:
   requires the original paired logical run too; moving only the native folder is
   not a complete restore set.
 
-Format-3 native manifests record full accounts/connections/manual_sends/uploads rows,
+Format-4 native manifests record full accounts/connections/manual_sends/uploads rows,
 preserving IDs, settings, desired_running, authenticated and original POSIX
 references. There are no account aliases, guessed canonical paths or cross-project
 environment imports. The current schema requires store paths
 `/app/data/whatsapp/<account UUID>` and canonical refs ending `/wacli.db`, and
 upload staging root `/app/data/whatsapp-uploads`. Paths outside these roots,
-unregistered stores, symlinks, hardlinks, nonregular files (including leftover IPC
+unregistered stores, symlinks, nonregular files (including leftover IPC
 sockets), inconsistent leases, missing session/store DBs and unexpired missing
-upload payloads fail closed. IPC failure requires operator review, not an automatic
-delete. Legitimately absent expired uploads are evaluated at the fixed fence
+upload payloads fail closed. A source file with exactly two hardlinks is accepted
+only when the native backup's Windows inventory confirms its sole external alias
+is under `D:\LIN_RD\.tmp.driveupload`, that alias exists, and the complete alias
+inventory remains unchanged throughout the source copy. Source files are held
+open against writes while copying; copied archive and restored files must have
+one link each. Unknown aliases, three or more links, or changed aliases block
+the backup. IPC failure requires operator review, not an automatic delete.
+Legitimately absent expired uploads are evaluated at the fixed fence
 establishment time, never at a later restore date. All remaining upload files are
 copied and hashed regardless of ledger expiry.
 
-The same manifest also contains a bounded, read-only `company_tables` snapshot
-for table-set version 1. Its exact table set is tied to
+The same manifest also contains a bounded, read-only `company_tables` snapshot.
+Table-set version 0 is allowed only when the `leaf_whatsapp_company` schema is
+absent before migration; its table map must be empty. Discovery rejects a present
+but partial or extra-table schema. Isolated PostgreSQL restore must verify that
+the schema remains absent, so version 0 is not a substitute for the version-1
+table comparison. Table-set version 1 is tied to
 `packages/api/src/leaf/whatsapp-company-lines/postgres.ts`; adding or removing a
 schema table requires updating the backup contract and its schema-parity test:
 
@@ -67,7 +78,7 @@ The snapshot is captured in the fenced repeatable-read, read-only PostgreSQL
 transaction. Each table is ordered by its declared primary key and queried with a
 100001-row sentinel; more than 100000 rows in any one table, an absent table, an
 unknown/missing table-set entry, or a changed source snapshot blocks backup. The
-format-3 manifest stores each table's row count and deterministic ordered row
+format-4 manifest stores each table's row count and deterministic ordered row
 fingerprint, not a second copy of row contents. Both source and restored read-only
 transactions set the session timezone to UTC before computing the fingerprint. The
 fingerprint is an MD5 chain of PostgreSQL JSONB row encodings, used for
@@ -81,7 +92,8 @@ Fingerprint metadata retains the native manifest's private-directory protections
 For `-ExecuteRestore`, after the existing full logical restore verification, the
 native verifier restores the paired `leaf_app_g1b2_v2_20260929` PostgreSQL dump
 into a second disposable container and compares all 17 company-line table counts
-and ordered fingerprints to the manifest snapshot. It requires the exact pinned PostgreSQL image, no network,
+and ordered fingerprints for version 1, or verifies schema absence for version 0.
+It requires the exact pinned PostgreSQL image, no network,
 no published ports, a read-only archive bind, a read-only container root, bounded
 resources, and private tmpfs-only database/socket/temp storage. Missing or extra
 tables, row-count overflow, any row drift, container identity/isolation drift,
@@ -90,7 +102,7 @@ that these rows were restored: `company_tables_restore_verified` remains false
 until the isolated database comparison completes. Successful reports include
 the verified table names and row counts, not row contents.
 
-Historical native manifests are not rewritten. Only format-3 manifests carry
+Historical native manifests are not rewritten. Only format-4 manifests carry
 this company-line snapshot contract; an older manifest cannot be reported as
 having company-line snapshot/restore coverage.
 
@@ -129,6 +141,12 @@ disabled/stopped repo services, absent scoped host command lines/wacli processes
 and absence of other running containers mounting overlapping binds or preserved
 DB volumes. It does not mutate other projects. A conservative host-writer rejection
 must be reviewed; do not stop an unrelated project merely to bypass a guard.
+This scan covers known task/service/container routes and visible host command
+lines; it cannot prove that an unrelated process with an unavailable or relative
+command line is not writing. A successful check therefore reports the known
+writer scan and operator fence attestation, not a verified universal writer
+fence. The actual backup additionally compares source files and database
+snapshots before and after copying and fails on drift.
 The task inventory must exactly cover every Scheduled Task on the host, not only
 repo-scoped tasks. Each item is keyed by its exact task path and name and pins a
 SHA-256 of the complete action object serialization plus an operator-reviewed
@@ -163,7 +181,7 @@ are validated before the writer fence relies on Docker. The version-4 backup
 manifest retains that executable pin so restore verification cannot fall back to
 PATH-based lookup.
 
-The reviewed Codex CUA runtime `3dd31cfff853001c` is distinguished from an app
+The reviewed Codex CUA runtime `a9ba6825a525118c` is distinguished from an app
 writer only when the full Windows argv, inline bootstrap SHA256, kernel/worker
 source SHA256, exact executable path and node_repl -> cua-repl supervisor chain
 match the explicit source pins in the helper. The repository argument is then
@@ -201,15 +219,18 @@ DB backup tool, then finish the plan with its exact returned run/manifest hash.
 Do not use a pre-fence logical backup. A CheckOnly-style invocation (no execute
 switch) is nonmutating but still requires the existing fence and performs owned
 Docker inspect/readonly DB queries and raw file reads; it creates no container:
+Run these commands directly in the current PowerShell process, not through a
+nested `pwsh -File` invocation whose parent command line contains the repository
+path. The host-writer fence treats that extra process as an unreviewed writer.
 
 ```powershell
-pwsh -NoProfile -File scripts/backup-whatsapp-runtime.ps1 -PlanPath <absolute-reviewed-private-plan> -PlanSha256 <exact-plan-sha256>
+& .\scripts\backup-whatsapp-runtime.ps1 -PlanPath <absolute-reviewed-private-plan> -PlanSha256 <exact-plan-sha256>
 ```
 
 Explicit backup creates a fresh private run; never replaces an existing run:
 
 ```powershell
-pwsh -NoProfile -File scripts/backup-whatsapp-runtime.ps1 -PlanPath <absolute-reviewed-private-plan> -PlanSha256 <exact-plan-sha256> -ExecuteBackup
+& .\scripts\backup-whatsapp-runtime.ps1 -PlanPath <absolute-reviewed-private-plan> -PlanSha256 <exact-plan-sha256> -ExecuteBackup
 ```
 
 Using its returned native run and manifest hash, check the archive without

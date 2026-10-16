@@ -15,6 +15,14 @@ const DST_COMPRESSION_MINUTES = 120;
 
 const WEEKLY_DEFAULT_DAY = 1;
 
+function monthlyDay(cadence: TScheduleCadence): number {
+  const day = cadence.dayOfMonth;
+  if (day === undefined || !Number.isInteger(day) || day < 1 || day > 31) {
+    throw new TypeError('Monthly cadence requires dayOfMonth between 1 and 31');
+  }
+  return day;
+}
+
 /**
  * Compiles a structured cadence to a 5-field cron expression. The cadence
  * object stays canonical (UI-native, no cron round-tripping); cron exists only
@@ -31,6 +39,10 @@ export function cadenceToCron(cadence: TScheduleCadence): string {
   if (frequency === 'weekdays') {
     return `${minute} ${hour} * * 1-5`;
   }
+  if (frequency === 'monthly') {
+    return `${minute} ${hour} ${monthlyDay(cadence)} * *`;
+  }
+  if (frequency !== 'weekly') throw new TypeError('Unsupported schedule frequency');
   const days = cadence.daysOfWeek?.length ? cadence.daysOfWeek : [WEEKLY_DEFAULT_DAY];
   return `${minute} ${hour} * * ${[...days].sort((a, b) => a - b).join(',')}`;
 }
@@ -52,6 +64,10 @@ export function cadenceIntervalMinutes(cadence: TScheduleCadence): number {
   if (cadence.frequency === 'daily' || cadence.frequency === 'weekdays') {
     return 24 * 60 - DST_COMPRESSION_MINUTES;
   }
+  if (cadence.frequency === 'monthly') {
+    return Math.max(28, monthlyDay(cadence)) * 24 * 60 - DST_COMPRESSION_MINUTES;
+  }
+  if (cadence.frequency !== 'weekly') throw new TypeError('Unsupported schedule frequency');
   // Deduped defensively: the payload schema normalizes new writes, but a legacy
   // stored [1, 1] would otherwise read as a zero-day gap and fail every floor.
   const days = cadence.daysOfWeek?.length
@@ -102,6 +118,7 @@ export interface ComputeNextRunParams {
  * DST semantics are croner's behavior (locked by cadence.spec.ts): a
  * spring-forward gap occurrence fires shifted to the first valid instant
  * (02:30 → 03:30); fall-back ambiguity fires the first occurrence only.
+ * Monthly dates absent from a month are skipped by Croner, never clamped or rolled over.
  */
 export function computeNextRunAt(params: ComputeNextRunParams): Date | null {
   // A malformed stored schedule (e.g. an invalid timezone inserted before

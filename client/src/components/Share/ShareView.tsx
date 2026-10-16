@@ -30,6 +30,7 @@ import { ShareContext } from '~/Providers';
 import MessagesView from './MessagesView';
 import Footer from '../Chat/Footer';
 import store from '~/store';
+import { isLeafEnglishOnlyPolicy } from '~/locales/i18n';
 
 /** Root sibling-index key used by the shared MessagesView/MultiMessage tree. */
 const SHARED_CONVO_KEY = 'shared-conversation';
@@ -41,6 +42,7 @@ function SharedView() {
   const { theme, setTheme } = useContext(ThemeContext);
   const { shareId } = useParams();
   const { data: config } = useGetSharedStartupConfig(shareId);
+  const englishOnly = isLeafEnglishOnlyPolicy;
   const { data, isLoading, refetch } = useGetSharedMessages(shareId ?? '');
   const dataTree = data && buildTree({ messages: data.messages });
   const messagesTree = dataTree?.length === 0 ? null : (dataTree ?? null);
@@ -183,6 +185,7 @@ function SharedView() {
           formattedDate={formattedDate}
           theme={theme}
           langcode={langcode}
+          englishOnly={englishOnly}
           onThemeChange={handleThemeChange}
           onLangChange={handleLangChange}
           settingsLabel={localize('com_nav_settings')}
@@ -271,6 +274,7 @@ interface ShareHeaderProps {
   formattedDate: string | null;
   theme: string;
   langcode: string;
+  englishOnly: boolean;
   settingsLabel: string;
   continueLabel: string;
   isContinuing: boolean;
@@ -284,6 +288,7 @@ function ShareHeader({
   formattedDate,
   theme,
   langcode,
+  englishOnly,
   settingsLabel,
   continueLabel,
   isContinuing,
@@ -368,8 +373,9 @@ function ShareHeader({
                   />
                   <Separator orientation="horizontal" className="bg-border-medium/60" />
                   <LangSelector
-                    langcode={langcode}
+                    langcode={englishOnly ? 'en-US' : langcode}
                     onChange={onLangChange}
+                    disabled={englishOnly}
                     portalElement={settingsContent}
                     popoverClassName="z-[150]"
                   />

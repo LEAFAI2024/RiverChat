@@ -3,7 +3,10 @@ import request from 'supertest';
 import type { Pool } from 'pg';
 import type { WhatsAppAccount, WhatsAppMessage, WhatsAppPage } from 'librechat-data-provider';
 import { createWhatsAppRouter } from './http';
-import type { WhatsAppCompanyLineDataScope } from '../whatsapp-company-lines/line-data';
+import type {
+  WhatsAppCompanyLineContact,
+  WhatsAppCompanyLineDataScope,
+} from '../whatsapp-company-lines/line-data';
 import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
 
 const tenantId = 'company-lines-http-test';
@@ -42,6 +45,19 @@ const page: WhatsAppPage<WhatsAppMessage> = {
   ],
   nextCursor: null,
 };
+const contactPage: WhatsAppPage<WhatsAppCompanyLineContact> = {
+  items: [
+    {
+      chatId,
+      contactId: '12025550123@s.whatsapp.net',
+      observedName: 'Facilities contact',
+      firstSeenAt: '2026-10-12T00:00:00.000Z',
+      lastSeenAt: '2026-10-12T01:00:00.000Z',
+      lastSourceMessageId: 'company-message-1',
+    },
+  ],
+  nextCursor: null,
+};
 
 describe('company-line WhatsApp reads', () => {
   const listChats = jest.fn(async () => ({
@@ -51,6 +67,7 @@ describe('company-line WhatsApp reads', () => {
     nextCursor: null,
   }));
   const readMessages = jest.fn(async () => page);
+  const listContacts = jest.fn(async () => contactPage);
   const reported: string[] = [];
   const app = express();
 
@@ -89,6 +106,7 @@ describe('company-line WhatsApp reads', () => {
         },
         listChats,
         readMessages,
+        listContacts,
       },
       publicOrigin: 'http://localhost',
       requireAuth(req, res, next) {
@@ -115,6 +133,7 @@ describe('company-line WhatsApp reads', () => {
   beforeEach(() => {
     listChats.mockClear();
     readMessages.mockClear();
+    listContacts.mockClear();
     reported.length = 0;
   });
 
@@ -162,6 +181,20 @@ describe('company-line WhatsApp reads', () => {
     );
   });
 
+  test('routes company-line contact search through the assigned line and chat scope', async () => {
+    const response = await request(app)
+      .get(`/accounts/${accountId}/contacts?query=Facilities&chatId=${encodeURIComponent(chatId)}`)
+      .set('x-user', assignedUser)
+      .expect(200);
+
+    expect(response.body).toEqual(contactPage);
+    expect(listContacts).toHaveBeenCalledWith(
+      scope,
+      { platformUserId: assignedUser },
+      { chatId, search: 'Facilities', cursor: undefined },
+    );
+  });
+
   test('company-line admins can read unassigned company data without restoring staff access', async () => {
     const accounts = await request(app).get('/accounts').set('x-user', companyAdmin).expect(200);
     expect(accounts.body.accounts).toEqual([companyAccount]);
@@ -191,6 +224,39 @@ describe('company-line WhatsApp reads', () => {
       undefined,
       {},
     );
+
+    await request(app)
+      .get(`/accounts/${accountId}/contacts?query=Facilities`)
+      .set('x-user', companyAdmin)
+      .expect(200);
+    expect(listContacts).toHaveBeenCalledWith(
+      scope,
+      { platformUserId: companyAdmin, companyAdminAuthorized: true },
+      { search: 'Facilities', cursor: undefined },
+    );
+  });
+
+  test('rejects duplicate or unsupported contact query parameters before reading', async () => {
+    await request(app)
+      .get(`/accounts/${accountId}/contacts?query=Facilities&query=other`)
+      .set('x-user', assignedUser)
+      .expect(400);
+    await request(app)
+      .get(`/accounts/${accountId}/contacts?unexpected=value`)
+      .set('x-user', assignedUser)
+      .expect(400);
+    expect(listContacts).not.toHaveBeenCalled();
+  });
+
+  test('maps company contact cursor failures to a client error', async () => {
+    listContacts.mockRejectedValueOnce(new WhatsAppCompanyLineError('CURSOR_INVALID'));
+
+    const response = await request(app)
+      .get(`/accounts/${accountId}/contacts?cursor=invalid`)
+      .set('x-user', assignedUser)
+      .expect(400);
+
+    expect(response.body.error_code).toBe('WHATSAPP_CURSOR_INVALID');
   });
 
   test('company preferred-chat requests preserve unread filtering and pin-preference sorting', async () => {

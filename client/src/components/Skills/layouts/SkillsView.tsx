@@ -1,4 +1,5 @@
-import { Spinner, useMediaQuery } from '@librechat/client';
+import { Button, Spinner, useMediaQuery } from '@librechat/client';
+import type { AxiosError } from 'axios';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Navigate, useNavigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
 import SkillFileViewer from '~/components/Skills/display/SkillFileViewer';
@@ -110,14 +111,28 @@ function DetailView({ skillId }: { skillId: string }) {
   }
 
   if (skillQuery.isError || !skillQuery.data) {
+    const unavailable =
+      skillQuery.isError && (skillQuery.error as AxiosError)?.response?.status !== 404;
     return (
       <div className="flex h-full w-full flex-col bg-presentation">
         <MobileSidebarToggle />
         <SkillState
           variant="error"
-          title={localize('com_ui_skill_not_found')}
-          description={localize('com_ui_skill_not_found_description')}
+          title={localize(unavailable ? 'com_ui_error' : 'com_ui_skill_not_found')}
+          description={localize(
+            unavailable ? 'com_ui_error_connection' : 'com_ui_skill_not_found_description',
+          )}
         />
+        {unavailable && (
+          <Button
+            variant="outline"
+            className="mx-auto"
+            disabled={skillQuery.isFetching}
+            onClick={() => skillQuery.refetch()}
+          >
+            {localize(skillQuery.isFetching ? 'com_ui_loading' : 'com_ui_retry')}
+          </Button>
+        )}
       </div>
     );
   }

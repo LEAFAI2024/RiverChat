@@ -51,10 +51,14 @@ import EditBadges from './EditBadges';
 import BadgeRow from './BadgeRow';
 import Mention from './Mention';
 import store from '~/store';
+import NaturalVoiceButton, { NaturalVoiceWaveform } from '~/voice/Button';
+import { NaturalVoiceProvider, useNaturalVoice } from '~/voice/Provider';
 import {
   LeafComposerScopeRecovery,
   useLeafComposerReady,
 } from '~/data-provider/Leaf/composer-provider';
+import { useWorkSelection } from '../Selection/context';
+import { withSelectedReferences } from '../Selection/work';
 
 interface ChatFormProps {
   index: number;
@@ -89,6 +93,8 @@ const ChatForm = memo(function ChatForm({
   useFocusChatEffect(textAreaRef);
   const localize = useLocalize();
   const composerReady = useLeafComposerReady();
+  const naturalVoice = useNaturalVoice();
+  const workSelection = useWorkSelection();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [, setIsScrollable] = useState(false);
@@ -485,7 +491,7 @@ const ChatForm = memo(function ChatForm({
   const baseClasses = useMemo(
     () =>
       cn(
-        'md:py-3.5 m-0 w-full resize-none py-[13px] placeholder:text-text-tertiary bg-transparent [&:has(textarea:focus)]:shadow-[0_2px_6px_rgba(0,0,0,.05)]',
+        'm-0 w-full resize-none py-2 placeholder:text-text-tertiary bg-transparent [&:has(textarea:focus)]:shadow-[0_2px_6px_rgba(0,0,0,.05)]',
         isCollapsed ? 'max-h-[52px]' : 'max-h-[45vh] md:max-h-[55vh]',
         isMoreThanThreeRows ? 'pl-5' : 'px-5',
       ),
@@ -506,12 +512,29 @@ const ChatForm = memo(function ChatForm({
         // During a run, a submit steers or queues per the effective action
         // instead of starting a new turn (which would be dropped anyway).
         if (steering.duringRunActive) {
-          if (steering.submitDuringRun(data.text)) {
+          if (
+            steering.submitDuringRun(
+              withSelectedReferences(data.text, workSelection?.references ?? []),
+            )
+          ) {
             methods.reset();
           }
           return;
         }
-        return submitMessage(data);
+        const selectedReferences = workSelection?.references ?? [];
+        const needsBoundSelection = selectedReferences.some(
+          (item) => item.kind === 'whatsapp_chat',
+        );
+        if (needsBoundSelection && !globalThis.crypto?.randomUUID) return;
+        const submittedUserMessageId = needsBoundSelection ? crypto.randomUUID() : undefined;
+        const submitted = submitMessage({
+          ...data,
+          text: withSelectedReferences(data.text, selectedReferences),
+          submittedUserMessageId,
+        });
+        if (typeof submitted === 'string' && submitted === submittedUserMessageId)
+          workSelection?.captureSubmittedSelection(submitted);
+        return submitted;
       })}
       className={cn(
         'mx-auto flex w-full flex-row gap-3 transition-[max-width] duration-300 sm:px-2',
@@ -612,140 +635,160 @@ const ChatForm = memo(function ChatForm({
                 isSubmitting={isSubmitting}
                 draftId={answerMode.draftId}
               />
-              {endpoint && (
-                <div className={cn('flex', isRTL ? 'flex-row-reverse' : 'flex-row')}>
+              <div className="flex flex-col">
+                {endpoint && (
                   <div
-                    className="relative flex-1"
-                    style={
-                      isCollapsed
-                        ? {
-                            WebkitMaskImage:
-                              'linear-gradient(to bottom, black 60%, transparent 90%)',
-                            maskImage: 'linear-gradient(to bottom, black 60%, transparent 90%)',
-                          }
-                        : undefined
-                    }
+                    className={cn('flex min-w-0 flex-1', isRTL ? 'flex-row-reverse' : 'flex-row')}
                   >
-                    <TextareaAutosize
-                      {...registerProps}
-                      ref={(e) => {
-                        ref(e);
-                        (
-                          textAreaRef as React.MutableRefObject<HTMLTextAreaElement | null>
-                        ).current = e;
-                      }}
-                      disabled={disableInputs || isNotAppendable || answerMode.composerLocked}
-                      onPaste={handlePaste}
-                      onKeyDown={(e) => {
-                        // Answer mode consumes option-navigation keys from the
-                        // empty composer; everything else follows the normal path.
-                        if (answerMode.handleComposerKeyDown(e)) {
-                          return;
-                        }
-                        handleKeyDown(e);
-                      }}
-                      onKeyUp={handleKeyUp}
-                      onCompositionStart={handleCompositionStart}
-                      onCompositionEnd={handleCompositionEnd}
-                      id={mainTextareaId}
-                      tabIndex={0}
-                      data-testid="text-input"
-                      rows={1}
-                      onFocus={handleTextareaFocus}
-                      onBlur={handleTextareaBlur}
-                      aria-label={localize('com_ui_message_input')}
-                      onClick={handleFocusOrClick}
-                      style={{ height: 44, overflowY: 'auto' }}
-                      className={cn(
-                        baseClasses,
-                        removeFocusRings,
-                        'scrollbar-hover transition-[max-height] duration-200 disabled:cursor-not-allowed',
+                    <div
+                      className="relative flex-1"
+                      style={
+                        isCollapsed
+                          ? {
+                              WebkitMaskImage:
+                                'linear-gradient(to bottom, black 60%, transparent 90%)',
+                              maskImage: 'linear-gradient(to bottom, black 60%, transparent 90%)',
+                            }
+                          : undefined
+                      }
+                    >
+                      <TextareaAutosize
+                        {...registerProps}
+                        ref={(e) => {
+                          ref(e);
+                          (
+                            textAreaRef as React.MutableRefObject<HTMLTextAreaElement | null>
+                          ).current = e;
+                        }}
+                        disabled={disableInputs || isNotAppendable || answerMode.composerLocked}
+                        onPaste={handlePaste}
+                        onKeyDown={(e) => {
+                          // Answer mode consumes option-navigation keys from the
+                          // empty composer; everything else follows the normal path.
+                          if (answerMode.handleComposerKeyDown(e)) {
+                            return;
+                          }
+                          handleKeyDown(e);
+                        }}
+                        onKeyUp={handleKeyUp}
+                        onCompositionStart={handleCompositionStart}
+                        onCompositionEnd={handleCompositionEnd}
+                        id={mainTextareaId}
+                        tabIndex={0}
+                        data-testid="text-input"
+                        rows={1}
+                        onFocus={handleTextareaFocus}
+                        onBlur={handleTextareaBlur}
+                        aria-label={localize('com_ui_message_input')}
+                        onClick={handleFocusOrClick}
+                        style={{ height: 40, overflowY: 'auto' }}
+                        className={cn(
+                          baseClasses,
+                          removeFocusRings,
+                          'scrollbar-hover transition-[max-height] duration-200 disabled:cursor-not-allowed',
+                        )}
+                      />
+                      {naturalVoice?.active && (
+                        <div className="flex h-5 items-center px-3">
+                          <NaturalVoiceWaveform
+                            active={naturalVoice.active}
+                            listening={naturalVoice.listening}
+                            conversationId={conversationId}
+                          />
+                        </div>
                       )}
-                    />
-                  </div>
-                  <div className="flex flex-col items-start justify-start pr-2.5 pt-1.5">
-                    <CollapseChat
-                      isCollapsed={isCollapsed}
-                      isScrollable={isMoreThanThreeRows}
-                      setIsCollapsed={setIsCollapsed}
-                    />
-                  </div>
-                </div>
-              )}
-              <div
-                className={cn(
-                  '@container items-between flex gap-2 pb-2',
-                  isRTL ? 'flex-row-reverse' : 'flex-row',
-                )}
-              >
-                <div className={`${isRTL ? 'mr-2' : 'ml-2'}`}>
-                  <AttachFileChat
-                    conversation={conversation}
-                    disableInputs={disableInputs}
-                    files={files}
-                    setFiles={setFiles}
-                    setFilesLoading={setFilesLoading}
-                  />
-                </div>
-                <BadgeRow
-                  showEphemeralBadges={
-                    !!endpoint &&
-                    !hideBadgeRow &&
-                    !isAgentsEndpoint(endpoint) &&
-                    !isAssistantsEndpoint(endpoint)
-                  }
-                  isSubmitting={isSubmitting}
-                  conversationId={conversationId}
-                  specName={conversation?.spec}
-                  onChange={setBadges}
-                  isInChat={
-                    Array.isArray(conversation?.messages) && conversation.messages.length >= 1
-                  }
-                />
-                <div className="mx-auto flex" />
-                <TokenUsage index={index} conversation={conversation} isSubmitting={isSubmitting} />
-                {SpeechToText && (
-                  <AudioRecorder
-                    methods={methods}
-                    ask={submitMessage}
-                    disabled={disableInputs || isNotAppendable}
-                    isSubmitting={isSubmitting}
-                  />
-                )}
-                {steering.duringRunActive &&
-                  steering.canControlGeneration &&
-                  (textValue?.trim() ?? '') !== '' && (
-                    <div className={`${isRTL ? 'ml-2' : 'mr-2'}`}>
-                      <InterruptSteerButton
-                        steering={steering}
-                        getText={() => methods.getValues('text')}
-                        onConsumed={() => methods.reset()}
-                        disabled={filesLoading || composerUnavailable}
+                    </div>
+                    <div className="flex flex-col items-start justify-start pr-2.5 pt-1.5">
+                      <CollapseChat
+                        isCollapsed={isCollapsed}
+                        isScrollable={isMoreThanThreeRows}
+                        setIsCollapsed={setIsCollapsed}
                       />
                     </div>
+                  </div>
+                )}
+                <div
+                  className={cn(
+                    '@container items-between flex shrink-0 gap-2 pb-2 sm:pb-1',
+                    isRTL ? 'flex-row-reverse' : 'flex-row',
                   )}
-                <div className={`${isRTL ? 'ml-2' : 'mr-2'}`}>
-                  {isSubmitting &&
-                  (showStopButton || steering.duringRunActive) &&
-                  !answerMode.composerAnswers
-                    ? duringRunSlot
-                    : endpoint && (
-                        <SendButton
-                          ref={submitButtonRef}
-                          control={methods.control}
-                          fileCount={submittableFileCount}
-                          disabled={
-                            filesLoading ||
-                            disableInputs ||
-                            isNotAppendable ||
-                            answerMode.composerLocked ||
-                            (isSubmitting && !answerMode.composerAnswers)
-                          }
+                >
+                  <div className={`${isRTL ? 'mr-2' : 'ml-2'}`}>
+                    <AttachFileChat
+                      conversation={conversation}
+                      disableInputs={disableInputs}
+                      files={files}
+                      setFiles={setFiles}
+                      setFilesLoading={setFilesLoading}
+                    />
+                  </div>
+                  <BadgeRow
+                    showEphemeralBadges={
+                      !!endpoint &&
+                      !hideBadgeRow &&
+                      !isAgentsEndpoint(endpoint) &&
+                      !isAssistantsEndpoint(endpoint)
+                    }
+                    isSubmitting={isSubmitting}
+                    conversationId={conversationId}
+                    specName={conversation?.spec}
+                    onChange={setBadges}
+                    isInChat={
+                      Array.isArray(conversation?.messages) && conversation.messages.length >= 1
+                    }
+                  />
+                  <div className="mx-auto flex" />
+                  <TokenUsage
+                    index={index}
+                    conversation={conversation}
+                    isSubmitting={isSubmitting}
+                  />
+                  <NaturalVoiceButton conversationId={conversationId} />
+                  {SpeechToText && !naturalVoice?.enabled && !naturalVoice?.active && (
+                    <AudioRecorder
+                      methods={methods}
+                      ask={(data) => (submitMessage(data) === false ? false : undefined)}
+                      disabled={disableInputs || isNotAppendable}
+                      isSubmitting={isSubmitting}
+                    />
+                  )}
+                  {steering.duringRunActive &&
+                    steering.canControlGeneration &&
+                    (textValue?.trim() ?? '') !== '' && (
+                      <div className={`${isRTL ? 'ml-2' : 'mr-2'}`}>
+                        <InterruptSteerButton
+                          steering={steering}
+                          getText={() => methods.getValues('text')}
+                          onConsumed={() => methods.reset()}
+                          disabled={filesLoading || composerUnavailable}
                         />
-                      )}
+                      </div>
+                    )}
+                  <div className={`${isRTL ? 'ml-2' : 'mr-2'}`}>
+                    {isSubmitting &&
+                    (showStopButton || steering.duringRunActive) &&
+                    !answerMode.composerAnswers
+                      ? duringRunSlot
+                      : endpoint && (
+                          <SendButton
+                            ref={submitButtonRef}
+                            control={methods.control}
+                            fileCount={submittableFileCount}
+                            disabled={
+                              filesLoading ||
+                              disableInputs ||
+                              isNotAppendable ||
+                              answerMode.composerLocked ||
+                              (isSubmitting && !answerMode.composerAnswers)
+                            }
+                          />
+                        )}
+                  </div>
                 </div>
               </div>
-              {TextToSpeech && automaticPlayback && <StreamAudio index={index} />}
+              {TextToSpeech && automaticPlayback && !naturalVoice?.active && (
+                <StreamAudio index={index} />
+              )}
             </div>
           </div>
         </div>
@@ -825,19 +868,21 @@ function ChatFormWrapper({
   }, []);
 
   return (
-    <ChatForm
-      index={index}
-      placeholder={placeholder}
-      project={project}
-      files={files}
-      setFiles={setFiles}
-      conversation={stableConversation}
-      isSubmitting={isSubmitting}
-      setFilesLoading={setFilesLoading}
-      newConversation={stableNewConversation}
-      handleStopGenerating={stableHandleStop}
-      stopGenerating={stableStop}
-    />
+    <NaturalVoiceProvider index={index}>
+      <ChatForm
+        index={index}
+        placeholder={placeholder}
+        project={project}
+        files={files}
+        setFiles={setFiles}
+        conversation={stableConversation}
+        isSubmitting={isSubmitting}
+        setFilesLoading={setFilesLoading}
+        newConversation={stableNewConversation}
+        handleStopGenerating={stableHandleStop}
+        stopGenerating={stableStop}
+      />
+    </NaturalVoiceProvider>
   );
 }
 

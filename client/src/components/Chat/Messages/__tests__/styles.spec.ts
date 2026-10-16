@@ -15,6 +15,11 @@ describe('revealOnRowHoverClasses', () => {
     expect(revealOnRowHoverClasses).toContain(`${FOCUS_DESCENDANT}:opacity-100`);
   });
 
+  it('reveals immediately inside an opened message actions popover', () => {
+    expect(revealOnRowHoverClasses).toContain('[.message-actions-popover_&]:!opacity-100');
+    expect(hoverButtonClasses()).toContain('[.message-actions-popover_&]:!visible');
+  });
+
   /* Clicking a tool card in the message body parks focus there. `:focus-within`
      would hold the footer open with the pointer nowhere near the row. */
   it('does not reveal on plain focus-within', () => {

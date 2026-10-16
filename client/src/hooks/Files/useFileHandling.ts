@@ -32,6 +32,14 @@ import { useChatContext } from '~/Providers/ChatContext';
 import store, { ephemeralAgentByConvoId } from '~/store';
 import useClientResize from './useClientResize';
 import useUpdateFiles from './useUpdateFiles';
+import type { ComposerLease } from '~/data-provider/Leaf/composer';
+import {
+  captureNativeComposerLease,
+  captureComposerPublication,
+  isComposerUploadCurrent,
+  registerComposerUpload,
+} from '~/data-provider/Leaf/native-composer';
+import { getComposerDraftId } from '~/utils/drafts';
 
 type UseFileHandling = {
   fileSetter?: FileSetter;
@@ -44,6 +52,8 @@ type UseFileHandling = {
 };
 
 export type FileHandlingState = {
+  index?: number;
+  isSubmitting?: boolean;
   files: Map<string, ExtendedFile>;
   setFiles: FileSetter;
   setFilesLoading?: React.Dispatch<React.SetStateAction<boolean>>;
@@ -61,6 +71,7 @@ type ProcessedUpload = {
 };
 
 export type UploadLifecycleCallbacks = {
+  composerLease?: ComposerLease;
   /** Preassigned id so callers can persist recovery before the shared upload queue waits. */
   fileId?: string;
   /** Read once the queue and config waits are over, immediately before the batch is written into
@@ -215,6 +226,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const uploadFile = useUploadFileMutation(
     {
       onSuccess: (data, body) => {
+        if (!isComposerUploadCurrent(body)) return;
         /** Every client-side handle for this upload — the file map key, the delayed
          * toast timer, the recovery callbacks — is the id the request was sent with.
          * `temp_file_id` is the server's echo of it, so trusting the echo turns any
@@ -239,6 +251,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         );
 
         setTimeout(() => {
+          if (!isComposerUploadCurrent(body)) return;
           const cachedBlob = getCachedPreview(fileId);
           if (cachedBlob && data.file_id !== fileId) {
             cachePreview(data.file_id, cachedBlob);
@@ -268,6 +281,10 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         }, 300);
       },
       onError: (_error, body) => {
+        if (!isComposerUploadCurrent(body)) {
+          takeUploadRecovery(body.get('file_id') as string);
+          return;
+        }
         const error = _error as TError | undefined;
         console.log('upload error', error);
         const file_id = body.get('file_id') as string;
@@ -301,6 +318,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     file_id: string,
     uploadLifecycle?: UploadLifecycleCallbacks,
   ) => {
+    registerComposerUpload(formData, uploadLifecycle?.shouldCommit ?? captureComposerPublication());
     if (uploadLifecycle) {
       uploadErrorCallbacks.set(file_id, uploadLifecycle);
       uploadLifecycle.onStart?.(file_id);
@@ -401,6 +419,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   ) => {
     const img = new Image();
     img.onload = async () => {
+      if (uploadLifecycle?.shouldCommit?.() === false) return;
       const measuredFile: ExtendedFile = {
         ...extendedFile,
         width: img.width,
@@ -418,6 +437,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
      * session, with nothing to click and no error to explain it. Drop the file and
      * say so instead. */
     img.onerror = () => {
+      if (uploadLifecycle?.shouldCommit?.() === false) return;
       clearUploadTimer(extendedFile.file_id);
       takeUploadRecovery(extendedFile.file_id)?.onError?.(extendedFile.file_id);
       deleteFileById(extendedFile.file_id);
@@ -440,6 +460,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     _toolResource?: string,
     uploadLifecycle?: UploadLifecycleCallbacks,
   ): Promise<boolean> => {
+    if (uploadLifecycle?.shouldCommit?.() === false) return false;
     abortControllerRef.current = new AbortController();
 
     const existingFiles = tracksReservations
@@ -634,6 +655,10 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       return false;
     }
 
+    if (uploadLifecycle?.shouldCommit?.() === false) {
+      discardProcessedUploads();
+      return false;
+    }
     const filesWithProcessedUploads = new Map(existingFiles);
     for (const { extendedFile } of processedUploads) {
       filesWithProcessedUploads.set(extendedFile.file_id, extendedFile);
@@ -673,6 +698,24 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     _toolResource?: string,
     uploadLifecycle?: UploadLifecycleCallbacks,
   ): Promise<boolean> => {
+    const composerLease =
+      uploadLifecycle?.composerLease ??
+      (isConversationUpload
+        ? captureNativeComposerLease(
+            getComposerDraftId(
+              fileState.index ?? 0,
+              conversation?.conversationId,
+              fileState.isSubmitting,
+            ),
+          )
+        : undefined);
+    const ownsPublication = captureComposerPublication(composerLease);
+    const original = uploadLifecycle;
+    uploadLifecycle = {
+      ...original,
+      composerLease,
+      shouldCommit: () => ownsPublication() && (original?.shouldCommit?.() ?? true),
+    };
     /** `FileList` is live: copy it before yielding, as callers reset the input synchronously */
     const fileList = Array.from(_files);
     const assignedFileId = uploadLifecycle?.fileId;
@@ -694,7 +737,9 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         if (assignedFileId) {
           takeUploadRecovery(assignedFileId);
         }
-        setFilesLoading(false);
+        // Navigation within the current owner still ends its loading indicator;
+        // a retired auth/composer lifetime cannot publish into the next owner.
+        if (ownsPublication()) setFilesLoading(false);
         return false;
       }
       const accepted = await processFiles(fileList, _toolResource, uploadLifecycle);
@@ -752,13 +797,15 @@ export const useFileHandlingNoChatContext = (
 ) => useFileHandlingCore(params, fileState);
 
 const useFileHandling = (params?: UseFileHandling) => {
-  const { files, setFiles, setFilesLoading, conversation } = useChatContext();
+  const { files, setFiles, setFilesLoading, conversation, index, isSubmitting } = useChatContext();
 
   return useFileHandlingCore(params, {
     files,
     setFiles,
     conversation,
     setFilesLoading,
+    index,
+    isSubmitting,
   });
 };
 

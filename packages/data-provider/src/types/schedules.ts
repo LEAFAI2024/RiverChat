@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const scheduleFrequencies = ['hourly', 'daily', 'weekdays', 'weekly'] as const;
+export const scheduleFrequencies = ['hourly', 'daily', 'weekdays', 'weekly', 'monthly'] as const;
 export type ScheduleFrequency = (typeof scheduleFrequencies)[number];
 
 export const scheduleTargets = ['new'] as const;
@@ -22,17 +22,28 @@ export type ScheduleRunStatus =
   | 'skipped_overlap'
   | 'skipped_balance';
 
-export const scheduleCadenceSchema = z.object({
-  frequency: z.enum(scheduleFrequencies),
-  hour: z.number().int().min(0).max(23),
-  minute: z.number().int().min(0).max(59),
-  daysOfWeek: z
-    .array(z.number().int().min(0).max(6))
-    .min(1)
-    .max(7)
-    .transform((days) => Array.from(new Set(days)))
-    .optional(),
-});
+export const scheduleCadenceSchema = z
+  .object({
+    frequency: z.enum(scheduleFrequencies),
+    hour: z.number().int().min(0).max(23),
+    minute: z.number().int().min(0).max(59),
+    dayOfMonth: z.number().int().min(1).max(31).optional(),
+    daysOfWeek: z
+      .array(z.number().int().min(0).max(6))
+      .min(1)
+      .max(7)
+      .transform((days) => Array.from(new Set(days)))
+      .optional(),
+  })
+  .superRefine((cadence, ctx) => {
+    if (cadence.frequency === 'monthly' && cadence.dayOfMonth === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['dayOfMonth'],
+        message: 'Monthly cadence requires dayOfMonth',
+      });
+    }
+  });
 export type TScheduleCadence = z.infer<typeof scheduleCadenceSchema>;
 
 export const createSchedulePayloadSchema = z.object({

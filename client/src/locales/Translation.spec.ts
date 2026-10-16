@@ -32,6 +32,9 @@ describe('i18next translation tests', () => {
 
   afterEach(async () => {
     await changeLanguageSafely('en');
+    document.documentElement.removeAttribute('translate');
+    localStorage.removeItem('lang');
+    document.cookie = 'lang=; Max-Age=0; path=/';
   });
 
   it('should return the correct translation for a valid key in English', async () => {
@@ -58,6 +61,18 @@ describe('i18next translation tests', () => {
   it('should return the key itself for an invalid key', async () => {
     await changeLanguageSafely('en');
     expect(i18n.t('invalid-key' as TranslationKeys)).toBe('invalid-key'); // Returns the key itself
+  });
+
+  it('forces English while allowing browser translation in LEAF policy mode', async () => {
+    document.cookie = 'lang=zh-Hant';
+    localStorage.setItem('lang', JSON.stringify('zh-Hans'));
+    await changeLanguageSafely('zh-Hant');
+
+    await initializeI18n({ englishOnly: true });
+
+    expect(i18n.language).toBe('en');
+    expect(document.documentElement.lang).toBe('en');
+    expect(document.documentElement).not.toHaveAttribute('translate');
   });
 
   it('should correctly format placeholders in the translation', async () => {

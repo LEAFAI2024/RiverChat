@@ -43,6 +43,13 @@ export const describeCadence = (
   }
 
   const time = formatScheduleTime(hour, minute, locale);
+  if (frequency === 'monthly') {
+    const day = cadence.dayOfMonth;
+    if (day === undefined || !Number.isInteger(day) || day < 1 || day > 31) {
+      return localize('com_ui_schedule_invalid_month_day');
+    }
+    return localize('com_ui_schedule_runs_monthly', { day: String(cadence.dayOfMonth), time });
+  }
   if (frequency === 'weekdays') {
     return localize('com_ui_schedule_runs_weekdays', { time });
   }

@@ -17,6 +17,7 @@
  *   }
  */
 const express = require('express');
+const { rejectUnsupportedLeafGeneration } = require('@librechat/api');
 const {
   OpenAIChatCompletionController,
   ListModelsController,
@@ -58,7 +59,12 @@ router.use(checkRemoteAgentsFeature);
  * Response (non-streaming):
  * - Standard OpenAI chat.completion format
  */
-router.post('/chat/completions', checkAgentPermission, OpenAIChatCompletionController);
+router.post(
+  '/chat/completions',
+  rejectUnsupportedLeafGeneration,
+  checkAgentPermission,
+  OpenAIChatCompletionController,
+);
 
 /**
  * @route GET /v1/models

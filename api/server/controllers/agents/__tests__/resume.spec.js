@@ -40,6 +40,12 @@ const mockLogger = {
   error: jest.fn(),
   info: jest.fn(),
 };
+const mockLeafCapture = jest.fn();
+const mockLeafWorkContext = jest.fn();
+jest.mock('~/server/services/leaf', () => ({
+  captureConversation: mockLeafCapture,
+  addConversationWorkContext: mockLeafWorkContext,
+}));
 
 const mockJobStore = {
   getJob: jest.fn(),
@@ -329,6 +335,79 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     endpoint: 'agents',
     decisions: [{ tool_call_id: 'tc1', decision: 'approve' }],
     ...extra,
+  });
+
+  it('restores LEAF request-owned tools before resolving approvals and blocks a failed restoration', async () => {
+    const previous = process.env.LEAF_LOGIN_ENABLED;
+    try {
+      process.env.LEAF_LOGIN_ENABLED = 'true';
+      let gatedController;
+      jest.isolateModules(() => {
+        gatedController = require('../resume');
+      });
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockLeafCapture.mockResolvedValue(true);
+      mockLeafWorkContext.mockImplementation(async (_req, res) => {
+        res.status(403).json({ code: 'WORK_SCOPE_CHANGED' });
+        return false;
+      });
+      const gated = express();
+      gated.use(express.json());
+      gated.post('/resume', (req, res, next) => {
+        req.user = { id: USER_ID, tenantId: TENANT_ID, provider: 'leaf' };
+        return gatedController(req, res, next, mockInitializeClient, mockAddTitle);
+      });
+      const response = await request(gated).post('/resume').send(approveBody());
+      expect(response.status).toBe(403);
+      expect(response.body.code).toBe('WORK_SCOPE_CHANGED');
+      expect(mockLeafWorkContext).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        CONVO_ID,
+      );
+      expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
+      expect(mockInitializeClient).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.LEAF_LOGIN_ENABLED;
+      else process.env.LEAF_LOGIN_ENABLED = previous;
+    }
+  });
+
+  it('rejects LEAF resume before claiming approvals or initializing the model when the bridge gate denies', async () => {
+    const previous = process.env.LEAF_LOGIN_ENABLED;
+    let gatedController;
+    try {
+      process.env.LEAF_LOGIN_ENABLED = 'true';
+      jest.isolateModules(() => {
+        gatedController = require('../resume');
+      });
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockLeafCapture.mockImplementation(async (_req, res) => {
+        res.status(401).json({ code: 'SESSION_INVALID' });
+        return false;
+      });
+      const gated = express();
+      gated.use(express.json());
+      gated.post('/resume', (req, res, next) => {
+        req.user = { id: USER_ID, tenantId: TENANT_ID, provider: 'leaf' };
+        return gatedController(req, res, next, mockInitializeClient, mockAddTitle);
+      });
+      const response = await request(gated).post('/resume').send(approveBody());
+      expect(response.status).toBe(401);
+      expect(response.body.code).toBe('SESSION_INVALID');
+      expect(mockLeafCapture).toHaveBeenCalledWith(
+        expect.objectContaining({ user: expect.objectContaining({ provider: 'leaf' }) }),
+        expect.anything(),
+        CONVO_ID,
+        false,
+        expect.any(Number),
+      );
+      expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
+      expect(mockInitializeClient).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.LEAF_LOGIN_ENABLED;
+      else process.env.LEAF_LOGIN_ENABLED = previous;
+    }
   });
 
   describe('scheduled occurrence lifecycle', () => {

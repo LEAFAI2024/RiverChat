@@ -1,7 +1,6 @@
 import crypto from 'crypto';
 import path from 'path';
 
-const DEFAULT_BASE_URL = 'http://localhost:3080';
 const DEFAULT_MONGO_URI = 'mongodb://127.0.0.1:27017/LibreChat-e2e';
 const DEFAULT_RUNTIME_ENV_PATH = path.resolve(__dirname, '../specs/.test-results/runtime-env.json');
 const GENERATED_CREDS_KEY = crypto.randomBytes(32).toString('hex');
@@ -38,7 +37,13 @@ const PASSTHROUGH_ENV_KEYS = [
 ];
 
 export function getE2EBaseURL() {
-  return process.env.E2E_BASE_URL ?? DEFAULT_BASE_URL;
+  const baseURL = process.env.E2E_BASE_URL;
+  if (!baseURL) throw new Error('E2E_BASE_URL_REQUIRED: specify an isolated test endpoint');
+  const url = new URL(baseURL);
+  if (['3050', '3080', '3090', '33080', '33090'].includes(url.port)) {
+    throw new Error('E2E_ISOLATED_PORT_REQUIRED');
+  }
+  return baseURL;
 }
 
 export function getE2EServerAddress(baseURL = getE2EBaseURL()) {

@@ -2,6 +2,8 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 
 let mockIsSmallScreen = true;
+let mockCurrentConvoId = 'other-convo';
+const mockNavigateToConvo = jest.fn();
 const mockConvoOptionsProps: { isPopoverActive: boolean }[] = [];
 let mockCloseMenu: () => void = () => undefined;
 
@@ -16,7 +18,7 @@ jest.mock('@librechat/client', () => ({
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
-  useNavigateToConvo: () => ({ navigateToConvo: jest.fn() }),
+  useNavigateToConvo: () => ({ navigateToConvo: mockNavigateToConvo }),
   useShiftKey: () => false,
 }));
 
@@ -26,7 +28,7 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('react-router-dom', () => ({
-  useParams: () => ({ conversationId: 'other-convo' }),
+  useParams: () => ({ conversationId: mockCurrentConvoId }),
 }));
 
 jest.mock('recoil', () => ({
@@ -41,6 +43,7 @@ jest.mock('~/store', () => ({
 jest.mock('~/utils', () => ({
   cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
   logger: { error: jest.fn() },
+  setDocumentTitle: jest.fn(),
 }));
 
 jest.mock('../ConvoOptions', () => ({
@@ -54,11 +57,6 @@ jest.mock('../ConvoOptions', () => ({
 jest.mock('../ConversationEndpointIcon', () => ({
   __esModule: true,
   default: () => <div data-testid="convo-icon" />,
-}));
-
-jest.mock('../ConvoLink', () => ({
-  __esModule: true,
-  default: ({ title }: { title: string }) => <span>{title}</span>,
 }));
 
 jest.mock('../RenameForm', () => ({
@@ -80,7 +78,51 @@ describe('Conversation row on touch', () => {
   beforeEach(() => {
     mockConvoOptionsProps.length = 0;
     mockIsSmallScreen = true;
+    mockCurrentConvoId = 'other-convo';
+    mockNavigateToConvo.mockClear();
   });
+
+  it('keeps the real selection button through desktop hover and focus mounting lazy actions', () => {
+    mockIsSmallScreen = false;
+    renderRow();
+    const link = screen.getByRole('button', { name: 'com_ui_conversation_label' });
+    fireEvent.mouseEnter(screen.getByTestId('convo-item'));
+    fireEvent.focus(link);
+    expect(screen.getByRole('button', { name: 'com_ui_conversation_label' })).toBe(link);
+    fireEvent.click(link);
+    expect(mockNavigateToConvo).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses only the current conversation or an open menu and permits selection after dismissal', () => {
+    mockCurrentConvoId = conversation.conversationId as string;
+    const current = renderRow();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_conversation_label' }));
+    expect(mockNavigateToConvo).not.toHaveBeenCalled();
+    current.unmount();
+    mockCurrentConvoId = 'other-convo';
+    renderRow();
+    fireEvent.click(screen.getByTestId('convo-options-trigger'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_conversation_label' }));
+    expect(mockNavigateToConvo).not.toHaveBeenCalled();
+    act(() => mockCloseMenu());
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_conversation_label' }));
+    expect(mockNavigateToConvo).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    'navigates immediately when the drawer close callback is not delivered (mobile=%s)',
+    (mobile) => {
+      mockIsSmallScreen = mobile;
+      const close = jest.fn();
+      render(<Conversation conversation={conversation} retainView={jest.fn()} toggleNav={close} />);
+      fireEvent.click(screen.getByText(conversation.title as string));
+      expect(close).toHaveBeenCalledWith();
+      expect(mockNavigateToConvo).toHaveBeenCalledTimes(1);
+      expect(mockNavigateToConvo).toHaveBeenCalledWith(conversation, {
+        currentConvoId: 'other-convo',
+      });
+    },
+  );
 
   it('offers a reachable overflow trigger without hover', () => {
     renderRow();

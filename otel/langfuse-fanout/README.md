@@ -161,13 +161,12 @@ Then start LibreChat with the fanout override:
 docker compose -f docker-compose.yml -f docker-compose.langfuse-fanout.yml up -d
 ```
 
-For the deployed compose stack:
+This Compose overlay is for the repository's development stack only. The formal
+RiverChat runtime is managed through `npm run start:deployed` and
+`infrastructure/runtime/compose.yaml`; this overlay is not currently included
+in that runtime.
 
-```sh
-docker compose -f deploy-compose.yml -f deploy-compose.langfuse-fanout.yml up -d
-```
-
-The override builds the fanout gateway image, sets `LANGFUSE_FANOUT_ENABLED=true`, and points LibreChat at
+The overlay builds the fanout gateway image, sets `LANGFUSE_FANOUT_ENABLED=true`, and points LibreChat at
 `http://langfuse-fanout-collector:4318`. It also starts an internal
 `langfuse-fanout-otel` service on the private fanout network for trace export.
 

@@ -831,7 +831,7 @@ export function validateAndParseOpenAPISpec(specString: string): ValidationResul
     }
 
     const components = parsedSpec.components?.schemas || {};
-    const messages = [];
+    const messages: string[] = [];
 
     for (const [path, methods] of Object.entries(paths)) {
       for (const [httpMethod, operation] of Object.entries(methods as OpenAPIV3.PathItemObject)) {

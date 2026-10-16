@@ -16,7 +16,9 @@ services:
     ports:
       - 80:80
       - 443:443
-    restart: always
+    restart: "no"
+    mem_limit: 512m
+    cpus: "0.5"
     volumes:
       - ./client/nginx.conf:/etc/nginx/conf.d/default.conf
   mongodb:
@@ -24,13 +26,18 @@ services:
     ports:  # Uncomment this to access mongodb from outside docker, not safe in deployment
       - 27018:27017
     image: mongo
-    restart: always
+    restart: "no"
+    mem_limit: 1536m
+    cpus: "1.0"
     volumes:
       - ./data-node:/data/db
     command: mongod --noauth
   meilisearch:
     container_name: chat-meilisearch
     image: getmeili/meilisearch:v1.7.3
+    restart: "no"
+    mem_limit: 1g
+    cpus: "0.75"
     ports: # Uncomment this to access meilisearch from outside docker
       - 7700:7700 # if exposing these ports, make sure your master key is not the default value
     env_file:
@@ -46,7 +53,9 @@ services:
       POSTGRES_DB: mydatabase
       POSTGRES_USER: myuser
       POSTGRES_PASSWORD: mypassword
-    restart: always
+    restart: "no"
+    mem_limit: 1g
+    cpus: "0.75"
     volumes:
       - pgdata2:/var/lib/postgresql/data
   rag_api:
@@ -54,7 +63,9 @@ services:
     environment:
       - DB_HOST=vectordb
       - RAG_PORT=${RAG_PORT:-8000}
-    restart: always
+    restart: "no"
+    mem_limit: 1g
+    cpus: "1.0"
     ports:
       - 8000:8000
     depends_on:

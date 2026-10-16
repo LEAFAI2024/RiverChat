@@ -20,6 +20,7 @@ import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
 import { logger } from '~/utils';
 import store from '~/store';
+import NotebookSavedLink from '~/components/Leaf/NotebookSavedLink';
 
 export default function ToolCall({
   initialProgress = 0.1,
@@ -311,7 +312,12 @@ export default function ToolCall({
         <div className="overflow-hidden" ref={expandRef}>
           {hasInfo && shouldRenderBody && (
             <div className="my-2 overflow-hidden rounded-lg border border-border-light bg-surface-secondary">
-              <ToolCallInfo input={args ?? ''} output={output} attachments={attachments} />
+              <ToolCallInfo
+                input={args ?? ''}
+                output={output}
+                attachments={attachments}
+                toolName={function_name}
+              />
             </div>
           )}
         </div>
@@ -336,6 +342,9 @@ export default function ToolCall({
       )}
       {!hideAttachments && attachments && attachments.length > 0 && (
         <AttachmentGroup attachments={attachments} />
+      )}
+      {name === 'leaf_save_note' && runStepStatus === 'completed' && output && (
+        <NotebookSavedLink output={output} />
       )}
     </>
   );

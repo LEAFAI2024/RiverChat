@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import * as Ariakit from '@ariakit/react';
+import { Ellipsis } from 'lucide-react';
 import MessageTimestamp from './MessageTimestamp';
 import HeaderLabel from './HeaderLabel';
 import { cn } from '~/utils';
@@ -36,6 +38,7 @@ export default function MessageRow({
   fullWidth = false,
   isEditing = false,
 }: MessageRowProps) {
+  const actionsStore = Ariakit.usePopoverStore({ placement: 'bottom-start' });
   // Same column as ChatForm: max-width plus `sm:px-2`, so the body lines
   // up with the composer surface rather than the form's outer box.
   let widthClass = 'w-full sm:px-2 md:max-w-3xl xl:max-w-4xl';
@@ -81,7 +84,7 @@ export default function MessageRow({
             <h2 className="mb-1 flex min-h-7 w-full select-none items-center gap-2 text-sm font-semibold text-text-primary">
               <span
                 aria-hidden="true"
-                className="flex size-6 flex-shrink-0 items-center justify-center overflow-hidden rounded-full"
+                className="flex size-6 flex-shrink-0 items-center justify-center overflow-hidden"
               >
                 {icon}
               </span>
@@ -103,7 +106,31 @@ export default function MessageRow({
           >
             {children}
           </div>
-          <div className={cn('w-full', isCreatedByUser && 'flex justify-end')}>{footer}</div>
+          {isEditing ? (
+            <div className={cn('w-full', isCreatedByUser && 'flex justify-end')}>{footer}</div>
+          ) : (
+            <>
+              <Ariakit.PopoverDisclosure
+                store={actionsStore}
+                aria-label="Message actions"
+                className={cn(
+                  'absolute -left-8 top-0 z-10 flex size-7 items-center justify-center rounded-theme-control bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+                  '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100',
+                )}
+              >
+                <Ellipsis className="size-4" aria-hidden="true" />
+              </Ariakit.PopoverDisclosure>
+              <Ariakit.Popover
+                store={actionsStore}
+                portal
+                unmountOnHide
+                gutter={4}
+                className="message-actions-popover group z-50 rounded-theme-surface border border-border-medium bg-surface-primary p-1 shadow-lg"
+              >
+                {footer}
+              </Ariakit.Popover>
+            </>
+          )}
         </div>
       </div>
     </div>

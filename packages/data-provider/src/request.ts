@@ -1,9 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import type { AxiosRequestConfig } from 'axios';
 import type * as t from './types';
 import { setTokenHeader } from './headers-helpers';
 import * as endpoints from './api-endpoints';
+import {
+  canRefreshAuthContext,
+  captureAuthAttempt,
+  isAuthAttemptCurrent,
+  isTransientAuthError,
+} from './auth-lifetime';
 
 async function _get<T>(url: string, options?: AxiosRequestConfig): Promise<T> {
   const response = await axios.get(url, { ...options });
@@ -14,8 +20,9 @@ async function _getResponse<T>(url: string, options?: AxiosRequestConfig): Promi
   return await axios.get(url, { ...options });
 }
 
-async function _post(url: string, data?: any) {
+async function _post(url: string, data?: any, options?: AxiosRequestConfig) {
   const response = await axios.post(url, JSON.stringify(data), {
+    ...options,
     headers: { 'Content-Type': 'application/json' },
   });
   return response.data;
@@ -67,20 +74,59 @@ const AUTH_REDIRECT_EVENT = 'authRedirectStarted';
 const AUTH_REDIRECT_STORAGE_KEY = 'librechat.auth.redirect.startedAt';
 const AUTH_REDIRECT_DEDUPE_MS = 15_000;
 const TOKEN_REFRESH_BUFFER_MS = 2 * 60 * 1000;
+const AUTH_REFRESH_DEADLINE_MS = 10_000;
 
-type RetryableAxiosRequestConfig = AxiosRequestConfig & { _retry?: boolean };
+type RetryableAxiosRequestConfig = AxiosRequestConfig & { _retry?: boolean; _authAttempt?: number };
 
 type AuthRecoveryState = {
   lastRedirectStartedAt: number;
   refreshPromise: Promise<string | null> | null;
+  refreshAttempt?: number;
 };
 
 type AuthRecoveryWindow = Window & {
   __librechatAuthRecovery?: AuthRecoveryState;
+  __librechatAuthInterceptors?: { request: number; response: number };
 };
 
-const refreshToken = (retry?: boolean): Promise<t.TRefreshTokenResponse | undefined> =>
-  _post(endpoints.refreshToken(retry));
+const refreshToken = async (retry?: boolean): Promise<t.TRefreshTokenResponse | undefined> => {
+  const attempt = captureAuthAttempt();
+  const controller = new AbortController();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const expired = () => new AxiosError('Authentication refresh timed out', 'ECONNABORTED');
+  const send = () => {
+    if (!isAuthAttemptCurrent(attempt)) throw new Error('AUTH_LIFETIME_RETIRED');
+    if (controller.signal.aborted) throw expired();
+    return _post(endpoints.refreshToken(retry), undefined, {
+      signal: controller.signal,
+      timeout: AUTH_REFRESH_DEADLINE_MS,
+    });
+  };
+  try {
+    const pending =
+      typeof navigator !== 'undefined' && navigator.locks
+        ? navigator.locks.request(
+            'librechat-auth-cookie-refresh',
+            { signal: controller.signal },
+            send,
+          )
+        : send();
+    return await Promise.race([
+      pending,
+      new Promise<never>((_resolve, reject) => {
+        deadline = setTimeout(() => {
+          controller.abort();
+          reject(expired());
+        }, AUTH_REFRESH_DEADLINE_MS);
+      }),
+    ]);
+  } catch (error) {
+    if (controller.signal.aborted) throw expired();
+    throw error;
+  } finally {
+    if (deadline !== undefined) clearTimeout(deadline);
+  }
+};
 
 const SHARE_PAGE_PATH_REGEX = /^\/share\/[^/]+\/?$/;
 const SHARED_MESSAGES_PATH_REGEX = /^\/api\/share\/[^/]+$/;
@@ -131,10 +177,12 @@ const isShareForkRequest = (url?: string, method?: string) =>
   method?.toLowerCase() === 'post' &&
   SHARE_FORK_PATH_REGEX.test(stripBasePath(getRequestPathname(url)));
 
-const dispatchTokenUpdatedEvent = (token: string) => {
+const dispatchTokenUpdatedEvent = (token: string, attempt = captureAuthAttempt()) => {
+  if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return false;
   setTokenHeader(token);
   clearAuthRedirectStartedAt();
   window.dispatchEvent(new CustomEvent('tokenUpdated', { detail: token }));
+  return true;
 };
 
 const getAuthRecoveryState = (): AuthRecoveryState => {
@@ -201,27 +249,33 @@ const isAuthRecoveryEndpoint = (url?: string) =>
   url?.includes('/api/auth/refresh') === true;
 
 const startAuthRecovery = (retryRefresh?: boolean) => {
+  const attempt = captureAuthAttempt();
+  if (!canRefreshAuthContext()) return Promise.resolve(null);
   const state = getAuthRecoveryState();
-  if (state.refreshPromise) {
+  if (state.refreshPromise && state.refreshAttempt === attempt) {
     return state.refreshPromise;
   }
 
   dispatchAuthRecoveryEvent('started');
-  state.refreshPromise = refreshToken(retryRefresh)
+  const promise = refreshToken(retryRefresh)
     .then((response) => {
+      if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return null;
       const token = response?.token ?? '';
       if (!token) {
         return null;
       }
-      dispatchTokenUpdatedEvent(token);
+      if (!dispatchTokenUpdatedEvent(token, attempt)) return null;
       return token;
     })
     .finally(() => {
+      if (state.refreshPromise !== promise) return;
       state.refreshPromise = null;
-      dispatchAuthRecoveryEvent('finished');
+      state.refreshAttempt = undefined;
+      if (isAuthAttemptCurrent(attempt)) dispatchAuthRecoveryEvent('finished');
     });
-
-  return state.refreshPromise;
+  state.refreshPromise = promise;
+  state.refreshAttempt = attempt;
+  return promise;
 };
 
 const redirectToLoginOnce = () => {
@@ -263,7 +317,7 @@ const getJwtExpiryMs = (token: string) => {
 };
 
 const shouldRefreshBeforeRequest = (url?: string) => {
-  if (isAuthRecoveryEndpoint(url) || isAuthRedirectInProgress()) {
+  if (!canRefreshAuthContext() || isAuthRecoveryEndpoint(url) || isAuthRedirectInProgress()) {
     return false;
   }
 
@@ -283,15 +337,20 @@ const shouldRefreshBeforeRequest = (url?: string) => {
 
 const refreshBeforeRequest = async (url?: string) => {
   const state = getAuthRecoveryState();
-  if (state.refreshPromise && !isAuthRecoveryEndpoint(url)) {
-    return state.refreshPromise.catch(() => null);
+  if (
+    state.refreshPromise &&
+    state.refreshAttempt === captureAuthAttempt() &&
+    canRefreshAuthContext() &&
+    !isAuthRecoveryEndpoint(url)
+  ) {
+    return state.refreshPromise;
   }
 
   if (!shouldRefreshBeforeRequest(url)) {
     return null;
   }
 
-  return startAuthRecovery(false).catch(() => null);
+  return startAuthRecovery(false);
 };
 
 const withAuthorization = (options: RequestInit | undefined, token: string | null): RequestInit => {
@@ -307,9 +366,13 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
     return fetch(url, options);
   }
 
+  const attempt = captureAuthAttempt();
   const token = (await refreshBeforeRequest(url)) ?? getBearerToken();
+  if (!isAuthAttemptCurrent(attempt)) throw new Error('AUTH_LIFETIME_RETIRED');
   const response = await fetch(url, withAuthorization(options, token));
   if (
+    !isAuthAttemptCurrent(attempt) ||
+    !canRefreshAuthContext() ||
     response.status !== 401 ||
     isAuthRecoveryEndpoint(url) ||
     isAuthRedirectInProgress() ||
@@ -321,30 +384,43 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
   let refreshedToken: string | null;
   try {
     refreshedToken = await startAuthRecovery(false);
-  } catch {
-    redirectToLoginOnce();
-    return response;
+  } catch (error) {
+    if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return response;
+    if (!isTransientAuthError(error) && isAuthAttemptCurrent(attempt) && canRefreshAuthContext())
+      redirectToLoginOnce();
+    throw error;
   }
 
+  if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return response;
   if (!refreshedToken) {
     redirectToLoginOnce();
     return response;
   }
 
   await response.body?.cancel().catch(() => undefined);
+  if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return response;
   return fetch(url, withAuthorization(options, refreshedToken));
 }
 
 if (typeof window !== 'undefined') {
-  axios.interceptors.request.use(async (config) => {
+  const browserWindow = window as AuthRecoveryWindow;
+  const previousInterceptors = browserWindow.__librechatAuthInterceptors;
+  if (previousInterceptors) {
+    axios.interceptors.request.eject(previousInterceptors.request);
+    axios.interceptors.response.eject(previousInterceptors.response);
+  }
+  const requestInterceptor = axios.interceptors.request.use(async (config) => {
+    const attempt = captureAuthAttempt();
+    (config as RetryableAxiosRequestConfig)._authAttempt = attempt;
     const token = await refreshBeforeRequest(config.url);
+    if (!isAuthAttemptCurrent(attempt)) throw new Error('AUTH_LIFETIME_RETIRED');
     if (token) {
       setRequestAuthorizationHeader(config, token);
     }
     return config;
   });
 
-  axios.interceptors.response.use(
+  const responseInterceptor = axios.interceptors.response.use(
     (response) => response,
     async (error) => {
       const originalRequest = error.config as RetryableAxiosRequestConfig | undefined;
@@ -354,13 +430,10 @@ if (typeof window !== 'undefined') {
       if (!originalRequest) {
         return Promise.reject(error);
       }
+      const attempt = originalRequest._authAttempt ?? captureAuthAttempt();
+      if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext()) return Promise.reject(error);
 
-      const isRefreshRequest = originalRequest.url?.includes('/api/auth/refresh') === true;
-      if (isAuthRecoveryEndpoint(originalRequest.url) && !isRefreshRequest) {
-        return Promise.reject(error);
-      }
-
-      if (isRefreshRequest && getAuthRecoveryState().refreshPromise) {
+      if (isAuthRecoveryEndpoint(originalRequest.url)) {
         return Promise.reject(error);
       }
 
@@ -390,10 +463,9 @@ if (typeof window !== 'undefined') {
         originalRequest._retry = true;
 
         try {
-          const token = await startAuthRecovery(
-            // Handle edge case where we get a blank screen if the initial 401 error is from a refresh token request
-            isRefreshRequest,
-          );
+          const token = await startAuthRecovery(false);
+          if (!isAuthAttemptCurrent(attempt) || !canRefreshAuthContext())
+            return Promise.reject(error);
 
           if (token) {
             setRequestAuthorizationHeader(originalRequest, token);
@@ -402,18 +474,29 @@ if (typeof window !== 'undefined') {
 
           redirectToLoginOnce();
           return Promise.reject(error);
-        } catch {
+        } catch (refreshError) {
           /** A rejected refresh (stale/invalid session → 401/403) must route to
            *  login just like an empty-token refresh, otherwise the original 401
            *  surfaces to the caller (e.g. the share fork button) with no redirect. */
-          redirectToLoginOnce();
-          return Promise.reject(error);
+          if (
+            !isTransientAuthError(refreshError) &&
+            isAuthAttemptCurrent(attempt) &&
+            canRefreshAuthContext()
+          )
+            redirectToLoginOnce();
+          return Promise.reject(
+            isAuthAttemptCurrent(attempt) && canRefreshAuthContext() ? refreshError : error,
+          );
         }
       }
 
       return Promise.reject(error);
     },
   );
+  browserWindow.__librechatAuthInterceptors = {
+    request: requestInterceptor,
+    response: responseInterceptor,
+  };
 }
 
 export default {

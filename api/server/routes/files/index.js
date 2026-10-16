@@ -6,6 +6,7 @@ const {
   requireJwtAuth,
   uaParser,
   checkBan,
+  createSTTLimiters,
 } = require('~/server/middleware');
 const { restoreTenantContextFromReq } = require('@librechat/api');
 const { avatar: asstAvatarRouter } = require('~/server/routes/assistants/v1');
@@ -16,6 +17,7 @@ const files = require('./files');
 const images = require('./images');
 const avatar = require('./avatar');
 const speech = require('./speech');
+const { speechToText } = require('~/server/services/Files/Audio');
 
 const initialize = async () => {
   const router = express.Router();
@@ -25,7 +27,44 @@ const initialize = async () => {
   router.use(uaParser);
 
   const upload = await createMulterInstance();
+  const { sttIpLimiter, sttUserLimiter } = createSTTLimiters();
   router.post('/speech/stt', upload.single('audio'), restoreTenantContextFromReq);
+  router.post(
+    '/speech/whatsapp/:accountId/stt',
+    sttIpLimiter,
+    sttUserLimiter,
+    async (req, res, next) => {
+      if (
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          req.params.accountId,
+        )
+      ) {
+        res.status(400).json({ success: false, error_code: 'WHATSAPP_ACCOUNT_NOT_FOUND' });
+        return;
+      }
+      if (process.env.LEAF_LOGIN_ENABLED !== 'true') {
+        res.status(503).json({ success: false, error_code: 'WHATSAPP_TRANSCRIPTION_UNAVAILABLE' });
+        return;
+      }
+      try {
+        const leaf = require('~/server/services/leaf');
+        await leaf.authorizeWhatsAppTranscription(req, req.params.accountId);
+        next();
+      } catch (error) {
+        const code =
+          typeof error?.code === 'string' ? error.code : 'WHATSAPP_TRANSCRIPTION_UNAVAILABLE';
+        let status = 503;
+        if (code === 'SESSION_INVALID') status = 401;
+        else if (code === 'LEAF_FEATURE_DENIED') status = 403;
+        else if (code === 'WHATSAPP_TRANSCRIPTION_DISABLED') status = 403;
+        else if (code === 'WHATSAPP_ACCOUNT_NOT_FOUND') status = 404;
+        res.status(status).json({ success: false, error_code: code });
+      }
+    },
+    upload.single('audio'),
+    restoreTenantContextFromReq,
+    speechToText,
+  );
 
   /* Important: speech route must be added before the upload limiters */
   router.use('/speech', speech);

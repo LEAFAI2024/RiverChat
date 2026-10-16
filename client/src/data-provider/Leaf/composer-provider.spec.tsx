@@ -9,8 +9,9 @@ import type { ReactNode } from 'react';
 import type { LeafComposerRecord } from '../../../../packages/data-provider/src/leaf-composer';
 import type { CachedLeafContext } from './cache';
 import { leafCache } from './cache';
+import { useLeafConversationRoom } from './hooks';
 import { beginLeafSession, lockActiveLeafSession } from './session';
-import { composerTransport, nativeComposer } from './native-composer';
+import { composerTransport, nativeComposer, captureNativeComposerLease } from './native-composer';
 import {
   LeafComposerProvider,
   LeafComposerStatus,
@@ -113,6 +114,136 @@ describe('composer hydration failure visibility at the provider boundary', () =>
       </QueryClientProvider>,
     );
   }
+
+  test('warm Task-to-Chat return admits its exact existing lease on the first render', async () => {
+    const id = crypto.randomUUID();
+    const context = view();
+    jest.spyOn(composerTransport, 'list').mockResolvedValue([]);
+    const binding = jest
+      .spyOn(dataService, 'getLeafConversationRoom')
+      .mockResolvedValue(context.room);
+    const frames: boolean[] = [];
+    function Probe() {
+      useLeafConversationRoom(context.accountId, id, true);
+      const lease = useNativeComposerScope(id, id);
+      frames.push(!!lease);
+      return <Composer conversationId={id} />;
+    }
+    const page = (chat: boolean) => (
+      <QueryClientProvider client={client}>
+        <LeafComposerProvider context={context}>{chat && <Probe />}</LeafComposerProvider>
+      </QueryClientProvider>
+    );
+    const fixture = render(page(true));
+    await waitFor(() => expect(screen.getByLabelText(id)).toBeEnabled());
+    expect(binding).toHaveBeenCalledTimes(1);
+    fixture.rerender(page(false));
+    frames.length = 0;
+    fixture.rerender(page(true));
+    expect(frames[0]).toBe(true);
+    expect(frames).not.toContain(false);
+    expect(binding).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fixture.unmount();
+  });
+
+  test.each([
+    'changed-binding',
+    'missing-binding',
+    'failed-binding',
+    'invalidated-binding',
+    'revoked',
+    'stale',
+    'account',
+    'conflict',
+  ])('warm return remains closed for %s on its first render', async (reason) => {
+    const id = crypto.randomUUID();
+    let context = view();
+    context = { ...context, groups: [...context.groups, { ...context.groups[0], groupId: '2' }] };
+    jest.spyOn(composerTransport, 'list').mockResolvedValue([]);
+    if (reason === 'conflict') {
+      jest.spyOn(composerTransport, 'save').mockRejectedValue(
+        new AxiosError('Conflict', undefined, undefined, undefined, {
+          status: 409,
+          statusText: 'Conflict',
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+          data: { error_code: 'COMPOSER_REVISION_CONFLICT' },
+        }),
+      );
+    }
+    const binding = jest
+      .spyOn(dataService, 'getLeafConversationRoom')
+      .mockResolvedValue(context.room);
+    const frames: boolean[] = [];
+    function Probe() {
+      const lease = useNativeComposerScope(id, id);
+      frames.push(!!lease);
+      return <Composer conversationId={id} />;
+    }
+    const page = (chat: boolean) => (
+      <QueryClientProvider client={client}>
+        <LeafComposerProvider context={context}>{chat && <Probe />}</LeafComposerProvider>
+      </QueryClientProvider>
+    );
+    const fixture = render(page(true));
+    await waitFor(() => expect(screen.getByLabelText(id)).toBeEnabled());
+    fixture.rerender(page(false));
+    const key = [QueryKeys.leafConversationRoom, context.accountId, id];
+    if (reason === 'changed-binding') {
+      client.setQueryData(key, { ...context.room, type: 'single', groupIds: ['2'] });
+    }
+    if (reason === 'missing-binding') {
+      client.setQueryData(key, null);
+      binding.mockResolvedValue(null);
+    }
+    if (reason === 'failed-binding') {
+      const query = client.getQueryCache().find(key);
+      if (!query) throw new Error('Expected exact binding query');
+      query.setState({ status: 'error', error: new Error('Binding rejected') });
+      binding.mockRejectedValue(new Error('Binding rejected'));
+    }
+    if (reason === 'invalidated-binding')
+      await client.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
+    if (reason === 'revoked' || reason === 'stale') {
+      context = {
+        ...context,
+        groups: context.groups.map((group) =>
+          group.groupId === '1'
+            ? { ...group, state: reason === 'revoked' ? 'REVOKED' : 'STALE' }
+            : group,
+        ),
+      };
+    }
+    if (reason === 'account') {
+      act(() => beginLeafSession('other-composer-account'));
+      await leafCache.unlock('other-composer-account', Buffer.alloc(32, 19).toString('base64'));
+      context = { ...context, accountId: 'other-composer-account' };
+    }
+    if (reason === 'conflict') {
+      const lease = captureNativeComposerLease(id);
+      if (!lease) throw new Error('Expected bound lease');
+      await act(async () => {
+        await expect(
+          nativeComposer.write(lease, {
+            text: 'Retained conflicting draft',
+            files: { fileIds: [], pendingPastes: {} },
+          }),
+        ).rejects.toThrow();
+      });
+      expect(nativeComposer.getStatus()).toBe('conflict');
+    }
+    frames.length = 0;
+    fixture.rerender(page(true));
+    expect(frames[0]).toBe(false);
+    expect(screen.getByLabelText(id)).toBeDisabled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fixture.unmount();
+  });
 
   test('failed hydration exposes retry only inside the composer and stays closed', async () => {
     const list = jest
@@ -341,7 +472,32 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_composer_conflict');
     expect(screen.getByLabelText('Composer')).toBeDisabled();
     expect(nativeComposer.getStatus()).toBe('conflict');
-    expect(await leafCache.read('composer-test', 'composer-v1')).toEqual(envelope);
+    expect(await leafCache.read('composer-test', 'composer-v1')).toEqual({
+      ...envelope,
+      revisionConflicts: [envelope.operations[0].input.operationId],
+    });
+    const otherId = crypto.randomUUID();
+    jest.spyOn(dataService, 'getLeafConversationRoom').mockResolvedValue(view().room!);
+    fixture.rerender(
+      <QueryClientProvider client={client}>
+        <LeafComposerProvider context={view()}>
+          <LeafComposerStatus criticalOnly />
+          <LeafComposerScopeRecovery conversationId={otherId} index={0} isSubmitting={false} />
+          <Composer conversationId={otherId} />
+        </LeafComposerProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByLabelText(otherId)).toBeEnabled());
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_composer_conflict');
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(await leafCache.read('composer-test', 'composer-v1')).toEqual({
+      ...envelope,
+      revisionConflicts: [envelope.operations[0].input.operationId],
+    });
+    showScope(0);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'com_ui_agent_version_restore' })).toBeEnabled(),
+    );
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_version_restore' }));
     await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
     expect(save).toHaveBeenCalledTimes(1);

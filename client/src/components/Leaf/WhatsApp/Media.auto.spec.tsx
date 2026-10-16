@@ -294,11 +294,14 @@ test('visible missing image automatically retrieves real bytes exactly once in S
   expect(get.mock.calls.map(([url]) => url)).toEqual([mediaUrl, connectionUrl, mediaUrl]);
   expect(get).toHaveBeenNthCalledWith(1, mediaUrl, {
     responseType: 'blob',
+    timeout: 50_000,
     signal: expect.any(AbortSignal),
   });
   expect(post).toHaveBeenCalledTimes(1);
   expect(post).toHaveBeenCalledWith(mediaUrl, '{}', {
     headers: { 'Content-Type': 'application/json' },
+    timeout: 50_000,
+    signal: expect.any(AbortSignal),
   });
   visibility(false);
   visibility(true);
@@ -429,6 +432,43 @@ test('automatic POST failure stays visible and never retries on time or visibili
   expect(get.mock.calls.filter(([url]) => url === connectionUrl)).toHaveLength(1);
   expect(screen.queryByRole('img')).toBeNull();
   expect(URL.createObjectURL).not.toHaveBeenCalled();
+});
+
+test('timed-out media GET has a finite deadline and exposes retry instead of loading forever', async () => {
+  const { get, post } = provider(binary());
+  const config = { headers: new AxiosHeaders(), url: mediaUrl, responseType: 'blob' as const };
+  get.mockRejectedValueOnce(
+    new AxiosError<Blob>('timeout of 50000ms exceeded', 'ECONNABORTED', config),
+  );
+  mount({}, true);
+  visibility(true);
+  await screen.findByRole('button', { name: 'Retry' });
+  expect(get).toHaveBeenNthCalledWith(1, mediaUrl, {
+    responseType: 'blob',
+    timeout: 50_000,
+    signal: expect.any(AbortSignal),
+  });
+  expect(screen.queryByText(translation.com_ui_loading)).toBeNull();
+  expect(screen.getByRole('alert')).toBeVisible();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test('timed-out automatic media POST has a finite deadline and exposes retry', async () => {
+  const { get, post } = provider(binary());
+  const config = { headers: new AxiosHeaders(), url: mediaUrl };
+  post.mockRejectedValueOnce(new AxiosError('timeout of 50000ms exceeded', 'ECONNABORTED', config));
+  mount({}, true);
+  visibility(true);
+  await screen.findByText('timeout of 50000ms exceeded');
+  await screen.findByRole('button', { name: 'Download attachment' });
+  expect(post).toHaveBeenCalledWith(mediaUrl, '{}', {
+    headers: { 'Content-Type': 'application/json' },
+    timeout: 50_000,
+    signal: expect.any(AbortSignal),
+  });
+  expect(screen.queryByText(translation.com_ui_loading)).toBeNull();
+  expect(screen.getByRole('alert')).toBeVisible();
+  expect(get.mock.calls[0][1]).toMatchObject({ timeout: 50_000 });
 });
 
 test('same-account visible images serialize retrieval through the verified Blob refresh', async () => {
@@ -582,6 +622,52 @@ test.each(['response', 'cancellation'])(
     expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
   },
 );
+
+test.each(['unmount', 'logout'])(
+  'automatic media POST is aborted when its owner retires through %s',
+  async (retirement) => {
+    const { get, post } = provider(binary());
+    const pending = deferred<{ data: { available: true } }>();
+    post.mockImplementationOnce(() => pending.promise);
+    const view = mount({}, true);
+    visibility(true);
+    await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const signal = post.mock.calls[0][2]?.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    if (retirement === 'logout') act(() => lockActiveLeafSession());
+    else view.unmount();
+
+    expect(signal?.aborted).toBe(true);
+    await act(async () => pending.resolve({ data: { available: true } }));
+    await waitFor(() => expect(view.client.isMutating()).toBe(0));
+    expect(get.mock.calls.filter(([url]) => url === mediaUrl)).toHaveLength(1);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(screen.queryByRole('img')).toBeNull();
+  },
+);
+
+test('scrolling an automatic preview offscreen cancels its POST and reentry retries', async () => {
+  const { post } = provider(binary());
+  const retired = deferred<{ data: { available: true } }>();
+  post.mockImplementationOnce(() => retired.promise);
+  mount({}, true);
+  visibility(true);
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  const retiredSignal = post.mock.calls[0][2]?.signal;
+  expect(retiredSignal?.aborted).toBe(false);
+
+  visibility(false);
+  expect(retiredSignal?.aborted).toBe(true);
+  await act(async () => retired.reject(new CanceledError('Retired preview')));
+  visibility(true);
+
+  await screen.findByRole('img', { name: 'WhatsApp image' });
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1][2]?.signal).not.toBe(retiredSignal);
+  expect(post.mock.calls[1][2]?.signal?.aborted).toBe(false);
+});
 
 test.each(['reconnecting', 'pairing'])(
   '%s receiver waits until verified connected before automatic retrieval',

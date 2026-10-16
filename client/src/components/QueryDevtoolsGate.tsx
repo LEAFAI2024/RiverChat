@@ -16,9 +16,8 @@ const LazyReactQueryDevtools = lazy(() =>
 );
 
 export const shouldEnableQueryDevtools = ({
-  isDevelopment = import.meta.env.DEV,
   config = typeof window === 'undefined' ? undefined : window.__LIBRECHAT_CONFIG__,
-}: QueryDevtoolsGateProps = {}) => isDevelopment || config?.enableQueryDevtools === true;
+}: QueryDevtoolsGateProps = {}) => config?.enableQueryDevtools === true;
 
 export default function QueryDevtoolsGate({ isDevelopment, config }: QueryDevtoolsGateProps = {}) {
   if (!shouldEnableQueryDevtools({ isDevelopment, config })) {

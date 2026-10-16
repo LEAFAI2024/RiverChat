@@ -1,7 +1,7 @@
 import React, { useMemo, useEffect } from 'react';
 import { Spinner } from '@librechat/client';
 import { PermissionBits } from 'librechat-data-provider';
-import type t from 'librechat-data-provider';
+import type * as t from 'librechat-data-provider';
 import { useMarketplaceAgentsInfiniteQuery } from '~/data-provider/Agents';
 import { useInfiniteScroll } from '~/hooks/useInfiniteScroll';
 import { useAgentCategories, useLocalize } from '~/hooks';

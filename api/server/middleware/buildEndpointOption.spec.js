@@ -43,7 +43,8 @@ jest.mock('~/server/services/Config', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
-  ...jest.requireActual('@librechat/api'),
+  ...jest.requireActual('../../../packages/api/src/modelSpecs'),
+  ...jest.requireActual('../../../packages/api/src/leaf/login/models'),
   handleError: jest.fn(),
 }));
 

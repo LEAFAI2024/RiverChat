@@ -3,6 +3,7 @@ const { logger } = require('@librechat/data-schemas');
 const { Constants, EModelEndpoint, ViolationTypes } = require('librechat-data-provider');
 const {
   GenerationJobManager,
+  allowLeafGeneration,
   isPendingActionStale,
   mapToolApprovalResolutions,
   resolveAskUserQuestionResume,
@@ -59,6 +60,7 @@ function sendGenerationJson(res, status, body, generationProtocolVersion) {
  * must not strand the client behind a chip label and an arm.
  */
 const STEER_RESUME_SETUP_TIMEOUT_MS = 1000;
+const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
 
 /**
  * New jobs are physically isolated by an immutable saver namespace, so a
@@ -518,8 +520,9 @@ async function finalizeResumedTurn({
  * @param {Function} addTitle
  */
 const ResumeAgentController = async (req, res, next, initializeClient, addTitle) => {
-  const userId = req.user.id;
   let generationProtocolVersion = negotiateNewGenerationProtocol(req, GenerationJobManager);
+  if (!allowLeafGeneration(req, res, generationProtocolVersion)) return;
+  const userId = req.user.id;
   const { conversationId, actionId, generationCreatedAt } = req.body;
   const streamId = conversationId;
 
@@ -561,8 +564,17 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     return sendGenerationJson(res, 403, { error: 'Unauthorized' }, generationProtocolVersion);
   }
   generationProtocolVersion = negotiateExistingGenerationProtocol(req, job);
+  if (
+    leaf &&
+    !(await leaf.captureConversation(req, res, conversationId, false, generationProtocolVersion))
+  ) {
+    return;
+  }
   if (generationCreatedAt != null && job.createdAt !== generationCreatedAt) {
     return sendGenerationJson(res, 409, { code: 'RUN_REPLACED' }, generationProtocolVersion);
+  }
+  if (leaf && !(await leaf.addConversationWorkContext(req, res, conversationId))) {
+    return;
   }
 
   // The resume must rebuild the SAME agent/endpoint that paused. Require an EXACT

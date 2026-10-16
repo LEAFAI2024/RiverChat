@@ -70,6 +70,7 @@ const { getAppConfig } = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const noIndex = require('./middleware/noIndex');
 const routes = require('./routes');
+const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('./services/leaf') : null;
 
 /** Route admin file-config MIME patterns through a linear-time engine (ReDoS-safe) on upload. */
 configureFileConfigRegexEngine();
@@ -80,7 +81,10 @@ configureMessageFilterRegexValidator();
 const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = process.env ?? {};
 
 // Allow PORT=0 to be used for automatic free port assignment
-const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
+const port = PORT === undefined ? 33080 : Number(PORT);
+if (PORT === '' || !Number.isInteger(port) || port < 0 || port > 65535) {
+  throw new Error('INVALID_API_PORT');
+}
 const host = HOST || 'localhost';
 const trusted_proxy = Number(TRUST_PROXY) || 1; /* trust first proxy by default */
 
@@ -252,7 +256,7 @@ const startServer = async () => {
   app.get('/health', (_req, res) => res.status(200).send('OK'));
   app.get('/livez', (_req, res) => res.status(200).send('OK'));
   app.get('/readyz', (_req, res) => {
-    if (!serverReady) {
+    if (!serverReady || (leaf && leaf.getReadiness() !== 'ready')) {
       return res.status(503).send('NOT_READY');
     }
     return res.status(200).send('OK');
@@ -329,6 +333,8 @@ const startServer = async () => {
   app.use('/api/admin/insights', routes.insights);
   app.use('/api/admin', routes.adminAuth);
   app.use('/api/admin/config', routes.adminConfig);
+  app.use('/api/admin/voice', routes.adminVoice);
+  app.use('/api/admin/whatsapp-company-lines', routes.adminWhatsAppCompanyLines);
   app.use('/api/admin/langfuse', routes.adminLangfuse);
   app.use('/api/admin/grants', routes.adminGrants);
   app.use('/api/admin/groups', routes.adminGroups);
@@ -345,6 +351,8 @@ const startServer = async () => {
   app.use('/api/convos', routes.convos);
   app.use('/api/presets', routes.presets);
   app.use('/api/projects', routes.projects);
+  app.use('/api/todos', routes.todos);
+  app.use('/api/notebook', routes.notebook);
   app.use('/api/prompts', routes.prompts);
   app.use('/api/skills', routes.skills);
   app.use('/api/categories', routes.categories);

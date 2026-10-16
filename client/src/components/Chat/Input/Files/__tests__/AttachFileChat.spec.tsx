@@ -43,7 +43,13 @@ let mockAttachFileMenuProps: Record<string, unknown> = {};
 jest.mock('../AttachFileMenu', () => {
   return function MockAttachFileMenu(props: Record<string, unknown>) {
     mockAttachFileMenuProps = props;
-    return <div data-testid="attach-file-menu" data-endpoint-type={String(props.endpointType)} />;
+    return (
+      <div
+        data-testid="attach-file-menu"
+        data-endpoint-type={String(props.endpointType)}
+        data-disabled={String(props.disabled)}
+      />
+    );
   };
 });
 
@@ -216,12 +222,14 @@ describe('AttachFileChat', () => {
       expect(container.innerHTML).toBe('');
     });
 
-    it('renders null for agents endpoint when disableInputs is true', () => {
-      const { container } = renderComponent(
-        { endpoint: EModelEndpoint.agents, agent_id: 'agent-1' },
-        true,
-      );
-      expect(container.innerHTML).toBe('');
+    it('keeps the upload control visible but disabled while the workspace is preparing', () => {
+      renderComponent({ endpoint: EModelEndpoint.agents, agent_id: 'agent-1' }, true);
+      expect(screen.getByTestId('attach-file-menu')).toHaveAttribute('data-disabled', 'true');
+    });
+
+    it('keeps the upload control visible but disabled for a supported endpoint during preparation', () => {
+      renderComponent({ endpoint: EModelEndpoint.openAI }, true);
+      expect(screen.getByTestId('attach-file-menu')).toHaveAttribute('data-disabled', 'true');
     });
 
     it('renders AttachFile for assistants endpoint when not disabled', () => {

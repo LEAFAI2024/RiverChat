@@ -146,4 +146,15 @@ export class LeafConversationStore {
     }
     return captured;
   }
+
+  /** Compensation only for a freshly generated ID whose native save failed. */
+  async releaseNew(context: AuthContext, conversationId: string): Promise<void> {
+    if (!z.string().uuid().safeParse(conversationId).success)
+      throw new FoundationError('INVALID_CONVERSATION_ID');
+    await this.pool.query(
+      `DELETE FROM leaf_foundation.conversations
+       WHERE tenant_id=$1 AND river_user_id=$2 AND conversation_id=$3`,
+      [context.tenantId, context.riverUserId, conversationId],
+    );
+  }
 }

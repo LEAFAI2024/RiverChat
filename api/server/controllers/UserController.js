@@ -419,6 +419,18 @@ const deleteUserController = async (req, res) => {
       ),
     );
 
+    if (process.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED === 'true') {
+      // Revoke company-line responsibility before the first personal-data cleanup.
+      // A Postgres failure aborts account deletion; company history is never cascaded
+      // with this user's MongoDB documents. If a later cleanup step fails, the line
+      // remains unassigned and must be explicitly reassigned.
+      if (typeof existingUser?.tenantId !== 'string' || existingUser.tenantId.length === 0) {
+        throw new Error('Company-line offboarding requires the persisted user tenant');
+      }
+      const leafRuntime = require('~/server/services/leaf');
+      await leafRuntime.offboardWhatsAppPlatformUser(existingUser.tenantId, user.id, user.id);
+    }
+
     await db.deleteMessages({ user: user.id });
     await db.deleteAllUserSessions({ userId: user.id });
     await db.deleteTransactions({ user: user.id });

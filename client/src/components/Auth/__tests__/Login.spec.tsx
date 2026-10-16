@@ -32,6 +32,7 @@ const mockStartupConfig = {
     },
     registrationEnabled: true,
     emailLoginEnabled: true,
+    leafLoginEnabled: false,
     socialLoginEnabled: true,
     serverDomain: 'mock-server',
   },
@@ -174,6 +175,49 @@ test('calls loginUser.mutate on login', async () => {
   await userEvent.click(submitButton);
 
   waitFor(() => expect(mutate).toHaveBeenCalled());
+});
+
+test('submits the LEAF provider when the LEAF login policy is enabled', async () => {
+  const mutate = jest.fn();
+  const { getByLabelText } = setup({
+    // @ts-ignore - we only need the mutation surface for this test
+    useLoginUserReturnValue: {
+      isLoading: false,
+      mutate,
+      isError: false,
+    },
+    useGetStartupConfigReturnValue: {
+      ...mockStartupConfig,
+      data: {
+        ...mockStartupConfig.data,
+        emailLoginEnabled: false,
+        leafLoginEnabled: true,
+      },
+    },
+  });
+
+  await userEvent.type(getByLabelText(/email/i), 'leaf@example.com');
+  await userEvent.type(getByLabelText(/password/i), 'password');
+  await userEvent.click(getByTestId(document.body, 'login-button'));
+
+  expect(mutate).toHaveBeenCalledWith({
+    email: 'leaf@example.com',
+    password: 'password',
+    provider: 'leaf',
+  });
+});
+
+test('keeps the LEAF login button pending while the auth mutation is loading', () => {
+  setup({
+    // @ts-ignore - we only need the mutation loading surface for this test
+    useLoginUserReturnValue: {
+      isLoading: true,
+      mutate: jest.fn(),
+      isError: false,
+    },
+  });
+
+  expect(document.querySelector('[data-testid="login-button"]')).toBeDisabled();
 });
 
 test('Navigates to / on successful login', async () => {

@@ -48,7 +48,7 @@ const handlers = createSchedulesHandlers({
     });
     return (files ?? []).map((file) => file.file_id);
   },
-  markFilesUsed: async (fileIds, userId) => {
+  markFilesUsed: async (fileIds, userId, hold = SCHEDULE_FILE_HOLD) => {
     // BOUNDED renewable hold (extendFilesTTL), not a permanent `$unset` of the upload
     // TTL: permanence made a schedule deleted before its first run, an edit that
     // replaced file_ids, or a failed creation leak the upload forever, since nothing
@@ -62,7 +62,7 @@ const handlers = createSchedulesHandlers({
     // attachments the first fire drops. Existence is the check — not the hold's
     // modified-count, which reads 0 for an already-permanent or already-held file.
     const unique = [...new Set(fileIds)];
-    await methods.extendFilesTTL(unique, SCHEDULE_FILE_HOLD, { user: userId });
+    await methods.extendFilesTTL(unique, hold, { user: userId });
     const files = await methods.getFiles({ file_id: { $in: unique }, user: userId }, null, {
       file_id: 1,
     });

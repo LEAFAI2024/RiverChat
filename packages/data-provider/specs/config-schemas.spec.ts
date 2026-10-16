@@ -5,6 +5,7 @@ import {
   endpointSchema,
   RetentionMode,
   configSchema,
+  STTProviders,
   interfaceSchema,
   fileStorageSchema,
   fileStrategiesSchema,
@@ -24,6 +25,32 @@ import {
 } from '../src/schemas';
 import { specsConfigSchema, materializeModelSpecEndpoints } from '../src/models';
 import { FileSources } from '../src/types/files';
+
+describe('ElevenLabs STT schema', () => {
+  const parse = (elevenlabs: Record<string, unknown>) =>
+    configSchema.safeParse({ version: '1.0', speech: { stt: { elevenlabs } } });
+
+  it('preserves explicit mandatory key reference and model', () => {
+    expect(STTProviders.ELEVENLABS).toBe('elevenlabs');
+    const elevenlabs = { apiKey: '${ELEVENLABS_STT_API_KEY}', model: 'scribe_v2' };
+    const result = parse(elevenlabs);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt).toEqual({ elevenlabs });
+    }
+  });
+
+  it.each([
+    { model: 'scribe_v2' },
+    { apiKey: '', model: 'scribe_v2' },
+    { apiKey: '   ', model: 'scribe_v2' },
+    { apiKey: '${ELEVENLABS_STT_API_KEY}' },
+    { apiKey: '${ELEVENLABS_STT_API_KEY}', model: '' },
+    { apiKey: '${ELEVENLABS_STT_API_KEY}', model: '   ' },
+  ])('fails closed for missing or empty mandatory values: %p', (input) => {
+    expect(parse(input).success).toBe(false);
+  });
+});
 
 describe('paramDefinitionSchema', () => {
   it('accepts a minimal definition with only key', () => {

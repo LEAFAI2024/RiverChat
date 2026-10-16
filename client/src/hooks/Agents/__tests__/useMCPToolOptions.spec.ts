@@ -13,10 +13,16 @@ const mockGetValues = jest.fn();
 
 const createMockTool = (toolId: string): AgentToolType => ({
   tool_id: toolId,
-  metadata: { name: toolId, description: `Description for ${toolId}` },
+  metadata: { name: toolId, pluginKey: toolId, description: `Description for ${toolId}` },
 });
 
 describe('useMCPToolOptions', () => {
+  it('uses the tool identity as the metadata plugin key', () => {
+    const tool = createMockTool('search_mcp_fixture');
+
+    expect(tool.metadata.pluginKey).toBe(tool.tool_id);
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     (useFormContext as jest.Mock).mockReturnValue({

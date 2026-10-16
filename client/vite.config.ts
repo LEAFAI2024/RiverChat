@@ -18,19 +18,16 @@ const require = createRequire(import.meta.url);
  * the shim specifiers to absolute paths via CJS require.resolve anchored to the client directory.
  */
 const NODE_POLYFILL_SHIMS: Record<string, string> = {
-  'vite-plugin-node-polyfills/shims/process': require.resolve(
-    'vite-plugin-node-polyfills/shims/process',
-  ),
-  'vite-plugin-node-polyfills/shims/buffer': require.resolve(
-    'vite-plugin-node-polyfills/shims/buffer',
-  ),
-  'vite-plugin-node-polyfills/shims/global': require.resolve(
-    'vite-plugin-node-polyfills/shims/global',
-  ),
+  'vite-plugin-node-polyfills/shims/process':
+    require.resolve('vite-plugin-node-polyfills/shims/process'),
+  'vite-plugin-node-polyfills/shims/buffer':
+    require.resolve('vite-plugin-node-polyfills/shims/buffer'),
+  'vite-plugin-node-polyfills/shims/global':
+    require.resolve('vite-plugin-node-polyfills/shims/global'),
 };
 
 // https://vitejs.dev/config/
-const backendPort = (process.env.BACKEND_PORT && Number(process.env.BACKEND_PORT)) || 3080;
+const backendPort = (process.env.BACKEND_PORT && Number(process.env.BACKEND_PORT)) || 33080;
 /** IPv6 hosts arrive unbracketed (valid for the listen address) but must be
  *  bracketed inside a URL, or the proxy target parses as host `:` port soup. */
 const backendHost = process.env.HOST?.includes(':') ? `[${process.env.HOST}]` : process.env.HOST;
@@ -52,8 +49,8 @@ export default defineConfig(({ command }) => ({
     allowedHosts:
       (process.env.VITE_ALLOWED_HOSTS && process.env.VITE_ALLOWED_HOSTS.split(',')) || [],
     host: process.env.HOST || 'localhost',
-    port: (process.env.PORT && Number(process.env.PORT)) || 3090,
-    strictPort: false,
+    port: (process.env.FRONTEND_PORT && Number(process.env.FRONTEND_PORT)) || 33090,
+    strictPort: true,
     proxy: {
       '/api': {
         target: backendURL,
@@ -406,11 +403,21 @@ export default defineConfig(({ command }) => ({
     chunkSizeWarningLimit: 1500,
   },
   resolve: {
-    alias: {
-      '~': path.join(__dirname, 'src/'),
-      $fonts: path.resolve(__dirname, 'public/fonts'),
-      'micromark-extension-math': 'micromark-extension-llm-math',
-    },
+    alias: [
+      // Both development and production consume the same request/auth owner.
+      // Subpath hooks must share source data-service/request, not the stale dist owner.
+      {
+        find: /^librechat-data-provider\/react-query$/,
+        replacement: path.resolve(__dirname, '../packages/data-provider/src/react-query/index.ts'),
+      },
+      {
+        find: /^librechat-data-provider$/,
+        replacement: path.resolve(__dirname, '../packages/data-provider/src/index.ts'),
+      },
+      { find: '~', replacement: path.join(__dirname, 'src/') },
+      { find: '$fonts', replacement: path.resolve(__dirname, 'public/fonts') },
+      { find: 'micromark-extension-math', replacement: 'micromark-extension-llm-math' },
+    ],
   },
 }));
 

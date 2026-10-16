@@ -11,6 +11,7 @@ import {
 } from '@librechat/client';
 import type { VersionRecord } from './types';
 import { useLocalize } from '~/hooks';
+import { formatDisplayDateTime } from '~/utils/date';
 import { cn } from '~/utils';
 
 type VersionItemProps = {
@@ -60,7 +61,7 @@ export default function VersionItem({
       : 'com_ui_agent_version_no_date',
   );
   const relativeLabel = date ? formatDistanceToNow(date, { addSuffix: true }) : fallbackDateLabel;
-  const absoluteLabel = date ? date.toLocaleString() : relativeLabel;
+  const absoluteLabel = date ? formatDisplayDateTime(date) : relativeLabel;
 
   const toolsCount = countItems(version.tools);
   const capabilitiesCount = countItems(version.capabilities);

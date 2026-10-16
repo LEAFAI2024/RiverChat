@@ -1,11 +1,14 @@
 const archiveAllHandler = jest.fn();
+const configMiddleware = jest.fn((req, res, next) => next());
 
 module.exports = {
   archiveAllHandler,
+  configMiddleware,
 
   agents: () => ({ sleep: jest.fn() }),
 
   api: (overrides = {}) => ({
+    createVoiceBootstrapHandler: jest.fn(() => (_req, res) => res.status(501).end()),
     /** Mirrors the real helper so query-flag parsing (`isArchived`, `pinned`) is exercised. */
     isEnabled: jest.fn((value) => {
       if (typeof value === 'boolean') {
@@ -94,7 +97,7 @@ module.exports = {
       forkIpLimiter: (req, res, next) => next(),
       forkUserLimiter: (req, res, next) => next(),
     })),
-    configMiddleware: (req, res, next) => next(),
+    configMiddleware,
     validateConvoAccess: (req, res, next) => next(),
   }),
 

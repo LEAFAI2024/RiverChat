@@ -1,7 +1,14 @@
 /**
  * @jest-environment jsdom
  */
-import { buildLoginRedirectUrl, getSharedLinks } from '../src/api-endpoints';
+import {
+  buildLoginRedirectUrl,
+  getSharedLinks,
+  leafWorkCapture,
+  leafWorkOrder,
+  leafWorkOrderReferences,
+  leafTaskConversations,
+} from '../src/api-endpoints';
 
 describe('buildLoginRedirectUrl', () => {
   afterEach(() => {
@@ -85,6 +92,37 @@ describe('getSharedLinks', () => {
 
     expect(result).toBe(
       '/api/share?pageSize=25&sortBy=createdAt&sortDirection=desc&search=100%25%20ready%20%26%20waiting&cursor=2030-01-01T00%3A00%3A00.000Z',
+    );
+  });
+});
+
+describe('leafWorkCapture', () => {
+  it('targets the authenticated exact-ID capture endpoint', () => {
+    expect(leafWorkCapture()).toBe('/api/auth/leaf/work/capture');
+  });
+});
+
+describe('leafWorkOrder', () => {
+  it('targets the exact authenticated Group and paginated Work Order snapshot route', () => {
+    expect(leafWorkOrder('764', 1142)).toBe(
+      '/api/auth/leaf/work/orders/764/1142?limit=25&offset=0',
+    );
+    expect(leafWorkOrder('764', 1142, 25, 10)).toBe(
+      '/api/auth/leaf/work/orders/764/1142?limit=10&offset=25',
+    );
+    expect(leafWorkOrderReferences('764', 1142, 25, 10)).toBe(
+      '/api/auth/leaf/work/orders/764/1142/references?limit=10&offset=25',
+    );
+  });
+});
+
+describe('leafTaskConversations', () => {
+  it('targets a paginated exact Task lookup scoped to its Group', () => {
+    expect(leafTaskConversations('Hillcrest/764', 1902)).toBe(
+      '/api/auth/leaf/work/tasks/Hillcrest%2F764/1902/conversations?limit=25&offset=0',
+    );
+    expect(leafTaskConversations('764', 1902, 10, 25)).toBe(
+      '/api/auth/leaf/work/tasks/764/1902/conversations?limit=10&offset=25',
     );
   });
 });

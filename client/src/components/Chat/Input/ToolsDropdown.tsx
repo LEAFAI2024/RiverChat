@@ -19,19 +19,21 @@ import {
 } from '~/hooks';
 import ArtifactsSubMenu from '~/components/Chat/Input/ArtifactsSubMenu';
 import MCPSubMenu from '~/components/Chat/Input/MCPSubMenu';
+import NaturalVoiceOption from '~/voice/Option';
 import { useGetStartupConfig } from '~/data-provider';
 import { useBadgeRowContext } from '~/Providers';
 import { cn } from '~/utils';
 
 interface ToolsDropdownProps {
   disabled?: boolean;
+  voiceOnly?: boolean;
 }
 
 /** Ariakit portals to document.body by default, which puts the menu outside every landmark.
  *  Returning null falls back to that default. */
 const getMainLandmark = () => document.querySelector<HTMLElement>('main');
 
-const ToolsDropdown = ({ disabled }: ToolsDropdownProps) => {
+const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const context = useBadgeRowContext();
@@ -371,9 +373,12 @@ const ToolsDropdown = ({ disabled }: ToolsDropdownProps) => {
     });
   }
 
-  if (dropdownItems.length === 0) {
-    return null;
-  }
+  const voiceItem: MenuItemProps = {
+    id: 'natural-voice-conversation',
+    hideOnClick: false,
+    render: (props) => <NaturalVoiceOption {...props} />,
+  };
+  const visibleItems = voiceOnly ? [voiceItem] : [...dropdownItems, voiceItem];
 
   const menuTrigger = (
     <TooltipAnchor
@@ -410,7 +415,7 @@ const ToolsDropdown = ({ disabled }: ToolsDropdownProps) => {
       preserveTabOrder={false}
       unmountOnHide={true}
       trigger={menuTrigger}
-      items={dropdownItems}
+      items={visibleItems}
       iconClassName="mr-0"
     />
   );

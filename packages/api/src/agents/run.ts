@@ -265,7 +265,7 @@ export function overrideDeferLoadingForDiscoveredTools(
   return overrideCount;
 }
 
-const customProviders = new Set([
+const customProviders = new Set<string>([
   Providers.XAI,
   Providers.DEEPSEEK,
   Providers.MOONSHOT,

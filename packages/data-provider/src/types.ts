@@ -130,6 +130,8 @@ export type TPayload = Partial<TMessage> &
     isContinued: boolean;
     isRegenerate?: boolean;
     conversationId: string | null;
+    /** Client selection intent only; the server validates cached memberships before first binding. */
+    leafRoom?: import('./leaf').LeafRoomRequest;
     messages?: TMessages;
     isTemporary: boolean;
     ephemeralAgent?: TEphemeralAgent | null;
@@ -603,6 +605,7 @@ export type TRegisterUser = {
 export type TLoginUser = {
   email: string;
   password: string;
+  provider?: 'leaf';
   token?: string;
   backupCode?: string;
 };

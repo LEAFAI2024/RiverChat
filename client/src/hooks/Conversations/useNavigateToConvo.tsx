@@ -1,7 +1,8 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useSetRecoilState } from 'recoil';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
+import type { QueryClient } from '@tanstack/react-query';
 import {
   QueryKeys,
   Constants,
@@ -26,6 +27,9 @@ import {
 import { useApplyModelSpecEffects } from '~/hooks/Agents';
 import { startupConfigKey } from '~/data-provider';
 import store from '~/store';
+import { captureAuthAttempt, isAuthAttemptCurrent } from '~/data-provider/Leaf/session';
+
+const selections = new WeakMap<QueryClient, Map<number, symbol>>();
 
 const useNavigateToConvo = (index = 0) => {
   const navigate = useNavigate();
@@ -34,6 +38,16 @@ const useNavigateToConvo = (index = 0) => {
   const applyModelSpecEffects = useApplyModelSpecEffects();
   const setSubmission = useSetRecoilState(store.submissionByIndex(index));
   const { hasSetConversation, setConversation: setConvo } = store.useSetConversationAtom(index);
+  const ownedSelection = useRef<symbol>();
+  useEffect(
+    () => () => {
+      const active = selections.get(queryClient);
+      if (active && ownedSelection.current && active.get(index) === ownedSelection.current) {
+        active.delete(index);
+      }
+    },
+    [queryClient, index],
+  );
 
   const setConversation = useCallback(
     (conversation: TConversation) => {
@@ -52,33 +66,37 @@ const useNavigateToConvo = (index = 0) => {
     [setConvo, queryClient, applyModelSpecEffects],
   );
 
-  const fetchFreshData = async (conversation?: Partial<TConversation>) => {
+  const fetchFreshData = async (
+    conversation: TConversation,
+    selection: symbol,
+    attempt: number,
+  ) => {
     const conversationId = conversation?.conversationId;
     if (!conversationId) {
       return;
     }
+    const isCurrent = () =>
+      selections.get(queryClient)?.get(index) === selection &&
+      isAuthAttemptCurrent(attempt) &&
+      window.location.pathname.endsWith(`/c/${conversationId}`);
     try {
       const data = await queryClient.fetchQuery([QueryKeys.conversation, conversationId], () =>
         dataService.getConversationById(conversationId),
       );
+      if (!isCurrent()) return;
       logger.log('conversation', 'Fetched fresh conversation data', data);
 
       const convoData = { ...data };
       clearModelForNonEphemeralAgent(convoData);
       setConversation(convoData);
       requestChatFocus();
-      navigate(`/c/${conversationId ?? Constants.NEW_CONVO}`);
     } catch (error) {
+      if (!isCurrent()) return;
       console.error('Error fetching conversation data on navigation', error);
-      if (conversation) {
-        /** The conversation fetch failed (deleted convo, lost access): drop the
-         * warm message cache so stale contents can't render as current when the
-         * background revalidation fails too. */
-        queryClient.removeQueries([QueryKeys.messages, conversationId]);
-        setConversation(conversation as TConversation);
-        requestChatFocus();
-        navigate(`/c/${conversationId}`);
-      }
+      /** The conversation fetch failed (deleted convo, lost access): drop the
+       * warm message cache so stale contents can't render as current when the
+       * background revalidation fails too. */
+      queryClient.removeQueries([QueryKeys.messages, conversationId]);
     }
   };
 
@@ -93,6 +111,12 @@ const useNavigateToConvo = (index = 0) => {
       return;
     }
     const { currentConvoId } = options || {};
+    const selection = Symbol('conversation-selection');
+    const active = selections.get(queryClient) ?? new Map<number, symbol>();
+    selections.set(queryClient, active);
+    active.set(index, selection);
+    ownedSelection.current = selection;
+    const attempt = captureAuthAttempt();
     logger.log('conversation', 'Navigating to conversation', conversation);
     hasSetConversation.current = true;
     setSubmission(null);
@@ -150,11 +174,14 @@ const useNavigateToConvo = (index = 0) => {
        */
       queryClient.invalidateQueries([QueryKeys.messages, convo.conversationId]);
       queryClient.invalidateQueries([QueryKeys.conversation, convo.conversationId]);
-      fetchFreshData(convo);
-    } else {
+      requestChatFocus();
+      navigate(`/c/${convo.conversationId}`);
       setConversation(convo);
+      void fetchFreshData(convo, selection, attempt);
+    } else {
       requestChatFocus();
       navigate(`/c/${convo.conversationId ?? Constants.NEW_CONVO}`);
+      setConversation(convo);
     }
   };
 

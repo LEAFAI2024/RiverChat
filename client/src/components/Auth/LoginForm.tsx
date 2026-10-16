@@ -13,9 +13,16 @@ type TLoginFormProps = {
   startupConfig: TStartupConfig;
   error: Pick<TAuthContext, 'error'>['error'];
   setError: Pick<TAuthContext, 'setError'>['setError'];
+  isLoginPending?: boolean;
 };
 
-const LoginForm: React.FC<TLoginFormProps> = ({ onSubmit, startupConfig, error, setError }) => {
+const LoginForm: React.FC<TLoginFormProps> = ({
+  onSubmit,
+  startupConfig,
+  error,
+  setError,
+  isLoginPending = false,
+}) => {
   const localize = useLocalize();
   const { theme } = useContext(ThemeContext);
   const {
@@ -171,14 +178,23 @@ const LoginForm: React.FC<TLoginFormProps> = ({ onSubmit, startupConfig, error, 
 
         <div className="mt-6">
           <Button
-            aria-label={localize('com_auth_continue')}
+            aria-label={localize(
+              isSubmitting || isLoginPending ? 'com_auth_signing_in' : 'com_auth_continue',
+            )}
             data-testid="login-button"
             type="submit"
-            disabled={(requireCaptcha && !turnstileToken) || isSubmitting}
-            variant="submit"
-            className="h-12 w-full rounded-2xl"
+            disabled={(requireCaptcha && !turnstileToken) || isSubmitting || isLoginPending}
+            variant="outline"
+            className="h-12 w-full rounded-theme-control border-surface-action bg-surface-action text-text-on-status hover:bg-surface-action-hover hover:text-text-on-status"
           >
-            {isSubmitting ? <Spinner /> : localize('com_auth_continue')}
+            {isSubmitting || isLoginPending ? (
+              <span className="flex items-center gap-2">
+                <Spinner />
+                {localize('com_auth_signing_in')}
+              </span>
+            ) : (
+              localize('com_auth_continue')
+            )}
           </Button>
         </div>
       </form>

@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import MessageRow from '../MessageRow';
 
 jest.mock('../MessageTimestamp', () => ({
@@ -40,6 +40,14 @@ const renderRow = ({
   );
 
 describe('MessageRow', () => {
+  it('keeps actions in a disclosure instead of reserving a footer row', () => {
+    renderRow({ isCreatedByUser: false });
+    const disclosure = screen.getByRole('button', { name: 'Message actions' });
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(disclosure);
+    expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('message-actions').closest('.message-actions-popover')).toBeVisible();
+  });
   it('renders user content as a right-aligned semantic surface without a visible avatar', () => {
     renderRow({ isCreatedByUser: true });
 

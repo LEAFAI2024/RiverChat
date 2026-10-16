@@ -440,6 +440,26 @@ describe('fireSchedule', () => {
     expect(global.fetch).not.toHaveBeenCalled();
   });
 
+  it('passes the monthly cadence to attachment retention during actual fire preflight', async () => {
+    const { methods } = makeMethods();
+    const resolveFiles = jest.fn<
+      ReturnType<ScheduleEngineDeps['resolveFiles']>,
+      Parameters<ScheduleEngineDeps['resolveFiles']>
+    >(async () => [{ file_id: 'f1' }]);
+    const cadence = { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth: 31 } as const;
+    await fireSchedule(
+      makeDeps(methods, { resolveFiles }),
+      makeSchedule({ cadence, file_ids: ['f1'] }),
+      LIMITS,
+      dueAt(),
+    );
+    expect(resolveFiles).toHaveBeenCalledWith(
+      ['f1'],
+      expect.objectContaining({ id: 'user-1' }),
+      cadence,
+    );
+  });
+
   it('releases the lease on a manual run-now when file resolution fails', async () => {
     const { methods, runs } = makeMethods();
     // An owner edit can rotate the token while the file lookup is in flight while

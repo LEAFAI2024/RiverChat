@@ -1,7 +1,8 @@
 import { logger } from '@librechat/data-schemas';
 import { createHash, randomUUID } from 'node:crypto';
 import { createSchedulePayloadSchema, updateSchedulePayloadSchema } from 'librechat-data-provider';
-import type { TCreateSchedule, TUpdateSchedule } from 'librechat-data-provider';
+import type { TCreateSchedule, TUpdateSchedule, TScheduleCadence } from 'librechat-data-provider';
+import { scheduleFileHold } from './types';
 import type { ScheduleMethods, ISchedule } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type {
@@ -24,7 +25,11 @@ export interface SchedulesHandlersDeps {
   /** Extends a bounded renewable upload hold on attached files so they survive to the
    *  first fire, which consumes them permanently; a schedule that dies first lets the
    *  hold lapse instead of retaining the upload forever. Throws when any file is gone. */
-  markFilesUsed: (fileIds: string[], userId: string) => Promise<void>;
+  markFilesUsed: (
+    fileIds: string[],
+    userId: string,
+    hold: ReturnType<typeof scheduleFileHold>,
+  ) => Promise<void>;
   /** Serialized manual fire (acquires the schedule lease); null if already leased. */
   fireNow: (schedule: FireableSchedule, limits: ScheduleLimits) => Promise<FireResult | null>;
   /**
@@ -114,6 +119,7 @@ export function computeCreateDigest(payload: TCreateSchedule): string {
       hour: payload.cadence.hour,
       minute: payload.cadence.minute,
       daysOfWeek: payload.cadence.daysOfWeek ?? null,
+      ...(payload.cadence.dayOfMonth !== undefined && { dayOfMonth: payload.cadence.dayOfMonth }),
     },
     file_ids: payload.file_ids ?? null,
   });
@@ -143,6 +149,7 @@ function matchesCreatedSchedule(existing: ISchedule, payload: TCreateSchedule): 
     existing.cadence?.hour === payload.cadence.hour &&
     existing.cadence?.minute === payload.cadence.minute &&
     sameList(existing.cadence?.daysOfWeek, payload.cadence.daysOfWeek) &&
+    existing.cadence?.dayOfMonth === payload.cadence.dayOfMonth &&
     sameList(existing.file_ids, payload.file_ids)
   );
 }
@@ -265,10 +272,14 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
    * edit) so a persisted schedule never references files the upload sweep is about to
    * reap.
    */
-  async function retainFiles(fileIds: string[], userId: string): Promise<boolean> {
+  async function retainFiles(
+    fileIds: string[],
+    userId: string,
+    cadence: TScheduleCadence,
+  ): Promise<boolean> {
     for (let attempt = 1; attempt <= FILE_RETAIN_ATTEMPTS; attempt++) {
       try {
-        await deps.markFilesUsed(fileIds, userId);
+        await deps.markFilesUsed(fileIds, userId, scheduleFileHold(cadence));
         return true;
       } catch (err) {
         logger.error(
@@ -445,7 +456,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // Retain attachments BEFORE creating, so a persisted (claimable) schedule never
     // references uploads still eligible for TTL expiry — there is no create-then-
     // retain window where a crash or a failed rollback leaves the two inconsistent.
-    if (parsed.data.file_ids?.length && !(await retainFiles(parsed.data.file_ids, user.id))) {
+    if (
+      parsed.data.file_ids?.length &&
+      !(await retainFiles(parsed.data.file_ids, user.id, parsed.data.cadence))
+    ) {
       res.status(500).json({ error: 'Failed to retain schedule attachments' });
       return;
     }
@@ -676,7 +690,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // agent/enabled changes while only reverting file_ids. A file whose TTL was
     // cleared before the edit failed simply persists unreferenced (the user's own
     // upload) — a minor leak, not a partial config change future runs would use.
-    if (parsed.data.file_ids?.length && !(await retainFiles(parsed.data.file_ids, user.id))) {
+    if (
+      parsed.data.file_ids?.length &&
+      !(await retainFiles(parsed.data.file_ids, user.id, cadence))
+    ) {
       res.status(500).json({ error: 'Failed to retain schedule attachments' });
       return;
     }
@@ -686,7 +703,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // stored-agent recheck above — otherwise the re-enable succeeds and the next run
     // silently fires without the missing files instead of telling the user to
     // replace them.
-    if (reEnabled && parsed.data.file_ids == null && existing.file_ids?.length) {
+    // A cadence edit to monthly must extend the stored files too, even when the
+    // rule was already enabled; the former weekly hold may expire before its next run.
+    const refreshStoredFiles = reEnabled || (enabled && parsed.data.cadence != null);
+    if (refreshStoredFiles && parsed.data.file_ids == null && existing.file_ids?.length) {
       // Deduped before the count comparison: the ownership query returns one doc
       // per unique id, so a legacy row holding the same id twice would otherwise
       // read as a missing file. New payloads are deduped at the schema.
@@ -695,11 +715,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       if (stillOwned.length !== storedIds.length) {
         res.status(400).json({
           error:
-            'One or more attached files are no longer available. Replace the attachments before re-enabling.',
+            'One or more attached files are no longer available. Replace the attachments before updating the rule.',
         });
         return;
       }
-      if (!(await retainFiles(storedIds, user.id))) {
+      if (!(await retainFiles(storedIds, user.id, cadence))) {
         res.status(500).json({ error: 'Failed to retain schedule attachments' });
         return;
       }

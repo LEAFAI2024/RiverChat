@@ -12,6 +12,24 @@ import { useListAgentsQuery } from '~/data-provider';
 
 const keys = new Set(Object.keys(defaultAgentFormValues));
 
+export function composeAgentSelectionFields(fullAgent: Agent) {
+  const isGlobal = fullAgent.isPublic ?? false;
+  return {
+    agent: {
+      ...fullAgent,
+      label: fullAgent.name ?? '',
+      value: fullAgent.id || '',
+      icon: isGlobal ? <EarthIcon className={'icon-lg text-green-400'} /> : null,
+    },
+    provider: createProviderOption(fullAgent.provider),
+    model: fullAgent.model,
+    model_parameters: fullAgent.model_parameters,
+    edges: fullAgent.edges,
+    subagents: fullAgent.subagents,
+    tool_options: fullAgent.tool_options,
+  };
+}
+
 function AgentSelect({
   agentQuery,
   selectedAgentId = null,
@@ -47,15 +65,6 @@ function AgentSelect({
 
   const resetAgentForm = useCallback(
     (fullAgent: Agent) => {
-      const isGlobal = fullAgent.isPublic ?? false;
-      const update = {
-        ...fullAgent,
-        provider: createProviderOption(fullAgent.provider),
-        label: fullAgent.name ?? '',
-        value: fullAgent.id || '',
-        icon: isGlobal ? <EarthIcon className={'icon-lg text-green-400'} /> : null,
-      };
-
       const capabilities: TAgentCapabilities = {
         [AgentCapabilities.web_search]: false,
         [AgentCapabilities.file_search]: false,
@@ -78,8 +87,7 @@ function AgentSelect({
 
       const formValues: Partial<AgentForm & TAgentCapabilities> = {
         ...capabilities,
-        agent: update,
-        model: update.model,
+        ...composeAgentSelectionFields(fullAgent),
         tools: agentTools,
         // Ensure the category is properly set for the form
         category: fullAgent.category || 'general',
@@ -92,8 +100,13 @@ function AgentSelect({
       };
 
       Object.entries(fullAgent).forEach(([name, value]) => {
-        if (name === 'model_parameters') {
-          formValues[name] = value;
+        if (
+          name === 'provider' ||
+          name === 'model_parameters' ||
+          name === 'edges' ||
+          name === 'subagents' ||
+          name === 'tool_options'
+        ) {
           return;
         }
 
@@ -121,21 +134,6 @@ function AgentSelect({
         }
 
         if (name === 'skills_enabled' && typeof value === 'boolean') {
-          formValues[name] = value;
-          return;
-        }
-
-        if (name === 'edges' && Array.isArray(value)) {
-          formValues[name] = value;
-          return;
-        }
-
-        if (name === 'subagents' && typeof value === 'object' && value !== null) {
-          formValues[name] = value;
-          return;
-        }
-
-        if (name === 'tool_options' && typeof value === 'object' && value !== null) {
           formValues[name] = value;
           return;
         }

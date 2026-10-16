@@ -159,15 +159,10 @@ function Conversation({
       return;
     }
 
-    /** The navigation rides `afterSlide`: run synchronously it flushes the
-     * conversation-switch commit in the tap's task, stalling the drawer's
-     * first frame — the exact delay the animated toggle exists to avoid. */
-    toggleNav(() => {
-      setDocumentTitle(title);
-
-      navigateToConvo(conversation, {
-        currentConvoId,
-      });
+    toggleNav();
+    setDocumentTitle(title);
+    navigateToConvo(conversation, {
+      currentConvoId,
     });
   };
 

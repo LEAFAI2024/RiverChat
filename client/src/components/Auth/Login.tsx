@@ -17,7 +17,7 @@ interface LoginLocationState {
 function Login() {
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const { error, setError, login } = useAuthContext();
+  const { error, setError, login, isLoginPending } = useAuthContext();
   const { startupConfig } = useOutletContext<TLoginLayoutContext>();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -101,12 +101,15 @@ function Login() {
   return (
     <>
       {error != null && <ErrorMessage>{localize(getLoginError(error))}</ErrorMessage>}
-      {startupConfig?.emailLoginEnabled === true && (
+      {(startupConfig?.emailLoginEnabled === true || startupConfig?.leafLoginEnabled === true) && (
         <LoginForm
-          onSubmit={login}
+          onSubmit={(data) =>
+            login(startupConfig?.leafLoginEnabled ? { ...data, provider: 'leaf' } : data)
+          }
           startupConfig={startupConfig}
           error={error}
           setError={setError}
+          isLoginPending={isLoginPending}
         />
       )}
       {startupConfig?.registrationEnabled === true && (

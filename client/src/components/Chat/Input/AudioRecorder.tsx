@@ -12,6 +12,7 @@ import { useLocalize, useSpeechToText, useGetAudioSettings } from '~/hooks';
 import { globalAudioId, type TAskFunction } from '~/common';
 import { useChatFormContext } from '~/Providers';
 import store from '~/store';
+import { useNaturalVoice } from '~/voice/Provider';
 
 const isExternalSTT = (speechToTextEndpoint: string) => speechToTextEndpoint === 'external';
 export default memo(function AudioRecorder({
@@ -88,6 +89,11 @@ export default memo(function AudioRecorder({
     setText,
     onTranscriptionComplete,
   );
+  const setNativeBusy = useNaturalVoice()?.setNativeBusy;
+  useEffect(() => {
+    setNativeBusy?.(isListening === true || isLoading === true);
+    return () => setNativeBusy?.(false);
+  }, [isListening, isLoading, setNativeBusy]);
 
   const handleStartRecording = useCallback(() => {
     existingTextRef.current = getValues('text') || '';

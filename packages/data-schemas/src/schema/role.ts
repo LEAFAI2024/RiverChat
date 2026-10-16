@@ -63,6 +63,13 @@ const rolePermissionsSchema = new Schema(
       [Permissions.UPDATE]: { type: Boolean },
       [Permissions.DELETE]: { type: Boolean },
     },
+    [PermissionTypes.LEAF_VOICE]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.READ]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.UPDATE]: { type: Boolean },
+      [Permissions.DELETE]: { type: Boolean },
+    },
     [PermissionTypes.BOOKMARKS]: {
       [Permissions.USE]: { type: Boolean },
     },

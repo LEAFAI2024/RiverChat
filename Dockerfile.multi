@@ -30,6 +30,7 @@ COPY packages/data-schemas/package*.json ./packages/data-schemas/
 COPY packages/client/package*.json ./packages/client/
 COPY client/package*.json ./client/
 COPY api/package*.json ./api/
+COPY vendor/voice ./vendor/voice
 
 # Install all dependencies for every build
 FROM base-min AS base
@@ -86,6 +87,11 @@ COPY --from=client-package-build /app/packages/client/src /app/packages/client/s
 COPY --from=client-package-build /app/packages/client/tailwind.preset.cjs /app/packages/client/tailwind.preset.cjs
 ARG NODE_MAX_OLD_SPACE_SIZE
 ENV NODE_OPTIONS="--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE}"
+# LEAF deployments pass VITE_LEAF_ENGLISH_ONLY=true at build time so the
+# client remains English while tenant startup config is pending or unavailable.
+# The default keeps standard LibreChat deployments unchanged.
+ARG VITE_LEAF_ENGLISH_ONLY=false
+ENV VITE_LEAF_ENGLISH_ONLY=${VITE_LEAF_ENGLISH_ONLY}
 RUN npm run build
 
 # API setup (including client dist)
@@ -126,6 +132,6 @@ ENV BUILD_COMMIT=${BUILD_COMMIT}
 ENV BUILD_BRANCH=${BUILD_BRANCH}
 ENV BUILD_DATE=${BUILD_DATE}
 WORKDIR /app/api
-EXPOSE 3080
+EXPOSE 33080
 ENV HOST=0.0.0.0
 CMD ["node", "server/index.js"]

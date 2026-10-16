@@ -1,6 +1,16 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { v4 } from 'uuid';
 import { SSE } from 'sse.js';
+import {
+  forwardNativeVoice,
+  finishNativeVoice,
+  stopNativeVoice,
+  endPendingNativeVoice,
+  needsNativeVoiceAnswer,
+  acknowledgeNativeVoiceAnswer,
+  acknowledgeNativeVoiceStart,
+  acknowledgeNativeVoiceStartDenied,
+} from '~/voice/native';
 import { useQueryClient } from '@tanstack/react-query';
 import { useSetRecoilState, useRecoilCallback } from 'recoil';
 import {
@@ -41,6 +51,7 @@ import type { EventHandlerParams } from './useEventHandlers';
 import type { TResData } from '~/common';
 import {
   logger,
+  getAllContentText,
   clearComposerDrafts,
   applySteerPart,
   applyPendingAction,
@@ -77,6 +88,14 @@ import {
 import useEventHandlers, { buildCreatedInitialResponse } from './useEventHandlers';
 import useSteerConvert from '~/hooks/Chat/useSteerConvert';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
+import { captureComposerStream } from '~/data-provider/Leaf/native-composer';
+import {
+  captureAuthAttempt,
+  isAuthAttemptCurrent,
+  canRefreshAuthContext,
+  publishAuthToken,
+} from '~/data-provider/Leaf/session';
 import useUsageHandler from './useUsageHandler';
 import store from '~/store';
 
@@ -632,7 +651,7 @@ export default function useResumableSSE(
   const queryClient = useQueryClient();
   const setActiveRunId = useSetRecoilState(store.activeRunFamily(runIndex));
 
-  const { token, isAuthenticated } = useAuthContext();
+  const { token, isAuthenticated, user } = useAuthContext();
   const { setMessages, getMessages, setConversation, setIsSubmitting, newConversation } =
     chatHelpers;
 
@@ -1064,14 +1083,17 @@ export default function useResumableSSE(
    * the non-resumable transport, the submission passes through untouched.
    */
   const stepHandler = useCallback(
-    (...[event, submission]: Parameters<typeof rawStepHandler>) => {
+    (...[event, submission, captureMainAnswer]: Parameters<typeof rawStepHandler>) => {
       const eventSubmission = editPrefixClearedRef.current
         ? ({ ...submission, editPrefixCleared: true } as EventSubmission)
         : submission;
-      rawStepHandler(event, eventSubmission);
+      const answers = captureMainAnswer
+        ? rawStepHandler(event, eventSubmission, true)
+        : rawStepHandler(event, eventSubmission);
       if (eventSubmission.editPrefixFirstPartFolded === true) {
         editPrefixFirstPartFoldedRef.current = true;
       }
+      return answers;
     },
     [rawStepHandler],
   );
@@ -1111,10 +1133,22 @@ export default function useResumableSSE(
        * supersede an older attachment without changing the submission object.
        * The captured submission check is the final fence against a later
        * conversation installing its own submission in this pane. */
-      if (lifecycleSignal?.aborted || submissionRef.current !== currentSubmission) {
+      if (
+        lifecycleSignal?.aborted ||
+        submissionRef.current !== currentSubmission ||
+        !canRefreshAuthContext()
+      ) {
         return;
       }
       const startedAsNewConversation = optimisticStreamIdsRef.current.has(currentStreamId);
+      const voiceConversationId = currentSubmission.conversation?.conversationId;
+      if (!isResume)
+        acknowledgeNativeVoiceStart(
+          runIndex,
+          voiceConversationId,
+          currentSubmission.clientRequestId,
+          generationCreatedAt,
+        );
       const clearAttachedGenerationCreatedAt = () => {
         updateActiveGenerationCreatedAt(currentStreamId, null, generationCreatedAt);
         if (startedAsNewConversation) {
@@ -1218,6 +1252,12 @@ export default function useResumableSSE(
         if (!isCurrentSubscription()) {
           return;
         }
+        endPendingNativeVoice(
+          runIndex,
+          voiceConversationId,
+          currentSubmission.clientRequestId,
+          generationCreatedAt,
+        );
         const retryNextFrame = () => {
           if (attempt < PENDING_ACTION_MAX_RETRY_FRAMES) {
             pendingActionRetryRef.current = requestAnimationFrame(() => {
@@ -1489,6 +1529,11 @@ export default function useResumableSSE(
       const url = queryString ? `${baseUrl}?${queryString}` : baseUrl;
       logger.log('ResumableSSE', 'Subscribing to stream:', url, { isResume });
 
+      const authAttempt = captureAuthAttempt();
+      const composerLeases = captureComposerStream(
+        runIndex,
+        currentSubmission.conversation?.conversationId,
+      );
       const sse = new SSE(url, {
         headers: {
           Authorization: `Bearer ${token}`,
@@ -1498,6 +1543,8 @@ export default function useResumableSSE(
       });
       sseRef.current = sse;
       const isCurrentSubscription = () =>
+        isAuthAttemptCurrent(authAttempt) &&
+        canRefreshAuthContext() &&
         lifecycleSignal?.aborted !== true &&
         sseRef.current === sse &&
         submissionRef.current === currentSubmission;
@@ -1553,6 +1600,15 @@ export default function useResumableSSE(
             ) {
               return;
             }
+            if (!data.aborted && !data.earlyAbort) {
+              forwardNativeVoice(
+                runIndex,
+                voiceConversationId,
+                generationCreatedAt,
+                getMessages,
+                flushPendingDeltas,
+              );
+            }
             cancelSteerRetryFrames();
             if (reconnectTimeoutRef.current) {
               clearTimeout(reconnectTimeoutRef.current);
@@ -1564,13 +1620,15 @@ export default function useResumableSSE(
               conversationId: data.conversation?.conversationId,
               hasResponseMessage: !!data.responseMessage,
             });
-            clearComposerDrafts(runIndex, currentSubmission.conversation?.conversationId, {
-              includeNewChatDraft:
-                !currentSubmission.conversation?.conversationId ||
-                currentSubmission.conversation.conversationId === Constants.NEW_CONVO ||
-                optimisticStreamIdsRef.current.has(currentStreamId) ||
-                isInitialNewConversation(currentSubmission),
-            });
+            if (!data.earlyAbort)
+              clearComposerDrafts(runIndex, currentSubmission.conversation?.conversationId, {
+                leases: composerLeases,
+                includeNewChatDraft:
+                  !currentSubmission.conversation?.conversationId ||
+                  currentSubmission.conversation.conversationId === Constants.NEW_CONVO ||
+                  optimisticStreamIdsRef.current.has(currentStreamId) ||
+                  isInitialNewConversation(currentSubmission),
+              });
             // A steer-applied event may still be waiting for its next-frame
             // message target when FINAL arrives. Reconcile directly from the
             // authoritative final message before converting leftovers so a
@@ -1605,13 +1663,71 @@ export default function useResumableSSE(
             );
             let finalHandled = false;
             try {
-              finalHandler(data, currentSubmission as EventSubmission);
+              if (composerLeases)
+                finalHandler(data, currentSubmission as EventSubmission, composerLeases);
+              else finalHandler(data, currentSubmission as EventSubmission);
               finalHandled = true;
               finalizeUsage(data, { ...currentSubmission, userMessage });
             } catch (error) {
               logger.error('ResumableSSE', 'Error in finalHandler:', error);
               setIsSubmitting(false);
               setShowStopButton(false);
+            }
+            // A completed turn can occasionally leave the optimistic assistant
+            // card empty even though its durable row contains the answer. Only
+            // that anomalous case pays for a history read; normal turns do not.
+            const responseId = data.responseMessage?.messageId;
+            if (
+              user?.provider === 'leaf' &&
+              finalHandled &&
+              responseId &&
+              !data.aborted &&
+              !data.responseMessage?.unfinished
+            ) {
+              const messageKey = [QueryKeys.messages, finalConvoId] as const;
+              const cached = queryClient.getQueryData<TMessage[]>(messageKey);
+              const cachedResponse = cached?.find((message) => message.messageId === responseId);
+              const hasNonTextContent =
+                (cachedResponse?.attachments?.length ?? 0) > 0 ||
+                (cachedResponse?.content ?? []).some((part) => part.type !== ContentTypes.TEXT);
+              if (!hasNonTextContent && !getAllContentText(cachedResponse).trim()) {
+                void (async () => {
+                  try {
+                    await queryClient.invalidateQueries({
+                      queryKey: messageKey,
+                      refetchType: 'none',
+                    });
+                    const persisted = await queryClient.fetchQuery<TMessage[]>({
+                      queryKey: messageKey,
+                    });
+                    const recovered = persisted?.find(
+                      (message) => message.messageId === responseId,
+                    );
+                    if (!getAllContentText(recovered).trim()) return;
+                    const live = getMessages() ?? [];
+                    const liveResponse = live.find(
+                      (message) =>
+                        message.messageId === responseId ||
+                        (message.messageId === currentSubmission.initialResponse?.messageId &&
+                          message.parentMessageId === data.requestMessage?.messageId &&
+                          !message.isCreatedByUser),
+                    );
+                    if (
+                      window.location.pathname === `/c/${finalConvoId}` &&
+                      liveResponse &&
+                      !getAllContentText(liveResponse).trim() &&
+                      persisted.length >= live.length
+                    ) {
+                      setMessages(persisted);
+                    }
+                  } catch (error) {
+                    logger.warn('ResumableSSE', 'Could not recover blank terminal reply', {
+                      conversationId: finalConvoId,
+                      error,
+                    });
+                  }
+                })();
+              }
             }
             // One-shot run-end signal for the queue drain. Written AFTER
             // finalHandler so `isSubmitting` has flipped false by the time the
@@ -1639,6 +1755,23 @@ export default function useResumableSSE(
               endedAt: Date.now(),
               generationCreatedAt,
             });
+            endPendingNativeVoice(
+              runIndex,
+              finalConvoId,
+              currentSubmission.clientRequestId,
+              generationCreatedAt,
+            );
+            if (finalOutcome === 'completed') {
+              finishNativeVoice(
+                runIndex,
+                finalConvoId,
+                generationCreatedAt,
+                data.responseMessage,
+                finalHandled,
+              );
+            } else {
+              stopNativeVoice(runIndex, finalConvoId, generationCreatedAt);
+            }
             // Clear handler maps on stream completion to prevent memory leaks
             clearStepMaps();
             // Optimistically remove from active jobs
@@ -1753,7 +1886,25 @@ export default function useResumableSSE(
               preCreatedStepEvents.push(data);
               return;
             }
-            stepHandler(data, { ...currentSubmission, userMessage } as EventSubmission);
+            const answers = stepHandler(
+              data,
+              { ...currentSubmission, userMessage } as EventSubmission,
+              needsNativeVoiceAnswer(runIndex, currentSubmission.clientRequestId),
+            );
+            acknowledgeNativeVoiceAnswer(
+              runIndex,
+              voiceConversationId,
+              currentSubmission.clientRequestId,
+              generationCreatedAt,
+              answers,
+            );
+            forwardNativeVoice(
+              runIndex,
+              voiceConversationId,
+              generationCreatedAt,
+              getMessages,
+              flushPendingDeltas,
+            );
             return;
           }
 
@@ -2052,6 +2203,7 @@ export default function useResumableSSE(
             messageHandler(text, { ...currentSubmission, userMessage, initialResponse });
           }
         } catch (error) {
+          stopNativeVoice(runIndex, voiceConversationId, generationCreatedAt);
           logger.error('ResumableSSE', 'Error processing message:', error);
         }
       });
@@ -2101,6 +2253,9 @@ export default function useResumableSSE(
           replacementCreatedAt: replacementStatus.createdAt,
         });
         replacementHandoffRef.current = true;
+        // The server proved a different generation owns this conversation.
+        // Retire only the old voice binding, without cancelling the replacement.
+        stopNativeVoice(runIndex, voiceConversationId, generationCreatedAt, true);
         cancelSteerRetryFrames();
         sse.close();
         if (reconnectTimeoutRef.current) {
@@ -2459,6 +2614,7 @@ export default function useResumableSSE(
         removeActiveJob(currentStreamId);
         clearAttachedGenerationCreatedAt();
         clearComposerDrafts(runIndex, reconciliationConvoId, {
+          leases: composerLeases,
           includeNewChatDraft:
             !reconciliationConvoId ||
             reconciliationConvoId === Constants.NEW_CONVO ||
@@ -2546,6 +2702,7 @@ export default function useResumableSSE(
            *  keep counting stale streamed output after the stream ends */
           resetLive({ ...currentSubmission, userMessage });
           clearComposerDrafts(runIndex, convoId, {
+            leases: composerLeases,
             includeNewChatDraft:
               !convoId ||
               convoId === Constants.NEW_CONVO ||
@@ -2564,9 +2721,11 @@ export default function useResumableSSE(
               if (!isCurrentSubscription()) {
                 return;
               }
-              const fetched = await queryClient.fetchQuery<TMessage[]>({
-                queryKey: messageQueryKey,
-              });
+              // The ordinary history query preserves an optimistic tail while
+              // submitting. That tail is precisely what a terminal 404 must
+              // reconcile, so read durable history without the streaming merge.
+              // Commit it only after status excludes an active/replacement run.
+              const fetched = await dataService.getMessagesByConvoId(convoId);
               if (!isCurrentSubscription()) {
                 return;
               }
@@ -2596,6 +2755,7 @@ export default function useResumableSSE(
           // recovered follow-up consumes its exact source. Prefer these
           // authoritative leftovers over guessing from local chips.
           let confirmedV2Terminal = false;
+          let terminalHistoryVerified = false;
           try {
             const status = await fetchStreamStatus(recoveryConvoId);
             if (!isCurrentSubscription()) {
@@ -2700,6 +2860,8 @@ export default function useResumableSSE(
             confirmedV2Terminal =
               generationProtocolVersion === GENERATION_PROTOCOL_VERSION &&
               supportsGenerationProtocolV2(status);
+            terminalHistoryVerified =
+              status.active === false && (generationProtocolVersion === 1 || confirmedV2Terminal);
             const canRecoverTerminalSteers = generationProtocolVersion === 1 || confirmedV2Terminal;
             const unrecovered = canRecoverTerminalSteers ? (status.unrecoveredSteers ?? []) : [];
             if (unrecovered.length > 0) {
@@ -2727,6 +2889,11 @@ export default function useResumableSSE(
             });
           }
 
+          if (persistedMessages && terminalHistoryVerified) {
+            setMessages(persistedMessages);
+            queryClient.setQueryData([QueryKeys.messages, recoveryConvoId], persistedMessages);
+          }
+          stopNativeVoice(runIndex, voiceConversationId, generationCreatedAt);
           removeActiveJob(currentStreamId);
           clearAttachedGenerationCreatedAt();
           if (
@@ -2786,12 +2953,14 @@ export default function useResumableSSE(
             if (!newToken) {
               throw new Error('Token refresh failed.');
             }
+            if (!publishAuthToken(newToken, authAttempt, request.dispatchTokenUpdatedEvent)) return;
+            if (!isCurrentSubscription()) return;
             sse.headers = {
               ...sse.headers,
               ...generationProtocolHeaders(),
               Authorization: `Bearer ${newToken}`,
             };
-            request.dispatchTokenUpdatedEvent(newToken);
+            if (!isCurrentSubscription()) return;
             sse.stream();
             return;
           } catch (error) {
@@ -2819,6 +2988,7 @@ export default function useResumableSSE(
             return;
           }
           logger.log('ResumableSSE', 'Server-sent error event received:', e.data);
+          stopNativeVoice(runIndex, voiceConversationId, generationCreatedAt);
           cancelSteerRetryFrames();
           sse.close();
           /** FLUSH (not cancel): the error card below is built from the cache
@@ -3090,6 +3260,7 @@ export default function useResumableSSE(
 
           // The status endpoint proved the job terminal. Reconcile persisted
           // content before recovering leftovers, just like the 404 path.
+          stopNativeVoice(runIndex, voiceConversationId, generationCreatedAt);
           cancelSteerRetryFrames();
           let persistedMessages: TMessage[] | undefined;
           try {
@@ -3203,6 +3374,7 @@ export default function useResumableSSE(
           logger.log('ResumableSSE', 'Stream closed for reconnect - preserving state');
           return;
         }
+        if (!finalReceived) stopNativeVoice(runIndex, voiceConversationId, generationCreatedAt);
 
         logger.log('ResumableSSE', 'Stream aborted (intentional close) - no reconnect');
         cancelSteerRetryFrames();
@@ -3270,6 +3442,7 @@ export default function useResumableSSE(
       getMessages,
       setMessages,
       startupConfig?.balance?.enabled,
+      user?.provider,
       balanceQuery,
       removeActiveJob,
       queryClient,
@@ -3309,6 +3482,8 @@ export default function useResumableSSE(
       const payloadData = createPayload(currentSubmission);
       let { payload } = payloadData;
       payload = removeNullishValues(payload) as TPayload;
+      const leafRoom = getLeafRequestRoom(queryClient, user);
+      if (leafRoom) payload.leafRoom = leafRoom;
 
       clearStepMaps();
 
@@ -3324,6 +3499,20 @@ export default function useResumableSSE(
         requestAttempts += 1;
         try {
           const data = await postGenerationRequest<unknown>(url, payload, { signal });
+          if (
+            getStartGenerationStreamId(data) &&
+            !isResumedStartResponse(data) &&
+            !isSettledStartResponse(data) &&
+            !isReplacedStartResponse(data) &&
+            !isUnnegotiatedV2StartControl(data)
+          ) {
+            acknowledgeNativeVoiceStart(
+              runIndex,
+              getStartGenerationConversationId(data),
+              currentSubmission.clientRequestId,
+              getStartGenerationCreatedAt(data),
+            );
+          }
           if (signal?.aborted) {
             return null;
           }
@@ -3452,6 +3641,11 @@ export default function useResumableSSE(
       const errorData = startError?.response?.data;
       const responseStatus = startError?.response?.status;
       if (responseStatus != null && responseStatus >= 400 && responseStatus < 500) {
+        acknowledgeNativeVoiceStartDenied(
+          runIndex,
+          currentSubmission.conversation?.conversationId,
+          currentSubmission.clientRequestId,
+        );
         // The server rejected admission before exposing a generation. Restore
         // the exact queue row/position; ambiguous transport/5xx outcomes must
         // first reconcile durable state instead of risking a duplicate start.
@@ -3506,9 +3700,12 @@ export default function useResumableSSE(
       convertSteersToQueued,
       errorHandler,
       restoreQueuedSubmission,
+      runIndex,
       setIsSubmitting,
       setShowStopButton,
       setSubmission,
+      queryClient,
+      user,
     ],
   );
 

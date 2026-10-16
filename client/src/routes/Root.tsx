@@ -24,6 +24,7 @@ import { TermsAndConditionsModal } from '~/components/ui';
 import useDrawerSwipe from '~/hooks/Nav/useDrawerSwipe';
 import { useHealthCheck } from '~/data-provider';
 import { Banner } from '~/components/Banners';
+import { AuthPending } from '~/hooks/AuthContext';
 
 /** Isolates keyboard shortcut listeners so they only mount after auth. */
 function KeyboardShortcutsProvider() {
@@ -61,7 +62,7 @@ export default function Root() {
 
   useDrawerSwipe({
     paneRef,
-    /** Auth gates the whole tree below (`return null`), so the swipe surfaces
+    /** Auth gates the whole tree below, so the swipe surfaces
      * only exist once authenticated — enabling earlier would attach to
      * nothing and never re-run when they mount. */
     enabled: isSmallScreen && isAuthenticated,
@@ -98,7 +99,7 @@ export default function Root() {
   };
 
   if (!isAuthenticated) {
-    return null;
+    return <AuthPending />;
   }
 
   return (

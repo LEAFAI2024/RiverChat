@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { Agent } from 'librechat-data-provider';
 import type { TMessageIcon } from '~/common';
+import { useAuthContext } from '~/hooks/AuthContext';
 
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -10,6 +11,9 @@ jest.mock('librechat-data-provider', () => ({
 }));
 jest.mock('~/data-provider', () => ({
   useGetEndpointsQuery: jest.fn(() => ({ data: {} })),
+}));
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: jest.fn(() => ({ user: { provider: 'local' } })),
 }));
 jest.mock('~/utils', () => ({
   getIconEndpoint: jest.fn(() => 'agents'),
@@ -55,6 +59,23 @@ const baseIconData: TMessageIcon = {
 describe('MessageIcon render cycles', () => {
   beforeEach(() => {
     iconRenderCount.current = 0;
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'local' } });
+  });
+
+  it('uses the LEAF brand for assistant messages in a LEAF session', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'leaf' } });
+    render(<MessageIcon iconData={baseIconData} agent={makeAgent()} />);
+    expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
+      'src',
+      '/assets/leaf-chat-logo.jpg',
+    );
+  });
+
+  it('does not replace the user avatar with the LEAF brand', () => {
+    (useAuthContext as jest.Mock).mockReturnValue({ user: { provider: 'leaf' } });
+    render(<MessageIcon iconData={{ ...baseIconData, isCreatedByUser: true }} />);
+    expect(screen.queryByRole('img', { hidden: true })).not.toBeInTheDocument();
+    expect(screen.getByTestId('icon')).toBeInTheDocument();
   });
 
   it('renders once on initial mount', () => {

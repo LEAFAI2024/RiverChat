@@ -18,6 +18,7 @@ import ConversationEndpointIcon from '~/components/Conversations/ConversationEnd
 import { areConversationListItemFieldsEqual } from '~/components/Conversations/utils';
 import { DateLabel } from '~/components/Conversations/Conversations';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
+import { formatDisplayDateTime } from '~/utils/date';
 import { cn, groupConversationsByDate } from '~/utils';
 import ProjectChatOptions from './ProjectChatOptions';
 import { useActiveJobs } from '~/data-provider';
@@ -82,7 +83,7 @@ const ConversationRow = memo(
     const conversationId = conversation.conversationId ?? '';
     const title = conversation.title || localize('com_ui_untitled');
     const updatedAt = conversation.updatedAt || conversation.createdAt;
-    const formattedDate = updatedAt ? new Date(updatedAt).toLocaleString() : '';
+    const formattedDate = updatedAt ? formatDisplayDateTime(new Date(updatedAt)) : '';
     const [isMenuOpen, setIsMenuOpen] = useState(false);
 
     return (

@@ -37,6 +37,39 @@ beforeAll(async () => {
   ({ decryptV3 } = await import('@librechat/data-schemas'));
 });
 
+describe('ElevenLabs STT config secret registry', () => {
+  const path = 'speech.stt.elevenlabs.apiKey';
+  const previewPath = `${path}Preview`;
+  const secret = 'test-only-elevenlabs-stt-secret';
+
+  it('encrypts, resolves and redacts the new STT key without losing its model', () => {
+    const encrypted = encryptConfigSecrets({
+      speech: { stt: { elevenlabs: { apiKey: secret, model: 'scribe_v2' } } },
+    });
+    expect(encrypted.speech.stt.elevenlabs.apiKey).toMatch(/^v3:/);
+    expect(resolveConfigSecret(encrypted.speech.stt.elevenlabs.apiKey)).toBe(secret);
+    const redacted = redactConfigSecrets(encrypted);
+    expect(redacted.speech.stt.elevenlabs.apiKey).toBeUndefined();
+    expect(JSON.stringify(redacted)).not.toContain(secret);
+    expect(redacted.speech.stt.elevenlabs.model).toBe('scribe_v2');
+  });
+
+  it('preserves an explicit environment reference without embedding the key', () => {
+    expect(encryptConfigSecretFields({ [path]: '${ELEVENLABS_STT_API_KEY}' })).toEqual({
+      [path]: '${ELEVENLABS_STT_API_KEY}',
+      [previewPath]: '',
+    });
+  });
+
+  it('protects the preview and recognizes ancestors and mutation paths', () => {
+    expect(getConfigSecretInputError(previewPath, 'injected-preview')).toContain('protected');
+    expect(getConfigSecretInputError(path, 'v3:injected')).toContain('Encrypted');
+    expect(getConfigSecretMutationPaths(path)).toEqual([path, previewPath]);
+    expect(isConfigSecretAncestorPath('speech.stt.elevenlabs')).toBe(true);
+    expect(isConfigSecretDescendantPath(`${path}.nested`)).toBe(true);
+  });
+});
+
 describe('Langfuse config secrets', () => {
   it('encrypts direct field writes and stores a display secret key', () => {
     const out = encryptConfigSecretFields({

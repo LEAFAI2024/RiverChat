@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import {
   Tools,
+  ArtifactModes,
   Constants,
   isAgentsEndpoint,
   isEphemeralAgentId,
@@ -174,7 +175,9 @@ export async function loadEphemeralAgent(
   }
 
   if (ephemeralAgent?.artifacts) {
-    result.artifacts = ephemeralAgent.artifacts;
+    const mode = Object.values(ArtifactModes).find((value) => value === ephemeralAgent.artifacts);
+    if (!mode) throw new Error('INVALID_EPHEMERAL_ARTIFACT_MODE');
+    result.artifacts = mode;
   }
   if (modelSpec?.subagents) {
     result.subagents = modelSpec.subagents;

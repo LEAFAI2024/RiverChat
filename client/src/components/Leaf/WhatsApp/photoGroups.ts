@@ -1,4 +1,4 @@
-import type { WhatsAppMessage } from 'librechat-data-provider';
+import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 
 /** Group adjacent photos for display without changing their source identity or order. */
 export function groupPhotoMessages(items: WhatsAppMessage[]): WhatsAppMessage[][] {
@@ -20,6 +20,10 @@ export function groupPhotoMessages(items: WhatsAppMessage[]): WhatsAppMessage[][
     const merge =
       previous?.media?.type === 'image' &&
       message.media?.type === 'image' &&
+      previous.replyTo === undefined &&
+      message.replyTo === undefined &&
+      previous.forwarded !== true &&
+      message.forwarded !== true &&
       previous.chatId === message.chatId &&
       previous.fromMe === message.fromMe &&
       sameSender &&

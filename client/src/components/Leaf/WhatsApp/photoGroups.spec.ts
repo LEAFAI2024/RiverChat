@@ -1,4 +1,4 @@
-import type { WhatsAppMessage } from 'librechat-data-provider';
+import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import { groupPhotoMessages } from './photoGroups';
 
 const photo = (id: string, changes: Partial<WhatsAppMessage> = {}): WhatsAppMessage => ({
@@ -32,6 +32,8 @@ describe('groupPhotoMessages', () => {
     ['missing incoming sender', { senderId: undefined }],
     ['empty incoming sender', { senderId: '' }],
     ['blank incoming sender', { senderId: ' ' }],
+    ['quoted photo', { replyTo: { messageId: 'original/a' } }],
+    ['forwarded photo', { forwarded: true }],
     ['gap over 60 seconds', { timestamp: new Date(2026, 9, 6, 12, 1, 0, 1).toISOString() }],
     ['invalid timestamp', { timestamp: 'invalid' }],
     ['empty timestamp', { timestamp: '' }],

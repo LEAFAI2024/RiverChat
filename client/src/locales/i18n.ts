@@ -5,6 +5,9 @@ import translationEn from './en/translation.json';
 
 export const defaultNS = 'translation';
 
+/** Explicit deployment policy used by the LEAF login surface before /api/config is ready. */
+export const isLeafEnglishOnlyPolicy = import.meta.env.VITE_LEAF_ENGLISH_ONLY === 'true';
+
 export const supportedLocales = [
   'ar',
   'bo',
@@ -328,9 +331,13 @@ export async function changeLanguageSafely(locale?: string | null) {
   return loadedLocale;
 }
 
-export async function initializeI18n() {
-  const initialLanguage = detectInitialLanguage();
+export async function initializeI18n(options: { englishOnly?: boolean } = {}) {
+  const initialLanguage = options.englishOnly === true ? 'en' : detectInitialLanguage();
   await changeLanguageSafely(initialLanguage);
+  if (options.englishOnly === true && typeof document !== 'undefined') {
+    document.documentElement.lang = 'en';
+    document.documentElement.removeAttribute('translate');
+  }
   return initialLanguage;
 }
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { v4 } from 'uuid';
 import { SSE } from 'sse.js';
 import { useSetRecoilState } from 'recoil';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   request,
   UsageEvents,
@@ -23,6 +24,14 @@ import { clearComposerDrafts, applyPendingAction, findPendingActionMessageIndex 
 import { useGetStartupConfig, useGetUserBalance } from '~/data-provider';
 import { startedAsNewConversation } from './useEventHandlers';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
+import { captureComposerStream } from '~/data-provider/Leaf/native-composer';
+import {
+  captureAuthAttempt,
+  isAuthAttemptCurrent,
+  canRefreshAuthContext,
+  publishAuthToken,
+} from '~/data-provider/Leaf/session';
 import useEventHandlers from './useEventHandlers';
 import useUsageHandler from './useUsageHandler';
 import store from '~/store';
@@ -40,7 +49,8 @@ export default function useSSE(
 ) {
   const setActiveRunId = useSetRecoilState(store.activeRunFamily(runIndex));
 
-  const { token, isAuthenticated } = useAuthContext();
+  const { token, isAuthenticated, user } = useAuthContext();
+  const queryClient = useQueryClient();
   const [completed, setCompleted] = useState(new Set());
   const setAbortScroll = useSetRecoilState(store.abortScrollFamily(runIndex));
   const setShowStopButton = useSetRecoilState(store.showStopButtonByIndex(runIndex));
@@ -92,12 +102,20 @@ export default function useSSE(
     if (submission == null || Object.keys(submission).length === 0) {
       return;
     }
+    const authAttempt = captureAuthAttempt();
+    const composerLeases = captureComposerStream(runIndex, submission.conversation?.conversationId);
+    let attached = true;
+    const ownsRefresh = () =>
+      attached && isAuthAttemptCurrent(authAttempt) && canRefreshAuthContext();
+    if (!ownsRefresh()) return;
 
     let { userMessage } = submission;
 
     const payloadData = createPayload(submission);
     let { payload } = payloadData;
     payload = removeNullishValues(payload) as TPayload;
+    const leafRoom = getLeafRequestRoom(queryClient, user);
+    if (leafRoom) payload.leafRoom = leafRoom;
 
     let textIndex = null;
     clearStepMaps();
@@ -108,6 +126,7 @@ export default function useSSE(
     });
 
     sse.addEventListener('attachment', (e: MessageEvent) => {
+      if (!ownsRefresh()) return;
       try {
         const data = JSON.parse(e.data);
         attachmentHandler({ data, submission: submission as EventSubmission });
@@ -117,17 +136,21 @@ export default function useSSE(
     });
 
     sse.addEventListener('message', (e: MessageEvent) => {
+      if (!ownsRefresh()) return;
       const data = JSON.parse(e.data);
 
       if (data.final != null) {
         /** A queued delta flush reading the older streaming copy must never
          * land on top of the server-final write. */
         cancelPendingDeltaFlush();
-        clearComposerDrafts(runIndex, submission.conversation?.conversationId, {
-          includeNewChatDraft: startedAsNewConversation(submission),
-        });
+        if (!data.earlyAbort)
+          clearComposerDrafts(runIndex, submission.conversation?.conversationId, {
+            includeNewChatDraft: startedAsNewConversation(submission),
+            leases: composerLeases,
+          });
         try {
-          finalHandler(data, submission as EventSubmission);
+          if (composerLeases) finalHandler(data, submission as EventSubmission, composerLeases);
+          else finalHandler(data, submission as EventSubmission);
           finalizeUsage(data, { ...submission, userMessage });
         } catch (error) {
           console.error('Error in finalHandler:', error);
@@ -253,24 +276,29 @@ export default function useSSE(
     });
 
     sse.addEventListener('error', async (e: MessageEvent) => {
+      if (!ownsRefresh()) return;
       /* @ts-ignore */
       if (e.responseCode === 401) {
         /* token expired, refresh and retry */
         try {
           const refreshResponse = await request.refreshToken();
+          if (!ownsRefresh()) return;
           const token = refreshResponse?.token ?? '';
           if (!token) {
             throw new Error('Token refresh failed.');
           }
+          if (!publishAuthToken(token, authAttempt, request.dispatchTokenUpdatedEvent)) return;
+          if (!ownsRefresh()) return;
           sse.headers = {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${token}`,
           };
 
-          request.dispatchTokenUpdatedEvent(token);
+          if (!ownsRefresh()) return;
           sse.stream();
           return;
         } catch (error) {
+          if (!ownsRefresh()) return;
           /* token refresh failed, continue handling the original 401 */
           console.log(error);
         }
@@ -299,6 +327,7 @@ export default function useSSE(
     sse.stream();
 
     return () => {
+      attached = false;
       const isCancelled = sse.readyState <= 1;
       sse.close();
       if (isCancelled) {

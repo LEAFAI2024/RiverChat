@@ -65,6 +65,7 @@
     "@babel/preset-typescript": "^7.21.0",
     "@langchain/langgraph": "^1.4.5",
     "@types/bun": "^1.2.15",
+    "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.0",
     "@types/express-session": "^1.18.2",
     "@types/jest": "^29.5.2",
@@ -72,12 +73,14 @@
     "@types/multer": "^1.4.13",
     "@types/node": "^24.12.4",
     "@types/node-fetch": "^2.6.13",
+    "@types/pg": "^8.23.1",
     "@types/react": "^18.2.18",
     "@types/sanitize-html": "^2.16.1",
     "@types/supertest": "^7.2.0",
     "@types/yauzl": "^2.10.3",
     "aws-sdk-client-mock": "^4.1.0",
     "babel-plugin-replace-ts-export-assignment": "^0.0.2",
+    "cookie-parser": "^1.4.7",
     "dedent": "^1.5.3",
     "get-stream": "^6.0.1",
     "jest": "^30.2.0",
@@ -168,8 +171,10 @@
   "dependencies": {
     "@langchain/langgraph-checkpoint": "^1.1.2",
     "@langchain/langgraph-checkpoint-mongodb": "^1.4.0",
+    "ajv": "8.18.0",
     "cluster-key-slot": "^1.1.2",
     "croner": "^10.0.1",
+    "pg": "^8.23.0",
     "proxy-from-env": "^2.1.0"
   }
 }

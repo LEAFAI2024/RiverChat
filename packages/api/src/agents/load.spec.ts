@@ -1,4 +1,4 @@
-import { EModelEndpoint, parseEphemeralAgentId } from 'librechat-data-provider';
+import { ArtifactModes, EModelEndpoint, parseEphemeralAgentId } from 'librechat-data-provider';
 import type { LoadAgentDeps } from './load';
 import { loadEphemeralAgent } from './load';
 import { resolveSender } from './sender';
@@ -15,6 +15,44 @@ const baseReq = {
   },
   body: {},
 } as unknown as Parameters<typeof loadEphemeralAgent>[0]['req'];
+
+describe('ephemeral artifact mode validation', () => {
+  const model_parameters: Parameters<typeof loadEphemeralAgent>[0]['model_parameters'] = {
+    temperature: null,
+    maxContextTokens: null,
+    max_context_tokens: null,
+    max_output_tokens: null,
+    top_p: null,
+    frequency_penalty: null,
+    presence_penalty: null,
+  };
+  test.each(Object.values(ArtifactModes))('accepts supported mode %s', async (artifacts) => {
+    const agent = await loadEphemeralAgent(
+      {
+        req: { ...baseReq, body: { ephemeralAgent: { artifacts } } },
+        spec: 'my-opus-spec',
+        endpoint: 'my-custom-endpoint',
+        model_parameters,
+      },
+      deps,
+    );
+    expect(agent?.artifacts).toBe(artifacts);
+  });
+
+  test('rejects an unsupported mode instead of silently substituting one', async () => {
+    await expect(
+      loadEphemeralAgent(
+        {
+          req: { ...baseReq, body: { ephemeralAgent: { artifacts: 'unsupported-mode' } } },
+          spec: 'my-opus-spec',
+          endpoint: 'my-custom-endpoint',
+          model_parameters,
+        },
+        deps,
+      ),
+    ).rejects.toThrow('INVALID_EPHEMERAL_ARTIFACT_MODE');
+  });
+});
 
 async function idFor(modelParameters: Record<string, unknown>) {
   const agent = await loadEphemeralAgent(
