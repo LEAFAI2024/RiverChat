@@ -1,0 +1,170 @@
+{
+  "schema_version": "1.1",
+  "package_id": "leaf-hillcrest-role-context",
+  "package_revision": "2026-09-29.2",
+  "package_state": "preparation_draft_not_installed",
+  "group_id": 764,
+  "group_name": "Hillcrest",
+  "capture_date": "2026-09-29",
+  "capture_timezone": "Asia/Singapore",
+  "evidence_kind": "wiki_research_window_readonly_report",
+  "evidence_thread_id": "01a0e20a-4189-7f30-b76d-144ee2c4efd6",
+  "review_entry": "review.md",
+  "source_notes": "sources.md",
+  "sync_policy": "sync.json",
+  "sync_contract": "sync.md",
+  "content_form": "observation_summaries_and_local_role_drafts_not_full_source",
+  "full_source_export": "not_obtained",
+  "source_content_hash": "not_computed_without_full_source",
+  "runtime_registration": "not_implemented",
+  "user_assignment": "not_bound",
+  "sources": [
+    {
+      "id": "org-functions",
+      "path": "sop/groups/764/SOP/Chapter_1_Administrative_Management/1.1-Company-Organization-and-Functions-V1.4.md",
+      "version": "V1.4",
+      "status": "Draft",
+      "effective_date": "2026-07-22",
+      "kind": "sop",
+      "local_summary_ref": "sources.md#org-functions",
+      "use": "draft_reference_not_released_authority",
+      "load_policy": "role_reference_selected_content"
+    },
+    {
+      "id": "position-levels",
+      "path": "sop/groups/764/SOP/Chapter_1_Administrative_Management/1.1-APP-A-Position-Level-Rank-and-Career-Maturity-V1.1.md",
+      "version": "V1.1",
+      "status": "Draft",
+      "effective_date": "2026-07-22",
+      "kind": "sop_appendix",
+      "local_summary_ref": "sources.md#position-levels",
+      "use": "draft_reference_not_access_grant",
+      "load_policy": "on_demand_reference"
+    },
+    {
+      "id": "position-mapping",
+      "path": "sop/groups/764/SOP/Chapter_1_Administrative_Management/1.1-APP-B-Company-and-Property-Position-Mapping-V1.1.md",
+      "version": "V1.1",
+      "status": "Draft",
+      "effective_date": "2026-07-22",
+      "kind": "sop_appendix",
+      "local_summary_ref": "sources.md#position-mapping",
+      "use": "example_mapping_not_person_assignment",
+      "load_policy": "on_demand_reference"
+    },
+    {
+      "id": "role-mindset",
+      "path": "sop/groups/764/References/LEAF_Property_Management_Role_Mindset_and_Basic_Work_Standards_EN.md",
+      "version": "metadata_not_present",
+      "status": "metadata_not_present",
+      "effective_date": "metadata_not_present",
+      "kind": "user_provided_role_reference",
+      "local_summary_ref": "sources.md#role-mindset",
+      "use": "behavior_reference_not_jd_sop_or_personality_evidence",
+      "load_policy": "role_reference_selected_content"
+    },
+    {
+      "id": "profile-standard",
+      "path": "sop/groups/764/References/User_Profile_Standard_V1.0.md",
+      "version": "V1.0",
+      "status": "Draft",
+      "effective_date": "not_reported_in_capture",
+      "kind": "profile_template_governance",
+      "local_summary_ref": "sources.md#profile-standard",
+      "use": "draft_profile_rules_not_actual_personal_profile",
+      "load_policy": "role_reference_selected_content"
+    },
+    {
+      "id": "work-order",
+      "path": "sop/groups/764/SOP/Chapter_2_Operations_Management/2.3-Work-Order-Management-Standard-Work-Time-V1.6.md",
+      "version": "V1.6",
+      "status": "Released",
+      "effective_date": "2026-07-31",
+      "kind": "governance_sop",
+      "local_summary_ref": "sources.md#work-order",
+      "use": "released_rule_reference_only_when_question_or_action_depends_on_it",
+      "load_policy": "on_demand_reference"
+    },
+    {
+      "id": "security-safety",
+      "path": "sop/groups/764/SOP/Chapter_2_Operations_Management/2.9-Security-Safety-Management-V1.md",
+      "version": "V1.0",
+      "status": "Released",
+      "effective_date": "2025-10-09",
+      "kind": "governance_sop",
+      "local_summary_ref": "sources.md#security-safety",
+      "use": "released_rule_reference_only_when_question_or_action_depends_on_it",
+      "load_policy": "on_demand_reference"
+    }
+  ],
+  "roles": [
+    {
+      "id": "site-manager",
+      "title": "Building / Site Manager",
+      "template": "roles/manager.md",
+      "core_source_ids": ["org-functions", "role-mindset", "profile-standard"],
+      "reference_source_ids": [
+        "position-levels",
+        "position-mapping",
+        "work-order",
+        "security-safety"
+      ],
+      "work_view_ids": ["my-actions", "my-followups", "my-decisions"]
+    },
+    {
+      "id": "mo-staff",
+      "title": "Management Office Staff",
+      "template": "roles/mo.md",
+      "core_source_ids": ["org-functions", "role-mindset", "profile-standard"],
+      "reference_source_ids": ["work-order"],
+      "work_view_ids": ["my-actions", "my-followups", "my-decisions"]
+    },
+    {
+      "id": "admin-staff",
+      "title": "Office / Administration Staff",
+      "template": "roles/admin.md",
+      "core_source_ids": ["org-functions", "role-mindset", "profile-standard"],
+      "reference_source_ids": [],
+      "work_view_ids": ["my-actions", "my-followups", "my-decisions"]
+    },
+    {
+      "id": "technical-staff",
+      "title": "Technical / Maintenance Staff",
+      "template": "roles/technician.md",
+      "core_source_ids": ["org-functions", "role-mindset", "profile-standard"],
+      "reference_source_ids": ["work-order"],
+      "work_view_ids": ["my-actions", "my-followups", "my-decisions"]
+    },
+    {
+      "id": "security-staff",
+      "title": "Security Staff",
+      "template": "roles/security.md",
+      "core_source_ids": ["org-functions", "profile-standard"],
+      "reference_source_ids": ["security-safety", "work-order"],
+      "work_view_ids": ["my-actions", "my-followups", "my-decisions"]
+    }
+  ],
+  "skill_catalog": {
+    "path": "sop/groups/764/Skill/catalog.yaml",
+    "state": "index_observed_individual_skill_content_not_imported",
+    "version": "not_reported_in_capture",
+    "candidate_ids": ["bl-040", "bl-055", "bl-057", "bl-059", "bl-071", "bl-077", "bl-091"],
+    "activation": "blocked_until_source_content_and_scope_review"
+  },
+  "personal_profile": {
+    "path": "sop/groups/764/User_Profile/",
+    "provenance": "kamal_captured_per_user_statement",
+    "state": "not_read_not_imported",
+    "binding": "requires_authorized_user_specific_selection"
+  },
+  "operating_model": "task_centric_pms_workflow_authority",
+  "work_contract": "tasks.json",
+  "work_notes": "tasks.md",
+  "sop_policy": "on_demand_with_selected_frequently_used_rules_only",
+  "work_data_state": "bounded_live_samples_verified_full_sync_not_connected",
+  "core_context": {
+    "source_ids": ["org-functions", "role-mindset", "profile-standard"],
+    "use": "role_responsibility_sections_and_mindset_not_full_sop_download",
+    "scope": "group_specific_unless_source_explicitly_declares_common"
+  }
+}

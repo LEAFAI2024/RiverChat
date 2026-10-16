@@ -1,0 +1,163 @@
+{
+  "contract_revision": "2026-09-29.3",
+  "state": "bounded_live_samples_verified_full_sync_not_connected",
+  "business_rows": "7_verified_group764_tasks_16_returned_subtasks_2_requested_ids_not_found",
+  "live_sample_evidence": "mcp-task-verification-20260929.md",
+  "operating_model": "consume_pms_analyzed_tasks_do_not_reanalyze_all_sop",
+  "task_notes": "tasks.md",
+  "live_catalog": {
+    "endpoint": "https://kpidashboard.leaf.com.my/pms/mcp/ai-tools",
+    "checked_date": "2026-09-29",
+    "method": "tools/list",
+    "http_status": 200,
+    "tool_count": 24,
+    "business_tools_called": true,
+    "business_calls_scope": "get_ai_task_details_for_9_exact_ids_from_user_group764_screenshot_only",
+    "checked_at_utc": "2026-09-29T09:55:23.773Z",
+    "get_ai_tasks": {
+      "inputs": ["status"],
+      "group_filter": "not_in_schema",
+      "pagination": "not_in_schema"
+    },
+    "get_ai_task_details": {
+      "inputs": ["ai_tasks_id", "include_subtasks", "subtask_limit"],
+      "subtask_maximum": 20,
+      "completeness": "recent_limited_subtasks_not_all"
+    },
+    "get_work_orders": {
+      "inputs": ["status", "priority", "limit"],
+      "maximum_limit": 50,
+      "group_filter": "not_in_schema",
+      "pagination": "not_in_schema"
+    },
+    "get_work_order_assignees": {
+      "inputs": ["id_work_order", "include_deleted"],
+      "known_authorized_work_order_id_required": true
+    },
+    "download_gate": "group_wide_sync_blocked_pending_group_scoped_list_and_complete_pagination_contract"
+  },
+  "local_source": {
+    "path": "D:/LIN_RD/LEAF/LEAF_AI_chatBot/Chatbot_master_latest/src/tools/task_tools.py",
+    "evidence": "source_inspected_not_connected_to_database_or_confirmed_deployed_version",
+    "task_schema_line": 4590,
+    "subtask_schema_line": 4642,
+    "list_tasks_line": 7008,
+    "list_subtasks_line": 7304,
+    "group_filter": "ai_tasks.id_group_required_in_sql_parent_join_for_subtasks",
+    "pagination": ["total", "limit", "offset", "has_more", "items"],
+    "tasks": {
+      "identity": ["ai_tasks_id", "id_group"],
+      "fields": [
+        "entry_date",
+        "name",
+        "description",
+        "status",
+        "priority",
+        "end_date",
+        "assigned_admin",
+        "error",
+        "source",
+        "source_content",
+        "sop_reference",
+        "sop_files",
+        "chatroom_url"
+      ],
+      "statuses": ["pending", "inprogress", "completed", "failed"],
+      "priorities": ["high", "medium", "low"],
+      "end_date_semantics": "not_verified_as_deadline",
+      "assigned_admin_semantics": "not_verified_as_all_work_owner_or_current_user"
+    },
+    "subtasks": {
+      "identity": ["ai_subtasks_id", "ai_tasks_id"],
+      "public_reference": "subtask_ref",
+      "internal_id_visibility": "do_not_show_ai_subtasks_id_to_users",
+      "fields": [
+        "action",
+        "approval",
+        "output",
+        "step_index",
+        "error",
+        "task_type",
+        "priority",
+        "risk",
+        "complexity",
+        "status",
+        "id_work_order",
+        "assigned_users"
+      ],
+      "group_scope": "from_authorized_parent_task"
+    },
+    "optional_fields": {
+      "state": "only_when_runtime_table_and_payload_confirm",
+      "candidates": [
+        "complaint_category",
+        "complaint_location",
+        "complaint_count",
+        "remarks",
+        "action_taken",
+        "findings",
+        "expected_completion",
+        "appointment_details",
+        "last_mo_update_at"
+      ]
+    }
+  },
+  "unverified_business_meaning": [
+    "actual_user_task_assignment_mapping",
+    "manager_supervisory_scope",
+    "authorized_approver_mapping",
+    "task_datetime_timezone_and_deadline_precedence",
+    "rui_aggregate_formula_and_score_scale",
+    "workflow_analysis_completion_provenance",
+    "generic_updated_at_or_delta_cursor",
+    "work_order_return_fields_and_group_scope"
+  ],
+  "views": [
+    {
+      "id": "my-actions",
+      "title": "Actions",
+      "membership_basis": "explicit_verified_assignment_to_this_user",
+      "role_title_alone_sufficient": false
+    },
+    {
+      "id": "my-followups",
+      "title": "Follow-ups",
+      "membership_basis": "verified_supervision_coordination_or_explicit_followup_responsibility",
+      "role_title_alone_sufficient": false
+    },
+    {
+      "id": "my-decisions",
+      "title": "Decisions",
+      "membership_basis": "explicit_request_for_this_user_decision_or_authorized_approval_assignment",
+      "role_title_alone_sufficient": false
+    }
+  ],
+  "sop_lookup_triggers": [
+    "user_asks_policy",
+    "special_or_high_risk_case",
+    "source_workflow_conflict",
+    "approval_or_external_reply_boundary_unclear",
+    "closure_evidence_question"
+  ],
+  "sop_fulltext_required_for_daily_work_summary": false,
+  "refresh": {
+    "triggers": [
+      "initial_authorized_load",
+      "app_open",
+      "app_foreground",
+      "daily",
+      "manual_refresh",
+      "reconnect"
+    ],
+    "daily_interval_hours": 24,
+    "scope": "tenant_group_user_visibility",
+    "window_days": [14, 30],
+    "unresolved_inclusion": "independent_of_creation_date",
+    "date_window_gate": "requires_verified_scheduled_or_due_field",
+    "incremental_mode": "requires_verified_source_update_cursor_otherwise_scoped_complete_rescan",
+    "canonical_store": "PostgreSQL_planned_not_created",
+    "llm_ranking": "advice_only_separate_from_source_priority",
+    "snapshot_activation": "complete_validated_scope_then_atomic_activation",
+    "source_delete": "do_not_infer_from_filtered_or_incomplete_page_absence"
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "policy_version": "2026-09-29.2",
+  "state": "required_design_not_running",
+  "source_of_truth": "LEAF Wiki",
+  "workspace_url": "https://doc.leaf.com.my/workspace",
+  "group_id": 764,
+  "personal_profile_sync": "separate_user_authorized_scope_not_enabled",
+  "triggers": [
+    "initial_authorized_load",
+    "app_open",
+    "app_foreground",
+    "daily",
+    "manual_refresh",
+    "reconnect"
+  ],
+  "daily_interval_hours": 24,
+  "daily_timezone": "Asia/Singapore",
+  "daily_execution": "server_worker_required_independent_of_open_browser",
+  "foreground_deduplication": "coalesce_same_scope_inflight_checks_do_not_skip_daily_check",
+  "permission_sync": "separate_job_and_validity_state",
+  "comparison_fields": [
+    "source_path",
+    "official_version",
+    "approval_status",
+    "effective_date",
+    "content_sha256"
+  ],
+  "internal_revision": "capture_timestamp_and_content_sha256_not_official_version",
+  "canonical_store": "PostgreSQL_planned_not_created_by_this_pack",
+  "activation": "scope_and_metadata_validation_then_review_then_atomic_bundle_activation",
+  "conversation_consistency": "pin_context_revision_per_turn_record_sources_used",
+  "failure": "sync_failed_preserve_diagnostic_history_do_not_claim_current",
+  "source_missing": "require_authoritative_deletion_or_withdrawal_confirmation",
+  "offline_use": "label_saved_revision_and_last_check_no_live_authority_claim",
+  "business_execution": "deny_unauthorized_actions_and_block_only_rule_dependent_action_when_required_rule_unconfirmed",
+  "not_implemented": [
+    "authenticated_wiki_connector",
+    "source_fulltext_import",
+    "scheduler",
+    "postgresql_document_store",
+    "agent_context_injection"
+  ],
+  "core_sync": [
+    "role_responsibility_selected_content",
+    "Mindset",
+    "approved_user_work_preferences_if_authorized"
+  ],
+  "sop_mode": "on_demand_not_full_download",
+  "skill_mode": "assistant_work_methods_and_selected_rules_not_repeat_pms_workflow_analysis",
+  "selected_rules": {
+    "source_ids": [],
+    "state": "selection_pending_no_rule_body_downloaded",
+    "selection_basis": "frequently_used_or_important_for_confirmed_responsibility"
+  },
+  "reference_index": "authorized_group_scoped_lightweight_check_if_supported",
+  "on_demand_document_reuse": "confirm_version_status_and_scope_before_relying_on_saved_rules",
+  "work_sync_policy_ref": "tasks.json"
+}
