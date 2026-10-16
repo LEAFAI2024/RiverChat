@@ -304,4 +304,20 @@ describe('source permissions', () => {
     const error = new FoundationError('PERMISSION_DENIED');
     expect(error.message).toBe(error.code);
   });
+  test('malformed permission requests fail closed instead of matching an absent denial', () => {
+    const payload = accessFixture();
+    const invalidRequests: unknown[] = [
+      null,
+      {},
+      { moduleCode: 0, capability: 'read' },
+      { moduleCode: ' ', capability: 'read' },
+      { moduleCode: 'MODULE__PMS', featureCode: {}, capability: 'read' },
+      { moduleCode: 'MODULE__PMS', featureCode: ' ', capability: 'read' },
+      { moduleCode: 'MODULE__PMS', capability: 'submit' },
+    ];
+
+    for (const request of invalidRequests) {
+      expect(Reflect.apply(hasPermission, undefined, [payload, request])).toBe(false);
+    }
+  });
 });

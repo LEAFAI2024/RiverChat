@@ -113,10 +113,18 @@ export function parseAccess(value: unknown, userId: string, groupId: string): Ac
 
 /** Read/analyze/draft share source read access; this does not grant submit/approve/execute. */
 export function hasPermission(payload: AccessPayload, request: PermissionRequest): boolean {
-  if (!['read', 'analyze', 'draft'].includes(request.capability)) {
+  if (
+    !request ||
+    typeof request !== 'object' ||
+    typeof request.moduleCode !== 'string' ||
+    request.moduleCode.trim().length === 0 ||
+    (request.featureCode !== undefined &&
+      (typeof request.featureCode !== 'string' || request.featureCode.trim().length === 0)) ||
+    !['read', 'analyze', 'draft'].includes(request.capability)
+  ) {
     return false;
   }
-  if (!request.moduleCode || request.featureCode === '' || payload.packages.length === 0) {
+  if (payload.packages.length === 0) {
     return false;
   }
   const permitted = (node: Node): boolean => {
