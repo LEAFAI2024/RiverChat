@@ -140,7 +140,7 @@ SHA-256：`F4F462548BFC885783360589851D69890CE5929919B9CEC8C4E9CFE0CE05882C`
 - 目前 `.git/info/exclude` SHA-256：`B09C06074153E3BC6FD44AC14BF802D092B84873442F65AF462BE79D5483D434`
 - 僅新增精確規則 `/.codex-temp/**/node-compile-cache/`；沒有整包忽略 `.codex-temp`，沒有刪除快取，也沒有修改共用 `.gitignore`。
 - 重新掃描確認 9 個 `node-compile-cache` 目錄全數符合該規則；先前量得共 8,483 個檔案、29,456,780 bytes（約 28.1 MiB）。
-- `start-g1b2-v5.ps1`、`stop-g1b2-v5.ps1` 與 `voice-timing-baseline.Dockerfile` 均未被忽略。未 stage、commit 或刪除任何內容。
+- 截至當時，`start-g1b2-v5.ps1`、`stop-g1b2-v5.ps1` 與 `voice-timing-baseline.Dockerfile` 均未被忽略；這是歷史盤點，不代表目前仍存在。後續整理已實體移除兩個暫存啟停腳本，正式入口仍是根目錄的 `start-leaf-chat.ps1`。
 
 ### 即時降低掃描負擔
 
