@@ -2748,6 +2748,7 @@
   "com_ui_leaf_work_order_references_only": "This summary uses Work Order ID references from captured Subtasks only. Full Work Order details have not been fetched.",
   "com_ui_leaf_work_order_links_partial": "This summary includes only the returned Subtasks. The source does not confirm whether the full Subtask list was returned, so additional Work Order links may exist.",
   "com_ui_leaf_work_order_no_references": "No Work Order ID references were found in the captured Subtasks.",
+  "com_ui_leaf_work_order_invalid_reference": "Subtask #{{subtaskId}} has an invalid or unverified Work Order ID ({{workOrderId}}). No link is shown.",
   "com_ui_leaf_work_order_zero_unresolved": "Work Order source value 0 is unresolved; LEAF has not confirmed its meaning. Subtasks: {{ids}}.",
   "com_ui_leaf_work_order_group": "Work Order #{{id}}",
   "com_ui_leaf_work_order_reference_link": "Work Order #{{id}} reference (not full details)",

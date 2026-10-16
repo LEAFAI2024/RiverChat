@@ -1,6 +1,7 @@
 {
   "chat_direction_left_to_right": "由左至右",
   "chat_direction_right_to_left": "由右至左",
+  "com_ui_leaf_work_order_invalid_reference": "子任務 #{{subtaskId}} 的 Work Order ID（{{workOrderId}}）無效或未經驗證，因此不顯示連結。",
   "com_a11y_ai_composing": "AI 仍在撰寫中",
   "com_a11y_chats_date_section": "從 {{date}} 開始的對話",
   "com_a11y_end": "AI 已完成回覆",
