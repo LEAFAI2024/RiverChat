@@ -527,7 +527,7 @@ export function Message({
     <>
       <Ariakit.PopoverDisclosure
         store={actionsStore}
-        aria-label="Message actions"
+        aria-label={localize('com_ui_whatsapp_message_actions')}
         className="absolute -right-2 -top-2 flex size-6 items-center justify-center rounded-theme-control bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
       >
         <Ellipsis className="size-4" aria-hidden="true" />
