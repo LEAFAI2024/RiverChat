@@ -1,7 +1,12 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { validateConfiguration, runPreflight } = require('./preflight.cjs');
-const { join } = require('node:path');
+const {
+  assertFormalDirectory,
+  assertRegularFile,
+  validateConfiguration,
+  runPreflight,
+} = require('./preflight.cjs');
+const { join, resolve, win32 } = require('node:path');
 
 test('missing private files fail without creating or revealing configuration', () => {
   assert.deepEqual(runPreflight(join(__dirname, 'absent-test-directory')), [
@@ -31,6 +36,198 @@ test('temporary storage and invalid session keys fail closed', () => {
   assert.ok(errors.includes('STORAGE_NOT_FORMAL_RIVERCHAT_DATA_ROOT'));
   assert.ok(errors.includes('LEAF_SESSION_KEY_INVALID'));
 });
+test('storage preflight requires every bind root to match its formal repository path', () => {
+  const wrong = validateConfiguration(
+    {
+      RIVERCHAT_DATA_ROOT: join(__dirname, 'other-data'),
+      RIVERCHAT_UPLOAD_ROOT: join(__dirname, 'other-uploads'),
+      RIVERCHAT_IMAGE_ROOT: join(__dirname, 'other-images'),
+      RIVERCHAT_SKILL_ROOT: join(__dirname, 'other-skills'),
+      RIVERCHAT_LOG_ROOT: join(__dirname, 'other-logs'),
+    },
+    {},
+  );
+  assert.ok(wrong.includes('STORAGE_ROOT_MISMATCH_RIVERCHAT_DATA_ROOT'));
+  assert.ok(wrong.includes('STORAGE_ROOT_MISMATCH_RIVERCHAT_UPLOAD_ROOT'));
+  assert.ok(wrong.includes('STORAGE_ROOT_MISMATCH_RIVERCHAT_IMAGE_ROOT'));
+  assert.ok(wrong.includes('STORAGE_ROOT_MISMATCH_RIVERCHAT_SKILL_ROOT'));
+  assert.ok(wrong.includes('STORAGE_ROOT_MISMATCH_RIVERCHAT_LOG_ROOT'));
+
+  const correct = validateConfiguration(
+    {
+      RIVERCHAT_DATA_ROOT: resolve(__dirname, '../../data/runtime'),
+      RIVERCHAT_UPLOAD_ROOT: resolve(__dirname, '../../uploads'),
+      RIVERCHAT_IMAGE_ROOT: resolve(__dirname, '../../images'),
+      RIVERCHAT_SKILL_ROOT: resolve(__dirname, '../../skill'),
+      RIVERCHAT_LOG_ROOT: resolve(__dirname, '../../logs'),
+    },
+    {},
+  );
+  for (const name of [
+    'RIVERCHAT_DATA_ROOT',
+    'RIVERCHAT_UPLOAD_ROOT',
+    'RIVERCHAT_IMAGE_ROOT',
+    'RIVERCHAT_SKILL_ROOT',
+    'RIVERCHAT_LOG_ROOT',
+  ])
+    assert.ok(!correct.includes(`STORAGE_ROOT_MISMATCH_${name}`));
+});
+
+test('storage preflight rejects paths outside the repository, including Windows volume and UNC roots', () => {
+  const outside = resolve(__dirname, '../../../');
+  assert.throws(() => assertFormalDirectory(outside), /STORAGE_PATH_OUTSIDE_REPOSITORY/);
+
+  if (process.platform === 'win32') {
+    const currentDrive = win32.parse(resolve(__dirname)).root.slice(0, 2).toLowerCase();
+    const otherDrive = currentDrive === 'c:' ? 'z:' : 'c:';
+    assert.throws(
+      () => assertFormalDirectory(`${otherDrive}\\outside`),
+      /STORAGE_PATH_OUTSIDE_REPOSITORY/,
+    );
+    assert.throws(
+      () => assertFormalDirectory('\\\\server\\share\\outside'),
+      /STORAGE_PATH_OUTSIDE_REPOSITORY/,
+    );
+  }
+});
+
+test('storage preflight rejects a symbolic directory before checking its target', () => {
+  const { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } = require('node:fs');
+  const temporaryRoot = mkdtempSync(join(__dirname, '.preflight-path-test-'));
+  const realDirectory = join(temporaryRoot, 'real');
+  const linkedDirectory = join(temporaryRoot, 'linked');
+  const realChildDirectory = join(realDirectory, 'child');
+  const linkedChildDirectory = join(linkedDirectory, 'child');
+  try {
+    mkdirSync(realChildDirectory, { recursive: true });
+    symlinkSync(realDirectory, linkedDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+    assert.ok(lstatSync(linkedDirectory).isSymbolicLink());
+    assert.throws(
+      () => assertFormalDirectory(linkedDirectory),
+      /STORAGE_PATH_REPARSE_OR_NOT_DIRECTORY/,
+    );
+    assert.throws(
+      () => assertFormalDirectory(linkedChildDirectory),
+      /STORAGE_PATH_REPARSE_OR_NOT_DIRECTORY/,
+    );
+  } finally {
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('private configuration, WACLI and Voice CA leaf symlinks are rejected', (t) => {
+  const {
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+  } = require('node:fs');
+  const { tmpdir } = require('node:os');
+  const temporaryRoot = mkdtempSync(join(tmpdir(), 'riverchat-runtime-file-path-'));
+  const names = ['release.env', 'api.env', 'librechat.yaml', 'wacli', 'voice-ca.crt'];
+  try {
+    for (const name of names) {
+      const target = join(temporaryRoot, `${name}.target`);
+      const linked = join(temporaryRoot, name);
+      writeFileSync(target, 'test-only');
+      try {
+        symlinkSync(target, linked, 'file');
+      } catch (error) {
+        if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error.code)) {
+          t.skip('This Windows host does not permit creating file symlinks.');
+          return;
+        }
+        throw error;
+      }
+      assert.throws(() => assertRegularFile(linked), /RUNTIME_FILE_REPARSE_OR_NOT_REGULAR/);
+      if (name !== 'voice-ca.crt') {
+        const { mkdirSync } = require('node:fs');
+        const privateDirectory = join(temporaryRoot, `private-${name}`);
+        mkdirSync(privateDirectory);
+        for (const privateName of ['release.env', 'api.env', 'librechat.yaml', 'wacli']) {
+          const filePath = join(privateDirectory, privateName);
+          if (privateName === name) symlinkSync(target, filePath, 'file');
+          else writeFileSync(filePath, 'test-only');
+        }
+        assert.deepEqual(runPreflight(privateDirectory), ['PRIVATE_CONFIGURATION_UNAVAILABLE']);
+      }
+      rmSync(linked);
+    }
+    assert.equal(readFileSync(join(temporaryRoot, 'voice-ca.crt.target'), 'utf8'), 'test-only');
+  } finally {
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('runtime file validation rejects a file reached through a linked parent directory', (t) => {
+  const {
+    mkdirSync,
+    mkdtempSync,
+    rmSync,
+    statSync,
+    symlinkSync,
+    writeFileSync,
+  } = require('node:fs');
+  const temporaryRoot = mkdtempSync(join(__dirname, '.riverchat-runtime-parent-path-'));
+  const targetDirectory = join(temporaryRoot, 'target');
+  const linkedDirectory = join(temporaryRoot, 'linked');
+  const regularFile = join(targetDirectory, 'release.env');
+  const fileThroughLink = join(linkedDirectory, 'release.env');
+  try {
+    mkdirSync(targetDirectory);
+    writeFileSync(regularFile, 'test-only');
+    assert.doesNotThrow(() => assertRegularFile(regularFile));
+    try {
+      symlinkSync(
+        targetDirectory,
+        linkedDirectory,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+    } catch (error) {
+      if (
+        process.platform === 'win32' &&
+        ['EACCES', 'EINVAL', 'ENOTSUP', 'EPERM'].includes(error.code)
+      ) {
+        t.skip(`Windows directory junction creation is unavailable (${error.code}).`);
+        return;
+      }
+      throw error;
+    }
+    assert.ok(statSync(linkedDirectory).isDirectory());
+    assert.throws(
+      () => assertRegularFile(fileThroughLink),
+      /RUNTIME_FILE_REPARSE_OR_NOT_REGULAR/,
+    );
+  } finally {
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
+test('runtime file validation rejects a linked parent component in a platform-neutral unit case', (t) => {
+  const fs = require('node:fs');
+  const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = fs;
+  const temporaryRoot = mkdtempSync(join(__dirname, '.riverchat-runtime-parent-unit-'));
+  const parentDirectory = join(temporaryRoot, 'parent');
+  const fileThroughParent = join(parentDirectory, 'release.env');
+  try {
+    mkdirSync(parentDirectory);
+    writeFileSync(fileThroughParent, 'test-only');
+    const originalLstatSync = fs.lstatSync;
+    t.mock.method(fs, 'lstatSync', (path, ...args) => {
+      if (resolve(path) === resolve(parentDirectory))
+        return { isSymbolicLink: () => true };
+      return originalLstatSync(path, ...args);
+    });
+    assert.throws(
+      () => assertRegularFile(fileThroughParent),
+      /RUNTIME_FILE_REPARSE_OR_NOT_REGULAR/,
+    );
+  } finally {
+    rmSync(temporaryRoot, { recursive: true, force: true });
+  }
+});
+
 test('HTTPS origin must agree with secure cookie configuration', () => {
   assert.ok(
     validateConfiguration(
@@ -44,7 +241,11 @@ test('HTTPS origin must agree with secure cookie configuration', () => {
 });
 
 test('administration callback rejects a different host or the chat origin', () => {
-  for (const admin of ['http://foreign.example:3050', 'http://127.0.0.1:33090']) {
+  for (const admin of [
+    'http://foreign.example:3050',
+    'http://127.0.0.1:33090',
+    'http://127.0.0.1:3051',
+  ]) {
     assert.ok(
       validateConfiguration(
         { RIVERCHAT_PUBLIC_ORIGIN: 'http://127.0.0.1:33090', RIVERCHAT_ADMIN_ORIGIN: admin },
@@ -52,6 +253,18 @@ test('administration callback rejects a different host or the chat origin', () =
       ).includes('ADMIN_ORIGIN_INVALID'),
     );
   }
+});
+
+test('browser origins must use the formally bound local ports', () => {
+  const errors = validateConfiguration(
+    {
+      RIVERCHAT_PUBLIC_ORIGIN: 'http://127.0.0.1:33080',
+      RIVERCHAT_ADMIN_ORIGIN: 'http://127.0.0.1:3051',
+    },
+    {},
+  );
+  assert.ok(errors.includes('PUBLIC_ORIGIN_INVALID'));
+  assert.ok(errors.includes('ADMIN_ORIGIN_INVALID'));
 });
 
 test('malformed credential values cannot pass and are not disclosed', () => {

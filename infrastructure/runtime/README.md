@@ -1,15 +1,16 @@
 # Native runtime consolidation
 
-Status: **native Compose is active; full acceptance is still in progress**.
+Status: **the formal Compose path and controlled launcher are documented; current runtime health is not asserted here, and full acceptance remains in progress**.
 Do not start this stack alongside the existing Windows API/WhatsApp writer.
 The root `start-leaf-chat.ps1` delegates to
 `scripts/start-native-runtime.ps1`. Local startup is manual only; the Windows
 `LEAF Local Chat Startup` logon task is disabled. `-InstallStartupTask` and
 `-FromStartupTask` are blocked by the helper while this policy is active. Start
 on demand with `./start-leaf-chat.ps1`; use `-CheckOnly` for read-only checks.
-The native API, browser gateway and administration panel have passed runtime
-readiness and paired-page checks. This does not establish
-complete browser, messaging, cold-boot or security acceptance.
+Recorded startup checks below show the native API, browser gateway and
+administration panel reached readiness and passed paired-page checks at those
+verification times. They do not establish current runtime health or complete
+browser, messaging, cold-boot or security acceptance.
 
 All formal runtime containers use Docker restart policy `no`. The five service
 definitions do not currently set per-service memory or CPU limits; the running
@@ -132,15 +133,22 @@ environment activation and service-key issuance still require an authorized
 operator in the Engine's own administration UI. Do not enter an unissued key
 or enable RiverChat voice before that step.
 
-`scripts/prepare-native-runtime.ps1 -CheckOnly` verifies preserved credential
-sources in memory without publishing files or rotating keys. The implemented
-publication mode requires `-RelocationManifestPath` and
+`scripts/prepare-native-runtime.ps1 -CheckOnly` verifies the preserved
+onboarding inputs under `private/preserved-onboarding` in memory, without
+publishing files or rotating keys. Those inputs must remain owner-only; this
+check walks each input's path beneath the preserved root, verifies the root and
+every nested directory ACL as well as the file ACL, and rejects outside-root or
+reparse-point paths. Private directories require protected owner-only ACLs with
+inheritance to both files and child directories. The check does not use
+candidate or test directories. Check-only remains available
+after `private/api.env` and `private/librechat.yaml` have been published.
+Publication requires `-RelocationManifestPath` and
 `-RelocationManifestSha256`, validates relocation targets and private output
-ACLs, and publishes `private/api.env` and `private/librechat.yaml` without
-overwriting existing files. Its reported readiness scope is private API/YAML
-publication only; it does not attest source ownership/ACLs, publish
-`release.env`, migrate database rows, or start services. Multiple bindings are
-processed individually; substituting a Linux path alone is not relocation proof.
+ACLs, and refuses to overwrite either existing file. Its readiness scope is
+private API/YAML publication only; it does not attest the ACLs of external
+official credential sources, publish `release.env`, migrate database rows, or
+start services. Multiple bindings are processed individually; substituting a
+Linux path alone is not relocation proof.
 
 The published Access Right MCP currently uses HTTP at `/api/mcp`. Preflight
 accepts its existing client's HTTP/HTTPS contract, without changing the source
@@ -150,10 +158,14 @@ must not be described as secure transport. SOP persistent configuration is not
 verified; do not substitute the Access token or claim SOP acceptance.
 
 Run `node infrastructure/runtime/preflight.cjs` before Compose validation. It
-does not start services or authorize migration; missing/invalid configuration
-returns failure codes without printing secrets. Native startup requires all
-four configured credential keys and does not generate replacements. The image
-directory is mounted separately so avatar/image uploads survive recreation.
+checks the exact formal storage roots and rejects symbolic links in every path
+component through the filesystem root. On Windows, the native launcher also
+checks the repo/runtime/private paths and configured storage roots for any
+reparse-point component, including junctions. Preflight does not start services
+or authorize migration; missing/invalid configuration returns failure codes
+without printing secrets. Native startup requires all four configured
+credential keys and does not generate replacements. The image directory is
+mounted separately so avatar/image uploads survive recreation.
 Administration callbacks use the explicit administration origin (local 3050),
 not the chat origin (local 33090). The gateway permits the native default
 512 MiB file size; the API's configured file policy still enforces its own limits.
@@ -216,13 +228,22 @@ changes. The isolated check container is removed before the command returns.
 It refuses foreign or duplicate database-volume mounts. Normal startup
 uses `up --no-build --pull never --wait`, then checks the frontend/API pair and
 administration `/health` before reporting ready. Logs use the configured formal
-log directory. `-Stop` uses Compose stop and preserves volumes. Automatic task
-installation is blocked under the manual-start policy. Do not invoke Compose
-directly to bypass these checks.
+log directory. `-Stop` verifies the exact owned containers and their cooperative
+shutdown proof, sends SIGTERM to the selected services in dependency order,
+confirms they exit, and preserves volumes. It refuses unverified targets.
+Automatic task installation is blocked under the manual-start policy. Do not
+invoke Compose directly to bypass these checks.
 
 ## Current verification and remaining work
 
-Compose parsing without secret resolution and eight contract tests pass.
+Run the portable runtime contract suite with `npm run test:runtime:contracts`.
+It runs the unified launcher, Compose, frontend/API pairing, migration,
+relocation, and preflight contract tests; the database-backed migration test is
+opt-in and is skipped by default. Run the PowerShell lifecycle, release,
+backup, and ACL suite on Windows with `npm run test:runtime:windows`; it is
+intentionally separate from the Ubuntu portable CI job. These local contract
+tests do not establish live Docker Desktop/WSL cold-start or authenticated-
+service acceptance.
 The Dockerfile now includes the shared client workspace manifest before npm
 install and fails immediately if the frontend build fails; previously its
 semicolon-separated build/prune/cache commands could conceal a failed build.
@@ -296,7 +317,7 @@ commit. Credential keys match the original runtime, but all four stored marker
 fingerprints already disagreed before cutover. Do not rotate keys or overwrite
 the marker without proving compatibility with existing encrypted data.
 
-### Current verification integrity report
+### October 9 verification integrity report
 
 - Skill: code-integrity-no-fabrication.
 - Task/files: formal image updater and tests; storage/startup helpers and tests;
@@ -321,7 +342,8 @@ the marker without proving compatibility with existing encrypted data.
 - Blocking issues: conversation navigation acceptance remains unresolved.
 - Remaining risks: credential compatibility, cold boot, broad functional QC,
   dependency findings, old entrypoint retirement and integration commit.
-- Release decision: native deployment operational; overall QC incomplete.
+- Release decision at the time of this report: native deployment operational;
+  overall QC incomplete.
 
 Independent QC identified a storage subprocess timeout leak, lack of bounded
 Docker readiness waiting, and incorrect readiness failure phases. The helpers

@@ -1,6 +1,7 @@
 const { createHash } = require('node:crypto');
-const { readFileSync, statSync } = require('node:fs');
-const { isAbsolute, join } = require('node:path');
+const fs = require('node:fs');
+const { readFileSync, realpathSync } = fs;
+const { dirname, isAbsolute, join, parse: parsePath, relative, resolve, sep } = require('node:path');
 const { parse } = require('dotenv');
 
 const releaseKeys = [
@@ -41,6 +42,46 @@ const apiKeys = [
 ];
 const digest = /^(?:sha256:[a-f0-9]{64}|[^\s@]+@sha256:[a-f0-9]{64})$/;
 
+function pathKey(value) {
+  const normalized = resolve(value).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function assertFormalDirectory(path) {
+  const root = resolve(__dirname, '../..');
+  let current = resolve(path);
+  const relativePath = relative(root, current);
+  const withinRepo =
+    relativePath === '' ||
+    (!isAbsolute(relativePath) && relativePath !== '..' && !relativePath.startsWith(`..${sep}`));
+  if (!withinRepo) throw new Error('STORAGE_PATH_OUTSIDE_REPOSITORY');
+  while (true) {
+    const info = fs.lstatSync(current);
+    if (!info.isDirectory() || info.isSymbolicLink())
+      throw new Error('STORAGE_PATH_REPARSE_OR_NOT_DIRECTORY');
+    const parent = dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+
+function assertRegularFile(path) {
+  const absolutePath = resolve(path);
+  const root = parsePath(absolutePath).root;
+  let current = root;
+  let info;
+  for (const component of absolutePath.slice(root.length).split(sep).filter(Boolean)) {
+    current = join(current, component);
+    info = fs.lstatSync(current);
+    if (
+      info.isSymbolicLink() ||
+      (process.platform === 'win32' && pathKey(realpathSync.native(current)) !== pathKey(current))
+    )
+      throw new Error('RUNTIME_FILE_REPARSE_OR_NOT_REGULAR');
+  }
+  if (!info?.isFile()) throw new Error('RUNTIME_FILE_REPARSE_OR_NOT_REGULAR');
+}
+
 function validateConfiguration(release, api) {
   const errors = [];
   for (const [values, keys, scope] of [
@@ -64,7 +105,8 @@ function validateConfiguration(release, api) {
       origin.pathname !== '/' ||
       origin.search ||
       origin.hash ||
-      !['http:', 'https:'].includes(origin.protocol)
+      !['http:', 'https:'].includes(origin.protocol) ||
+      origin.origin !== 'http://127.0.0.1:33090'
     )
       throw new Error();
     if (
@@ -88,7 +130,7 @@ function validateConfiguration(release, api) {
       admin.pathname !== '/' ||
       admin.search ||
       admin.hash ||
-      admin.origin === origin.origin
+      admin.origin !== 'http://127.0.0.1:3050'
     )
       throw new Error();
   } catch {
@@ -124,6 +166,16 @@ function validateConfiguration(release, api) {
       /(?:^|[\\/])\.codex-temp(?:[\\/]|$)/i.test(release[key] || '')
     )
       errors.push(`STORAGE_NOT_FORMAL_${key}`);
+  }
+  for (const [key, expected] of [
+    ['RIVERCHAT_DATA_ROOT', resolve(__dirname, '../../data/runtime')],
+    ['RIVERCHAT_UPLOAD_ROOT', resolve(__dirname, '../../uploads')],
+    ['RIVERCHAT_IMAGE_ROOT', resolve(__dirname, '../../images')],
+    ['RIVERCHAT_SKILL_ROOT', resolve(__dirname, '../../skill')],
+    ['RIVERCHAT_LOG_ROOT', resolve(__dirname, '../../logs')],
+  ]) {
+    if (pathKey(release[key] || '') !== pathKey(expected))
+      errors.push(`STORAGE_ROOT_MISMATCH_${key}`);
   }
   for (const key of Object.keys(api)) {
     if (
@@ -178,9 +230,11 @@ function validateConfiguration(release, api) {
   }
   if (
     api.VOICE_ENGINE_ENABLED === 'true' ||
-    ['VOICE_ENGINE_BASE_URL', 'VOICE_ENGINE_SERVICE_KEY', 'VOICE_ENGINE_TIMEOUT_MS']
-      .some((name) => api[name] !== undefined)
-  ) errors.push('VOICE_LEGACY_ENV_CONFIGURATION_UNSUPPORTED');
+    ['VOICE_ENGINE_BASE_URL', 'VOICE_ENGINE_SERVICE_KEY', 'VOICE_ENGINE_TIMEOUT_MS'].some(
+      (name) => api[name] !== undefined,
+    )
+  )
+    errors.push('VOICE_LEGACY_ENV_CONFIGURATION_UNSUPPORTED');
   if (!/^[a-f0-9]{64}$/.test(release.WACLI_LINUX_SHA256 || '')) errors.push('WACLI_DIGEST_INVALID');
   return [...new Set(errors)];
 }
@@ -189,6 +243,9 @@ function runPreflight(directory) {
   let release;
   let api;
   try {
+    for (const name of ['release.env', 'api.env', 'librechat.yaml', 'wacli']) {
+      assertRegularFile(join(directory, name));
+    }
     release = parse(readFileSync(join(directory, 'release.env')));
     api = parse(readFileSync(join(directory, 'api.env')));
   } catch {
@@ -204,25 +261,34 @@ function runPreflight(directory) {
     'RIVERCHAT_LOG_ROOT',
   ]) {
     try {
-      if (!statSync(release[name]).isDirectory()) throw new Error();
+      assertFormalDirectory(release[name]);
     } catch {
       errors.push(`STORAGE_DIRECTORY_UNAVAILABLE_${name}`);
     }
   }
   try {
-    const binary = readFileSync(join(directory, 'wacli'));
+    const wacliPath = join(directory, 'wacli');
+    const configPath = join(directory, 'librechat.yaml');
+    assertRegularFile(wacliPath);
+    assertRegularFile(configPath);
+    const binary = readFileSync(wacliPath);
     if (!binary.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])))
       errors.push('WACLI_NOT_LINUX_ELF');
     if (createHash('sha256').update(binary).digest('hex') !== release.WACLI_LINUX_SHA256)
       errors.push('WACLI_DIGEST_MISMATCH');
-    if (!statSync(join(directory, 'librechat.yaml')).isFile()) throw new Error();
+    if (Object.hasOwn(release, 'RIVERCHAT_VOICE_CA_FILE')) {
+      const caPath = release.RIVERCHAT_VOICE_CA_FILE;
+      if (!caPath || !isAbsolute(caPath)) throw new Error();
+      assertRegularFile(caPath);
+      if (!readFileSync(caPath, 'utf8').includes('-----BEGIN CERTIFICATE-----')) throw new Error();
+    }
   } catch {
     errors.push('PRIVATE_RUNTIME_FILES_UNAVAILABLE');
   }
   return errors;
 }
 
-module.exports = { validateConfiguration, runPreflight };
+module.exports = { assertFormalDirectory, assertRegularFile, validateConfiguration, runPreflight };
 if (require.main === module) {
   const errors = runPreflight(join(__dirname, 'private'));
   console.log(

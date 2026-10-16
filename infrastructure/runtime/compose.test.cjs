@@ -47,11 +47,10 @@ test('one API owns the web and administration paths', () => {
     'web',
   ]);
   assert.equal(compose.services['admin-panel'].environment.API_SERVER_URL, 'http://api:33080');
-  assert.match(
-    readFileSync(join(__dirname, 'nginx.conf'), 'utf8'),
-    /proxy_pass http:\/\/api:33080;/,
-  );
   const gateway = readFileSync(join(__dirname, 'nginx.conf'), 'utf8');
+  assert.match(gateway, /resolver 127\.0\.0\.11 ipv6=off valid=5s;/);
+  assert.match(gateway, /set \$api_upstream api:33080;/);
+  assert.match(gateway, /proxy_pass http:\/\/\$api_upstream;/);
   assert.doesNotMatch(gateway, /\b(?:root|alias)\s+[^;]+;/);
   assert.doesNotMatch(text, /vite\s+preview|frontend-dist|leaf-workorder-tasklinks/);
 });
@@ -125,6 +124,19 @@ test('missing preserved directories cannot be silently replaced by empty bind mo
   }
   assert.equal(compose.services.api.environment.LEAF_LOGIN_ENABLED, 'true');
   assert.equal(compose.services.api.environment.LEAF_WHATSAPP_CONNECTIONS_ENABLED, 'true');
+});
+
+test('missing Nginx configuration cannot be silently created as a directory', () => {
+  const mount = compose.services.web.volumes[0];
+  assert.equal(mount.type, 'bind');
+  assert.equal(mount.source, './nginx.conf');
+  assert.equal(mount.target, '/etc/nginx/conf.d/default.conf');
+  assert.equal(mount.read_only, true);
+  assert.equal(mount.bind.create_host_path, false);
+  assert.match(
+    readFileSync(join(__dirname, '../../scripts/start-native-runtime.ps1'), 'utf8'),
+    /Join-Path \$runtimeRoot 'nginx\.conf'/,
+  );
 });
 
 test('runtime data and acceptance artifacts are excluded from the image context', () => {
