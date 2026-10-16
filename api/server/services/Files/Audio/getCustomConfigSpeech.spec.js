@@ -13,13 +13,13 @@ const createResponse = () => {
 };
 
 describe('getCustomConfigSpeech', () => {
-  it.each(['openai', 'azureOpenAI'])(
+  it.each(['openai', 'azureOpenAI', 'elevenlabs'])(
     'normalizes the legacy STT provider "%s" to the external engine',
     async (engineSTT) => {
       const req = {
         config: {
           speech: {
-            stt: { openai: {} },
+            stt: { [engineSTT]: {} },
             speechTab: { speechToText: { engineSTT } },
           },
         },

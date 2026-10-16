@@ -1,7 +1,7 @@
 const { logger } = require('@librechat/data-schemas');
 const { getAppConfig } = require('~/server/services/Config');
 
-const LEGACY_EXTERNAL_STT_ENGINES = new Set(['openai', 'azureOpenAI']);
+const LEGACY_EXTERNAL_STT_ENGINES = new Set(['openai', 'azureOpenAI', 'elevenlabs']);
 const LEGACY_EXTERNAL_TTS_ENGINES = new Set(['openai', 'azureOpenAI', 'elevenlabs', 'localai']);
 
 function normalizeSpeechEngine(key, value) {

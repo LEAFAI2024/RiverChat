@@ -59,7 +59,7 @@ describe('bedrockEndpointSchema', () => {
 });
 
 describe('speechTab schema', () => {
-  it.each(['browser', 'external', 'openai', 'azureOpenAI'])(
+  it.each(['browser', 'external', 'openai', 'azureOpenAI', 'elevenlabs'])(
     'accepts the speech-to-text engine "%s"',
     (engineSTT) => {
       const result = configSchema.safeParse({

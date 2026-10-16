@@ -1354,7 +1354,9 @@ const speechTab = z
       .or(
         z.object({
           /** Provider names remain valid for backward compatibility and are normalized for clients. */
-          engineSTT: z.enum(['browser', 'external', 'openai', 'azureOpenAI']).optional(),
+          engineSTT: z
+            .enum(['browser', 'external', 'openai', 'azureOpenAI', 'elevenlabs'])
+            .optional(),
           languageSTT: z.string().optional(),
           autoTranscribeAudio: z.boolean().optional(),
           decibelValue: z.number().optional(),
