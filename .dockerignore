@@ -21,6 +21,7 @@ output
 tmp
 deliverables
 infrastructure/code-interpreter/data
+scripts/voice-fixtures/
 **/.codex-temp
 **/dist
 

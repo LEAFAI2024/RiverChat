@@ -1,0 +1,26 @@
+{
+  "sample_rate": 24000,
+  "source_sha256": "b97e871fcb1e8bc7cf7a3d85ddb591ef7deef75de44d2b19734207e9b3d18627",
+  "duration_seconds": 75.718125,
+  "source_streaming_header": true,
+  "speech": [
+    {
+      "round": 1,
+      "start_seconds": 2,
+      "end_seconds": 4.906041666666667
+    },
+    {
+      "round": 2,
+      "start_seconds": 29.906041666666667,
+      "end_seconds": 32.812083333333334
+    },
+    {
+      "round": 3,
+      "start_seconds": 57.812083333333334,
+      "end_seconds": 60.718125
+    }
+  ],
+  "gap_seconds": 25,
+  "tail_seconds": 15,
+  "sha256": "073a99174fea9c7cb56cb1bb28d3b38665fa3ea4f63b6ae27883472a9540d73e"
+}

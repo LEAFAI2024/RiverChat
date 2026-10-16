@@ -70,6 +70,13 @@ api/tsconfig.json
 .aider*
 .bg-shell/
 
+# Candidate worktrees, generated bundles and diagnostics belong outside source control
+**/.codex-temp/
+
+# Deterministic voice acceptance recordings are generated locally, not shipped.
+/scripts/voice-fixtures/sequence.wav
+/scripts/voice-fixtures/continuous.wav
+
 # Floobits
 .floo
 .floobit

@@ -1,0 +1,21 @@
+{
+  "sample_rate": 24000,
+  "source_sha256": "811e0d7c6d9b861425c6b6391b0d31421d354bde80546226e6ea9cb7c1b51cc1",
+  "duration_seconds": 231.049,
+  "source_streaming_header": false,
+  "speech": [
+    {
+      "round": 1,
+      "start_seconds": 2,
+      "end_seconds": 16.5245
+    },
+    {
+      "round": 2,
+      "start_seconds": 116.5245,
+      "end_seconds": 131.049
+    }
+  ],
+  "gap_seconds": 100,
+  "tail_seconds": 100,
+  "sha256": "1a344eb16ef569b05b878fa81da450ea62dd3ecc8fbf043771853a0496740fff"
+}
