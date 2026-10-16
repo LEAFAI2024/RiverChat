@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { AuthContext } from '../leaf/foundation/types';
 import { hash } from '../leaf/foundation/service';
 import { FoundationError } from '../leaf/foundation/types';
@@ -19,6 +19,8 @@ export interface VoiceAdmissionBinding {
 
 export type VoiceCloseClaim =
   { state: 'claimed'; token: string } | { state: 'busy' | 'engine_confirmed' | 'closed' };
+
+export type VoiceAdmissionQueryExecutor = Pick<PoolClient, 'query'>;
 
 class VoiceAdmissionTransactionError extends FoundationError {
   constructor(
@@ -194,7 +196,10 @@ export class VoiceAdmissionsStore {
   async withOpenAdmission<T>(
     owner: AuthContext,
     sessionId: string,
-    operation: (binding: VoiceAdmissionBinding) => Promise<T>,
+    operation: (
+      binding: VoiceAdmissionBinding,
+      queryExecutor: VoiceAdmissionQueryExecutor,
+    ) => Promise<T>,
   ): Promise<T> {
     const client = await this.pool.connect();
     let transactionOpen = false;
@@ -216,18 +221,21 @@ export class VoiceAdmissionsStore {
       if (row.cleanup_pending_at) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
       if (row.close_claim_token) throw new FoundationError('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
 
-      const value = await operation({
-        sessionId: row.session_id,
-        requestId: row.request_id,
-        conversationId: row.conversation_id,
-        groupId: row.group_id,
-        agentId: row.agent_id,
-        endpoint: row.endpoint,
-        model: row.model,
-        expiresAt: row.expires_at.toISOString(),
-        closedAt: row.closed_at,
-        cleanupPendingAt: row.cleanup_pending_at,
-      });
+      const value = await operation(
+        {
+          sessionId: row.session_id,
+          requestId: row.request_id,
+          conversationId: row.conversation_id,
+          groupId: row.group_id,
+          agentId: row.agent_id,
+          endpoint: row.endpoint,
+          model: row.model,
+          expiresAt: row.expires_at.toISOString(),
+          closedAt: row.closed_at,
+          cleanupPendingAt: row.cleanup_pending_at,
+        },
+        client,
+      );
       await client.query('COMMIT');
       transactionOpen = false;
       return value;

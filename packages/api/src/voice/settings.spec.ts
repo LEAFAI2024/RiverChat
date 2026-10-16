@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import { VoiceSettingsStore } from './settings';
 
 describe('VoiceSettingsStore', () => {
@@ -17,6 +17,30 @@ describe('VoiceSettingsStore', () => {
     expect(await settings.isEnabled('tenant-1', '764')).toBe(false);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('AND EXISTS'), ['tenant-1', '764']);
     query.mockRestore();
+  });
+
+  it('uses the supplied transaction executor without borrowing or querying the pool', async () => {
+    const poolConnect = jest.spyOn(pool, 'connect');
+    const poolQuery = jest.spyOn(pool, 'query');
+    const transactionClient = new Client();
+    const transactionQuery = jest
+      .spyOn(transactionClient, 'query')
+      .mockImplementation(async () => ({
+        rows: [{ enabled: true }],
+        rowCount: 1,
+        command: 'SELECT',
+        oid: 0,
+        fields: [],
+      }));
+    const settings = new VoiceSettingsStore(pool);
+
+    await expect(settings.isEnabled('tenant-1', '764', transactionClient)).resolves.toBe(true);
+
+    expect(transactionQuery).toHaveBeenCalledTimes(1);
+    expect(transactionQuery.mock.calls[0][0]).toContain('voice_global_settings');
+    expect(poolConnect).not.toHaveBeenCalled();
+    expect(poolQuery).not.toHaveBeenCalled();
+    jest.restoreAllMocks();
   });
 
   it('rejects missing or invalid tenant and Group IDs before database access', async () => {

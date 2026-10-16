@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Request, RequestHandler } from 'express';
-import type { EngineAdmission } from './client';
+import type { EngineAdmission, EngineJoin } from './client';
 import type { LeafConversationStore } from '../leaf/login/conversations';
 import type { LeafLoginBridge } from '../leaf/login/bridge';
-import type { VoiceAdmissionsStore } from './admissions';
+import type { VoiceAdmissionQueryExecutor, VoiceAdmissionsStore } from './admissions';
 import type { VoiceSettingsStore } from './settings';
 import type { VoiceCredentialsStore } from './credentials';
 import { FoundationError } from '../leaf/foundation/types';
@@ -85,6 +85,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
     principal: Awaited<ReturnType<typeof owner>>,
     conversationId: string,
     groupId: string,
+    settingsQueryExecutor?: VoiceAdmissionQueryExecutor,
   ): Promise<VoiceConversationIdentity> {
     if (!options.getOwnedConversation)
       throw new FoundationError('CONVERSATION_OWNERSHIP_UNAVAILABLE');
@@ -99,7 +100,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
       room.groupIds[0] !== groupId
     )
       throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
-    if (!(await options.settings.isEnabled(principal.tenantId, groupId)))
+    if (!(await options.settings.isEnabled(principal.tenantId, groupId, settingsQueryExecutor)))
       throw new FoundationError('VOICE_GROUP_DISABLED');
     if (!options.getVoiceConversation)
       throw new FoundationError('VOICE_AGENT_AUTHORIZATION_UNAVAILABLE');
@@ -152,6 +153,59 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
       status = 503;
     else if (code === 'VOICE_ADMISSION_CLOSE_IN_PROGRESS') status = 409;
     res.status(status).json({ success: false, error_code: code, write_allowed: false });
+  }
+
+  async function closeAdmission(
+    principal: Awaited<ReturnType<typeof owner>>,
+    sessionId: string,
+    engine: Awaited<ReturnType<VoiceCredentialsStore['client']>>,
+  ): Promise<EngineAdmission> {
+    const claim = await options.admissions.claimClose(principal, sessionId);
+    if (claim.state !== 'claimed') {
+      const status = await engine.status(sessionId);
+      if (status.state !== 'closed')
+        throw new FoundationError(
+          claim.state === 'closed' || claim.state === 'engine_confirmed'
+            ? 'VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED'
+            : 'VOICE_ADMISSION_CLOSE_IN_PROGRESS',
+        );
+      await options.admissions.reconcileClosed(principal, sessionId);
+      return status;
+    }
+
+    let closed: EngineAdmission;
+    try {
+      closed = await engine.close(sessionId);
+    } catch {
+      let observed: EngineAdmission;
+      try {
+        observed = await engine.status(sessionId);
+      } catch {
+        throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
+      }
+      if (observed.state !== 'closed')
+        throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
+      await options.admissions.reconcileClosed(principal, sessionId);
+      return observed;
+    }
+
+    if (closed.state !== 'closed')
+      throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
+    await options.admissions.markEngineClosed(principal, sessionId, claim.token);
+    await options.admissions.markClosed(principal, sessionId, claim.token);
+    return closed;
+  }
+
+  async function compensateUncommittedJoin(
+    principal: Awaited<ReturnType<typeof owner>>,
+    sessionId: string,
+    engine: Awaited<ReturnType<VoiceCredentialsStore['client']>>,
+  ): Promise<void> {
+    try {
+      await closeAdmission(principal, sessionId, engine);
+    } catch {
+      throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
+    }
   }
 
   router.post('/admission/:sessionId/events', async (req, res) => {
@@ -316,20 +370,49 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
       const binding = await options.admissions.get(principal, parsed.data);
       if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
       if (binding.closedAt) throw new FoundationError('VOICE_ADMISSION_CLOSED');
-      const identity = await assertConversation(
-        req,
-        principal,
-        binding.conversationId,
-        binding.groupId,
-      );
-      if (
-        identity.agentId !== binding.agentId ||
-        identity.endpoint !== binding.endpoint ||
-        identity.model !== binding.model
-      )
-        throw new FoundationError('VOICE_CONVERSATION_CHANGED');
-      const grant = await (await options.credentials.client(principal.tenantId)).join(parsed.data);
-      res.json({ ...grant, context_ref: binding.conversationId });
+      const engine = await options.credentials.client(principal.tenantId);
+      let engineJoinSucceeded = false;
+      let result: { grant: EngineJoin; contextRef: string };
+      try {
+        result = await options.admissions.withOpenAdmission(
+          principal,
+          parsed.data,
+          async (currentBinding, queryExecutor) => {
+            if (
+              currentBinding.conversationId !== binding.conversationId ||
+              currentBinding.groupId !== binding.groupId ||
+              currentBinding.agentId !== binding.agentId ||
+              currentBinding.endpoint !== binding.endpoint ||
+              currentBinding.model !== binding.model
+            )
+              throw new FoundationError('VOICE_CONVERSATION_CHANGED');
+
+            const identity = await assertConversation(
+              req,
+              principal,
+              currentBinding.conversationId,
+              currentBinding.groupId,
+              queryExecutor,
+            );
+            if (
+              identity.agentId !== currentBinding.agentId ||
+              identity.endpoint !== currentBinding.endpoint ||
+              identity.model !== currentBinding.model
+            )
+              throw new FoundationError('VOICE_CONVERSATION_CHANGED');
+
+            const grant = await engine.join(parsed.data);
+            engineJoinSucceeded = true;
+            return { grant, contextRef: currentBinding.conversationId };
+          },
+        );
+      } catch (error) {
+        if (engineJoinSucceeded) {
+          await compensateUncommittedJoin(principal, parsed.data, engine);
+        }
+        throw error;
+      }
+      res.json({ ...result.grant, context_ref: result.contextRef });
     } catch (error) {
       sendFailure(res, error);
     }
@@ -343,39 +426,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
       const principal = await owner(req);
       const binding = await options.admissions.get(principal, parsed.data);
       const engine = await options.credentials.client(principal.tenantId);
-      const claim = await options.admissions.claimClose(principal, parsed.data);
-      if (claim.state !== 'claimed') {
-        const status = await engine.status(parsed.data);
-        if (status.state !== 'closed') {
-          throw new FoundationError(
-            claim.state === 'closed' || claim.state === 'engine_confirmed'
-              ? 'VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED'
-              : 'VOICE_ADMISSION_CLOSE_IN_PROGRESS',
-          );
-        }
-        await options.admissions.reconcileClosed(principal, parsed.data);
-        res.json({ ...status, context_ref: binding.conversationId });
-        return;
-      }
-
-      let closed: EngineAdmission;
-      try {
-        closed = await engine.close(parsed.data);
-      } catch {
-        let observed: EngineAdmission;
-        try {
-          observed = await engine.status(parsed.data);
-        } catch {
-          throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
-        }
-        if (observed.state !== 'closed')
-          throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
-        await options.admissions.reconcileClosed(principal, parsed.data);
-        res.json({ ...observed, context_ref: binding.conversationId });
-        return;
-      }
-      await options.admissions.markEngineClosed(principal, parsed.data, claim.token);
-      await options.admissions.markClosed(principal, parsed.data, claim.token);
+      const closed = await closeAdmission(principal, parsed.data, engine);
       res.json({ ...closed, context_ref: binding.conversationId });
     } catch (error) {
       sendFailure(res, error);

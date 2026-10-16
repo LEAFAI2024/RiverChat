@@ -1,5 +1,7 @@
 import { Client, Pool } from 'pg';
 import { VoiceAdmissionsStore } from './admissions';
+import type { VoiceAdmissionBinding, VoiceAdmissionQueryExecutor } from './admissions';
+import { VoiceSettingsStore } from './settings';
 
 const owner = {
   tenantId: 'tenant-1',
@@ -102,9 +104,80 @@ describe('VoiceAdmissionsStore', () => {
 
   it('holds an owner-scoped admission row lock through the event write', async () => {
     const client = Object.assign(new Client(), { release: jest.fn() });
-    jest.spyOn(pool, 'connect').mockImplementation(async () => client);
+    const poolConnect = jest.spyOn(pool, 'connect').mockImplementation(async () => client);
+    const poolQuery = jest.spyOn(pool, 'query');
     const query = jest.spyOn(client, 'query').mockImplementation(async (sql) => {
       const text = String(sql);
+      if (text.includes('FOR UPDATE')) {
+        return {
+          rows: [
+            {
+              session_id: binding.sessionId,
+              request_id: binding.requestId,
+              conversation_id: binding.conversationId,
+              group_id: binding.groupId,
+              agent_id: binding.agentId,
+              endpoint: binding.endpoint,
+              model: binding.model,
+              expires_at: new Date(binding.expiresAt),
+              closed_at: null,
+              cleanup_pending_at: null,
+              close_claim_token: null,
+            },
+          ],
+          rowCount: 1,
+          command: 'SELECT',
+          oid: 0,
+          fields: [],
+        };
+      }
+      if (text.includes('voice_global_settings')) {
+        return {
+          rows: [{ enabled: true }],
+          rowCount: 1,
+          command: 'SELECT',
+          oid: 0,
+          fields: [],
+        };
+      }
+      return { rows: [], rowCount: 0, command: text, oid: 0, fields: [] };
+    });
+    const admissions = new VoiceAdmissionsStore(pool);
+    const settings = new VoiceSettingsStore(pool);
+    const operation = jest.fn(
+      async (lockedBinding: VoiceAdmissionBinding, queryExecutor: VoiceAdmissionQueryExecutor) =>
+        settings.isEnabled(owner.tenantId, lockedBinding.groupId, queryExecutor),
+    );
+
+    await expect(admissions.withOpenAdmission(owner, binding.sessionId, operation)).resolves.toBe(
+      true,
+    );
+
+    const statements = query.mock.calls.map(([sql]) => String(sql));
+    expect(statements).toEqual([
+      'BEGIN',
+      expect.stringContaining('FOR UPDATE'),
+      expect.stringContaining('voice_global_settings'),
+      'COMMIT',
+    ]);
+    expect(statements[1]).toContain('bridge_session_hash=$3');
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(poolConnect).toHaveBeenCalledTimes(1);
+    expect(poolQuery).not.toHaveBeenCalled();
+    expect(query.mock.invocationCallOrder[1]).toBeLessThan(operation.mock.invocationCallOrder[0]);
+    expect(operation.mock.invocationCallOrder[0]).toBeLessThan(query.mock.invocationCallOrder[2]);
+    expect(client.release).toHaveBeenCalledWith(false);
+    query.mockRestore();
+    jest.restoreAllMocks();
+  });
+
+  it('rolls back and releases when a successful admission callback cannot commit', async () => {
+    const client = Object.assign(new Client(), { release: jest.fn() });
+    jest.spyOn(pool, 'connect').mockImplementation(async () => client);
+    const commitError = new Error('commit rejected');
+    const query = jest.spyOn(client, 'query').mockImplementation(async (sql) => {
+      const text = String(sql);
+      if (text === 'COMMIT') throw commitError;
       if (text.includes('FOR UPDATE')) {
         return {
           rows: [
@@ -131,18 +204,19 @@ describe('VoiceAdmissionsStore', () => {
       return { rows: [], rowCount: 0, command: text, oid: 0, fields: [] };
     });
     const admissions = new VoiceAdmissionsStore(pool);
-    const operation = jest.fn(async () => 'stored');
+    const operation = jest.fn(async () => 'engine-grant');
 
-    await expect(admissions.withOpenAdmission(owner, binding.sessionId, operation)).resolves.toBe(
-      'stored',
+    await expect(admissions.withOpenAdmission(owner, binding.sessionId, operation)).rejects.toBe(
+      commitError,
     );
 
-    const statements = query.mock.calls.map(([sql]) => String(sql));
-    expect(statements).toEqual(['BEGIN', expect.stringContaining('FOR UPDATE'), 'COMMIT']);
-    expect(statements[1]).toContain('bridge_session_hash=$3');
+    expect(query.mock.calls.map(([sql]) => String(sql))).toEqual([
+      'BEGIN',
+      expect.stringContaining('FOR UPDATE'),
+      'COMMIT',
+      'ROLLBACK',
+    ]);
     expect(operation).toHaveBeenCalledTimes(1);
-    expect(query.mock.invocationCallOrder[1]).toBeLessThan(operation.mock.invocationCallOrder[0]);
-    expect(operation.mock.invocationCallOrder[0]).toBeLessThan(query.mock.invocationCallOrder[2]);
     expect(client.release).toHaveBeenCalledWith(false);
     query.mockRestore();
     jest.restoreAllMocks();

@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import type { VoiceAdmissionQueryExecutor } from './admissions';
 import { FoundationError } from '../leaf/foundation/types';
 
 const groupIdPattern = /^[1-9]\d*$/;
@@ -31,9 +32,13 @@ export class VoiceSettingsStore {
     )`);
   }
 
-  async isEnabled(tenantId: string, groupId: string): Promise<boolean> {
+  async isEnabled(
+    tenantId: string,
+    groupId: string,
+    queryExecutor: VoiceAdmissionQueryExecutor = this.pool,
+  ): Promise<boolean> {
     requireScope(tenantId, groupId);
-    const result = await this.pool.query<{ enabled: boolean }>(
+    const result = await queryExecutor.query<{ enabled: boolean }>(
       `SELECT
         EXISTS(SELECT 1 FROM leaf_foundation.voice_global_settings
           WHERE tenant_id=$1 AND enabled=true)

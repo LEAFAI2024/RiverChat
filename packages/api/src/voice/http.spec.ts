@@ -1,11 +1,13 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
+import { Client } from 'pg';
 import request from 'supertest';
 import type { IUser } from '@librechat/data-schemas';
 import type { EngineCapabilities } from './client';
 import { createVoiceRouter } from './http';
 import type { VoiceConversationIdentity } from './http';
 import { createEngineClient } from './client';
+import type { VoiceAdmissionQueryExecutor } from './admissions';
 import { FoundationError } from '../leaf/foundation/types';
 
 const origin = 'http://127.0.0.1:33090';
@@ -18,12 +20,29 @@ const owner = {
   sessionId: 'a'.repeat(64),
 };
 
+async function waitForSignal(signal: Promise<void>, message: string): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      signal,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), 1500);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function setup(authenticated = true) {
   let admissionClosed = false;
   let engineClosed = false;
   let closeClaimToken: string | null = null;
   let closeEngineConfirmed = false;
   let admissionTail = Promise.resolve();
+  let onOpenAdmissionAttempt: (() => void) | undefined;
+  let openAdmissionCommitFailure: Error | undefined;
+  const transactionClient = new Client();
   const withAdmissionLock = async <T>(operation: () => Promise<T>): Promise<T> => {
     const previous = admissionTail;
     let release!: () => void;
@@ -49,6 +68,27 @@ function setup(authenticated = true) {
     closedAt: admissionClosed ? new Date() : null,
     cleanupPendingAt: null as Date | null,
   });
+  const withOpenAdmission = async <T>(
+    _owner: typeof owner,
+    _sessionId: string,
+    operation: (
+      binding: ReturnType<typeof admissionBinding>,
+      queryExecutor: VoiceAdmissionQueryExecutor,
+    ) => Promise<T>,
+  ): Promise<T> => {
+    onOpenAdmissionAttempt?.();
+    return withAdmissionLock(async () => {
+      if (admissionClosed) throw new FoundationError('VOICE_ADMISSION_CLOSED');
+      if (closeClaimToken) throw new FoundationError('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
+      const value = await operation(admissionBinding(), transactionClient);
+      if (openAdmissionCommitFailure) {
+        const error = openAdmissionCommitFailure;
+        openAdmissionCommitFailure = undefined;
+        throw error;
+      }
+      return value;
+    });
+  };
   const journal = { append: jest.fn(async () => undefined), read: jest.fn(async () => []) };
   const admission = (requestId: string) => ({
     contract_version: '1' as const,
@@ -119,16 +159,7 @@ function setup(authenticated = true) {
       admissionClosed ? [] : [voiceSessionId],
     ),
     get: jest.fn(async () => admissionBinding()),
-    withOpenAdmission: async <T>(
-      _owner: typeof owner,
-      _sessionId: string,
-      operation: (binding: ReturnType<typeof admissionBinding>) => Promise<T>,
-    ): Promise<T> =>
-      withAdmissionLock(async () => {
-        if (admissionClosed) throw new FoundationError('VOICE_ADMISSION_CLOSED');
-        if (closeClaimToken) throw new FoundationError('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
-        return operation(admissionBinding());
-      }),
+    withOpenAdmission,
     claimClose: jest.fn(async () =>
       withAdmissionLock(async () => {
         if (admissionClosed) return { state: 'closed' as const };
@@ -172,6 +203,7 @@ function setup(authenticated = true) {
     model: 'gpt-4o',
     agentId: 'agent_verified',
   }));
+  const canUseVoiceAgent = jest.fn(async () => true);
   const canUseOpenAIModel = jest.fn(async () => true);
   const app = express();
   app.use(express.json(), cookieParser());
@@ -191,7 +223,7 @@ function setup(authenticated = true) {
       getNativeUserId: () => owner.riverUserId,
       getOwnedConversation: jest.fn(async () => true),
       getVoiceConversation,
-      canUseVoiceAgent: jest.fn(async () => true),
+      canUseVoiceAgent,
       canUseOpenAIModel,
       bridge,
       conversations,
@@ -210,11 +242,71 @@ function setup(authenticated = true) {
     bridge,
     conversations,
     admissions,
+    transactionClient,
     settings,
     credentials,
     getVoiceConversation,
+    canUseVoiceAgent,
     canUseOpenAIModel,
+    setOpenAdmissionAttemptHook: (hook?: () => void) => {
+      onOpenAdmissionAttempt = hook;
+    },
+    setOpenAdmissionCommitFailure: (error: Error) => {
+      openAdmissionCommitFailure = error;
+    },
   };
+}
+
+async function expectJoinDeniedAfterAuthorizationRevocation(
+  revoke: (test: ReturnType<typeof setup>) => void,
+  expectedCode: string,
+): Promise<void> {
+  const test = setup();
+  let signalLockHeld!: () => void;
+  let releaseLock!: () => void;
+  let signalJoinWaiting!: () => void;
+  const lockHeld = new Promise<void>((resolve) => {
+    signalLockHeld = resolve;
+  });
+  const lockGate = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
+  const joinWaiting = new Promise<void>((resolve) => {
+    signalJoinWaiting = resolve;
+  });
+  const heldLockRequest = test.admissions.withOpenAdmission(owner, voiceSessionId, async () => {
+    signalLockHeld();
+    await lockGate;
+  });
+  let joinRequest: Promise<{ status: number; body: { error_code?: string } }> | undefined;
+  let joinStatus: number | undefined;
+  let joinErrorCode: string | undefined;
+
+  try {
+    await waitForSignal(lockHeld, 'Admission row lock was not acquired');
+    test.setOpenAdmissionAttemptHook(signalJoinWaiting);
+    joinRequest = request(test.app)
+      .post(`/voice/admission/${voiceSessionId}/join`)
+      .set('Origin', origin)
+      .set('Cookie', 'leaf_bridge=session')
+      .then((response) => response);
+    await waitForSignal(joinWaiting, 'Join did not wait for the held admission lock');
+    revoke(test);
+  } finally {
+    releaseLock();
+    await Promise.allSettled([heldLockRequest]);
+    if (joinRequest) {
+      const [joinSettled] = await Promise.allSettled([joinRequest]);
+      if (joinSettled.status === 'fulfilled') {
+        joinStatus = joinSettled.value.status;
+        joinErrorCode = joinSettled.value.body.error_code;
+      }
+    }
+  }
+
+  expect(joinStatus).toBe(403);
+  expect(joinErrorCode).toBe(expectedCode);
+  expect(test.engine.join).not.toHaveBeenCalled();
 }
 
 it('persists timing without accepting transcripts and reads after a fresh request', async () => {
@@ -398,28 +490,172 @@ it('rejects event writes after a close claim has started', async () => {
     .set('Origin', origin)
     .set('Cookie', 'leaf_bridge=session')
     .then((response) => response);
-  await closeStarted;
-  const eventResult = await request(test.app)
-    .post(`/voice/admission/${voiceSessionId}/events`)
+  let closeResult: Awaited<typeof closeRequest>;
+  try {
+    await waitForSignal(closeStarted, 'Engine close did not start');
+    const eventResult = await request(test.app)
+      .post(`/voice/admission/${voiceSessionId}/events`)
+      .set('Origin', origin)
+      .set('Cookie', 'leaf_bridge=session')
+      .send({
+        conversation_id: conversationId,
+        events: [
+          {
+            event_id: 'ddac9758-395b-4235-94f2-e5f94fe2b564',
+            event: 'answer.completed',
+            timestamp: '2026-10-10T17:24:23.000Z',
+            elapsed_ms: 250,
+          },
+        ],
+      });
+    expect(eventResult.status).toBe(409);
+    expect(eventResult.body.error_code).toBe('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
+    expect(test.journal.append).not.toHaveBeenCalled();
+  } finally {
+    releaseClose();
+    closeResult = await closeRequest;
+  }
+  expect(closeResult.status).toBe(200);
+});
+
+it('rejects a concurrent join after close is claimed and Engine close is in progress', async () => {
+  const test = setup();
+  let beginClose!: () => void;
+  let releaseClose!: () => void;
+  const closeStarted = new Promise<void>((resolve) => {
+    beginClose = resolve;
+  });
+  const closeGate = new Promise<void>((resolve) => {
+    releaseClose = resolve;
+  });
+  test.engine.close.mockImplementationOnce(async () => {
+    beginClose();
+    await closeGate;
+    return {
+      contract_version: '1',
+      voice_session_id: voiceSessionId,
+      request_id: '87654321-4321-4321-8321-abcdefabcdef',
+      state: 'closed',
+      expires_at: '2026-10-09T10:00:00Z',
+      expired: false,
+      media_ready: false,
+      join_allowed: false,
+    };
+  });
+
+  const closeRequest = request(test.app)
+    .post(`/voice/admission/${voiceSessionId}/close`)
     .set('Origin', origin)
     .set('Cookie', 'leaf_bridge=session')
-    .send({
-      conversation_id: conversationId,
-      events: [
-        {
-          event_id: 'ddac9758-395b-4235-94f2-e5f94fe2b564',
-          event: 'answer.completed',
-          timestamp: '2026-10-10T17:24:23.000Z',
-          elapsed_ms: 250,
-        },
-      ],
-    });
-  expect(eventResult.status).toBe(409);
-  expect(eventResult.body.error_code).toBe('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
-  expect(test.journal.append).not.toHaveBeenCalled();
+    .then((response) => response);
+  let closeResult: Awaited<typeof closeRequest>;
+  try {
+    await waitForSignal(closeStarted, 'Engine close did not start');
+    const joinResult = await request(test.app)
+      .post(`/voice/admission/${voiceSessionId}/join`)
+      .set('Origin', origin)
+      .set('Cookie', 'leaf_bridge=session');
 
-  releaseClose();
-  expect((await closeRequest).status).toBe(200);
+    expect(joinResult.status).toBe(409);
+    expect(joinResult.body.error_code).toBe('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
+    expect(test.engine.join).not.toHaveBeenCalled();
+  } finally {
+    releaseClose();
+    closeResult = await closeRequest;
+  }
+  expect(closeResult.status).toBe(200);
+});
+
+it('finishes an in-flight Engine join before a concurrent close can claim and close', async () => {
+  const test = setup();
+  const order: string[] = [];
+  let joinInProgress = false;
+  let beginJoin!: () => void;
+  let releaseJoin!: () => void;
+  let beginClaimAttempt!: () => void;
+  const joinStarted = new Promise<void>((resolve) => {
+    beginJoin = resolve;
+  });
+  const joinGate = new Promise<void>((resolve) => {
+    releaseJoin = resolve;
+  });
+  const claimAttempted = new Promise<void>((resolve) => {
+    beginClaimAttempt = resolve;
+  });
+  const claimCloseImplementation = test.admissions.claimClose.getMockImplementation();
+  if (!claimCloseImplementation) throw new Error('Expected claimClose mock implementation');
+
+  test.admissions.claimClose.mockImplementationOnce(async () => {
+    beginClaimAttempt();
+    return claimCloseImplementation();
+  });
+  test.engine.join.mockImplementationOnce(async () => {
+    joinInProgress = true;
+    order.push('engine-join-start');
+    beginJoin();
+    await joinGate;
+    joinInProgress = false;
+    order.push('engine-join-complete');
+    return {
+      contract_version: '1',
+      voice_session_id: voiceSessionId,
+      server_url: 'ws://127.0.0.1:7880',
+      participant_token: 'join-jwt',
+      participant_identity: `voice-user-${voiceSessionId}`,
+      room_name: `ve-${voiceSessionId}`,
+      agent_name: 'leaf-external-voice',
+      token_ttl_seconds: 60,
+      topic: 'leaf.voice.v1',
+      media_ready: false,
+      join_allowed: true,
+      state: 'connecting',
+    };
+  });
+  test.engine.close.mockImplementationOnce(async () => {
+    expect(joinInProgress).toBe(false);
+    order.push('engine-close');
+    return {
+      contract_version: '1',
+      voice_session_id: voiceSessionId,
+      request_id: '87654321-4321-4321-8321-abcdefabcdef',
+      state: 'closed',
+      expires_at: '2026-10-09T10:00:00Z',
+      expired: false,
+      media_ready: false,
+      join_allowed: false,
+    };
+  });
+
+  const joinRequest = request(test.app)
+    .post(`/voice/admission/${voiceSessionId}/join`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .then((response) => response);
+  let closeRequest: Promise<Awaited<typeof joinRequest>> | undefined;
+  let joinResult: Awaited<typeof joinRequest> | undefined;
+  let closeResult: Awaited<typeof joinRequest> | undefined;
+  try {
+    await waitForSignal(joinStarted, 'Engine join did not start');
+    closeRequest = request(test.app)
+      .post(`/voice/admission/${voiceSessionId}/close`)
+      .set('Origin', origin)
+      .set('Cookie', 'leaf_bridge=session')
+      .then((response) => response);
+    await waitForSignal(claimAttempted, 'Close claim attempt did not start');
+    expect(test.engine.close).not.toHaveBeenCalled();
+  } finally {
+    releaseJoin();
+    const joinSettled = await Promise.allSettled([joinRequest]);
+    if (joinSettled[0].status === 'fulfilled') joinResult = joinSettled[0].value;
+    if (closeRequest) {
+      const closeSettled = await Promise.allSettled([closeRequest]);
+      if (closeSettled[0].status === 'fulfilled') closeResult = closeSettled[0].value;
+    }
+  }
+
+  expect(joinResult?.status).toBe(200);
+  expect(closeResult?.status).toBe(200);
+  expect(order).toEqual(['engine-join-start', 'engine-join-complete', 'engine-close']);
 });
 
 it('admits an owned Group-bound OpenAI chat with a configured model and no Agent', async () => {
@@ -795,6 +1031,106 @@ it('blocks joining if the actual conversation model has changed', async () => {
   expect(result.status).toBe(403);
   expect(result.body.error_code).toBe('VOICE_CONVERSATION_CHANGED');
   expect(engine.join).not.toHaveBeenCalled();
+});
+
+it('joins an open admission and returns its conversation context', async () => {
+  const { app, engine, settings, transactionClient } = setup();
+  const result = await request(app)
+    .post(`/voice/admission/${voiceSessionId}/join`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(200);
+
+  expect(engine.join).toHaveBeenCalledWith(voiceSessionId);
+  expect(settings.isEnabled).toHaveBeenCalledWith(owner.tenantId, '764', transactionClient);
+  expect(result.body).toMatchObject({
+    participant_token: 'join-jwt',
+    context_ref: conversationId,
+  });
+});
+
+it('closes an Engine join when its admission transaction commit fails', async () => {
+  const test = setup();
+  test.setOpenAdmissionCommitFailure(new Error('COMMIT rejected'));
+
+  const result = await request(test.app)
+    .post(`/voice/admission/${voiceSessionId}/join`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(503);
+
+  expect(result.body).toEqual({
+    success: false,
+    error_code: 'VOICE_SERVICE_UNAVAILABLE',
+    write_allowed: false,
+  });
+  expect(result.body).not.toHaveProperty('participant_token');
+  expect(test.engine.join).toHaveBeenCalledWith(voiceSessionId);
+  expect(test.admissions.claimClose).toHaveBeenCalledWith(owner, voiceSessionId);
+  expect(test.engine.close).toHaveBeenCalledWith(voiceSessionId);
+  expect(test.admissions.markEngineClosed).toHaveBeenCalledWith(
+    owner,
+    voiceSessionId,
+    'close-claim-token',
+  );
+  expect(test.admissions.markClosed).toHaveBeenCalledWith(
+    owner,
+    voiceSessionId,
+    'close-claim-token',
+  );
+  expect(test.engine.join.mock.invocationCallOrder[0]).toBeLessThan(
+    test.admissions.claimClose.mock.invocationCallOrder[0],
+  );
+  expect(test.admissions.claimClose.mock.invocationCallOrder[0]).toBeLessThan(
+    test.engine.close.mock.invocationCallOrder[0],
+  );
+  expect(test.engine.close.mock.invocationCallOrder[0]).toBeLessThan(
+    test.admissions.markEngineClosed.mock.invocationCallOrder[0],
+  );
+  expect(test.admissions.markEngineClosed.mock.invocationCallOrder[0]).toBeLessThan(
+    test.admissions.markClosed.mock.invocationCallOrder[0],
+  );
+});
+
+it('fails closed when a join commit error cannot be compensated with a confirmed Engine close', async () => {
+  const test = setup();
+  test.setOpenAdmissionCommitFailure(new Error('COMMIT rejected'));
+  test.engine.close.mockRejectedValueOnce(new Error('Engine close outcome unavailable'));
+
+  const result = await request(test.app)
+    .post(`/voice/admission/${voiceSessionId}/join`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(503);
+
+  expect(result.body).toEqual({
+    success: false,
+    error_code: 'VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN',
+    write_allowed: false,
+  });
+  expect(result.body).not.toHaveProperty('participant_token');
+  expect(test.engine.status).toHaveBeenCalledWith(voiceSessionId);
+  expect(test.admissions.markEngineClosed).not.toHaveBeenCalled();
+  expect(test.admissions.markClosed).not.toHaveBeenCalled();
+  expect(test.admissions.reconcileClosed).not.toHaveBeenCalled();
+});
+
+it('rechecks the Group voice switch after waiting for the admission lock', async () => {
+  await expect(
+    expectJoinDeniedAfterAuthorizationRevocation(
+      (test) => test.settings.isEnabled.mockResolvedValue(false),
+      'VOICE_GROUP_DISABLED',
+    ),
+  ).resolves.toBeUndefined();
+});
+
+it('rechecks Agent permission after waiting for the admission lock', async () => {
+  await expect(
+    expectJoinDeniedAfterAuthorizationRevocation(
+      (test) => test.canUseVoiceAgent.mockResolvedValue(false),
+      'VOICE_AGENT_DENIED',
+    ),
+  ).resolves.toBeUndefined();
 });
 
 it('blocks joining a cleanup-pending admission', async () => {
