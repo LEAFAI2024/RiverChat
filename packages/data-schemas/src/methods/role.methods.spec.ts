@@ -25,6 +25,8 @@ const mockCache = {
   get: jest.fn(),
   set: jest.fn(),
   delete: jest.fn(),
+  clear: jest.fn(),
+  throwOnErrors: false,
 };
 
 const mockGetCache = jest.fn().mockReturnValue(mockCache);
@@ -113,6 +115,10 @@ beforeEach(async () => {
   mockCache.get.mockReset();
   mockCache.set.mockReset();
   mockCache.delete.mockReset();
+  mockCache.clear.mockReset();
+  mockCache.clear.mockResolvedValue(undefined);
+  mockCache.delete.mockResolvedValue(true);
+  mockCache.throwOnErrors = false;
   delete process.env.AUTH_USER_CACHE_MODE;
 });
 
@@ -539,6 +545,7 @@ describe('initializeRoles', () => {
     LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: true },
     LEAF_WHATSAPP: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: true },
     LEAF_CONTACTS: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: false },
+    LEAF_VOICE: { USE: true, READ: true, CREATE: true, UPDATE: false, DELETE: false },
   };
   const closedPermissions = {
     USE: false,
@@ -572,6 +579,7 @@ describe('initializeRoles', () => {
         LEAF_TASKS: { USE: false, READ: true, CREATE: false },
         LEAF_NOTEBOOK: {},
         LEAF_WHATSAPP: { USE: true, READ: false, UPDATE: true },
+        LEAF_VOICE: { USE: false, CREATE: true },
       },
     });
 
@@ -580,6 +588,7 @@ describe('initializeRoles', () => {
     const user = await getRoleByName(SystemRoles.USER);
     expect(user.permissions.LEAF_TASKS).toEqual({ ...closedPermissions, READ: true });
     expect(user.permissions.LEAF_NOTEBOOK).toEqual(closedPermissions);
+    expect(user.permissions.LEAF_VOICE).toEqual({ ...closedPermissions, CREATE: true });
     expect(user.permissions.LEAF_WHATSAPP).toEqual({
       ...closedPermissions,
       USE: true,
@@ -596,6 +605,7 @@ describe('initializeRoles', () => {
     await updateAccessPermissions(SystemRoles.USER, {
       LEAF_NOTEBOOK: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
       LEAF_TASKS: { READ: false },
+      LEAF_VOICE: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
     });
 
     await initializeRoles();
@@ -603,6 +613,7 @@ describe('initializeRoles', () => {
 
     const user = await getRoleByName(SystemRoles.USER);
     expect(user.permissions.LEAF_NOTEBOOK).toEqual(closedPermissions);
+    expect(user.permissions.LEAF_VOICE).toEqual(closedPermissions);
     expect(user.permissions.LEAF_TASKS).toEqual({
       ...legacyUserPermissions.LEAF_TASKS,
       READ: false,
@@ -640,7 +651,13 @@ describe('initializeRoles', () => {
 
     const user = await getRoleByName(SystemRoles.USER);
     for (const feature of [
-      ...Object.keys(legacyUserPermissions),
+      PermissionTypes.LEAF_TASKS,
+      PermissionTypes.LEAF_WORK_ORDERS,
+      PermissionTypes.LEAF_TODOS,
+      PermissionTypes.LEAF_NOTEBOOK,
+      PermissionTypes.LEAF_WHATSAPP,
+      PermissionTypes.LEAF_CONTACTS,
+      PermissionTypes.LEAF_VOICE,
       PermissionTypes.LEAF_CALENDAR,
       PermissionTypes.LEAF_EMAIL,
     ]) {
@@ -1192,6 +1209,32 @@ describe('deleteRoleByName', () => {
     expect(mockCache.delete).toHaveBeenCalledWith(
       `${AUTH_USER_DOC_BY_ID_PREFIX}:${bob._id.toString()}`,
     );
+    expect(mockCache.throwOnErrors).toBe(true);
+  });
+
+  it('clears the auth cache when retrying a role delete after reassignment invalidation failed', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    await createRoleByName({ name: 'editor' });
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    mockCache.get.mockResolvedValue(['auth-cache-alice']);
+    mockCache.delete.mockRejectedValueOnce(new Error('cache backend unavailable'));
+
+    await expect(deleteRoleByName('editor')).rejects.toMatchObject({
+      code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+      userDocumentMutationCommitted: true,
+    });
+    expect((await User.findById(user._id).lean())?.role).toBe(SystemRoles.USER);
+    expect(await Role.exists({ name: 'editor' })).not.toBeNull();
+
+    await deleteRoleByName('editor');
+
+    expect(mockCache.clear).toHaveBeenCalledTimes(1);
+    expect(await Role.exists({ name: 'editor' })).toBeNull();
   });
 });
 
@@ -1377,6 +1420,117 @@ describe('updateUsersRoleByIds', () => {
     expect(mockCache.delete).toHaveBeenCalledWith(
       `${AUTH_USER_DOC_BY_ID_PREFIX}:${bob._id.toString()}`,
     );
+  });
+
+  it('fails explicitly when the auth user document cache is unavailable after reassignment', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    mockGetCache.mockReturnValueOnce(undefined);
+
+    await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject({
+      code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+      userIds: [user._id.toString()],
+      failedUserIds: [user._id.toString()],
+      userDocumentMutationCommitted: true,
+    });
+
+    expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+  });
+
+  it.each([
+    ['get', { get: undefined, delete: mockCache.delete }],
+    ['delete', { get: mockCache.get, delete: undefined }],
+  ])(
+    'fails explicitly when the auth cache %s operation is unavailable',
+    async (_operation, cache) => {
+      process.env.AUTH_USER_CACHE_MODE = 'on';
+      const user = await User.create({
+        name: 'Alice',
+        email: 'alice@test.com',
+        role: 'editor',
+        username: 'alice',
+      });
+      mockGetCache.mockReturnValueOnce(cache);
+
+      await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject(
+        {
+          code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+          userDocumentMutationCommitted: true,
+        },
+      );
+      expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+    },
+  );
+
+  it('fails explicitly when cache deletion rejects after reassignment', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id.toString()}`;
+    mockCache.get.mockImplementation(async (key: string) =>
+      key === indexKey ? ['auth-cache-alice'] : undefined,
+    );
+    mockCache.delete.mockRejectedValueOnce(new Error('cache backend unavailable'));
+
+    await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject({
+      code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+      failedUserIds: [user._id.toString()],
+      userDocumentMutationCommitted: true,
+    });
+    expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+  });
+
+  it('fails explicitly when a cache entry remains after deletion reports false', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id.toString()}`;
+    mockCache.get.mockImplementation(async (key: string) => {
+      if (key === indexKey) return ['auth-cache-alice'];
+      if (key === 'auth-cache-alice') return { userId: user._id.toString() };
+      return undefined;
+    });
+    mockCache.delete.mockImplementation(async (key: string) =>
+      key === 'auth-cache-alice' ? false : true,
+    );
+
+    await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject({
+      code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+      failedUserIds: [user._id.toString()],
+      userDocumentMutationCommitted: true,
+    });
+    expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+  });
+
+  it('rejects an invalid reverse index instead of claiming cache invalidation succeeded', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    mockCache.get.mockResolvedValueOnce([42]);
+
+    await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject({
+      code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+      failedUserIds: [user._id.toString()],
+      userDocumentMutationCommitted: true,
+    });
+    expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
   });
 });
 

@@ -57,7 +57,37 @@ const legacyUserFeatureActions = {
     Permissions.CREATE,
     Permissions.UPDATE,
   ],
+  [PermissionTypes.LEAF_VOICE]: [Permissions.USE, Permissions.READ, Permissions.CREATE],
 } satisfies Partial<Record<PermissionTypes, Permissions[]>>;
+
+interface RoleAuthUserDocCacheInvalidationFailure {
+  userId: string;
+  cause: unknown;
+}
+
+class RoleAuthUserDocCacheInvalidationError extends Error {
+  readonly code = 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED';
+  readonly userDocumentMutationCommitted = true;
+  readonly userIds: string[];
+  readonly failedUserIds: string[];
+  readonly invalidationCauses: unknown[];
+
+  constructor(userIds: string[], failures: RoleAuthUserDocCacheInvalidationFailure[]) {
+    const failedUserIds = [...new Set(failures.map(({ userId }) => userId))];
+    super(
+      `Auth user document cache invalidation failed for ${failedUserIds.length} user(s); ` +
+        'the database role mutation was committed.',
+    );
+    this.name = 'RoleAuthUserDocCacheInvalidationError';
+    this.userIds = userIds;
+    this.failedUserIds = failedUserIds;
+    this.invalidationCauses = failures.map(({ cause }) => cause);
+  }
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry: unknown) => typeof entry === 'string');
+}
 
 /** Case-insensitive check — the legacy roles route uppercases params. */
 function isSystemRoleName(name: string): boolean {
@@ -647,7 +677,14 @@ export function createRoleMethods(
     const User = mongoose.models.User as Model<IUser>;
     const affectedUserIds = await findUserIdsByRole(roleName);
     await User.updateMany({ role: roleName }, { $set: { role: SystemRoles.USER } });
-    await invalidateAuthUserDocCache(affectedUserIds);
+    if (affectedUserIds.length > 0) {
+      await invalidateAuthUserDocCache(affectedUserIds);
+    } else if (await Role.exists({ name: roleName })) {
+      // A previous attempt may have reassigned users before cache invalidation
+      // failed. On retry they no longer match the old role, so invalidate this
+      // dedicated namespace before deleting the still-existing role.
+      await clearAuthUserDocCache();
+    }
     const deleted = await Role.findOneAndDelete({ name: roleName }).lean();
     try {
       const cache = deps.getCache?.(CacheKeys.ROLES);
@@ -689,26 +726,69 @@ export function createRoleMethods(
     if (!isAuthUserDocCacheEnabled() || userIds.length === 0) {
       return;
     }
-    const cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
-    if (!cache?.get || !cache?.delete) {
+    const uniqueUserIds = [...new Set(userIds.map((userId) => userId.toString()))];
+    let cache: CacheStore | undefined;
+    try {
+      cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
+      if (typeof cache?.get !== 'function' || typeof cache.delete !== 'function') {
+        throw new Error('Auth user document cache or its get/delete operations are unavailable.');
+      }
+
+      const cacheWithErrorPolicy = cache as CacheStore & { throwOnErrors?: boolean };
+      if (typeof cacheWithErrorPolicy.throwOnErrors === 'boolean') {
+        cacheWithErrorPolicy.throwOnErrors = true;
+      }
+    } catch (cause) {
+      throw new RoleAuthUserDocCacheInvalidationError(
+        uniqueUserIds,
+        uniqueUserIds.map((userId) => ({ userId, cause })),
+      );
+    }
+
+    const authCache = cache as CacheStore;
+    const invalidations = await Promise.allSettled(
+      uniqueUserIds.map(async (userId) => {
+        const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
+        const cachedKeys = await authCache.get!(indexKey);
+        if (cachedKeys !== undefined && !isStringArray(cachedKeys)) {
+          throw new Error('Auth user document cache reverse index has an invalid value.');
+        }
+        if (isStringArray(cachedKeys)) {
+          await Promise.all(cachedKeys.map((key) => deleteAuthUserDocCacheKey(authCache, key)));
+        }
+        await deleteAuthUserDocCacheKey(authCache, indexKey);
+      }),
+    );
+    const failures = invalidations.flatMap((result, index) =>
+      result.status === 'rejected' ? [{ userId: uniqueUserIds[index]!, cause: result.reason }] : [],
+    );
+    if (failures.length > 0) {
+      throw new RoleAuthUserDocCacheInvalidationError(uniqueUserIds, failures);
+    }
+  }
+
+  async function clearAuthUserDocCache(): Promise<void> {
+    if (!isAuthUserDocCacheEnabled()) {
       return;
     }
-    try {
-      const uniqueUserIds = [...new Set(userIds.map((userId) => userId.toString()))];
-      await Promise.all(
-        uniqueUserIds.map(async (userId) => {
-          const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
-          const cachedKeys = await cache.get(indexKey);
-          if (Array.isArray(cachedKeys)) {
-            await Promise.all(
-              cachedKeys.map((key) => (typeof key === 'string' ? cache.delete?.(key) : undefined)),
-            );
-          }
-          await cache.delete?.(indexKey);
-        }),
-      );
-    } catch (cacheError) {
-      logger.error('[roleMethods] auth user doc cache invalidation failed:', cacheError);
+    const cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
+    if (typeof cache?.clear !== 'function') {
+      throw new Error('Auth user document cache cannot be cleared before retrying role deletion.');
+    }
+    const cacheWithErrorPolicy = cache as CacheStore & { throwOnErrors?: boolean };
+    if (typeof cacheWithErrorPolicy.throwOnErrors === 'boolean') {
+      cacheWithErrorPolicy.throwOnErrors = true;
+    }
+    await cache.clear();
+  }
+
+  async function deleteAuthUserDocCacheKey(cache: CacheStore, key: string): Promise<void> {
+    const deleted = await cache.delete!(key);
+    if (deleted === true) {
+      return;
+    }
+    if ((await cache.get!(key)) !== undefined) {
+      throw new Error(`Auth user document cache entry could not be removed: ${key}`);
     }
   }
 
