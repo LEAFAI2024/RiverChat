@@ -1,0 +1,397 @@
+import { webcrypto } from 'node:crypto';
+import axios from 'axios';
+import i18next from 'i18next';
+import userEvent from '@testing-library/user-event';
+import { I18nextProvider } from 'react-i18next';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { ComponentProps, ReactNode } from 'react';
+import type { WhatsAppAccount, TUser } from 'librechat-data-provider';
+import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import ParticipationSettings from '~/components/Leaf/WhatsApp/Settings';
+import { AuthContext } from '~/hooks/AuthContext';
+import translation from '~/locales/en/translation.json';
+import Connections from './Connections';
+import LeafAccessStatus from './LeafAccessStatus';
+
+jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('../../../../../packages/client/src/components/Button'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Input'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Label'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Select'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Switch'),
+}));
+jest.mock('~/data-provider/Leaf', () => ({
+  useLeafLifecycle: () => ({
+    refresh: { error: undefined, isRefreshing: false, refresh: () => Promise.resolve() },
+  }),
+}));
+jest.mock('~/data-provider/Leaf/composer-provider', () => ({
+  LeafComposerStatus: () => null,
+}));
+
+Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+const user: TUser = {
+  id: 'connections-user-A',
+  provider: 'leaf',
+  username: 'synthetic',
+  email: 'fixture@example.invalid',
+  name: 'Fixture',
+  avatar: '',
+  role: 'USER',
+  createdAt: '2026-10-06T01:00:00Z',
+  updatedAt: '2026-10-06T01:00:00Z',
+};
+const auth: NonNullable<ComponentProps<typeof AuthContext.Provider>['value']> = {
+  user,
+  token: undefined,
+  isAuthenticated: true,
+  isLoginPending: false,
+  recoveryFailed: false,
+  retryRecovery: jest.fn(),
+  roleLoadFailed: false,
+  retryRoles: jest.fn(),
+  error: undefined,
+  login: jest.fn(),
+  logout: jest.fn(),
+  setError: jest.fn(),
+};
+const account: WhatsAppAccount = {
+  id: 'personal',
+  label: 'Configured personal account',
+  revision: 7,
+  settings: {
+    mode: 'off',
+    dailySummaryEnabled: false,
+    voiceTranscriptionEnabled: false,
+    summaryTime: '22:00',
+    timeZone: 'Asia/Singapore',
+  },
+};
+const second = { ...account, id: 'second', label: 'Second configured account', revision: 12 };
+const capabilities = {
+  autoReply: false,
+  dailySummary: false,
+  mediaRetrieval: false,
+  manualSend: false,
+};
+const i18n = i18next.createInstance();
+
+beforeAll(async () => {
+  await i18n.init({
+    lng: 'en',
+    resources: { en: { translation } },
+    interpolation: { escapeValue: false },
+  });
+  for (const name of [
+    'hasPointerCapture',
+    'setPointerCapture',
+    'releasePointerCapture',
+    'scrollIntoView',
+  ]) {
+    Object.defineProperty(HTMLElement.prototype, name, { configurable: true, value: () => false });
+  }
+});
+beforeEach(() => {
+  jest.restoreAllMocks();
+  auth.user = user;
+  auth.isAuthenticated = true;
+  beginLeafSession(user.id);
+});
+afterEach(() => {
+  lockActiveLeafSession();
+  jest.restoreAllMocks();
+});
+
+function mount(children: ReactNode = <Connections />) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <I18nextProvider i18n={i18n}>
+      <QueryClientProvider client={client}>
+        <AuthContext.Provider value={auth}>{children}</AuthContext.Provider>
+      </QueryClientProvider>
+    </I18nextProvider>
+  );
+  return render(children, { wrapper });
+}
+
+async function selectAccount(label = account.label) {
+  await userEvent.click(screen.getByRole('combobox', { name: 'Personal account' }));
+  await userEvent.click(await screen.findByRole('option', { name: label }));
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function accountsGet() {
+  const get = jest.fn<ReturnType<typeof axios.get>, Parameters<typeof axios.get>>();
+  jest
+    .spyOn(axios, 'get')
+    .mockImplementation((url, config) =>
+      url.endsWith('/features')
+        ? Promise.resolve({ data: { connections: false, dailySummary: false, manualSend: false } })
+        : get(url, config),
+    );
+  return get;
+}
+
+test('requires explicit owner account selection and explains unverified phone and unavailable QR', async () => {
+  accountsGet().mockResolvedValue({ data: { accounts: [account], capabilities } });
+  const patch = jest.spyOn(axios, 'patch');
+  const post = jest.spyOn(axios, 'post');
+  const { container } = mount();
+  const selector = await screen.findByRole('combobox', { name: 'Personal account' });
+  expect(selector).toHaveTextContent('Select a personal account');
+  expect(screen.queryByRole('combobox', { name: 'Mode' })).not.toBeInTheDocument();
+  expect(screen.getByText('QR pairing is not available yet.')).toBeInTheDocument();
+  expect(
+    screen.getByText(/An archive does not confirm a live phone connection/),
+  ).toBeInTheDocument();
+  expect(container.querySelector('img, canvas, iframe')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /Pair|Connect|QR/i })).not.toBeInTheDocument();
+  await selectAccount();
+  expect(screen.getByText('Phone connection has not been verified.')).toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
+  expect(screen.getByText(/Draft generation is not connected/)).toBeInTheDocument();
+  expect(screen.queryByText(/summaries cannot be enabled here/)).not.toBeInTheDocument();
+  expect(patch).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test('shows actual loading then unlinked state without creating or pairing an account', async () => {
+  const response = deferred<{
+    data: { accounts: WhatsAppAccount[]; capabilities: typeof capabilities };
+  }>();
+  const get = accountsGet().mockReturnValue(response.promise);
+  const post = jest.spyOn(axios, 'post');
+  mount();
+  expect(
+    screen.getAllByRole('status').some((element) => element.textContent?.includes('Loading')),
+  ).toBe(true);
+  await act(async () => response.resolve({ data: { accounts: [], capabilities } }));
+  expect(await screen.findByText('No personal account is linked.')).toHaveAttribute(
+    'role',
+    'status',
+  );
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(get).toHaveBeenCalledWith('/api/auth/leaf/whatsapp/accounts', expect.any(Object));
+  expect(post).not.toHaveBeenCalled();
+});
+
+test('shows source failure and retries, and invalid account responses never become unlinked success', async () => {
+  const get = accountsGet().mockRejectedValueOnce(new Error('WHATSAPP_DATABASE_UNAVAILABLE'));
+  mount();
+  expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_DATABASE_UNAVAILABLE');
+  expect(screen.queryByText('No personal account is linked.')).not.toBeInTheDocument();
+  get.mockResolvedValueOnce({
+    data: { accounts: [account], capabilities: { ...capabilities, autoReply: true } },
+  });
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_ACCOUNTS_INVALID');
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  get.mockResolvedValueOnce({ data: { accounts: [account], capabilities } });
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
+    'Select a personal account',
+  );
+  expect(get).toHaveBeenCalledTimes(3);
+});
+
+test('saves Draft using real settings PATCH with the selected server revision and refreshes server state', async () => {
+  let current = account;
+  const get = accountsGet().mockImplementation(async () => ({
+    data: { accounts: [current], capabilities },
+  }));
+  const patch = jest.spyOn(axios, 'patch').mockImplementation(async () => {
+    current = { ...account, revision: 8, settings: { ...account.settings, mode: 'draft' } };
+    return { data: current };
+  });
+  mount();
+  await screen.findByRole('combobox', { name: 'Personal account' });
+  await selectAccount();
+  await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
+  expect(screen.getByRole('option', { name: 'Auto (unavailable)' })).toHaveAttribute(
+    'aria-disabled',
+    'true',
+  );
+  await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Save preference' }));
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
+  expect(patch).toHaveBeenCalledWith(
+    '/api/auth/leaf/whatsapp/accounts/personal/settings',
+    JSON.stringify({ settings: { ...account.settings, mode: 'draft' }, expectedRevision: 7 }),
+    expect.any(Object),
+  );
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Draft');
+  expect(screen.getByRole('button', { name: 'Save preference' })).toBeDisabled();
+});
+
+test('revision errors stay visible and reload reads the corrected server revision', async () => {
+  const get = accountsGet().mockResolvedValue({ data: { accounts: [account], capabilities } });
+  const patch = jest
+    .spyOn(axios, 'patch')
+    .mockRejectedValue(new Error('WHATSAPP_REVISION_CONFLICT'));
+  mount();
+  await screen.findByRole('combobox', { name: 'Personal account' });
+  await selectAccount();
+  await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
+  await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Save preference' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Reload server settings before saving again.',
+  );
+  expect(screen.queryByText('Preference saved.')).not.toBeInTheDocument();
+  get.mockResolvedValueOnce({ data: { accounts: [{ ...account, revision: 9 }], capabilities } });
+  await userEvent.click(screen.getByRole('button', { name: 'Reload server settings' }));
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
+  await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
+  await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Save preference' }));
+  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
+  expect(patch.mock.calls[1][1]).toBe(
+    JSON.stringify({ settings: { ...account.settings, mode: 'draft' }, expectedRevision: 9 }),
+  );
+});
+
+test('account switch drops unsaved mode and scopes save to the new account revision', async () => {
+  accountsGet().mockResolvedValue({ data: { accounts: [account, second], capabilities } });
+  const patch = jest
+    .spyOn(axios, 'patch')
+    .mockRejectedValue(new Error('SECOND_ACCOUNT_SAVE_FAILED'));
+  mount();
+  await screen.findByRole('combobox', { name: 'Personal account' });
+  await selectAccount();
+  await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
+  await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
+  await selectAccount(second.label);
+  expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
+  expect(screen.getByRole('button', { name: 'Save preference' })).toBeDisabled();
+  expect(patch).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
+  await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Save preference' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('SECOND_ACCOUNT_SAVE_FAILED');
+  expect(patch).toHaveBeenCalledWith(
+    '/api/auth/leaf/whatsapp/accounts/second/settings',
+    JSON.stringify({ settings: { ...second.settings, mode: 'draft' }, expectedRevision: 12 }),
+    expect.any(Object),
+  );
+});
+
+test('logout removes owner account and settings immediately and rejects a late PATCH response', async () => {
+  accountsGet().mockResolvedValue({ data: { accounts: [account], capabilities } });
+  const response = deferred<{ data: WhatsAppAccount }>();
+  jest.spyOn(axios, 'patch').mockReturnValue(response.promise);
+  mount();
+  await screen.findByRole('combobox', { name: 'Personal account' });
+  await selectAccount();
+  await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
+  await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Save preference' }));
+  expect(await screen.findByRole('button', { name: 'Saving preference…' })).toBeDisabled();
+  act(() => lockActiveLeafSession());
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_leaf_session_locked);
+  await act(async () =>
+    response.resolve({
+      data: { ...account, revision: 8, settings: { ...account.settings, mode: 'draft' } },
+    }),
+  );
+  expect(screen.queryByText('Preference saved.')).not.toBeInTheDocument();
+  expect(screen.queryByText(account.label)).not.toBeInTheDocument();
+});
+
+test('owner change resets selection and does not reuse the previous owner account', async () => {
+  const get = accountsGet().mockResolvedValueOnce({ data: { accounts: [account], capabilities } });
+  const { rerender } = mount();
+  await screen.findByRole('combobox', { name: 'Personal account' });
+  await selectAccount();
+  expect(screen.getByRole('combobox', { name: 'Mode' })).toBeInTheDocument();
+  get.mockResolvedValue({ data: { accounts: [second], capabilities } });
+  act(() => {
+    auth.user = { ...user, id: 'connections-user-B' };
+    beginLeafSession('connections-user-B');
+  });
+  rerender(<Connections />);
+  expect(screen.queryByRole('combobox', { name: 'Mode' })).not.toBeInTheDocument();
+  expect(screen.queryByText(account.label)).not.toBeInTheDocument();
+  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
+    'Select a personal account',
+  );
+  await selectAccount(second.label);
+  expect(screen.getByRole('combobox', { name: 'Mode' })).toBeInTheDocument();
+});
+
+test('non-Leaf or unauthenticated users cannot query owner accounts', () => {
+  const get = jest.spyOn(axios, 'get');
+  auth.user = { ...user, provider: 'local' };
+  const { rerender } = mount();
+  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_leaf_session_locked);
+  auth.user = user;
+  auth.isAuthenticated = false;
+  rerender(<Connections />);
+  expect(get).not.toHaveBeenCalled();
+});
+
+test('manual Leaf refresh tracks browser online and offline events', () => {
+  const originalOnline = navigator.onLine;
+  Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+  try {
+    const view = mount(<LeafAccessStatus />);
+    const refresh = screen.getByRole('button', { name: translation.com_ui_leaf_refresh });
+    expect(refresh).toBeDisabled();
+
+    act(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+      window.dispatchEvent(new Event('online'));
+    });
+    expect(refresh).toBeEnabled();
+
+    act(() => {
+      Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+      window.dispatchEvent(new Event('offline'));
+    });
+    expect(refresh).toBeDisabled();
+    view.unmount();
+  } finally {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: originalOnline });
+  }
+});
+
+test('settings instances have unique IDs and correctly associated mode, help and time zone fields', async () => {
+  accountsGet().mockResolvedValue({ data: { accounts: [account], capabilities } });
+  const { container } = mount(
+    <>
+      <Connections />
+      <ParticipationSettings userId={user.id} account={second} reload={jest.fn()} />
+    </>,
+  );
+  await screen.findByRole('combobox', { name: 'Personal account' });
+  await selectAccount();
+  const regions = screen.getAllByRole('region', { name: 'Participation settings' });
+  expect(regions).toHaveLength(2);
+  for (const region of regions) {
+    const mode = within(region).getByRole('combobox', { name: 'Mode' });
+    const helpId = mode.getAttribute('aria-describedby');
+    expect(helpId).not.toBeNull();
+    expect(document.getElementById(helpId!)).toHaveTextContent(
+      translation.com_ui_whatsapp_mode_help,
+    );
+    expect(within(region).getByLabelText('Account time zone')).toHaveValue(
+      account.settings.timeZone,
+    );
+  }
+  const ids = Array.from(container.querySelectorAll('[id]')).map((element) => element.id);
+  expect(new Set(ids).size).toBe(ids.length);
+});
