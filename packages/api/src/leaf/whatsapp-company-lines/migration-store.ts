@@ -372,17 +372,20 @@ export async function persistLegacyWhatsAppMigrationLedgerSnapshot(
   }
   assertDecision(input.entry);
   const entry = input.entry;
+  const disposition = entry.disposition;
+  const ledgerEntryId = entry.ledgerEntryId;
   const snapshotId = createSnapshotId(input);
-  const client = await pool.connect();
-  let inserted = false;
-  let begun = false;
-  let discard: Error | boolean | undefined;
-  const verifiedIdentityEvidence =
-    entry.identityEvidenceStatus !== 'verified'
-      ? null
-      : entry.disposition === 'eligible'
-        ? verifiedEvidence(entry)
-        : entry.verifiedIdentityEvidence;
+  let verifiedIdentityEvidence: VerifiedLegacyWhatsAppBindingEvidence | null = null;
+  if (entry.identityEvidenceStatus === 'verified') {
+    if (disposition === 'eligible') {
+      verifiedIdentityEvidence = verifiedEvidence(entry);
+    } else {
+      if (!entry.verifiedIdentityEvidence) {
+        throw new WhatsAppCompanyLineError('MIGRATION_LEDGER_INVALID');
+      }
+      verifiedIdentityEvidence = entry.verifiedIdentityEvidence;
+    }
+  }
   const values = [
     snapshotId,
     entry.ledgerEntryId,
@@ -393,19 +396,23 @@ export async function persistLegacyWhatsAppMigrationLedgerSnapshot(
     entry.sourceScope.sourceId,
     JSON.stringify(entry.sourceRecordCounts),
     entry.inventoryCompleteness,
-    entry.disposition,
-    JSON.stringify(entry.disposition === 'quarantined' ? entry.quarantineReasons : []),
+    disposition,
+    JSON.stringify(disposition === 'quarantined' ? entry.quarantineReasons : []),
     entry.identityEvidenceStatus,
     entry.identityEvidenceReference ?? null,
     verifiedIdentityEvidence === null ? null : JSON.stringify(verifiedIdentityEvidence),
-    entry.disposition === 'eligible' ? entry.targetLine.lineId : null,
-    entry.disposition === 'eligible' ? entry.targetLine.identityGeneration : null,
-    entry.disposition === 'eligible' ? entry.targetLine.e164PhoneNumber : null,
-    entry.disposition === 'eligible' ? entry.bindingEvidence.sourceReference : null,
+    disposition === 'eligible' ? entry.targetLine.lineId : null,
+    disposition === 'eligible' ? entry.targetLine.identityGeneration : null,
+    disposition === 'eligible' ? entry.targetLine.e164PhoneNumber : null,
+    disposition === 'eligible' ? entry.bindingEvidence.sourceReference : null,
     input.inventoriedByUserId,
     input.observedAt,
     JSON.stringify(entry.inventoryGaps),
   ];
+  const client = await pool.connect();
+  let inserted = false;
+  let begun = false;
+  let discard: Error | boolean | undefined;
   try {
     await client.query('BEGIN');
     begun = true;
@@ -460,7 +467,7 @@ export async function persistLegacyWhatsAppMigrationLedgerSnapshot(
         throw new WhatsAppCompanyLineError('MIGRATION_LEDGER_CONFLICT');
       }
     }
-    if (entry.disposition === 'quarantined') {
+    if (disposition === 'quarantined') {
       await client.query(
         `INSERT INTO leaf_whatsapp_company.legacy_migration_quarantine (snapshot_id)
           VALUES ($1) ON CONFLICT (snapshot_id) DO NOTHING`,
@@ -471,8 +478,8 @@ export async function persistLegacyWhatsAppMigrationLedgerSnapshot(
     begun = false;
     return {
       snapshotId,
-      ledgerEntryId: entry.ledgerEntryId,
-      disposition: entry.disposition,
+      ledgerEntryId,
+      disposition,
       inserted,
     };
   } catch (error) {

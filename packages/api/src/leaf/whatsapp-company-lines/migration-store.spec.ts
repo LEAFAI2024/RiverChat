@@ -369,6 +369,32 @@ describe('company-line migration ledger persistence', () => {
     expect(values?.[19]).toBe('2026-10-11T12:00:00.000Z');
   });
 
+  it('freezes validated ledger values before awaiting a database connection', async () => {
+    const { pool, statements, released } = makePool();
+    const mutableEntry = { ...verifiedQuarantine! };
+    const delayedMutationPool: PostgresPool = {
+      connect: async () => {
+        Object.assign(mutableEntry, { verifiedIdentityEvidence: undefined });
+        return pool.connect();
+      },
+    };
+
+    const result = await persistLegacyWhatsAppMigrationLedgerSnapshot(delayedMutationPool, {
+      entry: mutableEntry,
+      inventoriedByUserId: 'admin-a',
+      observedAt: '2026-10-11T12:00:00.000Z',
+    });
+
+    expect(result.disposition).toBe('quarantined');
+    expect(statements[1]?.values?.[11]).toBe('verified');
+    expect(JSON.parse(statements[1]?.values?.[13] as string)).toEqual(
+      verifiedQuarantine?.disposition === 'quarantined'
+        ? verifiedQuarantine.verifiedIdentityEvidence
+        : undefined,
+    );
+    expect(released()).toBe(1);
+  });
+
   it('is idempotent for the same source counts and inventory timestamp', async () => {
     const { pool, statements, released } = makePool({ duplicate: true });
     const result = await persistLegacyWhatsAppMigrationLedgerSnapshot(pool, {
