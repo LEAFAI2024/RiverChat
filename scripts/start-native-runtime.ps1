@@ -171,8 +171,12 @@ function Assert-RuntimePathChain {
 function Assert-RuntimeReleaseProtection {
   param([string]$Path, [switch]$Directory, [switch]$ReadOnly)
   $fullPath = [IO.Path]::GetFullPath($Path)
-  $privateRoot = [IO.Path]::GetFullPath((Join-Path $runtimeRoot 'private')).TrimEnd('\') + '\'
-  if (-not $fullPath.StartsWith($privateRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'RUNTIME_RELEASE_PATH_INVALID' }
+  $privateRootPath = [IO.Path]::GetFullPath((Join-Path $runtimeRoot 'private')).TrimEnd('\')
+  $privateRoot = $privateRootPath + '\'
+  if (-not [StringComparer]::OrdinalIgnoreCase.Equals($fullPath, $privateRootPath) -and
+      -not $fullPath.StartsWith($privateRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'RUNTIME_RELEASE_PATH_INVALID'
+  }
   $item = Get-Item -LiteralPath $fullPath -Force
   if (($Directory -and $item -isnot [IO.DirectoryInfo]) -or (-not $Directory -and $item -isnot [IO.FileInfo])) { throw 'RUNTIME_RELEASE_PATH_INVALID' }
   if ($ReadOnly -and -not ($item.Attributes -band [IO.FileAttributes]::ReadOnly)) { throw 'RUNTIME_RELEASE_BACKUP_NOT_READONLY' }
@@ -277,6 +281,68 @@ function Assert-RuntimeProjectContainers {
     foreach ($service in $services) { if (-not $counts.ContainsKey($service)) { throw 'RUNTIME_PRIOR_SERVICE_SET_INVALID' } }
   }
   return $Records
+}
+
+function Get-RuntimeLockedComposeFiles {
+  $files = @()
+  for ($index = 0; $index -lt $script:composeArgs.Count; $index++) {
+    if ($script:composeArgs[$index] -cne '--file') { continue }
+    $index++
+    if ($index -ge $script:composeArgs.Count) { throw 'RUNTIME_COMPOSE_IDENTITY_INVALID' }
+    $files += [IO.Path]::GetFullPath([string]$script:composeArgs[$index])
+  }
+  if ($files.Count -notin @(1, 2) -or
+      -not [StringComparer]::OrdinalIgnoreCase.Equals($files[0], [IO.Path]::GetFullPath($composeFile)) -or
+      ($files.Count -eq 2 -and -not [StringComparer]::OrdinalIgnoreCase.Equals($files[1], [IO.Path]::GetFullPath($voiceComposeFile)))) {
+    throw 'RUNTIME_COMPOSE_IDENTITY_INVALID'
+  }
+  return $files
+}
+
+function Get-RuntimeContainerMountSignature {
+  param($Record)
+  return (@($Record.Mounts | ForEach-Object { "$($_.Type)|$($_.Name)|$($_.Destination)|$($_.Source)|$($_.RW)" } | Sort-Object) -join "`n")
+}
+
+function Set-RuntimePlanProperty {
+  param([object]$Plan, [string]$Name, $Value)
+  $property = $Plan.PSObject.Properties[$Name]
+  if ($null -eq $property) {
+    $Plan | Add-Member -MemberType NoteProperty -Name $Name -Value $Value
+  } else {
+    $property.Value = $Value
+  }
+}
+
+function Assert-RuntimeLockedComposeInventory {
+  param([object[]]$Inventory, [object]$Plan, [string[]]$PreservedVolumes)
+  if ($null -eq $Plan.ComposeConfigFiles -or @($Plan.ComposeConfigFiles).Count -eq 0 -or
+      $Plan.ComposeProject -cne 'riverchat' -or
+      -not [StringComparer]::OrdinalIgnoreCase.Equals([string]$Plan.ComposeWorkingDir, [IO.Path]::GetFullPath($runtimeRoot))) {
+    throw 'RUNTIME_COMPOSE_IDENTITY_INVALID'
+  }
+  foreach ($record in $Inventory) {
+    $claimsLockedFiles = Test-ComposeLabelPaths ([string]$record.ConfigFiles) $Plan.ComposeConfigFiles
+    if ($record.Project -cne 'riverchat' -and
+        (@($record.Mounts | Where-Object { $_.Type -ceq 'volume' -and $_.Name -cin $PreservedVolumes }).Count -gt 0)) {
+      throw 'RUNTIME_PRESERVED_VOLUME_IN_USE'
+    }
+    if ($record.Project -ceq 'riverchat' -or $claimsLockedFiles) {
+      if ($record.Project -cne $Plan.ComposeProject -or -not $claimsLockedFiles -or
+          -not (Test-ComposeLabelPaths ([string]$record.WorkingDir) @($Plan.ComposeWorkingDir))) {
+        throw 'RUNTIME_CONTAINER_OWNERSHIP_INVALID'
+      }
+    }
+  }
+  $projectRecords = @($Inventory | Where-Object Project -CEQ $Plan.ComposeProject)
+  $projectRecords = @(Assert-RuntimeProjectContainers $projectRecords $PreservedVolumes)
+  foreach ($record in $projectRecords) {
+    if (-not (Test-ComposeLabelPaths ([string]$record.ConfigFiles) $Plan.ComposeConfigFiles) -or
+        -not (Test-ComposeLabelPaths ([string]$record.WorkingDir) @($Plan.ComposeWorkingDir))) {
+      throw 'RUNTIME_CONTAINER_OWNERSHIP_INVALID'
+    }
+  }
+  return $projectRecords
 }
 
 function Get-RuntimeReleaseProfile {
@@ -419,21 +485,20 @@ function Restore-RuntimePriorReleaseFile {
 function Stop-RuntimeCreatedContainers {
   param([object]$Plan, [string[]]$PreservedVolumes)
   if (@($Plan.PriorIds).Count) { throw 'RUNTIME_NEW_INSTALL_PRIOR_CONTAINERS_PRESENT' }
-  if ($null -eq $Plan.InvocationContainerIds -or -not @($Plan.InvocationContainerIds).Count) { throw 'RUNTIME_ROLLBACK_INVOCATION_SNAPSHOT_MISSING' }
+  if ($null -eq $Plan.InvocationContainerIds) { throw 'RUNTIME_ROLLBACK_INVOCATION_SNAPSHOT_MISSING' }
   if ($null -eq $Plan.ComposeBaselineIds -or @($Plan.ComposeBaselineIds).Count -or
       $null -eq $Plan.InvocationCreatedContainerIds -or -not @($Plan.InvocationCreatedContainerIds).Count) {
-    throw 'RUNTIME_ROLLBACK_CREATED_CONTAINER_PROOF_MISSING'
-  }
-  $inventory = @(Get-RuntimeProjectContainers)
-  foreach ($record in $inventory) {
-    if ($record.Project -cne 'riverchat' -and @($record.Mounts | Where-Object { $_.Type -ceq 'volume' -and $_.Name -cin $PreservedVolumes }).Count) {
-      throw 'RUNTIME_PRESERVED_VOLUME_IN_USE'
+    if (@($Plan.InvocationContainerIds).Count -ne 0 -or
+        $null -eq $Plan.InvocationSnapshotVerified -or $Plan.InvocationSnapshotVerified -ne $true -or
+        $null -eq $Plan.InvocationCreatedContainerIds -or @($Plan.InvocationCreatedContainerIds).Count -ne 0) {
+      if ($null -eq $Plan.InvocationContainerIds -or -not @($Plan.InvocationContainerIds).Count) { throw 'RUNTIME_ROLLBACK_INVOCATION_SNAPSHOT_MISSING' }
+      throw 'RUNTIME_ROLLBACK_CREATED_CONTAINER_PROOF_MISSING'
     }
   }
-  $records = @($inventory | Where-Object Project -CEQ 'riverchat')
+  $inventory = @(Get-RuntimeProjectContainers)
+  $records = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $PreservedVolumes)
   Assert-RuntimeInvocationContainerSnapshot $Plan $records
   if (-not $records.Count) { return }
-  $records = @(Assert-RuntimeProjectContainers $records $PreservedVolumes)
   $createdIds = @($Plan.InvocationCreatedContainerIds | ForEach-Object { [string]$_ })
   $targets = @($records | Where-Object { $_.Id -cin $createdIds })
   if ($targets.Count -ne $createdIds.Count -or $targets.Count -ne $records.Count -or
@@ -491,7 +556,8 @@ function Assert-RuntimeInvocationContainerSnapshot {
   param([object]$Plan, [object[]]$Records)
   $expectedIds = @($Plan.InvocationContainerIds | Sort-Object)
   $actualIds = @($Records | ForEach-Object { [string]$_.Id } | Sort-Object)
-  if (-not $expectedIds.Count -or ($actualIds -join "`n") -cne ($expectedIds -join "`n")) {
+  if ((-not $expectedIds.Count -and ($null -eq $Plan.InvocationSnapshotVerified -or $Plan.InvocationSnapshotVerified -ne $true)) -or
+      ($actualIds -join "`n") -cne ($expectedIds -join "`n")) {
     throw 'RUNTIME_ROLLBACK_CONTAINER_OWNERSHIP_CHANGED'
   }
 }
@@ -501,12 +567,7 @@ function Set-RuntimeInvocationContainerSnapshot {
   if ($null -eq $script:runtimeUpdateLock) { throw 'RUNTIME_OPERATION_LOCK_REQUIRED' }
   if ($null -eq $Plan.ComposeBaselineIds) { throw 'RUNTIME_ROLLBACK_BASELINE_SNAPSHOT_MISSING' }
   $inventory = @(Get-RuntimeProjectContainers)
-  foreach ($record in $inventory) {
-    if ($record.Project -cne 'riverchat' -and @($record.Mounts | Where-Object { $_.Type -ceq 'volume' -and $_.Name -cin $PreservedVolumes }).Count) {
-      throw 'RUNTIME_PRESERVED_VOLUME_IN_USE'
-    }
-  }
-  $records = @($inventory | Where-Object Project -CEQ 'riverchat')
+  $records = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $PreservedVolumes)
   $records = @(Assert-RuntimeProjectContainers $records $PreservedVolumes -RequireFullServiceSet)
   $ids = @($records | ForEach-Object { [string]$_.Id })
   if (@($ids | Select-Object -Unique).Count -ne $ids.Count -or
@@ -526,6 +587,50 @@ function Set-RuntimeInvocationContainerSnapshot {
     throw 'RUNTIME_ROLLBACK_CREATED_CONTAINER_PROOF_MISSING'
   }
   $Plan.InvocationContainerIds = $ids
+  Set-RuntimePlanProperty $Plan 'InvocationSnapshotVerified' $true
+  Set-RuntimePlanProperty $Plan 'InvocationRecords' @($records)
+}
+
+function Set-RuntimeFailedComposeSnapshot {
+  param([object]$Plan, [string[]]$PreservedVolumes)
+  if ($null -eq $script:runtimeUpdateLock) { throw 'RUNTIME_OPERATION_LOCK_REQUIRED' }
+  if ($null -eq $Plan.ComposeBaselineIds -or $null -eq $Plan.ComposeBaselineRecords) {
+    throw 'RUNTIME_ROLLBACK_BASELINE_SNAPSHOT_MISSING'
+  }
+  $baselineIds = @($Plan.ComposeBaselineIds | ForEach-Object { [string]$_ })
+  if (@($baselineIds | Where-Object { $_ -cnotmatch '^[0-9a-f]{64}$' }).Count -or
+      @($baselineIds | Select-Object -Unique).Count -ne $baselineIds.Count -or
+      (@($Plan.ComposeBaselineRecords | ForEach-Object { [string]$_.Id } | Sort-Object) -join "`n") -cne (@($baselineIds | Sort-Object) -join "`n")) {
+    throw 'RUNTIME_ROLLBACK_BASELINE_SNAPSHOT_INVALID'
+  }
+  if ($Plan.Mode -ceq 'new-install' -and $baselineIds.Count -ne 0) { throw 'RUNTIME_STARTUP_BASELINE_CHANGED' }
+  if ($Plan.Mode -ceq 'existing-runtime' -and
+      (@($baselineIds | Sort-Object) -join "`n") -cne (@($Plan.PriorIds | ForEach-Object { [string]$_ } | Sort-Object) -join "`n")) {
+    throw 'RUNTIME_STARTUP_BASELINE_CHANGED'
+  }
+  if ($Plan.Mode -cnotin @('new-install', 'existing-runtime')) { throw 'RUNTIME_ROLLBACK_PLAN_INVALID' }
+
+  $inventory = @(Get-RuntimeProjectContainers)
+  $records = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $PreservedVolumes)
+  $baselineById = @{}
+  foreach ($baseline in $Plan.ComposeBaselineRecords) { $baselineById[[string]$baseline.Id] = $baseline }
+  foreach ($record in $records) {
+    if (-not $baselineById.ContainsKey([string]$record.Id)) { continue }
+    $baseline = $baselineById[[string]$record.Id]
+    if ($record.Created -cne $baseline.Created -or $record.Service -cne $baseline.Service -or
+        $record.Image -cne $baseline.Image -or $record.ImageRef -cne $baseline.ImageRef -or
+        (Get-RuntimeContainerMountSignature $record) -cne (Get-RuntimeContainerMountSignature $baseline)) {
+      throw 'RUNTIME_ROLLBACK_CONTAINER_OWNERSHIP_CHANGED'
+    }
+  }
+  $ids = @($records | ForEach-Object { [string]$_.Id })
+  if (@($ids | Select-Object -Unique).Count -ne $ids.Count) { throw 'RUNTIME_CONTAINER_INVENTORY_INVALID' }
+  $baselineSet = @{}
+  foreach ($id in $baselineIds) { $baselineSet[$id] = $true }
+  $Plan.InvocationContainerIds = $ids
+  $Plan.InvocationCreatedContainerIds = @($ids | Where-Object { -not $baselineSet.ContainsKey($_) })
+  Set-RuntimePlanProperty $Plan 'InvocationRecords' @($records)
+  Set-RuntimePlanProperty $Plan 'InvocationSnapshotVerified' $true
 }
 
 function Set-RuntimeInvocationContainerBaseline {
@@ -548,18 +653,22 @@ function Set-RuntimeInvocationContainerBaseline {
   # This before/after proof assumes the locked native runtime is the only supported writer.
   # Docker inspection cannot establish creator identity for direct, concurrent Compose use.
   $Plan.ComposeBaselineIds = $ids
+  Set-RuntimePlanProperty $Plan 'ComposeBaselineRecords' @($records)
+  Set-RuntimePlanProperty $Plan 'ComposeProject' 'riverchat'
+  Set-RuntimePlanProperty $Plan 'ComposeWorkingDir' ([IO.Path]::GetFullPath($runtimeRoot))
+  Set-RuntimePlanProperty $Plan 'ComposeConfigFiles' @(Get-RuntimeLockedComposeFiles)
+  Set-RuntimePlanProperty $Plan 'InvocationSnapshotVerified' $false
+  Set-RuntimePlanProperty $Plan 'InvocationRecords' @()
 }
 
 function Assert-RuntimeRollbackOwnership {
   param([object]$Plan, [string[]]$PreservedVolumes)
-  if ($null -eq $Plan.InvocationContainerIds -or -not @($Plan.InvocationContainerIds).Count) { throw 'RUNTIME_ROLLBACK_INVOCATION_SNAPSHOT_MISSING' }
-  $inventory = @(Get-RuntimeProjectContainers)
-  foreach ($record in $inventory) {
-    if ($record.Project -cne 'riverchat' -and @($record.Mounts | Where-Object { $_.Type -ceq 'volume' -and $_.Name -cin $PreservedVolumes }).Count) {
-      throw 'RUNTIME_PRESERVED_VOLUME_IN_USE'
-    }
+  if ($null -eq $Plan.InvocationContainerIds -or
+      (@($Plan.InvocationContainerIds).Count -eq 0 -and ($null -eq $Plan.InvocationSnapshotVerified -or $Plan.InvocationSnapshotVerified -ne $true))) {
+    throw 'RUNTIME_ROLLBACK_INVOCATION_SNAPSHOT_MISSING'
   }
-  $projectContainers = @($inventory | Where-Object Project -CEQ 'riverchat')
+  $inventory = @(Get-RuntimeProjectContainers)
+  $projectContainers = @(Assert-RuntimeLockedComposeInventory $inventory $Plan $PreservedVolumes)
   Assert-RuntimeInvocationContainerSnapshot $Plan $projectContainers
   $current = @(Assert-RuntimeProjectContainers $projectContainers $PreservedVolumes)
   Assert-RuntimePorts -PreservedVolumes $PreservedVolumes
@@ -655,13 +764,38 @@ function Assert-RuntimePriorComposeImages {
   }
 }
 
+function Invoke-RuntimeComposeMutation {
+  param([object]$Plan, [string[]]$PreservedVolumes, [string[]]$Arguments, [int]$TimeoutSeconds)
+  $script:composeRollbackProofVerified = $false
+  try {
+    $output = Invoke-Compose $Arguments $TimeoutSeconds
+    Set-RuntimeInvocationContainerSnapshot $Plan $PreservedVolumes
+    $script:composeRollbackProofVerified = $true
+    return $output
+  } catch {
+    $failure = $_
+    try {
+      Set-RuntimeFailedComposeSnapshot $Plan $PreservedVolumes
+      $script:composeRollbackProofVerified = $true
+    } catch {
+      $script:composeRollbackProofVerified = $false
+      throw 'RUNTIME_COMPOSE_FAILURE_INVENTORY_UNVERIFIED'
+    }
+    throw $failure
+  }
+}
+
 function Invoke-RuntimePostStartChecks {
   param($Release, [string]$PreviousApiContainer, [string]$ApiContainer, [object]$RollbackPlan)
   if (-not $ApiContainer) { throw 'RUNTIME_API_CONTAINER_ID_MISSING' }
   if ($PreviousApiContainer -cne $ApiContainer) {
     # Nginx resolves the API container name when it starts; an API replacement can leave its old IP cached.
-    [void](Invoke-Compose @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--wait', '--wait-timeout', '60', 'web') 90)
-    if ($null -ne $RollbackPlan) { Set-RuntimeInvocationContainerSnapshot $RollbackPlan $Release.volumes }
+    $arguments = @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--wait', '--wait-timeout', '60', 'web')
+    if ($null -ne $RollbackPlan) {
+      [void](Invoke-RuntimeComposeMutation $RollbackPlan $Release.volumes $arguments 90)
+    } else {
+      [void](Invoke-Compose $arguments 90)
+    }
   }
   $script:runtimePhase = 'post-start-ownership'
   Assert-RuntimePorts -PreservedVolumes $Release.volumes -RequirePublishedPorts
@@ -1530,9 +1664,10 @@ function Start-NativeRuntime {
       Set-RuntimeInvocationContainerBaseline $rollbackPlan $composeBaseline
       $rollbackPlan.InvocationContainerIds = @()
       $rollbackPlan.InvocationCreatedContainerIds = @()
+      $rollbackPlan.InvocationSnapshotVerified = $false
       $script:composeMutationAttempted = $true
-      [void](Invoke-Compose @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180') 240)
-      Set-RuntimeInvocationContainerSnapshot $rollbackPlan $release.volumes
+      $arguments = @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180')
+      [void](Invoke-RuntimeComposeMutation $rollbackPlan $release.volumes $arguments 240)
       $currentApiContainer = (Invoke-Compose @('ps', '--quiet', 'api')).Trim()
       Invoke-RuntimePostStartChecks $release $previousApiContainer $currentApiContainer $rollbackPlan
       Add-Content -LiteralPath $log -Value "$([datetime]::UtcNow.ToString('o')) RUNTIME_READY"
@@ -1543,6 +1678,10 @@ function Start-NativeRuntime {
       try { Add-Content -LiteralPath $log -Value "$([datetime]::UtcNow.ToString('o')) RUNTIME_START_FAILED" }
       catch { $failureLogWriteFailed = $true }
       if ($script:composeMutationAttempted) {
+        if (-not $script:composeRollbackProofVerified) {
+          $script:runtimePhase = 'rollback-failed'
+          throw 'RUNTIME_START_FAILED_ROLLBACK_FAILED'
+        }
         try {
           Invoke-RuntimeRollback $rollbackPlan $release
           $script:runtimePhase = $failurePhase
@@ -1569,6 +1708,10 @@ function Invoke-RuntimeStorage {
   $output = Invoke-BoundedCommand 'pwsh.exe' @('-NoProfile', '-NonInteractive', '-File', $helper, $mode) 240
   try { $result = $output | ConvertFrom-Json } catch { throw 'RUNTIME_STORAGE_RESULT_INVALID' }
   if ($result.success -ne $true -or $result.storage_permissions_verified -ne $true) { throw 'RUNTIME_STORAGE_NOT_VERIFIED' }
+  $expectedWriteAccess = -not $CheckOnly
+  if ($result.storage_write_access_verified -isnot [bool] -or $result.storage_write_access_verified -ne $expectedWriteAccess) {
+    throw 'RUNTIME_STORAGE_WRITE_ACCESS_NOT_VERIFIED'
+  }
 }
 
 try { Start-NativeRuntime } catch {

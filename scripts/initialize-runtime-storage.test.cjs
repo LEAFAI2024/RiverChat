@@ -59,8 +59,11 @@ test('symlinks, unexpected canonical paths and missing directory types are rejec
     assert.throws(() => validateShape({ ...rows()[0], ...change }), /ROOT_UNSAFE/);
   assert.throws(() => run('--force'), /MODE_INVALID/);
 });
-test('check is nonmutating; apply changes exact roots only and verifies afterward', () => {
+test('check probes writable roots and apply changes exact roots only', () => {
   const calls = [];
+  const probeEvents = [];
+  const probes = new Set();
+  let descriptor = 0;
   let uid = 1000;
   const fakeFs = {
     constants: { W_OK: 2, X_OK: 1 },
@@ -77,17 +80,52 @@ test('check is nonmutating; apply changes exact roots only and verifies afterwar
     realpathSync: (p) => p,
     chownSync: (...a) => calls.push(['chown', ...a]),
     chmodSync: (...a) => calls.push(['chmod', ...a]),
+    openSync: (p, flags, mode) => {
+      assert.equal(flags, 'wx');
+      assert.equal(mode, 0o600);
+      assert.match(p, /^\/app\/(?:data\/whatsapp-uploads|logs)\/\.riverchat-storage-probe-/);
+      if (probes.has(p)) throw Error('EEXIST');
+      probes.add(p);
+      probeEvents.push(['open', p]);
+      descriptor++;
+      return descriptor;
+    },
+    writeSync: (fd, payload) => {
+      probeEvents.push(['write', fd, payload]);
+      return payload.length;
+    },
+    fsyncSync: (fd) => probeEvents.push(['fsync', fd]),
+    closeSync: (fd) => probeEvents.push(['close', fd]),
+    unlinkSync: (p) => {
+      probeEvents.push(['unlink', p]);
+      probes.delete(p);
+    },
   };
   const m = { exports: {} };
   vm.runInNewContext(program, {
     module: m,
-    require: () => fakeFs,
+    require: (name) => (name === 'node:fs' ? fakeFs : require(name)),
     process: { argv: [], getuid: () => uid },
   });
   assert.equal(m.exports.run('--check').initialization_executed, false);
+  assert.equal(m.exports.run('--check').storage_write_access_verified, true);
   assert.equal(calls.length, 0);
+  const opened = probeEvents.filter(([operation]) => operation === 'open').map(([, p]) => p);
+  const deleted = probeEvents.filter(([operation]) => operation === 'unlink').map(([, p]) => p);
+  assert.equal(opened.length, 4);
+  assert.equal(new Set(opened).size, opened.length);
+  assert.deepEqual(deleted, opened);
+  for (const p of opened) {
+    const events = probeEvents.filter(([, value]) => value === p || value === opened.indexOf(p) + 1);
+    assert.ok(events.some(([operation]) => operation === 'write'));
+    assert.ok(events.some(([operation]) => operation === 'fsync'));
+    assert.ok(events.some(([operation]) => operation === 'close'));
+  }
+  assert.equal(probes.size, 0);
   uid = 0;
-  assert.equal(m.exports.run('--apply').storage_permissions_verified, true);
+  const applied = m.exports.run('--apply');
+  assert.equal(applied.storage_permissions_verified, true);
+  assert.equal(applied.storage_write_access_verified, false);
   assert.deepEqual(calls, [
     ['chown', '/app/data/whatsapp-uploads', 1000, 1000],
     ['chmod', '/app/data/whatsapp-uploads', 0o700],
@@ -148,28 +186,103 @@ test('nonroot check rejects an existing unwritable log file without changing it'
     accessSync: (p) => {
       if (p.endsWith('.log')) throw Error('EACCES');
     },
+    openSync: () => 1,
+    writeSync: (_fd, payload) => payload.length,
+    fsyncSync: () => {},
+    closeSync: () => {},
+    unlinkSync: () => {},
     chmodSync: () => calls.push('chmod'),
     chownSync: () => calls.push('chown'),
   };
   const m = { exports: {} };
   vm.runInNewContext(program, {
     module: m,
-    require: () => fakeFs,
+    require: (name) => (name === 'node:fs' ? fakeFs : require(name)),
     process: { argv: [], getuid: () => 1000 },
   });
   assert.throws(() => m.exports.run('--check'), /STORAGE_LOG_ENTRY_NOT_WRITABLE/);
   assert.deepEqual(calls, []);
 });
 
+test('cold readonly verification checks structure without claiming write access', () => {
+  let accessCalls = 0;
+  const fakeFs = {
+    constants: { W_OK: 2, X_OK: 1 },
+    lstatSync: () => ({
+      isDirectory: () => true,
+      isFile: () => false,
+      isSymbolicLink: () => false,
+      uid: 1000,
+      gid: 1000,
+      mode: 0o700,
+    }),
+    realpathSync: (p) => p,
+    readdirSync: () => [],
+    accessSync: () => { accessCalls++; throw Error('EROFS'); },
+    openSync: () => { accessCalls++; throw Error('EROFS'); },
+    writeSync: () => { accessCalls++; throw Error('EROFS'); },
+    fsyncSync: () => { accessCalls++; throw Error('EROFS'); },
+    closeSync: () => { accessCalls++; throw Error('EROFS'); },
+    unlinkSync: () => { accessCalls++; throw Error('EROFS'); },
+  };
+  const m = { exports: {} };
+  vm.runInNewContext(program, {
+    module: m,
+    require: (name) => (name === 'node:fs' ? fakeFs : require(name)),
+    process: { argv: [], getuid: () => 1000 },
+  });
+  const result = m.exports.run('--check-readonly');
+  assert.equal(result.storage_permissions_verified, true);
+  assert.equal(result.storage_write_access_verified, false);
+  assert.equal(accessCalls, 0);
+});
+
+test('failed write probe removes its unique file and fails verification', () => {
+  const events = [];
+  let probePath;
+  const fakeFs = {
+    constants: { W_OK: 2, X_OK: 1 },
+    lstatSync: () => ({
+      isDirectory: () => true,
+      isFile: () => false,
+      isSymbolicLink: () => false,
+      uid: 1000,
+      gid: 1000,
+      mode: 0o700,
+    }),
+    realpathSync: (p) => p,
+    readdirSync: () => [],
+    openSync: (p, flags) => {
+      assert.equal(flags, 'wx');
+      probePath = p;
+      events.push('open');
+      return 7;
+    },
+    writeSync: (_fd, payload) => { events.push('write'); return payload.length; },
+    fsyncSync: () => { events.push('fsync'); throw Error('ENOSPC'); },
+    closeSync: () => events.push('close'),
+    unlinkSync: (p) => { assert.equal(p, probePath); events.push('unlink'); },
+  };
+  const m = { exports: {} };
+  vm.runInNewContext(program, {
+    module: m,
+    require: (name) => (name === 'node:fs' ? fakeFs : require(name)),
+    process: { argv: [], getuid: () => 1000 },
+  });
+  assert.throws(() => m.exports.run('--check'), /STORAGE_UPLOAD_WRITE_PROBE_FAILED/);
+  assert.deepEqual(events, ['open', 'write', 'fsync', 'close', 'unlink']);
+});
+
 test('isolated provisioning uses only two verified mounts, immutable image and no network', () => {
   const command = `$ErrorActionPreference='Stop';$t=$null;$e=$null;$a=[Management.Automation.Language.Parser]::ParseFile('${filename.replaceAll("'", "''")}',[ref]$t,[ref]$e);foreach($f in $a.FindAll({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst]},$false)){. ([scriptblock]::Create($f.Extent.Text))};
  $script:seen=@();$storageProgram='test-only';function Invoke-StorageDocker {param($Arguments) if($Arguments[0] -ceq 'run'){$script:seen+=,@($Arguments);return '{"success":true}'};if($Arguments[0] -ceq 'ps'){return ''};throw 'UNEXPECTED_DOCKER_COMMAND'};
  $release=@{RIVERCHAT_DATA_ROOT='D:\\owned\\data\\runtime';RIVERCHAT_LOG_ROOT='D:\\owned\\logs'};$image='sha256:'+('a'*64);
- [void](Invoke-IsolatedStorage $image $release '0:0' '--apply');[void](Invoke-IsolatedStorage $image $release '1000:1000' '--check');
+ [void](Invoke-IsolatedStorage $image $release '0:0' '--apply');[void](Invoke-IsolatedStorage $image $release '1000:1000' '--check');[void](Invoke-IsolatedStorage $image $release '1000:1000' '--check-readonly');
  foreach($args in $script:seen){if($args[0] -cne 'run' -or $args -cnotcontains '--rm' -or $args -cnotcontains '--read-only' -or $args[[array]::IndexOf($args,'--network')+1] -cne 'none' -or $args[[array]::IndexOf($args,'--pull')+1] -cne 'never' -or @($args | Where-Object {$_ -ceq '--mount'}).Count -ne 2 -or $args -cnotcontains $image){throw 'UNSAFE_PROVISIONING_ARGV'}};
  $applyMounts=@($script:seen[0][([array]::IndexOf($script:seen[0],'--mount')+1)],$script:seen[0][([array]::LastIndexOf($script:seen[0],'--mount')+1)]);
  $checkMounts=@($script:seen[1][([array]::IndexOf($script:seen[1],'--mount')+1)],$script:seen[1][([array]::LastIndexOf($script:seen[1],'--mount')+1)]);
- if(@($applyMounts|Where-Object {$_ -match ',readonly(?:,|$)'}).Count -ne 0 -or @($checkMounts|Where-Object {$_ -match ',readonly(?:,|$)'}).Count -ne 2){throw 'STORAGE_CHECK_MOUNTS_NOT_READONLY'};
+ $readonlyArgs=$script:seen[2];$readonlyMounts=@($readonlyArgs[([array]::IndexOf($readonlyArgs,'--mount')+1)],$readonlyArgs[([array]::LastIndexOf($readonlyArgs,'--mount')+1)]);
+ if(@($applyMounts|Where-Object {$_ -match ',readonly(?:,|$)'}).Count -ne 0 -or @($checkMounts|Where-Object {$_ -match ',readonly(?:,|$)'}).Count -ne 0 -or @($readonlyMounts|Where-Object {$_ -match ',readonly(?:,|$)'}).Count -ne 2){throw 'STORAGE_MOUNT_ACCESS_MODE_INVALID'};
  if($script:seen[1] -ccontains '--cap-add'){throw 'NONROOT_CAPABILITIES_FORBIDDEN'};
  `;
   execFileSync(
@@ -202,7 +315,7 @@ test('release image is pinned and local source roots are validated before every 
   assert.match(checkBranch, /readonly-isolated-verification/);
   assert.match(
     checkBranch,
-    /Invoke-IsolatedStorage \$images\[0\]\.Id \$release '1000:1000' '--check'/,
+    /Invoke-IsolatedStorage \$images\[0\]\.Id \$release '1000:1000' '--check-readonly'/,
   );
   assert.doesNotMatch(checkBranch, /--apply/);
 });
@@ -210,11 +323,11 @@ test('release image is pinned and local source roots are validated before every 
 test('cold CheckOnly verifies through the isolated nonroot check, while live API uses exec', () => {
   const command = `$ErrorActionPreference='Stop';$t=$null;$e=$null;$a=[Management.Automation.Language.Parser]::ParseFile('${filename.replaceAll("'", "''")}',[ref]$t,[ref]$e);$branch=$a.Find({param($n)$n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text.Contains("readonly-live-verification")},$true);
  $ExecuteInitialize=$false;$images=@(@{Id=('sha256:'+('a'*64))});$release=@{};$storagePhase='';$script:isolated=0;$script:live=0;
- function Invoke-IsolatedStorage {param($ImageId,$Release,$User,$Mode) if($ImageId -cne $images[0].Id -or $User -cne '1000:1000' -or $Mode -cne '--check'){throw 'UNSAFE_COLD_CHECK'};$script:isolated++;return '{"success":true,"storage_permissions_verified":true}'}
- function Invoke-StorageDocker {param($Arguments) if($Arguments[0] -cne 'exec' -or $Arguments[1] -cne '--user' -or $Arguments[2] -cne '1000:1000'){throw 'UNSAFE_LIVE_CHECK'};$script:live++;return '{"success":true,"storage_permissions_verified":true}'}
- $api=$null;. ([scriptblock]::Create($branch.Extent.Text));if($script:isolated -ne 1 -or $script:live -ne 0 -or $storagePhase -cne 'readonly-isolated-verification' -or $result.success -ne $true){throw 'COLD_CHECK_FAILED'};
+ function Invoke-IsolatedStorage {param($ImageId,$Release,$User,$Mode) if($ImageId -cne $images[0].Id -or $User -cne '1000:1000' -or $Mode -cne '--check-readonly'){throw 'UNSAFE_COLD_CHECK'};$script:isolated++;return '{"success":true,"storage_permissions_verified":true,"storage_write_access_verified":false}'}
+ function Invoke-StorageDocker {param($Arguments) if($Arguments[0] -cne 'exec' -or $Arguments[1] -cne '--user' -or $Arguments[2] -cne '1000:1000' -or $Arguments[-1] -cne '--check-readonly'){throw 'UNSAFE_LIVE_CHECK'};$script:live++;return '{"success":true,"storage_permissions_verified":true,"storage_write_access_verified":false}'}
+ $api=$null;. ([scriptblock]::Create($branch.Extent.Text));if($script:isolated -ne 1 -or $script:live -ne 0 -or $storagePhase -cne 'readonly-isolated-verification' -or $result.success -ne $true -or $result.storage_write_access_verified -ne $false){throw 'COLD_CHECK_FAILED'};
  $api=@{Id=('b'*64);State=@{Running=$false}};. ([scriptblock]::Create($branch.Extent.Text));if($script:isolated -ne 2 -or $script:live -ne 0){throw 'STOPPED_API_CHECK_FAILED'};
- $api=@{Id=('b'*64);State=@{Running=$true}};. ([scriptblock]::Create($branch.Extent.Text));if($script:isolated -ne 2 -or $script:live -ne 1 -or $storagePhase -cne 'readonly-live-verification'){throw 'LIVE_CHECK_FAILED'};`;
+ $api=@{Id=('b'*64);State=@{Running=$true}};. ([scriptblock]::Create($branch.Extent.Text));if($script:isolated -ne 2 -or $script:live -ne 1 -or $storagePhase -cne 'readonly-live-verification' -or $result.storage_write_access_verified -ne $false){throw 'LIVE_CHECK_FAILED'};`;
   execFileSync(
     'pwsh.exe',
     [

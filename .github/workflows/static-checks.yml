@@ -7,6 +7,12 @@ on:
       - 'client/**'
       - 'config/**'
       - 'packages/**'
+      - 'infrastructure/runtime/**'
+      - 'scripts/**'
+      - '.dockerignore'
+      - '.gitignore'
+      - 'Dockerfile'
+      - 'start-leaf-chat.ps1'
       - 'package.json'
       - 'package-lock.json'
       - 'eslint.config.mjs'
@@ -30,6 +36,8 @@ jobs:
     name: Static checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      runtime: ${{ steps.paths.outputs.runtime }}
 
     steps:
       - name: Checkout repository
@@ -62,6 +70,30 @@ jobs:
               - 'packages/**'
               - '.github/workflows/static-checks.yml'
               - '!**.md'
+            runtime:
+              - 'infrastructure/runtime/**'
+              - 'config/*.js'
+              - 'config/*.cjs'
+              - 'config/maintenance*'
+              - 'config/company-line-user-offboarding*'
+              - 'scripts/**'
+              - '.dockerignore'
+              - '.gitignore'
+              - 'Dockerfile'
+              - 'start-leaf-chat.ps1'
+              - 'package.json'
+              - '.github/workflows/static-checks.yml'
+            leaf_api_contracts:
+              - 'api/server/**'
+              - 'api/test/**'
+              - 'api/jest.config.js'
+              - 'config/junit.cjs'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'packages/api/src/agents/steering/**'
+              - 'packages/api/src/leaf/foundation/**'
+              - 'packages/api/src/leaf/login/**'
+              - '.github/workflows/static-checks.yml'
             i18n:
               - 'api/**'
               - 'client/src/**'
@@ -274,6 +306,24 @@ jobs:
         if: always() && steps.paths.outputs.config == 'true'
         continue-on-error: true
         run: npm run test:config
+
+      - name: Run native runtime contract tests
+        if: steps.paths.outputs.runtime == 'true'
+        run: npm run test:runtime:contracts
+
+      - name: Run LEAF API server contract tests
+        id: leaf_api_contracts
+        if: always() && steps.paths.outputs.leaf_api_contracts == 'true'
+        continue-on-error: true
+        env:
+          JEST_JUNIT_OUTPUT_DIR: ${{ runner.temp }}
+          JEST_JUNIT_OUTPUT_NAME: api-server-leaf-contracts.xml
+        run: >-
+          ./node_modules/.bin/jest
+          --config api/test/jest.leaf-admission.config.cjs
+          --runInBand
+          --silent
+          --testResultsProcessor "$GITHUB_WORKSPACE/config/junit.cjs"
 
       - name: Find unused i18next keys
         id: find_unused_i18n
@@ -651,6 +701,7 @@ jobs:
           CONFIG_AUTH_OUTCOME: ${{ steps.config_auth.outcome }}
           CONFIG_ENV_OUTCOME: ${{ steps.config_env.outcome }}
           CONFIG_TESTS_OUTCOME: ${{ steps.config_tests.outcome }}
+          LEAF_API_CONTRACTS_OUTCOME: ${{ steps.leaf_api_contracts.outcome }}
           FIND_I18N_OUTCOME: ${{ steps.find_unused_i18n.outcome }}
           I18N_OUTCOME: ${{ steps.i18n.outcome }}
           INSTALL_DEPCHECK_OUTCOME: ${{ steps.install_depcheck.outcome }}
@@ -687,6 +738,7 @@ jobs:
           record_failure "Config auth preparation" "$CONFIG_AUTH_OUTCOME"
           record_failure "Config environment preparation" "$CONFIG_ENV_OUTCOME"
           record_failure "Config migration tests" "$CONFIG_TESTS_OUTCOME"
+          record_failure "LEAF API server contract tests" "$LEAF_API_CONTRACTS_OUTCOME"
           record_failure "Unused i18n scan" "$FIND_I18N_OUTCOME"
           record_failure "Unused i18n keys" "$I18N_OUTCOME"
           record_failure "depcheck installation" "$INSTALL_DEPCHECK_OUTCOME"
@@ -854,3 +906,26 @@ jobs:
             exit 1
           fi
           echo "No coverage loss and no new diagnostics versus the base config."
+
+  runtime-windows:
+    name: Runtime lifecycle (Windows)
+    needs: static-checks
+    if: always() && needs.static-checks.outputs.runtime == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 24.16.0
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.16.0'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Windows runtime lifecycle tests
+        run: npm run test:runtime:windows

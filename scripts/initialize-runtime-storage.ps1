@@ -115,7 +115,7 @@ function Invoke-IsolatedStorage {
   param([string]$ImageId, $Release, [string]$User, [string]$Mode)
   $name = 'riverchat-storage-' + [guid]::NewGuid().ToString('N')
   $capabilities = if ($User -ceq '0:0') { @('--cap-add', 'CHOWN', '--cap-add', 'FOWNER', '--cap-add', 'DAC_OVERRIDE') } else { @() }
-  $mountAccess = if ($Mode -ceq '--check') { ',readonly' } else { '' }
+  $mountAccess = if ($Mode -ceq '--check-readonly') { ',readonly' } else { '' }
   try {
     Invoke-StorageDocker (@('run', '--rm', '--pull', 'never', '--name', $name,
       '--label', 'riverchat.storage-init=owned', '--network', 'none', '--read-only',
@@ -141,6 +141,7 @@ function Invoke-IsolatedStorage {
 $storageProgram = @'
 'use strict';
 const fs=require('node:fs');
+const {randomUUID}=require('node:crypto');
 const roots=['/app/data/whatsapp-uploads','/app/logs'];
 function fail(code){throw Error(code)}
 function validateShape(meta){
@@ -153,17 +154,31 @@ function validatePermissions(rows){
  if(rows[1].uid!==1000||rows[1].gid!==1000)fail('STORAGE_LOG_OWNER_INVALID');
 }
 function inspect(){return roots.map(path=>{const s=fs.lstatSync(path);return {path,canonical:fs.realpathSync(path),directory:s.isDirectory(),symlink:s.isSymbolicLink(),uid:s.uid,gid:s.gid,mode:s.mode&0o7777}})}
-function validateWritableLogs(){
+function validateLogTree(verifyWriteAccess){
  const queue=['/app/logs'];let entries=0;
  while(queue.length){const p=queue.pop(),s=fs.lstatSync(p);
   if(++entries>10000)fail('STORAGE_LOG_INVENTORY_LIMIT');
   if(s.isSymbolicLink()||(!s.isFile()&&!s.isDirectory())||fs.realpathSync(p)!==p)fail('STORAGE_LOG_ENTRY_UNSAFE');
-  try{fs.accessSync(p,fs.constants.W_OK|(s.isDirectory()?fs.constants.X_OK:0))}catch{fail('STORAGE_LOG_ENTRY_NOT_WRITABLE')}
+  if(verifyWriteAccess)try{fs.accessSync(p,fs.constants.W_OK|(s.isDirectory()?fs.constants.X_OK:0))}catch{fail('STORAGE_LOG_ENTRY_NOT_WRITABLE')}
   if(s.isDirectory())for(const name of fs.readdirSync(p))queue.push(p+'/'+name);
  }
 }
+function verifyWritableDirectory(path, failureCode){
+ const probePath=path+'/.riverchat-storage-probe-'+randomUUID();let descriptor;let created=false;let failure=null;
+ try{
+  descriptor=fs.openSync(probePath,'wx',0o600);created=true;
+  const payload='riverchat-storage-write-probe';let offset=0;
+  while(offset<payload.length){const written=fs.writeSync(descriptor,payload.slice(offset));if(written<=0)fail(failureCode);offset+=written}
+  fs.fsyncSync(descriptor);
+ }catch{failure=Error(failureCode)}
+ finally{
+  if(descriptor!==undefined)try{fs.closeSync(descriptor)}catch{failure=Error('STORAGE_WRITE_PROBE_CLEANUP_FAILED')}
+  if(created)try{fs.unlinkSync(probePath)}catch{failure=Error('STORAGE_WRITE_PROBE_CLEANUP_FAILED')}
+ }
+ if(failure)throw failure;
+}
 function run(mode){
- if(!['--check','--apply'].includes(mode))fail('STORAGE_MODE_INVALID');
+ if(!['--check','--check-readonly','--apply'].includes(mode))fail('STORAGE_MODE_INVALID');
  const before=inspect();for(const row of before)validateShape(row);
  // Refuse symlink ancestors, including a substituted /app/data or /app.
  for(const path of ['/app','/app/data']){const s=fs.lstatSync(path);if(!s.isDirectory()||s.isSymbolicLink()||fs.realpathSync(path)!==path)fail('STORAGE_PARENT_UNSAFE')}
@@ -173,14 +188,17 @@ function run(mode){
   fs.chownSync(roots[1],1000,1000);
  }
  validatePermissions(inspect());
- if(mode==='--check'){
+ if(mode==='--check'||mode==='--check-readonly'){
   if(process.getuid()!==1000)fail('STORAGE_NONROOT_VERIFICATION_REQUIRED');
-  try{fs.accessSync(roots[0],fs.constants.W_OK|fs.constants.X_OK)}catch{fail('STORAGE_UPLOAD_NOT_WRITABLE')}
-  validateWritableLogs();
+  if(mode==='--check'){
+   verifyWritableDirectory(roots[0],'STORAGE_UPLOAD_WRITE_PROBE_FAILED');
+   validateLogTree(true);
+   verifyWritableDirectory(roots[1],'STORAGE_LOG_WRITE_PROBE_FAILED');
+  }else validateLogTree(false);
  }
- return {success:true,storage_permissions_verified:true,initialization_executed:mode==='--apply',recursive_changes:false};
+ return {success:true,storage_permissions_verified:true,storage_write_access_verified:mode==='--check',initialization_executed:mode==='--apply',recursive_changes:false};
 }
-module.exports={validateShape,validatePermissions,validateWritableLogs,run};
+module.exports={validateShape,validatePermissions,validateLogTree,verifyWritableDirectory,run};
 if(process.argv[1]==='--storage-run'){
  try{console.log(JSON.stringify(run(process.argv[2])))}
  catch(error){console.log(JSON.stringify({success:false,error_code:/^STORAGE_[A-Z_]+$/.test(error.message)?error.message:'STORAGE_INSPECTION_OR_INITIALIZATION_FAILED',manual_review_required:true}));process.exitCode=1}
@@ -217,13 +235,17 @@ try {
   } else {
     $storagePhase = 'readonly-live-verification'
     if ($null -ne $api -and $api.State.Running) {
-      $result = Invoke-StorageDocker @('exec', '--user', '1000:1000', $api.Id, 'node', '-e', $storageProgram, '--', '--storage-run', '--check') | ConvertFrom-Json
+      $result = Invoke-StorageDocker @('exec', '--user', '1000:1000', $api.Id, 'node', '-e', $storageProgram, '--', '--storage-run', '--check-readonly') | ConvertFrom-Json
     } else {
       $storagePhase = 'readonly-isolated-verification'
-      $result = Invoke-IsolatedStorage $images[0].Id $release '1000:1000' '--check' | ConvertFrom-Json
+      $result = Invoke-IsolatedStorage $images[0].Id $release '1000:1000' '--check-readonly' | ConvertFrom-Json
     }
   }
-  if ($result.success -ne $true -or $result.storage_permissions_verified -ne $true) { throw 'STORAGE_VERIFICATION_FAILED' }
+  $expectedWriteAccess = [bool]$ExecuteInitialize
+  if ($result.success -ne $true -or $result.storage_permissions_verified -ne $true -or
+      $result.storage_write_access_verified -isnot [bool] -or $result.storage_write_access_verified -ne $expectedWriteAccess) {
+    throw 'STORAGE_VERIFICATION_FAILED'
+  }
   $result | ConvertTo-Json -Compress
 } catch {
   $code = if ($_.Exception.Message -cmatch '^STORAGE_[A-Z_]+$') { $_.Exception.Message } else { 'STORAGE_INITIALIZATION_FAILED' }

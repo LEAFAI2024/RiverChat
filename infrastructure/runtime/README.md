@@ -223,8 +223,12 @@ The helper's `-CheckOnly` performs read-only preflight, quiet Compose validation
 local image/existing external-volume checks and running-container/port ownership
 checks. For storage, it checks inside the running API when available; after a cold
 stop it uses a short-lived nonroot, network-disabled container from the pinned
-API image to inspect the same mounted directories without applying ownership
-changes. The isolated check container is removed before the command returns.
+API image to inspect the same mounted directories through read-only mounts without
+applying ownership changes. Cold read-only verification checks path, owner and
+mode metadata and safe log-tree structure; it explicitly does not claim effective
+write access. Normal startup verifies effective nonroot write access through the
+read-write mounts after initializing only the approved directory roots. The
+isolated check container is removed before the command returns.
 It refuses foreign or duplicate database-volume mounts. Normal startup
 uses `up --no-build --pull never --wait`, then checks the frontend/API pair and
 administration `/health` before reporting ready. Logs use the configured formal

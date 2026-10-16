@@ -7,6 +7,23 @@ const { readFileSync } = require('node:fs');
 
 const helper = join(__dirname, 'start-native-runtime.ps1');
 
+test('runtime release protection accepts the private directory root and still rejects sibling paths', () => {
+  run(`
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('riverchat-private-root-test-'+[guid]::NewGuid().ToString('N'))
+$private=Join-Path $fixture 'private';$outside=Join-Path $fixture 'private-sibling'
+[void][IO.Directory]::CreateDirectory($private);[void][IO.Directory]::CreateDirectory($outside)
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl=[Security.AccessControl.DirectorySecurity]::new();$acl.SetOwner($sid);$acl.SetAccessRuleProtection($true,$false)
+$rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
+[void]$acl.AddAccessRule($rule);[IO.FileSystemAclExtensions]::SetAccessControl((Get-Item -LiteralPath $private),$acl)
+$script:runtimeRoot=$fixture
+try{
+  Assert-RuntimeReleaseProtection $private -Directory
+  try{Assert-RuntimeReleaseProtection $outside -Directory;throw 'PRIVATE_SIBLING_PATH_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_RELEASE_PATH_INVALID'){throw}}
+}finally{Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction Stop}
+`);
+});
+
 test('Windows runtime preflight rejects every reparse-point component', () => {
   run(`
 $tempRoot=Join-Path ([IO.Path]::GetTempPath()) ('riverchat-path-test-'+[guid]::NewGuid().ToString('N'))
@@ -123,10 +140,15 @@ test('storage initialization budget remains bounded and preserves result verific
       'if ($result.success -ne $true -or $result.storage_permissions_verified -ne $true)',
     ),
   );
+  assert.ok(source.includes('$result.storage_write_access_verified -isnot [bool]'));
 });
 const restoreDockerWait = `
 $waitFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Wait-RuntimeDocker'},$false)
 . ([scriptblock]::Create($waitFunction.Extent.Text))
+`;
+const restoreRuntimeStorage = `
+$storageFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-RuntimeStorage'},$false)
+. ([scriptblock]::Create($storageFunction.Extent.Text))
 `;
 function run(body) {
   const script = `
@@ -136,7 +158,7 @@ $ast=[Management.Automation.Language.Parser]::ParseFile('${helper.replaceAll("'"
 if ($errors.Count) { throw 'PARSE_FAILED' }
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$false)) { Invoke-Expression $fn.Extent.Text }
 $CheckOnly=$false; $Stop=$false; $InstallStartupTask=$false; $FromStartupTask=$false
-$repoRoot='${join(__dirname, '..').replaceAll("'", "''")}'; $runtimeRoot=Join-Path $repoRoot 'infrastructure/runtime'; $composeFile=Join-Path $runtimeRoot 'compose.yaml'; $voiceComposeFile=Join-Path $runtimeRoot 'voice-compose.yaml'; $releaseFile=Join-Path $runtimeRoot 'private/release.env'; $apiFile=Join-Path $runtimeRoot 'private/api.env'
+$repoRoot='${join(__dirname, '..').replaceAll("'", "''")}'; $runtimeRoot=Join-Path $repoRoot 'infrastructure/runtime'; $composeFile=Join-Path $runtimeRoot 'compose.yaml'; $voiceComposeFile=Join-Path $runtimeRoot 'voice-compose.yaml'; $releaseFile=Join-Path $runtimeRoot 'private/release.env'; $apiFile=Join-Path $runtimeRoot 'private/api.env';$script:composeArgs=@('compose','--project-name','riverchat','--project-directory',$runtimeRoot,'--env-file',$releaseFile,'--file',$composeFile)
 function Invoke-RuntimeStorage { param([switch]$CheckOnly) }
 function Wait-RuntimeDocker { }
 function Stop-CooperativeNativeRuntime { }
@@ -157,6 +179,25 @@ exit 0
   assert.equal(result.status, 0, result.stderr + result.stdout);
   return result.stdout;
 }
+
+test('runtime storage wrapper requires Boolean write verification with exact mode semantics', () => {
+  run(`
+$script:response='{"success":true,"storage_permissions_verified":true,"storage_write_access_verified":false}'
+function Invoke-BoundedCommand { return $script:response }
+${restoreRuntimeStorage}
+Invoke-RuntimeStorage -CheckOnly
+$script:response='{"success":true,"storage_permissions_verified":true,"storage_write_access_verified":true}'
+try{Invoke-RuntimeStorage -CheckOnly;throw 'CHECK_ONLY_WRITE_CLAIM_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STORAGE_WRITE_ACCESS_NOT_VERIFIED'){throw}}
+$script:response='{"success":true,"storage_permissions_verified":true,"storage_write_access_verified":"false"}'
+try{Invoke-RuntimeStorage -CheckOnly;throw 'STRING_BOOLEAN_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STORAGE_WRITE_ACCESS_NOT_VERIFIED'){throw}}
+$script:response='{"success":true,"storage_permissions_verified":true,"storage_write_access_verified":true}'
+Invoke-RuntimeStorage
+$script:response='{"success":true,"storage_permissions_verified":true,"storage_write_access_verified":false}'
+try{Invoke-RuntimeStorage;throw 'NORMAL_WRITE_CHECK_MISSING'}catch{if($_.Exception.Message -cne 'RUNTIME_STORAGE_WRITE_ACCESS_NOT_VERIFIED'){throw}}
+$script:response='{"success":true,"storage_permissions_verified":true,"storage_write_access_verified":"true"}'
+try{Invoke-RuntimeStorage;throw 'STRING_BOOLEAN_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STORAGE_WRITE_ACCESS_NOT_VERIFIED'){throw}}
+`);
+});
 
 test('Docker readiness retries failed probes, then returns on daemon readiness', () => {
   run(
@@ -653,11 +694,15 @@ function Record-RuntimeHostCapacity { }
 function Test-Path { return $true }
 function Set-RuntimeInvocationContainerSnapshot { param($Plan,$PreservedVolumes) $Plan.InvocationContainerIds=@(('a'*64));$Plan.InvocationCreatedContainerIds=@(('a'*64)) }
 function Assert-RuntimePorts { param($PreservedVolumes,[switch]$RequirePublishedPorts) if(-not $RequirePublishedPorts){throw 'POST_START_OWNERSHIP_CHECK_MISSING'};if('${failure}' -eq 'ownership'){throw 'PORT_OWNERSHIP_FAILED'} }
+function Get-RuntimeProjectContainers { return $script:inventory }
+function Assert-RuntimeProjectContainers { param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet) return $Records }
 function Invoke-Compose {
   param($Arguments,$TimeoutSeconds)
   if ($Arguments[0] -ceq 'ps' -and ($Arguments -join ',') -ceq 'ps,--quiet,api') { return 'api-container' }
   if (($Arguments -join ',') -cne 'up,--detach,--no-build,--pull,never,--wait,--wait-timeout,180' -or $TimeoutSeconds -ne 240) { throw 'UNSAFE_START' }
   if ('${failure}' -eq 'compose') { throw 'COMPOSE_FAILED' }
+  $script:inventory=@();$services=@('api','web','admin-panel','mongodb','leaf-postgres');$index=0
+  foreach($service in $services){$index++;$char=[string][char]([int][char]'a'+$index-1);$id=$char*64;$script:inventory+=,[pscustomobject]@{Id=$id;Created='2026-10-17T00:00:00Z';StartedAt='2026-10-17T00:01:00Z';Image=('sha256:'+$id);ImageRef=($service+':fixture');Running=$true;Status='running';Project='riverchat';Service=$service;ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}}
 }
 function Invoke-BoundedCommand {
   param($Executable,$Arguments)
@@ -716,7 +761,7 @@ function Invoke-CooperativeDockerCommand {
   $target=$script:state[$Arguments[6]];if(-not $target){throw 'UNKNOWN_ROLLBACK_ID'}
   $script:stops+=,$target.Service;$target.Running=$false;$target.Status='exited';$target.ExitCode=0;$target.OOMKilled=$false
 }
-$plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($script:inventory | Where-Object Project -CEQ 'riverchat' | ForEach-Object Id);InvocationCreatedContainerIds=@($script:inventory | Where-Object Project -CEQ 'riverchat' | ForEach-Object Id)}
+$plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($script:inventory | Where-Object Project -CEQ 'riverchat' | ForEach-Object Id);InvocationCreatedContainerIds=@($script:inventory | Where-Object Project -CEQ 'riverchat' | ForEach-Object Id);InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 Stop-RuntimeCreatedContainers $plan @('mongo','config','postgres')
 if(($script:stops -join ',') -cne 'web,admin-panel,api,mongodb,leaf-postgres' -or $script:completed -ne 1){throw 'ROLLBACK_ORDER_OR_COMPLETION_INVALID'}
 if($script:state[('f'*64)].Running -ne $true){throw 'FOREIGN_CONTAINER_STOPPED'}
@@ -747,7 +792,7 @@ function Invoke-CooperativeDockerCommand {
   $script:stops++
   $record.Running=$false;$record.Status='exited';$record.ExitCode=0;$record.OOMKilled=$false
 }
-$plan=[pscustomobject]@{Mode='new-install';PriorIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($id);InvocationCreatedContainerIds=@($id)}
+$plan=[pscustomobject]@{Mode='new-install';PriorIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($id);InvocationCreatedContainerIds=@($id);InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 try{Stop-RuntimeCreatedContainers $plan @();throw 'RESTARTED_CONTAINER_RECEIPT_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'){throw}}
 if($script:inventoryCalls -ne 3 -or $script:stops -ne 1 -or $script:completed -ne 0){throw 'RESTARTED_CONTAINER_RECEIPT_STATE_INVALID'}
 if(-not $record.Running -or $record.Status -cne 'running'){throw 'RESTART_INJECTION_DID_NOT_OCCUR'}
@@ -762,7 +807,7 @@ for (const failure of [
     run(`
 $script:completed=0;$script:stops=0
 $id='a'*64
-$record=[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:01:00Z';Image='sha256:'+'a'*64;ImageRef='api:fixture';Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Project='riverchat';Service='api';Mounts=@()}
+$record=[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:01:00Z';Image='sha256:'+'a'*64;ImageRef='api:fixture';Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
 $script:inventory=@($record);$script:state=@{$id=$record}
 function Get-RuntimeProjectContainers { return $script:inventory }
 function Assert-RuntimeProjectContainers { param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet) return $Records }
@@ -777,7 +822,7 @@ function Invoke-CooperativeDockerCommand {
   $script:stops++
   $target=$script:state[$Arguments[6]];$target.Running=$false;$target.Status='exited';$target.ExitCode=${failure.exitCode};$target.OOMKilled=${failure.oomKilled ? '$true' : '$false'}
 }
-$plan=[pscustomobject]@{Mode='new-install';PriorIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($id);InvocationCreatedContainerIds=@($id)}
+$plan=[pscustomobject]@{Mode='new-install';PriorIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($id);InvocationCreatedContainerIds=@($id);InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 try{Stop-RuntimeCreatedContainers $plan @();throw 'FAILED_STOP_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'){throw}}
 if($script:stops -ne 1 -or $script:completed -ne 0){throw 'FAILED_STOP_COMPLETION_RECEIPT_WRITTEN'}
 `);
@@ -802,14 +847,14 @@ $script:runtimeUpdateLock=[pscustomobject]@{test=$true};$script:inventory=@()
 $services=@('web','admin-panel','api','mongodb','leaf-postgres');$baselineIds=@()
 for($i=0;$i -lt $services.Count;$i++){
   $id=([string]([char]([int][char]'a'+$i)))*64;$baselineIds+=,$id
-  $script:inventory+=,[pscustomobject]@{Id=$id;Project='riverchat';Service=$services[$i];Mounts=@()}
+  $script:inventory+=,[pscustomobject]@{Id=$id;Project='riverchat';Service=$services[$i];Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:00:00Z';Image='sha256:'+([string]([char]([int][char]'a'+$i)))*64;ImageRef=($services[$i]+':fixture');ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
 }
 $plan=[pscustomobject]@{Mode='existing-runtime';PriorIds=$baselineIds;ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()}
 Set-RuntimeInvocationContainerBaseline $plan $script:inventory
 $script:inventory=@($script:inventory[0])
 for($i=1;$i -lt $services.Count;$i++){
   $id=([string]([char]([int][char]'5'+$i)))*64
-  $script:inventory+=,[pscustomobject]@{Id=$id;Project='riverchat';Service=$services[$i];Mounts=@()}
+  $script:inventory+=,[pscustomobject]@{Id=$id;Project='riverchat';Service=$services[$i];Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:00:00Z';Image='sha256:'+([string]([char]([int][char]'a'+$i)))*64;ImageRef=($services[$i]+':fixture');ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
 }
 function Get-RuntimeProjectContainers { return $script:inventory }
 function Assert-RuntimeProjectContainers { param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet) return $Records }
@@ -841,7 +886,7 @@ function Invoke-Compose {
   $services=@('web','admin-panel','api','mongodb','leaf-postgres')
   for($i=0;$i -lt $services.Count;$i++){
     $id=([string]([char]([int][char]'a'+$i)))*64
-    $script:inventory+=,[pscustomobject]@{Id=$id;Project='riverchat';Service=$services[$i];Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:01:00Z';Image='sha256:'+$id;ImageRef=($services[$i]+':fixture');Running=$true;Status='running';Mounts=@()}
+    $script:inventory+=,[pscustomobject]@{Id=$id;Project='riverchat';Service=$services[$i];Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:01:00Z';Image='sha256:'+$id;ImageRef=($services[$i]+':fixture');Running=$true;Status='running';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
   }
   return ''
 }
@@ -854,6 +899,116 @@ if(($script:events -join ',') -cne 'lock,baseline,compose-up,unlock'){throw 'LOC
 if($script:plan.InvocationCreatedContainerIds.Count -ne 5 -or $script:plan.InvocationContainerIds.Count -ne 5){throw 'COMPOSE_CREATED_ID_DELTA_MISSING'}
 `);
   assert.match(output, /RUNTIME_READY/);
+});
+
+test('failed Compose up snapshots partial creation before invoking rollback', () => {
+  run(`
+$script:events=@();$script:inventory=@();$script:baselineCalls=0;$script:plan=$null
+function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{held=$true};$script:events+='lock' }
+function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null;$script:events+='unlock' }
+function Test-RuntimePrerequisites { $script:voiceProxyRequired=$false;@{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
+function New-RuntimeRollbackPlan { param($Release) $script:plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()};return $script:plan }
+function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) $script:baselineCalls++;$script:events+='baseline';return @() }
+function Get-RuntimeProjectContainers { $script:events+='inventory';return $script:inventory }
+function Record-RuntimeHostCapacity { }
+function Invoke-RuntimeStorage { }
+function Test-Path { return $true }
+function Invoke-Compose {
+  param($Arguments,$TimeoutSeconds)
+  if($Arguments[0] -ceq 'ps'){$script:events+='compose-ps';return ''}
+  if($Arguments[0] -ceq 'up'){
+    $script:events+='compose-up'
+    foreach($service in @('api','web')){
+      $char=if($service -ceq 'api'){'a'}else{'b'}
+      $script:inventory+=,[pscustomobject]@{Id=($char*64);Created='2026-10-17T00:00:00Z';StartedAt='2026-10-17T00:01:00Z';Image=('sha256:'+($char*64));ImageRef=($service+':fixture');Running=$true;Status='running';Project='riverchat';Service=$service;ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
+    }
+    throw 'RUNTIME_COMMAND_TIMEOUT'
+  }
+  throw 'UNEXPECTED_COMPOSE_COMMAND'
+}
+function Invoke-RuntimeRollback {
+  param($Plan,$Release)
+  if($Plan.InvocationSnapshotVerified -ne $true -or $Plan.InvocationContainerIds.Count -ne 2 -or $Plan.InvocationCreatedContainerIds.Count -ne 2){throw 'ROLLBACK_WITHOUT_PARTIAL_INVENTORY_PROOF'}
+  $script:events+='rollback'
+}
+function Add-Content { }
+try{Start-NativeRuntime;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_START_FAILED'){throw}}
+if(($script:events -join ',') -cne 'lock,baseline,compose-ps,baseline,compose-up,inventory,rollback,unlock'){throw ('ROLLBACK_ORDER_INVALID:'+$script:events -join ',')}
+`);
+});
+
+test('failed Compose up snapshots a partial recreation as a new invocation container', () => {
+  run(`
+$script:runtimeUpdateLock=[pscustomobject]@{held=$true};$script:inventory=@();$baseline=@();$baselineIds=@()
+$services=@('api','web','admin-panel','mongodb','leaf-postgres')
+for($i=0;$i -lt $services.Count;$i++){
+  $char=[string][char]([int][char]'a'+$i);$id=$char*64;$baselineIds+=,$id
+  $baseline+=,[pscustomobject]@{Id=$id;Created='2026-10-16T00:00:00Z';Image=('sha256:'+$id);ImageRef=($services[$i]+':prior');Project='riverchat';Service=$services[$i];ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
+}
+$plan=[pscustomobject]@{Mode='existing-runtime';PriorIds=$baselineIds;ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()}
+Set-RuntimeInvocationContainerBaseline $plan $baseline
+$script:inventory=@($baseline | Where-Object { $_.Service -cne 'api' })
+$replacementId='f'*64
+$script:inventory+=,[pscustomobject]@{Id=$replacementId;Created='2026-10-17T00:00:00Z';Image=('sha256:'+$replacementId);ImageRef='api:updated';Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
+function Get-RuntimeProjectContainers { return $script:inventory }
+function Assert-RuntimeProjectContainers { param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet) return $Records }
+Set-RuntimeFailedComposeSnapshot $plan @()
+if($plan.InvocationSnapshotVerified -ne $true -or $plan.InvocationContainerIds.Count -ne 5 -or $plan.InvocationCreatedContainerIds.Count -ne 1 -or $plan.InvocationCreatedContainerIds[0] -cne $replacementId){throw 'PARTIAL_RECREATION_INVENTORY_NOT_PROVEN'}
+if($plan.InvocationContainerIds -contains $baselineIds[0] -or $plan.InvocationContainerIds -notcontains $replacementId){throw 'REPLACED_BASELINE_IDENTITY_NOT_CAPTURED'}
+`);
+});
+
+test('startup rollback never invokes Compose down or volume removal', () => {
+  const source = readFileSync(helper, 'utf8');
+  assert.doesNotMatch(source, /Invoke-Compose\s+@\([^)]*'down'/i);
+  assert.doesNotMatch(
+    source,
+    /Invoke-BoundedCommand\s+'docker\.exe'\s+@\('volume',\s*'(?:rm|prune)'/i,
+  );
+});
+
+test('failed Compose up with zero containers permits only a verified no-op rollback', () => {
+  run(`
+$script:inventory=@();$script:plan=$null
+function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{held=$true} }
+function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null }
+function Test-RuntimePrerequisites { $script:voiceProxyRequired=$false;@{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
+function New-RuntimeRollbackPlan { param($Release) $script:plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()};return $script:plan }
+function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) return @() }
+function Get-RuntimeProjectContainers { return $script:inventory }
+function Record-RuntimeHostCapacity { }
+function Invoke-RuntimeStorage { }
+function Test-Path { return $true }
+function Invoke-Compose { param($Arguments,$TimeoutSeconds) if($Arguments[0] -ceq 'ps'){return ''};if($Arguments[0] -ceq 'up'){throw 'RUNTIME_COMMAND_FAILED'};throw 'UNEXPECTED_COMPOSE_COMMAND' }
+function Invoke-RuntimeRollback { param($Plan,$Release) if($Plan.InvocationSnapshotVerified -ne $true -or $Plan.InvocationContainerIds.Count -ne 0 -or $Plan.InvocationCreatedContainerIds.Count -ne 0){throw 'UNVERIFIED_EMPTY_SNAPSHOT_ACCEPTED'} }
+function Add-Content { }
+try{Start-NativeRuntime;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_START_FAILED'){throw}}
+`);
+});
+
+test('failed Compose inventory ownership mismatch blocks rollback', () => {
+  run(`
+$script:inventory=@();$script:rollbackCalls=0;$script:plan=$null
+function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{held=$true} }
+function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null }
+function Test-RuntimePrerequisites { $script:voiceProxyRequired=$false;@{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
+function New-RuntimeRollbackPlan { param($Release) $script:plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()};return $script:plan }
+function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) return @() }
+function Get-RuntimeProjectContainers { return $script:inventory }
+function Record-RuntimeHostCapacity { }
+function Invoke-RuntimeStorage { }
+function Test-Path { return $true }
+function Invoke-Compose {
+  param($Arguments,$TimeoutSeconds)
+  if($Arguments[0] -ceq 'ps'){return ''}
+  if($Arguments[0] -ceq 'up'){$script:inventory=@();$script:inventory+=,[pscustomobject]@{Id=('a'*64);Created='2026-10-17T00:00:00Z';StartedAt='2026-10-17T00:01:00Z';Image=('sha256:'+('a'*64));ImageRef='api:fixture';Running=$true;Status='running';Project='riverchat';Service='api';ConfigFiles=(Join-Path $runtimeRoot 'foreign-compose.yaml');WorkingDir=$runtimeRoot;Mounts=@()};throw 'RUNTIME_COMMAND_FAILED'}
+  throw 'UNEXPECTED_COMPOSE_COMMAND'
+}
+function Invoke-RuntimeRollback { $script:rollbackCalls++ }
+function Add-Content { }
+try{Start-NativeRuntime;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_START_FAILED_ROLLBACK_FAILED'){throw}}
+if($script:rollbackCalls -ne 0 -or $script:plan.InvocationSnapshotVerified -eq $true){throw 'AMBIGUOUS_INVENTORY_REACHED_ROLLBACK'}
+`);
 });
 
 test('new-install rollback refuses a same-project container created after the exact ID snapshot', () => {
@@ -874,7 +1029,7 @@ function Assert-CooperativeStopOwnership { }
 function Get-CooperativeStopRecords { param($Ids) return @($Ids | ForEach-Object { $script:state[$_] }) }
 function Invoke-CooperativeDockerCommand { param($Arguments,$ObservationSeconds) if($Arguments[1] -ceq 'stop'){$script:stops+=$Arguments[6]};throw 'STOP_MUST_NOT_BE_REACHED' }
 $snapshot=@($script:inventory | Where-Object Project -CEQ 'riverchat' | ForEach-Object Id)
-$plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=@();InvocationContainerIds=$snapshot;InvocationCreatedContainerIds=$snapshot}
+$plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=@();InvocationContainerIds=$snapshot;InvocationCreatedContainerIds=$snapshot;InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 $externalId='9'*64
 $external=[pscustomobject]@{Id=$externalId;Created=$script:created;StartedAt=$script:created;Image='sha256:'+'9'*64;ImageRef='fixture:external';Running=$true;Status='running';Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
 $script:inventory+=,$external;$script:state[$externalId]=$external
@@ -894,12 +1049,13 @@ foreach($item in @(@('web','a'),@('admin-panel','b'),@('api','c'),@('mongodb','d
   $script:inventory+=,[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T01:00:00Z';Image='sha256:'+$item[1]*64;ImageRef=$service+':fixture';Running=$true;Status='running';Project='riverchat';Service=$service;ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
 }
 function Get-RuntimeProjectContainers { return $script:inventory }
+function Assert-RuntimeProjectContainers { param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet) return $Records }
 function Assert-RuntimePorts { $script:portChecks++ }
 $prior=@($script:inventory | ForEach-Object { [pscustomobject]@{Id=$_.Id;Service=$_.Service;Image=$_.Image;ImageRef=$_.ImageRef;Created=$_.Created;StartedAt=$_.StartedAt;Running=$_.Running;Status=$_.Status;Mounts=@()} })
 $snapshot=@($script:inventory | ForEach-Object Id)
 $external=[pscustomobject]@{Id=('9'*64);Created='2026-10-15T02:00:00Z';StartedAt='2026-10-15T02:01:00Z';Image='sha256:'+('9'*64);ImageRef='api:external';Running=$true;Status='running';Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
 $script:inventory+=,$external
-$plan=[pscustomobject]@{InvocationContainerIds=$snapshot;PriorIds=@($prior | ForEach-Object Id);PriorContainers=$prior;PreservedVolumes=@()}
+$plan=[pscustomobject]@{Mode='existing-runtime';InvocationContainerIds=$snapshot;PriorIds=@($prior | ForEach-Object Id);PriorContainers=$prior;PreservedVolumes=@();InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 try{Assert-RuntimeRollbackOwnership $plan @();throw 'PARALLEL_CONTAINER_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_ROLLBACK_CONTAINER_OWNERSHIP_CHANGED'){throw}}
 if($script:portChecks -ne 0){throw 'ROLLBACK_ADVANCED_AFTER_SNAPSHOT_MISMATCH'}
 `);
@@ -917,7 +1073,7 @@ foreach($item in @(@('web','a'),@('admin-panel','b'),@('api','c'),@('mongodb','d
 }
 $snapshot=@($script:prior | ForEach-Object Id)
 $script:inventory+=,[pscustomobject]@{Id=('9'*64);Created='2026-10-15T02:00:00Z';StartedAt='2026-10-15T02:01:00Z';Image='sha256:'+('9'*64);ImageRef='api:external';Running=$true;Status='running';Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
-$plan=[pscustomobject]@{Mode='existing-runtime';InvocationContainerIds=$snapshot;PriorIds=$snapshot;PriorContainers=$script:prior;PreservedVolumes=@()}
+$plan=[pscustomobject]@{Mode='existing-runtime';InvocationContainerIds=$snapshot;PriorIds=$snapshot;PriorContainers=$script:prior;PreservedVolumes=@();InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 function Get-RuntimeProjectContainers { return $script:inventory }
 function Assert-RuntimeRollbackOwnership { param($Plan,$PreservedVolumes) return $script:prior }
 function Assert-RuntimePriorImages { }
