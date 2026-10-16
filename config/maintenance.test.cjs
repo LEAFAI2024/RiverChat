@@ -29,6 +29,11 @@ function fixtures({ voiceOverlay = false } = {}) {
     Image: pin,
     State: { Running: true, Health: { Status: 'healthy' } },
     Config: {
+      Image: {
+        api: pin,
+        mongodb: 'mongo:8.0.20',
+        'leaf-postgres': 'postgres:17-alpine',
+      }[service],
       Labels: {
         'com.docker.compose.project': 'riverchat',
         'com.docker.compose.service': service,
@@ -179,6 +184,30 @@ for (const [name, mutate] of [
     'unhealthy API',
     ([a]) => {
       a.State.Health.Status = 'unhealthy';
+    },
+  ],
+  [
+    'wrong MongoDB image',
+    ([, mongo]) => {
+      mongo.Config.Image = 'mongo:latest';
+    },
+  ],
+  [
+    'unhealthy MongoDB',
+    ([, mongo]) => {
+      mongo.State.Health.Status = 'starting';
+    },
+  ],
+  [
+    'wrong PostgreSQL image',
+    ([, , postgres]) => {
+      postgres.Config.Image = 'postgres:latest';
+    },
+  ],
+  [
+    'unhealthy PostgreSQL',
+    ([, , postgres]) => {
+      postgres.State.Health.Status = 'unhealthy';
     },
   ],
   [
