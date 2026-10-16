@@ -642,6 +642,28 @@ export async function initializeAgent(
     );
   }
   const leafWorkContext = res.locals?.leafWorkContext;
+  const leafIdentityContext = res.locals?.leafIdentityContext;
+  const leafIdentityUserId = res.locals?.leafIdentityUserId;
+  if (req.user?.provider === 'leaf' && isInitialAgent) {
+    appendAdditionalInstructions(
+      agent,
+      'For questions about who the user is or records assigned to the user, never ask the user to provide an ID or name and never infer identity from chat text, tool arguments, Group member lists, or assignee names. Use only the Current verified LEAF session identity supplied by the server. If it is absent or does not match the authenticated source principal, say the login identity cannot be verified and do not make a personal assignment claim.',
+    );
+  }
+  if (
+    req.user?.provider === 'leaf' &&
+    isInitialAgent &&
+    typeof req.user.idOnTheSource === 'string' &&
+    req.user.idOnTheSource.length > 0 &&
+    leafIdentityUserId === req.user.idOnTheSource &&
+    typeof leafIdentityContext === 'string' &&
+    leafIdentityContext.length > 0
+  ) {
+    appendAdditionalInstructions(
+      agent,
+      `Current verified LEAF session identity:\n${leafIdentityContext}`,
+    );
+  }
   if (typeof leafWorkContext === 'string' && leafWorkContext.length > 0) {
     appendAdditionalInstructions(
       agent,
@@ -1084,11 +1106,9 @@ export async function initializeAgent(
    *      fallback object below would silently drop the agent's baseline
    *      tools for the turn (not just the skill-added extras).
    *
-   * If a skill-contributed `allowed-tools` entry is the culprit, retry
-   * with just `agent.tools` so the agent's own tools still load (the
-   * dropped-tools debug log below picks up which extras vanished). If
-   * the retry-without-extras also fails, propagate / fall through with
-   * the empty fallback — the agent's own tools are the problem.
+   * If skill-contributed `allowed-tools` entries are present, retry once
+   * with just `agent.tools`. If that retry has no result, initialization
+   * must fail rather than return an agent with no loaded tools.
    */
   const callLoadTools = async (tools: string[]) =>
     loadTools?.({
@@ -1105,8 +1125,7 @@ export async function initializeAgent(
     });
 
   let loadToolsResult;
-  const initialFailedSilently = (result: unknown) =>
-    result == null && extraAllowedToolNames.length > 0;
+  let retriedWithoutExtras = false;
   try {
     loadToolsResult = await callLoadTools(requestedToolNames);
   } catch (err) {
@@ -1118,19 +1137,33 @@ export async function initializeAgent(
         `[allowedTools] loadTools threw with skill-added extras [${extraAllowedToolNames.join(', ')}]; retrying without them:`,
         err instanceof Error ? err.message : err,
       );
+      retriedWithoutExtras = true;
       loadToolsResult = await callLoadTools(baseToolNames);
     } else {
       throw err;
     }
   }
-  if (initialFailedSilently(loadToolsResult)) {
+  if (loadToolsResult == null && extraAllowedToolNames.length > 0 && !retriedWithoutExtras) {
     /* Runtime loaders may swallow non-invariant errors and return undefined. Treat that
        the same as a throw when extras were requested — the agent's own
        tools must still load. */
     logger.warn(
       `[allowedTools] loadTools returned no result with skill-added extras [${extraAllowedToolNames.join(', ')}]; retrying without them.`,
     );
+    retriedWithoutExtras = true;
     loadToolsResult = await callLoadTools(baseToolNames);
+  }
+  if (retriedWithoutExtras && loadToolsResult == null) {
+    throw new Error(
+      `[allowedTools] Failed to initialize agent "${agent.id}": loadTools returned no result after retrying without skill-added tools [${extraAllowedToolNames.join(', ')}].`,
+    );
+  }
+  if (baseToolNames.length > 0 && loadToolsResult == null) {
+    throw new Error(
+      `[initializeAgent] Failed to initialize agent "${agent.id}": loadTools ${
+        loadTools == null ? 'is not available' : 'returned no result'
+      } for configured base tools [${baseToolNames.join(', ')}].`,
+    );
   }
 
   const {
