@@ -1,6 +1,6 @@
 # RiverChat 系统文档总目录
 
-盘点日期：2026-10-12（Asia/Taipei）。来源：当前工作区代码与本地 OpenSpec；包含未提交变更，不代表某个已发布版本。
+基础盘点：2026-10-12；Task/Subtask/Work Order 复查：2026-10-17（Asia/Singapore）。来源：当前工作区代码与本地 OpenSpec；包含未提交变更，不代表某个已发布版本。
 
 ## 阅读入口
 
@@ -8,9 +8,9 @@
 |---|---|---|
 | [Module Catalog](module-catalog.md) | 模块、Sub Module、页面、相关文件、AI 互动及缺口 | 已建立第一版 |
 | [Capability Matrix](capability-matrix.md) | 人与 AI 的读取、修改、执行能力及接通条件 | 已建立第一版 |
-| `modules/` | 每个模块的详细功能、呈现、数据与权限 | 后续逐项补充，尚未建立 |
+| [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) | 详细功能、页面、数据、权限与当前代码接线 | 已补第一批；实际部署待验收 |
 | `integrations/` | PMS、Wiki/SOP、MCP 契约与工具目录 | 后续补充，尚未建立 |
-| `workflows/` | 跨模块工作步骤、条件、批准及失败处理 | 后续补充，尚未建立 |
+| [Task / Work Order Workflow](workflows/task-work-order.md) | 浏览关联、同步、AI SQL、工单写入与失败状态 | 已补第一批；实际流程待验收 |
 | `governance/` | 文档维护规则与验收证据索引 | 后续补充，尚未建立 |
 
 ## 状态规则
@@ -31,6 +31,8 @@
 Task/Subtask 是正式工作资料；Work Order 是工单；To-Do 安排个人跟进与重复执行；Notebook 保存可见笔记；Memory 保存用户/Agent 持续记忆；Skill 指导 AI 工作；SOP 提供程序与参考；MCP Tool 连接真实能力；Capability/权限决定调用是否允许。
 
 LibreChat Project 是聊天组织，LEAF Group 是业务范围，两者不能自动等同。联系人身份、Task 引用与 WhatsApp 聊天只有来源支持的关系才可视为已建立。
+
+Task/Subtask 记录里出现准确的 Work Order ID，只表示该来源记录保存了关联编号，不等于读到了工单明细，也不会授予工单资料权限。读取 Task/Subtask 使用 `LEAF_TASKS READ`；读取 Work Order 记录或明细另需 `LEAF_WORK_ORDERS READ`。跨表核对关系必须同时获准两个来源；指派人资料还需 `ASSIGN_USER` 读取权。当前页面也会按工单权限控制工单引用的显示。
 
 ## 文件权责与导航
 

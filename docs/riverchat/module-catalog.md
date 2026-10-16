@@ -1,6 +1,6 @@
 # Module Catalog
 
-盘点日期：2026-10-12。范围与状态定义见 [总目录](README.md)。下列相对路径均指当前工作区。所有模块的当前部署状态仍待验收。
+基础盘点：2026-10-12；M04/M05 复查：2026-10-17。范围与状态定义见 [总目录](README.md)。下列相对路径均指当前工作区。所有模块的当前部署状态仍待验收。
 
 ## 模块与 Sub Module
 
@@ -9,8 +9,8 @@
 | M01 | Chat：S01 对话与串流；S02 模型/Agent；S03 文件与工具批准；S04 历史搜索 | `/c/:conversationId`、聊天输入与消息区、`/search` | 用户提问→主 Agent→获授权工具→原生回答串流 | 页面与服务已实现；实际模型/工具配置待核对 |
 | M02 | 对话组织：S01 Projects；S02 Prompts；S03 Bookmarks；S04 分享 | Project、提示词、书签、分享组件 | 为聊天组织资料与指令；不自动关联 PMS 工作 | 已实现；各功能权限与部署待验收 |
 | M03 | LEAF Access：S01 登录；S02 Group；S03 对话范围；S04 缓存/草稿；S05 权限刷新 | 登录、GroupSwitch、Drafts；`/api/auth/leaf` | 服务器绑定身份与当前对话 Group，约束所有 LEAF 工具 | 已实现；授权源与当前部署待验收；缓存不授权业务写入 |
-| M04 | Tasks：S01 捕获/搜索；S02 TaskDetail；S03 Subtasks；S04 工单引用；S05 聊天关联 | `/tasks`、`/tasks/:groupId/:taskId`、Related work | 4 个捕获资料工具读取任务、搜索、工单摘要与 ID 关系 | 有页面/API/工具；完整 Group 同步阻挡；保存资料是有限快照 |
-| M05 | Work Orders：S01 列表/筛选；S02 摘要；S03 创建/更新；S04 分类；S05 指派；S06 TaskLinks | `/work-orders` 与准确 ID 详情 | 本地摘要读取；另有 PMS 远端工具定义，写入权限独立 | 专用读写 API 已实现；源列表有限、详情 summary_only；写入待真实验收 |
+| M04 | Tasks：S01 捕获/搜索；S02 TaskDetail；S03 Subtasks；S04 工单引用；S05 聊天关联 | `/tasks`、`/tasks/:groupId/:taskId`、Related work | `LEAF_TASKS READ` 下由 `leaf_query_local_work_sql` 读取系统 Group 库存；Task/Subtask 中的 Work Order ID 仅为关联编号 | 页面/API/只读 SQL 与两种同步已实现；账号 UI 快照和系统库存分开，完整性须逐次核实；关联编号不授予工单明细权限 |
+| M05 | Work Orders：S01 列表/筛选；S02 摘要；S03 创建/更新；S04 分类；S05 指派；S06 TaskLinks | `/work-orders` 与准确 ID 详情 | `LEAF_WORK_ORDERS READ` 下读系统工单来源或 PMS 准确 full detail；跨表关系还需 Task 来源 | 专用读写 API 已实现；列表保留分页元数据，准确详情返回 full；指派另需 `ASSIGN_USER`；UI全量遍历及写入待验收 |
 | M06 | To-Do：S01 个人待办；S02 完成/取消；S03 Recurring；S04 执行记录 | `/todos`；一次性/重复视图，复用 SchedulePanel | 指定 Agent 与指令，排程唤起并留下执行记录 | 页面/处理/唤起代码已实现；实际自动执行待验收 |
 | M07 | Notebook：S01 笔记；S02 层级分类；S03 归档/恢复/删除；S04 Daily Log | `/notebook`、My Notes/Daily Log；`/api/notebook` | `leaf_save_note`、`leaf_search_notes`；Daily Log 保存有限来源资料 | 已实现；daily.ts 已有生成逻辑；自动每日启用状态待核对 |
 | M08 | WhatsApp：S01 连接/接收；S02 聊天/消息；S03 搜索；S04 群组；S05 媒体/上传；S06 手动发送/转发；S07 摘要/转文字 | `/whatsapp`；`/api/auth/leaf/whatsapp` | 仅可选摘要、账号允许的用户触发转文字；消息交给 AI/Task 延期 | 页面/API/worker 已实现；连接及媒体/发送待验收；自动回复延期 |
@@ -58,3 +58,12 @@
 | [leaf-motor-sourcing](../../skill/leaf-motor-sourcing/SKILL.md) | 规格与供应商研究 | 有指令；不能假设 ERP/供应商数据已接通 |
 
 盘点时 chart-output 目录没有发现文件，不计为已加载 Skill。数据库内用户 Skill 与远端 SOP 文件数量未查询。
+
+## 2026-10-17 详细复查入口
+
+- [Tasks](modules/tasks.md)：UI账号捕获库、系统库存、同步与AI查询。
+- [Subtasks](modules/subtasks.md)：父子关系、页面深链接、工单双向引用与限制。
+- [Work Orders](modules/work-orders.md)：full detail、列表边界、字段授权、指派及未知写入结果。
+- [Workflow](workflows/task-work-order.md)：W01–W04 的触发、步骤、结果与失败处理。
+
+其余模块仍是基础盘点日期的状态，不能据本次局部复查宣称全系统已更新。

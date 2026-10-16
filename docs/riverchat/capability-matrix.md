@@ -1,6 +1,6 @@
 # Capability Matrix
 
-盘点日期：2026-10-12。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点，所有当前部署操作均待验收。
+基础盘点：2026-10-12；Task/Subtask/Work Order 复查：2026-10-17。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点，所有当前部署操作均待验收。
 
 ## 人与 AI 的能力
 
@@ -9,8 +9,8 @@
 | M01 Chat | 提问、历史、文件、批准工具 | 模型回答、调用已配置工具 | 经工具独立授权 | 模型与工具运行配置待核对 |
 | M02 组织 | 管理 Projects/Prompts/书签/分享 | 聊天组织与指令上下文 | 不推断正式工作关系 | 不自动绑定 Group/Task |
 | M03 Access | 登录、选择 Group、刷新、草稿 | 服务器绑定会话范围 | 不由模型修改权限 | READ 与 EXECUTE 分开；过期/撤销范围拒绝 |
-| M04 Tasks | 搜索/读快照、准确 ID 刷新、关联聊天 | 捕获资料与准确工单引用关系 | 聊天关联是本地元数据；不代表 PMS Task 写入 | 全 Group 同步阻挡；快照有时间/完整性 |
-| M05 工单 | 有创建/更新/指派专用路由 | 本地摘要、远端获授权读取 | 通用 AI 写入需人工批准且通过 execute 权限；不能由专用 UI API 存在推断 AI 可写 | 专用 route 与通用 Agent 路径分别验收 |
+| M04 Tasks | 搜索/读快照、准确 ID 刷新、关联聊天 | `LEAF_TASKS READ` 下读取 Task/Subtask；来源中的 Work Order ID 是关联编号，不是工单明细 | 聊天关联是本地元数据；不代表 PMS Task 写入 | 账号同步与系统 Group 同步已实现；UI账号快照不自动等于系统完整库存 |
+| M05 工单 | 有创建/更新/指派专用路由 | `LEAF_WORK_ORDERS READ` 下读取系统 SQL 工单来源或获授权远端 full detail；列表为有界来源页 | 通用 AI 写入需人工批准且通过 execute 权限；不能由专用 UI API 存在推断 AI 可写 | 读工单明细与读 Task/Subtask 中的关联编号分开授权；指派另需 `ASSIGN_USER` |
 | M06 To-Do | 创建/编辑/完成/取消、排程 | 排程指定的 Agent 工作 | 复用 trigger；外部动作仍需原权限 | 启用、错过执行、时区与结果待验收 |
 | M07 Notebook | 创建/编辑/分类/归档/删除、Daily Log | leaf_save_note / leaf_search_notes | 保存笔记不自动创建 Task 或发送消息 | Daily Log 来源有限；自动生产启用未确认 |
 | M08 WhatsApp | 读消息、媒体、手动发/转发 | 可选摘要及用户触发转文字 | 自动回复与消息→AI/Task 延期 | 账号所有权与 Group 权限分开；通用消息查询工具已移除 |
@@ -27,6 +27,8 @@
 
 ## PMS 工具目录：16 个定义
 
+Task 与 Work Order 读取权限边界：`LEAF_TASKS READ` 可读 Task/Subtask 及其来源记录所含的 Work Order 关联 ID；该编号不是 Work Order 记录、明细或指派人资料。查询 `work_orders` 来源/明细另需 `LEAF_WORK_ORDERS READ`。跨来源核实关系时必须同时授权两个来源；`work_order_assignees` 还需 `ASSIGN_USER` 读取权。没有工单来源权限时，不得根据关联编号声称已查阅工单内容或断言工单不存在。
+
 来源：[pms.json](../../packages/api/src/leaf/mcp/pms.json)。通用注册：[tools.ts](../../packages/api/src/leaf/mcp/tools.ts)；身份/权限执行：[runtime.ts](../../packages/api/src/leaf/login/runtime.ts)。下面分类取自契约，不是本轮远端 tools/list 结果。
 
 | 工具 | 类型／作用 | 注册或调用边界 |
@@ -40,7 +42,7 @@
 | update_category | 修改分类 | mutation：批准与 execute gate |
 | get_vendors_by_group | Group 供应商 | 需读取权限 |
 | get_vendor_users_by_vendor | 供应商人员 | 需资源归属及读取权限 |
-| get_work_orders | 准确 ID/Group 工单摘要 | bounded/source_limited；非完整工单历史 |
+| get_work_orders | 准确 ID full detail / Group 工单分页 | 列表保留 total/hasMore/nextCursor/snapshotAt；不等于历史/附件全部覆盖 |
 | create_work_order | 创建工单 | mutation；创建→取得真实 ID→指派是契约步骤，不证明已执行 |
 | update_work_order | 修改工单 | mutation；仅正式契约允许字段 |
 | get_work_order_assignees | 当前/历史指派 | 需读取权限；不能猜测未证实字段意义 |
@@ -70,7 +72,7 @@ SmartIO 的 task 是表单编辑任务，不能自动当作 PMS Task/Subtask。
 
 | 组 | 工具 | 边界 |
 |---|---|---|
-| 捕获工作（4） | leaf_get_captured_task、leaf_get_captured_work_order、leaf_search_captured_tasks、leaf_get_captured_work_order_references | 授权 Group/账号快照；准确 ID 关系；查不到不等于 PMS 不存在 |
+| 当前工作 SQL（1） | leaf_query_local_work_sql | 授权系统 Group 库存；单次只读 SQLite；tasks/subtasks/work_orders，assignee另需权限；检查 sourceCompleteness/truncated。旧4个捕获工具不再是当前 assistant-tools 注册集合 |
 | 社区读取（9） | leaf_get_houses、leaf_get_house_members、leaf_find_houses、leaf_find_house_members、leaf_get_group_users、leaf_find_group_users_by_role、leaf_get_facility_items、leaf_get_facility_bookings、leaf_get_facility_availability | 源读取、Group/角色门禁；有限返回不能视为人口或设施总量 |
 | Notebook（2） | leaf_save_note、leaf_search_notes | 绑定登录用户与对话；无服务器 authorizer 则拒绝 |
 
@@ -91,3 +93,7 @@ SmartIO 的 task 是表单编辑任务，不能自动当作 PMS Task/Subtask。
 | 公司号码 | 管理开关、身份验证、转交隔离、迁移 ledger、增量分析/备份接线 |
 
 本轮验证仅针对文档链接、文件存在性及源目录工具计数；没有业务写入，也没有将历史 tests.md/tasks.md 的结论升级为当前验收。
+
+## 2026-10-17 更新说明
+
+Task 与工单的详细能力见 [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) 和 [Workflow](workflows/task-work-order.md)。当前系统同步不再按旧版接口阻挡描述；准确工单详情不再按旧版 summary_only 描述；AI主查询改为系统库存SQL。只更新这些领域，其余集成状态尚未重验。未读取生产同步ledger、未调用远端、未执行真实写入或浏览器验收。
