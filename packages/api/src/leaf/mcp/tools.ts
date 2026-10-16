@@ -358,6 +358,37 @@ export class LeafRemoteClient {
     assertWikiFormAccess(forms, group, exactThreadId, exactFormId, requireOwner);
   }
 
+  private async listWikiGroupFormPairs(
+    group: string,
+  ): Promise<Map<string, { threadId: string; formId: string }>> {
+    const forms = rows(
+      await this.rpc(true, 'sop_smartio_list_forms', {
+        group_id: group,
+        limit: wikiFormLookupLimit,
+      }),
+    );
+    if (
+      forms.length >= wikiFormLookupLimit ||
+      !forms.every(
+        (form) =>
+          sourceTextId(form.thread_id) !== undefined &&
+          sourceTextId(form.form_id) !== undefined &&
+          sourceGroupId(form.group_id) === group,
+      )
+    )
+      throw new FoundationError('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    const pairs = new Map<string, { threadId: string; formId: string }>();
+    for (const form of forms) {
+      const threadId = sourceTextId(form.thread_id);
+      const formId = sourceTextId(form.form_id);
+      if (!threadId || !formId) throw new FoundationError('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+      const key = JSON.stringify([threadId, formId]);
+      if (pairs.has(key)) throw new FoundationError('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+      pairs.set(key, { threadId, formId });
+    }
+    return pairs;
+  }
+
   async call(name: string, input: RemoteInput, owner: AuthContext): Promise<unknown> {
     const definition = remoteDefinitions.find((item) => item.name === name);
     if (!definition) throw new FoundationError('MCP_TOOL_NOT_ALLOWED');
@@ -366,6 +397,7 @@ export class LeafRemoteClient {
     const group = parsed.groupId;
     const leafUserId = owner.leafUserId;
     const remote = definition.remote;
+    let wikiTaskFormPairs: Map<string, { threadId: string; formId: string }> | undefined;
     if (definition.wiki) {
       if (!this.wikiToken()) throw new FoundationError('WIKI_MCP_TOKEN_NOT_CONFIGURED');
       if (['sop_list_errors', 'sop_get_error', 'sop_resolve_error'].includes(remote))
@@ -441,7 +473,20 @@ export class LeafRemoteClient {
             result: verified,
           };
       } else if (remote === 'sop_smartio_list_tasks') {
-        await this.assertWikiFormAccess(group, args.thread_id, args.form_id, false);
+        wikiTaskFormPairs = await this.listWikiGroupFormPairs(group);
+        const threadId = args.thread_id === undefined ? undefined : sourceTextId(args.thread_id);
+        const formId = args.form_id === undefined ? undefined : sourceTextId(args.form_id);
+        if ((args.thread_id !== undefined && !threadId) || (args.form_id !== undefined && !formId))
+          throw new FoundationError('MCP_ARGUMENTS_INVALID');
+        const matchingPairs = [...wikiTaskFormPairs.values()];
+        if (
+          (threadId !== undefined && !matchingPairs.some((pair) => pair.threadId === threadId)) ||
+          (formId !== undefined && !matchingPairs.some((pair) => pair.formId === formId)) ||
+          (threadId !== undefined &&
+            formId !== undefined &&
+            !wikiTaskFormPairs.has(JSON.stringify([threadId, formId])))
+        )
+          throw new FoundationError('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
       } else if (!official || !('group_id' in official.inputSchema.properties)) {
         let preflight = 'sop_smartio_get_form';
         if (remote.includes('submission')) preflight = 'sop_smartio_get_submission';
@@ -500,6 +545,42 @@ export class LeafRemoteClient {
           )
         )
           throw new FoundationError('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+      }
+      if (remote === 'sop_smartio_list_tasks') {
+        if (!wikiTaskFormPairs) throw new FoundationError('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+        const verifiedFormPairs = wikiTaskFormPairs;
+        const taskRows = rows(result);
+        const seenTaskIds = new Set<string>();
+        if (
+          !taskRows.every((task) => {
+            const taskId = sourceOpaqueId(task.task_id);
+            const threadId = sourceTextId(task.thread_id);
+            const formId = sourceTextId(task.form_id);
+            if (!taskId || !threadId || !formId || seenTaskIds.has(taskId)) return false;
+            seenTaskIds.add(taskId);
+            return true;
+          })
+        )
+          throw new FoundationError('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+        const scopedTasks = taskRows.filter((task) => {
+          const threadId = sourceTextId(task.thread_id);
+          const formId = sourceTextId(task.form_id);
+          return (
+            threadId !== undefined &&
+            formId !== undefined &&
+            verifiedFormPairs.has(JSON.stringify([threadId, formId]))
+          );
+        });
+        return {
+          sourceTool: remote,
+          groupId: group,
+          sourceReadAt: new Date().toISOString(),
+          sourceCompleteness: 'unknown',
+          result: {
+            ...(result.isError === undefined ? {} : { isError: result.isError }),
+            content: [{ type: 'text', text: JSON.stringify(scopedTasks) }],
+          },
+        };
       }
       if (remote === 'sop_smartio_get_form') {
         const formRows = rows(result);

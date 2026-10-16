@@ -123,6 +123,7 @@ function request(init?: RequestInit) {
 
 interface HttpFixture {
   text: string;
+  structuredContent?: Record<string, unknown>;
   isError?: boolean;
   id?: string | number | null;
   jsonrpc?: string;
@@ -142,6 +143,9 @@ function mockHttp(...responses: HttpFixture[]) {
         ...(response.error ? { error: response.error } : {}),
         result: {
           ...(response.isError === undefined ? {} : { isError: response.isError }),
+          ...(response.structuredContent === undefined
+            ? {}
+            : { structuredContent: response.structuredContent }),
           content: [{ type: 'text', text: response.text }],
         },
       }),
@@ -285,6 +289,79 @@ describe('Wiki mocked-source contract scope guards with an explicit unit-only to
       expect(sent(fetchMock)).toEqual([{ name: remote, arguments: { group_id: '764' } }]);
     },
   );
+
+  test('lists unfiltered tasks but only returns tasks linked to forms in the authorized Group', async () => {
+    const ownTask = {
+      task_id: 'unit-task',
+      thread_id: 'unit-thread',
+      form_id: 'unit-form',
+      status: 'open',
+      description: 'Update the inspection form',
+    };
+    const fetchMock = mockHttp(
+      { text: JSON.stringify([formOwnerRow]) },
+      {
+        text: JSON.stringify([
+          ownTask,
+          {
+            task_id: 'foreign-task',
+            thread_id: 'foreign-thread',
+            form_id: 'foreign-form',
+            status: 'open',
+          },
+        ]),
+        structuredContent: {
+          tasks: [
+            ownTask,
+            {
+              task_id: 'foreign-task',
+              thread_id: 'foreign-thread',
+              form_id: 'foreign-form',
+              status: 'open',
+            },
+          ],
+        },
+      },
+    );
+
+    const result = await client(fetchMock, 'unit-fixture-token').call(
+      toolName('sop_smartio_list_tasks'),
+      fixture('sop_smartio_list_tasks'),
+      ownerAuthContext,
+    );
+
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+      { name: 'sop_smartio_list_tasks', arguments: {} },
+    ]);
+    expect(result).toMatchObject({
+      sourceTool: 'sop_smartio_list_tasks',
+      groupId: '764',
+      sourceCompleteness: 'unknown',
+      result: { content: [{ type: 'text', text: JSON.stringify([ownTask]) }] },
+    });
+    expect(JSON.stringify(result)).not.toContain('foreign-task');
+  });
+
+  test('does not return task results when the Group form inventory may be truncated', async () => {
+    const forms = Array.from({ length: 500 }, (_, index) => ({
+      thread_id: `unit-thread-${index}`,
+      form_id: `unit-form-${index}`,
+      group_id: '764',
+    }));
+    const fetchMock = mockHttp({ text: JSON.stringify(forms) });
+
+    await expect(
+      client(fetchMock, 'unit-fixture-token').call(
+        toolName('sop_smartio_list_tasks'),
+        fixture('sop_smartio_list_tasks'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(sent(fetchMock)).toEqual([
+      { name: 'sop_smartio_list_forms', arguments: { group_id: '764', limit: 500 } },
+    ]);
+  });
 
   test.each([
     { thread_id: 'unit-thread', form_id: 'unit-form', group_id: '765' },
@@ -1394,20 +1471,30 @@ describe('PMS write failures and RPC envelopes', () => {
   );
 
   test.each<HttpFixture>([
-    { text: '[]', id: 'unrelated-request' },
-    { text: '[]', id: null },
-    { text: '[]', id: 123 },
-    { text: '[]', jsonrpc: '1.0' },
-  ])('denies a malformed or mismatched RPC envelope: %j', async (response) => {
+    { text: exactWorkOrder, id: 'unrelated-request' },
+    { text: exactWorkOrder, id: null },
+    { text: exactWorkOrder, id: 123 },
+    { text: exactWorkOrder, jsonrpc: '1.0' },
+  ])('rejects an invalid exact Work Order reader envelope: %j', async (response) => {
     const fetchMock = mockHttp(response);
+    const input = fixture('get_work_orders');
+    input.arguments.work_order_id = 1016;
     await expect(
-      client(fetchMock).call(
-        'leaf_pms_get_work_orders',
-        fixture('get_work_orders'),
-        ownerAuthContext,
-      ),
-    ).rejects.toThrow();
+      client(fetchMock).call('leaf_pms_get_work_orders', input, ownerAuthContext),
+    ).rejects.toThrow('INVALID_WORK_ENVELOPE');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sent(fetchMock)).toEqual([
+      {
+        name: 'get_work_orders',
+        arguments: {
+          id_group: 764,
+          work_order_id: 1016,
+          limit: 1,
+          include_total: false,
+          detail_level: 'full',
+        },
+      },
+    ]);
   });
 
   test('assigns after validating the confirmed exact Work Order source contract', async () => {
