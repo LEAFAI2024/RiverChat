@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+export const NOTEBOOK_DAILY_SELECTION =
+  'Current unarchived notes updated on the local day; completed text-bearing messages created on the local day in currently owned, non-temporary, unexpired conversations. Attachments, tools and structured-only messages are excluded.';
+
 export const notebookCategoryPathSchema = z
   .array(
     z
@@ -10,9 +13,14 @@ export const notebookCategoryPathSchema = z
       .refine((name) => !name.includes('/')),
   )
   .max(8);
+const storedCategorySegmentSchema = z.string().refine((name) => {
+  const normalized = name.trim();
+  return normalized.length > 0 && normalized.length <= 80 && !normalized.includes('/');
+});
+export const notebookStoredCategoryPathSchema = z.array(storedCategorySegmentSchema).max(8);
 export const notebookDeleteSchema = z.object({ revision: z.number().int().nonnegative() }).strict();
 export const notebookCategoriesSchema = z
-  .object({ paths: z.array(notebookCategoryPathSchema) })
+  .object({ paths: z.array(notebookStoredCategoryPathSchema) })
   .strict();
 export interface NotebookFilters {
   state?: 'active' | 'archived';
@@ -33,7 +41,14 @@ export const notebookEditSchema = notebookInputSchema
     revision: z.number().int().nonnegative(),
     archived: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (edit) =>
+      Object.entries(edit).some(([key, value]) => key !== 'revision' && value !== undefined),
+    {
+      message: 'A note update requires at least one changed field',
+    },
+  );
 export type NotebookInput = z.infer<typeof notebookInputSchema>;
 export type NotebookEdit = z.infer<typeof notebookEditSchema>;
 export interface NotebookItem {
@@ -62,13 +77,28 @@ export const notebookDailyInputSchema = z
         const date = new Date(`${day}T00:00:00Z`);
         return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
       }),
-    timezone: z.string().min(1).max(128),
+    timezone: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine((timezone) => {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: timezone });
+          return true;
+        } catch {
+          return false;
+        }
+      }),
   })
   .strict();
 export type NotebookDailyInput = z.infer<typeof notebookDailyInputSchema>;
 const dailyDate = z.string().datetime({ offset: true });
+const nonblankText = (value: string) => value.trim().length > 0;
 const dailySource = z
-  .object({ kind: z.enum(['manual', 'chat', 'activity']), reference: z.string().min(1) })
+  .object({
+    kind: z.enum(['manual', 'chat', 'activity']),
+    reference: z.string().refine(nonblankText),
+  })
   .strict();
 const dailyHash = z.string().regex(/^[a-f0-9]{64}$/);
 export const notebookDailyProvenanceSchema = z
@@ -76,10 +106,10 @@ export const notebookDailyProvenanceSchema = z
     version: z.literal(1),
     producer: z.literal('notebook:daily'),
     day: notebookDailyInputSchema.shape.day,
-    timezone: z.string().min(1),
+    timezone: notebookDailyInputSchema.shape.timezone,
     capturedAt: dailyDate,
     contentSha256: dailyHash,
-    selection: z.string().min(1),
+    selection: z.literal(NOTEBOOK_DAILY_SELECTION),
     sources: z
       .array(
         z.discriminatedUnion('kind', [
@@ -112,41 +142,118 @@ export const notebookDailyProvenanceSchema = z
   })
   .strict();
 export type NotebookDailyProvenance = z.infer<typeof notebookDailyProvenanceSchema>;
+
+const notebookSourceSchema = z
+  .object({
+    kind: z.enum(['manual', 'chat', 'activity']),
+    reference: z.string().refine((reference) => reference.trim().length > 0),
+  })
+  .strict();
+const notebookItemSchema = z
+  .object({
+    id: z.string().min(1),
+    revision: z.number().int().nonnegative(),
+    kind: z.enum(['note', 'daily_log']),
+    title: z.string().refine((title) => title.trim().length > 0),
+    content: z.string().refine((content) => content.trim().length > 0),
+    source: notebookSourceSchema,
+    archived: z.boolean(),
+    categoryPath: notebookStoredCategoryPathSchema.optional(),
+    createdAt: z.string().datetime({ offset: true }),
+    updatedAt: z.string().datetime({ offset: true }),
+  })
+  .strict()
+  .superRefine((item, context) => {
+    if (item.kind !== 'daily_log') return;
+    if (item.source.kind !== 'activity') {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['source', 'kind'],
+        message: 'DAILY_LOG_SOURCE_KIND_INVALID',
+      });
+      return;
+    }
+    let parsedSource: unknown;
+    try {
+      parsedSource = JSON.parse(item.source.reference);
+    } catch {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['source', 'reference'],
+        message: 'DAILY_LOG_PROVENANCE_INVALID',
+      });
+      return;
+    }
+    const provenance = notebookDailyProvenanceSchema.safeParse(parsedSource);
+    if (!provenance.success || item.source.reference !== JSON.stringify(provenance.data)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['source', 'reference'],
+        message: 'DAILY_LOG_PROVENANCE_INVALID',
+      });
+    }
+  });
+export const notebookPageSchema = z
+  .object({ items: z.array(notebookItemSchema), nextCursor: z.string().min(1).optional() })
+  .strict();
+export const notebookItemResponseSchema = notebookItemSchema;
+
 const dailyItemSchema = z
   .object({
     id: z.string().min(1),
     revision: z.number().int().nonnegative(),
     kind: z.literal('daily_log'),
-    title: z.string().min(1).max(256),
-    content: z.string().min(1).max(50000),
-    source: z.object({ kind: z.literal('activity'), reference: z.string().min(1) }).strict(),
+    title: z.string().max(256).refine(nonblankText),
+    content: z.string().max(50000).refine(nonblankText),
+    source: z
+      .object({ kind: z.literal('activity'), reference: z.string().refine(nonblankText) })
+      .strict(),
     archived: z.boolean(),
     createdAt: dailyDate,
     updatedAt: dailyDate,
   })
   .strict();
-export const notebookDailyResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('created'),
-      item: dailyItemSchema,
-      provenance: notebookDailyProvenanceSchema,
-    })
-    .strict(),
-  z
-    .object({
-      status: z.literal('existing'),
-      item: dailyItemSchema,
-      provenance: notebookDailyProvenanceSchema,
-    })
-    .strict(),
-  z
-    .object({
-      status: z.literal('empty'),
-      day: notebookDailyInputSchema.shape.day,
-      timezone: z.string().min(1),
-      capturedAt: dailyDate,
-    })
-    .strict(),
-]);
+const validateDailySourceReference = (
+  result: {
+    item: z.infer<typeof dailyItemSchema>;
+    provenance: z.infer<typeof notebookDailyProvenanceSchema>;
+  },
+  context: z.RefinementCtx,
+) => {
+  if (result.item.source.reference !== JSON.stringify(result.provenance)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['item', 'source', 'reference'],
+      message: 'DAILY_LOG_SOURCE_REFERENCE_MISMATCH',
+    });
+  }
+};
+export const notebookDailyResultSchema = z
+  .discriminatedUnion('status', [
+    z
+      .object({
+        status: z.literal('created'),
+        item: dailyItemSchema,
+        provenance: notebookDailyProvenanceSchema,
+      })
+      .strict(),
+    z
+      .object({
+        status: z.literal('existing'),
+        item: dailyItemSchema,
+        provenance: notebookDailyProvenanceSchema,
+      })
+      .strict(),
+    z
+      .object({
+        status: z.literal('empty'),
+        day: notebookDailyInputSchema.shape.day,
+        timezone: notebookDailyInputSchema.shape.timezone,
+        capturedAt: dailyDate,
+      })
+      .strict(),
+  ])
+  .superRefine((result, context) => {
+    if (result.status !== 'empty') validateDailySourceReference(result, context);
+  });
 export type NotebookDailyResult = z.infer<typeof notebookDailyResultSchema>;

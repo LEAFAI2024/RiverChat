@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import mongoose from 'mongoose';
 import { tool } from '@librechat/agents/langchain/tools';
-import { getTenantId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import { getTenantId, getUserId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { notebookInputSchema, PermissionTypes } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import { notebookModel, saveNotebookNote, serializeNotebook } from './handlers';
@@ -29,7 +29,11 @@ export function createNotebookTools(
           if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
           await authorize(PermissionTypes.LEAF_NOTEBOOK, 'CREATE');
           requireTenant();
-          const item = await saveNotebookNote(user, input, {
+          const authenticatedUser = getUserId();
+          if (!authenticatedUser) throw new LeafFeatureError('AUTH_REQUIRED', 401);
+          if (authenticatedUser.toLowerCase() !== user.toLowerCase())
+            throw new LeafFeatureError('NOTEBOOK_OWNER_MISMATCH', 403);
+          const item = await saveNotebookNote(authenticatedUser, input, {
             kind: 'chat',
             reference: `conversation:${conversationId}`,
           });
@@ -57,6 +61,10 @@ export function createNotebookTools(
         try {
           if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
           await authorize(PermissionTypes.LEAF_NOTEBOOK, 'READ');
+          const authenticatedUser = getUserId();
+          if (!authenticatedUser || authenticatedUser.toLowerCase() !== user.toLowerCase()) {
+            throw new LeafFeatureError('NOTEBOOK_OWNER_MISMATCH', 403);
+          }
           const tenantId = requireTenant();
           const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const rows = await notebookModel()

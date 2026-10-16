@@ -42,12 +42,13 @@ it('uses real tool invocation to save and find the owner note', async () => {
     expect(await models.Notebook.countDocuments({ user: owner })).toBe(1);
     const found = JSON.parse(await tools[1].invoke({ query: 'report' }));
     expect(found.items.map((item: { id: string }) => item.id)).toEqual([saved.note.id]);
-    const other = createNotebookTools(
-      new mongoose.Types.ObjectId().toString(),
-      'other-chat',
-      authorize,
+    const otherOwner = new mongoose.Types.ObjectId().toString();
+    const other = createNotebookTools(otherOwner, 'other-chat', authorize);
+    const otherResult = await tenantStorage.run(
+      { tenantId: 'tenant-a', userId: otherOwner },
+      async () => JSON.parse(await other[1].invoke({ query: 'report' })),
     );
-    expect(JSON.parse(await other[1].invoke({ query: 'report' })).items).toHaveLength(0);
+    expect(otherResult.items).toHaveLength(0);
   });
 });
 it('does not install tools without authenticated identity and conversation', () => {
@@ -81,10 +82,12 @@ it('fails closed without a tenant before notebook reads or writes', async () => 
   const write = jest.spyOn(model, 'create');
   const before = await model.countDocuments({ user: owner });
   const tools = createNotebookTools(owner, 'tenantless-chat', authorize);
-  const saved = JSON.parse(
-    await tools[0].invoke({ title: '[Test] Tenantless', content: 'Must not be written.' }),
-  );
-  const searched = JSON.parse(await tools[1].invoke({ query: 'report' }));
+  const { saved, searched } = await tenantStorage.run({ userId: owner }, async () => ({
+    saved: JSON.parse(
+      await tools[0].invoke({ title: '[Test] Tenantless', content: 'Must not be written.' }),
+    ),
+    searched: JSON.parse(await tools[1].invoke({ query: 'report' })),
+  }));
   expect(saved).toMatchObject({
     success: false,
     error: 'NOTEBOOK_TENANT_REQUIRED',
@@ -100,6 +103,60 @@ it('fails closed without a tenant before notebook reads or writes', async () => 
   read.mockRestore();
   write.mockRestore();
   expect(await model.countDocuments({ user: owner })).toBe(before);
+});
+
+it('does not search when the authenticated owner differs from the captured chat owner', async () => {
+  const model = createModels(mongoose).Notebook;
+  const read = jest.spyOn(model, 'find');
+  const otherOwner = new mongoose.Types.ObjectId().toString();
+  const tools = createNotebookTools(owner, 'owner-mismatch-chat', authorize);
+  const result = await tenantStorage.run({ tenantId: 'tenant-a', userId: otherOwner }, async () =>
+    JSON.parse(await tools[1].invoke({ query: 'report' })),
+  );
+
+  expect(result).toMatchObject({
+    success: false,
+    error: 'NOTEBOOK_OWNER_MISMATCH',
+    write_allowed: false,
+  });
+  expect(read).not.toHaveBeenCalled();
+  read.mockRestore();
+});
+
+it.each([
+  ['missing authenticated owner', { tenantId: 'tenant-a' }],
+  [
+    'a different authenticated owner',
+    { tenantId: 'tenant-a', userId: new mongoose.Types.ObjectId().toString() },
+  ],
+])('does not save a note with %s', async (_label, context) => {
+  const model = createModels(mongoose).Notebook;
+  const write = jest.spyOn(model, 'create');
+  const tools = createNotebookTools(owner, 'owner-bound-write', authorize);
+  const result = await tenantStorage.run(context, async () =>
+    JSON.parse(
+      await tools[0].invoke({ title: '[Test] Owner bound', content: 'Must not be written.' }),
+    ),
+  );
+
+  expect(result).toMatchObject({ success: false, write_allowed: false });
+  expect(['AUTH_REQUIRED', 'NOTEBOOK_OWNER_MISMATCH']).toContain(result.error);
+  expect(write).not.toHaveBeenCalled();
+});
+
+it('fails closed when chat search has no authenticated request owner', async () => {
+  const model = createModels(mongoose).Notebook;
+  const read = jest.spyOn(model, 'find');
+  const tools = createNotebookTools(owner, 'missing-owner-chat', authorize);
+  const result = JSON.parse(await tools[1].invoke({ query: 'report' }));
+
+  expect(result).toMatchObject({
+    success: false,
+    error: 'NOTEBOOK_OWNER_MISMATCH',
+    write_allowed: false,
+  });
+  expect(read).not.toHaveBeenCalled();
+  read.mockRestore();
 });
 
 it('fails closed for the system tenant before notebook reads or writes', async () => {

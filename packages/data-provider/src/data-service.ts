@@ -24,6 +24,11 @@ import {
   notebookDailyResultSchema,
   notebookCategoriesSchema,
   notebookDeleteSchema,
+  notebookInputSchema,
+  notebookEditSchema,
+  notebookItemResponseSchema,
+  notebookPageSchema,
+  notebookDailyProvenanceSchema,
 } from './notebook';
 import type {
   LeafDraft,
@@ -1629,7 +1634,7 @@ export const getActiveJobs = (): Promise<ActiveJobsResponse> => {
 
 export const getTodos = (cursor?: string): Promise<TodoPage> =>
   request.get(`${endpoints.todos()}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
-export const getNotebook = (
+export const getNotebook = async (
   kind: 'note' | 'daily_log',
   q: string,
   cursor?: string,
@@ -1640,7 +1645,22 @@ export const getNotebook = (
   if (cursor) params.set('cursor', cursor);
   if (filters?.state) params.set('state', filters.state);
   if (filters?.categoryPath) params.set('categoryPath', JSON.stringify(filters.categoryPath));
-  return request.get(`${endpoints.notebook()}?${params}`, { signal });
+  const page = notebookPageSchema.parse(
+    await request.get(`${endpoints.notebook()}?${params}`, { signal }),
+  );
+  for (const item of page.items) {
+    if (item.kind !== 'daily_log') continue;
+    const provenance = notebookDailyProvenanceSchema.parse(JSON.parse(item.source.reference));
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) throw new Error('DAILY_LOG_HASH_UNAVAILABLE');
+    const bytes = await subtle.digest('SHA-256', new TextEncoder().encode(item.content));
+    const contentSha256 = Array.from(new Uint8Array(bytes), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+    if (contentSha256 !== provenance.contentSha256)
+      throw new Error('DAILY_LOG_CONTENT_HASH_MISMATCH');
+  }
+  return page;
 };
 export const getNotebookCategories = async (signal?: AbortSignal): Promise<NotebookCategories> =>
   notebookCategoriesSchema.parse(
@@ -1656,10 +1676,21 @@ export const deleteNotebook = async (id: string, revision: number): Promise<{ id
   if (!result || result.id !== id) throw new Error('NOTE_DELETE_RESPONSE_MISMATCH');
   return result;
 };
-export const createNotebook = (input: NotebookInput): Promise<NotebookItem> =>
-  request.post(endpoints.notebook(), input);
-export const updateNotebook = (id: string, input: NotebookEdit): Promise<NotebookItem> =>
-  request.patch(`${endpoints.notebook()}/${encodeURIComponent(id)}`, input);
+export const createNotebook = async (input: NotebookInput): Promise<NotebookItem> =>
+  notebookItemResponseSchema.parse(
+    await request.post(endpoints.notebook(), notebookInputSchema.parse(input)),
+  );
+export const updateNotebook = async (id: string, input: NotebookEdit): Promise<NotebookItem> => {
+  if (!id.trim()) throw new Error('INVALID_NOTE_ID');
+  const result = notebookItemResponseSchema.parse(
+    await request.patch(
+      `${endpoints.notebook()}/${encodeURIComponent(id)}`,
+      notebookEditSchema.parse(input),
+    ),
+  );
+  if (result.id !== id) throw new Error('NOTE_UPDATE_RESPONSE_MISMATCH');
+  return result;
+};
 export const generateNotebookDaily = async (
   input: NotebookDailyInput,
 ): Promise<NotebookDailyResult> => {
@@ -1669,6 +1700,16 @@ export const generateNotebookDaily = async (
   const result = notebookDailyResultSchema.parse(
     await request.post(`${endpoints.notebook()}/daily`, values),
   );
+  if (result.status !== 'empty') {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) throw new Error('DAILY_LOG_HASH_UNAVAILABLE');
+    const bytes = await subtle.digest('SHA-256', new TextEncoder().encode(result.item.content));
+    const contentSha256 = Array.from(new Uint8Array(bytes), (byte) =>
+      byte.toString(16).padStart(2, '0'),
+    ).join('');
+    if (contentSha256 !== result.provenance.contentSha256)
+      throw new Error('DAILY_LOG_CONTENT_HASH_MISMATCH');
+  }
   const recorded = result.status === 'empty' ? result : result.provenance;
   if (recorded.day !== values.day || recorded.timezone !== timezone)
     throw new Error('DAILY_LOG_RESPONSE_MISMATCH');

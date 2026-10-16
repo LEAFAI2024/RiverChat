@@ -1,11 +1,14 @@
 import { Schema } from 'mongoose';
-import { notebookCategoryPathSchema } from 'librechat-data-provider';
+import { notebookStoredCategoryPathSchema } from 'librechat-data-provider';
 import type { INotebook } from '../types/notebook';
 const text = { type: String, required: true, validate: (value: string) => value.trim().length > 0 };
+const validCategoryPath = (value: string[]): boolean => {
+  return notebookStoredCategoryPathSchema.safeParse(value).success;
+};
 const categoryPath = {
   type: [String],
   default: undefined,
-  validate: (value: string[]) => notebookCategoryPathSchema.safeParse(value).success,
+  validate: validCategoryPath,
 };
 const notebookSchema: Schema<INotebook> = new Schema<INotebook>(
   {
