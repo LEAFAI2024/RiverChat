@@ -51,7 +51,7 @@ describe('LEAF readiness endpoint', () => {
 });
 
 describe('native required initialization readiness', () => {
-  it('keeps both endpoints unavailable until schema and WhatsApp initialization complete', async () => {
+  it('keeps LEAF readiness separate from core API readiness during initialization', async () => {
     const schema = pendingInitialization();
     const whatsapp = pendingInitialization();
     const startWhatsApp = jest.fn(() => whatsapp.ready);
@@ -60,12 +60,12 @@ describe('native required initialization readiness', () => {
     app.get('/api/auth/leaf/readyz', createLeafReadinessHandler(initialization.getReadiness));
     expect(initialization.getReadiness()).toBe('starting');
     expect(startWhatsApp).not.toHaveBeenCalled();
-    expect((await request(app).get('/readyz')).status).toBe(503);
+    expect((await request(app).get('/readyz')).status).toBe(200);
     schema.complete();
     expect((await request(app).get('/api/auth/leaf/readyz')).status).toBe(503);
     expect(startWhatsApp).toHaveBeenCalledTimes(1);
     expect(initialization.getReadiness()).toBe('starting');
-    expect((await request(app).get('/readyz')).status).toBe(503);
+    expect((await request(app).get('/readyz')).status).toBe(200);
     whatsapp.complete();
     await initialization.ready;
     expect(initialization.getReadiness()).toBe('ready');
@@ -91,11 +91,13 @@ describe('native required initialization readiness', () => {
       expect(startWhatsApp).toHaveBeenCalledTimes(stage === 'schema' ? 0 : 1);
       const app = genericReadinessApp(true, initialization);
       app.get('/api/auth/leaf/readyz', createLeafReadinessHandler(initialization.getReadiness));
-      for (const path of ['/readyz', '/api/auth/leaf/readyz']) {
-        const response = await request(app).get(path);
-        expect(response.status).toBe(503);
-        expect(response.text).not.toContain(failure.message);
-      }
+      const coreResponse = await request(app).get('/readyz');
+      expect(coreResponse.status).toBe(200);
+      expect(coreResponse.text).not.toContain(failure.message);
+
+      const leafResponse = await request(app).get('/api/auth/leaf/readyz');
+      expect(leafResponse.status).toBe(503);
+      expect(leafResponse.text).not.toContain(failure.message);
     },
   );
 
@@ -116,7 +118,15 @@ describe('native required initialization readiness', () => {
     },
   );
 
-  it('does not override pending upstream initialization when LEAF is ready', async () => {
+  it('does not consult LEAF readiness when reporting core API readiness', async () => {
+    const getReadiness = jest.fn(() => 'failed' as const);
+    const app = genericReadinessApp(true, { getReadiness });
+
+    expect((await request(app).get('/readyz')).status).toBe(200);
+    expect(getReadiness).not.toHaveBeenCalled();
+  });
+
+  it('keeps core API unready while its initialization is pending', async () => {
     const app = genericReadinessApp(false, { getReadiness: () => 'ready' });
     expect((await request(app).get('/readyz')).status).toBe(503);
   });

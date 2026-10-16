@@ -256,7 +256,9 @@ const startServer = async () => {
   app.get('/health', (_req, res) => res.status(200).send('OK'));
   app.get('/livez', (_req, res) => res.status(200).send('OK'));
   app.get('/readyz', (_req, res) => {
-    if (!serverReady || (leaf && leaf.getReadiness() !== 'ready')) {
+    // LEAF data initialization is reported by /api/auth/leaf/readyz and must
+    // not remove an otherwise healthy core API (including login) from service.
+    if (!serverReady) {
       return res.status(503).send('NOT_READY');
     }
     return res.status(200).send('OK');
