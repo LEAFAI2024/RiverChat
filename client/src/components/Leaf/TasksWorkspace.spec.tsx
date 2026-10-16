@@ -364,6 +364,13 @@ test('Task index shows invalid Work Order references without linking or hiding t
           subtasks: [
             { subtask_id: 12, work_order_id: -4, source_order: 0, payload: {} },
             { subtask_id: 13, work_order_id: 0, source_order: 1, payload: {} },
+            { subtask_id: 14, work_order_id: 1.5, source_order: 2, payload: {} },
+            {
+              subtask_id: 15,
+              work_order_id: Number.MAX_SAFE_INTEGER + 1,
+              source_order: 3,
+              payload: {},
+            },
           ],
         },
       ],
@@ -376,12 +383,20 @@ test('Task index shows invalid Work Order references without linking or hiding t
   fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
 
   const table = screen.getByRole('table', { name: 'com_ui_leaf_tasks_title' });
-  expect(within(table).getByText('com_ui_leaf_work_order_invalid_reference')).toBeInTheDocument();
+  expect(within(table).getAllByText('com_ui_leaf_work_order_invalid_reference')).toHaveLength(3);
   expect(
     within(table).getByText('com_ui_leaf_work_order_unresolved_zero_card'),
   ).toBeInTheDocument();
   expect(
     within(table).queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:-4' }),
+  ).not.toBeInTheDocument();
+  expect(
+    within(table).queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1.5' }),
+  ).not.toBeInTheDocument();
+  expect(
+    within(table).queryByRole('link', {
+      name: `com_ui_leaf_work_order_reference_link:${Number.MAX_SAFE_INTEGER + 1}`,
+    }),
   ).not.toBeInTheDocument();
 });
 

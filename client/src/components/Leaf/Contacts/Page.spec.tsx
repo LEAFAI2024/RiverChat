@@ -1,0 +1,496 @@
+import { StrictMode } from 'react';
+import type { ContextType } from 'react';
+import { webcrypto } from 'node:crypto';
+import axios from 'axios';
+import i18next from 'i18next';
+import userEvent from '@testing-library/user-event';
+import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { PermissionTypes, Permissions, roleDefaults, SystemRoles } from 'librechat-data-provider';
+import type {
+  WhatsAppAccount,
+  WhatsAppAccountsResponse,
+} from '../../../../../packages/data-provider/src/whatsapp';
+import type {
+  WhatsAppContact,
+  WhatsAppContactsPage,
+} from '../../../../../packages/data-provider/src/contacts';
+import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import { AuthContext } from '~/hooks/AuthContext';
+import translation from '~/locales/en/translation.json';
+import FeatureAccess from '../FeatureAccess';
+import ContactsPage from './Page';
+
+jest.mock('~/utils', () => ({ cn: jest.requireActual('~/utils/cn').default }));
+jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('../../../../../packages/client/src/components/Alert'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Button'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Input'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Label'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Select'),
+}));
+jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
+  __esModule: true,
+  default: () => ({ setSidebarOpen: jest.fn() }),
+}));
+const mockCommunityContext = {
+  locked: false,
+  isLoading: false,
+  isError: false,
+  error: null,
+  refetch: jest.fn(),
+  data: { groups: [{ groupId: '764', name: 'Hillcrest', roles: [], state: 'FRESH' }] },
+};
+jest.mock('~/data-provider/Leaf/hooks', () => ({ useLeafContext: () => mockCommunityContext }));
+
+type TestAuthContext = NonNullable<ContextType<typeof AuthContext>>;
+function authContextValue(): TestAuthContext {
+  const userRole = roleDefaults[SystemRoles.USER];
+  return {
+    isAuthenticated: true,
+    user: {
+      id: 'user-A',
+      username: 'leaf-user',
+      email: 'leaf-user@example.test',
+      name: 'LEAF User',
+      avatar: '',
+      role: SystemRoles.USER,
+      provider: 'leaf',
+      createdAt: '2026-10-01T00:00:00.000Z',
+      updatedAt: '2026-10-01T00:00:00.000Z',
+    },
+    token: 'test-session-token',
+    isLoginPending: false,
+    error: undefined,
+    login: jest.fn(),
+    logout: jest.fn(),
+    setError: jest.fn(),
+    roles: {
+      [SystemRoles.USER]: {
+        ...userRole,
+        permissions: {
+          ...userRole.permissions,
+          [PermissionTypes.LEAF_CONTACTS]: {
+            ...userRole.permissions[PermissionTypes.LEAF_CONTACTS],
+            [Permissions.USE]: true,
+            [Permissions.READ]: true,
+          },
+        },
+      },
+    },
+    recoveryFailed: false,
+    retryRecovery: jest.fn(),
+    roleLoadFailed: false,
+    retryRoles: jest.fn(),
+  };
+}
+
+Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+const i18n = i18next.createInstance();
+const clients = new Set<QueryClient>();
+const personal: WhatsAppAccount = {
+  id: 'personal/a',
+  label: 'Personal account',
+  revision: 1,
+  settings: {
+    mode: 'off',
+    dailySummaryEnabled: false,
+    voiceTranscriptionEnabled: false,
+    summaryTime: '22:00',
+    timeZone: 'Asia/Singapore',
+  },
+};
+const second: WhatsAppAccount = { ...personal, id: 'second/b', label: 'Second account' };
+const accounts: WhatsAppAccountsResponse = {
+  accounts: [personal, second],
+  preferredAccountId: personal.id,
+  capabilities: { autoReply: false, dailySummary: false, mediaRetrieval: false, manualSend: false },
+};
+const contact: WhatsAppContact = {
+  id: '60123456789@s.whatsapp.net',
+  accountId: personal.id,
+  source: 'whatsapp',
+  scope: 'personal',
+  names: { alias: 'Work supplier', full_name: 'Original full name', push_name: 'Original profile' },
+  displayName: 'Work supplier',
+  nameSource: 'alias',
+  phone: '+60123456789',
+  updatedAt: '2026-10-07T01:00:00Z',
+};
+const page: WhatsAppContactsPage = {
+  items: [contact],
+  nextCursor: null,
+  sourceReadAt: '2026-10-07T02:00:00Z',
+};
+function Location() {
+  const location = useLocation();
+  return (
+    <div data-testid="location">
+      {location.pathname}
+      {location.search}
+    </div>
+  );
+}
+function mount() {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  clients.add(client);
+  return {
+    client,
+    ...render(
+      <AuthContext.Provider value={authContextValue()}>
+        <I18nextProvider i18n={i18n}>
+          <QueryClientProvider client={client}>
+            <MemoryRouter initialEntries={['/contacts']}>
+              <StrictMode>
+                <FeatureAccess permissionType={PermissionTypes.LEAF_CONTACTS} leafOnly>
+                  <ContactsPage />
+                </FeatureAccess>
+              </StrictMode>
+              <Location />
+            </MemoryRouter>
+          </QueryClientProvider>
+        </I18nextProvider>
+      </AuthContext.Provider>,
+    ),
+  };
+}
+function serve(data = page, authorized = accounts) {
+  return jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (url === '/api/auth/leaf/whatsapp/accounts') return { data: authorized };
+    const parsed = new URL(String(url), 'https://local.test');
+    if (parsed.pathname === '/api/auth/leaf/whatsapp/accounts/personal%2Fa/contacts')
+      return { data };
+    if (parsed.pathname === '/api/auth/leaf/whatsapp/accounts/second%2Fb/contacts')
+      return {
+        data: {
+          ...page,
+          items: [
+            {
+              ...contact,
+              accountId: second.id,
+              names: { alias: 'Second account person' },
+              displayName: 'Second account person',
+            },
+          ],
+        },
+      };
+    throw new Error(`UNEXPECTED_GET:${url}`);
+  });
+}
+beforeAll(async () => {
+  await i18n.init({
+    lng: 'en',
+    resources: { en: { translation } },
+    interpolation: { escapeValue: false },
+  });
+  Object.defineProperty(HTMLElement.prototype, 'hasPointerCapture', {
+    configurable: true,
+    value: () => false,
+  });
+  Object.defineProperty(HTMLElement.prototype, 'setPointerCapture', {
+    configurable: true,
+    value: () => undefined,
+  });
+  Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', {
+    configurable: true,
+    value: () => undefined,
+  });
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: () => undefined,
+  });
+});
+beforeEach(() => {
+  beginLeafSession('user-A');
+  jest.spyOn(axios, 'post').mockRejectedValue(new Error('NO_WRITE_ALLOWED'));
+});
+afterEach(() => {
+  cleanup();
+  lockActiveLeafSession();
+  for (const client of clients) client.clear();
+  clients.clear();
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
+
+test('shows loading on mount, actual source/phone/raw names, detail focus, back focus and exact Open WhatsApp link', async () => {
+  const get = serve();
+  mount();
+  expect(screen.getByRole('heading', { level: 1, name: 'Contacts' })).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('Loading contacts');
+  const list = await screen.findByRole('list', { name: 'WhatsApp contacts' });
+  const row = await within(list).findByRole('button', { name: /Work supplier/ });
+  expect(row).toHaveTextContent('+60123456789');
+  expect(row).toHaveTextContent('WhatsApp · Personal');
+  expect(get.mock.calls.filter(([url]) => String(url).includes('/contacts?'))).toHaveLength(1);
+  fireEvent.click(row);
+  const detail = screen.getByRole('region', { name: 'Work supplier' });
+  expect(within(detail).getByRole('heading', { level: 2 })).toHaveFocus();
+  expect(detail).toHaveTextContent('Original full name');
+  expect(detail).toHaveTextContent('Original profile');
+  expect(detail).toHaveTextContent('Displayed name source');
+  expect(detail).toHaveTextContent('Alias');
+  expect(within(detail).getByText(contact.id)).toBeInTheDocument();
+  expect(within(detail).getByText('Original full name').closest('dd')).toBeInTheDocument();
+  fireEvent.click(within(detail).getByRole('button', { name: 'Back to contacts' }));
+  await waitFor(() => expect(row).toHaveFocus());
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole('button', { name: 'Open WhatsApp' }));
+  const path = new URL(screen.getByTestId('location').textContent!, 'https://local.test');
+  expect(path.pathname).toBe('/whatsapp');
+  expect(path.searchParams.get('accountId')).toBe(personal.id);
+  expect(path.searchParams.get('chatId')).toBe(contact.id);
+  expect(axios.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  { ...contact, names: {}, displayName: undefined, nameSource: undefined },
+  { ...contact, names: {}, displayName: undefined, nameSource: undefined, phone: undefined },
+  {
+    ...contact,
+    names: { full_name: contact.id },
+    displayName: undefined,
+    nameSource: undefined,
+  },
+  {
+    ...contact,
+    id: '1098765432@lid',
+    names: { full_name: '1098765432@lid' },
+    displayName: undefined,
+    nameSource: undefined,
+    phone: undefined,
+  },
+  {
+    ...contact,
+    id: '1098765432@lid',
+    names: {},
+    displayName: undefined,
+    nameSource: undefined,
+    phone: undefined,
+  },
+])('telephone-only and nameless LID rows never use technical JID as the name %#', async (value) => {
+  serve({ ...page, items: [value] });
+  mount();
+  const list = await screen.findByRole('list');
+  const expected = value.phone ?? 'Name not available';
+  const row = await within(list).findByRole('button', {
+    name: new RegExp(expected.replace('+', '\\+')),
+  });
+  expect(row).not.toHaveTextContent(value.id);
+  fireEvent.click(row);
+  expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent(expected);
+  if (value.phone === undefined)
+    expect(screen.getByText('Phone number not available')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Open WhatsApp' }));
+  expect(
+    new URL(screen.getByTestId('location').textContent!, 'https://local.test').searchParams.get(
+      'chatId',
+    ),
+  ).toBe(value.id);
+});
+
+test('JID-valued raw alias remains as provenance and the next actual human name identifies the contact', async () => {
+  serve({
+    ...page,
+    items: [
+      {
+        ...contact,
+        names: { alias: contact.id, full_name: 'Actual human name' },
+        displayName: 'Actual human name',
+        nameSource: 'full_name',
+      },
+    ],
+  });
+  mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Actual human name/ }));
+  const detail = screen.getByRole('region', { name: 'Actual human name' });
+  expect(
+    within(detail).getByText(contact.id, { selector: '.whitespace-pre-wrap' }),
+  ).toBeInTheDocument();
+  expect(within(detail).getAllByText('Full name')).toHaveLength(2);
+  expect(screen.getByRole('heading', { level: 2 })).not.toHaveTextContent(contact.id);
+});
+
+test('account switch removes prior detail/cache and only reads selected authorized account', async () => {
+  const user = userEvent.setup();
+  const get = serve();
+  const { client } = mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Work supplier/ }));
+  expect(screen.getByRole('button', { name: 'Open WhatsApp' })).toBeInTheDocument();
+  await user.click(screen.getByRole('combobox', { name: 'WhatsApp account' }));
+  await user.click(await screen.findByRole('option', { name: 'Second account' }));
+  expect(screen.queryByRole('button', { name: 'Open WhatsApp' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Original full name')).not.toBeInTheDocument();
+  await screen.findByRole('button', { name: /Second account person/ });
+  expect(
+    client
+      .getQueryCache()
+      .findAll(['leaf-contacts'])
+      .some((query) => query.queryKey[3] === personal.id),
+  ).toBe(false);
+  expect(get.mock.calls.filter(([url]) => String(url).includes('/contacts?'))).toHaveLength(2);
+});
+
+test('search gives immediate feedback and server results after debounce; Clear search reuses fresh cached head', async () => {
+  const get = serve();
+  mount();
+  await screen.findByRole('button', { name: /Work supplier/ });
+  jest.useFakeTimers();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'supplier & 60' } });
+  expect(screen.getByRole('status')).toHaveTextContent('Searching contacts');
+  expect(screen.queryByRole('button', { name: /Work supplier/ })).not.toBeInTheDocument();
+  const contactReads = () => get.mock.calls.filter(([url]) => String(url).includes('/contacts?'));
+  expect(contactReads()).toHaveLength(1);
+  await act(async () => {
+    await jest.advanceTimersByTimeAsync(200);
+  });
+  expect(contactReads()).toHaveLength(2);
+  expect(
+    new URL(String(contactReads()[1][0]), 'https://local.test').searchParams.get('query'),
+  ).toBe('supplier & 60');
+  await screen.findByRole('button', { name: /Work supplier/ });
+  jest.useRealTimers();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+  expect(screen.getByRole('searchbox')).toHaveValue('');
+  expect(screen.getByRole('searchbox')).toHaveFocus();
+  await screen.findByRole('button', { name: /Work supplier/ });
+  expect(contactReads()).toHaveLength(2);
+});
+
+test('Load more keeps cursor pagination available beyond 100 rows and does not auto-fetch', async () => {
+  const first = Array.from({ length: 100 }, (_, index) => ({
+    ...contact,
+    id: `${1000 + index}@s.whatsapp.net`,
+    names: { alias: `Person ${index}` },
+    displayName: `Person ${index}`,
+  }));
+  const get = serve({ ...page, items: first, nextCursor: 'next/contact' });
+  mount();
+  const list = await screen.findByRole('list');
+  await within(list).findByRole('button', { name: /Person 99/ });
+  expect(within(list).getAllByRole('button')).toHaveLength(100);
+  expect(get.mock.calls.filter(([url]) => String(url).includes('/contacts?'))).toHaveLength(1);
+  get.mockResolvedValueOnce({ data: page });
+  fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+  await within(list).findByRole('button', { name: /Work supplier/ });
+  expect(within(list).getAllByRole('button')).toHaveLength(101);
+  expect(screen.queryByRole('button', { name: 'Load more' })).not.toBeInTheDocument();
+});
+
+test.each(['source-error', 'invalid-payload'])(
+  '%s shows error/retry and never empty success',
+  async (kind) => {
+    const get = serve();
+    get.mockImplementation(async (url) => {
+      if (url === '/api/auth/leaf/whatsapp/accounts') return { data: accounts };
+      if (kind === 'source-error') throw new Error('SOURCE_UNAVAILABLE');
+      return { data: { ...page, items: [{ ...contact, accountId: 'unowned' }] } };
+    });
+    mount();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Could not load contacts from WhatsApp',
+    );
+    expect(screen.queryByText(translation.com_ui_contacts_empty)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Work supplier/ })).not.toBeInTheDocument();
+    get.mockResolvedValueOnce({ data: page });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByRole('button', { name: /Work supplier/ });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  },
+);
+
+test('confirmed empty results are explicit and never display other-source contacts', async () => {
+  serve({ ...page, items: [] });
+  mount();
+  expect(await screen.findByText(translation.com_ui_contacts_empty)).toBeInTheDocument();
+  expect(screen.queryByText(/Google/)).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Community' })).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
+
+test('Community tab selects an existing Group and reads a local snapshot without syncing PMS', async () => {
+  const user = userEvent.setup();
+  const get = serve();
+  get.mockImplementation(async (url) => {
+    if (url === '/api/auth/leaf/whatsapp/accounts') return { data: accounts };
+    if (url === '/api/auth/leaf/contacts/groups/764')
+      return {
+        data: {
+          sourceTool: 'get_users_by_group',
+          groupId: '764',
+          sourceReadAt: '2026-10-08T01:00:00.000Z',
+          sourceLimit: 200,
+          coverage: 'bounded_source_response',
+          items: [
+            {
+              source: 'pms',
+              scope: 'community',
+              groupId: '764',
+              leafUserId: '7',
+              legalName: 'Synthetic community person',
+              roles: [],
+            },
+          ],
+        },
+      };
+    return { data: page };
+  });
+  const post = jest.spyOn(axios, 'post');
+  mount();
+  await user.click(screen.getByRole('button', { name: 'Community' }));
+  expect(screen.getByRole('button', { name: 'Open navigation' })).toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Open navigation' }));
+  await user.click(screen.getByRole('combobox', { name: 'Group' }));
+  await user.click(await screen.findByRole('option', { name: 'Hillcrest' }));
+  expect(
+    await screen.findByRole('button', { name: 'Synthetic community person' }),
+  ).toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('button', { name: 'Personal' }));
+  expect(screen.queryByText('Synthetic community person')).not.toBeInTheDocument();
+});
+
+test.each(['none', 'choose', 'accounts-error', 'locked'])(
+  'account state %s has visible feedback and no contact read',
+  async (kind) => {
+    const authorized = {
+      ...accounts,
+      preferredAccountId: undefined,
+      accounts: kind === 'none' ? [] : accounts.accounts,
+    };
+    const get = serve(page, authorized);
+    if (kind === 'accounts-error') get.mockRejectedValue(new Error('ACCOUNTS_UNAVAILABLE'));
+    if (kind === 'locked') lockActiveLeafSession();
+    mount();
+    if (kind === 'none') await screen.findByText(translation.com_ui_contacts_no_account);
+    if (kind === 'choose') await screen.findByRole('status', { name: '' });
+    if (kind === 'accounts-error') await screen.findByRole('alert');
+    if (kind === 'locked')
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        translation.com_ui_contacts_session_locked,
+      );
+    await waitFor(() =>
+      expect(screen.queryByText(translation.com_ui_contacts_loading)).not.toBeInTheDocument(),
+    );
+    expect(get.mock.calls.filter(([url]) => String(url).includes('/contacts?'))).toHaveLength(0);
+  },
+);
+
+test('logout hides list/detail immediately and cannot reuse contacts on a fresh generation', async () => {
+  const get = serve();
+  const { client } = mount();
+  fireEvent.click(await screen.findByRole('button', { name: /Work supplier/ }));
+  act(() => lockActiveLeafSession());
+  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_contacts_session_locked);
+  expect(screen.queryByRole('button', { name: 'Open WhatsApp' })).not.toBeInTheDocument();
+  expect(client.getQueryCache().findAll(['leaf-contacts'])).toHaveLength(0);
+  act(() => beginLeafSession('user-A'));
+  await screen.findByRole('button', { name: /Work supplier/ });
+  expect(get.mock.calls.filter(([url]) => String(url).includes('/contacts?'))).toHaveLength(2);
+});

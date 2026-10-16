@@ -1,0 +1,259 @@
+import { useId, useState } from 'react';
+import { Alert, Button, Input } from '@librechat/client';
+import { useCommunityContacts } from '~/data-provider/Leaf/communityContacts';
+import { useCommunityResidents } from '~/data-provider/Leaf/communityResidents';
+import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
+
+export default function Community({ userId, groupId }: { userId: string; groupId: string }) {
+  const localize = useLocalize();
+  const communityText = localize;
+  const contacts = useCommunityContacts(userId, groupId);
+  const residents = useCommunityResidents(userId, groupId);
+  const detailId = useId();
+  const scope = JSON.stringify([userId, groupId, contacts.generation, contacts.active]);
+  const [view, setView] = useState({ scope, search: '', selectedId: '' });
+  const [residentView, setResidentView] = useState({ scope, unit: '' });
+  if (view.scope !== scope) setView({ scope, search: '', selectedId: '' });
+  if (residentView.scope !== scope) setResidentView({ scope, unit: '' });
+  const unit = residentView.scope === scope ? residentView.unit : '';
+  const search = view.scope === scope ? view.search : '';
+  const selectedId = view.scope === scope ? view.selectedId : '';
+  const items = contacts.data?.items;
+  const selected = items?.find((item) => item.leafUserId === selectedId);
+  const query = search.trim().toLocaleLowerCase();
+  const matches = items?.filter((item) =>
+    [item.legalName, item.email, item.phone, ...item.roles.map((role) => role.name)].some(
+      (value) => value !== undefined && value.toLocaleLowerCase().includes(query),
+    ),
+  );
+  const visible = query ? matches : items;
+  const communityScopeVerified =
+    contacts.readable && !contacts.isFetching && (!contacts.error || contacts.missing);
+  return (
+    <section
+      className="min-w-0 space-y-4 p-4 text-text-primary sm:p-6"
+      aria-busy={contacts.isFetching || contacts.isSyncing || residents.isSearching}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold">
+          {communityText('com_ui_contacts_community_title')}
+        </h2>
+        <Button
+          variant="outline"
+          disabled={!contacts.readable || contacts.isSyncing}
+          onClick={contacts.startSync}
+        >
+          {communityText(
+            contacts.isSyncing
+              ? 'com_ui_contacts_community_syncing'
+              : 'com_ui_contacts_community_sync',
+          )}
+        </Button>
+      </div>
+      {contacts.isSyncing && (
+        <p role="status">{communityText('com_ui_contacts_community_syncing')}</p>
+      )}
+      {contacts.syncError && (
+        <Alert variant="error">{communityText('com_ui_contacts_community_sync_error')}</Alert>
+      )}
+      {contacts.syncSucceeded && (
+        <p role="status">{communityText('com_ui_contacts_community_synced')}</p>
+      )}
+      {!contacts.active && <p role="alert">{localize('com_ui_contacts_session_locked')}</p>}
+      {contacts.active && !groupId.trim() && (
+        <p role="status">{communityText('com_ui_contacts_community_select_group')}</p>
+      )}
+      {contacts.isLoading && <p role="status">{localize('com_ui_contacts_loading')}</p>}
+      {contacts.isRechecking && (
+        <p role="status">{communityText('com_ui_contacts_community_rechecking')}</p>
+      )}
+      {contacts.missing && (
+        <p role="status">{communityText('com_ui_contacts_community_missing')}</p>
+      )}
+      {contacts.error && !contacts.missing && (
+        <Alert variant="error">
+          <p>{communityText('com_ui_contacts_community_error')}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={contacts.isFetching || contacts.isSyncing}
+            onClick={() => void contacts.retry()}
+          >
+            {localize('com_ui_contacts_retry')}
+          </Button>
+        </Alert>
+      )}
+      {contacts.data && (
+        <>
+          <p className="text-sm text-text-secondary">
+            {communityText('com_ui_contacts_community_bounded')} {contacts.data.sourceLimit}
+          </p>
+          <p className="text-xs text-text-secondary">
+            {localize('com_ui_contacts_read_at')}{' '}
+            <time dateTime={contacts.data.sourceReadAt}>
+              {formatDisplayDateTime(new Date(contacts.data.sourceReadAt))}
+            </time>
+          </p>
+          <Input
+            role="searchbox"
+            aria-label={communityText('com_ui_contacts_community_search')}
+            placeholder={communityText('com_ui_contacts_community_search')}
+            value={search}
+            onChange={(event) => setView({ scope, search: event.target.value, selectedId: '' })}
+          />
+          {visible?.length === 0 && (
+            <p role="status">
+              {communityText(
+                query ? 'com_ui_contacts_community_no_results' : 'com_ui_contacts_community_empty',
+              )}
+            </p>
+          )}
+          <ul
+            aria-label={communityText('com_ui_contacts_community_title')}
+            className="max-h-96 space-y-1 overflow-y-auto"
+          >
+            {visible?.map((item) => (
+              <li key={item.leafUserId}>
+                <Button
+                  variant={item.leafUserId === selectedId ? 'secondary' : 'row-action'}
+                  className="h-auto w-full justify-start whitespace-normal p-3 text-left"
+                  aria-pressed={item.leafUserId === selectedId}
+                  aria-controls={detailId}
+                  onClick={() => {
+                    contacts.assertCurrent();
+                    setView({ ...view, selectedId: item.leafUserId });
+                  }}
+                >
+                  <span className="min-w-0 break-words">
+                    <span className="block">
+                      {item.legalName ?? localize('com_ui_contacts_name_unavailable')}
+                    </span>
+                    {item.email && (
+                      <span className="block text-sm font-normal text-text-secondary">
+                        {item.email}
+                      </span>
+                    )}
+                    {item.phone && (
+                      <span className="block text-sm font-normal text-text-secondary">
+                        {item.phone}
+                      </span>
+                    )}
+                    {item.roles.length > 0 && (
+                      <span className="block text-sm font-normal text-text-secondary">
+                        {item.roles.map((role) => role.name).join(', ')}
+                      </span>
+                    )}
+                  </span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <div id={detailId} className="space-y-3 border-t border-border-light pt-4">
+            {selected ? (
+              <>
+                <Button variant="ghost" onClick={() => setView({ ...view, selectedId: '' })}>
+                  {localize('com_ui_contacts_back')}
+                </Button>
+                <dl className="space-y-3 break-words text-sm">
+                  {(
+                    [
+                      ['com_ui_contacts_community_legal_name', selected.legalName],
+                      ['com_ui_contacts_community_email', selected.email],
+                      ['com_ui_contacts_community_phone', selected.phone],
+                    ] as const
+                  ).map(([label, value]) => (
+                    <div key={label}>
+                      <dt className="text-text-secondary">{communityText(label)}</dt>
+                      <dd>{value ?? communityText('com_ui_contacts_community_not_provided')}</dd>
+                    </div>
+                  ))}
+                  <div>
+                    <dt className="text-text-secondary">
+                      {communityText('com_ui_contacts_community_roles')}
+                    </dt>
+                    <dd>
+                      {selected.roles.length > 0
+                        ? selected.roles.map((role) => role.name).join(', ')
+                        : communityText('com_ui_contacts_community_no_roles')}
+                    </dd>
+                  </div>
+                </dl>
+              </>
+            ) : (
+              <p className="text-sm text-text-secondary">
+                {localize('com_ui_contacts_select_contact')}
+              </p>
+            )}
+          </div>
+        </>
+      )}
+      {communityScopeVerified && groupId.trim() && (
+        <section className="space-y-3 border-t border-border-light pt-4">
+          <h3 className="font-semibold">{communityText('com_ui_contacts_residents_title')}</h3>
+          <p className="text-sm text-text-secondary">
+            {communityText('com_ui_contacts_residents_help')}
+          </p>
+          <form
+            className="flex flex-wrap gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              residents.search(unit);
+            }}
+          >
+            <Input
+              aria-label={communityText('com_ui_contacts_residents_unit')}
+              placeholder={communityText('com_ui_contacts_residents_unit')}
+              maxLength={100}
+              value={unit}
+              onChange={(event) => setResidentView({ scope, unit: event.target.value })}
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              disabled={!unit.trim() || residents.isSearching}
+            >
+              {communityText('com_ui_contacts_residents_search')}
+            </Button>
+          </form>
+          {residents.isSearching && (
+            <p role="status">{communityText('com_ui_contacts_residents_searching')}</p>
+          )}
+          {residents.error && (
+            <Alert variant="error">{communityText('com_ui_contacts_residents_error')}</Alert>
+          )}
+          {residents.data && residents.data.unitId === unit.trim() && (
+            <>
+              <p role="status" className="text-sm text-text-secondary">
+                {communityText('com_ui_contacts_residents_bounded')} {residents.data.sourceLimit}
+              </p>
+              {residents.data.items.length === 0 && (
+                <p>{communityText('com_ui_contacts_residents_empty')}</p>
+              )}
+              <ul className="space-y-2">
+                {residents.data.items.map((item) => (
+                  <li key={item.memberId} className="border-b border-border-light pb-2">
+                    <span className="block">
+                      {item.name ?? communityText('com_ui_contacts_community_not_provided')}
+                    </span>
+                    {item.phone && (
+                      <span className="block text-sm text-text-secondary">{item.phone}</span>
+                    )}
+                    <span className="block text-sm text-text-secondary">
+                      {[
+                        item.isOwner && communityText('com_ui_contacts_residents_owner'),
+                        item.isTenant && communityText('com_ui_contacts_residents_tenant'),
+                      ]
+                        .filter(Boolean)
+                        .join(', ')}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </section>
+      )}
+    </section>
+  );
+}

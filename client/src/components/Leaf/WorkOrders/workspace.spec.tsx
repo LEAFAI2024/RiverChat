@@ -1,0 +1,799 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
+import type { WorkOrderRecord, LeafWorkTask } from 'librechat-data-provider';
+import { OrdersList, WorkOrderForm, OrderDetail } from './index';
+
+let mockActionPermissions: Partial<Record<Permissions, boolean>>;
+let mockTaskPermissions: Partial<Record<Permissions, boolean>>;
+const mockAccess = jest.fn(
+  ({ permission, permissionType }: { permission: Permissions; permissionType: PermissionTypes }) =>
+    (permissionType === PermissionTypes.LEAF_TASKS ? mockTaskPermissions : mockActionPermissions)[
+      permission
+    ] === true,
+);
+jest.mock('~/hooks/Roles/useHasAccess', () => ({
+  __esModule: true,
+  default: (input: { permission: Permissions; permissionType: PermissionTypes }) =>
+    mockAccess(input),
+}));
+
+jest.mock('~/utils', () => jest.requireActual('../../../../../packages/client/src/utils/utils'));
+jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('../../../../../packages/client/src/components/Button'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Input'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Label'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Select'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Table'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Checkbox'),
+}));
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ isAuthenticated: true, user: { id: 'owner', provider: 'leaf' } }),
+}));
+jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+jest.mock('~/data-provider/Leaf', () => ({
+  useLeafLifecycle: (accountId: string) => {
+    if (accountId !== 'owner') throw new Error('LEAF_LIFECYCLE_OWNER_MISSING');
+    return { accountId, context: { data: undefined, locked: false, isLoading: true } };
+  },
+}));
+jest.mock('~/data-provider/Leaf/session', () => ({
+  captureLeafSession: (accountId: string) => ({ accountId, generation: 1 }),
+  isLeafSessionCurrent: () => true,
+  subscribeLeafSession: () => () => {},
+}));
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('../../../../../packages/data-provider/src/permissions'),
+  ...jest.requireActual('../../../../../packages/data-provider/src/workorders'),
+  MutationKeys: { submitWorkOrder: 'submitWorkOrder' },
+  QueryKeys: {
+    workOrders: 'workOrders',
+    leafWorkOrder: 'leafWorkOrder',
+    leafWorkTasks: 'leafWorkTasks',
+    leafWorkOrderReferences: 'leafWorkOrderReferences',
+  },
+  dataService: {
+    createWorkOrder: jest.fn(),
+    updateWorkOrder: jest.fn(),
+    getWorkOrders: jest.fn(),
+    getWorkOrderCategories: jest.fn(),
+    getWorkOrderUsers: jest.fn(),
+    getWorkOrderAssignees: jest.fn(),
+    assignWorkOrderAssignees: jest.fn(),
+    getWorkOrderDetail: jest.fn(),
+    getLeafWorkOrderReferences: jest.fn(),
+  },
+}));
+
+const order: WorkOrderRecord = {
+  id: 1164,
+  groupId: '764',
+  title: 'Site inspection',
+  status: 'pending',
+  priority: 'medium',
+  createdBy: 'System',
+};
+const create = jest.mocked(dataService.createWorkOrder);
+const update = jest.mocked(dataService.updateWorkOrder);
+const list = jest.mocked(dataService.getWorkOrders);
+const categories = jest.mocked(dataService.getWorkOrderCategories);
+const users = jest.mocked(dataService.getWorkOrderUsers);
+const assignees = jest.mocked(dataService.getWorkOrderAssignees);
+const assign = jest.mocked(dataService.assignWorkOrderAssignees);
+const detail = jest.mocked(dataService.getWorkOrderDetail);
+const references = jest.mocked(dataService.getLeafWorkOrderReferences);
+const source = { groupId: '764', sourceReadAt: '2026-10-07T09:00:00Z' };
+const categoryOptions = [
+  {
+    id: 12,
+    groupId: '764',
+    name: 'Maintenance',
+    subcategories: [{ id: 31, mainCategoryId: 12, groupId: '764', name: 'Lighting' }],
+  },
+  { id: 15, groupId: '0', name: 'Administration', subcategories: [] },
+];
+const userOptions = [
+  { id: 7, name: 'Alice', roles: [{ id: 1, name: 'Technician' }] },
+  { id: 9, name: 'Bob', roles: [] },
+];
+
+async function choose(label: string, name: string) {
+  fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'ArrowDown' });
+  fireEvent.click(await screen.findByRole('option', { name }));
+}
+
+function setup(record?: WorkOrderRecord, showList = false, showDetail = false) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: jest.fn() },
+  });
+  let content = <WorkOrderForm accountId="owner" groupId="764" order={record} />;
+  if (showList) content = <OrdersList accountId="owner" groupId="764" />;
+  if (showDetail) content = <OrderDetail accountId="owner" groupId="764" id={1164} />;
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>{content}</MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return {
+    ...view,
+    client,
+    rerenderForm: () =>
+      view.rerender(
+        <QueryClientProvider client={client}>
+          <MemoryRouter>
+            <WorkOrderForm accountId="owner" groupId="764" order={record} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ),
+  };
+}
+
+beforeEach(() => {
+  mockActionPermissions = { CREATE: true, UPDATE: true };
+  mockTaskPermissions = { USE: true, READ: true };
+  create.mockReset();
+  update.mockReset();
+  list.mockReset();
+  categories.mockReset().mockResolvedValue({ ...source, categories: categoryOptions });
+  users.mockReset().mockResolvedValue({
+    ...source,
+    users: userOptions,
+    completeness: 'source_limited',
+    limit: 200,
+  });
+  assignees
+    .mockReset()
+    .mockImplementation(async (_group, id) => ({ ...source, workOrderId: id, assignees: [] }));
+  assign.mockReset();
+  detail.mockReset();
+  references
+    .mockReset()
+    .mockImplementation(async (groupId, workOrderId, offset = 0, limit = 25) => ({
+      completeness: 'bounded_captured_references',
+      linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+      groupId,
+      workOrderId,
+      page: { unit: 'tasks', offset, limit, total: 0, hasMore: false },
+      tasks: [],
+    }));
+  Element.prototype.scrollIntoView = jest.fn();
+  Element.prototype.hasPointerCapture = jest.fn();
+  Element.prototype.releasePointerCapture = jest.fn();
+});
+
+it.each([{}, { CREATE: false, UPDATE: false }])(
+  'explicitly denies read-only Work Order creation and assignment %j',
+  async (permissions) => {
+    mockActionPermissions = permissions;
+    setup();
+    const title = screen.getByLabelText('com_ui_wo_name');
+    expect(title).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_wo_submit' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'com_ui_wo_status' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'com_ui_wo_priority' })).toBeDisabled();
+    expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeDisabled();
+    expect(screen.getByRole('combobox', { name: 'com_ui_wo_assignee_mode' })).toBeDisabled();
+    fireEvent.submit(title.closest('form')!);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+    expect(create).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps the Work Order source visible but blocks UPDATE and assignment for read-only roles', async () => {
+  mockActionPermissions = {};
+  setup({ ...order, content: 'Recorded inspection', date: '2026-10-07', dueDate: '2026-10-08' });
+  const title = screen.getByLabelText('com_ui_wo_name');
+  expect(title).toHaveValue(order.title);
+  expect(title).toBeDisabled();
+  expect(screen.getByLabelText('com_ui_wo_description')).toHaveValue('Recorded inspection');
+  expect(screen.getByLabelText('com_ui_wo_start')).toHaveValue('2026-10-07');
+  expect(screen.getByLabelText('com_ui_wo_due')).toHaveValue('2026-10-08');
+  expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeDisabled();
+  fireEvent.submit(title.closest('form')!);
+  expect(update).not.toHaveBeenCalled();
+  expect(assign).not.toHaveBeenCalled();
+  expect(mockAccess).toHaveBeenCalledWith({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: Permissions.UPDATE,
+  });
+});
+
+it('allows CREATE without allowing assignee UPDATE', async () => {
+  mockActionPermissions = { CREATE: true };
+  setup();
+  expect(screen.getByLabelText('com_ui_wo_name')).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'com_ui_wo_submit' })).toBeEnabled();
+  expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
+});
+
+it('allows UPDATE without requiring CREATE for existing Work Orders', async () => {
+  mockActionPermissions = { UPDATE: true };
+  setup(order);
+  const title = screen.getByLabelText('com_ui_wo_name');
+  expect(title).toBeEnabled();
+  fireEvent.change(title, { target: { value: 'Updated inspection' } });
+  expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeEnabled();
+  expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeEnabled();
+});
+
+it.each([undefined, order])(
+  'blocks submitting an open Work Order after its action permission is revoked %j',
+  (record) => {
+    const { rerenderForm } = setup(record);
+    const title = screen.getByLabelText('com_ui_wo_name');
+    fireEvent.change(title, { target: { value: 'Unsaved inspection' } });
+    mockActionPermissions = {};
+    rerenderForm();
+    expect(title).toHaveValue('Unsaved inspection');
+    expect(title).toBeDisabled();
+    fireEvent.submit(title.closest('form')!);
+    expect(create).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  },
+);
+
+it('blocks a prepared assignment after UPDATE permission is revoked', async () => {
+  const { rerenderForm } = setup(order);
+  fireEvent.click(await screen.findByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
+  );
+  mockActionPermissions = { CREATE: true };
+  rerenderForm();
+  const action = screen.getByRole('button', { name: 'com_ui_wo_assign' });
+  expect(action).toBeDisabled();
+  fireEvent.click(action);
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it('hides the Work Order create link while preserving read-only list navigation', async () => {
+  mockActionPermissions = {};
+  list.mockResolvedValue({ ...source, completeness: 'source_limited', limit: 50, orders: [order] });
+  setup(undefined, true);
+  await screen.findByText(order.title);
+  expect(screen.queryByRole('link', { name: 'com_ui_wo_create' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'com_ui_refresh' })).toBeEnabled();
+});
+
+it.each([
+  [true, {}],
+  [false, {}],
+  [true, { USE: true, READ: false }],
+  [false, { USE: true, READ: false }],
+  [true, { USE: false, READ: true }],
+  [false, { USE: false, READ: true }],
+] as const)(
+  'keeps Work Orders readable without mounting TaskLinks (list=%s, permissions=%j)',
+  async (showList, permissions) => {
+    mockTaskPermissions = permissions;
+    list.mockResolvedValue({
+      ...source,
+      completeness: 'source_limited',
+      limit: 50,
+      orders: [order],
+    });
+    detail.mockResolvedValue({ ...source, order });
+    setup(order, showList, !showList);
+    if (showList) {
+      expect(await screen.findByRole('link', { name: order.title })).toBeVisible();
+    } else {
+      expect(await screen.findByLabelText('com_ui_wo_name')).toHaveValue(order.title);
+    }
+    expect(references).not.toHaveBeenCalled();
+    expect(screen.queryByText('com_ui_wo_task_links_empty')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_wo_task_links_error')).not.toBeInTheDocument();
+  },
+);
+
+it('submits a new work order without an extra approval screen', async () => {
+  create.mockResolvedValue({
+    submitted: true,
+    sourceMessage: '{"success":true,"id_work_order":1200}',
+    workOrderId: 1200,
+  });
+  setup();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), {
+    target: { value: 'Site inspection' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_description'), {
+    target: { value: 'Inspect the roof' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+  await waitFor(() =>
+    expect(create).toHaveBeenCalledWith('764', {
+      title: 'Site inspection',
+      content: 'Inspect the roof',
+    }),
+  );
+  expect(await screen.findByText('com_ui_wo_submitted')).toBeVisible();
+  expect(screen.queryByText('{"success":true,"id_work_order":1200}')).not.toBeInTheDocument();
+  expect(screen.queryByText('Approve')).not.toBeInTheDocument();
+});
+
+it.each(['', '   '])(
+  'shows localized validation for an empty or whitespace-only title without submitting (%j)',
+  async (title) => {
+    setup();
+    const input = screen.getByLabelText('com_ui_wo_name');
+    expect(input).toHaveAttribute('required');
+    expect(input.closest('form')).toHaveAttribute('novalidate');
+    fireEvent.change(input, { target: { value: title } });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_wo_validation');
+    expect(create).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(screen.queryByText('com_ui_wo_submitted')).not.toBeInTheDocument();
+  },
+);
+
+it('edits the title without sending missing original description or dates', async () => {
+  update.mockResolvedValue({
+    submitted: true,
+    sourceMessage: 'Work order updated successfully.',
+    workOrderId: 1164,
+  });
+  setup(order);
+  expect(screen.queryByLabelText('com_ui_wo_description')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), {
+    target: { value: 'Roof inspection' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  await waitFor(() =>
+    expect(update).toHaveBeenCalledWith('764', 1164, { title: 'Roof inspection' }),
+  );
+});
+
+it.each([undefined, 0, 12, 999])(
+  'distinguishes missing source category from an actual read-only ID without catalog inference (%s)',
+  async (categoryId) => {
+    setup({ ...order, ...(categoryId === undefined ? {} : { categoryId }) });
+    await screen.findByRole('checkbox', { name: 'Alice (7)' });
+    expect(categories).toHaveBeenCalledWith('764');
+    const category = screen.getByLabelText('com_ui_wo_category');
+    expect(category).toHaveAttribute('readonly');
+    expect(category).toHaveValue(
+      categoryId === undefined ? 'com_ui_wo_category_unreturned' : String(categoryId),
+    );
+    expect(screen.queryByText('Maintenance')).not.toBeInTheDocument();
+    expect(screen.queryByText('Administration')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'com_ui_wo_category' })).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_wo_category_readonly')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeDisabled();
+    expect(update).not.toHaveBeenCalled();
+  },
+);
+
+it('retains the form and surfaces failed submission without retrying', async () => {
+  update.mockRejectedValue(new Error('MCP_WRITE_OUTCOME_UNKNOWN'));
+  setup(order);
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), {
+    target: { value: 'Retained title' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  expect(await screen.findByText('com_ui_wo_submit_unknown')).toBeVisible();
+  expect(screen.getByLabelText('com_ui_wo_name')).toHaveValue('Retained title');
+  expect(update).toHaveBeenCalledTimes(1);
+});
+
+it('cannot submit twice or change values while an operation is pending', async () => {
+  update.mockImplementation(() => new Promise(() => {}));
+  setup(order);
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'New title' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  await waitFor(() => expect(screen.getByLabelText('com_ui_wo_name')).toBeDisabled());
+  expect(screen.getByRole('button', { name: 'com_ui_wo_submitting' })).toBeDisabled();
+  expect(update).toHaveBeenCalledTimes(1);
+});
+
+it('renders a compact table and searches across all returned pages', async () => {
+  list.mockResolvedValue({
+    groupId: '764',
+    sourceReadAt: '2026-10-07T09:00:00Z',
+    completeness: 'source_limited',
+    limit: 5000,
+    orders: Array.from({ length: 30 }, (_, index) => ({
+      ...order,
+      id: index + 1,
+      title: index === 0 ? 'Roof inspection' : `Work order ${index + 1}`,
+    })),
+  });
+  setup(undefined, true);
+  const table = await screen.findByRole('table');
+  const scrollGroup = table.closest('[role="group"]');
+  expect(scrollGroup).toHaveAttribute('tabindex', '0');
+  expect(scrollGroup).toHaveClass('overflow-x-auto');
+  expect(screen.getAllByRole('row')).toHaveLength(26);
+  expect(screen.queryByText('Roof inspection')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_search'), { target: { value: 'Roof' } });
+  expect(screen.getAllByRole('row')).toHaveLength(2);
+  expect(screen.getByRole('link', { name: 'Roof inspection' })).toHaveAttribute(
+    'href',
+    '/work-orders/764/1',
+  );
+  expect(screen.getByRole('link', { name: 'com_ui_wo_create' })).toHaveAttribute(
+    'href',
+    '/work-orders/764/new',
+  );
+});
+
+it('shows source start and due date/time without using read time for missing dates', async () => {
+  list.mockResolvedValue({
+    ...source,
+    completeness: 'source_limited',
+    limit: 50,
+    orders: [
+      { ...order, date: '2026-10-08 09:30:00', dueDate: '2026-10-09' },
+      { ...order, id: 1165 },
+    ],
+  });
+  setup(undefined, true);
+  const table = await screen.findByRole('table');
+  expect(within(table).getByText('2026-10-08 09:30:00')).toBeVisible();
+  expect(within(table).getByText('2026-10-09')).toBeVisible();
+  expect(within(table).getByText('com_ui_work_time_missing')).toBeVisible();
+  expect(within(table).getAllByText('com_ui_work_date_missing')).toHaveLength(2);
+  expect(table).not.toHaveTextContent(source.sourceReadAt);
+});
+
+const linkedTask: LeafWorkTask = {
+  capture_id: 'relationship-test-capture',
+  group_id: '764',
+  task_id: 2061,
+  name: 'Repair',
+  status: 'pending',
+  task_payload: {},
+  source_payload: null,
+  source_tool: 'get_ai_task_details',
+  source_read_at: '2026-10-08T00:00:00Z',
+  captured_at: '2026-10-08T00:00:01Z',
+  completeness: 'bounded_exact_id',
+  subtask_count: 3,
+  subtasks_may_be_truncated: true,
+  subtasks: [
+    {
+      subtask_id: 12,
+      work_order_id: 1164,
+      source_order: 0,
+      payload: {},
+      payload_integrity: 'verified',
+    },
+    {
+      subtask_id: 13,
+      work_order_id: 1164,
+      source_order: 1,
+      payload: {},
+      payload_integrity: 'verified',
+    },
+    {
+      subtask_id: 14,
+      work_order_id: 999,
+      source_order: 2,
+      payload: {},
+      payload_integrity: 'verified',
+    },
+  ],
+};
+
+it.each([false, true])(
+  'links exact Task and matching Subtasks in list/detail (%s)',
+  async (showDetail) => {
+    list.mockResolvedValue({
+      ...source,
+      completeness: 'source_limited',
+      limit: 50,
+      orders: [order],
+    });
+    detail.mockResolvedValue({ ...source, order });
+    references.mockResolvedValue({
+      completeness: 'bounded_captured_references',
+      linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+      groupId: '764',
+      workOrderId: 1164,
+      page: { unit: 'tasks', offset: 0, limit: 25, total: 1, hasMore: false },
+      tasks: [linkedTask],
+    });
+    setup(undefined, !showDetail, showDetail);
+    expect(
+      await screen.findByRole('link', { name: 'com_ui_leaf_work_task_id: Repair' }),
+    ).toHaveAttribute('href', '/tasks/764/2061');
+    const links = screen.getAllByRole('link', { name: 'com_ui_leaf_work_subtask_id' });
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/tasks/764/2061?subtask=12',
+      '/tasks/764/2061?subtask=13',
+    ]);
+    expect(screen.getByText('com_ui_leaf_work_order_links_partial')).toBeVisible();
+    if (!showDetail)
+      expect(
+        within(screen.getAllByRole('row')[1]).getAllByRole('link', {
+          name: 'com_ui_leaf_work_subtask_id',
+        }),
+      ).toHaveLength(2);
+  },
+);
+
+it('keeps orders usable when relation reads fail without claiming no links', async () => {
+  list.mockResolvedValue({ ...source, completeness: 'source_limited', limit: 50, orders: [order] });
+  references.mockRejectedValue(new Error('RELATION_READ_FAILED'));
+  setup(undefined, true);
+  expect(await screen.findByText('com_ui_wo_task_links_error')).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Site inspection' })).toBeVisible();
+  expect(screen.queryByText('com_ui_wo_task_links_empty')).not.toBeInTheDocument();
+});
+
+it('rejects a relation response for another Group instead of linking it', async () => {
+  list.mockResolvedValue({ ...source, completeness: 'source_limited', limit: 50, orders: [order] });
+  references.mockResolvedValue({
+    completeness: 'bounded_captured_references',
+    linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+    groupId: '9',
+    workOrderId: 1164,
+    page: { unit: 'tasks', offset: 0, limit: 25, total: 1, hasMore: false },
+    tasks: [linkedTask],
+  });
+  setup(undefined, true);
+  expect(await screen.findByText('com_ui_wo_task_links_error')).toBeVisible();
+  expect(
+    screen.queryByRole('link', { name: 'com_ui_leaf_work_task_id: Repair' }),
+  ).not.toBeInTheDocument();
+});
+
+it('shows a read failure instead of a misleading empty work order count', async () => {
+  list.mockRejectedValue(new Error('MCP_FAILURE'));
+  setup(undefined, true);
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_wo_read_error');
+  expect(screen.queryByRole('table')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_wo_empty')).not.toBeInTheDocument();
+  expect(list).toHaveBeenCalledTimes(1);
+});
+
+it('returns to a valid page when a refresh shrinks the returned dataset', async () => {
+  const response = (count: number) => ({
+    groupId: '764',
+    sourceReadAt: '2026-10-07T09:00:00Z',
+    completeness: 'source_limited' as const,
+    limit: 5000,
+    orders: Array.from({ length: count }, (_, index) => ({
+      ...order,
+      id: index + 1,
+      title: `Work order ${index + 1}`,
+    })),
+  });
+  list.mockResolvedValueOnce(response(30)).mockResolvedValueOnce(response(2));
+  setup(undefined, true);
+  await screen.findByRole('table');
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_next' }));
+  expect(screen.getAllByRole('row')).toHaveLength(6);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_refresh' }));
+  await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(3));
+  expect(screen.getByRole('link', { name: 'Work order 2' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'com_ui_prev' })).toBeDisabled();
+});
+
+it('creates with explicit source classification and clears the child when the parent changes', async () => {
+  create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', workOrderId: 1200 });
+  setup();
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'com_ui_wo_category' })).toBeEnabled(),
+  );
+  await choose('com_ui_wo_category', 'Maintenance');
+  await choose('com_ui_wo_subcategory', 'Lighting');
+  await choose('com_ui_wo_category', 'Administration');
+  expect(screen.getByRole('combobox', { name: 'com_ui_wo_subcategory' })).toHaveTextContent(
+    'com_ui_wo_select_optional',
+  );
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Office' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+  await waitFor(() =>
+    expect(create).toHaveBeenCalledWith('764', { title: 'Office', id_category: 15 }),
+  );
+});
+
+it('submits selected parent and child IDs, then independently assigns the confirmed new ID', async () => {
+  create.mockResolvedValue({ submitted: true, sourceMessage: 'Created', workOrderId: 1200 });
+  assign.mockResolvedValue({ submitted: true, sourceMessage: 'Assigned', workOrderId: 1200 });
+  setup();
+  await waitFor(() =>
+    expect(screen.getByRole('combobox', { name: 'com_ui_wo_category' })).toBeEnabled(),
+  );
+  await choose('com_ui_wo_category', 'Maintenance');
+  await choose('com_ui_wo_subcategory', 'Lighting');
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Lights' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+  await screen.findByText('com_ui_wo_submitted');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+  await screen.findByText('com_ui_wo_assignment_confirmed');
+  expect(create).toHaveBeenCalledWith('764', {
+    title: 'Lights',
+    id_category: 12,
+    sub_id_category: 31,
+  });
+  expect(assign).toHaveBeenCalledWith('764', 1200, { user_ids: [7], mode: 'append' });
+  expect(create).toHaveBeenCalledTimes(1);
+});
+
+it('searches eligible users immediately without guessing current assignment fields', async () => {
+  assignees.mockResolvedValue({
+    ...source,
+    workOrderId: 1164,
+    assignees: [{ id_user: 999, name: 'Unverified person' }],
+  });
+  setup(order);
+  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  expect(await screen.findByText('com_ui_wo_assignees_unmapped')).toBeVisible();
+  expect(screen.queryByText('Unverified person')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_assignee_search'), {
+    target: { value: 'Technician' },
+  });
+  expect(screen.getByRole('checkbox', { name: 'Alice (7)' })).not.toBeChecked();
+  expect(screen.queryByRole('checkbox', { name: 'Bob (9)' })).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_wo_assignee_scope')).toBeVisible();
+  expect(users).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a confirmed update separate from a rejected assignment and sends no missing source fields', async () => {
+  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: 1164 });
+  assign.mockRejectedValue({
+    response: { data: { success: false, write_allowed: false, error_code: 'NOT_ALLOWED' } },
+  });
+  setup(order);
+  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Revised' } });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_replace');
+  expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  await screen.findByText('com_ui_wo_submitted');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+  await screen.findByText('com_ui_wo_assignment_error');
+  expect(screen.getByText('com_ui_wo_submitted')).toBeVisible();
+  expect(screen.queryByText('com_ui_wo_assignment_confirmed')).not.toBeInTheDocument();
+  expect(update).toHaveBeenCalledWith('764', 1164, { title: 'Revised' });
+  expect(assign).toHaveBeenCalledTimes(1);
+});
+
+it('locks an unknown assignment outcome without retrying or erasing the draft', async () => {
+  assign.mockRejectedValue({
+    response: {
+      data: {
+        success: false,
+        write_allowed: false,
+        error_code: 'MCP_WRITE_OUTCOME_UNKNOWN',
+        writeOutcome: 'unknown',
+        retryAllowed: false,
+      },
+    },
+  });
+  setup(order);
+  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+  await screen.findByText('com_ui_wo_assignment_unknown');
+  expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
+  expect(screen.getByRole('checkbox', { name: 'Alice (7)' })).toBeChecked();
+  expect(assign).toHaveBeenCalledTimes(1);
+  expect(update).not.toHaveBeenCalled();
+});
+
+it('disables assignment while pending and ignores duplicate clicks', async () => {
+  assign.mockImplementation(() => new Promise(() => {}));
+  setup(order);
+  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+  await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Alice (7)' })).toBeDisabled());
+  expect(assign).toHaveBeenCalledTimes(1);
+});
+
+it('does not turn failed assignment reads into an empty list or permit replacing it', async () => {
+  assignees.mockRejectedValue(new Error('MCP_READ_FAILED'));
+  setup(order);
+  await screen.findByText('com_ui_wo_assignees_error');
+  expect(screen.queryByText('com_ui_wo_assignees_empty')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_replace');
+  expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeDisabled();
+  expect(assign).not.toHaveBeenCalled();
+});
+
+it('allows title-only creation when categories fail but never supplies an invented category', async () => {
+  categories.mockRejectedValue(new Error('CATEGORY_READ_FAILED'));
+  create.mockResolvedValue({ submitted: true, sourceMessage: 'Created' });
+  setup();
+  await screen.findByText('com_ui_wo_metadata_error');
+  expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Unclassified' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_submit' }));
+  await screen.findByText('com_ui_wo_submitted');
+  expect(create).toHaveBeenCalledWith('764', { title: 'Unclassified' });
+  expect(screen.getByText('com_ui_wo_assignment_id_required')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'com_ui_wo_submit' })).toBeDisabled();
+});
+
+it('preserves assignment selection and the update receipt across a detail source refresh', async () => {
+  detail.mockResolvedValueOnce({ ...source, order }).mockResolvedValue({
+    ...source,
+    sourceReadAt: '2026-10-07T09:01:00Z',
+    order: { ...order, title: 'Changed title' },
+  });
+  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: 1164 });
+  setup(undefined, false, true);
+  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  fireEvent.change(screen.getByLabelText('com_ui_wo_name'), { target: { value: 'Changed title' } });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  await screen.findByText('com_ui_wo_submitted');
+  await waitFor(() => expect(detail).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole('checkbox', { name: 'Alice (7)' })).toBeChecked();
+  expect(screen.getByText('com_ui_wo_submitted')).toBeVisible();
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
+  );
+});
+
+it('hides cached editable Work Order details after a failed refresh', async () => {
+  detail.mockResolvedValueOnce({ ...source, order });
+  const { client } = setup(undefined, false, true);
+  expect(await screen.findByLabelText('com_ui_wo_name')).toHaveValue(order.title);
+
+  detail.mockRejectedValueOnce(new Error('MCP_READ_FAILED'));
+  await client.refetchQueries({ queryKey: ['workOrders', 'owner', '764', 1164] });
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_wo_read_error');
+  expect(screen.queryByLabelText('com_ui_wo_name')).not.toBeInTheDocument();
+  expect(screen.queryByText(order.title)).not.toBeInTheDocument();
+});
+
+it('keeps category selection available when eligible-user retrieval fails', async () => {
+  users.mockRejectedValue(new Error('USER_READ_FAILED'));
+  setup();
+  await screen.findByText('com_ui_wo_metadata_error');
+  await choose('com_ui_wo_category', 'Maintenance');
+  expect(screen.getByRole('combobox', { name: 'com_ui_wo_category' })).toHaveTextContent(
+    'Maintenance',
+  );
+  expect(screen.getByLabelText('com_ui_wo_assignee_search')).toBeDisabled();
+  expect(screen.queryByText('com_ui_wo_assignee_empty')).not.toBeInTheDocument();
+});
+
+it('blocks malformed mutation confirmation rather than claiming an assignment was successful', async () => {
+  assign.mockResolvedValue({ submitted: true, sourceMessage: 'Assigned', workOrderId: 9000 });
+  setup(order);
+  await screen.findByRole('checkbox', { name: 'Alice (7)' });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Alice (7)' }));
+  await choose('com_ui_wo_assignee_mode', 'com_ui_wo_assignee_append');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_wo_assign' })).toBeEnabled(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_assign' }));
+  await screen.findByText('com_ui_wo_assignment_unknown');
+  expect(screen.queryByText('com_ui_wo_assignment_confirmed')).not.toBeInTheDocument();
+  expect(assign).toHaveBeenCalledTimes(1);
+});

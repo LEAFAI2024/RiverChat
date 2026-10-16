@@ -1,0 +1,241 @@
+import type { Request, RequestHandler, Response } from 'express';
+import type { IRole, IUser } from '@librechat/data-schemas';
+import {
+  Permissions,
+  PermissionTypes,
+  leafFeaturePermissionsSchema,
+} from 'librechat-data-provider';
+import type { LeafFeaturePermissionType, TLeafFeaturePermissions } from 'librechat-data-provider';
+import type { CheckAccessParams } from '../../middleware/access';
+import { checkAccessWithRequestCache } from '../../middleware/access';
+import { FoundationError } from '../foundation/types';
+
+export type LeafFeature = LeafFeaturePermissionType;
+export type LeafFeatureAction = Exclude<keyof TLeafFeaturePermissions, 'USE'>;
+export interface LeafFeatureRequirement {
+  feature: LeafFeature;
+  actions: LeafFeatureAction[];
+}
+export interface LeafFeatureDependencies {
+  getRoleByName?: CheckAccessParams['getRoleByName'];
+}
+export type LeafFeatureAuthorizer = (
+  feature: LeafFeature,
+  ...actions: LeafFeatureAction[]
+) => Promise<void>;
+
+export class LeafFeatureError extends FoundationError {
+  constructor(
+    code: string,
+    readonly status: number,
+  ) {
+    super(code);
+  }
+}
+
+const requestRoles = new WeakMap<Request, Map<string, Promise<IRole>>>();
+const authorizers = new WeakMap<Response, LeafFeatureAuthorizer>();
+const actionPermissions = {
+  READ: Permissions.READ,
+  CREATE: Permissions.CREATE,
+  UPDATE: Permissions.UPDATE,
+  DELETE: Permissions.DELETE,
+} as const;
+
+export function createLeafRequestAuth(requireAuth: RequestHandler): RequestHandler {
+  const authenticated = new WeakMap<Request, Request['user']>();
+  return (req, res, next) => {
+    if (req.user && authenticated.get(req) === req.user) return next();
+    requireAuth(req, res, (error) => {
+      if (error) return next(error);
+      if (req.user) authenticated.set(req, req.user);
+      next();
+    });
+  };
+}
+
+export function bindLeafFeatureAuthorizer(res: Response, authorize: LeafFeatureAuthorizer): void {
+  authorizers.set(res, authorize);
+}
+
+export function getLeafFeatureAuthorizer(res: Response): LeafFeatureAuthorizer {
+  return (
+    authorizers.get(res) ??
+    (async () => {
+      throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+    })
+  );
+}
+
+function requestRole(req: Request, deps: LeafFeatureDependencies): Promise<IRole> {
+  const user = req.user as IUser | undefined;
+  if (!user?.id || !user.role) throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
+  const roleName = user.role;
+  let roles = requestRoles.get(req);
+  if (!roles) {
+    roles = new Map();
+    requestRoles.set(req, roles);
+  }
+  const key = JSON.stringify([user.id, user.role]);
+  let role = roles.get(key);
+  if (!role) {
+    role = (async () => {
+      if (!deps.getRoleByName) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+      try {
+        const result = await deps.getRoleByName(roleName);
+        if (!result) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+        return result;
+      } catch {
+        throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+      }
+    })();
+    roles.set(key, role);
+  }
+  return role;
+}
+
+export function createLeafFeatureAuthorizer(
+  req: Request,
+  deps: LeafFeatureDependencies,
+): LeafFeatureAuthorizer {
+  return async (feature, ...actions) => {
+    if (!req.user) throw new LeafFeatureError('LEAF_AUTH_REQUIRED', 401);
+    if (feature === PermissionTypes.LEAF_CALENDAR || feature === PermissionTypes.LEAF_EMAIL)
+      throw new LeafFeatureError('LEAF_FEATURE_NOT_AVAILABLE', 403);
+    const role = await requestRole(req, deps);
+    const permissions: Array<Permissions.USE | (typeof actionPermissions)[LeafFeatureAction]> = [
+      Permissions.USE,
+      ...actions.map((action) => actionPermissions[action]),
+    ];
+    const blocks = role.permissions as Partial<Record<LeafFeature, TLeafFeaturePermissions>>;
+    const parsed = leafFeaturePermissionsSchema.safeParse(blocks?.[feature]);
+    if (!parsed.success || permissions.some((permission) => parsed.data[permission] !== true))
+      throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
+    const allowed = await checkAccessWithRequestCache({
+      req,
+      user: req.user as IUser,
+      permissionType: feature,
+      permissions,
+      getRoleByName: async () => role,
+    });
+    if (!allowed) throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
+  };
+}
+
+export function leafFeatureAction(method: string, path: string): LeafFeatureAction {
+  const route = path.toLowerCase().replace(/\/$/, '');
+  if (method === 'GET' || method === 'HEAD') return 'READ';
+  if (method === 'PATCH' || method === 'PUT') return 'UPDATE';
+  if (method === 'DELETE') return 'DELETE';
+  if (method !== 'POST') throw new LeafFeatureError('LEAF_FEATURE_METHOD_DENIED', 403);
+  if (/(?:^|\/)(?:read|search|preview|forward-preview)$/.test(route)) return 'READ';
+  if (/\/messages\/[^/]+\/media$/.test(route)) return 'READ';
+  if (
+    /(?:^|\/)(?:connect|disconnect|sync|start|session|close)$/.test(route) ||
+    route === '/work/sync/captured-orders'
+  )
+    return 'UPDATE';
+  return 'CREATE';
+}
+
+export function leafRouteRequirements(method: string, path: string): LeafFeatureRequirement[] {
+  const route = path.toLowerCase().replace(/\/$/, '') || '/';
+  if (method === 'POST' && /^\/voice\/admission\/[^/]+\/close$/.test(route)) return [];
+  let feature: LeafFeature;
+  if (/^\/work-orders(?:\/|$)|^\/work\/orders(?:\/|$)|^\/work\/sync\/captured-orders$/.test(route))
+    feature = PermissionTypes.LEAF_WORK_ORDERS;
+  else if (/^\/work(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_TASKS;
+  else if (/^\/whatsapp(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_WHATSAPP;
+  else if (/^\/contacts(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_CONTACTS;
+  else if (/^\/calendar(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_CALENDAR;
+  else if (/^\/email(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_EMAIL;
+  else if (/^\/voice(?:\/|$)/.test(route)) feature = PermissionTypes.LEAF_VOICE;
+  else return [];
+  const requirements: LeafFeatureRequirement[] = [
+    { feature, actions: [leafFeatureAction(method, route)] },
+  ];
+  if (feature === PermissionTypes.LEAF_WHATSAPP && /\/contacts(?:\/|$)/.test(route))
+    requirements.push({ feature: PermissionTypes.LEAF_CONTACTS, actions: ['READ'] });
+  if (/^\/work\/orders(?:\/|$)|^\/work\/sync\/captured-orders$/.test(route))
+    requirements.push({ feature: PermissionTypes.LEAF_TASKS, actions: ['READ'] });
+  return requirements;
+}
+
+export async function authorizeLeafRemoteTool(
+  authorize: LeafFeatureAuthorizer,
+  remote: string,
+): Promise<void> {
+  if (remote === 'create_facility_booking' || remote === 'update_facility_booking') return;
+  const requirements: Record<string, LeafFeatureRequirement> = {
+    get_ai_tasks: { feature: PermissionTypes.LEAF_TASKS, actions: ['READ'] },
+    get_ai_task_details: { feature: PermissionTypes.LEAF_TASKS, actions: ['READ'] },
+    get_users_by_group: { feature: PermissionTypes.LEAF_CONTACTS, actions: ['READ'] },
+    get_main_category: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },
+    get_feedback_category: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },
+    create_category: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['CREATE'] },
+    update_category: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['UPDATE'] },
+    get_vendors_by_group: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },
+    get_vendor_users_by_vendor: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },
+    get_work_orders: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },
+    create_work_order: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['CREATE'] },
+    update_work_order: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['UPDATE'] },
+    get_work_order_assignees: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },
+    assign_work_order_assignees: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['UPDATE'] },
+  };
+  const requirement = requirements[remote];
+  if (!requirement) throw new LeafFeatureError('LEAF_TOOL_FEATURE_POLICY_REQUIRED', 403);
+  await authorize(requirement.feature, ...requirement.actions);
+}
+
+export function createLeafFeatureMiddleware(
+  deps: LeafFeatureDependencies,
+  feature: LeafFeature,
+): RequestHandler {
+  return async (req, res, next) => {
+    try {
+      await createLeafFeatureAuthorizer(req, deps)(
+        feature,
+        leafFeatureAction(req.method, req.path),
+      );
+      next();
+    } catch (error) {
+      sendLeafFeatureError(res, error);
+    }
+  };
+}
+
+export function createLeafFeatureRouteGate(
+  requireAuth: RequestHandler,
+  deps: LeafFeatureDependencies,
+): RequestHandler {
+  return (req, res, next) => {
+    let requirements: LeafFeatureRequirement[];
+    try {
+      requirements = leafRouteRequirements(req.method, req.path);
+    } catch (error) {
+      sendLeafFeatureError(res, error);
+      return;
+    }
+    if (requirements.length === 0) return next();
+    requireAuth(req, res, (error) => {
+      if (error) return next(error);
+      const authorize = createLeafFeatureAuthorizer(req, deps);
+      void Promise.all(requirements.map(({ feature, actions }) => authorize(feature, ...actions)))
+        .then(() => next())
+        .catch((failure) => sendLeafFeatureError(res, failure));
+    });
+  };
+}
+
+export function sendLeafFeatureError(res: Response, error: unknown): void {
+  const failure =
+    error instanceof LeafFeatureError
+      ? error
+      : new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+  res.status(failure.status).json({
+    success: false,
+    error_code: failure.code,
+    code: failure.code,
+    write_allowed: false,
+  });
+}

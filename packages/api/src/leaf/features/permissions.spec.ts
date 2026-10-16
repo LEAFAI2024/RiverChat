@@ -1,0 +1,292 @@
+import express from 'express';
+import request from 'supertest';
+import { PermissionTypes } from 'librechat-data-provider';
+import type { Request, RequestHandler } from 'express';
+import type { IRole, IUser } from '@librechat/data-schemas';
+import type { LeafFeature, LeafFeatureAction } from './permissions';
+import pmsCatalog from '../mcp/pms.json';
+import {
+  LeafFeatureError,
+  authorizeLeafRemoteTool,
+  createLeafFeatureAuthorizer,
+  createLeafFeatureMiddleware,
+  createLeafFeatureRouteGate,
+  createLeafRequestAuth,
+  leafFeatureAction,
+  leafRouteRequirements,
+} from './permissions';
+
+const features: LeafFeature[] = [
+  PermissionTypes.LEAF_TASKS,
+  PermissionTypes.LEAF_WORK_ORDERS,
+  PermissionTypes.LEAF_TODOS,
+  PermissionTypes.LEAF_NOTEBOOK,
+  PermissionTypes.LEAF_WHATSAPP,
+  PermissionTypes.LEAF_CONTACTS,
+  PermissionTypes.LEAF_CALENDAR,
+  PermissionTypes.LEAF_EMAIL,
+  PermissionTypes.LEAF_VOICE,
+];
+const enabled = { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: true };
+function role(permissions: object): IRole {
+  return { name: 'TEST', permissions } as IRole;
+}
+const auth: RequestHandler = (req, _res, next) => {
+  req.user = { id: 'authenticated-user', role: req.get('X-Test-Role') ?? 'TEST' } as IUser;
+  next();
+};
+function appFor(feature: LeafFeature, getRoleByName: () => Promise<IRole | null>) {
+  const app = express();
+  const business = jest.fn((_req, res) => res.json({ success: true }));
+  app.use(express.json(), auth, createLeafFeatureMiddleware({ getRoleByName }, feature));
+  app.use(business);
+  return { app, business };
+}
+
+it.each(features)(
+  'denies %s before any business service, including forged body permissions',
+  async (feature) => {
+    const getRoleByName = jest.fn(async () => role({ [feature]: { ...enabled, USE: false } }));
+    const { app, business } = appFor(feature, getRoleByName);
+    const result = await request(app)
+      .post('/')
+      .send({ role: 'ADMIN', permissions: { [feature]: enabled } });
+    expect(result.status).toBe(403);
+    expect(result.body).toMatchObject({
+      error_code:
+        feature === PermissionTypes.LEAF_CALENDAR || feature === PermissionTypes.LEAF_EMAIL
+          ? 'LEAF_FEATURE_NOT_AVAILABLE'
+          : 'LEAF_FEATURE_DENIED',
+      write_allowed: false,
+    });
+    expect(business).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['GET', 'POST', 'PATCH', 'PUT', 'DELETE'])(
+  'requires USE and the action for %s',
+  async (method) => {
+    const getRoleByName = jest.fn(async () => role({ LEAF_NOTEBOOK: { USE: true } }));
+    const { app, business } = appFor(PermissionTypes.LEAF_NOTEBOOK, getRoleByName);
+    const result = await request(app)[method.toLowerCase() as 'get']('/');
+    expect(result.status).toBe(403);
+    expect(business).not.toHaveBeenCalled();
+  },
+);
+
+it.each([null, new Error('role database unavailable')])(
+  'returns 503 without fallback when role lookup fails: %s',
+  async (failure) => {
+    const getRoleByName = jest.fn(async () => {
+      if (failure instanceof Error) throw failure;
+      return failure;
+    });
+    const { app, business } = appFor(PermissionTypes.LEAF_TODOS, getRoleByName);
+    const result = await request(app).get('/').set('X-Test-Role', 'ADMIN');
+    expect(result.status).toBe(503);
+    expect(result.body.error_code).toBe('LEAF_ROLE_LOOKUP_UNAVAILABLE');
+    expect(getRoleByName).toHaveBeenCalledTimes(1);
+    expect(business).not.toHaveBeenCalled();
+  },
+);
+
+it('never grants ADMIN an absent permission block or truthy malformed boolean', async () => {
+  for (const permissions of [{}, { LEAF_TODOS: { USE: true, READ: 'true' } }]) {
+    const { app, business } = appFor(PermissionTypes.LEAF_TODOS, async () => role(permissions));
+    expect((await request(app).get('/').set('X-Test-Role', 'ADMIN')).status).toBe(403);
+    expect(business).not.toHaveBeenCalled();
+  }
+});
+
+it('loads the role once across concurrent feature/actions, but evaluates a changed role', async () => {
+  const req = Object.create(express.request) as Request;
+  const user = { id: 'user', role: 'ENABLED' } as IUser;
+  req.user = user;
+  const getRoleByName = jest.fn(async (name: string) =>
+    role(name === 'ENABLED' ? { LEAF_TASKS: enabled, LEAF_WORK_ORDERS: enabled } : {}),
+  );
+  const authorize = createLeafFeatureAuthorizer(req, { getRoleByName });
+  await Promise.all([
+    authorize(PermissionTypes.LEAF_TASKS, 'READ'),
+    authorize(PermissionTypes.LEAF_TASKS, 'CREATE'),
+    authorize(PermissionTypes.LEAF_WORK_ORDERS, 'UPDATE'),
+    authorize(PermissionTypes.LEAF_TASKS, 'READ'),
+  ]);
+  expect(getRoleByName).toHaveBeenCalledTimes(1);
+  user.role = 'DISABLED';
+  await expect(authorize(PermissionTypes.LEAF_TASKS, 'READ')).rejects.toMatchObject({
+    status: 403,
+  });
+  expect(getRoleByName).toHaveBeenCalledTimes(2);
+});
+
+it('does not reuse enabled permissions across HTTP requests after a role change', async () => {
+  let permissions: object = { LEAF_TODOS: enabled };
+  const getRoleByName = jest.fn(async () => role(permissions));
+  const { app, business } = appFor(PermissionTypes.LEAF_TODOS, getRoleByName);
+  expect((await request(app).get('/')).status).toBe(200);
+  permissions = {};
+  expect((await request(app).get('/')).status).toBe(403);
+  expect(business).toHaveBeenCalledTimes(1);
+  expect(getRoleByName).toHaveBeenCalledTimes(2);
+});
+
+it('denies unauthenticated access and a missing server role dependency', async () => {
+  await expect(
+    createLeafFeatureAuthorizer({} as Request, {})(PermissionTypes.LEAF_TODOS, 'READ'),
+  ).rejects.toMatchObject({ status: 401 });
+  const req = Object.create(express.request) as Request;
+  req.user = { id: 'user', role: 'ADMIN' } as IUser;
+  await expect(
+    createLeafFeatureAuthorizer(req, {})(PermissionTypes.LEAF_TODOS, 'READ'),
+  ).rejects.toMatchObject({ status: 503 });
+});
+
+it.each([PermissionTypes.LEAF_CALENDAR, PermissionTypes.LEAF_EMAIL] as const)(
+  'never opens planned %s even for a malicious enabled ADMIN role',
+  async (feature) => {
+    const getRoleByName = jest.fn(async () => role({ [feature]: enabled }));
+    const { app, business } = appFor(feature, getRoleByName);
+    expect((await request(app).post('/').set('X-Test-Role', 'ADMIN')).status).toBe(403);
+    expect(business).not.toHaveBeenCalled();
+    expect(getRoleByName).not.toHaveBeenCalled();
+  },
+);
+
+it.each<[string, string, LeafFeatureAction]>([
+  ['GET', '/', 'READ'],
+  ['POST', '/', 'CREATE'],
+  ['PATCH', '/', 'UPDATE'],
+  ['PUT', '/', 'UPDATE'],
+  ['DELETE', '/', 'DELETE'],
+  ['POST', '/search', 'READ'],
+  ['POST', '/preview', 'READ'],
+  ['POST', '/read', 'READ'],
+  ['POST', '/accounts/a/chats/b/messages/c/media', 'READ'],
+  ['POST', '/accounts/a/connect', 'UPDATE'],
+  ['POST', '/accounts/a/disconnect', 'UPDATE'],
+  ['POST', '/accounts/a/sync', 'UPDATE'],
+  ['POST', '/session/start', 'UPDATE'],
+  ['POST', '/accounts/a/send', 'CREATE'],
+  ['POST', '/accounts/a/uploads', 'CREATE'],
+])('maps %s %s to %s', (method, path, action) => {
+  expect(leafFeatureAction(method, path)).toBe(action);
+});
+
+it('covers work order aliases, task work endpoints, WhatsApp contacts and planned routes', () => {
+  expect(leafRouteRequirements('GET', '/work/orders/1/2')[0].feature).toBe(
+    PermissionTypes.LEAF_WORK_ORDERS,
+  );
+  expect(leafRouteRequirements('PUT', '/work-orders/1/2/assignees')[0].actions).toEqual(['UPDATE']);
+  expect(leafRouteRequirements('POST', '/work/sync/captured-orders')[0].feature).toBe(
+    PermissionTypes.LEAF_WORK_ORDERS,
+  );
+  expect(leafRouteRequirements('GET', '/work/orders/1/2')).toEqual([
+    { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },
+    { feature: PermissionTypes.LEAF_TASKS, actions: ['READ'] },
+  ]);
+  expect(leafRouteRequirements('GET', '/work/conversations/c/related')[0].feature).toBe(
+    PermissionTypes.LEAF_TASKS,
+  );
+  expect(leafRouteRequirements('GET', '/whatsapp/accounts/a/contacts')).toEqual([
+    { feature: PermissionTypes.LEAF_WHATSAPP, actions: ['READ'] },
+    { feature: PermissionTypes.LEAF_CONTACTS, actions: ['READ'] },
+  ]);
+  expect(leafRouteRequirements('GET', '/whatsapp/approved-replies')).toEqual([
+    { feature: PermissionTypes.LEAF_WHATSAPP, actions: ['READ'] },
+  ]);
+  expect(leafRouteRequirements('GET', '/calendar')[0].feature).toBe(PermissionTypes.LEAF_CALENDAR);
+  expect(leafRouteRequirements('GET', '/email')[0].feature).toBe(PermissionTypes.LEAF_EMAIL);
+  expect(leafRouteRequirements('POST', '/voice/admission')).toEqual([
+    { feature: PermissionTypes.LEAF_VOICE, actions: ['CREATE'] },
+  ]);
+  expect(
+    leafRouteRequirements('POST', '/voice/admission/00000000-0000-4000-8000-000000000000/close'),
+  ).toEqual([]);
+  expect(leafRouteRequirements('POST', '/login')).toEqual([]);
+  expect(() => leafRouteRequirements('OPTIONS', '/whatsapp')).toThrow(LeafFeatureError);
+});
+
+it('applies the outer gate before a handler or scope lookup', async () => {
+  const app = express();
+  const getRoleByName = jest.fn(async () => role({}));
+  const context = jest.fn();
+  app.use('/leaf', createLeafFeatureRouteGate(auth, { getRoleByName }), (_req, res) => {
+    context();
+    res.json({ success: true });
+  });
+  for (const path of [
+    '/work/tasks',
+    '/work/orders/1/2',
+    '/work-orders/1',
+    '/whatsapp/accounts',
+    '/contacts/groups/1',
+    '/WoRk/Tasks',
+    '/WHATSAPP/accounts',
+    '/CONTACTS/groups/1',
+  ]) {
+    expect((await request(app).get(`/leaf${path}`)).status).toBe(403);
+  }
+  expect(context).not.toHaveBeenCalled();
+});
+
+it('authenticates once across outer/child mounts and reauthenticates a changed principal', async () => {
+  const app = express();
+  const verify = jest.fn(auth);
+  const requireAuth = createLeafRequestAuth(verify);
+  const changePrincipal: RequestHandler = (req, _res, next) => {
+    req.user = { id: 'different-principal', role: 'TEST' } as IUser;
+    next();
+  };
+  const respond: RequestHandler = (_req, res) => {
+    res.sendStatus(200);
+  };
+  app.use(requireAuth, requireAuth, changePrincipal, requireAuth, respond);
+  expect((await request(app).get('/')).status).toBe(200);
+  expect(verify).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ['get_ai_task_details', PermissionTypes.LEAF_TASKS, 'READ'],
+  ['get_work_orders', PermissionTypes.LEAF_WORK_ORDERS, 'READ'],
+  ['create_work_order', PermissionTypes.LEAF_WORK_ORDERS, 'CREATE'],
+  ['assign_work_order_assignees', PermissionTypes.LEAF_WORK_ORDERS, 'UPDATE'],
+  ['get_users_by_group', PermissionTypes.LEAF_CONTACTS, 'READ'],
+])('gates remote %s before execution', async (remote, feature, action) => {
+  const authorize = jest.fn(async () => {
+    throw new LeafFeatureError('LEAF_FEATURE_DENIED', 403);
+  });
+  const business = jest.fn();
+  await expect(
+    (async () => {
+      await authorizeLeafRemoteTool(authorize, remote);
+      business();
+    })(),
+  ).rejects.toMatchObject({ status: 403 });
+  expect(authorize).toHaveBeenCalledWith(feature, action);
+  expect(business).not.toHaveBeenCalled();
+});
+
+it.each(['create_facility_booking', 'update_facility_booking'])(
+  'leaves existing amenities tool %s to its independent LEAF authority',
+  async (remote) => {
+    const authorize = jest.fn(async () => undefined);
+    await authorizeLeafRemoteTool(authorize, remote);
+    expect(authorize).not.toHaveBeenCalled();
+  },
+);
+
+it('denies an unclassified remote tool instead of assigning it a feature by guess', async () => {
+  await expect(
+    authorizeLeafRemoteTool(async () => undefined, 'unclassified_task_write'),
+  ).rejects.toMatchObject({ code: 'LEAF_TOOL_FEATURE_POLICY_REQUIRED', status: 403 });
+});
+
+it('classifies every tool in the actual checked-in PMS catalog without guessed task write names', async () => {
+  const authorize = jest.fn(async () => undefined);
+  for (const definition of pmsCatalog)
+    await expect(authorizeLeafRemoteTool(authorize, definition.name)).resolves.toBeUndefined();
+  expect(authorize).toHaveBeenCalledWith(PermissionTypes.LEAF_TASKS, 'READ');
+  expect(authorize).toHaveBeenCalledWith(PermissionTypes.LEAF_WORK_ORDERS, 'CREATE');
+  expect(authorize).toHaveBeenCalledWith(PermissionTypes.LEAF_WORK_ORDERS, 'UPDATE');
+});

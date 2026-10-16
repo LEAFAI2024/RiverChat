@@ -1,0 +1,966 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useParams } from 'react-router-dom';
+import { Plus, ArrowLeft } from 'lucide-react';
+import {
+  Button,
+  Input,
+  Label,
+  Textarea,
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+  Checkbox,
+} from '@librechat/client';
+import type { WorkOrderRecord } from 'librechat-data-provider';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks/useLocalize';
+import type { WorkOrderFormValues, WorkOrderFilters } from './catalog';
+import {
+  useWorkOrderList,
+  useWorkOrderDetail,
+  useWorkOrderSubmit,
+  useWorkOrderCategories,
+  useWorkOrderUsers,
+  useWorkOrderAssignees,
+  useWorkOrderAssign,
+} from '~/data-provider/Leaf/workorders';
+import { useLeafLifecycle } from '~/data-provider/Leaf';
+import { currentContext } from '~/data-provider/Leaf/context';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
+import { useAuthContext } from '~/hooks/AuthContext';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
+import useLocalize from '~/hooks/useLocalize';
+import { sortLeafGroups } from '../groupSort';
+import TaskLinks from './TaskLinks';
+import WorkDate from '../WorkDate';
+import {
+  filterWorkOrders,
+  initialWorkOrderValues,
+  buildWorkOrderInput,
+  workOrderWriteOutcomeUnknown,
+} from './catalog';
+
+function NamedChoice({
+  label,
+  value,
+  options,
+  disabled,
+  onChange,
+}: {
+  label: TranslationKeys;
+  value: string;
+  options: Array<{ id: number; name: string }>;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const localize = useLocalize();
+  return (
+    <div className="space-y-1">
+      <Label>{localize(label)}</Label>
+      <Select
+        value={value || '__none'}
+        disabled={disabled}
+        onValueChange={(next) => onChange(next === '__none' ? '' : next)}
+      >
+        <SelectTrigger aria-label={localize(label)}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="__none">{localize('com_ui_wo_select_optional')}</SelectItem>
+          {options.map((option) => (
+            <SelectItem key={option.id} value={String(option.id)}>
+              {option.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+function AssigneePanel({
+  accountId,
+  groupId,
+  id,
+  options,
+  blocked,
+  onPendingChange,
+}: {
+  accountId: string;
+  groupId: string;
+  id?: number;
+  options: ReturnType<typeof useWorkOrderUsers>;
+  blocked: boolean;
+  onPendingChange: (pending: boolean) => void;
+}) {
+  const localize = useLocalize();
+  const source = useWorkOrderAssignees(accountId, groupId, id ?? NaN);
+  const canUpdate = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: Permissions.UPDATE,
+  });
+  const assign = useWorkOrderAssign(accountId, groupId, id ?? NaN);
+  useEffect(() => {
+    onPendingChange(assign.isLoading);
+  }, [assign.isLoading, onPendingChange]);
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<number[]>([]);
+  const [mode, setMode] = useState<'' | 'append' | 'replace'>('');
+  const [unknown, setUnknown] = useState(false);
+  const inFlight = useRef(false);
+  const users = options.isError ? [] : (options.data?.users ?? []);
+  const filtered = users.filter((user) =>
+    `${user.id} ${user.name} ${user.roles.map((role) => role.name).join(' ')}`
+      .toLocaleLowerCase()
+      .includes(query.trim().toLocaleLowerCase()),
+  );
+  const eligible =
+    selected.length > 0 && selected.every((id) => users.some((user) => user.id === id));
+  const unavailable = !canUpdate || assign.isLoading || unknown;
+  return (
+    <section className="max-w-4xl space-y-3" aria-label={localize('com_ui_wo_assignees')}>
+      <h2 className="text-lg font-semibold">{localize('com_ui_wo_assignees')}</h2>
+      {id === undefined ? (
+        <p role="status">{localize('com_ui_wo_assignment_id_required')}</p>
+      ) : (
+        <>
+          {source.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
+          {source.isError && (
+            <div role="alert">
+              <p>{localize('com_ui_wo_assignees_error')}</p>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={source.isFetching}
+                onClick={() => void source.refetch()}
+              >
+                {localize('com_ui_retry')}
+              </Button>
+            </div>
+          )}
+          {source.data && !source.isError && (
+            <p role="status">
+              {localize(
+                source.data.assignees.length
+                  ? 'com_ui_wo_assignees_unmapped'
+                  : 'com_ui_wo_assignees_empty',
+              )}
+            </p>
+          )}
+        </>
+      )}
+      {options.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
+      {options.isError && (
+        <div role="alert">
+          <p>{localize('com_ui_wo_metadata_error')}</p>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={options.isFetching}
+            onClick={() => void options.refetch()}
+          >
+            {localize('com_ui_retry')}
+          </Button>
+        </div>
+      )}
+      <fieldset disabled={unavailable || !options.data || options.isError} className="space-y-3">
+        <Label htmlFor="wo-assignee-search">{localize('com_ui_wo_assignee_search')}</Label>
+        <Input
+          id="wo-assignee-search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        {options.data && !options.isError && (
+          <>
+            <p className="text-sm text-text-secondary">{localize('com_ui_wo_assignee_scope')}</p>
+            <div className="max-h-64 overflow-y-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col">{localize('com_ui_wo_assignees')}</TableHead>
+                    <TableHead scope="col">{localize('com_ui_wo_id')}</TableHead>
+                    <TableHead scope="col">{localize('com_ui_name')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filtered.map((user) => (
+                    <TableRow key={user.id}>
+                      <TableCell className="py-2">
+                        <Checkbox
+                          aria-label={`${user.name} (${user.id})`}
+                          checked={selected.includes(user.id)}
+                          disabled={unavailable}
+                          onCheckedChange={(checked) => {
+                            setSelected((current) =>
+                              checked === true
+                                ? [...new Set([...current, user.id])]
+                                : current.filter((id) => id !== user.id),
+                            );
+                            assign.reset();
+                          }}
+                        />
+                      </TableCell>
+                      <TableCell className="py-2">{user.id}</TableCell>
+                      <TableCell className="py-2">{user.name}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+            {!filtered.length && <p role="status">{localize('com_ui_wo_assignee_empty')}</p>}
+          </>
+        )}
+        <div className="space-y-1">
+          <Label>{localize('com_ui_wo_assignee_mode')}</Label>
+          <Select
+            value={mode || '__none'}
+            disabled={unavailable || !options.data || options.isError}
+            onValueChange={(next) => {
+              setMode(next === '__none' ? '' : (next as 'append' | 'replace'));
+              assign.reset();
+            }}
+          >
+            <SelectTrigger aria-label={localize('com_ui_wo_assignee_mode')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="__none">{localize('com_ui_wo_select_optional')}</SelectItem>
+              <SelectItem value="append">{localize('com_ui_wo_assignee_append')}</SelectItem>
+              <SelectItem value="replace">{localize('com_ui_wo_assignee_replace')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <Button
+          type="button"
+          disabled={
+            blocked ||
+            unavailable ||
+            id === undefined ||
+            !eligible ||
+            !mode ||
+            source.isError ||
+            !source.data
+          }
+          onClick={() => {
+            if (
+              !canUpdate ||
+              inFlight.current ||
+              blocked ||
+              unavailable ||
+              !id ||
+              !eligible ||
+              !mode ||
+              source.isError ||
+              !source.data
+            )
+              return;
+            inFlight.current = true;
+            assign.mutate(
+              { user_ids: selected, mode },
+              {
+                onSuccess: () => {
+                  inFlight.current = false;
+                  setSelected([]);
+                },
+                onError: (error) => {
+                  const uncertain = workOrderWriteOutcomeUnknown(error);
+                  setUnknown(uncertain);
+                  inFlight.current = uncertain;
+                },
+              },
+            );
+          }}
+        >
+          {localize(assign.isLoading ? 'com_ui_wo_assigning' : 'com_ui_wo_assign')}
+        </Button>
+      </fieldset>
+      {blocked && <p role="status">{localize('com_ui_wo_assignment_save_first')}</p>}
+      {assign.isLoading && <p role="status">{localize('com_ui_wo_assigning')}</p>}
+      {assign.isSuccess && <p role="status">{localize('com_ui_wo_assignment_confirmed')}</p>}
+      {assign.isError && (
+        <p role="alert">
+          {localize(unknown ? 'com_ui_wo_assignment_unknown' : 'com_ui_wo_assignment_error')}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function Choice({
+  label,
+  value,
+  choices,
+  onChange,
+  disabled,
+  emptyLabel = 'com_ui_all',
+}: {
+  label: TranslationKeys;
+  value: string;
+  choices: string[];
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  emptyLabel?: TranslationKeys;
+}) {
+  const localize = useLocalize();
+  return (
+    <div className="space-y-1">
+      <Label>{localize(label)}</Label>
+      <Select
+        value={value || '__all'}
+        disabled={disabled}
+        onValueChange={(next) => onChange(next === '__all' ? '' : next)}
+      >
+        <SelectTrigger aria-label={localize(label)}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="__all">{localize(emptyLabel)}</SelectItem>
+          {choices.map((choice) => (
+            <SelectItem key={choice} value={choice}>
+              {choice}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+export function OrdersList({ accountId, groupId }: { accountId: string; groupId: string }) {
+  const localize = useLocalize();
+  const canReadTasks = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
+  const canCreate = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: Permissions.CREATE,
+  });
+  const result = useWorkOrderList(accountId, groupId);
+  const [filters, setFilters] = useState<WorkOrderFilters>({
+    query: '',
+    status: '',
+    priority: '',
+    direction: 'descending',
+  });
+  const [page, setPage] = useState(0);
+  const rows = useMemo(
+    () => filterWorkOrders(result.data?.orders ?? [], filters),
+    [result.data, filters],
+  );
+  const choices = useMemo(() => {
+    const statuses = new Set<string>();
+    const priorities = new Set<string>();
+    for (const row of result.data?.orders ?? []) {
+      statuses.add(row.status);
+      priorities.add(row.priority);
+    }
+    return { statuses: [...statuses].sort(), priorities: [...priorities].sort() };
+  }, [result.data]);
+  const update = (field: 'query' | 'status' | 'priority', value: string) => {
+    setFilters((current) => ({ ...current, [field]: value }));
+    setPage(0);
+  };
+  const currentPage = Math.min(page, Math.max(0, Math.ceil(rows.length / 25) - 1));
+  const visible = rows.slice(currentPage * 25, (currentPage + 1) * 25);
+  return (
+    <section className="space-y-4" aria-label={localize('com_ui_wo_title')}>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-1">
+          <Label htmlFor="wo-search">{localize('com_ui_wo_search')}</Label>
+          <Input
+            id="wo-search"
+            value={filters.query}
+            onChange={(event) => update('query', event.target.value)}
+          />
+        </div>
+        <Choice
+          label="com_ui_wo_status"
+          value={filters.status}
+          choices={choices.statuses}
+          onChange={(value) => update('status', value)}
+        />
+        <Choice
+          label="com_ui_wo_priority"
+          value={filters.priority}
+          choices={choices.priorities}
+          onChange={(value) => update('priority', value)}
+        />
+        <div className="space-y-1">
+          <Label>{localize('com_ui_wo_order')}</Label>
+          <Select
+            value={filters.direction}
+            onValueChange={(direction: 'ascending' | 'descending') => {
+              setFilters((current) => ({ ...current, direction }));
+              setPage(0);
+            }}
+          >
+            <SelectTrigger aria-label={localize('com_ui_wo_order')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="descending">{localize('com_ui_wo_newest')}</SelectItem>
+              <SelectItem value="ascending">{localize('com_ui_wo_oldest')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p role="status" className="text-sm text-text-secondary">
+          {result.data &&
+            !result.isError &&
+            localize('com_ui_wo_count', { count: result.data.orders.length, shown: rows.length })}
+        </p>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            disabled={result.isFetching}
+            onClick={() => void result.refetch()}
+          >
+            {localize(result.isFetching ? 'com_ui_loading' : 'com_ui_refresh')}
+          </Button>
+          {canCreate && (
+            <Button asChild>
+              <Link to={`/work-orders/${encodeURIComponent(groupId)}/new`}>
+                <Plus size={16} className="mr-2" />
+                {localize('com_ui_wo_create')}
+              </Link>
+            </Button>
+          )}
+        </div>
+      </div>
+      {result.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
+      {result.isError && <p role="alert">{localize('com_ui_wo_read_error')}</p>}
+      {result.data && !result.isError && (
+        <>
+          <div
+            role="group"
+            aria-label={localize('com_ui_wo_title')}
+            tabIndex={0}
+            className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-border-heavy"
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead scope="col">{localize('com_ui_wo_id')}</TableHead>
+                  <TableHead scope="col">{localize('com_ui_wo_name')}</TableHead>
+                  <TableHead scope="col">{localize('com_ui_wo_task_links')}</TableHead>
+                  <TableHead scope="col">{localize('com_ui_wo_requested')}</TableHead>
+                  <TableHead scope="col">{localize('com_ui_work_start_datetime')}</TableHead>
+                  <TableHead scope="col">{localize('com_ui_work_due_datetime')}</TableHead>
+                  <TableHead scope="col">{localize('com_ui_wo_status')}</TableHead>
+                  <TableHead scope="col">{localize('com_ui_wo_priority')}</TableHead>
+                  <TableHead scope="col">{localize('com_ui_wo_actions')}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visible.map((order) => (
+                  <TableRow key={order.id}>
+                    <TableCell className="py-3">{order.id}</TableCell>
+                    <TableCell className="py-3">
+                      <Link
+                        className="font-medium underline underline-offset-4"
+                        to={`/work-orders/${encodeURIComponent(groupId)}/${order.id}`}
+                      >
+                        {order.title}
+                      </Link>
+                    </TableCell>
+                    <TableCell className="py-3">
+                      {canReadTasks && (
+                        <TaskLinks accountId={accountId} groupId={groupId} workOrderId={order.id} />
+                      )}
+                    </TableCell>
+                    <TableCell className="py-3">{order.createdBy}</TableCell>
+                    <TableCell className="py-3">
+                      <WorkDate value={order.date} />
+                    </TableCell>
+                    <TableCell className="py-3">
+                      <WorkDate value={order.dueDate} />
+                    </TableCell>
+                    <TableCell className="py-3">{order.status}</TableCell>
+                    <TableCell className="py-3">{order.priority}</TableCell>
+                    <TableCell className="py-3">
+                      <Button variant="outline" size="sm" asChild>
+                        <Link to={`/work-orders/${encodeURIComponent(groupId)}/${order.id}`}>
+                          {localize('com_ui_edit')}
+                        </Link>
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          {rows.length === 0 && <p role="status">{localize('com_ui_wo_empty')}</p>}
+          <div className="flex items-center justify-end gap-3">
+            <Button
+              variant="outline"
+              disabled={currentPage === 0}
+              onClick={() => setPage(currentPage - 1)}
+            >
+              {localize('com_ui_prev')}
+            </Button>
+            <span className="text-sm">{localize('com_ui_wo_page', { page: currentPage + 1 })}</span>
+            <Button
+              variant="outline"
+              disabled={(currentPage + 1) * 25 >= rows.length}
+              onClick={() => setPage(currentPage + 1)}
+            >
+              {localize('com_ui_next')}
+            </Button>
+          </div>
+          <details className="text-sm text-text-secondary">
+            <summary>{localize('com_ui_wo_source')}</summary>
+            <p>{localize('com_ui_wo_source_scope')}</p>
+          </details>
+        </>
+      )}
+    </section>
+  );
+}
+
+export function WorkOrderForm({
+  accountId,
+  groupId,
+  order,
+}: {
+  accountId: string;
+  groupId: string;
+  order?: WorkOrderRecord;
+}) {
+  const localize = useLocalize();
+  const [values, setValues] = useState(() => initialWorkOrderValues(order));
+  const canWrite = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: order ? Permissions.UPDATE : Permissions.CREATE,
+  });
+  const [changed, setChanged] = useState(new Set<keyof WorkOrderFormValues>());
+  const [validation, setValidation] = useState(false);
+  const [editContent, setEditContent] = useState(!order || order.content !== undefined);
+  const [editDates, setEditDates] = useState(
+    !order || order.date !== undefined || order.dueDate !== undefined,
+  );
+  const categories = useWorkOrderCategories(accountId, groupId);
+  const users = useWorkOrderUsers(accountId, groupId);
+  const submit = useWorkOrderSubmit(accountId, groupId, order?.id);
+  const [savedId, setSavedId] = useState(order?.id);
+  const [created, setCreated] = useState(false);
+  const [assignPending, setAssignPending] = useState(false);
+  const [unknown, setUnknown] = useState(false);
+  const inFlight = useRef(false);
+  const category = categories.isError
+    ? undefined
+    : categories.data?.categories.find((item) => String(item.id) === values.id_category);
+  let submitLabel: TranslationKeys = order ? 'com_ui_wo_update' : 'com_ui_wo_submit';
+  if (submit.isLoading) submitLabel = 'com_ui_wo_submitting';
+  const change = (field: keyof WorkOrderFormValues, value: string) => {
+    if (!canWrite) return;
+    setValues((current) => ({ ...current, [field]: value }));
+    setChanged((current) => new Set([...current, field]));
+    setValidation(false);
+    submit.reset();
+  };
+  return (
+    <div className="space-y-6">
+      <form
+        noValidate
+        className="max-w-4xl space-y-5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!canWrite) return;
+          if (submit.isLoading || assignPending || inFlight.current || unknown || created) return;
+          try {
+            const payload = buildWorkOrderInput(values, changed, !order);
+            if (
+              !order &&
+              payload.id_category !== undefined &&
+              (!category ||
+                (payload.sub_id_category !== undefined &&
+                  !category.subcategories.some((sub) => sub.id === payload.sub_id_category)))
+            )
+              throw new Error('WORK_ORDER_CATEGORY_INVALID');
+            setValidation(false);
+            inFlight.current = true;
+            submit.mutate(payload, {
+              onSuccess: (result) => {
+                inFlight.current = false;
+                setSavedId(order?.id ?? result.workOrderId);
+                setCreated(!order);
+                setChanged(new Set());
+              },
+              onError: (error) => {
+                const uncertain = workOrderWriteOutcomeUnknown(error);
+                setUnknown(uncertain);
+                inFlight.current = uncertain;
+              },
+            });
+          } catch {
+            setValidation(true);
+          }
+        }}
+      >
+        <fieldset
+          disabled={!canWrite || submit.isLoading || assignPending || unknown || created}
+          className="space-y-5"
+        >
+          {order && (
+            <p className="text-sm text-text-secondary">
+              {localize('com_ui_wo_requested')}: {order.createdBy} · {localize('com_ui_wo_id')}:{' '}
+              {order.id}
+            </p>
+          )}
+          {!order && (
+            <div className="space-y-3">
+              {categories.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
+              {categories.isError && (
+                <div role="alert">
+                  <p>{localize('com_ui_wo_metadata_error')}</p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={categories.isFetching}
+                    onClick={() => void categories.refetch()}
+                  >
+                    {localize('com_ui_retry')}
+                  </Button>
+                </div>
+              )}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <NamedChoice
+                  label="com_ui_wo_category"
+                  value={values.id_category}
+                  options={categories.isError ? [] : (categories.data?.categories ?? [])}
+                  disabled={!canWrite || !categories.data || categories.isError}
+                  onChange={(value) => {
+                    change('id_category', value);
+                    change('sub_id_category', '');
+                  }}
+                />
+                <NamedChoice
+                  label="com_ui_wo_subcategory"
+                  value={values.sub_id_category}
+                  options={category?.subcategories ?? []}
+                  disabled={!canWrite || !category}
+                  onChange={(value) => change('sub_id_category', value)}
+                />
+              </div>
+            </div>
+          )}
+          <div className="space-y-1">
+            <Label htmlFor="wo-title">{localize('com_ui_wo_name')}</Label>
+            <Input
+              id="wo-title"
+              required
+              maxLength={2000}
+              value={values.title}
+              onChange={(event) => change('title', event.target.value)}
+            />
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Choice
+              label="com_ui_wo_status"
+              value={values.status}
+              emptyLabel={order ? 'com_ui_wo_keep' : 'com_ui_wo_default'}
+              disabled={!canWrite}
+              choices={[
+                ...new Set([
+                  ...(order ? [order.status] : []),
+                  'pending',
+                  'inprogress',
+                  'completed_awaiting_confirmation',
+                  'completed',
+                ]),
+              ]}
+              onChange={(value) => change('status', value)}
+            />
+            <Choice
+              label="com_ui_wo_priority"
+              value={values.priority}
+              emptyLabel={order ? 'com_ui_wo_keep' : 'com_ui_wo_default'}
+              disabled={!canWrite}
+              choices={[...new Set([...(order ? [order.priority] : []), 'low', 'normal', 'high'])]}
+              onChange={(value) => change('priority', value)}
+            />
+          </div>
+          {order && (
+            <div className="space-y-2">
+              <Label htmlFor="wo-category-source">{localize('com_ui_wo_category')}</Label>
+              <Input
+                id="wo-category-source"
+                readOnly
+                value={
+                  values.id_category === ''
+                    ? localize('com_ui_wo_category_unreturned')
+                    : values.id_category
+                }
+              />
+              <p className="text-sm text-text-secondary">
+                {localize('com_ui_wo_category_readonly')}
+              </p>
+            </div>
+          )}
+          {order && order.content === undefined && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={editContent}
+                onChange={(event) => {
+                  setEditContent(event.target.checked);
+                  if (!event.target.checked)
+                    setChanged((current) => {
+                      const next = new Set(current);
+                      next.delete('content');
+                      return next;
+                    });
+                }}
+              />
+              {localize('com_ui_wo_replace_description')}
+            </label>
+          )}
+          {editContent && (
+            <div className="space-y-1">
+              <Label htmlFor="wo-content">{localize('com_ui_wo_description')}</Label>
+              <Textarea
+                id="wo-content"
+                rows={8}
+                value={values.content}
+                onChange={(event) => change('content', event.target.value)}
+              />
+            </div>
+          )}
+          {order && order.date === undefined && order.dueDate === undefined && (
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={editDates}
+                onChange={(event) => {
+                  setEditDates(event.target.checked);
+                  if (!event.target.checked)
+                    setChanged((current) => {
+                      const next = new Set(current);
+                      next.delete('date');
+                      next.delete('due_date');
+                      return next;
+                    });
+                }}
+              />
+              {localize('com_ui_wo_replace_dates')}
+            </label>
+          )}
+          {editDates && (
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="wo-date">{localize('com_ui_wo_start')}</Label>
+                <Input
+                  id="wo-date"
+                  type="date"
+                  value={values.date}
+                  onChange={(event) => change('date', event.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="wo-due">{localize('com_ui_wo_due')}</Label>
+                <Input
+                  id="wo-due"
+                  type="date"
+                  value={values.due_date}
+                  onChange={(event) => change('due_date', event.target.value)}
+                />
+              </div>
+            </div>
+          )}
+          {order && (
+            <p className="text-sm text-text-secondary">{localize('com_ui_wo_missing_details')}</p>
+          )}
+          <details className="text-sm text-text-secondary">
+            <summary>{localize('com_ui_wo_supported')}</summary>
+            <p>{localize('com_ui_wo_unsupported')}</p>
+          </details>
+          {validation && <p role="alert">{localize('com_ui_wo_validation')}</p>}
+          {submit.isError && (
+            <p role="alert">
+              {localize(unknown ? 'com_ui_wo_submit_unknown' : 'com_ui_wo_submit_error')}
+            </p>
+          )}
+          {submit.isSuccess && <p role="status">{localize('com_ui_wo_submitted')}</p>}
+          <div className="flex gap-3">
+            <Button
+              type="submit"
+              disabled={
+                !canWrite ||
+                submit.isLoading ||
+                unknown ||
+                created ||
+                (!!order && changed.size === 0)
+              }
+            >
+              {localize(submitLabel)}
+            </Button>
+            <Button type="button" variant="outline" asChild>
+              <Link to={`/work-orders?group=${encodeURIComponent(groupId)}`}>
+                {localize('com_ui_wo_back')}
+              </Link>
+            </Button>
+          </div>
+        </fieldset>
+      </form>
+      <AssigneePanel
+        accountId={accountId}
+        groupId={groupId}
+        id={savedId}
+        options={users}
+        blocked={submit.isLoading || unknown || changed.size > 0}
+        onPendingChange={setAssignPending}
+      />
+    </div>
+  );
+}
+
+export function OrderDetail({
+  accountId,
+  groupId,
+  id,
+}: {
+  accountId: string;
+  groupId: string;
+  id: number;
+}) {
+  const localize = useLocalize();
+  const result = useWorkOrderDetail(accountId, groupId, id);
+  const canReadTasks = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
+  if (result.isLoading) return <p role="status">{localize('com_ui_loading')}</p>;
+  if (result.isError || !result.data)
+    return (
+      <div role="alert">
+        <p>{localize('com_ui_wo_read_error')}</p>
+        <Button variant="outline" onClick={() => void result.refetch()}>
+          {localize('com_ui_retry')}
+        </Button>
+      </div>
+    );
+  return (
+    <>
+      {result.isError && <p role="alert">{localize('com_ui_wo_read_error')}</p>}
+      {canReadTasks && (
+        <section className="space-y-2" aria-label={localize('com_ui_wo_task_links')}>
+          <h2 className="text-lg font-semibold">{localize('com_ui_wo_task_links')}</h2>
+          <TaskLinks accountId={accountId} groupId={groupId} workOrderId={id} />
+        </section>
+      )}
+      <WorkOrderForm
+        key={`${groupId}:${id}`}
+        accountId={accountId}
+        groupId={groupId}
+        order={result.data.order}
+      />
+    </>
+  );
+}
+
+function AccountOrders({ accountId }: { accountId: string }) {
+  const localize = useLocalize();
+  const { groupId, workOrderId } = useParams();
+  const selectionKey = `leaf:tasks:selected-group:v1:${accountId}`;
+  const [selected, setSelected] = useState(() => {
+    const requested = new URLSearchParams(window.location.search).get('group');
+    if (requested) return requested;
+    try {
+      return window.localStorage.getItem(selectionKey) ?? '';
+    } catch {
+      // Storage is optional; require an explicit Group selection if unavailable.
+      return '';
+    }
+  });
+  const selectGroup = (nextGroupId: string) => {
+    setSelected(nextGroupId);
+    try {
+      window.localStorage.setItem(selectionKey, nextGroupId);
+    } catch {
+      // Keep the current explicit choice usable without browser storage.
+    }
+  };
+  const { context } = useLeafLifecycle(accountId);
+  const view =
+    context.data && !context.locked && !context.isError ? currentContext(context.data) : null;
+  const groups = sortLeafGroups(
+    view?.accountId === accountId
+      ? view.groups.filter((group) => group.snapshot && ['FRESH', 'CACHED'].includes(group.state))
+      : [],
+    (group) => group.name,
+  );
+  const active = groups.find((group) => group.groupId === (groupId ?? selected));
+  const id = workOrderId && /^[1-9]\d*$/.test(workOrderId) ? Number(workOrderId) : NaN;
+  let title: TranslationKeys = 'com_ui_wo_title';
+  if (workOrderId) title = 'com_ui_wo_edit';
+  if (workOrderId === 'new') title = 'com_ui_wo_create';
+  let contextLabel: TranslationKeys = 'com_ui_loading';
+  if (context.isError) contextLabel = 'com_ui_leaf_context_failed';
+  if (context.locked) contextLabel = 'com_ui_leaf_session_locked';
+  return (
+    <main className="h-full min-w-0 flex-1 overflow-y-auto bg-surface-primary px-4 py-5 text-text-primary sm:px-6">
+      <div className="mx-auto w-full max-w-7xl space-y-5">
+        <header className="flex items-center gap-3">
+          <OpenSidebar className="md:hidden" testId="work-orders-open-sidebar-button" />
+          {workOrderId && (
+            <Link
+              aria-label={localize('com_ui_wo_back')}
+              to={`/work-orders?group=${encodeURIComponent(groupId ?? '')}`}
+            >
+              <ArrowLeft size={20} />
+            </Link>
+          )}
+          <h1 className="text-2xl font-semibold">{localize(title)}</h1>
+        </header>
+        {!view && (
+          <p role={context.locked || context.isError ? 'alert' : 'status'}>
+            {localize(contextLabel)}
+          </p>
+        )}
+        {view && !groupId && (
+          <div className="max-w-sm space-y-1">
+            <Label>{localize('com_ui_leaf_tasks_choose_group')}</Label>
+            <Select value={active?.groupId ?? ''} onValueChange={selectGroup}>
+              <SelectTrigger aria-label={localize('com_ui_leaf_tasks_choose_group')}>
+                <SelectValue placeholder={localize('com_ui_leaf_tasks_choose_group')} />
+              </SelectTrigger>
+              <SelectContent>
+                {groups.map((group) => (
+                  <SelectItem key={group.groupId} value={group.groupId}>
+                    {group.name || localize('com_ui_leaf_group_id', { id: group.groupId })}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
+        {view && !active && <p role="status">{localize('com_ui_leaf_tasks_explicit_group')}</p>}
+        {active && !workOrderId && (
+          <OrdersList key={active.groupId} accountId={accountId} groupId={active.groupId} />
+        )}
+        {active && workOrderId === 'new' && (
+          <WorkOrderForm key={active.groupId} accountId={accountId} groupId={active.groupId} />
+        )}
+        {active &&
+          workOrderId &&
+          workOrderId !== 'new' &&
+          (Number.isSafeInteger(id) && id > 0 ? (
+            <OrderDetail accountId={accountId} groupId={active.groupId} id={id} />
+          ) : (
+            <p role="alert">{localize('com_ui_wo_read_error')}</p>
+          ))}
+      </div>
+    </main>
+  );
+}
+
+export default function WorkOrders() {
+  const { user } = useAuthContext();
+  if (user?.provider !== 'leaf') return <Navigate to="/c/new" replace />;
+  return <AccountOrders key={user.id} accountId={user.id} />;
+}
