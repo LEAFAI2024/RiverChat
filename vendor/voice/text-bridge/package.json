@@ -1,0 +1,21 @@
+{
+  "name": "@leaf/voice-text-bridge",
+  "version": "0.1.9",
+  "private": true,
+  "type": "module",
+  "main": "./dist/leaf-voice.js",
+  "types": "./dist/leaf-voice.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/leaf-voice.d.ts",
+      "import": "./dist/leaf-voice.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "livekit-client": ">=2.22.2 <3"
+  }
+}
