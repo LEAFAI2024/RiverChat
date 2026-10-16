@@ -145,7 +145,7 @@ test('runtime data and acceptance artifacts are excluded from the image context'
     'data',
     'uploads',
     'logs',
-    'infrastructure/code-interpreter/data',
+    'infrastructure/code-interpreter',
     'infrastructure/runtime/private',
     '**/.codex-temp',
     '**/dist',

@@ -20,7 +20,7 @@ images
 output
 tmp
 deliverables
-infrastructure/code-interpreter/data
+infrastructure/code-interpreter
 scripts/voice-fixtures/
 **/.codex-temp
 **/dist
