@@ -44,6 +44,7 @@ import {
   subscribeLeafSession,
   captureLeafInitialization,
   getLeafSessionState,
+  canInitializeLeafSession,
   beginAuthAttempt,
 } from '~/data-provider/Leaf/session';
 import { restoreLeafStartup } from '~/data-provider/Leaf/startup';
@@ -126,8 +127,18 @@ const AuthContextProvider = ({
           attempt: number,
           session?: LeafSessionLifetime,
           refreshLocation?: string,
+          allowUninitializedLeafAuth = false,
         ) => {
-          if (!isAuthAttemptCurrent(attempt) || (session && !isLeafSessionCurrent(session))) return;
+          const canPublishUninitializedLeafAuth =
+            allowUninitializedLeafAuth &&
+            session != null &&
+            getLeafSessionState() === 'uninitialized' &&
+            canInitializeLeafSession(session.generation);
+          if (
+            !isAuthAttemptCurrent(attempt) ||
+            (session && !isLeafSessionCurrent(session) && !canPublishUninitializedLeafAuth)
+          )
+            return;
           const { token, isAuthenticated, user, redirect } = userContext;
           setUser(user);
           setToken(token);
@@ -164,14 +175,31 @@ const AuthContextProvider = ({
     [navigate, setUser, setQueriesEnabled],
   );
   const setUserContext = useCallback(
-    (userContext: TUserContext, attempt = captureAuthAttempt(), refreshLocation?: string) => {
+    (
+      userContext: TUserContext,
+      attempt = captureAuthAttempt(),
+      refreshLocation?: string,
+      allowUninitializedLeafAuth = false,
+    ) => {
       if (!isAuthAttemptCurrent(attempt)) return;
       const session =
         userContext.isAuthenticated && userContext.user?.provider === 'leaf'
           ? captureLeafSession(userContext.user.id)
           : undefined;
-      if (session && !isLeafSessionCurrent(session)) return;
-      publishUserContext(userContext, attempt, session, refreshLocation);
+      const canPublishUninitializedLeafAuth =
+        allowUninitializedLeafAuth &&
+        session != null &&
+        getLeafSessionState() === 'uninitialized' &&
+        canInitializeLeafSession(session.generation);
+      if (session && !isLeafSessionCurrent(session) && !canPublishUninitializedLeafAuth) return;
+      publishUserContext(
+        userContext,
+        attempt,
+        session,
+        refreshLocation,
+        allowUninitializedLeafAuth,
+      );
+      if (canPublishUninitializedLeafAuth) publishUserContext.flush();
     },
     [publishUserContext],
   );
@@ -294,28 +322,36 @@ const AuthContextProvider = ({
         }
         const { user, token = '' } = data ?? {};
         if (token) {
-          if (user?.provider === 'leaf' && getLeafSessionState() === 'uninitialized') {
-            try {
-              const snapshot = await restoreLeafStartup(user.id, token, initialization, attempt);
-              if (!isAuthAttemptCurrent(attempt)) return;
-              queryClient.setQueryData(leafContextKey(user.id), { ...snapshot, source: 'server' });
-            } catch (error) {
-              if (isAuthAttemptCurrent(attempt)) {
-                setError(error instanceof Error ? error.message : 'LEAF_STARTUP_FAILED');
-                if (isTransientAuthError(error)) {
-                  recoveryPaused.current = true;
-                  setRecoveryFailed(true);
-                } else navigate(buildLoginRedirectUrl(), { replace: true });
-              }
-              return;
-            }
-          }
-          if (user?.provider === 'leaf' && !isLeafSessionCurrent(captureLeafSession(user.id))) {
+          const leafNeedsStartup =
+            user?.provider === 'leaf' && getLeafSessionState() === 'uninitialized';
+          if (
+            user?.provider === 'leaf' &&
+            !leafNeedsStartup &&
+            !isLeafSessionCurrent(captureLeafSession(user.id))
+          ) {
             navigate(buildLoginRedirectUrl(), { replace: true });
             return;
           }
           if (recoverRole && user) queryClient.setQueryData([QueryKeys.user], user);
-          setUserContext({ user, token, isAuthenticated: true }, attempt, window.location.href);
+          setUserContext(
+            { user, token, isAuthenticated: true },
+            attempt,
+            window.location.href,
+            leafNeedsStartup,
+          );
+          if (leafNeedsStartup) {
+            try {
+              const snapshot = await restoreLeafStartup(user.id, token, initialization, attempt);
+              if (!isAuthAttemptCurrent(attempt)) return;
+              queryClient.setQueryData(leafContextKey(user.id), { ...snapshot, source: 'server' });
+            } catch {
+              if (isAuthAttemptCurrent(attempt)) {
+                recoveryPaused.current = true;
+                setRecoveryFailed(true);
+              }
+              return;
+            }
+          }
           return;
         }
         console.log('Token is not present. User is not authenticated.');
@@ -471,20 +507,29 @@ const AuthContextProvider = ({
   );
 
   let content: ReactNode = null;
-  if (recoveryFailed && !isAuthenticated) {
+  if (recoveryFailed && (!isAuthenticated || user?.provider === 'leaf')) {
     content = (
-      <div role="alert" className="p-4 text-text-primary">
+      <div
+        role="alert"
+        className={
+          isAuthenticated
+            ? 'fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-md border border-border-medium bg-surface-primary p-3 text-text-primary shadow-lg'
+            : 'p-4 text-text-primary'
+        }
+      >
         <p>{localize('com_ui_leaf_context_failed')}</p>
-        <Button variant="outline" onClick={retryRecovery}>
-          {localize('com_ui_leaf_retry')}
-        </Button>
+        {(!isAuthenticated || getLeafSessionState() === 'uninitialized') && (
+          <Button variant="outline" onClick={retryRecovery}>
+            {localize('com_ui_leaf_retry')}
+          </Button>
+        )}
       </div>
     );
   }
   return (
     <AuthContext.Provider value={memoedValue}>
       {children}
-      {isLoginRoute() && content}
+      {(isLoginRoute() || (isAuthenticated && user?.provider === 'leaf')) && content}
     </AuthContext.Provider>
   );
 };

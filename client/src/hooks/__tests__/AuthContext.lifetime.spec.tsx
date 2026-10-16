@@ -845,13 +845,14 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
   });
 
   test.each(['current', 'retired'] as const)(
-    '%s failed startup redirects only its current auth attempt without granting access',
+    '%s startup failure does not revoke refreshed authentication or grant LEAF data access',
     async (lifetime) => {
       // Synthetic startup boundary isolates the actual hook's catch and publication guards.
       const startup = deferred<Awaited<ReturnType<typeof leafStartup.restoreLeafStartup>>>();
-      const state = jest
-        .spyOn(leafSession, 'getLeafSessionState')
-        .mockReturnValueOnce('uninitialized');
+      const state = jest.spyOn(leafSession, 'getLeafSessionState').mockReturnValue('uninitialized');
+      const canInitialize = jest
+        .spyOn(leafSession, 'canInitializeLeafSession')
+        .mockReturnValue(true);
       const restore = jest
         .spyOn(leafStartup, 'restoreLeafStartup')
         .mockReturnValue(startup.promise);
@@ -861,6 +862,7 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       window.history.replaceState({}, '', '/c/new');
       const restriction = localStorage.getItem(LEAF_LOCK_STORAGE_KEY);
       const { hook, client } = setup(true);
+      let startupSettled = false;
       try {
         await act(async () => {
           await drain();
@@ -872,6 +874,11 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
           expect.any(Number),
           expect.any(Number),
         );
+        expect(hook.result.current.auth.isAuthenticated).toBe(true);
+        expect(hook.result.current.auth.user?.id).toBe('A');
+        expect(hook.result.current.auth.token).toBe(complete.token);
+        expect(mockSetTokenHeader).toHaveBeenCalledWith(complete.token);
+        expect(isLeafSessionCurrent(captureLeafSession('A'))).toBe(false);
         if (lifetime === 'retired') {
           mockLogin.mockResolvedValue({ user: { ...user, id: 'B' }, token: 'synthetic-B-token' });
           await act(async () => {
@@ -881,25 +888,30 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
           act(() => jest.advanceTimersByTime(60));
           expect(hook.result.current.auth.user?.id).toBe('B');
           mockNavigate.mockClear();
+          mockSetTokenHeader.mockClear();
         }
         await act(async () => {
           startup.reject(new Error('Synthetic LEAF startup verification failed'));
+          startupSettled = true;
           await drain();
         });
         act(() => jest.advanceTimersByTime(60));
-        expect(mockSetTokenHeader).not.toHaveBeenCalledWith(complete.token);
         expect(isLeafSessionCurrent(captureLeafSession('A'))).toBe(false);
         if (lifetime === 'current') {
-          expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fnew', {
-            replace: true,
-          });
-          expect(hook.result.current.auth.error).toBe('Synthetic LEAF startup verification failed');
-          expect(hook.result.current.auth.isAuthenticated).toBe(false);
-          expect(hook.result.current.auth.user).toBeUndefined();
-          expect(hook.result.current.enabled).toBe(false);
+          expect(mockNavigate).not.toHaveBeenCalledWith(
+            '/login?redirect_to=%2Fc%2Fnew',
+            expect.anything(),
+          );
+          expect(hook.result.current.auth.isAuthenticated).toBe(true);
+          expect(hook.result.current.auth.user?.id).toBe('A');
+          expect(hook.result.current.auth.token).toBe(complete.token);
+          expect(hook.result.current.auth.recoveryFailed).toBe(true);
+          expect(hook.result.current.enabled).toBe(true);
+          expect(mockSetTokenHeader).toHaveBeenCalledWith(complete.token);
           expect(localStorage.getItem(LEAF_LOCK_STORAGE_KEY)).toBe(restriction);
         } else {
           expect(mockNavigate).not.toHaveBeenCalled();
+          expect(mockSetTokenHeader).not.toHaveBeenCalledWith(complete.token);
           expect(hook.result.current.auth.error).toBeUndefined();
           expect(hook.result.current.auth.user?.id).toBe('B');
           expect(hook.result.current.auth.token).toBe('synthetic-B-token');
@@ -907,9 +919,16 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
           expect(isLeafSessionCurrent(captureLeafSession('B'))).toBe(true);
         }
       } finally {
+        if (!startupSettled) {
+          startup.reject(new Error('Synthetic LEAF startup verification abandoned'));
+          await act(async () => {
+            await drain();
+          });
+        }
         hook.unmount();
         client.clear();
         restore.mockRestore();
+        canInitialize.mockRestore();
         state.mockRestore();
       }
     },
