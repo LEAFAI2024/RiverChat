@@ -80,6 +80,8 @@ const useSpeechToTextBrowser = (
       timeoutRef.current = setTimeout(() => {
         onTranscriptionComplete(finalTranscript);
         resetTranscript();
+        lastTranscript.current = null;
+        lastInterim.current = null;
       }, autoSendText * 1000);
     }
 
