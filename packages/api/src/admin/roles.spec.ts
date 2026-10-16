@@ -868,6 +868,20 @@ describe('createAdminRolesHandlers', () => {
       expect(status).toHaveBeenCalledWith(200);
       expect(deps.updateAccessPermissions).toHaveBeenCalledWith('editor', permissions, role);
     });
+    it('accepts an explicit LEAF_WIKI permission patch through generic role management', async () => {
+      const permissions = {
+        LEAF_WIKI: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+      };
+      const role = mockRole();
+      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(role) });
+      const { req, res, status } = createReqRes({
+        params: { name: 'wiki-reader' },
+        body: { permissions },
+      });
+      await createAdminRolesHandlers(deps).updateRolePermissions(req, res);
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.updateAccessPermissions).toHaveBeenCalledWith('wiki-reader', permissions, role);
+    });
     it('updates permissions and returns 200 with updated role', async () => {
       const role = mockRole();
       const updatedRole = mockRole({

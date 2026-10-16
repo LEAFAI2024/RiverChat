@@ -13,6 +13,7 @@ export enum PermissionTypes {
   LEAF_CALENDAR = 'LEAF_CALENDAR',
   LEAF_EMAIL = 'LEAF_EMAIL',
   LEAF_VOICE = 'LEAF_VOICE',
+  LEAF_WIKI = 'LEAF_WIKI',
   /**
    * Type for Prompt Permissions
    */
@@ -98,6 +99,7 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.LEAF_CALENDAR]: 'leafCalendar',
   [PermissionTypes.LEAF_EMAIL]: 'leafEmail',
   [PermissionTypes.LEAF_VOICE]: 'leafVoice',
+  [PermissionTypes.LEAF_WIKI]: 'leafWiki',
   [PermissionTypes.PROMPTS]: 'prompts',
   [PermissionTypes.AGENTS]: 'agents',
   [PermissionTypes.BOOKMARKS]: 'bookmarks',
@@ -302,6 +304,7 @@ export const leafFeaturePermissionTypes = [
   PermissionTypes.LEAF_CALENDAR,
   PermissionTypes.LEAF_EMAIL,
   PermissionTypes.LEAF_VOICE,
+  PermissionTypes.LEAF_WIKI,
 ] as const;
 export type LeafFeaturePermissionType = (typeof leafFeaturePermissionTypes)[number];
 export const leafFeaturePermissionsSchema = z.object({
@@ -323,6 +326,7 @@ export const permissionsSchema = z.object({
   [PermissionTypes.LEAF_CALENDAR]: leafFeaturePermissionsSchema,
   [PermissionTypes.LEAF_EMAIL]: leafFeaturePermissionsSchema,
   [PermissionTypes.LEAF_VOICE]: leafFeaturePermissionsSchema,
+  [PermissionTypes.LEAF_WIKI]: leafFeaturePermissionsSchema,
   [PermissionTypes.PROMPTS]: promptPermissionsSchema,
   [PermissionTypes.BOOKMARKS]: bookmarkPermissionsSchema,
   [PermissionTypes.MEMORIES]: memoryPermissionsSchema,

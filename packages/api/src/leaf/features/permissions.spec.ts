@@ -26,7 +26,9 @@ const features: LeafFeature[] = [
   PermissionTypes.LEAF_CALENDAR,
   PermissionTypes.LEAF_EMAIL,
   PermissionTypes.LEAF_VOICE,
+  'LEAF_WIKI' as LeafFeature,
 ];
+const wikiFeature: LeafFeature = 'LEAF_WIKI' as LeafFeature;
 const enabled = { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: true };
 function role(permissions: object): IRole {
   return { name: 'TEST', permissions } as IRole;
@@ -96,6 +98,39 @@ it('never grants ADMIN an absent permission block or truthy malformed boolean', 
     expect((await request(app).get('/').set('X-Test-Role', 'ADMIN')).status).toBe(403);
     expect(business).not.toHaveBeenCalled();
   }
+});
+
+it('grants Wiki only from its own explicit role block, not PMS or Task permissions', async () => {
+  const req = Object.create(express.request) as Request;
+  req.user = { id: 'wiki-user', role: 'WIKI_READER' } as IUser;
+  const getRoleByName = jest.fn(async () =>
+    role({
+      [PermissionTypes.LEAF_TASKS]: enabled,
+      [PermissionTypes.LEAF_WORK_ORDERS]: enabled,
+    }),
+  );
+  const authorize = createLeafFeatureAuthorizer(req, { getRoleByName });
+  await expect(authorize(wikiFeature, 'READ')).rejects.toMatchObject({
+    status: 403,
+    code: 'LEAF_FEATURE_DENIED',
+  });
+  expect(getRoleByName).toHaveBeenCalledTimes(1);
+});
+
+it('allows Wiki reads only when LEAF_WIKI USE and READ are both explicit', async () => {
+  const req = Object.create(express.request) as Request;
+  req.user = { id: 'wiki-user', role: 'WIKI_READER' } as IUser;
+  const getRoleByName = jest.fn(async () =>
+    role({
+      [wikiFeature]: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+    }),
+  );
+  const authorize = createLeafFeatureAuthorizer(req, { getRoleByName });
+  await expect(authorize(wikiFeature, 'READ')).resolves.toBeUndefined();
+  await expect(authorize(wikiFeature, 'DELETE')).rejects.toMatchObject({
+    status: 403,
+    code: 'LEAF_FEATURE_DENIED',
+  });
 });
 
 it('loads the role once across concurrent feature/actions, but evaluates a changed role', async () => {

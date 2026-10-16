@@ -23,6 +23,7 @@ const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
   PermissionTypes.LEAF_CALENDAR,
   PermissionTypes.LEAF_EMAIL,
   PermissionTypes.LEAF_VOICE,
+  PermissionTypes.LEAF_WIKI,
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
 ];
@@ -31,6 +32,17 @@ describe('roleDefaults', () => {
   it('keeps voice disabled for both system roles until explicitly configured', () => {
     for (const systemRole of [SystemRoles.ADMIN, SystemRoles.USER]) {
       expect(roleDefaults[systemRole].permissions.LEAF_VOICE).toEqual({
+        USE: false,
+        READ: false,
+        CREATE: false,
+        UPDATE: false,
+        DELETE: false,
+      });
+    }
+  });
+  it('keeps Wiki MCP access disabled for both system roles until explicitly configured', () => {
+    for (const systemRole of [SystemRoles.ADMIN, SystemRoles.USER]) {
+      expect(roleDefaults[systemRole].permissions.LEAF_WIKI).toEqual({
         USE: false,
         READ: false,
         CREATE: false,

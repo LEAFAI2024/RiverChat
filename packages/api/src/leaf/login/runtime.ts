@@ -36,7 +36,12 @@ import { executeAuthorizedWorkSql } from '../work/sql';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import type { CommunityToolPort } from '../work/community-tools';
-import { createLeafRemoteTools, LeafRemoteClient, remoteDefinitions } from '../mcp/tools';
+import {
+  authorizeWikiRemoteTool,
+  createLeafRemoteTools,
+  LeafRemoteClient,
+  remoteDefinitions,
+} from '../mcp/tools';
 import type { RemotePort } from '../mcp/tools';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import type {
@@ -628,7 +633,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           await ready;
           const definition = remoteDefinitions.find((item) => item.name === name);
           if (!definition) throw new FoundationError('MCP_TOOL_NOT_ALLOWED');
-          if (!definition.wiki) await authorizeLeafRemoteTool(authorizeFeature, definition.remote);
+          if (definition.wiki) {
+            await authorizeWikiRemoteTool(authorizeFeature, definition.remote);
+          } else {
+            await authorizeLeafRemoteTool(authorizeFeature, definition.remote);
+          }
           input = definition.schema.parse(input) as typeof input;
           const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
           if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(input.groupId))
@@ -638,20 +647,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
           if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
           const owner = await bridge.context(options.getNativeUserId(req), sessionId);
-          // Wiki has an independent access policy; PMS entitlement must never authorize it.
-          if (definition.wiki) {
-            throw new FoundationError(
-              options.env.AI_SOP_MCP_TOKEN
-                ? 'WIKI_ACCESS_POLICY_NOT_CONFIGURED'
-                : 'WIKI_MCP_TOKEN_NOT_CONFIGURED',
-            );
+          if (!definition.wiki) {
+            if (!definition.permission)
+              throw new FoundationError('MCP_ACCESS_POLICY_NOT_CONFIGURED');
+            await foundation.createScope(owner, {
+              type: 'single',
+              groupIds: [input.groupId],
+              permission: definition.permission,
+            });
           }
-          if (!definition.permission) throw new FoundationError('MCP_ACCESS_POLICY_NOT_CONFIGURED');
-          await foundation.createScope(owner, {
-            type: 'single',
-            groupIds: [input.groupId],
-            permission: definition.permission,
-          });
           return remoteClient.call(name, input, owner);
         };
         res.locals.leafRemoteTools = createLeafRemoteTools(remotePort);

@@ -4,6 +4,7 @@ import Ajv from 'ajv';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { JsonSchemaType } from '@librechat/data-schemas';
 import type { AuthContext, PermissionRequest } from '../foundation/types';
+import type { LeafFeature, LeafFeatureAction, LeafFeatureAuthorizer } from '../features/permissions';
 import { convertJsonSchemaToZod } from '../../mcp/zod';
 import { FoundationError } from '../foundation/types';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
@@ -68,21 +69,62 @@ const mutations = new Set([
   'assign_work_order_assignees',
   'create_facility_booking',
   'update_facility_booking',
-  'sop_write_file',
-  'sop_create_file',
-  'sop_create_folder',
-  'sop_delete_file',
-  'sop_create_master',
-  'sop_resolve_error',
-  'sop_smartio_crop_to_form',
-  'sop_smartio_submit_form',
-  'sop_smartio_update_form_layout',
-  'sop_smartio_complete_task',
 ]);
+
+/** Explicit role-action map for every official Wiki MCP tool. Unknown tools fail closed. */
+export const wikiToolActions: Readonly<Record<string, LeafFeatureAction>> = {
+  sop_list_tree: 'READ',
+  sop_read_file: 'READ',
+  sop_write_file: 'UPDATE',
+  sop_create_file: 'CREATE',
+  sop_create_folder: 'CREATE',
+  sop_delete_file: 'DELETE',
+  sop_list_masters: 'READ',
+  sop_create_master: 'CREATE',
+  sop_list_errors: 'READ',
+  sop_get_error: 'READ',
+  sop_get_manifest: 'READ',
+  sop_changes_since: 'READ',
+  sop_resolve_error: 'UPDATE',
+  sop_smartio_crop_to_form: 'CREATE',
+  sop_smartio_list_forms: 'READ',
+  sop_smartio_get_form: 'READ',
+  sop_smartio_submit_form: 'CREATE',
+  sop_smartio_list_submissions: 'READ',
+  sop_smartio_get_submission: 'READ',
+  sop_smartio_list_tasks: 'READ',
+  sop_smartio_get_task: 'READ',
+  sop_smartio_update_form_layout: 'UPDATE',
+  sop_smartio_complete_task: 'UPDATE',
+};
+
+const wikiMutationNames = new Set(
+  Object.entries(wikiToolActions)
+    .filter(([, action]) => action !== 'READ')
+    .map(([name]) => name),
+);
+
+if (
+  wikiCatalog.some((entry) => wikiToolActions[entry.name] === undefined) ||
+  Object.keys(wikiToolActions).some((name) => !wikiCatalog.some((entry) => entry.name === name))
+) {
+  throw new FoundationError('WIKI_TOOL_PERMISSION_MAP_INCOMPLETE');
+}
+
+export async function authorizeWikiRemoteTool(
+  authorize: LeafFeatureAuthorizer,
+  remote: string,
+): Promise<void> {
+  const action = wikiToolActions[remote];
+  if (!action) throw new FoundationError('WIKI_TOOL_FEATURE_POLICY_REQUIRED');
+  await authorize('LEAF_WIKI' as LeafFeature, action);
+}
+
 export interface RemoteDefinition {
   name: string;
   remote: string;
   wiki: boolean;
+  wikiAction?: LeafFeatureAction;
   mutation: boolean;
   description: string;
   schema: z.ZodType<RemoteInput, z.ZodTypeDef, unknown>;
@@ -93,6 +135,7 @@ export const remoteDefinitions: RemoteDefinition[] = [
   ...wikiCatalog,
 ].map((entry) => {
   const wiki = entry.name.startsWith('sop_');
+  const wikiAction = wiki ? wikiToolActions[entry.name] : undefined;
   const schema = convertJsonSchemaToZod(entry.inputSchema as unknown as JsonSchemaType);
   if (!schema) throw new FoundationError('MCP_SCHEMA_INVALID');
   const argumentsValidator =
@@ -103,7 +146,8 @@ export const remoteDefinitions: RemoteDefinition[] = [
     name: wiki ? `leaf_${entry.name}` : `leaf_pms_${entry.name}`,
     remote: entry.name,
     wiki,
-    mutation: mutations.has(entry.name),
+    mutation: wiki ? wikiMutationNames.has(entry.name) : mutations.has(entry.name),
+    wikiAction,
     description: entry.description,
     schema: z
       .object({

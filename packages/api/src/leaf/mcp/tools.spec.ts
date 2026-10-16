@@ -2,10 +2,12 @@ import { z } from 'zod';
 import type { AuthContext } from '../foundation/types';
 import type { RemoteInput } from './tools';
 import {
+  authorizeWikiRemoteTool,
   createLeafRemoteTools,
   LeafRemoteClient,
   remoteDefinitions,
   remoteWriteNames,
+  wikiToolActions,
 } from './tools';
 import pmsCatalog from './pms.json';
 import wikiCatalog from './wiki.json';
@@ -173,6 +175,51 @@ const requiredFields = [
 });
 
 describe('additional PMS and Wiki tool definitions', () => {
+  test('maps every Wiki tool to an independent CRUD role action', () => {
+    const expected = new Map([
+      ['sop_list_tree', 'READ'],
+      ['sop_read_file', 'READ'],
+      ['sop_write_file', 'UPDATE'],
+      ['sop_create_file', 'CREATE'],
+      ['sop_create_folder', 'CREATE'],
+      ['sop_delete_file', 'DELETE'],
+      ['sop_list_masters', 'READ'],
+      ['sop_create_master', 'CREATE'],
+      ['sop_list_errors', 'READ'],
+      ['sop_get_error', 'READ'],
+      ['sop_get_manifest', 'READ'],
+      ['sop_changes_since', 'READ'],
+      ['sop_resolve_error', 'UPDATE'],
+      ['sop_smartio_crop_to_form', 'CREATE'],
+      ['sop_smartio_list_forms', 'READ'],
+      ['sop_smartio_get_form', 'READ'],
+      ['sop_smartio_submit_form', 'CREATE'],
+      ['sop_smartio_list_submissions', 'READ'],
+      ['sop_smartio_get_submission', 'READ'],
+      ['sop_smartio_list_tasks', 'READ'],
+      ['sop_smartio_get_task', 'READ'],
+      ['sop_smartio_update_form_layout', 'UPDATE'],
+      ['sop_smartio_complete_task', 'UPDATE'],
+    ]);
+    expect(wikiToolActions).toEqual(Object.fromEntries(expected));
+    expect(Object.keys(wikiToolActions)).toHaveLength(wikiCatalog.length);
+    for (const [remote, action] of expected) {
+      expect(remoteWriteNames.includes(toolName(remote))).toBe(action !== 'READ');
+    }
+  });
+
+  test('authorizes Wiki tools only against LEAF_WIKI and fails closed for unknown tools', async () => {
+    const authorize = jest.fn().mockResolvedValue(undefined);
+    await authorizeWikiRemoteTool(authorize, 'sop_read_file');
+    expect(authorize).toHaveBeenCalledWith('LEAF_WIKI', 'READ');
+    await authorizeWikiRemoteTool(authorize, 'sop_delete_file');
+    expect(authorize).toHaveBeenLastCalledWith('LEAF_WIKI', 'DELETE');
+    await expect(authorizeWikiRemoteTool(authorize, 'get_work_orders')).rejects.toMatchObject({
+      code: 'WIKI_TOOL_FEATURE_POLICY_REQUIRED',
+    });
+    expect(authorize).toHaveBeenCalledTimes(2);
+  });
+
   test('publishes 38 scoped definitions while retaining the official catalog', () => {
     expect(pmsCatalog).toHaveLength(16);
     expect(wikiCatalog).toHaveLength(23);
