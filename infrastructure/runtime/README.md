@@ -237,13 +237,13 @@ invoke Compose directly to bypass these checks.
 ## Current verification and remaining work
 
 Run the portable runtime contract suite with `npm run test:runtime:contracts`.
-It runs the unified launcher, Compose, frontend/API pairing, migration,
-relocation, and preflight contract tests; the database-backed migration test is
-opt-in and is skipped by default. Run the PowerShell lifecycle, release,
-backup, and ACL suite on Windows with `npm run test:runtime:windows`; it is
-intentionally separate from the Ubuntu portable CI job. These local contract
-tests do not establish live Docker Desktop/WSL cold-start or authenticated-
-service acceptance.
+It runs the unified launcher, Compose, frontend/API pairing, and preflight
+contract tests without starting databases, Docker, or services. Run the
+PowerShell startup and release helper suite on Windows with
+`npm run test:runtime:windows`; it is intentionally separate from the Ubuntu
+portable CI job. The storage initializer's real-container test is opt-in and
+is skipped by default. These local contract tests do not establish live Docker
+Desktop/WSL cold-start or authenticated-service acceptance.
 The Dockerfile now includes the shared client workspace manifest before npm
 install and fails immediately if the frontend build fails; previously its
 semicolon-separated build/prune/cache commands could conceal a failed build.
