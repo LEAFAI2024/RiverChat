@@ -2,7 +2,11 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { AUTH_USER_DOC_BY_ID_PREFIX, CacheKeys } from 'librechat-data-provider';
 import type * as t from '~/types';
-import { createUserMethods, USER_DELETION_FENCE_STALE_MS } from './user';
+import {
+  AuthUserDocCacheInvalidationError,
+  createUserMethods,
+  USER_DELETION_FENCE_STALE_MS,
+} from './user';
 import balanceSchema from '~/schema/balance';
 import userSchema from '~/schema/user';
 
@@ -394,6 +398,211 @@ describe('User Methods - Database Tests', () => {
       expect(cache.delete).toHaveBeenCalledWith(indexKey);
     });
 
+    test('reports a missing auth cache after committing the exact user update', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Missing Cache User',
+        email: 'missing-cache@example.com',
+        provider: 'openid',
+      });
+      const methodsWithCache = createUserMethods(mongoose, {
+        getCache: () => undefined,
+      });
+
+      const userId = user._id.toString();
+      const update = methodsWithCache.updateUser(userId, { name: 'Updated Missing Cache User' });
+
+      const error = await update.catch((failure: unknown) => failure);
+      expect(error).toBeInstanceOf(AuthUserDocCacheInvalidationError);
+      expect(error).toMatchObject({
+        code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+        userId,
+        userDocumentMutationCommitted: true,
+      });
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({
+        name: 'Updated Missing Cache User',
+      });
+    });
+
+    test('does not claim a database commit when an update matched no user', async () => {
+      enableAuthUserDocCache();
+      const userId = new mongoose.Types.ObjectId().toString();
+      const methodsWithCache = createUserMethods(mongoose, {
+        getCache: () => undefined,
+      });
+
+      const error = await methodsWithCache
+        .updateUser(userId, { name: 'No Such User' })
+        .catch((failure: unknown) => failure);
+
+      expect(error).toBeInstanceOf(AuthUserDocCacheInvalidationError);
+      expect(error).toMatchObject({
+        code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+        userId,
+        userDocumentMutationCommitted: false,
+      });
+      await expect(User.findById(userId).lean()).resolves.toBeNull();
+    });
+
+    test('surfaces a cache get failure even when the Keyv-compatible store starts in soft-error mode', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Cache Get Failure User',
+        email: 'cache-get-failure@example.com',
+        provider: 'openid',
+      });
+      const cacheError = new Error('cache read unavailable');
+      const cache = {
+        throwOnErrors: false,
+        get: jest.fn().mockRejectedValue(cacheError),
+        delete: jest.fn().mockResolvedValue(true),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+      const userId = user._id.toString();
+
+      await expect(
+        methodsWithCache.updateUser(userId, { name: 'Updated After Cache Get Failure' }),
+      ).rejects.toMatchObject({
+        code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+        userId,
+        userDocumentMutationCommitted: true,
+        invalidationCause: cacheError,
+      });
+
+      expect(cache.throwOnErrors).toBe(true);
+      expect(cache.delete).not.toHaveBeenCalled();
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({
+        name: 'Updated After Cache Get Failure',
+      });
+    });
+
+    test('reports cache delete failure after committing the update and keeps the reverse index for retry', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Cache Delete Failure User',
+        email: 'cache-delete-failure@example.com',
+        provider: 'openid',
+      });
+      const userId = user._id.toString();
+      const cacheError = new Error('cache delete unavailable');
+      const cache = {
+        throwOnErrors: false,
+        get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
+        delete: jest.fn().mockRejectedValue(cacheError),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+
+      await expect(
+        methodsWithCache.updateUser(userId, { name: 'Updated After Cache Delete Failure' }),
+      ).rejects.toMatchObject({
+        code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+        userId,
+        userDocumentMutationCommitted: true,
+        invalidationCause: cacheError,
+      });
+
+      expect(cache.delete).toHaveBeenCalledWith('auth-cache-key-a');
+      expect(cache.delete).not.toHaveBeenCalledWith(`${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`);
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({
+        name: 'Updated After Cache Delete Failure',
+      });
+    });
+
+    test('treats a false delete result as failure only if the exact key remains cached', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Retained Cache Entry User',
+        email: 'retained-cache-entry@example.com',
+        provider: 'openid',
+      });
+      const userId = user._id.toString();
+      const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
+      const cache = {
+        throwOnErrors: false,
+        get: jest.fn(async (key: string) => {
+          if (key === indexKey) {
+            return ['auth-cache-key-a'];
+          }
+          if (key === 'auth-cache-key-a') {
+            return { version: 2, user: { _id: userId } };
+          }
+          return undefined;
+        }),
+        delete: jest.fn().mockResolvedValue(false),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+
+      await expect(
+        methodsWithCache.updateUser(userId, { name: 'Updated With Retained Cache Entry' }),
+      ).rejects.toMatchObject({
+        code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+        userId,
+        userDocumentMutationCommitted: true,
+      });
+      expect(cache.get).toHaveBeenCalledWith('auth-cache-key-a');
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({
+        name: 'Updated With Retained Cache Entry',
+      });
+    });
+
+    test('accepts a false delete result when the exact cache key is already absent', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Absent Cache Entry User',
+        email: 'absent-cache-entry@example.com',
+        provider: 'openid',
+      });
+      const userId = user._id.toString();
+      const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
+      const cache = {
+        throwOnErrors: false,
+        get: jest.fn().mockResolvedValue(undefined),
+        delete: jest.fn().mockResolvedValue(false),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+
+      await expect(
+        methodsWithCache.updateUser(userId, { name: 'Updated With Absent Cache Entry' }),
+      ).resolves.toMatchObject({ name: 'Updated With Absent Cache Entry' });
+
+      expect(cache.delete).toHaveBeenCalledWith(indexKey);
+      expect(cache.get).toHaveBeenCalledWith(indexKey);
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({
+        name: 'Updated With Absent Cache Entry',
+      });
+    });
+
+    test('keeps invalidation scoped to the updated user ID', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Scoped Cache User',
+        email: 'scoped-cache@example.com',
+        provider: 'openid',
+      });
+      const userId = user._id.toString();
+      const otherUserId = new mongoose.Types.ObjectId().toString();
+      const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
+      const otherIndexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${otherUserId}`;
+      const cache = {
+        throwOnErrors: false,
+        get: jest
+          .fn()
+          .mockImplementation(async (key: string) =>
+            key === indexKey ? ['auth-cache-key-a'] : undefined,
+          ),
+        delete: jest.fn().mockResolvedValue(true),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+
+      await methodsWithCache.updateUser(userId, { name: 'Updated Scoped Cache User' });
+
+      expect(cache.get).toHaveBeenCalledWith(indexKey);
+      expect(cache.get).not.toHaveBeenCalledWith(otherIndexKey);
+      expect(cache.delete).toHaveBeenCalledWith('auth-cache-key-a');
+      expect(cache.delete).toHaveBeenCalledWith(indexKey);
+      expect(cache.delete).not.toHaveBeenCalledWith(otherIndexKey);
+    });
+
     test('should invalidate cached auth user documents on delete', async () => {
       enableAuthUserDocCache();
       const user = await User.create({
@@ -415,6 +624,31 @@ describe('User Methods - Database Tests', () => {
       expect(cache.get).toHaveBeenCalledWith(indexKey);
       expect(cache.delete).toHaveBeenCalledWith('auth-cache-key-a');
       expect(cache.delete).toHaveBeenCalledWith(indexKey);
+    });
+
+    test('preserves the committed-delete outcome when auth-cache invalidation fails', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Delete Cache Failure User',
+        email: 'delete-cache-failure@example.com',
+        provider: 'openid',
+      });
+      const userId = user._id.toString();
+      const cacheError = new Error('cache delete unavailable');
+      const cache = {
+        throwOnErrors: false,
+        get: jest.fn().mockResolvedValue(undefined),
+        delete: jest.fn().mockRejectedValue(cacheError),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+
+      await expect(methodsWithCache.deleteUserById(userId)).rejects.toMatchObject({
+        code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+        userId,
+        userDocumentMutationCommitted: true,
+        invalidationCause: cacheError,
+      });
+      await expect(User.findById(userId).lean()).resolves.toBeNull();
     });
 
     test('should return null for non-existent user', async () => {

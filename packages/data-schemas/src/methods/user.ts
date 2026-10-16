@@ -25,6 +25,33 @@ function isAuthUserDocCacheEnabled(): boolean {
   return process.env.AUTH_USER_CACHE_MODE === 'on';
 }
 
+/**
+ * A user-document write has already completed when this error is raised. Callers
+ * must not interpret it as a database rollback or blindly retry a non-idempotent
+ * operation; the auth cache may be only partially invalidated.
+ */
+export class AuthUserDocCacheInvalidationError extends Error {
+  readonly code = 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED';
+  readonly userId: string;
+  readonly userDocumentMutationCommitted: boolean;
+  readonly invalidationCause: unknown;
+
+  constructor(userId: string, userDocumentMutationCommitted: boolean, cause: unknown) {
+    super(
+      `Auth user document cache invalidation failed for user ${userId}; ` +
+        `database mutation ${userDocumentMutationCommitted ? 'was committed' : 'was not confirmed'}.`,
+    );
+    this.name = 'AuthUserDocCacheInvalidationError';
+    this.userId = userId;
+    this.userDocumentMutationCommitted = userDocumentMutationCommitted;
+    this.invalidationCause = cause;
+  }
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry: unknown) => typeof entry === 'string');
+}
+
 /** Factory function that takes mongoose instance and returns the methods */
 export function createUserMethods(
   mongoose: typeof import('mongoose'),
@@ -292,29 +319,56 @@ export function createUserMethods(
       new: true,
       runValidators: true,
     }).lean<IUser>();
-    await invalidateAuthUserDocCache(userId);
+    await invalidateAuthUserDocCache(userId, updated !== null);
     return updated;
   }
 
-  async function invalidateAuthUserDocCache(userId: string): Promise<void> {
+  async function invalidateAuthUserDocCache(
+    userId: string,
+    userDocumentMutationCommitted: boolean,
+  ): Promise<void> {
     if (!isAuthUserDocCacheEnabled()) {
       return;
     }
-    const cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
-    if (!cache?.get || !cache?.delete) {
-      return;
-    }
     try {
+      const cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
+      if (typeof cache?.get !== 'function' || typeof cache?.delete !== 'function') {
+        throw new Error('Auth user document cache or its get/delete operations are unavailable.');
+      }
+
+      /**
+       * Keyv suppresses backend failures by default, returning undefined/false while
+       * emitting an error event. Auth reads/writes already fall back to MongoDB on
+       * cache failures, so enable strict mode for this dedicated auth cache store.
+       */
+      const cacheWithErrorPolicy = cache as CacheStore & { throwOnErrors?: boolean };
+      if (typeof cacheWithErrorPolicy.throwOnErrors === 'boolean') {
+        cacheWithErrorPolicy.throwOnErrors = true;
+      }
+
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
       const cachedKeys = await cache.get(indexKey);
-      if (Array.isArray(cachedKeys)) {
-        await Promise.all(
-          cachedKeys.map((key) => (typeof key === 'string' ? cache.delete?.(key) : undefined)),
-        );
+      if (cachedKeys !== undefined && !isStringArray(cachedKeys)) {
+        throw new Error('Auth user document cache reverse index has an invalid value.');
       }
-      await cache.delete(indexKey);
-    } catch {
-      // Cache invalidation must not make a user update fail.
+      if (isStringArray(cachedKeys)) {
+        await Promise.all(cachedKeys.map((key) => deleteAuthUserDocCacheKey(cache, key)));
+      }
+      await deleteAuthUserDocCacheKey(cache, indexKey);
+    } catch (error) {
+      throw new AuthUserDocCacheInvalidationError(userId, userDocumentMutationCommitted, error);
+    }
+  }
+
+  async function deleteAuthUserDocCacheKey(cache: CacheStore, key: string): Promise<void> {
+    const deleted = await cache.delete!(key);
+    if (deleted === true) {
+      return;
+    }
+
+    /** A missing key is harmless; a false/void result with a remaining value is not. */
+    if ((await cache.get(key)) !== undefined) {
+      throw new Error(`Auth user document cache entry could not be removed: ${key}`);
     }
   }
 
@@ -341,7 +395,7 @@ export function createUserMethods(
         { new: true, runValidators: true },
       ).lean<IUser>();
       if (firstAcceptance) {
-        await invalidateAuthUserDocCache(userId);
+        await invalidateAuthUserDocCache(userId, true);
         return firstAcceptance;
       }
       const reacceptance = await User.findOneAndUpdate(
@@ -350,7 +404,7 @@ export function createUserMethods(
         { new: true, runValidators: true },
       ).lean<IUser>();
       if (reacceptance) {
-        await invalidateAuthUserDocCache(userId);
+        await invalidateAuthUserDocCache(userId, true);
         return reacceptance;
       }
       const exists = await User.exists({ _id: userId });
@@ -386,9 +440,12 @@ export function createUserMethods(
       if (result.deletedCount === 0) {
         return { deletedCount: 0, message: 'No user found with that ID.' };
       }
-      await invalidateAuthUserDocCache(userId);
+      await invalidateAuthUserDocCache(userId, true);
       return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
     } catch (error: unknown) {
+      if (error instanceof AuthUserDocCacheInvalidationError) {
+        throw error;
+      }
       const errorMessage = error instanceof Error ? error.message : 'Unknown error';
       throw new Error('Error deleting user: ' + errorMessage);
     }
@@ -408,7 +465,7 @@ export function createUserMethods(
       { $set: { agentTriggerDeletionStartedAt: startedAt } },
     );
     if (result.modifiedCount === 1) {
-      await invalidateAuthUserDocCache(userId);
+      await invalidateAuthUserDocCache(userId, true);
       return 'acquired';
     }
     return (await User.exists({ _id: userId })) == null ? 'missing' : 'in_progress';
@@ -430,7 +487,7 @@ export function createUserMethods(
       { $set: { agentTriggerDeletionStartedAt: recoveredAt } },
     );
     if (result.modifiedCount === 1) {
-      await invalidateAuthUserDocCache(userId);
+      await invalidateAuthUserDocCache(userId, true);
       return 'acquired';
     }
     return (await User.exists({ _id: userId })) == null ? 'missing' : 'in_progress';
@@ -444,7 +501,7 @@ export function createUserMethods(
       { $unset: { agentTriggerDeletionStartedAt: 1 } },
     );
     if (result.modifiedCount === 1) {
-      await invalidateAuthUserDocCache(userId);
+      await invalidateAuthUserDocCache(userId, true);
       return true;
     }
     return false;
@@ -480,11 +537,12 @@ export function createUserMethods(
     const User = mongoose.models.User;
     /** Plain update operators only: DocumentDB rejects pipeline-form updates, and
      * this runs before any deletion, so using one would fail the whole endpoint. */
-    await User.updateOne(
+    const pruned = await User.updateOne(
       { _id: userId },
       { $pull: { subagentAdmissionFences: { expiresAt: { $lte: new Date() } } } },
       { timestamps: false },
     );
+    let userDocumentMutationCommitted = pruned.modifiedCount === 1;
     try {
       /** Admitted only while the owner is under the concurrent-deletion cap. Dropping
        * an active fence to make room would reopen admission for a deletion that is
@@ -497,13 +555,16 @@ export function createUserMethods(
         { $push: { subagentAdmissionFences: { token, expiresAt: fencedUntil } } },
         { timestamps: false },
       );
+      userDocumentMutationCommitted ||= fenced.modifiedCount === 1;
       if (fenced.matchedCount !== 1) {
         throw new Error('Too many concurrent bulk deletions are already fencing this owner.');
       }
     } finally {
       /** The prune above commits on its own, so a refused or failed fence still leaves
        * the cached document describing entries the collection no longer holds. */
-      await invalidateAuthUserDocCache(userId);
+      if (userDocumentMutationCommitted) {
+        await invalidateAuthUserDocCache(userId, true);
+      }
     }
   }
 
@@ -523,7 +584,7 @@ export function createUserMethods(
       { timestamps: false },
     );
     if (result.modifiedCount === 1) {
-      await invalidateAuthUserDocCache(userId);
+      await invalidateAuthUserDocCache(userId, true);
     }
     return result.matchedCount === 1;
   }
@@ -537,7 +598,7 @@ export function createUserMethods(
       { timestamps: false },
     );
     if (result.modifiedCount === 1) {
-      await invalidateAuthUserDocCache(userId);
+      await invalidateAuthUserDocCache(userId, true);
     }
   }
 
@@ -605,7 +666,7 @@ export function createUserMethods(
       runValidators: true,
     }).lean<IUser>();
     if (updated) {
-      await invalidateAuthUserDocCache(userId);
+      await invalidateAuthUserDocCache(userId, true);
     }
     return updated;
   }
@@ -621,7 +682,7 @@ export function createUserMethods(
       { new: true, runValidators: true },
     ).lean<IUser>();
     if (updated) {
-      await invalidateAuthUserDocCache(userId);
+      await invalidateAuthUserDocCache(userId, true);
     }
     return updated;
   }
