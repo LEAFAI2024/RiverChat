@@ -1,0 +1,162 @@
+import { Pool } from 'pg';
+import { randomUUID } from 'node:crypto';
+import type { AuthContext, VerifiedIdentity } from '../foundation/types';
+import { LeafFoundation } from '../foundation/service';
+import { accessFixture } from '../foundation/fixtures';
+import { LeafConversationStore } from './conversations';
+import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
+
+const testDatabaseURL = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
+const integration = testDatabaseURL ? describe : describe.skip;
+integration('conversation-bound Group scope in real PostgreSQL', () => {
+  const pool = new Pool({ connectionString: testDatabaseURL });
+  const foundation = new LeafFoundation({
+    pool,
+    accessClient: { getUserAccess: async (user, group) => accessFixture(user, group) },
+  });
+  const store = new LeafConversationStore(pool, foundation);
+  const owner: AuthContext = {
+    tenantId: `convo-test-${randomUUID()}`,
+    riverUserId: 'native-a',
+    leafUserId: '51',
+    sessionId: randomUUID(),
+  };
+  const identity: VerifiedIdentity = {
+    leafUserId: '51',
+    email: 'convo@example.org',
+    name: '',
+    memberships: [
+      { groupId: '1', name: 'One', roles: ['ROLE_COMMUNITY_MANAGER'] },
+      { groupId: '2', name: 'Two', roles: ['ROLE_COMMUNITY_MANAGER'] },
+    ],
+  };
+  const expires = new Date(Date.now() + 86400000);
+  beforeAll(async () => {
+    await foundation.bootstrap();
+    await store.bootstrap();
+    await foundation.bindSession(owner, identity, expires);
+    await foundation.refresh(owner, 'login', { requestId: randomUUID() });
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+  it('keeps an old conversation on its original Group after another browser switches the preference', async () => {
+    const id = randomUUID();
+    await foundation.selectRoom(owner, { type: 'single', groupIds: ['1'] });
+    expect(
+      (await store.capture(owner, id, true, { type: 'single', groupIds: ['1'] })).groupIds,
+    ).toEqual(['1']);
+    await foundation.selectRoom(owner, { type: 'all-group', groupIds: ['1', '2'] });
+    expect((await store.capture(owner, id, false)).groupIds).toEqual(['1']);
+    const other = randomUUID();
+    expect(
+      (await store.capture(owner, other, true, { type: 'all-group', groupIds: ['1', '2'] }))
+        .groupIds,
+    ).toEqual(['1', '2']);
+  });
+  it('binds the requesting tab selection, not another tab last-selected preference', async () => {
+    await foundation.selectRoom(owner, { type: 'single', groupIds: ['2'] });
+    expect(
+      (await store.capture(owner, randomUUID(), true, { type: 'single', groupIds: ['1'] }))
+        .groupIds,
+    ).toEqual(['1']);
+    await expect(store.capture(owner, randomUUID(), true)).rejects.toThrow(
+      'ROOM_SELECTION_REQUIRED',
+    );
+    await expect(
+      store.capture(owner, randomUUID(), true, { type: 'single', groupIds: ['outside'] }),
+    ).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+  });
+  it('does not silently assign the current room to an existing unbound conversation', async () => {
+    const id = randomUUID();
+    expect(await store.get(owner, id)).toBeNull();
+    await expect(store.capture(owner, id, false)).rejects.toThrow('CONVERSATION_SCOPE_REQUIRED');
+  });
+  it('cannot expose another native account conversation binding', async () => {
+    const id = randomUUID();
+    await store.capture(owner, id, true, { type: 'single', groupIds: ['1'] });
+    const other = { ...owner, riverUserId: 'native-b', leafUserId: '52', sessionId: randomUUID() };
+    await foundation.bindSession(other, { ...identity, leafUserId: '52' }, expires);
+    expect(await store.get(other, id)).toBeNull();
+  });
+  it('binds a snapshot-backed conversation without Login role codes', async () => {
+    const identityWithoutCodes = {
+      ...identity,
+      memberships: identity.memberships.map((group) => ({ ...group, roles: [] })),
+    };
+    await foundation.bindSession(owner, identityWithoutCodes, expires);
+    expect((await foundation.refresh(owner, 'manual', { requestId: randomUUID() })).success).toBe(
+      true,
+    );
+    expect(
+      (await store.capture(owner, randomUUID(), true, { type: 'single', groupIds: ['1'] })).state,
+    ).toBe('READY');
+    await foundation.bindSession(owner, identity, expires);
+    await foundation.refresh(owner, 'manual', { requestId: randomUUID() });
+  });
+  it('marks bound conversation revoked after authoritative membership removal', async () => {
+    const id = randomUUID();
+    const aggregate = randomUUID();
+    const remaining = randomUUID();
+    await store.capture(owner, aggregate, true, { type: 'all-group', groupIds: ['1', '2'] });
+    await store.capture(owner, remaining, true, { type: 'single', groupIds: ['1'] });
+    await foundation.selectRoom(owner, { type: 'single', groupIds: ['2'] });
+    await store.capture(owner, id, true, { type: 'single', groupIds: ['2'] });
+    await foundation.bindSession(
+      owner,
+      { ...identity, memberships: [identity.memberships[0]] },
+      expires,
+    );
+    expect((await store.get(owner, id))?.state).toBe('REVOKED');
+    const readable = await store.readableIds(owner);
+    expect(readable).toContain(remaining);
+    expect(readable).not.toContain(id);
+    expect(readable).not.toContain(aggregate);
+    await expect(store.capture(owner, id, false)).rejects.toThrow('CONVERSATION_SCOPE_NOT_USABLE');
+  });
+  it('reads the last committed Group snapshot while refresh is waiting on the remote Access API', async () => {
+    let signalAccessStarted!: () => void;
+    let releaseAccess!: () => void;
+    const accessStarted = new Promise<void>((resolve) => {
+      signalAccessStarted = resolve;
+    });
+    const accessGate = new Promise<void>((resolve) => {
+      releaseAccess = resolve;
+    });
+    const refreshingFoundation = new LeafFoundation({
+      pool,
+      accessClient: {
+        getUserAccess: async (leafUserId, groupId) => {
+          signalAccessStarted();
+          await accessGate;
+          return accessFixture(leafUserId, groupId);
+        },
+      },
+    });
+    const refresh = refreshingFoundation.refresh(owner, 'manual', {
+      requestId: randomUUID(),
+    });
+
+    try {
+      await accessStarted;
+      let timeout: NodeJS.Timeout | undefined;
+      const history = await Promise.race([
+        store.readableIds(owner),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('History read waited behind refresh')), 1000);
+        }),
+      ]).finally(() => {
+        if (timeout) clearTimeout(timeout);
+      });
+      expect(history).toEqual([]);
+    } finally {
+      releaseAccess();
+      await refresh;
+    }
+  });
+
+  it('rejects history after its authenticated session is revoked, without calling MCP', async () => {
+    await foundation.logout(owner);
+    await expect(store.readableIds(owner)).rejects.toThrow('SESSION_INVALID');
+  });
+});

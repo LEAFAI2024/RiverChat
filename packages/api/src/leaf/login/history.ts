@@ -1,0 +1,109 @@
+import type { Request, RequestHandler, Response } from 'express';
+import type { AuthContext } from '../foundation/types';
+import type { LeafConversationStore } from './conversations';
+import type { LeafLoginBridge } from './bridge';
+import { FoundationError } from '../foundation/types';
+import { LEAF_SESSION_COOKIE } from './http';
+
+interface HistoryLease {
+  context: AuthContext;
+  conversationIds: string[];
+}
+
+export interface LeafHistory {
+  prepare: RequestHandler;
+  ids: (res: Response) => string[] | undefined;
+  permits: (req: Request, res: Response, conversationId: string) => boolean;
+  verify: (req: Request, res: Response) => Promise<boolean>;
+}
+
+interface HistoryOptions {
+  ready: Promise<void>;
+  bridge: Pick<LeafLoginBridge, 'context'>;
+  conversations: Pick<LeafConversationStore, 'readableIds'>;
+  getNativeUserId: (req: Request) => string;
+  isLeafUser: (req: Request) => boolean;
+  reportFailure: (code: string) => void;
+}
+
+const leases = new WeakMap<Response, HistoryLease>();
+
+function reject(res: Response, code: string): false {
+  const status = code === 'SESSION_INVALID' ? 401 : code === 'LEAF_HISTORY_FAILED' ? 503 : 403;
+  res.status(status).json({
+    success: false,
+    error_code: code,
+    write_allowed: false,
+  });
+  return false;
+}
+
+function reportFailureSafely(options: HistoryOptions, code: string): void {
+  try {
+    options.reportFailure(code);
+  } catch (error) {
+    try {
+      console.error(
+        '[leaf-integration-diagnostic]',
+        JSON.stringify({ kind: error instanceof Error ? error.name : typeof error }),
+      );
+    } catch {
+      // A diagnostic sink failure must not replace the original history failure.
+    }
+  }
+}
+
+export function createLeafHistory(options: HistoryOptions): LeafHistory {
+  const read = async (req: Request): Promise<HistoryLease> => {
+    await options.ready;
+    const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+    if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+    const context = await options.bridge.context(options.getNativeUserId(req), sessionId);
+    return { context, conversationIds: await options.conversations.readableIds(context) };
+  };
+  const failure = (res: Response, error: Error): false => {
+    const code = error instanceof FoundationError ? error.code : 'LEAF_HISTORY_FAILED';
+    reportFailureSafely(options, code);
+    return reject(res, code);
+  };
+  return {
+    prepare: async (req, res, next) => {
+      if (req.method !== 'GET' || !options.isLeafUser(req)) {
+        next();
+        return;
+      }
+      try {
+        leases.set(res, await read(req));
+        next();
+      } catch (error) {
+        failure(res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
+      }
+    },
+    ids: (res) => leases.get(res)?.conversationIds,
+    permits: (req, res, conversationId) => {
+      if (!options.isLeafUser(req)) return true;
+      const lease = leases.get(res);
+      if (!lease) return reject(res, 'HISTORY_SCOPE_REQUIRED');
+      return lease.conversationIds.includes(conversationId)
+        ? true
+        : reject(res, 'CONVERSATION_SCOPE_NOT_USABLE');
+    },
+    verify: async (req, res) => {
+      if (!options.isLeafUser(req)) return true;
+      const lease = leases.get(res);
+      if (!lease) return reject(res, 'HISTORY_SCOPE_REQUIRED');
+      try {
+        const current = await read(req);
+        if (
+          JSON.stringify(current.context) !== JSON.stringify(lease.context) ||
+          JSON.stringify(current.conversationIds) !== JSON.stringify(lease.conversationIds)
+        ) {
+          return reject(res, 'HISTORY_SCOPE_CHANGED');
+        }
+        return true;
+      } catch (error) {
+        return failure(res, error instanceof Error ? error : new Error('LEAF_HISTORY_FAILED'));
+      }
+    },
+  };
+}
