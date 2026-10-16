@@ -125,6 +125,9 @@ function request(init?: RequestInit) {
 
 interface HttpFixture {
   text: string;
+  rawBody?: string;
+  noBody?: boolean;
+  status?: number;
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
   id?: string | number | null;
@@ -139,19 +142,25 @@ function mockHttp(...responses: HttpFixture[]) {
     const response = responses[index++];
     if (!response) throw new Error(`Unexpected external HTTP call: ${rpc.params.name}`);
     return new Response(
-      JSON.stringify({
-        jsonrpc: response.jsonrpc ?? '2.0',
-        id: response.id === undefined ? rpc.id : response.id,
-        ...(response.error ? { error: response.error } : {}),
-        result: {
-          ...(response.isError === undefined ? {} : { isError: response.isError }),
-          ...(response.structuredContent === undefined
-            ? {}
-            : { structuredContent: response.structuredContent }),
-          content: [{ type: 'text', text: response.text }],
-        },
-      }),
-      { headers: { 'Content-Type': 'application/json' } },
+      response.noBody
+        ? null
+        : (response.rawBody ??
+            JSON.stringify({
+              jsonrpc: response.jsonrpc ?? '2.0',
+              id: response.id === undefined ? rpc.id : response.id,
+              ...(response.error ? { error: response.error } : {}),
+              result: {
+                ...(response.isError === undefined ? {} : { isError: response.isError }),
+                ...(response.structuredContent === undefined
+                  ? {}
+                  : { structuredContent: response.structuredContent }),
+                content: [{ type: 'text', text: response.text }],
+              },
+            })),
+      {
+        status: response.status ?? 200,
+        headers: { 'Content-Type': 'application/json' },
+      },
     );
   });
   return Object.assign(fetchMock, { preconnect: jest.fn() });
@@ -1483,7 +1492,12 @@ describe('PMS write failures and RPC envelopes', () => {
     { text: 'Write status\r\n  Failed: Unit fixture rejected write' },
     { text: 'Write status\nUnable to write unit fixture' },
     { text: '{"success":true}', error: { code: -32000, message: 'Unit fixture RPC failure' } },
-  ])('rejects unsuccessful external writes: %j', async (response) => {
+    { text: '', status: 500 },
+    { text: '', status: 204, noBody: true },
+    { text: '', rawBody: 'not valid JSON' },
+    { text: '', jsonrpc: '1.0' },
+    { text: '', id: 'unrelated-request' },
+  ])('reports uncertain outcomes for unsuccessful external writes: %j', async (response) => {
     const fetchMock = mockHttp(response);
     await expect(
       client(fetchMock).call(
@@ -1491,7 +1505,7 @@ describe('PMS write failures and RPC envelopes', () => {
         fixture('create_work_order'),
         ownerAuthContext,
       ),
-    ).rejects.toThrow('MCP_SOURCE_FAILED');
+    ).rejects.toThrow('MCP_WRITE_OUTCOME_UNKNOWN');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -1511,7 +1525,7 @@ describe('PMS write failures and RPC envelopes', () => {
       expect(JSON.parse(await write.invoke(fixture('create_work_order')))).toEqual({
         success: false,
         write_allowed: false,
-        code: 'MCP_SOURCE_FAILED',
+        code: 'MCP_WRITE_OUTCOME_UNKNOWN',
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
     },
@@ -1625,6 +1639,23 @@ describe('PMS write failures and RPC envelopes', () => {
       client(fetchMock, 'unit-fixture-token').call(
         'leaf_sop_write_file',
         fixture('sop_write_file'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_WRITE_OUTCOME_UNKNOWN');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('marks an oversized write response as outcome unknown without retrying', async () => {
+    const fetchMock = mockHttp();
+    fetchMock.mockImplementation(async (_url, init) => {
+      request(init);
+      return new Response(new Uint8Array(1024 * 1024 + 1), { status: 200 });
+    });
+
+    await expect(
+      client(fetchMock).call(
+        'leaf_pms_create_work_order',
+        fixture('create_work_order'),
         ownerAuthContext,
       ),
     ).rejects.toThrow('MCP_WRITE_OUTCOME_UNKNOWN');

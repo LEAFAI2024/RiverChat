@@ -4,7 +4,11 @@ import Ajv from 'ajv';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { JsonSchemaType } from '@librechat/data-schemas';
 import type { AuthContext, PermissionRequest } from '../foundation/types';
-import type { LeafFeature, LeafFeatureAction, LeafFeatureAuthorizer } from '../features/permissions';
+import type {
+  LeafFeature,
+  LeafFeatureAction,
+  LeafFeatureAuthorizer,
+} from '../features/permissions';
 import { convertJsonSchemaToZod } from '../../mcp/zod';
 import { FoundationError } from '../foundation/types';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
@@ -53,6 +57,10 @@ function sourceOpaqueId(value: unknown): string | undefined {
 function sourceTextId(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) return undefined;
   return value;
+}
+
+function sourceResponseFailure(isMutation: boolean, readCode: string): FoundationError {
+  return new FoundationError(isMutation ? 'MCP_WRITE_OUTCOME_UNKNOWN' : readCode);
 }
 
 export interface RemoteInput {
@@ -337,12 +345,20 @@ export class LeafRemoteClient {
       throw new FoundationError(isMutation ? 'MCP_WRITE_OUTCOME_UNKNOWN' : 'MCP_TRANSPORT_FAILED');
     }
     if (!response.ok) {
-      await response.body?.cancel();
-      throw new FoundationError(
+      try {
+        await response.body?.cancel();
+      } catch {
+        throw sourceResponseFailure(
+          isMutation,
+          response.status === 401 ? 'MCP_AUTHENTICATION_FAILED' : 'MCP_HTTP_FAILED',
+        );
+      }
+      throw sourceResponseFailure(
+        isMutation,
         response.status === 401 ? 'MCP_AUTHENTICATION_FAILED' : 'MCP_HTTP_FAILED',
       );
     }
-    if (!response.body) throw new FoundationError('MCP_RESPONSE_INVALID');
+    if (!response.body) throw sourceResponseFailure(isMutation, 'MCP_RESPONSE_INVALID');
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
     let bytes = 0;
@@ -356,31 +372,46 @@ export class LeafRemoteClient {
         if (part.done) break;
         bytes += part.value.byteLength;
         if (bytes > 1024 * 1024) {
-          await reader.cancel();
-          throw new FoundationError('MCP_RESPONSE_TOO_LARGE');
+          try {
+            await reader.cancel();
+          } catch {
+            throw sourceResponseFailure(isMutation, 'MCP_RESPONSE_TOO_LARGE');
+          }
+          throw sourceResponseFailure(isMutation, 'MCP_RESPONSE_TOO_LARGE');
         }
         chunks.push(part.value);
       }
     } finally {
       reader.releaseLock();
     }
-    const envelope = z
-      .object({
-        jsonrpc: z.literal('2.0'),
-        id: z.string(),
-        error: z.unknown().optional(),
-        result: resultSchema.optional(),
-      })
-      .parse(JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks))));
+    const responseSchema = z.object({
+      jsonrpc: z.literal('2.0'),
+      id: z.string(),
+      error: z.unknown().optional(),
+      result: resultSchema.optional(),
+    });
+    let envelope: z.infer<typeof responseSchema>;
+    try {
+      envelope = responseSchema.parse(
+        JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks))),
+      );
+    } catch {
+      throw sourceResponseFailure(isMutation, 'MCP_RESPONSE_INVALID');
+    }
     if (envelope.id !== id || envelope.error || !envelope.result || envelope.result.isError)
-      throw new FoundationError('MCP_SOURCE_FAILED');
+      throw sourceResponseFailure(isMutation, 'MCP_SOURCE_FAILED');
     for (const part of envelope.result.content) {
       if (part.text.split(/\r?\n/).some((line) => /^\s*(Error|Failed|Unable)\b/i.test(line)))
-        throw new FoundationError('MCP_SOURCE_FAILED');
+        throw sourceResponseFailure(isMutation, 'MCP_SOURCE_FAILED');
       if (part.text.trim().startsWith('{')) {
-        const parsed = argumentsSchema.parse(JSON.parse(part.text));
+        let parsed: z.infer<typeof argumentsSchema>;
+        try {
+          parsed = argumentsSchema.parse(JSON.parse(part.text));
+        } catch {
+          throw sourceResponseFailure(isMutation, 'MCP_RESPONSE_INVALID');
+        }
         if (parsed.success === false || parsed.ok === false)
-          throw new FoundationError('MCP_SOURCE_FAILED');
+          throw sourceResponseFailure(isMutation, 'MCP_SOURCE_FAILED');
       }
     }
     return envelope.result;
