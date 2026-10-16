@@ -11,7 +11,10 @@ const scriptPath = join(__dirname, 'prepare-native-runtime.ps1');
 test('formal image and prepared config preserve the original empty-plugin policy', () => {
   const dockerfile = readFileSync(join(__dirname, '..', 'Dockerfile'), 'utf8');
   const source = readFileSync(scriptPath, 'utf8');
-  assert.match(dockerfile, /RUN mkdir -p \/opt\/riverchat\/plugins-empty && chown node:node \/opt\/riverchat\/plugins-empty/);
+  assert.match(
+    dockerfile,
+    /RUN mkdir -p \/opt\/riverchat\/plugins-empty && chown node:node \/opt\/riverchat\/plugins-empty/,
+  );
   assert.match(dockerfile, /ENV DEPLOYMENT_PLUGINS_DIR=\/opt\/riverchat\/plugins-empty/);
   assert.match(dockerfile, /ENV DEPLOYMENT_PLUGIN_DATA_DIR=\/app\/data\/plugins-empty/);
   assert.match(source, /DEPLOYMENT_PLUGINS_DIR = '\/opt\/riverchat\/plugins-empty'/);
@@ -20,7 +23,23 @@ test('formal image and prepared config preserve the original empty-plugin policy
   const pluginLayer = dockerfile.indexOf('RUN mkdir -p /opt/riverchat/plugins-empty');
   assert.ok(pluginLayer > dockerfile.indexOf('npm prune --production'));
   assert.ok(pluginLayer < dockerfile.indexOf('ARG BUILD_COMMIT='));
-  assert.match(dockerfile, /USER root\s+RUN mkdir -p \/opt\/riverchat\/plugins-empty[^\r\n]*\s+USER node/);
+  assert.match(
+    dockerfile,
+    /USER root\s+RUN mkdir -p \/opt\/riverchat\/plugins-empty[^\r\n]*\s+USER node/,
+  );
+});
+
+test('preserved onboarding inputs use the protected formal directory, not a candidate tree', () => {
+  const source = readFileSync(scriptPath, 'utf8');
+  const sourceRootAssignment = source.match(/^\$sourceRoot\s*=.*$/m)?.[0] ?? '';
+  assert.match(sourceRootAssignment, /Join-Path\s+\$privateRoot\s+'preserved-onboarding'/);
+  assert.doesNotMatch(
+    sourceRootAssignment,
+    /\.codex-temp|leaf-login-foundation-acceptance-20260929/,
+  );
+  assert.match(source, /function Assert-PreservedSource\([\s\S]*?Assert-OwnerOnlyAcl/);
+  assert.match(source, /Assert-PreservedSource \$sourceRoot -Directory/);
+  assert.match(source, /preserved_source_acl_verified\s*=\s*\$true/);
 });
 
 function evaluate(code) {
@@ -98,7 +117,7 @@ test('nonarrays, empty arrays, extra fields, duplicates and unknown timezones fa
 
 test('YAML host-path detector does not misclassify HTTPS URLs', () => {
   evaluate(`
-    $pattern='\.codex-temp|(?<![A-Za-z0-9])[A-Za-z]:[\\/]'
+    $pattern='\\.codex-temp|(?<![A-Za-z0-9])[A-Za-z]:[\\/]'
     if ('endpoint: https://example.test/api' -match $pattern) { throw 'FALSE_HOST_PATH' }
     if ('path: D:/old/config' -notmatch $pattern) { throw 'MISSED_HOST_PATH' }
   `);
@@ -114,7 +133,9 @@ test('publication is gated and does not claim external session verification', ()
   assert.doesNotMatch(source, /Write-Output[^\r\n]*Exception|Write-Output[^\r\n]*\.Message/);
 });
 
-const relocation = bindings + `
+const relocation =
+  bindings +
+  `
   $rows=Read-PreservedBindings (ConvertTo-Json -InputObject @($first,$second))
   $manifest=[pscustomobject]@{format_version=1;tenant_id=$tenantId;relocation_verified=$true;
     external_session_verified=$false;database_updated=$false;
@@ -127,7 +148,9 @@ const relocation = bindings + `
 `;
 
 test('manifest maps every binding without changing identities or original objects; dotenv roundtrip', () => {
-  const output = evaluate(relocation + `
+  const output = evaluate(
+    relocation +
+      `
     $mapped=Convert-RelocatedBindings $rows $manifest
     $manifest | Add-Member parent_metadata 'allowed'
     $manifest.accounts[0] | Add-Member parent_metadata 'allowed'
@@ -140,7 +163,8 @@ test('manifest maps every binding without changing identities or original object
       if ($mapped[$i].storePath -cne $manifest.accounts[$i].target_store_path) { throw 'TARGET_CHANGED' }
     }
     ConvertTo-LiteralEnv ([ordered]@{LEAF_WHATSAPP_BINDINGS=(ConvertTo-Json -InputObject $mapped -Compress)})
-  `);
+  `,
+  );
   const mapped = JSON.parse(parse(output).LEAF_WHATSAPP_BINDINGS);
   assert.equal(mapped.length, 2);
   assert.equal(mapped[0].storePath, '/app/data/whatsapp/00000000-0000-4000-8000-000000000001');
@@ -148,7 +172,9 @@ test('manifest maps every binding without changing identities or original object
 });
 
 test('manifest rejects unknown, duplicate, incomplete, mismatched and nonliteral targets', () => {
-  evaluate(relocation + `
+  evaluate(
+    relocation +
+      `
     $original=ConvertTo-Json $manifest -Depth 5
     $changes=@(
       { $m.format_version=2 }, { $m.format_version='1' },
@@ -171,7 +197,8 @@ test('manifest rejects unknown, duplicate, incomplete, mismatched and nonliteral
       try { [void](Convert-RelocatedBindings $rows $m) } catch { $failed=$true }
       if (-not $failed) { throw 'EXPECTED_REJECTION' }
     }
-  `);
+  `,
+  );
 });
 
 const temporary = `
@@ -189,8 +216,44 @@ const protect = `
   $acl.AddAccessRule($rule);Set-Acl -LiteralPath $testRoot -AclObject $acl
 `;
 
+test('official constants ignore comments and string contents', () => {
+  evaluate(
+    temporary +
+      `
+    try {
+      $path=Join-Path $testRoot 'source.js'
+      $lines=@(
+        '// const leaf_url = ''https://comment.invalid''',
+        'const message = "const leaf_url = ''https://string.invalid''";',
+        '/*',
+        'const leaf_url = ''https://block-comment.invalid'';',
+        '*/',
+        'const messageTemplate = '+[char]96,
+        'const leaf_url = ''https://template.invalid'';',
+        [char]96+';',
+        'export const leaf_url = ''https://official.example/api'';'
+      )
+      [IO.File]::WriteAllLines($path,$lines)
+      if ((Read-OfficialConst $path 'leaf_url') -cne 'https://official.example/api') {
+        throw 'COMMENT_OR_STRING_CONSTANT_ACCEPTED'
+      }
+      [IO.File]::WriteAllLines($path,@(
+        '// const leaf_url = ''https://comment.invalid''',
+        'const message = "const leaf_url = ''https://string.invalid''";'
+      ))
+      $failed=$false
+      try { [void](Read-OfficialConst $path 'leaf_url') } catch { $failed=$true }
+      if (-not $failed) { throw 'NON_CODE_CONSTANT_ACCEPTED' }
+    } finally { Remove-Item -LiteralPath $testRoot -Recurse -Force }
+  `,
+  );
+});
+
 test('pinned manifest reader rejects missing or incorrect pin before mapping', () => {
-  evaluate(relocation + temporary + `
+  evaluate(
+    relocation +
+      temporary +
+      `
     try {
       foreach ($account in $manifest.accounts) {
         $dir=Join-Path $testRoot $account.account_id
@@ -212,11 +275,15 @@ test('pinned manifest reader rejects missing or incorrect pin before mapping', (
       $mapped=Read-RelocatedBindings $rows $path $pin $testRoot
       if ($mapped.Count -ne 2) { throw 'MAPPING_LOST' }
     } finally { Remove-Item -LiteralPath $testRoot -Recurse -Force }
-  `);
+  `,
+  );
 });
 
 test('private publication verifies owner-only ACL, refuses overwrite and rolls back its own partial pair', () => {
-  evaluate(temporary + protect + `
+  evaluate(
+    temporary +
+      protect +
+      `
     try {
       $api=[Text.Encoding]::UTF8.GetBytes("TEST_VALUE='literal$'"+[char]10)
       $yaml=[Text.Encoding]::UTF8.GetBytes('version: 1')
@@ -237,11 +304,99 @@ test('private publication verifies owner-only ACL, refuses overwrite and rolls b
       try { Publish-PrivateConfiguration $testRoot $api $yaml } catch { $failed=$true }
       if (-not $failed -or [IO.File]::Exists((Join-Path $testRoot 'api.env'))) { throw 'BROAD_ACL_ACCEPTED' }
     } finally { Remove-Item -LiteralPath $testRoot -Recurse -Force }
-  `);
+  `,
+  );
+});
+
+test('private publication tries every rollback deletion and reports incomplete cleanup', () => {
+  evaluate(
+    temporary +
+      protect +
+      `
+    $global:deleteAttempts=[Collections.Generic.List[string]]::new()
+    function Remove-CreatedPrivateFile([string]$Path) {
+      $global:deleteAttempts.Add($Path)
+      if ($Path.EndsWith('api.env',[StringComparison]::OrdinalIgnoreCase)) {
+        throw 'SIMULATED_DELETE_FAILURE'
+      }
+      [IO.File]::Delete($Path)
+    }
+    try {
+      $api=[Text.Encoding]::UTF8.GetBytes('api-content')
+      $failed=$false
+      try { Publish-PrivateConfiguration $testRoot $api $null }
+      catch { $failed=$_.Exception.Message -ceq 'PRIVATE_CONFIGURATION_PUBLICATION_ROLLBACK_INCOMPLETE' }
+      if (-not $failed) { throw 'ROLLBACK_FAILURE_NOT_REPORTED' }
+      if ($global:deleteAttempts.Count -ne 2) { throw 'ROLLBACK_SKIPPED_LATER_DELETE' }
+      if (-not [IO.File]::Exists((Join-Path $testRoot 'api.env'))) { throw 'FAILED_DELETE_WAS_NOT_RETAINED' }
+      if ([IO.File]::Exists((Join-Path $testRoot 'librechat.yaml'))) { throw 'LATER_DELETE_WAS_SKIPPED' }
+    } finally {
+      Remove-Item -LiteralPath $testRoot -Recurse -Force
+      Remove-Variable deleteAttempts -Scope Global -ErrorAction SilentlyContinue
+    }
+  `,
+  );
+});
+
+test('preserved sources verify every nested directory ACL, inheritance, containment and reparse safety', () => {
+  evaluate(
+    temporary +
+      `
+    function Protect-TestDirectory([string]$Path) {
+      [void][IO.Directory]::CreateDirectory($Path)
+      $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+      & icacls.exe $Path /inheritance:r /grant "*$($sid.Value):(OI)(CI)F" | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw 'TEST_ACL_SETUP_FAILED' }
+    }
+    try {
+      $sourceRoot=Join-Path $testRoot 'preserved-onboarding'
+      $secrets=Join-Path $sourceRoot 'secrets'
+      $tenant=Join-Path $secrets 'tenant'
+      Protect-TestDirectory $sourceRoot
+      Protect-TestDirectory $secrets
+      Protect-TestDirectory $tenant
+      $file=Join-Path $tenant 'input.json'
+      [IO.File]::WriteAllText($file,'test-only')
+      Assert-PreservedSource $sourceRoot -Directory
+      Assert-PreservedSource $file
+
+      & icacls.exe $secrets /grant '*S-1-1-0:(R)' | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw 'TEST_ACL_SETUP_FAILED' }
+      $failed=$false
+      try { Assert-PreservedSource $file } catch { $failed=$true }
+      if (-not $failed) { throw 'BROAD_NESTED_ACL_ACCEPTED' }
+
+      $outside=Join-Path $testRoot 'outside'
+      Protect-TestDirectory $outside
+      $outsideFile=Join-Path $outside 'input.json'
+      [IO.File]::WriteAllText($outsideFile,'test-only')
+      $failed=$false
+      try { Assert-PreservedSource $outsideFile } catch { $failed=$true }
+      if (-not $failed) { throw 'OUTSIDE_SOURCE_ROOT_ACCEPTED' }
+
+      $link=Join-Path $tenant 'linked'
+      New-Item -ItemType Junction -Path $link -Target $outside | Out-Null
+      $failed=$false
+      try { Assert-PreservedSource (Join-Path $link 'input.json') } catch { $failed=$true }
+      if (-not $failed) { throw 'NESTED_REPARSE_ACCEPTED' }
+    } finally { Remove-Item -LiteralPath $testRoot -Recurse -Force }
+  `,
+  );
+});
+
+test('private directory ACL requires inheritance to both files and child directories', () => {
+  const source = readFileSync(scriptPath, 'utf8');
+  assert.match(
+    source,
+    /\$Directory -and[\s\S]*?ObjectInherit[\s\S]*?ContainerInherit[\s\S]*?PRIVATE_DIRECTORY_INHERITANCE_REQUIRED/,
+  );
 });
 
 test('target file verification rejects tampering, traversal, duplicates and incomplete inventory', () => {
-  evaluate(relocation + temporary + `
+  evaluate(
+    relocation +
+      temporary +
+      `
     try {
       $account=$manifest.accounts[0]
       $dir=Join-Path $testRoot $account.account_id
@@ -274,11 +429,14 @@ test('target file verification rejects tampering, traversal, duplicates and inco
       try { Assert-RelocationFiles $account $testRoot } catch { $failed=$true }
       if (-not $failed) { throw 'UNLISTED_FILE_ACCEPTED' }
     } finally { Remove-Item -LiteralPath $testRoot -Recurse -Force }
-  `);
+  `,
+  );
 });
 
 test('literal reader rejects missing/duplicate SOP and preserves literal credentials', () => {
-  const output = evaluate(temporary + `
+  const output = evaluate(
+    temporary +
+      `
     try {
       $path=Join-Path $testRoot 'test.env'
       foreach ($text in @('OTHER=value',("AI_SOP_MCP_TOKEN=a"+[char]10+"AI_SOP_MCP_TOKEN=b"))) {
@@ -290,12 +448,15 @@ test('literal reader rejects missing/duplicate SOP and preserves literal credent
       [IO.File]::WriteAllText($path,"AI_SOP_MCP_TOKEN='literal"+[char]36+"TOKEN#suffix'")
       ConvertTo-LiteralEnv ([ordered]@{AI_SOP_MCP_TOKEN=(Read-LiteralAssignment $path 'AI_SOP_MCP_TOKEN')})
     } finally { Remove-Item -LiteralPath $testRoot -Recurse -Force }
-  `);
+  `,
+  );
   assert.equal(parse(output).AI_SOP_MCP_TOKEN, 'literal$TOKEN#suffix');
 });
 
 test('own configuration preserves false flags and voice credentials without enabling voice', () => {
-  const output=evaluate(temporary + `
+  const output = evaluate(
+    temporary +
+      `
     try {
       $path=Join-Path $testRoot 'test.env'
       [IO.File]::WriteAllText($path,("LEAF_ALL_MCP_TOOLS=false"+[char]10+
@@ -307,13 +468,16 @@ test('own configuration preserves false flags and voice credentials without enab
       }
       ConvertTo-LiteralEnv $values
     } finally { Remove-Item -LiteralPath $testRoot -Recurse -Force }
-  `);
-  assert.equal(parse(output).VOICE_ENGINE_SERVICE_KEY,'test-only-key');
-  assert.equal(parse(output).OPENID_ROLE_SYNC_ENABLED,'false');
+  `,
+  );
+  assert.equal(parse(output).VOICE_ENGINE_SERVICE_KEY, 'test-only-key');
+  assert.equal(parse(output).OPENID_ROLE_SYNC_ENABLED, 'false');
 });
 
 test('own configuration rejects conflicting sources and incomplete enabled voice', () => {
-  evaluate(temporary + `
+  evaluate(
+    temporary +
+      `
     try {
       $firstPath=Join-Path $testRoot 'first.env';$secondPath=Join-Path $testRoot 'second.env'
       [IO.File]::WriteAllText($firstPath,'VOICE_ENGINE_ENABLED=true')
@@ -324,11 +488,12 @@ test('own configuration rejects conflicting sources and incomplete enabled voice
         if (-not $failed) { throw 'EXPECTED_CONFIGURATION_REJECTION' }
       }
     } finally { Remove-Item -LiteralPath $testRoot -Recurse -Force }
-  `);
+  `,
+  );
 });
 
 test('all MCP flag does not turn originally unconfigured SOP into a publication requirement', () => {
-  const output=evaluate(`
+  const output = evaluate(`
     $values=[ordered]@{LEAF_WORK_ASSISTANT_TOOLS='true';LEAF_ALL_MCP_TOOLS='true'}
     $state=Get-PreservedSopState $values
     if ($values.Contains('AI_SOP_MCP_TOKEN') -or $values.LEAF_ALL_MCP_TOOLS -cne 'true') {
@@ -337,14 +502,16 @@ test('all MCP flag does not turn originally unconfigured SOP into a publication 
     $state | ConvertTo-Json -Compress
   `);
   assert.deepEqual(JSON.parse(output), {
-    requiredCredentialsMissing:false,
-    status:'not_configured_in_original_sources',
-    featureReady:false,
+    requiredCredentialsMissing: false,
+    status: 'not_configured_in_original_sources',
+    featureReady: false,
   });
 });
 
 test('two manifest accounts map only the original operator subset with pinned DB source provenance', () => {
-  evaluate(relocation + `
+  evaluate(
+    relocation +
+      `
     $operator=@($rows[0])
     $manifest.accounts[0].source_store_path='c:\\test-only\\one'
     $manifest.accounts[1] | Add-Member source_canonical_source_ref 'C:/test-only/two/wacli.db'
@@ -360,7 +527,8 @@ test('two manifest accounts map only the original operator subset with pinned DB
     $failed=$false
     try { [void](Convert-RelocatedBindings $operator $manifest) } catch { $failed=$true }
     if (-not $failed) { throw 'MISSING_PROVENANCE_ACCEPTED' }
-  `);
+  `,
+  );
 });
 
 test('explicit SOP endpoint requires token and preserved token never claims wiki readiness', () => {

@@ -7,12 +7,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$sourceRoot = Join-Path $repoRoot '.codex-temp/leaf-login-foundation-acceptance-20260929/launch'
-$tenantId = 'leaf-g1b2-v2-20260929'
 $privateRoot = Join-Path $repoRoot 'infrastructure/runtime/private'
+$sourceRoot = Join-Path $privateRoot 'preserved-onboarding'
+$tenantId = 'leaf-g1b2-v2-20260929'
 
-function Assert-RegularSource([string]$Path) {
-  if (-not [IO.File]::Exists($Path)) { throw 'PRESERVED_SOURCE_MISSING' }
+function Assert-RegularSource([string]$Path, [switch]$Directory) {
+  if (($Directory -and -not [IO.Directory]::Exists($Path)) -or
+    (-not $Directory -and -not [IO.File]::Exists($Path))) {
+    throw 'PRESERVED_SOURCE_MISSING'
+  }
   $current = Get-Item -LiteralPath $Path -Force
   while ($null -ne $current) {
     if ($current.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'SOURCE_REPARSE_DENIED' }
@@ -22,7 +25,7 @@ function Assert-RegularSource([string]$Path) {
 
 function Read-PreservedKey([string]$Purpose) {
   $path = Join-Path $sourceRoot "secrets/$tenantId/$Purpose-key.dpapi"
-  Assert-RegularSource $path
+  Assert-PreservedSource $path
   $context = "leaf-session-secret:v1:$tenantId"
   if ($Purpose -cne 'session') { $context += ":$Purpose" }
   $protected = [IO.File]::ReadAllBytes($path)
@@ -61,11 +64,47 @@ function Read-LiteralAssignment([string]$Path, [string]$Name) {
 
 function Read-OfficialConst([string]$Path, [string]$Name) {
   Assert-RegularSource $Path
-  $pattern = 'const\s+' + [regex]::Escape($Name) + '\s*=\s*["'']([^"'']+)["'']'
-  $found = @([IO.File]::ReadLines($Path) | ForEach-Object {
-    $match = [regex]::Match($_, $pattern)
-    if ($match.Success) { $match.Groups[1].Value }
-  })
+  $pattern = '^\s*(?:export\s+)?const\s+' + [regex]::Escape($Name) +
+    '\s*=\s*(?<quote>["''])(?<value>[^"''\r\n]+)\k<quote>\s*;?\s*(?://.*)?$'
+  $found = [Collections.Generic.List[string]]::new()
+  $state = 'code'
+  foreach ($line in [IO.File]::ReadAllLines($Path)) {
+    if ($state -eq 'code') {
+      $match = [regex]::Match($line, $pattern)
+      if ($match.Success) { $found.Add($match.Groups['value'].Value) }
+    }
+
+    $index = 0
+    $escaped = $false
+    while ($index -lt $line.Length) {
+      $character = $line[$index]
+      $next = if ($index + 1 -lt $line.Length) { $line[$index + 1] } else { [char]0 }
+      switch ($state) {
+        'code' {
+          if ($character -eq '/' -and $next -eq '/') { $state = 'line-comment'; $index++ }
+          elseif ($character -eq '/' -and $next -eq '*') { $state = 'block-comment'; $index++ }
+          elseif ($character -eq "'") { $state = 'single-string' }
+          elseif ($character -eq '"') { $state = 'double-string' }
+          elseif ($character -eq [char]96) { $state = 'template-string' }
+        }
+        'block-comment' {
+          if ($character -eq '*' -and $next -eq '/') { $state = 'code'; $index++ }
+        }
+        { $_ -in @('single-string', 'double-string', 'template-string') } {
+          $terminator = switch ($state) {
+            'single-string' { "'" }
+            'double-string' { '"' }
+            'template-string' { [char]96 }
+          }
+          if ($escaped) { $escaped = $false }
+          elseif ($character -eq '\') { $escaped = $true }
+          elseif ($character -eq $terminator) { $state = 'code' }
+        }
+      }
+      $index++
+    }
+    if ($state -eq 'line-comment') { $state = 'code' }
+  }
   if ($found.Count -ne 1) { throw 'OFFICIAL_CONSTANT_MISSING_OR_DUPLICATE' }
   return $found[0]
 }
@@ -258,12 +297,52 @@ function Assert-OwnerOnlyAcl([string]$Path, [switch]$Directory) {
       throw 'PRIVATE_ACL_NOT_OWNER_ONLY'
     }
     if ($Directory -and
-      ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -eq 0) {
-      throw 'PRIVATE_FILE_INHERITANCE_REQUIRED'
+      (($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -eq 0 -or
+        ($rule.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -eq 0)) {
+      throw 'PRIVATE_DIRECTORY_INHERITANCE_REQUIRED'
     }
     $allowed = $true
   }
   if (-not $allowed) { throw 'PRIVATE_ACL_NOT_OWNER_ONLY' }
+}
+
+function Remove-CreatedPrivateFile([string]$Path) {
+  [IO.File]::Delete($Path)
+}
+
+function Remove-CreatedPrivateFiles([string[]]$Paths) {
+  $failed = [Collections.Generic.List[string]]::new()
+  foreach ($path in $Paths) {
+    try { Remove-CreatedPrivateFile $path } catch { $failed.Add($path) }
+  }
+  return $failed.ToArray()
+}
+
+function Assert-PreservedSource([string]$Path, [switch]$Directory) {
+  Assert-RegularSource $Path -Directory:$Directory
+  $rootPath = [IO.Path]::GetFullPath($sourceRoot).TrimEnd(
+    [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+  $targetPath = [IO.Path]::GetFullPath($Path).TrimEnd(
+    [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+  if (-not [string]::Equals($targetPath, $rootPath, [StringComparison]::OrdinalIgnoreCase)) {
+    $rootPrefix = $rootPath + [IO.Path]::DirectorySeparatorChar
+    if (-not $targetPath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+      throw 'PRESERVED_SOURCE_OUTSIDE_ROOT'
+    }
+  }
+
+  $item = Get-Item -LiteralPath $targetPath -Force
+  $current = if ($item -is [IO.FileInfo]) { $item.Directory } else { $item }
+  while ($null -ne $current -and
+    -not [string]::Equals($current.FullName.TrimEnd(
+      [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)),
+      $rootPath, [StringComparison]::OrdinalIgnoreCase)) {
+    Assert-OwnerOnlyAcl $current.FullName -Directory
+    $current = $current.Parent
+  }
+  if ($null -eq $current) { throw 'PRESERVED_SOURCE_ROOT_NOT_FOUND' }
+  Assert-OwnerOnlyAcl $rootPath -Directory
+  Assert-OwnerOnlyAcl $Path -Directory:$Directory
 }
 
 function Publish-PrivateConfiguration([string]$Root, [byte[]]$ApiBytes, [byte[]]$YamlBytes) {
@@ -282,7 +361,10 @@ function Publish-PrivateConfiguration([string]$Root, [byte[]]$ApiBytes, [byte[]]
       Assert-OwnerOnlyAcl $path
     }
   } catch {
-    foreach ($path in $created) { [IO.File]::Delete($path) }
+    $rollbackFailures = @(Remove-CreatedPrivateFiles $created.ToArray())
+    if ($rollbackFailures.Count -gt 0) {
+      throw 'PRIVATE_CONFIGURATION_PUBLICATION_ROLLBACK_INCOMPLETE'
+    }
     throw 'PRIVATE_CONFIGURATION_PUBLICATION_FAILED'
   }
 }
@@ -343,10 +425,16 @@ try {
   Add-Type -AssemblyName System.Security.Cryptography.ProtectedData
   $apiPath = Join-Path $privateRoot 'api.env'
   $configPath = Join-Path $privateRoot 'librechat.yaml'
-  if ([IO.File]::Exists($apiPath) -or [IO.File]::Exists($configPath)) { throw 'NATIVE_CONFIG_ALREADY_EXISTS' }
+  if (-not $CheckOnly -and ([IO.File]::Exists($apiPath) -or [IO.File]::Exists($configPath))) {
+    throw 'NATIVE_CONFIG_ALREADY_EXISTS'
+  }
+
+  $stage = 'preserved-source-root'
+  Assert-PreservedSource $sourceRoot -Directory
 
   $stage = 'official-mcp-source'
   $credsPath = Join-Path $sourceRoot "secrets/$tenantId/librechat.env.temp"
+  Assert-PreservedSource $credsPath
   $loginPath = 'D:\LIN_RD\LEAF\API & MCP\API\LeafLoginAPI\app_secret .txt'
   $mcpPath = 'D:\LIN_RD\LEAF\API & MCP\MCP\AI MCP\KEY.txt'
   Assert-RegularSource $mcpPath
@@ -359,7 +447,7 @@ try {
 
   $stage = 'preserved-bindings'
   $bindingsPath = Join-Path $sourceRoot "secrets/$tenantId/personal-whatsapp-bindings.json"
-  Assert-RegularSource $bindingsPath
+  Assert-PreservedSource $bindingsPath
   $bindings = Read-PreservedBindings ([IO.File]::ReadAllText($bindingsPath))
   $relocationAccepted = $false
   if (-not $CheckOnly -or $RelocationManifestPath -or $RelocationManifestSha256) {
@@ -407,7 +495,7 @@ try {
   $envBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-LiteralEnv $values))
   $stage = 'native-yaml'
   $yamlSource = Join-Path $sourceRoot 'librechat-g1b2.yaml'
-  Assert-RegularSource $yamlSource
+  Assert-PreservedSource $yamlSource
   $yamlBytes = [IO.File]::ReadAllBytes($yamlSource)
   if ([Text.Encoding]::UTF8.GetString($yamlBytes) -match '\.codex-temp|(?<![A-Za-z0-9])[A-Za-z]:[\\/]') {
     throw 'NATIVE_YAML_HOST_PATH_PRESENT'
@@ -419,6 +507,7 @@ try {
   [pscustomobject]@{
     configuration_sources_verified = $false
     preserved_sources_parsed = $true
+    preserved_source_acl_verified = $true
     # Source parsing does not attest source ownership or ACLs.
     source_acl_verified = $false
     output_acl_verified = -not [bool]$CheckOnly
