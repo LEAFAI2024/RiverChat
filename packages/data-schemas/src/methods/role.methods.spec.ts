@@ -271,6 +271,55 @@ describe('updateAccessPermissions', () => {
     expect(role).toBeNull();
   });
 
+  it('should reject when the role database update fails', async () => {
+    const role = await Role.create({
+      name: 'database-update-failure',
+      permissions: { [PermissionTypes.PROMPTS]: { SHARE: false } },
+    });
+    const failure = new Error('role database update failed');
+    const exec = jest.fn().mockRejectedValue(failure);
+    const lean = jest.fn().mockReturnValue({ exec });
+    const select = jest.fn().mockReturnValue({ lean });
+    const updateSpy = jest
+      .spyOn(Role, 'findOneAndUpdate')
+      .mockReturnValue({ select } as never);
+
+    try {
+      await expect(
+        updateAccessPermissions(
+          role.name,
+          { [PermissionTypes.PROMPTS]: { SHARE: true } },
+          role.toObject(),
+        ),
+      ).rejects.toMatchObject({ cause: failure });
+      expect(exec).toHaveBeenCalledTimes(1);
+      expect(mockCache.set).not.toHaveBeenCalled();
+    } finally {
+      updateSpy.mockRestore();
+    }
+  });
+
+  it('should reject when publishing the updated role to cache fails', async () => {
+    const role = await Role.create({
+      name: 'cache-publication-failure',
+      permissions: { [PermissionTypes.PROMPTS]: { SHARE: false } },
+    });
+    const failure = new Error('role cache publication failed');
+    mockCache.set.mockRejectedValueOnce(failure);
+
+    await expect(
+      updateAccessPermissions(
+        role.name,
+        { [PermissionTypes.PROMPTS]: { SHARE: true } },
+        role.toObject(),
+      ),
+    ).rejects.toMatchObject({ cause: failure });
+
+    expect(mockCache.set).toHaveBeenCalledTimes(1);
+    const persisted = await Role.findOne({ name: role.name }).lean().exec();
+    expect(persisted?.permissions[PermissionTypes.PROMPTS]?.SHARE).toBe(true);
+  });
+
   it('should update only specified permissions', async () => {
     await new Role({
       name: SystemRoles.USER,
