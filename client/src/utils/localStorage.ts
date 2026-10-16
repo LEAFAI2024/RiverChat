@@ -1,21 +1,31 @@
 import { LocalStorageKeys, TConversation, isUUID } from 'librechat-data-provider';
 
-export function getLocalStorageItems() {
-  const items = {
-    lastSelectedModel: localStorage.getItem(LocalStorageKeys.LAST_MODEL) ?? '',
-    lastSelectedTools: localStorage.getItem(LocalStorageKeys.LAST_TOOLS) ?? '',
-    lastConversationSetup: localStorage.getItem(LocalStorageKeys.LAST_CONVO_SETUP + '_0') ?? '',
-  };
+function readJSON<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    // This optional UI preference must not prevent opening an existing conversation.
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Storage can be unavailable or read-only; keep using the safe default.
+    }
+    return fallback;
+  }
+}
 
-  const lastSelectedModel = items.lastSelectedModel
-    ? (JSON.parse(items.lastSelectedModel) as Record<string, string | undefined> | null)
-    : {};
-  const lastSelectedTools = items.lastSelectedTools
-    ? (JSON.parse(items.lastSelectedTools) as string[] | null)
-    : [];
-  const lastConversationSetup = items.lastConversationSetup
-    ? (JSON.parse(items.lastConversationSetup) as Partial<TConversation> | null)
-    : {};
+export function getLocalStorageItems() {
+  const lastSelectedModel = readJSON<Record<string, string | undefined> | null>(
+    LocalStorageKeys.LAST_MODEL,
+    {},
+  );
+  const lastSelectedTools = readJSON<string[] | null>(LocalStorageKeys.LAST_TOOLS, []);
+  const lastConversationSetup = readJSON<Partial<TConversation> | null>(
+    LocalStorageKeys.LAST_CONVO_SETUP + '_0',
+    {},
+  );
 
   return {
     lastSelectedModel,
