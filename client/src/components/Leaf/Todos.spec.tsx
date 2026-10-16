@@ -30,7 +30,9 @@ jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: m
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
 jest.mock('~/utils/date', () => ({ formatDisplayDateTime: (date: Date) => date.toISOString() }));
 jest.mock('react-router-dom', () => ({
-  Link: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
+  Link: ({ children, to }: { children: React.ReactNode; to: string }) => (
+    <a href={to}>{children}</a>
+  ),
 }));
 jest.mock('@librechat/client', () => ({
   Button: ({
@@ -180,6 +182,24 @@ it('shows read errors rather than a false empty success', () => {
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_todo_read_error');
   expect(screen.queryByText('com_ui_todo_empty')).not.toBeInTheDocument();
 });
+it('shows loading without presenting an empty state before the first response', () => {
+  const state = mockHook();
+  state.query = { isLoading: true };
+  mockHook.mockReturnValue(state);
+  render(<Todos />);
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_todo_empty')).not.toBeInTheDocument();
+});
+it('shows the empty state only after a successful response with no items', () => {
+  const state = mockHook();
+  state.query = { isSuccess: true, data: { pages: [{ items: [] }] } };
+  mockHook.mockReturnValue(state);
+  render(<Todos />);
+  expect(screen.getByText('com_ui_todo_empty')).toBeInTheDocument();
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+});
 it('reschedules an existing reminder with its revision', async () => {
   render(<Todos />);
   fireEvent.click(screen.getByText('com_ui_edit'));
@@ -205,6 +225,34 @@ it('clears an open Todo draft when the authenticated account changes', () => {
   expect(screen.queryByLabelText('com_ui_todo_name')).not.toBeInTheDocument();
   expect(screen.queryByDisplayValue('Private draft')).not.toBeInTheDocument();
   expect(mockHook).toHaveBeenLastCalledWith('another-owner');
+});
+it.each([
+  ['is loading', { isLoading: true }],
+  ['has failed', { isError: true }],
+])('does not show the previous user results while the next user read %s', (_state, query) => {
+  const ownerState = mockHook();
+  mockHook.mockImplementation((userId?: string) =>
+    userId === 'owner'
+      ? ownerState
+      : {
+          ...ownerState,
+          query,
+        },
+  );
+  const { rerender } = render(<Todos />);
+  expect(screen.getByText(item.title)).toBeInTheDocument();
+
+  mockUserId = 'another-owner';
+  rerender(<Todos />);
+
+  expect(mockHook).toHaveBeenLastCalledWith('another-owner');
+  if ('isError' in query) {
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_todo_read_error');
+  } else {
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+  }
+  expect(screen.queryByText(item.title)).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_todo_empty')).not.toBeInTheDocument();
 });
 it('cancels without deleting the stored history', () => {
   render(<Todos />);
@@ -293,6 +341,20 @@ it('does not send a request when the submitted time is invalid', async () => {
   fireEvent.submit(screen.getByLabelText('com_ui_todo_time').closest('form')!);
   expect(create).not.toHaveBeenCalled();
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_todo_invalid_time');
+});
+
+it('links a Work-Order-only reminder to that exact Group and Work Order', () => {
+  const linkedItem = { ...item, work: { groupId: '764', workOrderId: '81' } };
+  mockHook.mockReturnValue({
+    query: { isSuccess: true, data: { pages: [{ items: [linkedItem] }] } },
+    create: { reset: jest.fn(), mutateAsync: create },
+    update: { reset: jest.fn(), mutateAsync: update, mutate: update },
+  });
+  render(<Todos />);
+  expect(screen.getByRole('link', { name: 'com_ui_todo_open_work_order' })).toHaveAttribute(
+    'href',
+    '/work-orders/764/81',
+  );
 });
 
 it.each(['new', 'existing'])(

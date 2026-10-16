@@ -249,6 +249,14 @@ function TodoWorkspace({ userId }: { userId?: string }) {
                       {localize('com_ui_todo_open_task')}
                     </Link>
                   )}
+                  {item.work?.workOrderId && (
+                    <Link
+                      className="underline"
+                      to={`/work-orders/${encodeURIComponent(item.work.groupId)}/${encodeURIComponent(item.work.workOrderId)}`}
+                    >
+                      {localize('com_ui_todo_open_work_order')}
+                    </Link>
+                  )}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       variant="outline"

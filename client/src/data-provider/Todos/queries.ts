@@ -1,0 +1,45 @@
+import { useEffect, useRef } from 'react';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
+import type { TodoInput, TodoEdit } from 'librechat-data-provider';
+
+export function useTodos(userId: string | undefined) {
+  const owner = useRef(userId);
+  owner.current = userId;
+  const client = useQueryClient();
+  const queryKey = [QueryKeys.todos, userId];
+  useEffect(
+    () => () => {
+      client.removeQueries([QueryKeys.todos, userId]);
+    },
+    [client, userId],
+  );
+  const query = useInfiniteQuery(queryKey, ({ pageParam }) => dataService.getTodos(pageParam), {
+    enabled: !!userId,
+    getNextPageParam: (page) => page.nextCursor,
+    staleTime: 30000,
+  });
+  const refresh = () => client.invalidateQueries(queryKey);
+  const ownedWrite = async <T>(execute: () => Promise<T>) => {
+    if (!userId || owner.current !== userId) throw new Error('AUTH_REQUIRED');
+    const result = await execute();
+    if (owner.current !== userId) throw new Error('TODO_OWNER_CHANGED');
+    return result;
+  };
+  const create = useMutation(
+    (input: TodoInput) => ownedWrite(() => dataService.createTodo(input)),
+    {
+      mutationKey: [MutationKeys.createTodo, userId],
+      onSuccess: refresh,
+    },
+  );
+  const update = useMutation(
+    ({ id, input }: { id: string; input: TodoEdit }) =>
+      ownedWrite(() => dataService.updateTodo(id, input)),
+    {
+      mutationKey: [MutationKeys.updateTodo, userId],
+      onSuccess: refresh,
+    },
+  );
+  return { query, create, update };
+}

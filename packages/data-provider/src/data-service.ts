@@ -10,6 +10,7 @@ import type {
   WorkOrderAssignRequest,
 } from './workorders';
 import type { TodoInput, TodoEdit, TodoItem, TodoPage } from './todo';
+import { todoInputSchema, todoEditSchema, todoItemResponseSchema, todoPageSchema } from './todo';
 import type {
   NotebookInput,
   NotebookEdit,
@@ -1632,8 +1633,12 @@ export const getActiveJobs = (): Promise<ActiveJobsResponse> => {
   return request.get(endpoints.activeJobs());
 };
 
-export const getTodos = (cursor?: string): Promise<TodoPage> =>
-  request.get(`${endpoints.todos()}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+export const getTodos = async (cursor?: string): Promise<TodoPage> =>
+  todoPageSchema.parse(
+    await request.get(
+      `${endpoints.todos()}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+    ),
+  );
 export const getNotebook = async (
   kind: 'note' | 'daily_log',
   q: string,
@@ -1715,7 +1720,16 @@ export const generateNotebookDaily = async (
     throw new Error('DAILY_LOG_RESPONSE_MISMATCH');
   return result;
 };
-export const createTodo = (input: TodoInput): Promise<TodoItem> =>
-  request.post(endpoints.todos(), input);
-export const updateTodo = (id: string, input: TodoEdit): Promise<TodoItem> =>
-  request.patch(`${endpoints.todos()}/${encodeURIComponent(id)}`, input);
+export const createTodo = async (input: TodoInput): Promise<TodoItem> =>
+  todoItemResponseSchema.parse(await request.post(endpoints.todos(), todoInputSchema.parse(input)));
+export const updateTodo = async (id: string, input: TodoEdit): Promise<TodoItem> => {
+  if (!id.trim()) throw new Error('INVALID_TODO_ID');
+  const result = todoItemResponseSchema.parse(
+    await request.patch(
+      `${endpoints.todos()}/${encodeURIComponent(id)}`,
+      todoEditSchema.parse(input),
+    ),
+  );
+  if (result.id !== id) throw new Error('TODO_UPDATE_RESPONSE_MISMATCH');
+  return result;
+};

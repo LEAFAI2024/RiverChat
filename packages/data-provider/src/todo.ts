@@ -22,6 +22,92 @@ export const todoEditSchema = todoInputSchema
     revision: z.number().int().nonnegative(),
     status: z.enum(['pending', 'waiting', 'completed', 'cancelled']).optional(),
   })
+  .strict()
+  .refine(
+    (edit) =>
+      Object.entries(edit).some(([key, value]) => key !== 'revision' && value !== undefined),
+    {
+      message: 'A To-Do update requires at least one changed field',
+    },
+  );
+
+const todoSourceSchema = z
+  .object({
+    kind: z.enum(['work', 'instruction', 'memory', 'meeting', 'agent']),
+    reference: z.string().refine((reference) => reference.trim().length > 0),
+    instruction: z
+      .string()
+      .max(16000)
+      .refine((instruction) => instruction.trim().length > 0),
+  })
+  .strict();
+const todoWorkSchema = z
+  .object({
+    groupId: z
+      .string()
+      .min(1)
+      .refine((id) => !/\s/.test(id)),
+    taskId: z
+      .string()
+      .min(1)
+      .refine((id) => !/\s/.test(id))
+      .optional(),
+    subtaskId: z
+      .string()
+      .min(1)
+      .refine((id) => !/\s/.test(id))
+      .optional(),
+    workOrderId: z
+      .string()
+      .min(1)
+      .refine((id) => !/\s/.test(id))
+      .optional(),
+  })
+  .strict()
+  .superRefine((work, context) => {
+    if (!work.taskId && !work.workOrderId) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Work requires a Task or Work Order ID',
+      });
+    }
+    if (work.subtaskId && !work.taskId) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'A Subtask requires its parent Task ID',
+      });
+    }
+  });
+export const todoItemResponseSchema = z
+  .object({
+    id: z.string().min(1),
+    revision: z.number().int().nonnegative(),
+    title: z
+      .string()
+      .max(256)
+      .refine((title) => title.trim().length > 0),
+    purpose: z
+      .string()
+      .max(8000)
+      .refine((purpose) => purpose.trim().length > 0),
+    status: z.enum(['pending', 'waiting', 'running', 'needs_attention', 'completed', 'cancelled']),
+    nextWakeAt: z.string().datetime({ offset: true }).optional(),
+    timezone: todoInputSchema.shape.timezone,
+    source: todoSourceSchema,
+    work: todoWorkSchema.optional(),
+  })
+  .strict()
+  .superRefine((todo, context) => {
+    if (todo.source.kind === 'work' && !todo.work) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['work'],
+        message: 'Work-sourced To-Dos require official work references',
+      });
+    }
+  });
+export const todoPageSchema = z
+  .object({ items: z.array(todoItemResponseSchema), nextCursor: z.string().min(1).optional() })
   .strict();
 
 export type TodoInput = z.infer<typeof todoInputSchema>;
@@ -34,7 +120,11 @@ export interface TodoItem {
   status: 'pending' | 'waiting' | 'running' | 'needs_attention' | 'completed' | 'cancelled';
   nextWakeAt?: string;
   timezone: string;
-  source: { kind: string; reference: string; instruction: string };
+  source: {
+    kind: 'work' | 'instruction' | 'memory' | 'meeting' | 'agent';
+    reference: string;
+    instruction: string;
+  };
   work?: { groupId: string; taskId?: string; subtaskId?: string; workOrderId?: string };
 }
 export interface TodoPage {
