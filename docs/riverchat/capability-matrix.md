@@ -1,0 +1,93 @@
+# Capability Matrix
+
+盘点日期：2026-10-12。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点，所有当前部署操作均待验收。
+
+## 人与 AI 的能力
+
+| 模块 | 用户读取／操作 | AI 读取／分析 | AI 修改／执行 | 接通与限制 |
+|---|---|---|---|---|
+| M01 Chat | 提问、历史、文件、批准工具 | 模型回答、调用已配置工具 | 经工具独立授权 | 模型与工具运行配置待核对 |
+| M02 组织 | 管理 Projects/Prompts/书签/分享 | 聊天组织与指令上下文 | 不推断正式工作关系 | 不自动绑定 Group/Task |
+| M03 Access | 登录、选择 Group、刷新、草稿 | 服务器绑定会话范围 | 不由模型修改权限 | READ 与 EXECUTE 分开；过期/撤销范围拒绝 |
+| M04 Tasks | 搜索/读快照、准确 ID 刷新、关联聊天 | 捕获资料与准确工单引用关系 | 聊天关联是本地元数据；不代表 PMS Task 写入 | 全 Group 同步阻挡；快照有时间/完整性 |
+| M05 工单 | 有创建/更新/指派专用路由 | 本地摘要、远端获授权读取 | 通用 AI 写入需人工批准且通过 execute 权限；不能由专用 UI API 存在推断 AI 可写 | 专用 route 与通用 Agent 路径分别验收 |
+| M06 To-Do | 创建/编辑/完成/取消、排程 | 排程指定的 Agent 工作 | 复用 trigger；外部动作仍需原权限 | 启用、错过执行、时区与结果待验收 |
+| M07 Notebook | 创建/编辑/分类/归档/删除、Daily Log | leaf_save_note / leaf_search_notes | 保存笔记不自动创建 Task 或发送消息 | Daily Log 来源有限；自动生产启用未确认 |
+| M08 WhatsApp | 读消息、媒体、手动发/转发 | 可选摘要及用户触发转文字 | 自动回复与消息→AI/Task 延期 | 账号所有权与 Group 权限分开；通用消息查询工具已移除 |
+| M09 Contacts | 搜索、详情、来源关联、准确聊天跳转 | 社区单位/住户/角色人员读取 | 不按同名/电话自动合并；无自动多收件人发送证明 | WhatsApp 联系人另需 CONTACTS READ |
+| M10 Voice | 启停语音、原生录音/播放 | 文字进入当前原生 Agent 聊天 | 沿用聊天工具权限，语音不自动授权动作 | Engine 与真实通话待验收 |
+| M11 Skills | 创建/上传/编辑/分享/启用 | 加载工作指令及关联文件 | Skill 不赋予工具、权限或排程 | 本地文件/数据库 Skill 分开 |
+| M12 Memory | 读写删除记忆、Opt-out | 按配置与 Agent 分区使用记忆 | 使用已授权记忆工具 | 不等于 Notebook 或业务原始事实 |
+| M13 PMS | 专用业务页与批准入口 | 获授权远端工具 | 通用 mutation 需批准与在线 execute 检查 | 定义≠注册≠授权≠调用通过 |
+| M14 SOP/表单 | 目录定义支持读写表单/SOP | 当前运行调用阻挡 | 当前运行调用阻挡 | Wiki 独立凭证/政策未配置拒绝；未枚举真实远端文件 |
+| M15 MCP | 配置服务器/Actions/OAuth | 加载可用工具 | 依据对应服务器与授权 | 任意配置工具不能宣称全部受 LEAF feature gate 分类 |
+| M16 管理 | 用户/角色/Group/功能、公司号码基础 | 不从聊天获得管理权限 | 按管理 capability 与审计 | 公司号码开关、迁移及分析运行闭合待核对 |
+| M17 Runtime | 有启停/备份/部署脚本 | 支撑执行，不是业务知识来源 | 本轮未运行 | 服务在线、恢复能力与版本匹配待验收 |
+| M18 预留 | Calendar/Email 占位 | 无已接通证明 | 无已接通证明 | 当前关闭；跨模块选人发送只有提案证据 |
+
+## PMS 工具目录：16 个定义
+
+来源：[pms.json](../../packages/api/src/leaf/mcp/pms.json)。通用注册：[tools.ts](../../packages/api/src/leaf/mcp/tools.ts)；身份/权限执行：[runtime.ts](../../packages/api/src/leaf/login/runtime.ts)。下面分类取自契约，不是本轮远端 tools/list 结果。
+
+| 工具 | 类型／作用 | 注册或调用边界 |
+|---|---|---|
+| get_ai_tasks | 按状态列 Task | 通用 remoteDefinitions 明确排除；不能证明完整 Group 枚举 |
+| get_ai_task_details | 准确 Task 与有限 Subtasks | 通用定义存在；Subtask limit 不能作为完整数量 |
+| get_users_by_group | Group 人员/角色 | 需 Group/资源读取权限 |
+| get_main_category | 主/子分类 | 需读取权限 |
+| get_feedback_category | 反馈分类 | 需读取权限 |
+| create_category | 创建分类 | mutation：批准与 execute gate |
+| update_category | 修改分类 | mutation：批准与 execute gate |
+| get_vendors_by_group | Group 供应商 | 需读取权限 |
+| get_vendor_users_by_vendor | 供应商人员 | 需资源归属及读取权限 |
+| get_work_orders | 准确 ID/Group 工单摘要 | bounded/source_limited；非完整工单历史 |
+| create_work_order | 创建工单 | mutation；创建→取得真实 ID→指派是契约步骤，不证明已执行 |
+| update_work_order | 修改工单 | mutation；仅正式契约允许字段 |
+| get_work_order_assignees | 当前/历史指派 | 需读取权限；不能猜测未证实字段意义 |
+| assign_work_order_assignees | replace/append 指派 | mutation；明确 mode，不能自动假设 |
+| create_facility_booking | 新建预约 | mutation；MODULE__AMENITIES，不是预留 Calendar |
+| update_facility_booking | 修改预约 | mutation；MODULE__AMENITIES |
+
+通用 PMS 名称以 `leaf_pms_` 加前缀。当前 Foundation 将 read/analyze/draft 与 submit/approve/execute 区分；人工批准本身不补足缺失的 execute 授权。
+
+## Wiki/SOP/SmartIO 工具目录：23 个定义
+
+来源：[wiki.json](../../packages/api/src/leaf/mcp/wiki.json)。工具名称在 Agent 中以 `leaf_` 加前缀。运行代码遇到未配置凭证/政策时返回 `WIKI_MCP_TOKEN_NOT_CONFIGURED` 或 `WIKI_ACCESS_POLICY_NOT_CONFIGURED`；本轮未验证任何远端成功调用。
+
+| 子领域 | 工具 | 资料／流程 |
+|---|---|---|
+| SOP 文件（6） | sop_list_tree、sop_read_file、sop_write_file、sop_create_file、sop_create_folder、sop_delete_file | 先发现实际路径；读取/建档/写入/目录/可恢复删除 |
+| Master（2） | sop_list_masters、sop_create_master | 参考 YAML 类型及建立 |
+| 文件增量（2） | sop_get_manifest、sop_changes_since | 文件清单、哈希/时间、seq 增量 |
+| 错误（3） | sop_list_errors、sop_get_error、sop_resolve_error | 错误索引、详情、处理状态 |
+| 表单（4） | sop_smartio_crop_to_form、sop_smartio_list_forms、sop_smartio_get_form、sop_smartio_submit_form | 裁图生成、发现准确 ID、读 Schema、提交 |
+| 提交资料（2） | sop_smartio_list_submissions、sop_smartio_get_submission | 列举与读取真实提交 |
+| 表单修改任务（4） | sop_smartio_list_tasks、sop_smartio_get_task、sop_smartio_update_form_layout、sop_smartio_complete_task | 发现任务→读任务/表单→修改→确认结果后完成 |
+
+SmartIO 的 task 是表单编辑任务，不能自动当作 PMS Task/Subtask。
+
+## RiverChat 本地工作与社区工具
+
+| 组 | 工具 | 边界 |
+|---|---|---|
+| 捕获工作（4） | leaf_get_captured_task、leaf_get_captured_work_order、leaf_search_captured_tasks、leaf_get_captured_work_order_references | 授权 Group/账号快照；准确 ID 关系；查不到不等于 PMS 不存在 |
+| 社区读取（9） | leaf_get_houses、leaf_get_house_members、leaf_find_houses、leaf_find_house_members、leaf_get_group_users、leaf_find_group_users_by_role、leaf_get_facility_items、leaf_get_facility_bookings、leaf_get_facility_availability | 源读取、Group/角色门禁；有限返回不能视为人口或设施总量 |
+| Notebook（2） | leaf_save_note、leaf_search_notes | 绑定登录用户与对话；无服务器 authorizer 则拒绝 |
+
+证据：[assistant-tools.ts](../../packages/api/src/leaf/work/assistant-tools.ts)、[community-tools.ts](../../packages/api/src/leaf/work/community-tools.ts)、[notebook/tools.ts](../../packages/api/src/notebook/tools.ts)。不将这些数量相加作为“当前可用工具总数”，因为运行配置、注册与授权不同。
+
+## 验收缺口与优先项
+
+| 项目 | 必须补的证据 |
+|---|---|
+| 当前版本/部署 | UI/API/共享包是否对应同一构建，功能开关与服务配置 |
+| Task/Subtask | 当前源 Schema、分页/覆盖、准确 ID 刷新、聊天关联跨账号拒绝 |
+| Work Order | 有限读取标识；创建/更新/指派的真实来源响应与批准/授权路径 |
+| WhatsApp/Contacts | 本人连接、原始媒体、发送状态、断线、账号隔离、联系人来源身份 |
+| Wiki/SOP | 独立凭证/政策、成功的授权读取；再单独规划写入验收 |
+| Skill/Memory | 部署实际加载、数据库 Skill 清单、模型使用、退出与分区隔离 |
+| To-Do/Daily Log | 排程记录与真实执行、时区/错过处理、Daily Log 生成/更新来源 |
+| Voice | 真实通话、回答绑定、取消/End、浏览器与 Engine 资源清理 |
+| 公司号码 | 管理开关、身份验证、转交隔离、迁移 ledger、增量分析/备份接线 |
+
+本轮验证仅针对文档链接、文件存在性及源目录工具计数；没有业务写入，也没有将历史 tests.md/tasks.md 的结论升级为当前验收。
