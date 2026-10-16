@@ -1244,6 +1244,35 @@ function New-CooperativeStopSession {
   }
 }
 
+function Assert-NoPendingCooperativeStop {
+  param([string]$Root)
+  if ([string]::IsNullOrWhiteSpace($Root)) {
+    if ([string]::IsNullOrWhiteSpace($env:USERPROFILE) -or -not [IO.Path]::IsPathFullyQualified($env:USERPROFILE)) {
+      throw 'RUNTIME_STOP_SESSION_ROOT_INVALID'
+    }
+    $Root = Join-Path $env:USERPROFILE '.leaf-runtime-cooperative-stop-operations'
+  }
+  if (-not [IO.Path]::IsPathFullyQualified($Root)) { throw 'RUNTIME_STOP_SESSION_ROOT_INVALID' }
+  $stopSessionRoot = [IO.Path]::GetFullPath($Root)
+  $stopSessionParent = [IO.Directory]::GetParent($stopSessionRoot)
+  if ($null -eq $stopSessionParent) { throw 'RUNTIME_STOP_SESSION_ROOT_INVALID' }
+  Assert-CooperativeStopPath -Path $stopSessionParent.FullName -Directory
+  try { $stopSessionRootItem = Get-Item -LiteralPath $stopSessionRoot -Force -ErrorAction Stop }
+  catch {
+    if ($_.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ObjectNotFound) { return }
+    throw 'RUNTIME_STOP_SESSION_ROOT_INSPECTION_FAILED'
+  }
+  Assert-CooperativeStopPath -Path $stopSessionRoot -Directory -PrivateDirectory
+  $stopMarkerPath = Join-Path $stopSessionRoot 'active.json'
+  try { $stopMarkerItem = Get-Item -LiteralPath $stopMarkerPath -Force -ErrorAction Stop }
+  catch {
+    if ($_.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::ObjectNotFound) { return }
+    throw 'RUNTIME_STOP_SESSION_MARKER_INSPECTION_FAILED'
+  }
+  Assert-CooperativeStopPath -Path $stopMarkerPath
+  throw 'RUNTIME_STOP_PENDING_REQUIRES_REVIEW'
+}
+
 function Save-CooperativeStopSession {
   param([object]$Session)
   Assert-CooperativeStopPath -Path $Session.root -Directory -PrivateDirectory
@@ -1654,6 +1683,7 @@ function Start-NativeRuntime {
   }
   Enter-RuntimeUpdateLock
   try {
+    Assert-NoPendingCooperativeStop
     $release = Test-RuntimePrerequisites
     $script:runtimePhase = 'rollback-preflight'
     $rollbackPlan = New-RuntimeRollbackPlan $release

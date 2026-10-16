@@ -163,6 +163,7 @@ function Invoke-RuntimeStorage { param([switch]$CheckOnly) }
 function Wait-RuntimeDocker { }
 function Stop-CooperativeNativeRuntime { }
 function Invoke-CooperativeDockerCommand { throw 'UNSTUBBED_COOPERATIVE_COMMAND' }
+function Assert-NoPendingCooperativeStop { }
 function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{test=$true} }
 function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null }
 function New-RuntimeRollbackPlan { param($Release) [pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()} }
@@ -1575,6 +1576,77 @@ foreach($v in $script:state.Values){if($v.Service -cin @('mongodb','leaf-postgre
 `,
   );
   assert.doesNotMatch(output, /RUNTIME_STOPPED/);
+});
+
+test('runtime startup refuses to race an unresolved cooperative stop', () => {
+  const output = run(`
+$script:events=@()
+function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{held=$true};$script:events+='lock' }
+function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null;$script:events+='unlock' }
+function Assert-NoPendingCooperativeStop { $script:events+='pending-stop-check';throw 'RUNTIME_STOP_PENDING_REQUIRES_REVIEW' }
+function Test-RuntimePrerequisites { $script:events+='prerequisites';throw 'START_RAN_DURING_PENDING_STOP' }
+try{Start-NativeRuntime;throw 'UNEXPECTED_START'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_PENDING_REQUIRES_REVIEW'){throw}}
+if(($script:events -join ',') -cne 'lock,pending-stop-check,unlock'){throw 'START_DID_NOT_FAIL_CLOSED_UNDER_LOCK'}
+`);
+  assert.doesNotMatch(output, /RUNTIME_READY/);
+});
+
+test('pending cooperative stop guard validates the marker location and fails closed', () => {
+  run(`
+$testSessionRoot=Join-Path $env:USERPROFILE ('leaf-stop-guard-'+[guid]::NewGuid().ToString('N'))
+try {
+  $guardTokens=$null;$guardErrors=$null
+  $guardAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'scripts/start-native-runtime.ps1'),[ref]$guardTokens,[ref]$guardErrors)
+  if($guardErrors.Count){throw 'PENDING_STOP_GUARD_SOURCE_INVALID'}
+  $guardDefinition=$guardAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Assert-NoPendingCooperativeStop'},$false)
+  if($null -eq $guardDefinition){throw 'PENDING_STOP_GUARD_NOT_FOUND'}
+  Invoke-Expression $guardDefinition.Extent.Text
+  Assert-NoPendingCooperativeStop -Root $testSessionRoot
+  Ensure-CooperativeStopPrivateDirectory $testSessionRoot
+  Assert-NoPendingCooperativeStop -Root $testSessionRoot
+  [IO.File]::WriteAllText((Join-Path $testSessionRoot 'active.json'),'pending')
+  try{Assert-NoPendingCooperativeStop -Root $testSessionRoot;throw 'PENDING_STOP_MARKER_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_PENDING_REQUIRES_REVIEW'){throw}}
+} finally {
+  if([IO.Directory]::Exists($testSessionRoot)){[IO.Directory]::Delete($testSessionRoot,$true)}
+}
+`);
+});
+
+test('pending cooperative stop guard fails closed when the session root cannot be inspected', () => {
+  run(`
+$unreadableStopRoot=Join-Path $env:USERPROFILE ('leaf-stop-unreadable-'+[guid]::NewGuid().ToString('N'))
+$guardTokens=$null;$guardErrors=$null
+$guardAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'scripts/start-native-runtime.ps1'),[ref]$guardTokens,[ref]$guardErrors)
+if($guardErrors.Count){throw 'PENDING_STOP_GUARD_SOURCE_INVALID'}
+$guardDefinition=$guardAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Assert-NoPendingCooperativeStop'},$false)
+if($null -eq $guardDefinition){throw 'PENDING_STOP_GUARD_NOT_FOUND'}
+Invoke-Expression $guardDefinition.Extent.Text
+try {
+  function Get-Item {
+    [CmdletBinding()]
+    param([string]$LiteralPath,[switch]$Force)
+    if($LiteralPath -ceq $unreadableStopRoot){throw [UnauthorizedAccessException]::new('simulated inaccessible path')}
+    Microsoft.PowerShell.Management\\Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
+  }
+  try{Assert-NoPendingCooperativeStop -Root $unreadableStopRoot;throw 'INACCESSIBLE_STOP_ROOT_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_SESSION_ROOT_INSPECTION_FAILED'){throw}}
+} finally {
+  Remove-Item Function:\Get-Item -ErrorAction SilentlyContinue
+}
+`);
+});
+
+test('pending cooperative stop guard rejects a missing session-root parent', () => {
+  run(`
+$missingParent=Join-Path $env:USERPROFILE ('leaf-stop-missing-parent-'+[guid]::NewGuid().ToString('N'))
+$missingRoot=Join-Path $missingParent 'session-root'
+$guardTokens=$null;$guardErrors=$null
+$guardAst=[Management.Automation.Language.Parser]::ParseFile((Join-Path $repoRoot 'scripts/start-native-runtime.ps1'),[ref]$guardTokens,[ref]$guardErrors)
+if($guardErrors.Count){throw 'PENDING_STOP_GUARD_SOURCE_INVALID'}
+$guardDefinition=$guardAst.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Assert-NoPendingCooperativeStop'},$false)
+if($null -eq $guardDefinition){throw 'PENDING_STOP_GUARD_NOT_FOUND'}
+Invoke-Expression $guardDefinition.Extent.Text
+try{Assert-NoPendingCooperativeStop -Root $missingRoot;throw 'MISSING_PARENT_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_SESSION_PATH_MISSING'){throw}}
+`);
 });
 
 test('cooperative stop does not equate CLI exit zero with container exit', () => {
