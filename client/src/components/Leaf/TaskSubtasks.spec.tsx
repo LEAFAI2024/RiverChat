@@ -30,7 +30,7 @@ const task: LeafWorkTask = {
       subtask_id: 12,
       work_order_id: 1142,
       source_order: 0,
-      payload: { action: 'Inspect', status: 'pending', remarks: 'Roof' },
+      payload: { action: 'Inspect', status: 'pending', remarks: 'Roof', id_work_order: 1142 },
     },
     {
       subtask_id: 13,
@@ -51,10 +51,10 @@ function Location() {
   );
 }
 
-function setup(search = '', data = task) {
+function setup(search = '', data = task, canReadWorkOrders = true) {
   return render(
     <MemoryRouter initialEntries={[`/tasks/764/2061${search}`]}>
-      <TaskSubtasks task={data} />
+      <TaskSubtasks task={data} canReadWorkOrders={canReadWorkOrders} />
       <Location />
     </MemoryRouter>,
   );
@@ -73,6 +73,15 @@ test('Task landing lists Subtasks without rendering their full payloads', () => 
   );
   expect(screen.getByText('Inspect the leak')).toBeVisible();
   expect(screen.queryByText('Roof')).toBeNull();
+});
+
+test('hides Work Order references when the user has no Work Order read access', () => {
+  setup('?subtask=12', task, false);
+  expect(
+    screen.queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+  ).toBeNull();
+  expect(screen.queryByText('id_work_order')).toBeNull();
+  expect(screen.queryByText('1142')).toBeNull();
 });
 
 test('long Task title and status use wrapping styles', () => {

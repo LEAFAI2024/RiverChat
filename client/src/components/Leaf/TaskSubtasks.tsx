@@ -37,7 +37,13 @@ function SubtaskWorkOrder({
   );
 }
 
-export default function TaskSubtasks({ task }: { task: LeafWorkTask }) {
+export default function TaskSubtasks({
+  task,
+  canReadWorkOrders,
+}: {
+  task: LeafWorkTask;
+  canReadWorkOrders: boolean;
+}) {
   const localize = useLocalize();
   const [params] = useSearchParams();
   const base = `/tasks/${encodeURIComponent(task.group_id)}/${task.task_id}`;
@@ -60,7 +66,10 @@ export default function TaskSubtasks({ task }: { task: LeafWorkTask }) {
         </h2>
         <p className="break-words">{task.status}</p>
         {task.task_payload.description !== undefined && (
-          <SourceFields fields={{ description: task.task_payload.description }} />
+          <SourceFields
+            fields={{ description: task.task_payload.description }}
+            canReadWorkOrders={canReadWorkOrders}
+          />
         )}
         <Link className="underline" to={url('details')}>
           {localize('com_ui_leaf_tasks_open_details')}
@@ -78,8 +87,10 @@ export default function TaskSubtasks({ task }: { task: LeafWorkTask }) {
               <h3 className="font-semibold">
                 {localize('com_ui_leaf_work_subtask_id', { id: String(selected.subtask_id) })}
               </h3>
-              <SourceFields fields={selected.payload} />
-              <SubtaskWorkOrder task={task} workOrderId={selected.work_order_id} />
+              <SourceFields fields={selected.payload} canReadWorkOrders={canReadWorkOrders} />
+              {canReadWorkOrders && (
+                <SubtaskWorkOrder task={task} workOrderId={selected.work_order_id} />
+              )}
             </>
           )}
         </section>
@@ -104,8 +115,11 @@ export default function TaskSubtasks({ task }: { task: LeafWorkTask }) {
                       ['name', 'description', 'action', 'status'].includes(field),
                     ),
                   )}
+                  canReadWorkOrders={canReadWorkOrders}
                 />
-                <SubtaskWorkOrder task={task} workOrderId={subtask.work_order_id} />
+                {canReadWorkOrders && (
+                  <SubtaskWorkOrder task={task} workOrderId={subtask.work_order_id} />
+                )}
               </li>
             ))}
           </ul>

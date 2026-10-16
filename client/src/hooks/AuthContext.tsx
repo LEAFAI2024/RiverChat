@@ -518,10 +518,16 @@ const AuthContextProvider = ({
         }
       >
         <p>{localize('com_ui_leaf_context_failed')}</p>
-        {(!isAuthenticated || getLeafSessionState() === 'uninitialized') && (
-          <Button variant="outline" onClick={retryRecovery}>
-            {localize('com_ui_leaf_retry')}
+        {isAuthenticated && getLeafSessionState() === 'locked' ? (
+          <Button variant="outline" onClick={() => logout('/login')}>
+            {localize('com_ui_leaf_sign_in_again')}
           </Button>
+        ) : (
+          (!isAuthenticated || getLeafSessionState() === 'uninitialized') && (
+            <Button variant="outline" onClick={retryRecovery}>
+              {localize('com_ui_leaf_retry')}
+            </Button>
+          )
         )}
       </div>
     );

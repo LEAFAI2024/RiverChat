@@ -17,6 +17,7 @@ import {
   TableCell,
   TableRowHeader,
 } from '@librechat/client';
+import { PermissionTypes } from 'librechat-data-provider';
 import type {
   LeafGroup,
   LeafWorkPage,
@@ -40,6 +41,7 @@ import {
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import useLocalize from '~/hooks/useLocalize';
 import { formatDisplayDateTime } from '~/utils/date';
 import TaskDetail from './TaskDetail';
@@ -74,10 +76,12 @@ function TaskIndex({
   accountId,
   groupId,
   chatId,
+  canReadWorkOrders,
 }: {
   accountId: string;
   groupId: string;
   chatId: string | null;
+  canReadWorkOrders: boolean;
 }) {
   const localize = useLocalize();
   const navigate = useNavigate();
@@ -182,7 +186,9 @@ function TaskIndex({
                       'com_ui_work_created_datetime',
                       'com_ui_work_target_datetime',
                       'com_ui_leaf_tasks_column_subtasks',
-                      'com_ui_leaf_tasks_column_work_orders',
+                      ...(canReadWorkOrders
+                        ? (['com_ui_leaf_tasks_column_work_orders'] as const)
+                        : []),
                       'com_ui_leaf_tasks_column_actions',
                     ] as const
                   ).map((key) => (
@@ -288,45 +294,47 @@ function TaskIndex({
                           )}
                         </span>
                       </TableCell>
-                      <TableCell className="min-w-44 px-3 py-2 align-top">
-                        <span className="sr-only">
-                          {localize('com_ui_leaf_work_order_reference_count', {
-                            count: workOrderIds.length,
-                          })}
-                        </span>
-                        {workOrderIds.length > 0 && (
-                          <ul className="flex flex-wrap gap-x-3 gap-y-1">
-                            {workOrderIds.map((workOrderId) => (
-                              <li key={workOrderId}>
-                                <Link
-                                  className="whitespace-nowrap font-medium text-text-primary underline underline-offset-4"
-                                  aria-label={localize('com_ui_leaf_work_order_reference_link', {
-                                    id: String(workOrderId),
-                                  })}
-                                  to={`/tasks/${encodeURIComponent(groupId)}/work-orders/${workOrderId}?task=${task.task_id}`}
-                                >
-                                  {localize('com_ui_leaf_work_order_group', {
-                                    id: String(workOrderId),
-                                  })}
-                                </Link>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                        {references.hasUnresolvedReference && (
-                          <p className="mt-1 text-xs text-text-secondary">
-                            {localize('com_ui_leaf_work_order_unresolved_zero_card')}
-                          </p>
-                        )}
-                        {references.invalidReferences.map(({ subtaskId, workOrderId }) => (
-                          <p key={subtaskId} className="mt-1 text-xs text-text-secondary">
-                            {localize('com_ui_leaf_work_order_invalid_reference', {
-                              subtaskId: String(subtaskId),
-                              workOrderId: String(workOrderId),
+                      {canReadWorkOrders && (
+                        <TableCell className="min-w-44 px-3 py-2 align-top">
+                          <span className="sr-only">
+                            {localize('com_ui_leaf_work_order_reference_count', {
+                              count: workOrderIds.length,
                             })}
-                          </p>
-                        ))}
-                      </TableCell>
+                          </span>
+                          {workOrderIds.length > 0 && (
+                            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+                              {workOrderIds.map((workOrderId) => (
+                                <li key={workOrderId}>
+                                  <Link
+                                    className="whitespace-nowrap font-medium text-text-primary underline underline-offset-4"
+                                    aria-label={localize('com_ui_leaf_work_order_reference_link', {
+                                      id: String(workOrderId),
+                                    })}
+                                    to={`/tasks/${encodeURIComponent(groupId)}/work-orders/${workOrderId}?task=${task.task_id}`}
+                                  >
+                                    {localize('com_ui_leaf_work_order_group', {
+                                      id: String(workOrderId),
+                                    })}
+                                  </Link>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {references.hasUnresolvedReference && (
+                            <p className="mt-1 text-xs text-text-secondary">
+                              {localize('com_ui_leaf_work_order_unresolved_zero_card')}
+                            </p>
+                          )}
+                          {references.invalidReferences.map(({ subtaskId, workOrderId }) => (
+                            <p key={subtaskId} className="mt-1 text-xs text-text-secondary">
+                              {localize('com_ui_leaf_work_order_invalid_reference', {
+                                subtaskId: String(subtaskId),
+                                workOrderId: String(workOrderId),
+                              })}
+                            </p>
+                          ))}
+                        </TableCell>
+                      )}
                       <TableCell className="px-3 py-2 align-top">
                         <Button
                           type="button"
@@ -418,7 +426,13 @@ function TaskIndex({
   );
 }
 
-function TaskPageContent({ task }: { task: LeafWorkTask }) {
+function TaskPageContent({
+  task,
+  canReadWorkOrders,
+}: {
+  task: LeafWorkTask;
+  canReadWorkOrders: boolean;
+}) {
   const localize = useLocalize();
   const [params] = useSearchParams();
   const listParams = new URLSearchParams(params);
@@ -433,10 +447,10 @@ function TaskPageContent({ task }: { task: LeafWorkTask }) {
       >
         {localize('com_ui_leaf_tasks_back_subtasks')}
       </Link>
-      <TaskDetail task={task} />
+      <TaskDetail task={task} canReadWorkOrders={canReadWorkOrders} />
     </>
   ) : (
-    <TaskSubtasks task={task} />
+    <TaskSubtasks task={task} canReadWorkOrders={canReadWorkOrders} />
   );
 }
 
@@ -446,12 +460,14 @@ function TaskPage({
   taskId,
   chatId,
   groups,
+  canReadWorkOrders,
 }: {
   accountId: string;
   groupId: string;
   taskId: number;
   chatId: string | null;
   groups: LeafGroup[];
+  canReadWorkOrders: boolean;
 }) {
   const localize = useLocalize();
   const group = groups.find((entry) => entry.groupId === groupId && isUsable(entry));
@@ -521,7 +537,7 @@ function TaskPage({
             )}
             {capture.isError && <p role="alert">{localize('com_ui_leaf_tasks_refresh_error')}</p>}
           </section>
-          <TaskPageContent task={task} />
+          <TaskPageContent task={task} canReadWorkOrders={canReadWorkOrders} />
           <section
             className="space-y-3 border-t border-border-medium pt-4"
             aria-label={localize('com_ui_leaf_task_chats_title')}
@@ -1003,6 +1019,7 @@ function WorkOrderTaskReference({
 export default function TasksWorkspace() {
   const localize = useLocalize();
   const { user } = useAuthContext();
+  const canReadWorkOrders = useFeatureAccess(PermissionTypes.LEAF_WORK_ORDERS, true);
   const { groupId, taskId, workOrderId } = useParams();
   const [params] = useSearchParams();
   if (user?.provider !== 'leaf') return <Navigate to="/c/new" replace />;
@@ -1016,6 +1033,7 @@ export default function TasksWorkspace() {
       sourceTaskId={params.get('task')}
       chatId={params.get('chat')}
       title={localize('com_ui_leaf_tasks_title')}
+      canReadWorkOrders={canReadWorkOrders}
     />
   );
 }
@@ -1028,6 +1046,7 @@ function AccountTasksWorkspace({
   sourceTaskId,
   chatId,
   title,
+  canReadWorkOrders,
 }: {
   accountId: string;
   groupId?: string;
@@ -1036,6 +1055,7 @@ function AccountTasksWorkspace({
   sourceTaskId: string | null;
   chatId: string | null;
   title: string;
+  canReadWorkOrders: boolean;
 }) {
   const localize = useLocalize();
   const groupSelectionKey = `leaf:tasks:selected-group:v1:${accountId}`;
@@ -1120,6 +1140,7 @@ function AccountTasksWorkspace({
                 accountId={accountId}
                 groupId={validGroup.groupId}
                 chatId={chatId}
+                canReadWorkOrders={canReadWorkOrders}
               />
             )}
           </>
@@ -1142,6 +1163,7 @@ function AccountTasksWorkspace({
             taskId={parsedTaskId}
             chatId={chatId}
             groups={groups}
+            canReadWorkOrders={canReadWorkOrders}
           />
         )}
       </div>

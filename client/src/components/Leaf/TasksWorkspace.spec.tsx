@@ -16,6 +16,7 @@ jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({
 }));
 
 const mockAuth = jest.fn();
+const mockCanReadWorkOrders = jest.fn(() => true);
 const mockContext = jest.fn();
 const mockRoom = jest.fn();
 const mockTasks = jest.fn();
@@ -45,6 +46,9 @@ jest.mock('react-router-dom', () => ({
   Navigate: () => null,
 }));
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => mockAuth() }));
+jest.mock('~/components/Leaf/FeatureAccess', () => ({
+  useFeatureAccess: () => mockCanReadWorkOrders(),
+}));
 jest.mock('~/hooks/useLocalize', () => ({
   __esModule: true,
   default: () => (key: string, values?: { count?: number; id?: string }) => {
@@ -162,6 +166,7 @@ test('explicit details query keeps the independent Task detail view', () => {
 
 beforeEach(() => {
   localStorage.clear();
+  mockCanReadWorkOrders.mockReturnValue(true);
   mockCapture.mockReturnValue({
     mutate: jest.fn(),
     isLoading: false,
@@ -353,6 +358,31 @@ test('Task index uses a compact accessible table with source columns and detail 
     within(table).getByRole('button', { name: 'com_ui_details com_ui_leaf_work_task_id:2061' }),
   );
   expect(mockNavigate).toHaveBeenCalledWith('/tasks/764/2061?view=details&chat=source-chat');
+});
+
+test('Task index hides Work Order details when Work Order read access is absent', () => {
+  mockCanReadWorkOrders.mockReturnValue(false);
+  mockTasks.mockReturnValue({
+    data: {
+      tasks: [
+        {
+          ...task,
+          subtasks: [{ subtask_id: 12, work_order_id: 81, source_order: 0, payload: {} }],
+        },
+      ],
+      page: { unit: 'tasks', limit: 25, offset: 0, total: 1, hasMore: false },
+    },
+    isLoading: false,
+    isError: false,
+  });
+  render(<TasksWorkspace />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Group' }), { target: { value: '764' } });
+  const table = screen.getByRole('table', { name: 'com_ui_leaf_tasks_title' });
+  expect(table.querySelector('th')).toBeTruthy();
+  expect(screen.queryByText('com_ui_leaf_tasks_column_work_orders')).toBeNull();
+  expect(
+    screen.queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:81' }),
+  ).toBeNull();
 });
 
 test('Task index shows invalid Work Order references without linking or hiding them', () => {

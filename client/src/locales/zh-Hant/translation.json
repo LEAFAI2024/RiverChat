@@ -1744,6 +1744,7 @@
   "com_ui_show_n_files": "顯示 {{0}} 個檔案",
   "com_ui_show_qr": "顯示 QR Code",
   "com_ui_sign_in_to_domain": "登入 {{0}}",
+  "com_ui_leaf_sign_in_again": "重新登入",
   "com_ui_size": "大小",
   "com_ui_size_sort": "依大小排序",
   "com_ui_skill": "技能",

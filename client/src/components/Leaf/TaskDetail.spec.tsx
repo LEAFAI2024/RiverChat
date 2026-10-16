@@ -54,10 +54,10 @@ const task: LeafWorkTask = {
   ],
 };
 
-function renderTaskDetail(taskToRender: LeafWorkTask = task) {
+function renderTaskDetail(taskToRender: LeafWorkTask = task, canReadWorkOrders = true) {
   return render(
     <MemoryRouter>
-      <TaskDetail task={taskToRender} />
+      <TaskDetail task={taskToRender} canReadWorkOrders={canReadWorkOrders} />
     </MemoryRouter>,
   );
 }
@@ -203,6 +203,16 @@ test('links positive Work Order references with Group and originating Task scope
   expect(links[1].getAttribute('href')).toBe(
     '/tasks/764%20%2F%20Hillcrest/work-orders/1142?task=2061',
   );
+});
+
+test('hides Work Order references when the user has no Work Order read access', () => {
+  renderTaskDetail(task, false);
+  expect(screen.queryByRole('region', { name: 'com_ui_leaf_tasks_work_orders' })).toBeNull();
+  expect(
+    screen.queryByRole('link', { name: 'com_ui_leaf_work_order_reference_link:1142' }),
+  ).toBeNull();
+  expect(screen.queryByText('id_work_order')).toBeNull();
+  expect(screen.queryByText('1142')).toBeNull();
 });
 
 test('groups shared Work Order references and lists linked Subtask IDs and counts', () => {

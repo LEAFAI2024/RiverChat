@@ -909,6 +909,29 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
           expect(hook.result.current.enabled).toBe(true);
           expect(mockSetTokenHeader).toHaveBeenCalledWith(complete.token);
           expect(localStorage.getItem(LEAF_LOCK_STORAGE_KEY)).toBe(restriction);
+          act(() => {
+            state.mockReturnValue('locked');
+            hook.rerender();
+          });
+          expect(
+            screen.getByRole('button', { name: 'com_ui_leaf_sign_in_again' }),
+          ).toBeInTheDocument();
+          expect(
+            screen.queryByRole('button', { name: 'com_ui_leaf_retry' }),
+          ).not.toBeInTheDocument();
+          const refreshCount = mockRefresh.mock.calls.length;
+          mockLogout.mockResolvedValue({});
+          fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_sign_in_again' }));
+          await act(async () => {
+            await drain();
+          });
+          act(() => jest.advanceTimersByTime(60));
+          await act(async () => {
+            await drain();
+          });
+          expect(mockLogout).toHaveBeenCalledTimes(1);
+          expect(mockNavigate).toHaveBeenCalledWith('/login', { replace: true });
+          expect(mockRefresh).toHaveBeenCalledTimes(refreshCount);
         } else {
           expect(mockNavigate).not.toHaveBeenCalled();
           expect(mockSetTokenHeader).not.toHaveBeenCalledWith(complete.token);

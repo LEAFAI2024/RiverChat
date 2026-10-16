@@ -170,6 +170,7 @@
   "com_ui_leaf_access_other": "Access check failed. Ask IT to review.",
   "com_ui_leaf_context_failed": "LEAF context could not be loaded.",
   "com_ui_leaf_retry": "Retry",
+  "com_ui_leaf_sign_in_again": "Sign in again",
   "com_ui_leaf_drafts": "Personal drafts",
   "com_ui_leaf_pending": "{{count}} pending upload",
   "com_ui_leaf_draft_text": "Draft text",
