@@ -13,7 +13,7 @@ const source = {
   credentialKey: 'github-skills-prod',
 };
 
-function config(intervalMinutes: number, enabled = true): SkillSyncConfig {
+function config(intervalMinutes: number, enabled = true) {
   return {
     github: {
       enabled,
@@ -21,7 +21,7 @@ function config(intervalMinutes: number, enabled = true): SkillSyncConfig {
       runOnStartup: false,
       sources: [source],
     },
-  };
+  } satisfies SkillSyncConfig;
 }
 
 function runner(): GitHubSkillSyncRunner {

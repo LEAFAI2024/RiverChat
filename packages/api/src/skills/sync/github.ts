@@ -54,7 +54,7 @@ const VALIDATION_ISSUE_MESSAGE_MAX = 250;
 export const GITHUB_FINE_GRAINED_TOKEN_RECOMMENDATION =
   'Use a GitHub fine-grained personal access token scoped to the selected repository with read-only Contents and Metadata permissions.';
 
-type FetchFn = typeof fetch;
+type FetchFn = (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
 const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
 
 function createRunFetchFn(fetchFn: FetchFn, signal?: AbortSignal): FetchFn {

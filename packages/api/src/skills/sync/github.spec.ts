@@ -1127,7 +1127,7 @@ describe('createGitHubSkillSyncRunner', () => {
     });
     const fetchError = new TypeError(`fetch failed for ${privateUrl}`, { cause: rootCause });
     const loggerError = jest.spyOn(logger, 'error');
-    const fetchFn: typeof fetch = async () => {
+    const fetchFn = async () => {
       throw fetchError;
     };
     const deps = createDeps({
@@ -1161,7 +1161,8 @@ describe('createGitHubSkillSyncRunner', () => {
     const diagnosticCall = loggerError.mock.calls.find(([message]) =>
       String(message).includes('Source "librechat-skills" failed:'),
     );
-    expect(diagnosticCall?.[1]).toEqual(
+    expect(diagnosticCall).toEqual([
+      expect.stringContaining('Source "librechat-skills" failed:'),
       expect.objectContaining({
         diagnostics: {
           causes: expect.arrayContaining([
@@ -1171,7 +1172,7 @@ describe('createGitHubSkillSyncRunner', () => {
           ]),
         },
       }),
-    );
+    ]);
     expect(JSON.stringify(diagnosticCall)).not.toContain(privateUrl);
     expect(JSON.stringify(diagnosticCall)).not.toContain('github_pat_private');
   });
@@ -3481,7 +3482,7 @@ describe('createGitHubSkillSyncRunner', () => {
       resolveRequestStarted = resolve;
     });
     let requestSignal: AbortSignal | null | undefined;
-    const fetchFn: typeof fetch = (_input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchFn = (_input: RequestInfo | URL, init?: RequestInit) => {
       requestSignal = init?.signal;
       resolveRequestStarted();
       return new Promise<Response>((_resolve, reject) => {
