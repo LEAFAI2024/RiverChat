@@ -84,7 +84,7 @@ export default function Community({ userId, groupId }: { userId: string; groupId
           </Button>
         </Alert>
       )}
-      {contacts.data && (
+      {communityScopeVerified && contacts.data && (
         <>
           <p className="text-sm text-text-secondary">
             {communityText('com_ui_contacts_community_bounded')} {contacts.data.sourceLimit}
