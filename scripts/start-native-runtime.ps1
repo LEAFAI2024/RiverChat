@@ -527,11 +527,10 @@ function Stop-RuntimeCreatedContainers {
     $after = @(Get-CooperativeStopRecords @($target[0].Id))[0]
     Assert-CooperativeStopOwnership $after
     if ($after.Created -cne $target[0].Created -or $after.StartedAt -cne $target[0].StartedAt -or
-        $after.Service -cne $target[0].Service -or $after.Image -cne $target[0].Image -or
-        $after.Running -or $after.Status -cne 'exited' -or $null -eq $after.ExitCode -or
-        [int]$after.ExitCode -ne 0 -or $null -eq $after.OOMKilled -or $after.OOMKilled -ne $false) {
+        $after.Service -cne $target[0].Service -or $after.Image -cne $target[0].Image) {
       throw 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'
     }
+    Assert-CooperativeStopCleanExit $after 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'
   }
   $finalInventory = @(Get-RuntimeProjectContainers | Where-Object Project -CEQ 'riverchat')
   Assert-RuntimeInvocationContainerSnapshot $Plan $finalInventory
@@ -543,11 +542,10 @@ function Stop-RuntimeCreatedContainers {
     $final = $final[0]
     Assert-CooperativeStopOwnership $final
     if ($final.Created -cne $target.Created -or $final.StartedAt -cne $target.StartedAt -or
-        $final.Service -cne $target.Service -or $final.Image -cne $target.Image -or
-        $final.Running -or $final.Status -cne 'exited' -or $null -eq $final.ExitCode -or
-        [int]$final.ExitCode -ne 0 -or $null -eq $final.OOMKilled -or $final.OOMKilled -ne $false) {
+        $final.Service -cne $target.Service -or $final.Image -cne $target.Image) {
       throw 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'
     }
+    Assert-CooperativeStopCleanExit $final 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'
   }
   Complete-CooperativeStopSession $session
 }
@@ -1395,9 +1393,24 @@ function Invoke-CooperativeDockerCommand {
   }
 }
 
+function Assert-CooperativeStopCleanExit {
+  param([object]$Record, [string]$FailureCode = 'RUNTIME_STOP_NOT_VERIFIED')
+  if ($null -eq $Record) { throw $FailureCode }
+  foreach ($name in @('Running', 'Status', 'ExitCode', 'OOMKilled', 'Error')) {
+    if ($null -eq $Record.PSObject.Properties[$name]) { throw $FailureCode }
+  }
+  if ($Record.Running -isnot [bool] -or $Record.Status -isnot [string] -or
+      ($Record.ExitCode -isnot [int] -and $Record.ExitCode -isnot [long]) -or
+      $Record.OOMKilled -isnot [bool] -or $Record.Error -isnot [string] -or
+      $Record.Running -or $Record.Status -cne 'exited' -or $Record.ExitCode -ne 0 -or
+      $Record.OOMKilled -or $Record.Error.Length -ne 0) {
+    throw $FailureCode
+  }
+}
+
 function Get-CooperativeStopRecords {
   param([string[]]$Ids)
-  $format = '{"Id":{{json .Id}},"Created":{{json .Created}},"Image":{{json .Image}},"ImageRef":{{json .Config.Image}},"Mounts":{{json .Mounts}},"Running":{{json .State.Running}},"Status":{{json .State.Status}},"ExitCode":{{json .State.ExitCode}},"OOMKilled":{{json .State.OOMKilled}},"StartedAt":{{json .State.StartedAt}},"Project":{{json (index .Config.Labels "com.docker.compose.project")}},"Service":{{json (index .Config.Labels "com.docker.compose.service")}},"ConfigFiles":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},"WorkingDir":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"Command":{{json .Config.Cmd}},"Entrypoint":{{json .Config.Entrypoint}},"Mode":"{{range .Config.Env}}{{if eq . "LIBRECHAT_SHUTDOWN_MODE=cooperative"}}cooperative{{end}}{{end}}"}'
+  $format = '{"Id":{{json .Id}},"Created":{{json .Created}},"Image":{{json .Image}},"ImageRef":{{json .Config.Image}},"Mounts":{{json .Mounts}},"Running":{{json .State.Running}},"Status":{{json .State.Status}},"ExitCode":{{json .State.ExitCode}},"OOMKilled":{{json .State.OOMKilled}},"Error":{{json .State.Error}},"StartedAt":{{json .State.StartedAt}},"Project":{{json (index .Config.Labels "com.docker.compose.project")}},"Service":{{json (index .Config.Labels "com.docker.compose.service")}},"ConfigFiles":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},"WorkingDir":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"Command":{{json .Config.Cmd}},"Entrypoint":{{json .Config.Entrypoint}},"Mode":"{{range .Config.Env}}{{if eq . "LIBRECHAT_SHUTDOWN_MODE=cooperative"}}cooperative{{end}}{{end}}"}'
   $raw = Invoke-CooperativeDockerCommand (@('container', 'inspect', '--format', $format) + $Ids)
   $records = @($raw -split '\r?\n' | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
   if ($records.Count -ne $Ids.Count) { throw 'RUNTIME_STOP_INVENTORY_INCOMPLETE' }
@@ -1598,17 +1611,15 @@ function Stop-CooperativeNativeRuntime {
       $after = @(Get-CooperativeStopRecords @($target.Id))[0]
       Assert-CooperativeStopOwnership $after
       if ($after.Created -cne $target.Created -or $after.StartedAt -cne $target.StartedAt) { throw 'RUNTIME_STOP_IDENTITY_CHANGED' }
-      if ($after.Running -or $after.Status -cne 'exited' -or $null -eq $after.ExitCode -or $after.ExitCode -ne 0 -or $null -eq $after.OOMKilled -or $after.OOMKilled -ne $false) {
-        throw 'RUNTIME_STOP_NOT_VERIFIED'
-      }
+      Assert-CooperativeStopCleanExit $after
     }
     foreach ($final in @(Get-CooperativeStopRecords @($targets.Id))) {
       $original = $targets | Where-Object { $_.Id -ceq $final.Id }
       Assert-CooperativeStopOwnership $final
-      if ($final.Created -cne $original.Created -or $final.StartedAt -cne $original.StartedAt -or $final.Running -or $final.Status -cne 'exited' -or
-          $null -eq $final.ExitCode -or $final.ExitCode -ne 0 -or $null -eq $final.OOMKilled -or $final.OOMKilled -ne $false) {
+      if ($final.Created -cne $original.Created -or $final.StartedAt -cne $original.StartedAt) {
         throw 'RUNTIME_STOP_NOT_VERIFIED'
       }
+      Assert-CooperativeStopCleanExit $final
     }
     Complete-CooperativeStopSession $session
     Write-Output 'RUNTIME_STOPPED_VERIFIED_VOLUMES_PRESERVED'

@@ -742,9 +742,9 @@ $script:state=@{}
 $script:inventory=@()
 foreach($item in @(@('web','a'),@('admin-panel','b'),@('api','c'),@('mongodb','d'),@('leaf-postgres','e'))){
   $id=($item[1]*64);$service=$item[0]
-  $record=[pscustomobject]@{Id=$id;Created=$script:created;StartedAt=$script:created;Image='sha256:'+$item[1]*64;ImageRef=$service+':fixture';Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Project='riverchat';Service=$service;ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
+  $record=[pscustomobject]@{Id=$id;Created=$script:created;StartedAt=$script:created;Image='sha256:'+$item[1]*64;ImageRef=$service+':fixture';Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Error='';Project='riverchat';Service=$service;ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
   $script:inventory+=,$record
-  $script:state[$id]=[pscustomobject]@{Id=$id;Created=$script:created;StartedAt=$script:created;Image=$record.Image;Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Project='riverchat';Service=$service;ConfigFiles=$composeFile;WorkingDir=$runtimeRoot}
+  $script:state[$id]=[pscustomobject]@{Id=$id;Created=$script:created;StartedAt=$script:created;Image=$record.Image;Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Error='';Project='riverchat';Service=$service;ConfigFiles=$composeFile;WorkingDir=$runtimeRoot}
 }
 $script:inventory+=,[pscustomobject]@{Id=('f'*64);Created=$script:created;StartedAt=$script:created;Image='sha256:'+'f'*64;ImageRef='foreign:fixture';Running=$true;Status='running';Project='foreign';Service='api';ConfigFiles='D:/foreign/compose.yaml';WorkingDir='D:/foreign';Mounts=@()}
 $script:state[('f'*64)]=[pscustomobject]@{Id=('f'*64);Created=$script:created;StartedAt=$script:created;Image='sha256:'+'f'*64;Running=$true;Status='running';Project='foreign';Service='api';ConfigFiles='D:/foreign/compose.yaml';WorkingDir='D:/foreign'}
@@ -759,7 +759,7 @@ function Invoke-CooperativeDockerCommand {
   param($Arguments,$ObservationSeconds)
   if($Arguments.Count -ne 7 -or ($Arguments[0..5] -join ',') -cne 'container,stop,--signal,SIGTERM,--timeout,-1' -or $ObservationSeconds -ne 90){throw 'UNSAFE_ROLLBACK_COMMAND'}
   $target=$script:state[$Arguments[6]];if(-not $target){throw 'UNKNOWN_ROLLBACK_ID'}
-  $script:stops+=,$target.Service;$target.Running=$false;$target.Status='exited';$target.ExitCode=0;$target.OOMKilled=$false
+  $script:stops+=,$target.Service;$target.Running=$false;$target.Status='exited';$target.ExitCode=0;$target.OOMKilled=$false;$target.Error=''
 }
 $plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($script:inventory | Where-Object Project -CEQ 'riverchat' | ForEach-Object Id);InvocationCreatedContainerIds=@($script:inventory | Where-Object Project -CEQ 'riverchat' | ForEach-Object Id);InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 Stop-RuntimeCreatedContainers $plan @('mongo','config','postgres')
@@ -773,7 +773,7 @@ test('new-install rollback refuses a stopped receipt if a container restarts bef
   run(`
 $script:inventoryCalls=0;$script:completed=0;$script:stops=0
 $id='a'*64
-$record=[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:01:00Z';Image='sha256:'+'a'*64;ImageRef='api:fixture';Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
+$record=[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:01:00Z';Image='sha256:'+'a'*64;ImageRef='api:fixture';Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Error='';Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
 $script:inventory=@($record);$script:state=@{$id=$record}
 function Get-RuntimeProjectContainers {
   $script:inventoryCalls++
@@ -790,7 +790,7 @@ function Invoke-CooperativeDockerCommand {
   param($Arguments,$ObservationSeconds)
   if($Arguments[1] -cne 'stop' -or $ObservationSeconds -ne 90){throw 'UNSAFE_ROLLBACK_COMMAND'}
   $script:stops++
-  $record.Running=$false;$record.Status='exited';$record.ExitCode=0;$record.OOMKilled=$false
+  $record.Running=$false;$record.Status='exited';$record.ExitCode=0;$record.OOMKilled=$false;$record.Error=''
 }
 $plan=[pscustomobject]@{Mode='new-install';PriorIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($id);InvocationCreatedContainerIds=@($id);InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 try{Stop-RuntimeCreatedContainers $plan @();throw 'RESTARTED_CONTAINER_RECEIPT_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'){throw}}
@@ -802,12 +802,13 @@ if(-not $record.Running -or $record.Status -cne 'running'){throw 'RESTART_INJECT
 for (const failure of [
   { name: 'nonzero exit code', exitCode: 1, oomKilled: false },
   { name: 'OOM kill', exitCode: 137, oomKilled: true },
+  { name: 'Docker Error state', exitCode: 0, oomKilled: false, error: 'daemon reported a container error' },
 ]) {
   test(`new-install rollback writes no completion receipt after ${failure.name}`, () => {
     run(`
 $script:completed=0;$script:stops=0
 $id='a'*64
-$record=[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:01:00Z';Image='sha256:'+'a'*64;ImageRef='api:fixture';Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
+$record=[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T00:01:00Z';Image='sha256:'+'a'*64;ImageRef='api:fixture';Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Error='';Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
 $script:inventory=@($record);$script:state=@{$id=$record}
 function Get-RuntimeProjectContainers { return $script:inventory }
 function Assert-RuntimeProjectContainers { param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet) return $Records }
@@ -820,11 +821,12 @@ function Invoke-CooperativeDockerCommand {
   param($Arguments,$ObservationSeconds)
   if($Arguments[1] -cne 'stop' -or $ObservationSeconds -ne 90){throw 'UNSAFE_ROLLBACK_COMMAND'}
   $script:stops++
-  $target=$script:state[$Arguments[6]];$target.Running=$false;$target.Status='exited';$target.ExitCode=${failure.exitCode};$target.OOMKilled=${failure.oomKilled ? '$true' : '$false'}
+  $target=$script:state[$Arguments[6]];$target.Running=$false;$target.Status='exited';$target.ExitCode=${failure.exitCode};$target.OOMKilled=${failure.oomKilled ? '$true' : '$false'};$target.Error='${failure.error ?? ''}'
 }
 $plan=[pscustomobject]@{Mode='new-install';PriorIds=@();ComposeBaselineIds=@();InvocationContainerIds=@($id);InvocationCreatedContainerIds=@($id);InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
 try{Stop-RuntimeCreatedContainers $plan @();throw 'FAILED_STOP_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_ROLLBACK_STOP_NOT_VERIFIED'){throw}}
 if($script:stops -ne 1 -or $script:completed -ne 0){throw 'FAILED_STOP_COMPLETION_RECEIPT_WRITTEN'}
+${failure.error ? `if($record.Error -cne '${failure.error}'){throw 'DOCKER_STATE_ERROR_NOT_PRESERVED'}` : ''}
 `);
   });
 }
@@ -1381,7 +1383,7 @@ $stopFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.Functio
 $script:composeArgs=@('compose','--project-name','riverchat','--project-directory',$runtimeRoot,'--file',$composeFile)
 $script:commands=@();$script:stops=@();$script:complete=0;$script:saves=0;$script:composeCalls=@()
 $script:state=@{}
-$script:stopExitCode=0;$script:stopOomKilled=$false
+$script:stopExitCode=0;$script:stopOomKilled=$false;$script:stopError=''
 $script:imageIds=@{}
 $script:composeConfig=[ordered]@{
   name='riverchat'
@@ -1410,7 +1412,7 @@ foreach($name in @('web','admin-panel','api','mongodb','leaf-postgres')) {
     'leaf-postgres' {@([pscustomobject]@{Type='volume';Name='preserved-postgres-data';Destination='/var/lib/postgresql/data';RW=$true})}
     default {@()}
   }
-  $script:state[$id]=[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T01:00:00Z';Image=$imageId;ImageRef=$script:composeConfig.services[$name].image;Mounts=@($mounts);Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Project='riverchat';Service=$name;WorkingDir=$runtimeRoot;ConfigFiles=$composeFile;Command=@('npm','run','backend');Entrypoint=@('docker-entrypoint.sh');Mode='cooperative'}
+  $script:state[$id]=[pscustomobject]@{Id=$id;Created='2026-10-15T00:00:00Z';StartedAt='2026-10-15T01:00:00Z';Image=$imageId;ImageRef=$script:composeConfig.services[$name].image;Mounts=@($mounts);Running=$true;Status='running';ExitCode=$null;OOMKilled=$false;Error='';Project='riverchat';Service=$name;WorkingDir=$runtimeRoot;ConfigFiles=$composeFile;Command=@('npm','run','backend');Entrypoint=@('docker-entrypoint.sh');Mode='cooperative'}
 }
 function New-CooperativeStopSession { return [ordered]@{root='unused';marker='unused';targets=@();commands=@();state='preflight'} }
 function Save-CooperativeStopSession { param($Session) $script:saves++ }
@@ -1442,7 +1444,7 @@ function Invoke-CooperativeDockerCommand {
     if(-not $target){throw 'UNKNOWN_ID'}
     $script:stops+=$target.Service
     if($script:pendingService -ceq $target.Service){throw 'RUNTIME_STOP_PENDING_REQUIRES_REVIEW'}
-    if($script:lieService -cne $target.Service){$target.Running=$false;$target.Status='exited';$target.ExitCode=$script:stopExitCode;$target.OOMKilled=$script:stopOomKilled}
+    if($script:lieService -cne $target.Service){$target.Running=$false;$target.Status='exited';$target.ExitCode=$script:stopExitCode;$target.OOMKilled=$script:stopOomKilled;$target.Error=$script:stopError}
     return $target.Id
   }
   throw 'UNEXPECTED_EXTERNAL_COMMAND'
@@ -1609,14 +1611,41 @@ if($script:complete -ne 0 -or $script:state[('c'*64)].OOMKilled -ne $true){throw
   );
 });
 
+test('cooperative stop rejects Docker State.Error even when exit code is zero', () => {
+  run(
+    cooperativeFixture +
+      `
+$script:stopError='daemon reported a container error'
+try{Stop-CooperativeNativeRuntime -Services @('api');throw 'DOCKER_STATE_ERROR_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_NOT_VERIFIED'){throw}}
+if($script:complete -ne 0 -or $script:state[('c'*64)].Error -cne $script:stopError){throw 'DOCKER_STATE_ERROR_REPORTED_VERIFIED'}
+`,
+  );
+});
+
+test('cooperative stop rejects missing or mistyped inspect exit-state fields', () => {
+  run(`
+$assertFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Assert-CooperativeStopCleanExit'},$false)
+. ([scriptblock]::Create($assertFunction.Extent.Text))
+$valid=[pscustomobject]@{Running=$false;Status='exited';ExitCode=[long]0;OOMKilled=$false;Error=''}
+Assert-CooperativeStopCleanExit $valid
+$invalid=@(
+  [pscustomobject]@{Running=$false;Status='exited';ExitCode=[long]0;OOMKilled=$false},
+  [pscustomobject]@{Running=$false;Status='exited';ExitCode='0';OOMKilled=$false;Error=''},
+  [pscustomobject]@{Running=$false;Status='exited';ExitCode=[long]0;OOMKilled='false';Error=''},
+  [pscustomobject]@{Running=$false;Status='exited';ExitCode=[long]0;OOMKilled=$false;Error=$null}
+)
+foreach($record in $invalid){try{Assert-CooperativeStopCleanExit $record;throw 'INVALID_EXIT_STATE_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_NOT_VERIFIED'){throw}}}
+`);
+});
+
 test('cooperative stop reads ExitCode and OOMKilled from Docker inspect output', () => {
   run(`
 $getFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-CooperativeStopRecords'},$false)
 . ([scriptblock]::Create($getFunction.Extent.Text))
 $script:format=''
-function Invoke-CooperativeDockerCommand { param($Arguments) $script:format=$Arguments[3];return '{"Id":"'+('a'*64)+'","ExitCode":137,"OOMKilled":true}' }
+function Invoke-CooperativeDockerCommand { param($Arguments) $script:format=$Arguments[3];return '{"Id":"'+('a'*64)+'","ExitCode":137,"OOMKilled":true,"Error":"daemon error"}' }
 $record=@(Get-CooperativeStopRecords @(('a'*64)))[0]
-if($record.ExitCode -ne 137 -or $record.OOMKilled -ne $true -or $script:format -notmatch '\.State\.ExitCode' -or $script:format -notmatch '\.State\.OOMKilled'){throw 'DOCKER_EXIT_EVIDENCE_NOT_READ'}
+if($record.ExitCode -ne 137 -or $record.OOMKilled -ne $true -or $record.Error -cne 'daemon error' -or $script:format -notmatch '\.State\.ExitCode' -or $script:format -notmatch '\.State\.OOMKilled' -or $script:format -notmatch '\.State\.Error'){throw 'DOCKER_EXIT_EVIDENCE_NOT_READ'}
 `);
 });
 
