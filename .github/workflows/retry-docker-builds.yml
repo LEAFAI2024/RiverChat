@@ -123,12 +123,12 @@ jobs:
             | jq -s '[.[].jobs[]? | select(.conclusion == "cancelled")] | length')
 
           if [ "$cancelled_jobs" -gt 0 ]; then
-            endpoint="rerun"
-            echo "Found ${cancelled_jobs} cancelled job(s); re-running the full workflow run."
-          else
-            endpoint="rerun-failed-jobs"
-            echo "Re-running failed jobs only."
+            echo "::error title=BUILD_RETRY_NEEDS_REVIEW::Found ${cancelled_jobs} cancelled job(s); original build remains unsuccessful. No automatic retry."
+            printf '%s\n' '## Build retry blocked: operator review required' 'The original build remains unsuccessful; cancelled jobs will not be restarted automatically.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
+          endpoint="rerun-failed-jobs"
+          echo "Re-running failed jobs only."
 
           echo "Retrying ${WORKFLOW_NAME} (run ${RUN_ID}, attempt ${RUN_ATTEMPT})."
           gh api \
