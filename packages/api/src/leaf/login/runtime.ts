@@ -182,6 +182,14 @@ export interface LeafRuntimeOptions
   whatsappCompanyLineAdmin?: WhatsAppCompanyLineAdminRuntimeOptions;
 }
 
+export function requiredLeafAccessSecret(env: Record<string, string | undefined>): string {
+  const secret = env.LEAF_ACCESS_MCP_KEY;
+  if (!secret || secret.trim() !== secret) {
+    throw new FoundationError('ACCESS_SECRET_UNAVAILABLE');
+  }
+  return secret;
+}
+
 export function createLeafRuntime(options: LeafRuntimeOptions): {
   router: Router;
   voiceAdminRouter: Router;
@@ -295,7 +303,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const foundation = new LeafFoundation({
     pool,
     accessClient: new AccessRightClient({
-      getSecret: () => required('LEAF_ACCESS_MCP_KEY'),
+      getSecret: () => requiredLeafAccessSecret(options.env),
       endpoint: options.env.LEAF_ACCESS_MCP_URL,
     }),
   });

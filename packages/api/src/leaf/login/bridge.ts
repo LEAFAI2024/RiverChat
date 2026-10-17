@@ -4,6 +4,7 @@ import type {
   AuthContext,
   RefreshReason,
   VerifiedIdentity,
+  MembershipVerifiedIdentity,
   IdentityFence,
 } from '../foundation/types';
 import { FoundationError, requireId } from '../foundation/types';
@@ -129,29 +130,7 @@ export class LeafLoginBridge {
 
   async login(email: string, password: string): Promise<BridgeLoginResult> {
     const authenticated = await this.options.loginClient.authenticate(email, password);
-    let issued: BridgeLoginResult | undefined;
-    try {
-      return await this.identityLease(authenticated.leafUserId, async (fence) => {
-        issued = await this.finishLogin(authenticated, fence);
-        return issued;
-      });
-    } catch (error) {
-      if (issued) {
-        try {
-          await this.logout({
-            tenantId: this.options.tenantId,
-            riverUserId: issued.riverUserId,
-            leafUserId: authenticated.leafUserId,
-            sessionId: issued.sessionId,
-          });
-        } catch (cleanupError) {
-          const failure = new FoundationError('LOGIN_COMPENSATION_FAILED');
-          Object.defineProperty(failure, 'cause', { value: [error, cleanupError] });
-          throw failure;
-        }
-      }
-      throw error;
-    }
+    return this.finishLogin(authenticated);
   }
 
   private async identityLease<T>(
@@ -245,21 +224,17 @@ export class LeafLoginBridge {
     connection.release();
   }
 
-  private async finishLogin(
-    authenticated: LeafLoginResult,
-    fence: IdentityFence,
-  ): Promise<BridgeLoginResult> {
-    const current = await this.options.loginClient.verify(
-      authenticated.sessionToken,
-      authenticated.leafUserId,
-    );
-    fence.assertActive();
+  private async finishLogin(authenticated: LeafLoginResult): Promise<BridgeLoginResult> {
     const identity: VerifiedIdentity = {
-      leafUserId: current.leafUserId,
-      email: current.email,
-      name: current.name,
-      ...(current.displayName === undefined ? {} : { displayName: current.displayName }),
-      memberships: current.memberships,
+      leafUserId: authenticated.leafUserId,
+      email: authenticated.email,
+      name: authenticated.name,
+      ...(authenticated.displayName === undefined
+        ? {}
+        : { displayName: authenticated.displayName }),
+      ...(authenticated.memberships === undefined
+        ? {}
+        : { memberships: authenticated.memberships }),
     };
     const verifiedName = sessionDisplayNameFromVerifiedProfile(
       identity.displayName ?? identity.name,
@@ -275,7 +250,6 @@ export class LeafLoginBridge {
     if (binding.rows.length !== 1) throw new FoundationError('LOGIN_BINDING_FAILED');
     const riverUserId = binding.rows[0].river_user_id;
     await this.options.provisionUser(riverUserId, identity);
-    fence.assertActive();
     const sessionId = randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + this.options.sessionTtlMs);
     const context: AuthContext = {
@@ -284,7 +258,7 @@ export class LeafLoginBridge {
       leafUserId: identity.leafUserId,
       sessionId,
     };
-    await this.options.foundation.bindSession(context, identity, expiresAt, fence);
+    await this.options.foundation.bindSession(context, identity, expiresAt);
     try {
       await this.options.pool.query(
         `INSERT INTO leaf_foundation.bridge_sessions
@@ -303,7 +277,6 @@ export class LeafLoginBridge {
       // Access Right refresh is a separate workspace operation. A verified login must
       // not wait for that remote service; scope checks still reject absent/stale rights.
       await this.context(riverUserId, sessionId);
-      fence.assertActive();
       return { riverUserId, sessionId, expiresAt };
     } catch (error) {
       const connection = await this.options.pool.connect();
@@ -438,7 +411,7 @@ export class LeafLoginBridge {
     if (credentials.sessionId !== context.sessionId)
       throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
     try {
-      const identity = await this.options.loginClient.verify(
+      const identity: MembershipVerifiedIdentity = await this.options.loginClient.verify(
         credentials.leafToken,
         context.leafUserId,
       );

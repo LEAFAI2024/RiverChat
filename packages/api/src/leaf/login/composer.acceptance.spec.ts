@@ -5,7 +5,7 @@ import express from 'express';
 import request from 'supertest';
 import cookieParser from 'cookie-parser';
 import type { LeafComposerTarget, LeafComposerState } from 'librechat-data-provider';
-import type { AuthContext, VerifiedIdentity } from '../foundation/types';
+import type { AuthContext, MembershipVerifiedIdentity } from '../foundation/types';
 import { accessFixture } from '../foundation/fixtures';
 import { LeafFoundation } from '../foundation/service';
 import { LeafConversationStore } from './conversations';
@@ -62,7 +62,7 @@ integration('personal composer persistence in dedicated real PostgreSQL', () => 
     text: 'Synthetic draft content',
     files: { fileIds: [], pendingPastes: {} },
   };
-  const identity = (id: string): VerifiedIdentity => ({
+  const identity = (id: string): MembershipVerifiedIdentity => ({
     leafUserId: id,
     name: '',
     email: 'composer-fixture@example.org',

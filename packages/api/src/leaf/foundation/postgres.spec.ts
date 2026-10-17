@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
-import type { AuthContext, VerifiedIdentity } from './types';
+import type { AuthContext, MembershipVerifiedIdentity, VerifiedIdentity } from './types';
 import { LeafFoundation, MAX_CACHE_AGE_MS, FRESH_AGE_MS, payloadHash } from './service';
 import { FoundationError } from './types';
 import { accessFixture } from './fixtures';
@@ -29,7 +29,7 @@ integration('durable PostgreSQL foundation', () => {
     leafUserId: '1',
     sessionId: randomUUID(),
   };
-  const identity: VerifiedIdentity = {
+  const identity: MembershipVerifiedIdentity = {
     leafUserId: '1',
     email: 'unit@example.test',
     name: '',
@@ -254,6 +254,46 @@ integration('durable PostgreSQL foundation', () => {
     expect((await replica.getSavedRoom(context))?.state).toBe('REVOKED');
     await expect(
       service.createScope(context, { type: 'single', groupIds: ['2'], permission }),
+    ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
+  });
+  test('profile-only session binding preserves previously verified memberships and snapshots', async () => {
+    const before = await service.listGroups(context);
+    const profileOnly: VerifiedIdentity = {
+      leafUserId: identity.leafUserId,
+      email: 'updated@example.test',
+      name: 'Updated profile name',
+    };
+
+    await service.bindSession(context, profileOnly, new Date('2027-01-01'));
+
+    expect(await service.listGroups(context)).toEqual(before);
+    const storedIdentity = await pool.query<{ email: string; name: string }>(
+      'SELECT email,name FROM leaf_foundation.identities WHERE tenant_id=$1 AND river_user_id=$2',
+      [tenant, context.riverUserId],
+    );
+    expect(storedIdentity.rows).toEqual([{ email: 'unit@example.test', name: '' }]);
+
+    const firstLogin: AuthContext = {
+      ...context,
+      riverUserId: 'profile-only-first-login',
+      leafUserId: '72',
+      sessionId: requestId(),
+    };
+    await service.bindSession(
+      firstLogin,
+      { ...profileOnly, leafUserId: firstLogin.leafUserId },
+      new Date('2027-01-01'),
+    );
+    expect(await service.listGroups(firstLogin)).toEqual([]);
+    const firstLoginIdentity = await pool.query<{ email: string; name: string }>(
+      'SELECT email,name FROM leaf_foundation.identities WHERE tenant_id=$1 AND river_user_id=$2',
+      [tenant, firstLogin.riverUserId],
+    );
+    expect(firstLoginIdentity.rows).toEqual([
+      { email: 'updated@example.test', name: 'Updated profile name' },
+    ]);
+    await expect(
+      service.createScope(firstLogin, { type: 'single', groupIds: ['1'], permission }),
     ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
   });
   test('role change requires a new snapshot rather than reusing cached rights', async () => {

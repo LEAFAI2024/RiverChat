@@ -43,6 +43,7 @@ import {
   asksAboutLeafWorkOrder,
   createLeafRuntime,
   formatVerifiedSessionPrincipal,
+  requiredLeafAccessSecret,
 } from './runtime';
 import type { NativeLeafUser } from './runtime';
 
@@ -83,6 +84,18 @@ describe('LEAF work follow-up detection', () => {
     expect(asksAboutLeafTask('How many work orders are assigned to me?')).toBe(false);
     expect(asksAboutLeafTask('Which subtasks are linked to this work order?')).toBe(true);
     expect(asksAboutLeafWork('Which subtasks are linked to this work order?')).toBe(true);
+  });
+});
+
+describe('Access Right secret handling', () => {
+  it.each([undefined, '', ' secret '])('classifies unavailable key %j as transient', (secret) => {
+    expect(() => requiredLeafAccessSecret({ LEAF_ACCESS_MCP_KEY: secret })).toThrow(
+      'ACCESS_SECRET_UNAVAILABLE',
+    );
+  });
+
+  it('returns the configured key without changing it', () => {
+    expect(requiredLeafAccessSecret({ LEAF_ACCESS_MCP_KEY: 'secret' })).toBe('secret');
   });
 });
 

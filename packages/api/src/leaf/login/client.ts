@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { VerifiedIdentity } from '../foundation/types';
+import type { MembershipVerifiedIdentity, VerifiedIdentity } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
 
 const identifier = z
@@ -115,11 +115,18 @@ export class LeafLoginClient {
     if (!result.success) {
       throw new FoundationError('INVALID_LOGIN_RESPONSE');
     }
-    const identity = await this.verify(result.data.session_token, result.data.id_user);
+    const identity: VerifiedIdentity = {
+      leafUserId: result.data.id_user,
+      email: result.data.user_email,
+      name: result.data.user_name,
+      ...(result.data.user_fullname.trim() || result.data.user_name.trim()
+        ? { displayName: result.data.user_fullname.trim() || result.data.user_name.trim() }
+        : {}),
+    };
     return { ...identity, sessionToken: result.data.session_token };
   }
 
-  async verify(sessionToken: string, expectedUserId: string): Promise<VerifiedIdentity> {
+  async verify(sessionToken: string, expectedUserId: string): Promise<MembershipVerifiedIdentity> {
     if (
       !sessionToken ||
       sessionToken.length > 4096 ||

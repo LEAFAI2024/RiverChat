@@ -21,13 +21,22 @@ export interface Membership {
   roles: string[];
 }
 
-/** Must originate from the trusted Login Bridge, never request-body identity fields. */
+/** Authenticated profile data from the trusted Login Bridge, never request-body identity fields. */
 export interface VerifiedIdentity {
   leafUserId: string;
   email: string;
   name: string;
   /** Human-facing name from the authenticated LEAF profile, when available. */
   displayName?: string;
+  /**
+   * Omitted when login authenticated the profile but did not refresh memberships.
+   * An empty array is authoritative only when returned by a verified membership read.
+   */
+  memberships?: Membership[];
+}
+
+/** Identity returned only after user/view and user/group both verify successfully. */
+export interface MembershipVerifiedIdentity extends VerifiedIdentity {
   memberships: Membership[];
 }
 

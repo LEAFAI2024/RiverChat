@@ -237,7 +237,11 @@ export class LeafFoundation {
     });
   }
 
-  /** Called only after LEAF authentication and membership retrieval succeed. No token is persisted. */
+  /**
+   * Bind an authenticated profile and session. If memberships are omitted, login did not
+   * refresh them and existing membership/snapshot state is preserved. An explicit empty
+   * membership list is authoritative and revokes all prior memberships.
+   */
   async bindSession(
     context: AuthContext,
     identity: VerifiedIdentity,
@@ -251,12 +255,12 @@ export class LeafFoundation {
       typeof identity.name !== 'string' ||
       !Number.isFinite(expiresAt.getTime()) ||
       expiresAt <= this.now() ||
-      !Array.isArray(identity.memberships)
+      (identity.memberships !== undefined && !Array.isArray(identity.memberships))
     ) {
       throw new FoundationError('INVALID_IDENTITY_BINDING');
     }
     const ids = new Set<string>();
-    for (const group of identity.memberships) {
+    for (const group of identity.memberships ?? []) {
       requireId(group.groupId);
       if (
         typeof group.name !== 'string' ||
@@ -269,32 +273,53 @@ export class LeafFoundation {
       ids.add(group.groupId);
     }
     await this.transaction(async (connection) => {
-      await this.lock(connection, context);
+      const membershipsVerified = identity.memberships !== undefined;
+      if (membershipsVerified) await this.lock(connection, context);
       await this.assertFence(connection, context, fence);
-      const existing = await connection.query<{ leaf_user_id: string }>(
-        'SELECT leaf_user_id FROM leaf_foundation.identities WHERE tenant_id=$1 AND river_user_id=$2',
-        this.owner(context),
-      );
-      if (existing.rows.length && existing.rows[0].leaf_user_id !== context.leafUserId) {
-        throw new FoundationError('IDENTITY_REBIND_FORBIDDEN');
+      if (membershipsVerified) {
+        const identityResult = await connection.query<{ leaf_user_id: string }>(
+          `INSERT INTO leaf_foundation.identities AS current_identity
+          (tenant_id,river_user_id,leaf_user_id,email,name,verified_at) VALUES ($1,$2,$3,$4,$5,$6)
+          ON CONFLICT (tenant_id,river_user_id) DO UPDATE
+          SET email=EXCLUDED.email,name=EXCLUDED.name,verified_at=EXCLUDED.verified_at
+          WHERE current_identity.leaf_user_id=EXCLUDED.leaf_user_id
+          RETURNING current_identity.leaf_user_id`,
+          [...this.owner(context), context.leafUserId, identity.email, identity.name, this.now()],
+        );
+        if (identityResult.rows.length !== 1)
+          throw new FoundationError('IDENTITY_REBIND_FORBIDDEN');
+      } else {
+        const inserted = await connection.query<{ leaf_user_id: string }>(
+          `INSERT INTO leaf_foundation.identities
+          (tenant_id,river_user_id,leaf_user_id,email,name,verified_at) VALUES ($1,$2,$3,$4,$5,$6)
+          ON CONFLICT (tenant_id,river_user_id) DO NOTHING
+          RETURNING leaf_user_id`,
+          [...this.owner(context), context.leafUserId, identity.email, identity.name, this.now()],
+        );
+        const current =
+          inserted.rows[0] ??
+          (
+            await connection.query<{ leaf_user_id: string }>(
+              'SELECT leaf_user_id FROM leaf_foundation.identities WHERE tenant_id=$1 AND river_user_id=$2',
+              this.owner(context),
+            )
+          ).rows[0];
+        if (!current || current.leaf_user_id !== context.leafUserId)
+          throw new FoundationError('IDENTITY_REBIND_FORBIDDEN');
       }
-      await connection.query(
-        `INSERT INTO leaf_foundation.identities
-        (tenant_id,river_user_id,leaf_user_id,email,name,verified_at) VALUES ($1,$2,$3,$4,$5,$6)
-        ON CONFLICT (tenant_id,river_user_id) DO UPDATE SET email=EXCLUDED.email,name=EXCLUDED.name,verified_at=EXCLUDED.verified_at`,
-        [...this.owner(context), context.leafUserId, identity.email, identity.name, this.now()],
-      );
-      await connection.query(
-        `UPDATE leaf_foundation.memberships SET revoked_at=$3
-        WHERE tenant_id=$1 AND river_user_id=$2 AND NOT (group_id=ANY($4::text[]))`,
-        [...this.owner(context), this.now(), [...ids]],
-      );
-      await connection.query(
-        `UPDATE leaf_foundation.snapshots SET status='revoked',payload=NULL,payload_hash=NULL,version=NULL,captured_at=NULL,last_error='MEMBERSHIP_REVOKED'
-        WHERE tenant_id=$1 AND river_user_id=$2 AND NOT (group_id=ANY($3::text[]))`,
-        [...this.owner(context), [...ids]],
-      );
-      for (const group of identity.memberships) {
+      if (membershipsVerified) {
+        await connection.query(
+          `UPDATE leaf_foundation.memberships SET revoked_at=$3
+          WHERE tenant_id=$1 AND river_user_id=$2 AND NOT (group_id=ANY($4::text[]))`,
+          [...this.owner(context), this.now(), [...ids]],
+        );
+        await connection.query(
+          `UPDATE leaf_foundation.snapshots SET status='revoked',payload=NULL,payload_hash=NULL,version=NULL,captured_at=NULL,last_error='MEMBERSHIP_REVOKED'
+          WHERE tenant_id=$1 AND river_user_id=$2 AND NOT (group_id=ANY($3::text[]))`,
+          [...this.owner(context), [...ids]],
+        );
+      }
+      for (const group of identity.memberships ?? []) {
         const previous = await connection.query<{ roles: string[]; revoked_at: Date | null }>(
           'SELECT roles,revoked_at FROM leaf_foundation.memberships WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3',
           [...this.owner(context), group.groupId],

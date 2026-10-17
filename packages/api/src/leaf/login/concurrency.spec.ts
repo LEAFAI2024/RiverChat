@@ -64,6 +64,7 @@ class Harness {
   readonly connectionErrors: Error[] = [];
   readonly sourceErrors: Error[] = [];
   readonly releases: Array<() => Promise<void>> = [];
+  readonly accessPauses = new Map<string, Gate>();
   readonly groupPauses = new Map<string, Gate>();
   readonly provisionPauses = new Map<string, Gate>();
   readonly provisioned: Array<{
@@ -188,6 +189,12 @@ class Harness {
         params: { arguments: { user_id: string; group_id: string } };
       };
       this.accessReads += 1;
+      const groupId = rpc.params.arguments.group_id;
+      const gate = this.accessPauses.get(groupId);
+      if (gate) {
+        this.accessPauses.delete(groupId);
+        await gate.pause();
+      }
       response.end(
         JSON.stringify({
           jsonrpc: '2.0',
@@ -333,7 +340,7 @@ integration('synthetic identity leases across real PG replicas and loopback HTTP
       throw new Error('OWNED_SERVER_OR_POOL_NOT_CLOSED');
   });
 
-  it('delayed old verify serializes before a second login removes memberships, never restoring final rights', async () => {
+  it('login completes while an Access Right refresh holds the foundation transaction lock', async () => {
     const h = harness;
     const initial = await h.a.bridge.login(
       'synthetic-concurrency@example.org',
@@ -349,56 +356,72 @@ integration('synthetic identity leases across real PG replicas and loopback HTTP
       }),
     ).resolves.toMatchObject({ groupIds: [syntheticGroupId] });
     const gate = h.gate();
-    h.groupPauses.set('synthetic-token-1', gate);
+    h.accessPauses.set(syntheticGroupId, gate);
     const oldRefresh = h.track(h.a.bridge.refresh(oldContext, 'manual', randomUUID()));
-    await bounded(gate.entered, 'old verify entered');
+    await bounded(gate.entered, 'Access Right request entered');
     await h.observeLock(h.a, true);
     h.membershipsPresent = false;
-    const newLogin = h.track(
+    const reads = { identity: h.identityReads, access: h.accessReads };
+    const newLogin = await bounded(
       h.b.bridge.login('synthetic-concurrency@example.org', 'synthetic-password'),
+      'login while an Access Right refresh holds the foundation transaction lock',
     );
-    await h.observeLock(h.b, false);
+    expect(h.identityReads).toBe(reads.identity);
+    expect(h.accessReads).toBe(reads.access);
     gate.release();
-    const [old, current] = await bounded(Promise.all([oldRefresh, newLogin]), 'serialized logins');
+    const old = await bounded(oldRefresh, 'membership refresh completion');
     expect(old.ok).toBe(true);
     if (!old.ok) throw old.error;
     expect(old.value.success).toBe(true);
-    expect(current.ok).toBe(true);
-    if (!current.ok) throw current.error;
-    expect(current.value.riverUserId).toBe(initial.riverUserId);
-    const newContext = await h.b.bridge.context(current.value.riverUserId, current.value.sessionId);
+    expect(newLogin.riverUserId).toBe(initial.riverUserId);
+    const newContext = await h.b.bridge.context(newLogin.riverUserId, newLogin.sessionId);
+    await expect(
+      h.b.foundation.createScope(newContext, {
+        type: 'single',
+        groupIds: [syntheticGroupId],
+        permission: { moduleCode: 'MODULE__PMS', capability: 'read' },
+      }),
+    ).resolves.toMatchObject({ groupIds: [syntheticGroupId] });
+    await expect(
+      h.a.foundation.createScope(oldContext, {
+        type: 'single',
+        groupIds: [syntheticGroupId],
+        permission: { moduleCode: 'MODULE__PMS', capability: 'read' },
+      }),
+    ).resolves.toMatchObject({ groupIds: [syntheticGroupId] });
+    expect(await h.b.bridge.refresh(newContext, 'manual', randomUUID())).toMatchObject({
+      success: true,
+      groups: [],
+    });
     await expect(h.assertRevokedRights(oldContext)).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     await expect(h.assertRevokedRights(newContext)).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     expect(h.sourceErrors).toEqual([]);
     expect(h.connectionErrors).toEqual([]);
   }, 30000);
 
-  it('stale authenticate verify completing after newer login cannot reintroduce removed memberships', async () => {
+  it('login does not call profile or membership endpoints and leaves group revocation to refresh', async () => {
     const h = harness;
     const initial = await h.a.bridge.login(
       'synthetic-concurrency@example.org',
       'synthetic-password',
     );
-    const gate = h.gate();
-    h.groupPauses.set('synthetic-token-2', gate);
-    const delayed = h.track(
-      h.a.bridge.login('synthetic-concurrency@example.org', 'synthetic-password'),
-    );
-    await bounded(gate.entered, 'pre-lease stale verify');
+    const initialContext = await h.a.bridge.context(initial.riverUserId, initial.sessionId);
+    await h.a.bridge.refresh(initialContext, 'login', randomUUID());
     h.membershipsPresent = false;
+    const reads = { identity: h.identityReads, access: h.accessReads };
     const newer = await h.b.bridge.login('synthetic-concurrency@example.org', 'synthetic-password');
     const newerContext = await h.b.bridge.context(newer.riverUserId, newer.sessionId);
-    await expect(h.assertRevokedRights(newerContext)).rejects.toThrow('GROUP_NOT_AUTHORIZED');
-    const reads = h.accessReads;
-    gate.release();
-    const old = await bounded(delayed, 'old login fresh verify under lease');
-    expect(old.ok).toBe(true);
-    if (!old.ok) throw old.error;
-    expect(old.value.riverUserId).toBe(initial.riverUserId);
-    expect(h.accessReads).toBe(reads);
+    expect(newer.riverUserId).toBe(initial.riverUserId);
+    expect(h.identityReads).toBe(reads.identity);
+    expect(h.accessReads).toBe(reads.access);
     await expect(
-      h.assertRevokedRights(await h.a.bridge.context(old.value.riverUserId, old.value.sessionId)),
-    ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
+      h.b.foundation.createScope(newerContext, {
+        type: 'single',
+        groupIds: [syntheticGroupId],
+        permission: { moduleCode: 'MODULE__PMS', capability: 'read' },
+      }),
+    ).resolves.toMatchObject({ groupIds: [syntheticGroupId] });
+    await h.b.bridge.refresh(newerContext, 'manual', randomUUID());
     await expect(h.assertRevokedRights(newerContext)).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     expect(h.sourceErrors).toEqual([]);
     expect(h.connectionErrors).toEqual([]);
@@ -437,13 +460,14 @@ integration('synthetic identity leases across real PG replicas and loopback HTTP
     expect(h.connectionErrors).toEqual([]);
   }, 30000);
 
-  it('lost lease cannot overwrite newer revocation or publish an active stale login session', async () => {
+  it('delayed login after membership revocation cannot restore group access', async () => {
     const h = harness;
     const initial = await h.a.bridge.login(
       'synthetic-concurrency@example.org',
       'synthetic-password',
     );
     const initialContext = await h.a.bridge.context(initial.riverUserId, initial.sessionId);
+    await h.a.bridge.refresh(initialContext, 'login', randomUUID());
     await expect(
       h.a.foundation.createScope(initialContext, {
         type: 'single',
@@ -462,30 +486,25 @@ integration('synthetic identity leases across real PG replicas and loopback HTTP
       riverUserId: initial.riverUserId,
       identity: {
         leafUserId: syntheticUserId,
-        memberships: [{ groupId: syntheticGroupId, roles: ['ROLE_COMMUNITY_MANAGER'] }],
       },
     });
-    const pid = await h.observeLock(h.a, true);
-    const killed = await h.observer.query<{ terminated: boolean }>(
-      `SELECT pg_terminate_backend(pid) AS terminated FROM pg_stat_activity
-      WHERE pid=$1 AND application_name=$2 AND datname='leaf_foundation_test'`,
-      [pid, h.a.applicationName],
-    );
-    expect(killed.rows).toEqual([{ terminated: true }]);
+    expect(h.provisioned[h.provisioned.length - 1].identity.memberships).toBeUndefined();
     h.membershipsPresent = false;
     const newer = await bounded(
       h.b.bridge.login('synthetic-concurrency@example.org', 'synthetic-password'),
-      'newer empty membership login completes before old provision gate releases',
+      'new login completes before the delayed provision operation releases',
     );
     expect(newer.riverUserId).toBe(initial.riverUserId);
     const newerContext = await h.b.bridge.context(newer.riverUserId, newer.sessionId);
+    await h.b.bridge.refresh(newerContext, 'manual', randomUUID());
     await expect(h.assertRevokedRights(newerContext)).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     const accessReadsBeforeRelease = h.accessReads;
     gate.release();
-    const old = await bounded(stale, 'old writer rejected after newer revocation');
-    expect(old.ok).toBe(false);
-    if (old.ok) throw new Error('LOST_LEASE_STALE_LOGIN_UNEXPECTEDLY_SUCCEEDED');
-    expect(old.error).toBeInstanceOf(Error);
+    const old = await bounded(stale, 'delayed login completion after membership revocation');
+    expect(old.ok).toBe(true);
+    if (!old.ok) throw old.error;
+    const staleContext = await h.a.bridge.context(old.value.riverUserId, old.value.sessionId);
+    await expect(h.assertRevokedRights(staleContext)).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     await expect(h.assertRevokedRights(newerContext)).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     await expect(h.assertRevokedRights(initialContext)).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     expect(h.accessReads).toBe(accessReadsBeforeRelease);
@@ -497,7 +516,11 @@ integration('synthetic identity leases across real PG replicas and loopback HTTP
       WHERE tenant_id=$1 AND river_user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp()`,
       [h.tenantId, initial.riverUserId],
     );
-    const expectedHashes = [hash(initial.sessionId), hash(newer.sessionId)].sort();
+    const expectedHashes = [
+      hash(initial.sessionId),
+      hash(newer.sessionId),
+      hash(old.value.sessionId),
+    ].sort();
     expect(
       active.rows
         .filter((row) => row.source === 'bridge')
@@ -510,7 +533,7 @@ integration('synthetic identity leases across real PG replicas and loopback HTTP
         .map((row) => row.session_hash)
         .sort(),
     ).toEqual(expectedHashes);
-    expect(h.connectionErrors.length).toBeGreaterThan(0);
+    expect(h.connectionErrors).toEqual([]);
     expect(h.sourceErrors).toEqual([]);
   }, 30000);
 

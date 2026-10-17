@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
-import type { AuthContext, VerifiedIdentity } from '../foundation/types';
+import type { AuthContext, MembershipVerifiedIdentity } from '../foundation/types';
 import { LeafFoundation } from '../foundation/service';
 import { accessFixture } from '../foundation/fixtures';
 import { LeafConversationStore } from './conversations';
@@ -21,7 +21,7 @@ integration('conversation-bound Group scope in real PostgreSQL', () => {
     leafUserId: '51',
     sessionId: randomUUID(),
   };
-  const identity: VerifiedIdentity = {
+  const identity: MembershipVerifiedIdentity = {
     leafUserId: '51',
     email: 'convo@example.org',
     name: '',

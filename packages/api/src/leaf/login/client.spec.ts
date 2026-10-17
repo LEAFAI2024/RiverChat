@@ -15,12 +15,18 @@ describe('LEAF login contract over real HTTP', () => {
   let profile: object;
   let loginResponse: object;
   let membership: object;
+  let unavailablePaths: Set<string>;
   let requests: Array<{ path: string; fields: URLSearchParams }>;
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk.toString();
     requests.push({ path: request.url!, fields: new URLSearchParams(body) });
     response.setHeader('Content-Type', 'application/json');
+    if (unavailablePaths.has(request.url!)) {
+      response.statusCode = 503;
+      response.end(JSON.stringify({ status_code: 0 }));
+      return;
+    }
     const responses: { [path: string]: object } = {
       '/api/user/login': loginResponse,
       '/api/user/view': profile,
@@ -45,20 +51,24 @@ describe('LEAF login contract over real HTTP', () => {
   });
   beforeEach(() => {
     requests = [];
+    unavailablePaths = new Set();
     profile = sourceUser;
     loginResponse = { ...sourceUser, session_token: 'opaque-test-session' };
     membership = { status_code: 1, group: [{ id_group: 3, group_name: 'Test group' }] };
   });
 
-  it('validates the session identity and uses role codes, not role names', async () => {
+  it('authenticates from the login response and verifies group roles separately', async () => {
     const result = await client.authenticate('a@example.org', ' spaces&+password ');
     expect(result).toEqual({
       leafUserId: '17',
       email: 'a@example.org',
       name: '',
       sessionToken: 'opaque-test-session',
-      memberships: [{ groupId: '3', name: 'Test group', roles: ['ROLE_COMMUNITY_MANAGER'] }],
     });
+    const verified = await client.verify(result.sessionToken, result.leafUserId);
+    expect(verified.memberships).toEqual([
+      { groupId: '3', name: 'Test group', roles: ['ROLE_COMMUNITY_MANAGER'] },
+    ]);
     expect(requests[0].fields.get('user_password')).toBe(' spaces&+password ');
     expect(
       requests.every((request) => request.fields.get('app_secret') === 'test-app-secret'),
@@ -71,7 +81,11 @@ describe('LEAF login contract over real HTTP', () => {
   });
 
   it('uses the verified full name when the account name is blank', async () => {
-    profile = { ...sourceUser, user_fullname: '  Alice Example  ' };
+    loginResponse = {
+      ...sourceUser,
+      user_fullname: '  Alice Example  ',
+      session_token: 'opaque-test-session',
+    };
     const result = await client.authenticate('a@example.org', 'password');
     expect(result.leafUserId).toBe('17');
     expect(result.name).toBe('');
@@ -79,14 +93,24 @@ describe('LEAF login contract over real HTTP', () => {
   });
 
   it('prefers the verified full name over the account name for display', async () => {
-    profile = { ...sourceUser, user_name: 'alice17', user_fullname: 'Alice Example' };
+    loginResponse = {
+      ...sourceUser,
+      user_name: 'alice17',
+      user_fullname: 'Alice Example',
+      session_token: 'opaque-test-session',
+    };
     const result = await client.authenticate('a@example.org', 'password');
     expect(result.name).toBe('alice17');
     expect(result.displayName).toBe('Alice Example');
   });
 
   it('falls back to the verified account name when the full name is blank', async () => {
-    profile = { ...sourceUser, user_name: 'Alice', user_fullname: '  ' };
+    loginResponse = {
+      ...sourceUser,
+      user_name: 'Alice',
+      user_fullname: '  ',
+      session_token: 'opaque-test-session',
+    };
     const result = await client.authenticate('a@example.org', 'password');
     expect(result.displayName).toBe('Alice');
   });
@@ -94,7 +118,37 @@ describe('LEAF login contract over real HTTP', () => {
   it('accepts a source-confirmed account with no groups and no roles', async () => {
     profile = { ...sourceUser, user_role_codes: [] };
     membership = { status_code: '1', group: [] };
-    expect((await client.authenticate('a@example.org', 'password')).memberships).toEqual([]);
+    expect((await client.verify('opaque-test-session', '17')).memberships).toEqual([]);
+  });
+
+  it('authenticates when profile and membership endpoints are unavailable, while verify remains fail-closed', async () => {
+    unavailablePaths = new Set(['/api/user/view', '/api/user/group']);
+    loginResponse = {
+      ...sourceUser,
+      id_user: '27',
+      user_email: 'trusted@example.org',
+      user_name: 'trusted-login-name',
+      user_fullname: 'Trusted Login User',
+      session_token: 'opaque-login-session',
+    };
+
+    const authenticated = await client.authenticate('a@example.org', 'password');
+
+    expect(authenticated).toMatchObject({
+      leafUserId: '27',
+      email: 'trusted@example.org',
+      name: 'trusted-login-name',
+      displayName: 'Trusted Login User',
+      sessionToken: 'opaque-login-session',
+    });
+    expect(requests.map(({ path }) => path)).toEqual(['/api/user/login']);
+
+    await expect(
+      client.verify(authenticated.sessionToken, authenticated.leafUserId),
+    ).rejects.toMatchObject({ code: 'LOGIN_HTTP_FAILED' });
+    expect(requests.map(({ path }) => path)).toEqual(
+      expect.arrayContaining(['/api/user/login', '/api/user/view', '/api/user/group']),
+    );
   });
 
   it('accepts synthetic valid identity and five memberships while exact empty source code confers no role', async () => {
@@ -115,7 +169,7 @@ describe('LEAF login contract over real HTTP', () => {
         group_name: `Synthetic Group ${id_group}`,
       })),
     };
-    const result = await client.authenticate('a@example.org', 'password');
+    const result = await client.verify('opaque-test-session', '17');
     expect(result.leafUserId).toBe('17');
     expect(result.memberships).toEqual([
       { groupId: '114', name: 'Synthetic Group 114', roles: ['nonempty'] },
@@ -144,7 +198,7 @@ describe('LEAF login contract over real HTTP', () => {
           { id_group: 114, group_name: 'Synthetic other group' },
         ],
       };
-      expect((await client.authenticate('a@example.org', 'password')).memberships).toEqual([
+      expect((await client.verify('opaque-test-session', '17')).memberships).toEqual([
         { groupId: '3', name: 'Test group', roles: [] },
         { groupId: '114', name: 'Synthetic other group', roles: ['nonempty'] },
       ]);
@@ -155,7 +209,7 @@ describe('LEAF login contract over real HTTP', () => {
     'rejects whitespace role code without trimming or creating an alias: %j',
     async (code) => {
       profile = { ...sourceUser, user_role_codes: { '3': [code] } };
-      await expect(client.authenticate('a@example.org', 'password')).rejects.toMatchObject({
+      await expect(client.verify('opaque-test-session', '17')).rejects.toMatchObject({
         code: 'INVALID_LOGIN_RESPONSE',
       });
     },
@@ -174,7 +228,7 @@ describe('LEAF login contract over real HTTP', () => {
     'rejects malformed role types for the whole identity, never filtering them: %j',
     async (codes) => {
       profile = { ...sourceUser, user_role_codes: codes };
-      await expect(client.authenticate('a@example.org', 'password')).rejects.toMatchObject({
+      await expect(client.verify('opaque-test-session', '17')).rejects.toMatchObject({
         code: 'INVALID_LOGIN_RESPONSE',
       });
     },
@@ -183,21 +237,21 @@ describe('LEAF login contract over real HTTP', () => {
   it('group authorization denial still rejects identity even when source role code is explicitly empty', async () => {
     profile = { ...sourceUser, user_role_codes: { '3': [''] } };
     membership = { status_code: 0, group: [] };
-    await expect(client.authenticate('a@example.org', 'password')).rejects.toMatchObject({
+    await expect(client.verify('opaque-test-session', '17')).rejects.toMatchObject({
       code: 'LEAF_AUTHORIZATION_FAILED',
     });
   });
 
-  it('does not identify a user by email when session user ID differs', async () => {
+  it('verify rejects a profile whose user ID differs from the authenticated login ID', async () => {
     profile = { ...sourceUser, id_user: '18' };
-    await expect(client.authenticate('a@example.org', 'password')).rejects.toMatchObject({
+    await expect(client.verify('opaque-test-session', '17')).rejects.toMatchObject({
       code: 'LOGIN_IDENTITY_MISMATCH',
     });
   });
 
   it('rejects missing role-code source rather than interpreting display role names', async () => {
     profile = { ...sourceUser, user_role_codes: undefined, user_roles: { '3': ['Manager'] } };
-    await expect(client.authenticate('a@example.org', 'password')).rejects.toMatchObject({
+    await expect(client.verify('opaque-test-session', '17')).rejects.toMatchObject({
       code: 'INVALID_LOGIN_RESPONSE',
     });
   });
@@ -210,7 +264,7 @@ describe('LEAF login contract over real HTTP', () => {
         { id_group: '3', group_name: 'Two' },
       ],
     };
-    await expect(client.authenticate('a@example.org', 'password')).rejects.toMatchObject({
+    await expect(client.verify('opaque-test-session', '17')).rejects.toMatchObject({
       code: 'AMBIGUOUS_LOGIN_MEMBERSHIP',
     });
   });
