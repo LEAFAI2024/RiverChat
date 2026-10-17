@@ -724,16 +724,12 @@ function run(plan, dependencies = {}) {
     rollback_errors: [],
   };
   let journalHandle;
-  let createdBackup = false;
-  let createdStage = false;
   try {
     journalHandle = fs.openSync(journalPath, 'wx', 0o600);
     persistJournal(journalHandle, journal);
     createDirectories(backupsRoot, journal, journalHandle, undefined, inspectReparse);
     createJournaledDirectory(backupRoot, journal, journalHandle, undefined, inspectReparse);
-    createdBackup = true;
     createJournaledDirectory(stageRoot, journal, journalHandle, undefined, inspectReparse);
-    createdStage = true;
     createJournaledDirectory(
       path.join(stageRoot, 'accounts'),
       journal,
@@ -839,9 +835,8 @@ function run(plan, dependencies = {}) {
     if (digest(output) !== manifestHash) throw Error('RELOCATION_MANIFEST_VERIFICATION_FAILED');
     journal.status = 'published';
     persistJournal(journalHandle, journal);
-    if (createdStage) {
+    if (journal.created_transaction_directories.includes(stageRoot)) {
       removeOwnedDirectory(stageRoot, inspectReparse);
-      createdStage = false;
     }
     for (const destination of [whatsappTarget, uploadTarget])
       regularTree(destination, { inspectReparse });
@@ -870,9 +865,15 @@ function run(plan, dependencies = {}) {
         throw Error('RELOCATION_ROLLBACK_FAILED');
       }
       try {
-        if (createdStage && pathExists(stageRoot)) removeOwnedDirectory(stageRoot, inspectReparse);
-        if (createdBackup && pathExists(backupRoot))
+        if (journal.created_transaction_directories.includes(stageRoot) && pathExists(stageRoot)) {
+          removeOwnedDirectory(stageRoot, inspectReparse);
+        }
+        if (
+          journal.created_transaction_directories.includes(backupRoot) &&
+          pathExists(backupRoot)
+        ) {
           removeOwnedDirectory(backupRoot, inspectReparse);
+        }
         for (const directory of [...journal.created_transaction_directories].reverse()) {
           if (directory === stageRoot || directory === backupRoot) continue;
           if (pathExists(directory) && fs.readdirSync(directory).length === 0)

@@ -380,6 +380,29 @@ test('failed second atomic publication rolls back only this run and permits a cl
   assert.deepEqual(fs.readFileSync(path.join(fixture.accountSource, 'wacli.db')), originalDatabase);
 });
 
+test('journal failure after creating a transaction directory removes only that run directory', (t) => {
+  const root = tempRoot(t, 'riverchat-journal-create-failure-');
+  const fixture = makePlan(root);
+  const backupRoot = path.join(
+    fixture.privateRoot,
+    'backups',
+    `whatsapp-relocation-${fixture.transactionId}`,
+  );
+  const writeSync = fs.writeSync;
+  let writes = 0;
+  fs.writeSync = (...args) => {
+    writes += 1;
+    if (writes === 5) throw Error('simulated journal write failure');
+    return writeSync(...args);
+  };
+  try {
+    assert.throws(() => run(fixture.plan, runDependencies(fixture)), /OPERATION_FAILED/);
+  } finally {
+    fs.writeSync = writeSync;
+  }
+  assert.equal(fs.existsSync(backupRoot), false);
+});
+
 test('existing publication roots are refused without overwriting', (t) => {
   const root = tempRoot(t, 'riverchat-no-overwrite-');
   const fixture = makePlan(root);

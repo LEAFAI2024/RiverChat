@@ -587,14 +587,25 @@ export function createUserMethods(
     const User = mongoose.models.User;
     const staleBefore = new Date(recoveredAt.getTime() - USER_DELETION_FENCE_STALE_MS);
     const result = await User.updateOne(
-      { _id: userId, agentTriggerDeletionStartedAt: { $lte: staleBefore } },
+      {
+        _id: userId,
+        role: { $ne: SystemRoles.ADMIN },
+        agentTriggerDeletionStartedAt: { $lte: staleBefore },
+      },
       { $set: { agentTriggerDeletionStartedAt: recoveredAt } },
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId, true);
       return 'acquired';
     }
-    return (await User.exists({ _id: userId })) == null ? 'missing' : 'in_progress';
+    const currentUser = await User.findById(userId).select('role').lean<{ role?: string }>();
+    if (currentUser == null) {
+      return 'missing';
+    }
+    if (currentUser.role === SystemRoles.ADMIN) {
+      throw new AdminUserDeletionBlockedError(userId);
+    }
+    return 'in_progress';
   }
 
   /** Releases only the account-deletion attempt that owns this exact fence. */

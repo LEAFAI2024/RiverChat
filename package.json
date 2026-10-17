@@ -96,6 +96,7 @@
     "test:packages:data-provider": "cd packages/data-provider && npm run test:ci",
     "test:packages:data-schemas": "cd packages/data-schemas && npm run test:ci",
     "test:config": "jest --config config/jest.config.js",
+    "test:config:native": "node --test --test-concurrency=1 config/maintenance.test.cjs",
     "test:runtime:contracts": "node --test config/unified-runtime.spec.cjs infrastructure/runtime/compose.test.cjs infrastructure/runtime/pair.test.cjs infrastructure/runtime/preflight.test.cjs",
     "test:runtime:windows": "node --test --test-concurrency=1 scripts/initialize-runtime-storage.test.cjs scripts/prepare-native-runtime.test.cjs scripts/prepare-runtime-release.test.cjs scripts/start-native-runtime.test.cjs scripts/update-runtime-image.test.cjs",
     "test:all": "npm run test:client && npm run test:api && npm run test:packages:api && npm run test:packages:data-provider && npm run test:packages:data-schemas",

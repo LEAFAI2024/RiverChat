@@ -251,6 +251,62 @@ test('tool has no process/runtime import, SQLite open or filesystem mutation pat
   assert.match(text, /constants\.O_RDONLY \| constants\.O_NOFOLLOW/);
   assert.match(text, /WINDOWS_ACL_OWNERSHIP_UNVERIFIED/);
   assert.match(text, /default_transaction_read_only=on/);
-  assert.match(text, /finally\s*\{\s*await client\.end\(\);/);
-  assert.match(text, /if \(connectionFailed\) throw new PreflightError\('PG_CONNECTION_FAILED'\)/);
+  assert.match(text, /finishPostgresClient\(\s*client,/);
+});
+
+test('PostgreSQL failures remain fail-closed without masking operation or close errors', async () => {
+  const operationError = new Error('query failed');
+  const operationClient = { end: async () => {} };
+  await assert.rejects(
+    preflight.finishPostgresClient(
+      operationClient,
+      async () => {
+        throw operationError;
+      },
+      () => true,
+    ),
+    (error) => error.code === 'PG_CONNECTION_FAILED' && error.cause === operationError,
+  );
+
+  const closeError = new Error('client close failed');
+  await assert.rejects(
+    preflight.finishPostgresClient(
+      {
+        end: async () => {
+          throw closeError;
+        },
+      },
+      async () => 'report',
+      () => false,
+    ),
+    (error) => error === closeError,
+  );
+
+  await assert.rejects(
+    preflight.finishPostgresClient(
+      {
+        end: async () => {
+          throw closeError;
+        },
+      },
+      async () => {
+        throw operationError;
+      },
+      () => false,
+    ),
+    (error) =>
+      error instanceof AggregateError &&
+      error.errors.length === 2 &&
+      error.errors[0] === operationError &&
+      error.errors[1] === closeError,
+  );
+
+  assert.equal(
+    await preflight.finishPostgresClient(
+      { end: async () => {} },
+      async () => 'report',
+      () => false,
+    ),
+    'report',
+  );
 });

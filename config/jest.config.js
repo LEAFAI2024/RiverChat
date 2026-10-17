@@ -13,6 +13,7 @@ const resolvedMapper = Object.fromEntries(
 module.exports = {
   ...apiConfig,
   roots: ['<rootDir>'],
+  testMatch: ['<rootDir>/**/*.spec.js'],
   setupFiles: apiConfig.setupFiles.map((f) => path.resolve(apiDir, f)),
   moduleNameMapper: resolvedMapper,
 };

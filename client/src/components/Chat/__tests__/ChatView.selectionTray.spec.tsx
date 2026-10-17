@@ -289,6 +289,10 @@ test('keeps the message pane and composer in shrink-safe responsive layout conta
       element.classList.contains('min-w-0'),
   );
 
+  if (!chatRoot || !chatPane || !contentRow || !composer || !composerFrame) {
+    throw new Error('Expected the chat layout and composer elements to render.');
+  }
+
   expect(chatRoot).toHaveClass('min-h-0', 'min-w-0', 'flex-col');
   expect(chatPane).toHaveClass('min-w-0', 'flex-col');
   expect(contentRow).toHaveClass('min-h-0', 'min-w-0', 'flex-col', 'lg:flex-row');

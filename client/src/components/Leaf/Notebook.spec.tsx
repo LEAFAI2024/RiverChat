@@ -2,8 +2,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
-import type { NotebookItem, NotebookDailyResult } from 'librechat-data-provider';
+import {
+  dataService,
+  NOTEBOOK_DAILY_SELECTION,
+  PermissionTypes,
+  Permissions,
+} from 'librechat-data-provider';
+import type {
+  NotebookDailyProvenance,
+  NotebookItem,
+  NotebookDailyResult,
+} from 'librechat-data-provider';
 import Notebook from './Notebook';
 
 let mockActionPermissions: Partial<Record<Permissions, boolean>>;
@@ -35,6 +44,8 @@ jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: '
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('../../../../packages/data-provider/src/permissions'),
+  NOTEBOOK_DAILY_SELECTION: jest.requireActual('../../../../packages/data-provider/src/notebook')
+    .NOTEBOOK_DAILY_SELECTION,
   notebookDailyInputSchema: jest.requireActual('../../../../packages/data-provider/src/notebook')
     .notebookDailyInputSchema,
   notebookCategoryPathSchema: jest.requireActual('../../../../packages/data-provider/src/notebook')
@@ -244,36 +255,37 @@ it('uses explicit selected day and browser timezone, without an owner or inferre
 it.each(['created', 'existing'] as const)(
   'announces a real %s snapshot and refreshes daily results, without raw provenance',
   async (status) => {
+    const date = '2020-01-15';
+    const provenance: NotebookDailyProvenance = {
+      version: 1,
+      producer: 'notebook:daily',
+      day: date,
+      timezone: 'UTC',
+      capturedAt: item.createdAt,
+      contentSha256: 'a'.repeat(64),
+      selection: NOTEBOOK_DAILY_SELECTION,
+      sources: [
+        {
+          kind: 'note' as const,
+          id: item.id,
+          revision: item.revision,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+          source: item.source,
+          sha256: 'b'.repeat(64),
+        },
+      ],
+    };
     const snapshot = {
       ...item,
       kind: 'daily_log' as const,
-      source: { kind: 'activity' as const, reference: '{private provenance}' },
+      source: { kind: 'activity' as const, reference: JSON.stringify(provenance) },
     };
-    const date = '2020-01-15';
-    generateNotebookDaily.mockResolvedValue({
-      status,
-      item: snapshot,
-      provenance: {
-        version: 1,
-        producer: 'notebook:daily',
-        day: date,
-        timezone: 'UTC',
-        capturedAt: item.createdAt,
-        contentSha256: 'a'.repeat(64),
-        selection: 'Source-derived',
-        sources: [
-          {
-            kind: 'note',
-            id: item.id,
-            revision: item.revision,
-            createdAt: item.createdAt,
-            updatedAt: item.updatedAt,
-            source: item.source,
-            sha256: 'b'.repeat(64),
-          },
-        ],
-      },
-    });
+    const response =
+      status === 'created'
+        ? { status: 'created' as const, item: snapshot, provenance }
+        : { status: 'existing' as const, item: snapshot, provenance };
+    generateNotebookDaily.mockResolvedValue(response);
     const day = await openDaily();
     const reads = getNotebook.mock.calls.length;
     fireEvent.change(day, { target: { value: date } });

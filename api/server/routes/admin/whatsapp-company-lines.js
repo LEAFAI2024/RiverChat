@@ -26,6 +26,15 @@ router.use((req, res, next) => {
   });
 });
 
-router.use(leaf.whatsappCompanyLineAdminRouter);
+router.use(
+  typeof leaf.whatsappCompanyLineAdminRouter === 'function'
+    ? leaf.whatsappCompanyLineAdminRouter
+    : (_req, res) =>
+        res.status(503).json({
+          success: false,
+          error_code: 'WHATSAPP_COMPANY_LINE_ADMIN_NOT_DEPLOYED',
+          write_allowed: false,
+        }),
+);
 
 module.exports = router;

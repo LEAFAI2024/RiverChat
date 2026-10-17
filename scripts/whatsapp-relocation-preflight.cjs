@@ -98,8 +98,8 @@ const CONFIG_KEYS = [
 ];
 
 class PreflightError extends Error {
-  constructor(code) {
-    super(code);
+  constructor(code, cause) {
+    super(code, cause === undefined ? undefined : { cause });
     this.code = code;
   }
 }
@@ -502,6 +502,41 @@ function report(inventory, filesystem, lockCount, target) {
       'PG read-only snapshot and filesystem metadata; no SQLite content or OS process proof',
   };
 }
+async function finishPostgresClient(client, operation, isConnectionFailed) {
+  let result;
+  let operationError;
+  let operationFailed = false;
+  try {
+    result = await operation();
+  } catch (error) {
+    operationFailed = true;
+    operationError = error;
+  }
+
+  let closeError;
+  let closeFailed = false;
+  try {
+    await client.end();
+  } catch (error) {
+    closeFailed = true;
+    closeError = error;
+  }
+
+  const failures = [];
+  if (operationFailed) failures.push(operationError);
+  if (closeFailed) failures.push(closeError);
+  if (isConnectionFailed()) {
+    let cause;
+    if (failures.length === 1) cause = failures[0];
+    if (failures.length > 1) cause = new AggregateError(failures);
+    throw new PreflightError('PG_CONNECTION_FAILED', cause);
+  }
+  if (failures.length > 1)
+    throw new AggregateError(failures, 'PostgreSQL inspection and client shutdown both failed');
+  if (operationFailed) throw operationError;
+  if (closeFailed) throw closeError;
+  return result;
+}
 async function run(env, target) {
   validateConfig(env, target);
   const bindings = parseBindings(env.LEAF_WHATSAPP_BINDINGS);
@@ -518,28 +553,31 @@ async function run(env, target) {
   client.on('error', () => {
     connectionFailed = true;
   });
-  try {
-    await client.connect();
-    await client.query(SQL.begin);
-    const readonly = await client.query(SQL.readonly);
-    if (readonly.rows.length !== 1 || readonly.rows[0].read_only !== 'on')
-      throw new PreflightError('PG_NOT_READ_ONLY');
-    validateColumns((await client.query(SQL.columns, [Object.keys(REQUIRED_COLUMNS)])).rows);
-    const data = {};
-    for (const table of Object.keys(REQUIRED_COLUMNS))
-      data[table] = bounded((await client.query(SQL[table])).rows);
-    const inventory = summarizeReferences(data, bindings, target);
-    const filesystem = await inspectFilesystem(env, inventory, data, target);
-    const storeCanonicals = [...filesystem.canonicals.values()].map((value) => path.dirname(value));
-    const keys = receiverKeys([...inventory.paths, ...storeCanonicals]);
-    const locks = await client.query(SQL.locks, [keys]);
-    if (locks.rows.length !== 1) throw new PreflightError('LOCK_INVENTORY_INCOMPLETE');
-    await client.query(SQL.end);
-    return report(inventory, filesystem, locks.rows[0].count, target);
-  } finally {
-    await client.end();
-    if (connectionFailed) throw new PreflightError('PG_CONNECTION_FAILED');
-  }
+  return finishPostgresClient(
+    client,
+    async () => {
+      await client.connect();
+      await client.query(SQL.begin);
+      const readonly = await client.query(SQL.readonly);
+      if (readonly.rows.length !== 1 || readonly.rows[0].read_only !== 'on')
+        throw new PreflightError('PG_NOT_READ_ONLY');
+      validateColumns((await client.query(SQL.columns, [Object.keys(REQUIRED_COLUMNS)])).rows);
+      const data = {};
+      for (const table of Object.keys(REQUIRED_COLUMNS))
+        data[table] = bounded((await client.query(SQL[table])).rows);
+      const inventory = summarizeReferences(data, bindings, target);
+      const filesystem = await inspectFilesystem(env, inventory, data, target);
+      const storeCanonicals = [...filesystem.canonicals.values()].map((value) =>
+        path.dirname(value),
+      );
+      const keys = receiverKeys([...inventory.paths, ...storeCanonicals]);
+      const locks = await client.query(SQL.locks, [keys]);
+      if (locks.rows.length !== 1) throw new PreflightError('LOCK_INVENTORY_INCOMPLETE');
+      await client.query(SQL.end);
+      return report(inventory, filesystem, locks.rows[0].count, target);
+    },
+    () => connectionFailed,
+  );
 }
 async function main(argv, env) {
   try {
@@ -574,5 +612,6 @@ module.exports = {
   summarizeReferences,
   receiverKeys,
   report,
+  finishPostgresClient,
   main,
 };

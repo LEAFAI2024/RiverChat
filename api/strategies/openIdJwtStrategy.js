@@ -22,6 +22,8 @@ const {
 const { updateUser, findUser, isAgentTriggerPrincipalActive } = require('~/models');
 const getLogStores = require('~/cache/getLogStores');
 
+let warnedAboutMissingAuthUserDocCacheGeneration = false;
+
 function decodeJwtExpiry(token) {
   try {
     const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64').toString());
@@ -154,7 +156,22 @@ const openIdJwtLogin = (openIdConfig) => {
         });
         const authUserCacheMode = getAuthUserDocCacheMode();
         const authUserCacheStore =
-          authUserCacheMode !== 'off' && authUserCacheKey ? getAuthUserDocCacheStore() : undefined;
+          authUserCacheMode !== 'off' &&
+          authUserCacheKey &&
+          typeof captureAuthUserDocCacheGeneration === 'function'
+            ? getAuthUserDocCacheStore()
+            : undefined;
+        if (
+          authUserCacheMode !== 'off' &&
+          authUserCacheKey &&
+          typeof captureAuthUserDocCacheGeneration !== 'function' &&
+          !warnedAboutMissingAuthUserDocCacheGeneration
+        ) {
+          logger.warn(
+            '[openIdJwtLogin] Auth user document caching is disabled because generation fencing is unavailable.',
+          );
+          warnedAboutMissingAuthUserDocCacheGeneration = true;
+        }
         const authUserCacheGeneration = authUserCacheStore
           ? await captureAuthUserDocCacheGeneration(authUserCacheStore)
           : undefined;

@@ -307,6 +307,12 @@ jobs:
         continue-on-error: true
         run: npm run test:config
 
+      - name: Run native config maintenance tests
+        id: config_native
+        if: always() && steps.paths.outputs.config == 'true'
+        continue-on-error: true
+        run: npm run test:config:native
+
       - name: Run native runtime contract tests
         if: steps.paths.outputs.runtime == 'true'
         run: npm run test:runtime:contracts
@@ -701,6 +707,7 @@ jobs:
           CONFIG_AUTH_OUTCOME: ${{ steps.config_auth.outcome }}
           CONFIG_ENV_OUTCOME: ${{ steps.config_env.outcome }}
           CONFIG_TESTS_OUTCOME: ${{ steps.config_tests.outcome }}
+          CONFIG_NATIVE_OUTCOME: ${{ steps.config_native.outcome }}
           LEAF_API_CONTRACTS_OUTCOME: ${{ steps.leaf_api_contracts.outcome }}
           FIND_I18N_OUTCOME: ${{ steps.find_unused_i18n.outcome }}
           I18N_OUTCOME: ${{ steps.i18n.outcome }}
@@ -738,6 +745,7 @@ jobs:
           record_failure "Config auth preparation" "$CONFIG_AUTH_OUTCOME"
           record_failure "Config environment preparation" "$CONFIG_ENV_OUTCOME"
           record_failure "Config migration tests" "$CONFIG_TESTS_OUTCOME"
+          record_failure "Native config maintenance tests" "$CONFIG_NATIVE_OUTCOME"
           record_failure "LEAF API server contract tests" "$LEAF_API_CONTRACTS_OUTCOME"
           record_failure "Unused i18n scan" "$FIND_I18N_OUTCOME"
           record_failure "Unused i18n keys" "$I18N_OUTCOME"

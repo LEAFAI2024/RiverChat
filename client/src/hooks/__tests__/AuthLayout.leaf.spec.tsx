@@ -382,7 +382,7 @@ test.each(['explicit-lock', 'malformed', 'storage-unavailable'] as const)(
 );
 
 test.each(['mismatch', 'expired', 'transport'] as const)(
-  'uninitialized actual reload rejects %s bridge before publishing or importing a key',
+  'uninitialized actual reload keeps %s bridge failure separate from auth token publication',
   async (mode) => {
     localStorage.removeItem('leaf:session:restriction:v1');
     mockNativeRefresh.mockResolvedValue(complete);
@@ -398,7 +398,7 @@ test.each(['mismatch', 'expired', 'transport'] as const)(
       await waitFor(() => expect(mockContext).toHaveBeenCalledTimes(1));
       await waitFor(() => expect(instance.registry.getLeafSessionState()).toBe('locked'));
       expect(screen.queryByText('Projects layout-A')).toBeNull();
-      expect(mockHeader).not.toHaveBeenCalled();
+      expect(mockHeader).toHaveBeenCalledWith(complete.token);
       expect(instance.cache.leafCache.isUnlocked(user.id)).toBe(false);
     } finally {
       instance.close();
@@ -441,7 +441,7 @@ test('storage-event fallback retires a deferred startup; clearing marker never g
     });
     expect(instance.registry.getLeafSessionState()).toBe('locked');
     expect(instance.cache.leafCache.isUnlocked(user.id)).toBe(false);
-    expect(mockHeader).not.toHaveBeenCalled();
+    expect(mockHeader).toHaveBeenCalledWith(complete.token);
   } finally {
     instance.close();
   }
@@ -467,7 +467,7 @@ test('only complete fresh login restores an explicitly locked reload owner', asy
   }
 });
 
-test('storage failure during bridge await retires startup before key import/publication', async () => {
+test('storage failure during bridge await retires startup without withholding the auth token', async () => {
   localStorage.removeItem('leaf:session:restriction:v1');
   mockNativeRefresh.mockResolvedValue(complete);
   let finish!: (context: LeafContext) => void;
@@ -488,7 +488,7 @@ test('storage failure during bridge await retires startup before key import/publ
     });
     expect(instance.registry.getLeafSessionState()).toBe('locked');
     expect(instance.cache.leafCache.isUnlocked(user.id)).toBe(false);
-    expect(mockHeader).not.toHaveBeenCalled();
+    expect(mockHeader).toHaveBeenCalledWith(complete.token);
   } finally {
     storage?.mockRestore();
     instance.close();
@@ -497,6 +497,9 @@ test('storage failure during bridge await retires startup before key import/publ
 
 test('late startup A cannot overwrite logout/new B/new A through actual AuthLayout', async () => {
   localStorage.removeItem('leaf:session:restriction:v1');
+  mockNavigate.mockImplementation((to) => {
+    if (typeof to === 'string') window.history.replaceState({}, '', to);
+  });
   mockNativeRefresh.mockResolvedValue(complete);
   let finish!: (context: LeafContext) => void;
   const old = { ...source(), servedAt: '2026-01-01T00:00:00.000Z' };
@@ -515,8 +518,9 @@ test('late startup A cannot overwrite logout/new B/new A through actual AuthLayo
     await waitFor(() => expect(mockContext).toHaveBeenCalledTimes(1));
     // Retire anonymous startup through actual logout, then complete new B and new A.
     const begun = jest.spyOn(instance.registry, 'beginLeafSession');
-    fireEvent.click(screen.getByText('Sign out'));
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_log_out' }));
     await waitFor(() => expect(mockLogout).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByText('Sign in')).toBeTruthy());
     fireEvent.click(screen.getByText('Sign in'));
     mockContext.mockImplementation(async () => source('B'));
     await waitFor(() => expect(mockLogin).toHaveBeenCalledTimes(1));

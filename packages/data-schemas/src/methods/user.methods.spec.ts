@@ -1177,6 +1177,28 @@ describe('User Methods - Database Tests', () => {
       expect(unchanged?.agentTriggerDeletionStartedAt).toBeUndefined();
     });
 
+    test('refuses to recover a stale deletion fence for an ADMIN', async () => {
+      const admin = await User.create({
+        name: 'Stale Fence Protected Admin',
+        email: 'stale-fence-protected-admin@example.com',
+        provider: 'local',
+        role: SystemRoles.ADMIN,
+      });
+      const userId = admin._id.toString();
+      const recoveredAt = new Date('2026-08-17T12:00:00.000Z');
+      const staleAt = new Date(recoveredAt.getTime() - USER_DELETION_FENCE_STALE_MS - 1);
+      await User.updateOne({ _id: userId }, { $set: { agentTriggerDeletionStartedAt: staleAt } });
+
+      await expect(
+        methods.recoverStaleAgentTriggerUserDeletion(userId, recoveredAt),
+      ).rejects.toMatchObject({
+        code: 'ADMIN_USER_DELETE_BLOCKED',
+        mutationMayHaveCommitted: false,
+      });
+      const unchanged = await User.findById(userId).select('+agentTriggerDeletionStartedAt').lean();
+      expect(unchanged?.agentTriggerDeletionStartedAt?.getTime()).toBe(staleAt.getTime());
+    });
+
     test('blocks trigger admission until the owning deletion attempt releases it', async () => {
       const user = await User.create({
         name: 'Trigger Fence',

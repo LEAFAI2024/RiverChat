@@ -326,12 +326,20 @@ test('source-limited order lists reject rows beyond the declared limit or incons
   list.mockResolvedValueOnce(oversized);
   const tooMany = renderHook(() => useWorkOrderList(accountA, groupA), options);
   await waitFor(() => expect(tooMany.result.current.isError).toBe(true));
-  expect(tooMany.result.current.error?.message).toBe('WORK_ORDER_RESPONSE_INVALID');
+  const oversizedError = tooMany.result.current.error;
+  expect(oversizedError).toBeInstanceOf(Error);
+  expect(oversizedError instanceof Error ? oversizedError.message : undefined).toBe(
+    'WORK_ORDER_RESPONSE_INVALID',
+  );
 
   list.mockResolvedValueOnce({ ...responseA, returnedCount: 2 });
   const inconsistent = renderHook(() => useWorkOrderList(accountA, groupB), options);
   await waitFor(() => expect(inconsistent.result.current.isError).toBe(true));
-  expect(inconsistent.result.current.error?.message).toBe('WORK_ORDER_RESPONSE_INVALID');
+  const inconsistentError = inconsistent.result.current.error;
+  expect(inconsistentError).toBeInstanceOf(Error);
+  expect(inconsistentError instanceof Error ? inconsistentError.message : undefined).toBe(
+    'WORK_ORDER_RESPONSE_INVALID',
+  );
 });
 
 test('source-limited list may omit optional completeness counts without claiming a full result', async () => {
