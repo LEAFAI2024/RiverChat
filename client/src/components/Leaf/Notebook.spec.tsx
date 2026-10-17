@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -16,6 +17,7 @@ import type {
 import Notebook from './Notebook';
 
 let mockActionPermissions: Partial<Record<Permissions, boolean>>;
+let mockAuthUser: { id: string } | undefined = { id: 'owner' };
 const mockAccess = jest.fn(
   ({ permission }: { permission: Permissions; permissionType: PermissionTypes }) =>
     mockActionPermissions[permission] === true,
@@ -40,7 +42,7 @@ jest.mock('@librechat/client', () => ({
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => (
   <button aria-label="com_nav_open_sidebar" />
 ));
-jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'owner' } }) }));
+jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: mockAuthUser }) }));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('../../../../packages/data-provider/src/permissions'),
@@ -85,22 +87,48 @@ const generateNotebookDaily = jest.mocked(dataService.generateNotebookDaily);
 const getNotebookCategories = jest.mocked(dataService.getNotebookCategories);
 const deleteNotebook = jest.mocked(dataService.deleteNotebook);
 
-function setup(url = '/notebook') {
+type CommitSnapshot = {
+  userId: string | undefined;
+  title: string | undefined;
+  content: string | undefined;
+};
+
+function CommitProbe({
+  userId,
+  onCommit,
+}: {
+  userId: string | undefined;
+  onCommit: (snapshot: CommitSnapshot) => void;
+}) {
+  useLayoutEffect(() => {
+    onCommit({
+      userId,
+      title: document.querySelector<HTMLInputElement>('#notebook-title')?.value,
+      content: document.querySelector<HTMLTextAreaElement>('#notebook-content')?.value,
+    });
+  }, [userId, onCommit]);
+  return null;
+}
+
+function setup(url = '/notebook', onCommit?: (snapshot: CommitSnapshot) => void) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: console.log, warn: console.warn, error: jest.fn() },
   });
-  const view = render(
+  const tree = () => (
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[url]}>
         <Notebook />
+        {onCommit && <CommitProbe userId={mockAuthUser?.id} onCommit={onCommit} />}
       </MemoryRouter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...view, client };
+  const view = render(tree());
+  return { ...view, client, rerenderNotebook: () => view.rerender(tree()) };
 }
 
 beforeEach(() => {
+  mockAuthUser = { id: 'owner' };
   mockActionPermissions = { CREATE: true, UPDATE: true, DELETE: true };
   getNotebook.mockReset().mockResolvedValue({ items: [item] });
   createNotebook.mockReset().mockResolvedValue(item);
@@ -455,6 +483,35 @@ it('keeps unsaved content visible on write failure', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_notebook_write_error');
   expect(screen.getByLabelText('com_ui_notebook_content')).toHaveValue('Keep this');
+});
+
+it('never renders a prior user draft on the first commit after an in-place auth switch', async () => {
+  const snapshots: CommitSnapshot[] = [];
+  const recordCommit = (snapshot: CommitSnapshot) => snapshots.push(snapshot);
+  const { rerenderNotebook } = setup('/notebook', recordCommit);
+  await screen.findByText(item.title);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_notebook_add' }));
+
+  const privateTitle = 'First account private draft';
+  const privateContent = 'Do not show this draft to the next account';
+  fireEvent.change(screen.getByLabelText('com_ui_notebook_name'), {
+    target: { value: privateTitle },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_notebook_content'), {
+    target: { value: privateContent },
+  });
+
+  mockAuthUser = { id: 'next-owner' };
+  rerenderNotebook();
+
+  const nextUserFrames = snapshots.filter(({ userId }) => userId === 'next-owner');
+  expect(nextUserFrames).toHaveLength(1);
+  expect(nextUserFrames[0]).toEqual({
+    userId: 'next-owner',
+    title: undefined,
+    content: undefined,
+  });
+  expect(screen.queryByLabelText('com_ui_notebook_content')).not.toBeInTheDocument();
 });
 
 it('shows archive failures and leaves the stored entry visible', async () => {

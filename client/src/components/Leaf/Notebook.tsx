@@ -150,8 +150,13 @@ function DailySnapshot({
 }
 
 export default function Notebook() {
-  const localize = useLocalize();
   const { user } = useAuthContext();
+  const userId = user?.id;
+  return <NotebookForUser key={userId ?? 'anonymous'} userId={userId} />;
+}
+
+function NotebookForUser({ userId }: { userId: string | undefined }) {
+  const localize = useLocalize();
   const canCreate = useHasAccess({
     permissionType: PermissionTypes.LEAF_NOTEBOOK,
     permission: Permissions.CREATE,
@@ -171,7 +176,7 @@ export default function Notebook() {
   const [search, setSearch] = useState('');
   const [state, setState] = useState<'active' | 'archived'>('active');
   const [categoryPath, setCategoryPath] = useState<string[]>();
-  const { query, create, update, remove, daily, categories } = useNotebook(user?.id, kind, search, {
+  const { query, create, update, remove, daily, categories } = useNotebook(userId, kind, search, {
     state,
     ...(kind === 'note' && categoryPath !== undefined ? { categoryPath } : {}),
   });
@@ -209,21 +214,6 @@ export default function Notebook() {
     requestedEntryRef.current?.scrollIntoView({ block: 'nearest' });
     requestedEntryRef.current?.focus({ preventScroll: true });
   }, [requestedNote, requestedNoteLocated]);
-  useEffect(() => {
-    setSearch('');
-    setState('active');
-    setCategoryPath(undefined);
-    setFormOpen(false);
-    setEditing(undefined);
-    setDeleting(undefined);
-    setExpanded(undefined);
-    setTitle('');
-    setContent('');
-    setCategory('');
-    setWriteError(false);
-    setArchiveError(false);
-    setDeleteError(false);
-  }, [user?.id]);
   return (
     <main className="h-full overflow-y-auto bg-surface-primary p-4 text-text-primary sm:p-6">
       <div className="mx-auto max-w-6xl space-y-4">
@@ -231,7 +221,7 @@ export default function Notebook() {
           <OpenSidebar className="md:hidden" testId="notebook-open-sidebar-button" />
           <h1 className="flex-1 text-2xl font-semibold">{localize('com_ui_notebook_title')}</h1>
           {kind === 'note' && (
-            <Button disabled={!canCreate || busy || formOpen || !user?.id} onClick={() => open()}>
+            <Button disabled={!canCreate || busy || formOpen || !userId} onClick={() => open()}>
               {localize('com_ui_notebook_add')}
             </Button>
           )}
@@ -325,7 +315,7 @@ export default function Notebook() {
                     <p className="text-sm text-text-secondary">
                       {localize('com_ui_notebook_daily_scope')}
                     </p>
-                    <DailySnapshot key={user?.id} userId={user?.id} daily={daily} />
+                    <DailySnapshot key={userId} userId={userId} daily={daily} />
                   </>
                 )}
                 {kind === 'note' && formOpen && (
@@ -421,7 +411,7 @@ export default function Notebook() {
                     {invalid && <p role="alert">{localize('com_ui_notebook_invalid')}</p>}
                     {writeError && <p role="alert">{localize('com_ui_notebook_write_error')}</p>}
                     <div className="flex gap-2">
-                      <Button type="submit" disabled={!canSave || busy || !user?.id}>
+                      <Button type="submit" disabled={!canSave || busy || !userId}>
                         {localize(busy ? 'com_ui_saving' : 'com_ui_save')}
                       </Button>
                       <Button
@@ -506,7 +496,7 @@ export default function Notebook() {
                               variant="row-action"
                               size="icon-sm"
                               aria-label={localize('com_ui_edit')}
-                              disabled={!canUpdate || busy || formOpen || !user?.id}
+                              disabled={!canUpdate || busy || formOpen || !userId}
                               onClick={() => open(item)}
                             >
                               <Pencil className="size-4" aria-hidden="true" />
@@ -518,7 +508,7 @@ export default function Notebook() {
                             aria-label={localize(
                               item.archived ? 'com_ui_notebook_restore' : 'com_ui_notebook_archive',
                             )}
-                            disabled={!canUpdate || busy || formOpen || !user?.id}
+                            disabled={!canUpdate || busy || formOpen || !userId}
                             onClick={async () => {
                               if (!canUpdate || submitting.current) return;
                               submitting.current = true;
@@ -545,7 +535,7 @@ export default function Notebook() {
                             variant="row-action"
                             size="icon-sm"
                             aria-label={localize('com_ui_delete')}
-                            disabled={!canDelete || busy || formOpen || !user?.id}
+                            disabled={!canDelete || busy || formOpen || !userId}
                             onClick={() => {
                               if (!canDelete) return;
                               setDeleting(item);
@@ -640,7 +630,7 @@ export default function Notebook() {
               </Button>
               <Button
                 variant="destructive"
-                disabled={!canDelete || busy || !user?.id}
+                disabled={!canDelete || busy || !userId}
                 onClick={async () => {
                   if (!canDelete || !deleting || submitting.current) return;
                   submitting.current = true;
