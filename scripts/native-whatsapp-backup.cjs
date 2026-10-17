@@ -5,8 +5,8 @@ const { createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const COMPANY_TABLE_SET_VERSION = 1;
-const COMPANY_TABLES = Object.freeze([
+const COMPANY_TABLE_SET_VERSION = 2;
+const COMPANY_TABLES_V1 = Object.freeze([
   'leaf_whatsapp_company.lines',
   'leaf_whatsapp_company.identity_generations',
   'leaf_whatsapp_company.identity_generation_events',
@@ -25,6 +25,14 @@ const COMPANY_TABLES = Object.freeze([
   'leaf_whatsapp_company.legacy_migration_ledger',
   'leaf_whatsapp_company.legacy_migration_quarantine',
 ]);
+const COMPANY_TABLES = Object.freeze([
+  ...COMPANY_TABLES_V1,
+  'leaf_whatsapp_company.source_scan_state',
+]);
+const COMPANY_TABLES_BY_VERSION = Object.freeze({
+  1: COMPANY_TABLES_V1,
+  2: COMPANY_TABLES,
+});
 function fail(code) { throw Error(`NATIVE_BACKUP_${code}`); }
 function hash(file) {
   const sha = createHash('sha256'), fd = fs.openSync(file, 'r'), buffer = Buffer.alloc(1024 * 1024);
@@ -62,13 +70,14 @@ function tree(root, limits, allowSourceHardlinks = false) {
 function equal(a,b,code) { if (JSON.stringify(a) !== JSON.stringify(b)) fail(code); }
 function validateSnapshot(s) {
   if (!s || s.database !== 'leaf_app_g1b2_v2_20260929' || s.role !== 'leaf_test' || !/^\d+$/.test(s.system_identifier) || s.advisory_locks !== 0 || s.other_sessions !== 0 || !Number.isFinite(Date.parse(s.captured_at))) fail('DB_FENCE_INVALID');
-  if (![0, COMPANY_TABLE_SET_VERSION].includes(s.company_table_set_version) || !s.company_tables || typeof s.company_tables !== 'object' || Array.isArray(s.company_tables)) fail('COMPANY_TABLE_SET_INVALID');
+  if (![0, 1, COMPANY_TABLE_SET_VERSION].includes(s.company_table_set_version) || !s.company_tables || typeof s.company_tables !== 'object' || Array.isArray(s.company_tables)) fail('COMPANY_TABLE_SET_INVALID');
   const companyTables = Object.keys(s.company_tables);
   if (s.company_table_set_version === 0) {
     if (companyTables.length !== 0) fail('COMPANY_TABLE_SET_INVALID');
   } else {
-  if (companyTables.length !== COMPANY_TABLES.length || COMPANY_TABLES.some(table => !Object.hasOwn(s.company_tables, table))) fail('COMPANY_TABLE_SET_INVALID');
-  for (const table of COMPANY_TABLES) {
+  const expectedTables = COMPANY_TABLES_BY_VERSION[s.company_table_set_version];
+  if (companyTables.length !== expectedTables.length || expectedTables.some(table => !Object.hasOwn(s.company_tables, table))) fail('COMPANY_TABLE_SET_INVALID');
+  for (const table of expectedTables) {
     const snapshot = s.company_tables[table];
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || Object.keys(snapshot).length !== 2 ||
       !Number.isSafeInteger(snapshot.row_count) || snapshot.row_count < 0 || snapshot.row_count > 100000 ||
@@ -189,7 +198,17 @@ function run(input) {
   equal(tree(path.join(input.source,'whatsapp-uploads'),input),input.uploads,'ARCHIVE_CHANGED');
   return {success:true,...result,session_network_verified:false};
 }
-module.exports={hash,tree,copyTree,validateSnapshot,checkContent,run,COMPANY_TABLE_SET_VERSION,COMPANY_TABLES};
+module.exports = {
+  hash,
+  tree,
+  copyTree,
+  validateSnapshot,
+  checkContent,
+  run,
+  COMPANY_TABLE_SET_VERSION,
+  COMPANY_TABLES,
+  COMPANY_TABLES_V1,
+};
 if (require.main === module) {
   try { console.log(JSON.stringify(run(JSON.parse(fs.readFileSync(0,'utf8'))))); }
   catch(error) { console.log(JSON.stringify({success:false,error_code:/^NATIVE_BACKUP_[A-Z_]+$/.test(error.message)?error.message:'NATIVE_BACKUP_WORKER_FAILED',manual_review_required:true}));process.exitCode=1; }

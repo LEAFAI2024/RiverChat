@@ -266,6 +266,19 @@ export const COMPANY_LINE_SCHEMA_BOOTSTRAP = [
       REFERENCES leaf_whatsapp_company.identity_generations (tenant_id, line_id, generation)
       ON DELETE RESTRICT
   )`,
+  `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.source_scan_state (
+    tenant_id text NOT NULL,
+    line_id uuid NOT NULL,
+    identity_generation integer NOT NULL CHECK (identity_generation > 0),
+    scan_id uuid NOT NULL,
+    last_source_cursor bigint NOT NULL DEFAULT -1 CHECK (last_source_cursor >= -1),
+    completed boolean NOT NULL DEFAULT false,
+    updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (tenant_id, line_id, identity_generation),
+    FOREIGN KEY (tenant_id, line_id, identity_generation)
+      REFERENCES leaf_whatsapp_company.identity_generations (tenant_id, line_id, generation)
+      ON DELETE RESTRICT
+  )`,
   `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.chats (
     tenant_id text NOT NULL,
     line_id uuid NOT NULL,

@@ -52,7 +52,10 @@ Table-set version 0 is allowed only when the `leaf_whatsapp_company` schema is
 absent before migration; its table map must be empty. Discovery rejects a present
 but partial or extra-table schema. Isolated PostgreSQL restore must verify that
 the schema remains absent, so version 0 is not a substitute for the version-1
-table comparison. Table-set version 1 is tied to
+table comparison. Table-set version 1 is the exact legacy 17-table set. Version 2
+is the current exact 18-table set, which adds `source_scan_state`; discovery
+reports version 1 for the complete legacy set and version 2 for the complete
+current set. Any other present table set fails closed. Both sets are tied to
 `packages/api/src/leaf/whatsapp-company-lines/postgres.ts`; adding or removing a
 schema table requires updating the backup contract and its schema-parity test:
 
@@ -60,6 +63,7 @@ schema table requires updating the backup contract and its schema-parity test:
 - `leaf_whatsapp_company.identity_generations`
 - `leaf_whatsapp_company.identity_generation_events`
 - `leaf_whatsapp_company.source_state`
+- `leaf_whatsapp_company.source_scan_state` (version 2 only)
 - `leaf_whatsapp_company.chats`
 - `leaf_whatsapp_company.messages`
 - `leaf_whatsapp_company.contacts`
@@ -91,8 +95,9 @@ Fingerprint metadata retains the native manifest's private-directory protections
 
 For `-ExecuteRestore`, after the existing full logical restore verification, the
 native verifier restores the paired `leaf_app_g1b2_v2_20260929` PostgreSQL dump
-into a second disposable container and compares all 17 company-line table counts
-and ordered fingerprints for version 1, or verifies schema absence for version 0.
+into a second disposable container and compares all 17 legacy company-line table
+counts and ordered fingerprints for version 1, all 18 current table counts and
+ordered fingerprints for version 2, or verifies schema absence for version 0.
 It requires the exact pinned PostgreSQL image, no network,
 no published ports, a read-only archive bind, a read-only container root, bounded
 resources, and private tmpfs-only database/socket/temp storage. Missing or extra

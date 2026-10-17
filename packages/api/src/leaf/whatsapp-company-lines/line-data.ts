@@ -213,6 +213,40 @@ function validateScope(scope: WhatsAppCompanyLineDataScope): void {
   }
 }
 
+async function requireActiveIdentity(
+  client: PostgresClient,
+  scope: WhatsAppCompanyLineDataScope,
+): Promise<void> {
+  const identity = await client.query<{ lifecycle: string }>(
+    `SELECT lifecycle FROM leaf_whatsapp_company.identity_generations
+     WHERE tenant_id=$1 AND line_id=$2 AND generation=$3
+       AND lifecycle='active' AND provider_account_reference=$4
+       AND e164_phone_number IS NOT NULL AND verified_at IS NOT NULL
+       AND verified_by_user_id IS NOT NULL AND verification_reference IS NOT NULL
+     FOR UPDATE`,
+    [scope.tenantId, scope.lineId, scope.identityGeneration, scope.providerAccountReference],
+  );
+  if (identity.rows.length !== 1) throw new WhatsAppCompanyLineError('LINE_IDENTITY_NOT_VERIFIED');
+}
+
+async function requireSourceCaptureLock(
+  client: PostgresClient,
+  scope: WhatsAppCompanyLineDataScope,
+): Promise<void> {
+  const sourceLockKey = JSON.stringify([scope.tenantId, scope.lineId, scope.identityGeneration]);
+  const sourceLock = await client.query<{ locked: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM pg_locks
+       WHERE locktype='advisory' AND pid=pg_backend_pid() AND granted AND objsubid=1
+         AND classid::bigint=((hashtextextended($1,0) >> 32) & 4294967295)
+         AND objid::bigint=(hashtextextended($1,0) & 4294967295)
+     ) AS locked`,
+    [sourceLockKey],
+  );
+  if (sourceLock.rows[0]?.locked !== true)
+    throw new WhatsAppCompanyLineError('SOURCE_CAPTURE_LOCK_REQUIRED');
+}
+
 function validateAccess(access: WhatsAppCompanyLineDataAccess): void {
   if (
     !access ||
@@ -283,28 +317,75 @@ export class WhatsAppCompanyLineDataStore {
     }
   }
 
-  async capture(
+  async beginSourceScan(
     scope: WhatsAppCompanyLineDataScope,
-    batch: WhatsAppSourceBatch,
+    sourceScanId: string,
     authorize?: (client: PoolClient) => Promise<void>,
     suppliedClient?: PoolClient,
   ): Promise<void> {
     validateScope(scope);
+    if (!uuidPattern.test(sourceScanId))
+      throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+    const values = [scope.tenantId, scope.lineId, scope.identityGeneration];
+    await this.transaction(async (client) => {
+      if (authorize) await authorize(client as PoolClient);
+      await requireActiveIdentity(client, scope);
+      await requireSourceCaptureLock(client, scope);
+      await client.query(
+        `INSERT INTO leaf_whatsapp_company.source_scan_state
+          (tenant_id,line_id,identity_generation,scan_id,last_source_cursor,completed)
+         VALUES ($1,$2,$3,$4,-1,false)
+         ON CONFLICT (tenant_id,line_id,identity_generation)
+         DO UPDATE SET scan_id=EXCLUDED.scan_id,last_source_cursor=-1,completed=false,
+           updated_at=clock_timestamp()`,
+        [...values, sourceScanId],
+      );
+      if (authorize) await authorize(client as PoolClient);
+    }, suppliedClient);
+  }
+
+  async finishSourceScan(
+    scope: WhatsAppCompanyLineDataScope,
+    sourceScanId: string,
+    authorize?: (client: PoolClient) => Promise<void>,
+    suppliedClient?: PoolClient,
+  ): Promise<void> {
+    validateScope(scope);
+    if (!uuidPattern.test(sourceScanId))
+      throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+    const values = [scope.tenantId, scope.lineId, scope.identityGeneration];
+    await this.transaction(async (client) => {
+      if (authorize) await authorize(client as PoolClient);
+      await requireActiveIdentity(client, scope);
+      await requireSourceCaptureLock(client, scope);
+      const finished = await client.query<{ scan_id: string }>(
+        `UPDATE leaf_whatsapp_company.source_scan_state SET
+           completed=true,updated_at=clock_timestamp()
+         WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=$3
+           AND scan_id=$4 AND NOT completed
+         RETURNING scan_id`,
+        [...values, sourceScanId],
+      );
+      if (finished.rows.length !== 1) throw new WhatsAppCompanyLineError('SOURCE_CURSOR_STALE');
+      if (authorize) await authorize(client as PoolClient);
+    }, suppliedClient);
+  }
+
+  async capture(
+    scope: WhatsAppCompanyLineDataScope,
+    batch: WhatsAppSourceBatch,
+    sourceScanId: string,
+    authorize?: (client: PoolClient) => Promise<void>,
+    suppliedClient?: PoolClient,
+  ): Promise<void> {
+    validateScope(scope);
+    if (!uuidPattern.test(sourceScanId))
+      throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
     const source = validateWhatsAppSourceBatch(batch);
     const values = [scope.tenantId, scope.lineId, scope.identityGeneration];
     await this.transaction(async (client) => {
       if (authorize) await authorize(client as PoolClient);
-      const identity = await client.query<{ lifecycle: string }>(
-        `SELECT lifecycle FROM leaf_whatsapp_company.identity_generations
-         WHERE tenant_id=$1 AND line_id=$2 AND generation=$3
-           AND lifecycle='active' AND provider_account_reference=$4
-           AND e164_phone_number IS NOT NULL AND verified_at IS NOT NULL
-           AND verified_by_user_id IS NOT NULL AND verification_reference IS NOT NULL
-         FOR UPDATE`,
-        [...values, scope.providerAccountReference],
-      );
-      if (identity.rows.length !== 1)
-        throw new WhatsAppCompanyLineError('LINE_IDENTITY_NOT_VERIFIED');
+      await requireActiveIdentity(client, scope);
 
       await client.query(
         `INSERT INTO leaf_whatsapp_company.source_state
@@ -320,30 +401,38 @@ export class WhatsAppCompanyLineDataStore {
       const storedCursor = Number(cursor.rows[0]?.source_cursor);
       if (!Number.isSafeInteger(storedCursor) || storedCursor < -1)
         throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
-      if (source.removals.length > 0 && source.sourceCursor === 0) {
-        const sourceLockKey = JSON.stringify([
-          scope.tenantId,
-          scope.lineId,
-          scope.identityGeneration,
-        ]);
-        const sourceLock = await client.query<{ locked: boolean }>(
-          `SELECT EXISTS (
-             SELECT 1 FROM pg_locks
-             WHERE locktype='advisory' AND pid=pg_backend_pid() AND granted AND objsubid=1
-               AND classid::bigint=((hashtextextended($1,0) >> 32) & 4294967295)
-               AND objid::bigint=(hashtextextended($1,0) & 4294967295)
-           ) AS locked`,
-          [sourceLockKey],
-        );
-        if (sourceLock.rows[0]?.locked !== true)
-          throw new WhatsAppCompanyLineError('SOURCE_CAPTURE_LOCK_REQUIRED');
+      const scan = await client.query<{
+        scan_id: string;
+        last_source_cursor: string | number;
+        completed: boolean;
+      }>(
+        `SELECT scan_id,last_source_cursor,completed
+         FROM leaf_whatsapp_company.source_scan_state
+         WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=$3 FOR UPDATE`,
+        values,
+      );
+      const lastSourceCursor = Number(scan.rows[0]?.last_source_cursor);
+      if (
+        scan.rows.length !== 1 ||
+        scan.rows[0]?.scan_id !== sourceScanId ||
+        scan.rows[0]?.completed !== false
+      )
+        throw new WhatsAppCompanyLineError('SOURCE_CURSOR_STALE');
+      if (!Number.isSafeInteger(lastSourceCursor) || lastSourceCursor < -1)
+        throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+      const removalReconciliation =
+        source.messages.length === 0 && source.removals.length > 0 && source.sourceCursor === 0;
+      if (removalReconciliation) {
+        await requireSourceCaptureLock(client, scope);
+        if (lastSourceCursor !== -1) throw new WhatsAppCompanyLineError('SOURCE_CURSOR_STALE');
       }
       // Message batches carry the SQLite rowid high-water mark. Removal reconciliation
-      // currently has no rowid of its own and uses cursor 0; above we require the matching
-      // source account advisory lock so no concurrent snapshot can replay removals out of order.
+      // currently has no rowid of its own and uses cursor 0 before row scanning starts; above
+      // we require the matching source account advisory lock so concurrent snapshots cannot
+      // replay removals out of order.
       const hasOrderedChanges =
         source.messages.length > 0 || (source.removals.length > 0 && source.sourceCursor > 0);
-      if (hasOrderedChanges && source.sourceCursor < storedCursor)
+      if (!removalReconciliation && source.sourceCursor < lastSourceCursor)
         throw new WhatsAppCompanyLineError('SOURCE_CURSOR_STALE');
 
       await client.query(
@@ -473,6 +562,17 @@ export class WhatsAppCompanyLineDataStore {
          WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=$3 AND source_cursor <= $4`,
         [...values, source.sourceCursor],
       );
+      if (hasOrderedChanges) {
+        const progress = await client.query<{ scan_id: string }>(
+          `UPDATE leaf_whatsapp_company.source_scan_state SET
+             last_source_cursor=GREATEST(last_source_cursor,$4),updated_at=clock_timestamp()
+           WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=$3
+             AND scan_id=$5 AND NOT completed
+           RETURNING scan_id`,
+          [...values, source.sourceCursor, sourceScanId],
+        );
+        if (progress.rows.length !== 1) throw new WhatsAppCompanyLineError('SOURCE_CURSOR_STALE');
+      }
       if (authorize) await authorize(client as PoolClient);
     }, suppliedClient);
   }

@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { WhatsAppSourceBatch } from '../whatsapp/types';
+import { readWhatsAppSource } from '../whatsapp/source';
 import type { PostgresClient, PostgresPool, PostgresQueryResult } from './postgres';
 import { WhatsAppCompanyLineDataStore } from './line-data';
 
@@ -12,23 +17,68 @@ class ScriptedPool implements PostgresPool {
   released: boolean[] = [];
   identityRows = [{ lifecycle: 'active' }];
   sourceCursor = '12';
+  sourceScanId: string | null = null;
+  lastSourceCursor = '-1';
+  sourceScanCompleted = false;
   reads: object[][] = [];
   contacts: object[] = [];
   changedMessages: object[] = [];
   removedMessages: object[] = [];
   sourceLockHeld = false;
+  failAfterMessageWrites: number | null = null;
 
   async connect(): Promise<PostgresClient> {
     return {
       query: async <Row extends object = object>(sql: string, values?: unknown[]) => {
         this.calls.push({ sql, values });
+        const messageBatch = sql.includes('payload=EXCLUDED.payload')
+          ? (JSON.parse(String(values?.[4])) as unknown[])
+          : [];
+        if (messageBatch.length > 0 && this.failAfterMessageWrites !== null) {
+          if (this.failAfterMessageWrites === 0) {
+            this.failAfterMessageWrites = null;
+            throw new Error('ISOLATED_BATCH_WRITE_FAILURE');
+          }
+          this.failAfterMessageWrites -= 1;
+        }
         let rows: object[] = [];
         if (sql.includes('FROM leaf_whatsapp_company.identity_generations'))
           rows = this.identityRows;
+        else if (sql.includes('FROM leaf_whatsapp_company.source_scan_state'))
+          rows = this.sourceScanId
+            ? [
+                {
+                  scan_id: this.sourceScanId,
+                  last_source_cursor: this.lastSourceCursor,
+                  completed: this.sourceScanCompleted,
+                },
+              ]
+            : [];
         else if (sql.includes('FROM leaf_whatsapp_company.source_state'))
           rows = [{ source_cursor: this.sourceCursor }];
         else if (sql.includes('FROM pg_locks')) rows = [{ locked: this.sourceLockHeld }];
-        else if (sql.includes('SELECT chat.chat_id FROM leaf_whatsapp_company.chats'))
+        else if (sql.includes('INSERT INTO leaf_whatsapp_company.source_scan_state')) {
+          this.sourceScanId = String(values?.[3]);
+          this.lastSourceCursor = '-1';
+          this.sourceScanCompleted = false;
+        } else if (
+          sql.includes('UPDATE leaf_whatsapp_company.source_scan_state SET') &&
+          /completed\s*=\s*true/.test(sql)
+        ) {
+          if (this.sourceScanId === values?.[3] && !this.sourceScanCompleted) {
+            this.sourceScanCompleted = true;
+            rows = [{ scan_id: this.sourceScanId }];
+          }
+        } else if (sql.includes('UPDATE leaf_whatsapp_company.source_scan_state SET')) {
+          if (this.sourceScanId === values?.[4] && !this.sourceScanCompleted) {
+            this.lastSourceCursor = String(
+              Math.max(Number(this.lastSourceCursor), Number(values?.[3])),
+            );
+            rows = [{ scan_id: this.sourceScanId }];
+          }
+        } else if (sql.includes('UPDATE leaf_whatsapp_company.source_state SET')) {
+          this.sourceCursor = String(Math.max(Number(this.sourceCursor), Number(values?.[3])));
+        } else if (sql.includes('SELECT chat.chat_id FROM leaf_whatsapp_company.chats'))
           rows = [{ chat_id: '12025550123@s.whatsapp.net' }];
         else if (sql.includes('FROM leaf_whatsapp_company.contacts contact')) rows = this.contacts;
         else if (sql.includes('SELECT m.payload')) rows = this.reads.shift() ?? [];
@@ -50,6 +100,7 @@ const scope = {
   providerAccountReference: 'provider-account-uuid',
 } as const;
 const access = { platformUserId: 'line-data-test-user' } as const;
+const testScanId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
 const message = {
   id: 'source-message-1',
@@ -81,7 +132,9 @@ describe('WhatsApp company-line data store', () => {
       { chat_id: message.chatId, message_id: 'old-message', source_cursor: 14 },
     ];
 
-    await store.capture(scope, batch(), authorize);
+    pool.sourceLockHeld = true;
+    await store.beginSourceScan(scope, testScanId);
+    await store.capture(scope, batch(), testScanId, authorize);
 
     expect(authorize).toHaveBeenCalledTimes(2);
     expect(pool.calls[0].sql).toBe('BEGIN');
@@ -138,7 +191,7 @@ describe('WhatsApp company-line data store', () => {
     );
     expect(analysisCalls[0].sql).toContain('ON CONFLICT');
     expect(pool.calls[pool.calls.length - 1]?.sql).toBe('COMMIT');
-    expect(pool.released).toEqual([false]);
+    expect(pool.released).toEqual([false, false]);
   });
 
   test('fails closed when the provider account does not identify the active verified generation', async () => {
@@ -146,7 +199,7 @@ describe('WhatsApp company-line data store', () => {
     pool.identityRows = [];
     const store = new WhatsAppCompanyLineDataStore(pool);
 
-    await expect(store.capture(scope, batch())).rejects.toMatchObject({
+    await expect(store.capture(scope, batch(), testScanId)).rejects.toMatchObject({
       code: 'LINE_IDENTITY_NOT_VERIFIED',
     });
 
@@ -160,6 +213,13 @@ describe('WhatsApp company-line data store', () => {
     const pool = new ScriptedPool();
     pool.sourceCursor = '15';
     const store = new WhatsAppCompanyLineDataStore(pool);
+    pool.sourceLockHeld = true;
+    await store.beginSourceScan(scope, testScanId);
+    await store.capture(scope, batch({ sourceCursor: 15 }), testScanId);
+    await expect(
+      store.capture(scope, batch({ sourceCursor: 15 }), testScanId),
+    ).resolves.toBeUndefined();
+    const priorCallCount = pool.calls.length;
 
     await expect(
       store.capture(
@@ -169,13 +229,18 @@ describe('WhatsApp company-line data store', () => {
           removals: [{ chatId: message.chatId, messageId: message.id }],
           sourceCursor: 14,
         }),
+        testScanId,
       ),
     ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
 
+    await expect(
+      store.capture(scope, batch({ messages: [], removals: [], sourceCursor: 14 }), testScanId),
+    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
+
     expect(
-      pool.calls.some(({ sql }) =>
-        /INSERT INTO leaf_whatsapp_company\.(?:chats|messages)/.test(sql),
-      ),
+      pool.calls
+        .slice(priorCallCount)
+        .some(({ sql }) => /INSERT INTO leaf_whatsapp_company\.(?:chats|messages)/.test(sql)),
     ).toBe(false);
     expect(pool.calls[pool.calls.length - 1]?.sql).toBe('ROLLBACK');
   });
@@ -185,6 +250,7 @@ describe('WhatsApp company-line data store', () => {
     pool.sourceCursor = '15';
     pool.sourceLockHeld = true;
     const store = new WhatsAppCompanyLineDataStore(pool);
+    await store.beginSourceScan(scope, testScanId);
 
     await expect(
       store.capture(
@@ -194,6 +260,7 @@ describe('WhatsApp company-line data store', () => {
           removals: [{ chatId: message.chatId, messageId: message.id }],
           sourceCursor: 0,
         }),
+        testScanId,
       ),
     ).resolves.toBeUndefined();
 
@@ -204,6 +271,9 @@ describe('WhatsApp company-line data store', () => {
     const pool = new ScriptedPool();
     pool.sourceCursor = '15';
     const store = new WhatsAppCompanyLineDataStore(pool);
+    pool.sourceLockHeld = true;
+    await store.beginSourceScan(scope, testScanId);
+    pool.sourceLockHeld = false;
 
     await expect(
       store.capture(
@@ -213,6 +283,7 @@ describe('WhatsApp company-line data store', () => {
           removals: [{ chatId: message.chatId, messageId: message.id }],
           sourceCursor: 0,
         }),
+        testScanId,
       ),
     ).rejects.toMatchObject({ code: 'SOURCE_CAPTURE_LOCK_REQUIRED' });
 
@@ -224,15 +295,162 @@ describe('WhatsApp company-line data store', () => {
     expect(pool.calls[pool.calls.length - 1]?.sql).toBe('ROLLBACK');
   });
 
+  test('rejects zero-cursor removal reconciliation after ordered scanning has advanced', async () => {
+    const pool = new ScriptedPool();
+    const store = new WhatsAppCompanyLineDataStore(pool);
+    pool.sourceLockHeld = true;
+    await store.beginSourceScan(scope, testScanId);
+    await store.capture(
+      scope,
+      batch({ messages: [message], removals: [], sourceCursor: 1 }),
+      testScanId,
+    );
+
+    await expect(
+      store.capture(
+        scope,
+        batch({
+          messages: [],
+          removals: [{ chatId: message.chatId, messageId: 'deleted' }],
+          sourceCursor: 0,
+        }),
+        testScanId,
+      ),
+    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
+
+    expect(pool.calls[pool.calls.length - 1]?.sql).toBe('ROLLBACK');
+  });
+
   test('validates duplicate message identities before acquiring a database connection', async () => {
     const pool = new ScriptedPool();
     const store = new WhatsAppCompanyLineDataStore(pool);
     const invalid = batch({ messages: [message, message] });
 
-    await expect(store.capture(scope, invalid)).rejects.toMatchObject({
+    await expect(store.capture(scope, invalid, testScanId)).rejects.toMatchObject({
       code: 'WHATSAPP_INVALID_SOURCE_BATCH',
     });
     expect(pool.calls).toEqual([]);
+  });
+
+  test('replays a changed full source scan after 501 rows, including a retry after partial progress', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-company-line-source-'));
+    const database = new DatabaseSync(join(directory, 'wacli.db'));
+    database.exec(`CREATE TABLE messages (
+      rowid INTEGER PRIMARY KEY, chat_jid TEXT, msg_id TEXT, chat_name TEXT,
+      sender_jid TEXT, ts INTEGER, from_me INTEGER, text TEXT, media_type TEXT,
+      media_caption TEXT, filename TEXT, mime_type TEXT, deleted_at INTEGER, display_text TEXT);
+      CREATE TABLE message_payload_purges (chat_jid TEXT, msg_id TEXT);`);
+    const insert = (id: number, text: string) =>
+      database
+        .prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+        .run(
+          id,
+          'source-sync-chat@s.whatsapp.net',
+          `source-sync-message-${id}`,
+          'Source sync chat',
+          'source-sync-sender@s.whatsapp.net',
+          1791252000 + id,
+          id % 2,
+          text,
+          null,
+          null,
+          null,
+          null,
+          null,
+          text,
+        );
+    const pool = new ScriptedPool();
+    pool.sourceCursor = '-1';
+    pool.sourceLockHeld = true;
+    const store = new WhatsAppCompanyLineDataStore(pool);
+    const observedBatches: WhatsAppSourceBatch[] = [];
+    const readScan = async (sourceScanId: string) => {
+      const result = await readWhatsAppSource(directory, async (source) => {
+        observedBatches.push(source);
+        await store.capture(scope, source, sourceScanId);
+      });
+      await store.finishSourceScan(scope, sourceScanId);
+      return result;
+    };
+    const scan = async (sourceScanId: string) => {
+      await store.beginSourceScan(scope, sourceScanId);
+      return readScan(sourceScanId);
+    };
+
+    try {
+      for (let id = 1; id <= 501; id += 1) insert(id, `Initial message ${id}`);
+      await expect(scan('cccccccc-cccc-4ccc-8ccc-cccccccccccc')).resolves.toMatchObject({
+        captured: 501,
+        sourceCursor: 501,
+      });
+      expect(observedBatches.map(({ messages }) => messages.length)).toEqual([250, 250, 1]);
+      expect(pool.sourceCursor).toBe('501');
+      expect(pool.lastSourceCursor).toBe('501');
+      expect(pool.sourceScanCompleted).toBe(true);
+
+      database
+        .prepare('UPDATE messages SET text=?,display_text=? WHERE rowid=1')
+        .run('Changed message from an earlier row', 'Changed message from an earlier row');
+      database.prepare('UPDATE messages SET deleted_at=1 WHERE rowid=2').run();
+      insert(502, 'New message after the first full scan');
+      observedBatches.length = 0;
+      pool.failAfterMessageWrites = 1;
+      await expect(scan('dddddddd-dddd-4ddd-8ddd-dddddddddddd')).rejects.toThrow(
+        'WHATSAPP_SOURCE_READ_FAILED',
+      );
+      expect(observedBatches.map(({ messages }) => messages.length)).toEqual([0, 250, 250]);
+      expect(observedBatches[0].removals).toEqual([
+        { chatId: 'source-sync-chat@s.whatsapp.net', messageId: 'source-sync-message-2' },
+      ]);
+      expect(pool.sourceScanId).toBe('dddddddd-dddd-4ddd-8ddd-dddddddddddd');
+      expect(pool.lastSourceCursor).toBe('251');
+      expect(pool.sourceCursor).toBe('501');
+      expect(pool.sourceScanCompleted).toBe(false);
+
+      observedBatches.length = 0;
+      const retryScanId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+      await store.beginSourceScan(scope, retryScanId);
+      await expect(
+        store.capture(scope, batch({ sourceCursor: 250 }), 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'),
+      ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
+      const retryStart = pool.calls.length;
+      await expect(readScan(retryScanId)).resolves.toMatchObject({
+        captured: 501,
+        reconciled: 1,
+        sourceCursor: 502,
+      });
+      expect(observedBatches.map(({ messages }) => messages.length)).toEqual([0, 250, 250, 1]);
+      expect(observedBatches[0].removals).toEqual([
+        { chatId: 'source-sync-chat@s.whatsapp.net', messageId: 'source-sync-message-2' },
+      ]);
+      expect(observedBatches[1].messages[0].text).toBe('Changed message from an earlier row');
+      expect(pool.sourceCursor).toBe('502');
+      expect(pool.lastSourceCursor).toBe('502');
+      expect(pool.sourceScanCompleted).toBe(true);
+      const retryWrites = pool.calls.slice(retryStart);
+      const retryMessageWrite = retryWrites.find(
+        ({ sql, values }) =>
+          sql.includes('payload=EXCLUDED.payload') &&
+          (JSON.parse(String(values?.[4])) as unknown[]).length > 0,
+      );
+      expect(JSON.parse(String(retryMessageWrite?.values?.[4]))).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: 'source-sync-message-1',
+            text: 'Changed message from an earlier row',
+          }),
+        ]),
+      );
+      const retryRemovalWrite = retryWrites.find(({ sql }) =>
+        sql.includes('jsonb_to_recordset($5::jsonb)'),
+      );
+      expect(JSON.parse(String(retryRemovalWrite?.values?.[4]))).toEqual([
+        { chatId: 'source-sync-chat@s.whatsapp.net', messageId: 'source-sync-message-2' },
+      ]);
+    } finally {
+      database.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test('reads only the requested line generation and returns a scoped page', async () => {

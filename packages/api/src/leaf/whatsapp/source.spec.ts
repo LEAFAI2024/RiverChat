@@ -113,6 +113,102 @@ describe('read-only wacli companion source', () => {
     ]);
   });
 
+  it('uses one scan id for company full-scan batches and only completes after the source read', async () => {
+    insert(1, 'Company scan source');
+    const events: string[] = [];
+    const connection = {
+      query: jest.fn(async (sql: string) => {
+        events.push(sql.includes('pg_try_advisory_lock') ? 'lock' : 'unlock');
+        return { rows: [{ locked: true, unlocked: true }] };
+      }),
+      release: jest.fn(),
+    };
+    const pool = { connect: async () => connection } as unknown as Pool;
+    const sourceScanIds: string[] = [];
+    const captureBatch = jest.fn(
+      async (_batch: WhatsAppSourceBatch, client: unknown, sourceScanId: string) => {
+        expect(client).toBe(connection);
+        events.push('batch');
+        sourceScanIds.push(sourceScanId);
+      },
+    );
+    const beginCaptureScan = jest.fn(async (sourceScanId: string, client: unknown) => {
+      expect(client).toBe(connection);
+      events.push('begin');
+      sourceScanIds.push(sourceScanId);
+    });
+    const finishCaptureScan = jest.fn(async (sourceScanId: string, client: unknown) => {
+      expect(client).toBe(connection);
+      events.push('finish');
+      sourceScanIds.push(sourceScanId);
+    });
+    const binding = {
+      tenantId: 'test-tenant',
+      riverUserId: 'test-owner',
+      accountId: 'test-account',
+      storePath: directory,
+      label: 'Test',
+      timeZone: 'UTC',
+    };
+
+    await expect(
+      captureWhatsAppSource({
+        pool,
+        binding,
+        authorize: async () => {},
+        captureBatch,
+        beginCaptureScan,
+        finishCaptureScan,
+      }),
+    ).resolves.toMatchObject({ captured: 1, source: 'local_wacli_store' });
+
+    expect(beginCaptureScan).toHaveBeenCalledTimes(1);
+    expect(captureBatch).toHaveBeenCalledTimes(1);
+    expect(finishCaptureScan).toHaveBeenCalledTimes(1);
+    expect(sourceScanIds).toHaveLength(3);
+    expect(sourceScanIds.every((id) => id === sourceScanIds[0])).toBe(true);
+    expect(sourceScanIds[0]).toMatch(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/);
+    expect(events).toEqual(['lock', 'begin', 'batch', 'finish', 'unlock']);
+  });
+
+  it('rejects competing capture sinks before claiming or opening the source', async () => {
+    const pool = { connect: jest.fn() } as unknown as Pool;
+    const store = {
+      claimSource: jest.fn(async () => {}),
+      capture: jest.fn(async () => {}),
+    } as unknown as WhatsAppStore;
+    const captureBatch = jest.fn(async () => {});
+    const beginCaptureScan = jest.fn(async () => {});
+    const finishCaptureScan = jest.fn(async () => {});
+    const binding = {
+      tenantId: 'test-tenant',
+      riverUserId: 'test-owner',
+      accountId: 'test-account',
+      storePath: directory,
+      label: 'Test',
+      timeZone: 'UTC',
+    };
+
+    await expect(
+      captureWhatsAppSource({
+        pool,
+        store,
+        captureBatch,
+        beginCaptureScan,
+        finishCaptureScan,
+        binding,
+        authorize: async () => {},
+      }),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_CAPTURE_STORE_REQUIRED' });
+
+    expect(store.claimSource).not.toHaveBeenCalled();
+    expect(store.capture).not.toHaveBeenCalled();
+    expect(pool.connect).not.toHaveBeenCalled();
+    expect(captureBatch).not.toHaveBeenCalled();
+    expect(beginCaptureScan).not.toHaveBeenCalled();
+    expect(finishCaptureScan).not.toHaveBeenCalled();
+  });
+
   it('captures updates, deletions and purge ledger commits without rowid growth', async () => {
     insert(1, 'Original');
     const batches: WhatsAppSourceBatch[] = [];

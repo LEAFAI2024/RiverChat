@@ -218,8 +218,12 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
               scope.lineId,
               scope.identityGeneration,
             ]),
-            captureBatch: (batch, client) =>
-              companyDataStore.capture(scope, batch, authorize, client),
+            beginCaptureScan: (sourceScanId, client) =>
+              companyDataStore.beginSourceScan(scope, sourceScanId, authorize, client),
+            captureBatch: (batch, client, sourceScanId) =>
+              companyDataStore.capture(scope, batch, sourceScanId, authorize, client),
+            finishCaptureScan: (sourceScanId, client) =>
+              companyDataStore.finishSourceScan(scope, sourceScanId, authorize, client),
             skipUnchanged: true,
           });
         },

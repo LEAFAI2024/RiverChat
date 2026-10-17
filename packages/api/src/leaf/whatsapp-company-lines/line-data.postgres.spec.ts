@@ -25,6 +25,8 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
   const chatId = '12025550123@s.whatsapp.net';
   const lines = new WhatsAppCompanyLineStore(pool);
   const data = new WhatsAppCompanyLineDataStore(pool);
+  const sourceScanId = randomUUID();
+  const sourceLockKey = JSON.stringify([tenantId, lineId, 1]);
   let schemaReady = false;
   const scope = {
     tenantId,
@@ -70,6 +72,10 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       );
       await client.query(
         `DELETE FROM leaf_whatsapp_company.source_state WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await client.query(
+        `DELETE FROM leaf_whatsapp_company.source_scan_state WHERE tenant_id=$1 AND line_id=$2`,
         [tenantId, lineId],
       );
       await client.query(
@@ -161,6 +167,25 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       occurredAt: new Date(Date.parse(staffAuditAt) + 1).toISOString(),
     });
 
+    const beginScanClient = await pool.connect();
+    let beginLockHeld = false;
+    try {
+      await beginScanClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      beginLockHeld = true;
+      await data.beginSourceScan(scope, sourceScanId, undefined, beginScanClient);
+    } finally {
+      try {
+        if (beginLockHeld)
+          await beginScanClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            sourceLockKey,
+          ]);
+      } finally {
+        beginScanClient.release();
+      }
+    }
+
     const message = {
       id: 'source-message-1',
       chatId,
@@ -171,52 +196,15 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       fromMe: false,
       text: 'Synthetic quote review request.',
     };
-    await data.capture(scope, {
-      messages: [message],
-      removals: [{ chatId, messageId: 'previously-removed-message' }],
-      sourceCursor: 1,
-    });
-
-    await data.capture(scope, {
-      messages: [message],
-      removals: [{ chatId, messageId: 'previously-removed-message' }],
-      sourceCursor: 2,
-    });
-    const editedMessage = {
-      ...message,
-      timestamp: new Date(Date.parse(verifiedAt) + 1000).toISOString(),
-      text: 'Synthetic quote review request, corrected.',
-    };
-    await data.capture(scope, { messages: [editedMessage], removals: [], sourceCursor: 3 });
-
-    const resurrectedMessage = {
-      ...message,
-      id: 'previously-removed-message',
-      text: 'A stale batch must not restore a removed message.',
-    };
-    await expect(
-      data.capture(scope, {
-        messages: [message, resurrectedMessage],
-        removals: [],
-        sourceCursor: 2,
-      }),
-    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
-
-    await expect(
-      data.capture(scope, {
-        messages: [],
-        removals: [{ chatId, messageId: message.id }],
-        sourceCursor: 2,
-      }),
-    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
-
-    const sourceLockKey = JSON.stringify([tenantId, lineId, scope.identityGeneration]);
     const sourceLockClient = await pool.connect();
+    const wrongSourceLockKey = JSON.stringify([tenantId, randomUUID(), scope.identityGeneration]);
+    let sourceLockHeld = false;
+    let wrongSourceLockHeld = false;
     try {
-      const wrongSourceLockKey = JSON.stringify([tenantId, randomUUID(), scope.identityGeneration]);
       await sourceLockClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
         wrongSourceLockKey,
       ]);
+      wrongSourceLockHeld = true;
       await expect(
         data.capture(
           scope,
@@ -225,6 +213,7 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
             removals: [{ chatId, messageId: 'previously-removed-message' }],
             sourceCursor: 0,
           },
+          sourceScanId,
           undefined,
           sourceLockClient,
         ),
@@ -232,10 +221,12 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       await sourceLockClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
         wrongSourceLockKey,
       ]);
+      wrongSourceLockHeld = false;
 
       await sourceLockClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
         sourceLockKey,
       ]);
+      sourceLockHeld = true;
       await expect(
         data.capture(
           scope,
@@ -244,28 +235,100 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
             removals: [{ chatId, messageId: 'previously-removed-message' }],
             sourceCursor: 0,
           },
+          sourceScanId,
           undefined,
           sourceLockClient,
         ),
       ).resolves.toBeUndefined();
     } finally {
-      await sourceLockClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
-        sourceLockKey,
-      ]);
-      sourceLockClient.release();
+      try {
+        if (sourceLockHeld)
+          await sourceLockClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            sourceLockKey,
+          ]);
+        if (wrongSourceLockHeld)
+          await sourceLockClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            wrongSourceLockKey,
+          ]);
+      } finally {
+        sourceLockClient.release();
+      }
     }
 
-    await data.capture(scope, {
-      messages: [
+    await data.capture(
+      scope,
+      {
+        messages: [message],
+        removals: [{ chatId, messageId: 'previously-removed-message' }],
+        sourceCursor: 1,
+      },
+      sourceScanId,
+    );
+
+    await data.capture(
+      scope,
+      {
+        messages: [message],
+        removals: [{ chatId, messageId: 'previously-removed-message' }],
+        sourceCursor: 2,
+      },
+      sourceScanId,
+    );
+    const editedMessage = {
+      ...message,
+      timestamp: new Date(Date.parse(verifiedAt) + 1000).toISOString(),
+      text: 'Synthetic quote review request, corrected.',
+    };
+    await data.capture(
+      scope,
+      { messages: [editedMessage], removals: [], sourceCursor: 3 },
+      sourceScanId,
+    );
+
+    const resurrectedMessage = {
+      ...message,
+      id: 'previously-removed-message',
+      text: 'A stale batch must not restore a removed message.',
+    };
+    await expect(
+      data.capture(
+        scope,
         {
-          ...message,
-          id: 'previously-removed-message',
-          text: 'A same-cursor payload must not restore a removed message.',
+          messages: [message, resurrectedMessage],
+          removals: [],
+          sourceCursor: 2,
         },
-      ],
-      removals: [],
-      sourceCursor: 3,
-    });
+        sourceScanId,
+      ),
+    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
+
+    await expect(
+      data.capture(
+        scope,
+        {
+          messages: [],
+          removals: [{ chatId, messageId: message.id }],
+          sourceCursor: 2,
+        },
+        sourceScanId,
+      ),
+    ).rejects.toMatchObject({ code: 'SOURCE_CURSOR_STALE' });
+
+    await data.capture(
+      scope,
+      {
+        messages: [
+          {
+            ...message,
+            id: 'previously-removed-message',
+            text: 'A same-cursor payload must not restore a removed message.',
+          },
+        ],
+        removals: [],
+        sourceCursor: 3,
+      },
+      sourceScanId,
+    );
 
     const lateMessage = {
       ...message,
@@ -273,7 +336,30 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       timestamp: new Date(Date.parse(verifiedAt) - 60 * 60 * 1000).toISOString(),
       text: 'A late arrival with an earlier source timestamp.',
     };
-    await data.capture(scope, { messages: [lateMessage], removals: [], sourceCursor: 4 });
+    await data.capture(
+      scope,
+      { messages: [lateMessage], removals: [], sourceCursor: 4 },
+      sourceScanId,
+    );
+
+    const finishScanClient = await pool.connect();
+    let finishLockHeld = false;
+    try {
+      await finishScanClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      finishLockHeld = true;
+      await data.finishSourceScan(scope, sourceScanId, undefined, finishScanClient);
+    } finally {
+      try {
+        if (finishLockHeld)
+          await finishScanClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            sourceLockKey,
+          ]);
+      } finally {
+        finishScanClient.release();
+      }
+    }
 
     const access = { platformUserId };
     await expect(data.listChats(scope, access)).resolves.toEqual({

@@ -94,7 +94,7 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
     const name = source.slice(nameStart, open).trim(),
       body = source.slice(open + 1, close);
     const primaryKey =
-      body.match(/PRIMARY KEY \(([^)]+)\)/) || body.match(/^    ([a-z_]+) [^\n]*PRIMARY KEY/m);
+      body.match(/PRIMARY KEY \(([^)]+)\)/) || body.match(/^ {4}([a-z_]+) [^\n]*PRIMARY KEY/m);
     assert.ok(primaryKey, `primary key not found for ${name}`);
     actualKeys.set(name, primaryKey[1].replace(/\s/g, ''));
     offset = close + 5;
@@ -102,10 +102,13 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
   const actual = [...actualKeys.keys()].sort();
   assert.equal(
     actual.length,
-    17,
+    18,
     'update the explicit native backup table contract for every schema addition',
   );
   assert.deepEqual([...worker.COMPANY_TABLES].sort(), actual);
+  const legacy = actual.filter((table) => table !== 'leaf_whatsapp_company.source_scan_state');
+  assert.equal(legacy.length, 17);
+  assert.deepEqual([...worker.COMPANY_TABLES_V1].sort(), legacy);
   const documented = [
     ...fs.readFileSync(backupContract, 'utf8').matchAll(/`(leaf_whatsapp_company\.[a-z_]+)`/g),
   ]
@@ -135,8 +138,61 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
     [...powershellPrimaryKeys].sort(([a], [b]) => a.localeCompare(b)),
     [...actualKeys].sort(([a], [b]) => a.localeCompare(b)),
   );
+  const powershellLegacyEntries = ps(
+    '$companyLineTablesV1.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }',
+  )
+    .trim()
+    .split(/\r?\n/);
+  assert.deepEqual(
+    powershellLegacyEntries.map((entry) => entry.slice(0, entry.indexOf('='))).sort(),
+    legacy,
+  );
   const snapshot = validSnapshot();
   assert.equal(worker.validateSnapshot(snapshot), snapshot);
+});
+test('legacy v1 snapshots remain valid while v2 requires the source scan state table', () => {
+  const current = validSnapshot();
+  assert.equal(current.company_table_set_version, 2);
+  assert.equal(worker.validateSnapshot(current), current);
+
+  const legacy = {
+    ...current,
+    company_table_set_version: 1,
+    company_tables: Object.fromEntries(
+      worker.COMPANY_TABLES_V1.map((table) => [table, current.company_tables[table]]),
+    ),
+  };
+  assert.equal(worker.validateSnapshot(legacy), legacy);
+
+  const missingScanState = structuredClone(current);
+  delete missingScanState.company_tables['leaf_whatsapp_company.source_scan_state'];
+  assert.throws(
+    () => worker.validateSnapshot(missingScanState),
+    /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/,
+  );
+  const legacyWithNewTable = {
+    ...legacy,
+    company_tables: {
+      ...legacy.company_tables,
+      'leaf_whatsapp_company.source_scan_state':
+        current.company_tables['leaf_whatsapp_company.source_scan_state'],
+    },
+  };
+  assert.throws(
+    () => worker.validateSnapshot(legacyWithNewTable),
+    /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/,
+  );
+});
+test('backup manifests reject a company table version that differs from the snapshot', () => {
+  ps(`
+ $manifest=[pscustomobject]@{company_table_set_version=1;snapshot=[pscustomobject]@{company_table_set_version=1}}
+ if(-not (Assert-NativeManifestCompanyTableSetVersion $manifest)){throw 'MATCHING_V1_REJECTED'}
+ $manifest.snapshot.company_table_set_version=2
+ $failed=$false;try{Assert-NativeManifestCompanyTableSetVersion $manifest}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_MANIFEST_INVALID'){throw};$failed=$true};if(-not $failed){throw 'MISMATCHED_V1_V2_ACCEPTED'}
+ $manifest.company_table_set_version=2
+ $manifest.snapshot.company_table_set_version=1
+ $failed=$false;try{Assert-NativeManifestCompanyTableSetVersion $manifest}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_MANIFEST_INVALID'){throw};$failed=$true};if(-not $failed){throw 'MISMATCHED_V2_V1_ACCEPTED'}
+ `);
 });
 test('pre-migration company schema absence is explicit and cannot hide invented tables', () => {
   const snapshot = validSnapshot();
@@ -164,6 +220,12 @@ test('company schema presence discovery rejects partial schemas', () => {
     ps(`
       function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);return '{"schema_exists":false,"tables":[]}' }
       if((Get-NativeCompanyTableSetMode ('a'*64) 'leaf_test' 'leaf_app_g1b2_v2_20260929') -ne 0){throw 'ABSENCE_NOT_DETECTED'}
+      $legacyNames=@((Get-NativeCompanyTableMap 1).Keys|ForEach-Object {($_ -split '\\.')[1]})
+      function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);return (@{schema_exists=$true;tables=$legacyNames}|ConvertTo-Json -Compress)}
+      if((Get-NativeCompanyTableSetMode ('a'*64) 'leaf_test' 'leaf_app_g1b2_v2_20260929') -ne 1){throw 'LEGACY_SCHEMA_NOT_DETECTED'}
+      $currentNames=@((Get-NativeCompanyTableMap 2).Keys|ForEach-Object {($_ -split '\\.')[1]})
+      function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);return (@{schema_exists=$true;tables=$currentNames}|ConvertTo-Json -Compress)}
+      if((Get-NativeCompanyTableSetMode ('a'*64) 'leaf_test' 'leaf_app_g1b2_v2_20260929') -ne 2){throw 'CURRENT_SCHEMA_NOT_DETECTED'}
       function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);return '{"schema_exists":true,"tables":["lines"]}' }
       try{[void](Get-NativeCompanyTableSetMode ('a'*64) 'leaf_test' 'leaf_app_g1b2_v2_20260929');throw 'PARTIAL_SCHEMA_ACCEPTED'}
       catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'){throw}}
@@ -206,7 +268,7 @@ test('native snapshot validation fails closed on missing, invented, malformed or
       };
     },
     (snapshot) => {
-      snapshot.company_table_set_version = 2;
+      snapshot.company_table_set_version = 3;
     },
   ]) {
     const snapshot = validSnapshot();
@@ -216,36 +278,48 @@ test('native snapshot validation fails closed on missing, invented, malformed or
 });
 test('company table SQL is read-only, bounded, deterministic and covers the schema set', () => {
   ps(`
- $sql=Get-NativeCompanyTableSql
- if($sql -cne (Get-NativeCompanyTableSql)){throw 'COMPANY_TABLE_QUERY_NONDETERMINISTIC'}
- foreach($table in $companyLineTables.Keys){$prefix="'$table',(SELECT json_build_object('row_count',count(*),'row_fingerprint'";if(-not $sql.Contains($prefix)){throw 'COMPANY_TABLE_QUERY_MISSING'};$bounded="FROM (SELECT * FROM $table ORDER BY "+$companyLineTables[$table]+" LIMIT 100001) r)";if(-not $sql.Contains($bounded)){throw 'COMPANY_TABLE_QUERY_UNBOUNDED'}}
+ foreach($version in @(1,2)){
+   $tables=Get-NativeCompanyTableMap $version
+   $sql=Get-NativeCompanyTableSql $version
+   if($sql -cne (Get-NativeCompanyTableSql $version)){throw 'COMPANY_TABLE_QUERY_NONDETERMINISTIC'}
+   foreach($table in $tables.Keys){$prefix="'$table',(SELECT json_build_object('row_count',count(*),'row_fingerprint'";if(-not $sql.Contains($prefix)){throw 'COMPANY_TABLE_QUERY_MISSING'};$bounded="FROM (SELECT * FROM $table ORDER BY "+$tables[$table]+" LIMIT 100001) r)";if(-not $sql.Contains($bounded)){throw 'COMPANY_TABLE_QUERY_UNBOUNDED'}}
+ }
  $script:capturedSql=''
- function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":1,"company_tables":{}}'}
+ function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":2,"company_tables":{}}'}
  [void](Get-NativeSnapshot ('a'*64))
- if($capturedSql -cnotmatch 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' -or $capturedSql -cnotmatch "SET LOCAL TIME ZONE 'UTC';" -or $capturedSql -cnotmatch 'ROLLBACK;' -or $capturedSql -cnotmatch 'company_tables'){throw 'COMPANY_TABLE_QUERY_NOT_READ_ONLY'}
+ if($capturedSql -cnotmatch 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' -or $capturedSql -cnotmatch "SET LOCAL TIME ZONE 'UTC';" -or $capturedSql -cnotmatch 'ROLLBACK;' -or $capturedSql -cnotmatch 'company_tables' -or $capturedSql -cnotmatch 'source_scan_state'){throw 'COMPANY_TABLE_QUERY_NOT_READ_ONLY'}
  `);
 });
 test('company restore row comparison rejects missing tables, row drift, and row-limit overflow', () => {
   ps(`
  $empty=[pscustomobject]@{row_count=0;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'}
- $rows=[ordered]@{};foreach($table in $companyLineTables.Keys){$rows[$table]=$empty}
- $expected=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$rows}
- $actualRows=[ordered]@{};foreach($table in $companyLineTables.Keys){$actualRows[$table]=[pscustomobject]@{row_count=0;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'}};$actual=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$actualRows}
+ $tables=Get-NativeCompanyTableMap 2
+ $rows=[ordered]@{};foreach($table in $tables.Keys){$rows[$table]=$empty}
+ $expected=[pscustomobject]@{company_table_set_version=2;company_tables=[pscustomobject]$rows}
+ $actualRows=[ordered]@{};foreach($table in $tables.Keys){$actualRows[$table]=[pscustomobject]@{row_count=0;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'}};$actual=[pscustomobject]@{company_table_set_version=2;company_tables=[pscustomobject]$actualRows}
  $result=Assert-NativeCompanyTables $expected $actual
- if($result.table_set_version -ne 1 -or $result.tables.Count -ne 17 -or @($result.row_counts.Values|Where-Object {$_ -ne 0}).Count){throw 'COMPANY_TABLES_NOT_VERIFIED'}
- $bad=[ordered]@{};foreach($table in $companyLineTables.Keys){$bad[$table]=$empty};$bad.Remove($companyLineTables.Keys[0]);$missing=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$bad}
+ if($result.table_set_version -ne 2 -or $result.tables.Count -ne 18 -or @($result.row_counts.Values|Where-Object {$_ -ne 0}).Count){throw 'COMPANY_TABLES_NOT_VERIFIED'}
+ $bad=[ordered]@{};foreach($table in $tables.Keys){$bad[$table]=$empty};$bad.Remove('leaf_whatsapp_company.source_scan_state');$missing=[pscustomobject]@{company_table_set_version=2;company_tables=[pscustomobject]$bad}
  $failed=$false;try{Assert-NativeCompanyTables $expected $missing}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'){throw};$failed=$true};if(-not $failed){throw 'COMPANY_TABLE_OMISSION_ACCEPTED'}
- $drift=[ordered]@{};foreach($table in $companyLineTables.Keys){$drift[$table]=[pscustomobject]@{row_count=0;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'}};$first=$companyLineTables.Keys[0]
- $drift[$first]=[pscustomobject]@{row_count=0;row_fingerprint='8f14e45fceea167a5a36dedd4bea2543'};$changed=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$drift}
+ $drift=[ordered]@{};foreach($table in $tables.Keys){$drift[$table]=[pscustomobject]@{row_count=0;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'}};$first=$tables.Keys[0]
+ $drift[$first]=[pscustomobject]@{row_count=0;row_fingerprint='8f14e45fceea167a5a36dedd4bea2543'};$changed=[pscustomobject]@{company_table_set_version=2;company_tables=[pscustomobject]$drift}
  $failed=$false;try{Assert-NativeCompanyTables $expected $changed}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_RESTORE_MISMATCH'){throw};$failed=$true};if(-not $failed){throw 'COMPANY_ROW_DRIFT_ACCEPTED'}
- $countDrift=[ordered]@{};foreach($table in $companyLineTables.Keys){$countDrift[$table]=[pscustomobject]@{row_count=0;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'}};$countDrift[$first]=[pscustomobject]@{row_count=1;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'};$countChanged=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$countDrift}
+ $countDrift=[ordered]@{};foreach($table in $tables.Keys){$countDrift[$table]=[pscustomobject]@{row_count=0;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'}};$countDrift[$first]=[pscustomobject]@{row_count=1;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'};$countChanged=[pscustomobject]@{company_table_set_version=2;company_tables=[pscustomobject]$countDrift}
  $failed=$false;try{Assert-NativeCompanyTables $expected $countChanged}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_RESTORE_MISMATCH'){throw};$failed=$true};if(-not $failed){throw 'COMPANY_ROW_COUNT_DRIFT_ACCEPTED'}
- $extra=[ordered]@{};foreach($table in $companyLineTables.Keys){$extra[$table]=$empty};$extra['leaf_whatsapp_company.unexpected']=$empty;$withExtra=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$extra}
+ $extra=[ordered]@{};foreach($table in $tables.Keys){$extra[$table]=$empty};$extra['leaf_whatsapp_company.unexpected']=$empty;$withExtra=[pscustomobject]@{company_table_set_version=2;company_tables=[pscustomobject]$extra}
  $failed=$false;try{Assert-NativeCompanyTableSnapshot $withExtra}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'){throw};$failed=$true};if(-not $failed){throw 'UNKNOWN_TABLE_ACCEPTED'}
- $large=[ordered]@{};foreach($table in $companyLineTables.Keys){$large[$table]=$empty};$large[$first]=[pscustomobject]@{row_count=100001;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'};$oversized=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$large}
+ $large=[ordered]@{};foreach($table in $tables.Keys){$large[$table]=$empty};$large[$first]=[pscustomobject]@{row_count=100001;row_fingerprint='d41d8cd98f00b204e9800998ecf8427e'};$oversized=[pscustomobject]@{company_table_set_version=2;company_tables=[pscustomobject]$large}
  $failed=$false;try{Assert-NativeCompanyTables $oversized $oversized}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_SNAPSHOT_INVALID'){throw};$failed=$true};if(-not $failed){throw 'COMPANY_ROW_LIMIT_BYPASSED'}
- $invalid=[ordered]@{};foreach($table in $companyLineTables.Keys){$invalid[$table]=$empty};$invalid[$first]=[pscustomobject]@{row_count=0;row_fingerprint='bad';unexpected='field'};$malformed=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$invalid}
+ $invalid=[ordered]@{};foreach($table in $tables.Keys){$invalid[$table]=$empty};$invalid[$first]=[pscustomobject]@{row_count=0;row_fingerprint='bad';unexpected='field'};$malformed=[pscustomobject]@{company_table_set_version=2;company_tables=[pscustomobject]$invalid}
  $failed=$false;try{Assert-NativeCompanyTableSnapshot $malformed}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_SNAPSHOT_INVALID'){throw};$failed=$true};if(-not $failed){throw 'MALFORMED_SNAPSHOT_ACCEPTED'}
+ $legacyTables=Get-NativeCompanyTableMap 1
+ $legacyRows=[ordered]@{};foreach($table in $legacyTables.Keys){$legacyRows[$table]=$empty}
+ $legacy=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$legacyRows}
+ $legacyVerified=Assert-NativeCompanyTables $legacy $legacy
+ if($legacyVerified.table_set_version -ne 1 -or $legacyVerified.tables.Count -ne 17){throw 'LEGACY_TABLES_NOT_VERIFIED'}
+ $legacyRows.Remove($legacyTables.Keys[0])
+ $legacyMissing=[pscustomobject]@{company_table_set_version=1;company_tables=[pscustomobject]$legacyRows}
+ $failed=$false;try{Assert-NativeCompanyTableSnapshot $legacyMissing}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'){throw};$failed=$true};if(-not $failed){throw 'LEGACY_TABLE_OMISSION_ACCEPTED'}
  `);
 });
 test('restore verification cannot report completion without the isolated company-table comparison', () => {

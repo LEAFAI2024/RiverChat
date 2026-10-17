@@ -87,7 +87,7 @@ describe('WhatsApp company-line PostgreSQL schema bootstrap', () => {
     expect(statements).toContain('ON DELETE RESTRICT');
     expect(statements).not.toContain('ON DELETE CASCADE');
     const ownershipTables = COMPANY_LINE_SCHEMA_BOOTSTRAP.filter((statement) =>
-      /CREATE TABLE IF NOT EXISTS leaf_whatsapp_company\.(?:lines|identity_generations|staff_profiles|offboarded_platform_users|staff_profile_events|line_assignment_events|source_state|chats|messages|contacts|chat_preferences|analysis_work_items|analysis_checkpoints)/.test(
+      /CREATE TABLE IF NOT EXISTS leaf_whatsapp_company\.(?:lines|identity_generations|staff_profiles|offboarded_platform_users|staff_profile_events|line_assignment_events|source_state|source_scan_state|chats|messages|contacts|chat_preferences|analysis_work_items|analysis_checkpoints)/.test(
         statement,
       ),
     ).join('\n');

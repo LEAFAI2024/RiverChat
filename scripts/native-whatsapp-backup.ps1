@@ -42,17 +42,35 @@ $companyLineTables=[ordered]@{
   'leaf_whatsapp_company.legacy_migration_ledger'='snapshot_id'
   'leaf_whatsapp_company.legacy_migration_quarantine'='snapshot_id'
 }
+$companyLineTablesV1=[ordered]@{}
+foreach($entry in $companyLineTables.GetEnumerator()){$companyLineTablesV1[$entry.Key]=$entry.Value}
+$companyLineTables['leaf_whatsapp_company.source_scan_state']='tenant_id,line_id,identity_generation'
 
-function Get-NativeCompanyTableSql {
+function Get-NativeCompanyTableMap {param([int]$Version)
+  if($Version -eq 1){return ,$companyLineTablesV1}
+  if($Version -eq 2){return ,$companyLineTables}
+  throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'
+}
+
+function Get-NativeCompanyTableSql {param([int]$Version=2)
   # Bounded parity digest only; the paired logical dump retains SHA-256 integrity.
-  $pairs=foreach($entry in $companyLineTables.GetEnumerator()){
+  $tables=Get-NativeCompanyTableMap $Version
+  $pairs=foreach($entry in $tables.GetEnumerator()){
     $table=$entry.Key;$order=$entry.Value
     "'$table',(SELECT json_build_object('row_count',count(*),'row_fingerprint',md5(coalesce(string_agg(md5(to_jsonb(r)::text),'' ORDER BY $order),''))) FROM (SELECT * FROM $table ORDER BY $order LIMIT 100001) r)"
   }
   return $pairs -join ",`n"
 }
 function Test-NativeCompanyTableSetVersion {param($Value)
-  return (($Value -is [int] -or $Value -is [long]) -and $Value -in @(0,1))
+  return (($Value -is [int] -or $Value -is [long]) -and $Value -in @(0,1,2))
+}
+function Assert-NativeManifestCompanyTableSetVersion {param($Manifest)
+  if(-not (Test-NativeCompanyTableSetVersion $Manifest.company_table_set_version) -or
+    -not (Test-NativeCompanyTableSetVersion $Manifest.snapshot.company_table_set_version) -or
+    $Manifest.company_table_set_version -ne $Manifest.snapshot.company_table_set_version){
+    throw 'NATIVE_BACKUP_MANIFEST_INVALID'
+  }
+  return $true
 }
 function Get-NativeCompanyTableSetMode {param([string]$PgId,[string]$User,[string]$Database)
   $sql="SELECT json_build_object('schema_exists',EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='leaf_whatsapp_company'),'tables',coalesce((SELECT json_agg(table_name ORDER BY table_name) FROM information_schema.tables WHERE table_schema='leaf_whatsapp_company'),'[]'::json));"
@@ -62,8 +80,13 @@ function Get-NativeCompanyTableSetMode {param([string]$PgId,[string]$User,[strin
   $result=Invoke-OwnedDockerProcess @('exec','-i',$PgId,'sh','-c',$shell) $sql|ConvertFrom-Json
   $actual=@($result.tables|Sort-Object -CaseSensitive)
   if($result.schema_exists -ceq $false -and $actual.Count -eq 0){return 0}
-  $expected=@($companyLineTables.Keys|ForEach-Object {($_ -split '\.')[1]}|Sort-Object -CaseSensitive)
-  if($result.schema_exists -ceq $true -and ($actual -join "`n") -ceq ($expected -join "`n")){return 1}
+  if($result.schema_exists -ceq $true){
+    foreach($version in @(1,2)){
+      $tables=Get-NativeCompanyTableMap $version
+      $expected=@($tables.Keys|ForEach-Object {($_ -split '\.')[1]}|Sort-Object -CaseSensitive)
+      if(($actual -join "`n") -ceq ($expected -join "`n")){return $version}
+    }
+  }
   throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'
 }
 function Assert-NativeCompanyTableSnapshot {
@@ -76,9 +99,10 @@ function Assert-NativeCompanyTableSnapshot {
     if($actualTables.Count -ne 0){throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'}
     return $true
   }
-  $requiredTables=@($companyLineTables.Keys|Sort-Object -CaseSensitive)
+  $tables=Get-NativeCompanyTableMap $Snapshot.company_table_set_version
+  $requiredTables=@($tables.Keys|Sort-Object -CaseSensitive)
   if(($actualTables -join "`n") -cne ($requiredTables -join "`n")){throw 'NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID'}
-  foreach($table in $companyLineTables.Keys){
+  foreach($table in $tables.Keys){
     $rowSnapshot=$Snapshot.company_tables.PSObject.Properties[$table].Value
     if($null -eq $rowSnapshot -or $rowSnapshot -is [array]){throw 'NATIVE_BACKUP_COMPANY_TABLE_SNAPSHOT_INVALID'}
     $properties=@($rowSnapshot.PSObject.Properties|ForEach-Object Name|Sort-Object -CaseSensitive)
@@ -97,14 +121,15 @@ function Assert-NativeCompanyTables {
   [void](Assert-NativeCompanyTableSnapshot $Actual)
   if($Expected.company_table_set_version -ne $Actual.company_table_set_version){throw 'NATIVE_BACKUP_COMPANY_TABLE_RESTORE_MISMATCH'}
   if($Expected.company_table_set_version -eq 0){return @{table_set_version=0;tables=@();row_counts=[ordered]@{}}}
+  $tables=Get-NativeCompanyTableMap $Expected.company_table_set_version
   $counts=[ordered]@{}
-  foreach($table in $companyLineTables.Keys){
+  foreach($table in $tables.Keys){
     $expectedRows=$Expected.company_tables.PSObject.Properties[$table].Value
     $actualRows=$Actual.company_tables.PSObject.Properties[$table].Value
     if($expectedRows.row_count -ne $actualRows.row_count -or $expectedRows.row_fingerprint -cne $actualRows.row_fingerprint){throw 'NATIVE_BACKUP_COMPANY_TABLE_RESTORE_MISMATCH'}
     $counts[$table]=$actualRows.row_count
   }
-  return @{table_set_version=1;tables=@($companyLineTables.Keys);row_counts=$counts}
+  return @{table_set_version=$Expected.company_table_set_version;tables=@($tables.Keys);row_counts=$counts}
 }
 
 function Invoke-NativeProcess {
@@ -406,8 +431,8 @@ function Assert-NativeFence {param($Plan,$Release)
 }
 function Get-NativeSnapshot {param([string]$PgId)
   $mode=Get-NativeCompanyTableSetMode $PgId 'leaf_test' 'leaf_app_g1b2_v2_20260929'
-  $companySql=if($mode -eq 1){Get-NativeCompanyTableSql}else{''}
-  $companyVersionSql=if($mode -eq 1){'1'}else{"CASE WHEN to_regnamespace('leaf_whatsapp_company') IS NULL THEN 0 ELSE -1 END"}
+  $companySql=if($mode -in @(1,2)){Get-NativeCompanyTableSql $mode}else{''}
+  $companyVersionSql=if($mode -in @(1,2)){[string]$mode}else{"CASE WHEN to_regnamespace('leaf_whatsapp_company') IS NULL THEN 0 ELSE -1 END"}
   $sql=@"
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='10s';
@@ -433,8 +458,8 @@ ROLLBACK;
 function Get-NativeCompanyTableSnapshot {param([string]$PgId,[string]$Database,[string]$User)
   if($PgId -cnotmatch '^[a-f0-9]{64}$' -or $Database -cne 'leaf_app_g1b2_v2_20260929' -or $User -cnotmatch '^verify_[a-f0-9]{32}$'){throw 'NATIVE_BACKUP_COMPANY_DATABASE_IDENTITY'}
   $mode=Get-NativeCompanyTableSetMode $PgId $User $Database
-  $companySql=if($mode -eq 1){Get-NativeCompanyTableSql}else{''}
-  $companyVersionSql=if($mode -eq 1){'1'}else{"CASE WHEN to_regnamespace('leaf_whatsapp_company') IS NULL THEN 0 ELSE -1 END"}
+  $companySql=if($mode -in @(1,2)){Get-NativeCompanyTableSql $mode}else{''}
+  $companyVersionSql=if($mode -in @(1,2)){[string]$mode}else{"CASE WHEN to_regnamespace('leaf_whatsapp_company') IS NULL THEN 0 ELSE -1 END"}
   $sql=@"
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='10s';
@@ -671,6 +696,7 @@ function Invoke-NativeVerification {param([string]$BackupRun,[string]$ManifestSh
   $archive=Join-Path $nativeRoot $BackupRun;Assert-NativePrivate $archive
   $manifest=Read-NativePinnedJson (Join-Path $archive 'manifest.json') $ManifestSha256
   Assert-NativeFields $manifest @('format_version','kind','company_table_set_version','backup_executed','image_id','node_path','node_sha256','docker_path','docker_sha256','worker_sha256','logical_run','logical_manifest_sha256','snapshot','stores','uploads','max_entries','max_bytes')
+  [void](Assert-NativeManifestCompanyTableSetVersion $manifest)
   if($manifest.format_version -ne 4 -or $manifest.kind -cne 'native-whatsapp-backup' -or -not (Test-NativeCompanyTableSetVersion $manifest.company_table_set_version) -or
     -not (Test-NativeCompanyTableSetVersion $manifest.snapshot.company_table_set_version) -or $manifest.backup_executed -ne $true -or
     $manifest.image_id -cnotmatch '^sha256:[a-f0-9]{64}$' -or $manifest.node_sha256 -cnotmatch '^[a-f0-9]{64}$' -or

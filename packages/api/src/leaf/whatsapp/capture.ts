@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppSyncResponse } from 'librechat-data-provider';
 import type { WhatsAppBinding } from './types';
@@ -12,6 +13,8 @@ export async function captureWhatsAppSource({
   pool,
   store,
   captureBatch,
+  beginCaptureScan,
+  finishCaptureScan,
   sourceScopeKey,
   binding,
   authorize,
@@ -19,13 +22,24 @@ export async function captureWhatsAppSource({
 }: {
   pool: Pool;
   store?: WhatsAppStore;
-  captureBatch?: (batch: WhatsAppSourceBatch, client: PoolClient) => Promise<void>;
+  captureBatch?: (
+    batch: WhatsAppSourceBatch,
+    client: PoolClient,
+    sourceScanId: string,
+  ) => Promise<void>;
+  beginCaptureScan?: (sourceScanId: string, client: PoolClient) => Promise<void>;
+  finishCaptureScan?: (sourceScanId: string, client: PoolClient) => Promise<void>;
   sourceScopeKey?: string;
   binding: WhatsAppBinding;
   authorize: (client: PoolClient) => Promise<void>;
   skipUnchanged?: boolean;
 }): Promise<WhatsAppSyncResponse> {
   if (!store && !captureBatch) throw new FoundationError('WHATSAPP_CAPTURE_STORE_REQUIRED');
+  if (store && captureBatch) throw new FoundationError('WHATSAPP_CAPTURE_STORE_REQUIRED');
+  if (captureBatch && (!beginCaptureScan || !finishCaptureScan))
+    throw new FoundationError('WHATSAPP_CAPTURE_STORE_REQUIRED');
+  if (!captureBatch && (beginCaptureScan || finishCaptureScan))
+    throw new FoundationError('WHATSAPP_CAPTURE_STORE_REQUIRED');
   if (store)
     await store.claimSource(
       binding,
@@ -48,15 +62,18 @@ export async function captureWhatsAppSource({
     if (acquired.rows[0]?.locked !== true) throw new FoundationError('WHATSAPP_SYNC_RUNNING');
     locked = true;
     await authorize(connection);
+    const sourceScanId = randomUUID();
+    await beginCaptureScan?.(sourceScanId, connection);
     const source = await readWhatsAppSource(
       binding.storePath,
       (batch) =>
         store
           ? store.capture(binding, binding.accountId, batch, authorize, connection)
-          : captureBatch!(batch, connection),
+          : captureBatch!(batch, connection, sourceScanId),
       skipUnchanged ? { scopeKey: key, afterRead: () => authorize(connection) } : undefined,
     );
     if (!skipUnchanged) await authorize(connection);
+    await finishCaptureScan?.(sourceScanId, connection);
     result = { ...source, source: 'local_wacli_store' };
   } catch (error) {
     discard = true;

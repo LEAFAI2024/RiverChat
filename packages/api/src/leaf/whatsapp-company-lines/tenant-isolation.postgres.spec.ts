@@ -48,6 +48,7 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
         'chat_preferences',
         'chats',
         'source_state',
+        'source_scan_state',
         'analysis_work_items',
         'analysis_checkpoints',
       ]) {
@@ -98,6 +99,14 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
     userId: string,
     marker: string,
   ): Promise<void> {
+    const targetScope = {
+      tenantId,
+      lineId: targetLineId,
+      identityGeneration: 1,
+      providerAccountReference: targetAccountId,
+    };
+    const sourceScanId = randomUUID();
+    const sourceLockKey = JSON.stringify([tenantId, targetLineId, 1]);
     await lines.createLine({
       tenantId,
       lineId: targetLineId,
@@ -142,13 +151,26 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
       reason: 'isolated tenant-boundary test',
       occurredAt: timestamp,
     });
+    const sourceLockClient = await pool.connect();
+    let sourceLockHeld = false;
+    try {
+      await sourceLockClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      sourceLockHeld = true;
+      await data.beginSourceScan(targetScope, sourceScanId, undefined, sourceLockClient);
+    } finally {
+      try {
+        if (sourceLockHeld)
+          await sourceLockClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            sourceLockKey,
+          ]);
+      } finally {
+        sourceLockClient.release();
+      }
+    }
     await data.capture(
-      {
-        tenantId,
-        lineId: targetLineId,
-        identityGeneration: 1,
-        providerAccountReference: targetAccountId,
-      },
+      targetScope,
       {
         messages: [
           {
@@ -165,7 +187,26 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
         removals: [],
         sourceCursor: 1,
       },
+      sourceScanId,
     );
+    const finishScanClient = await pool.connect();
+    let finishLockHeld = false;
+    try {
+      await finishScanClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      finishLockHeld = true;
+      await data.finishSourceScan(targetScope, sourceScanId, undefined, finishScanClient);
+    } finally {
+      try {
+        if (finishLockHeld)
+          await finishScanClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            sourceLockKey,
+          ]);
+      } finally {
+        finishScanClient.release();
+      }
+    }
   }
 
   beforeAll(async () => {
