@@ -269,6 +269,30 @@ integration(
     it.each([
       ['/api/user/view', 'LEAF_PROFILE_REFRESH_DENIED'],
       ['/api/user/group', 'LEAF_GROUP_REFRESH_DENIED'],
+    ])('keeps login usable when the first open sync is denied by %s', async (path, errorCode) => {
+      const response = await login();
+      expect(response.status).toBe(200);
+      expect(issued).toHaveBeenCalledTimes(1);
+      const cookie = response.headers['set-cookie'][0].split(';')[0];
+
+      const beforeSync = await ownerRequest('get', '/context', cookie);
+      expect(beforeSync.status).toBe(200);
+      deniedPaths.add(path);
+
+      const failedOpenSync = await ownerRequest('post', '/sync', cookie).send({
+        reason: 'open',
+        requestId: randomUUID(),
+      });
+      expect(failedOpenSync.status).toBe(400);
+      expect(failedOpenSync.body.error_code).toBe(errorCode);
+
+      const afterSync = await ownerRequest('get', '/context', cookie);
+      expect(afterSync.status).toBe(200);
+      expect(afterSync.body.groups).toEqual(beforeSync.body.groups);
+    });
+    it.each([
+      ['/api/user/view', 'LEAF_PROFILE_REFRESH_DENIED'],
+      ['/api/user/group', 'LEAF_GROUP_REFRESH_DENIED'],
     ])('preserves session and verified snapshots after %s denial', async (path, errorCode) => {
       const response = await login();
       expect(response.status).toBe(200);
