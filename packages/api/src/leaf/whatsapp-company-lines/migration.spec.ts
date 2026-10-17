@@ -351,6 +351,7 @@ describe('buildLegacyWhatsAppMigrationLedger', () => {
   it('persists deterministic, validated inventory gaps and rejects ambiguous gap metadata', () => {
     const [entry] = buildLegacyWhatsAppMigrationLedger([
       inventoryRecord({
+        inventoryCompleteness: 'incomplete',
         inventoryGaps: [
           { source: 'provider_media', reason: 'external_store_not_inventoried' },
           {
@@ -369,6 +370,7 @@ describe('buildLegacyWhatsAppMigrationLedger', () => {
       },
       { source: 'provider_media', reason: 'external_store_not_inventoried' },
     ]);
+    expect(entry?.disposition).toBe('quarantined');
     expectDecisionError(
       () =>
         buildLegacyWhatsAppMigrationLedger([
@@ -426,11 +428,20 @@ describe('buildLegacyWhatsAppMigrationLedger', () => {
   });
 
   it('rejects invalid inventory completeness and malformed inventory containers', () => {
-    expect.assertions(1);
+    expect.assertions(2);
     const malformedCompleteness = inventoryRecord();
     Object.defineProperty(malformedCompleteness, 'inventoryCompleteness', { value: 'unknown' });
     expectDecisionError(
       () => buildLegacyWhatsAppMigrationLedger([malformedCompleteness]),
+      'INVALID_INVENTORY_COMPLETENESS',
+    );
+    expectDecisionError(
+      () =>
+        buildLegacyWhatsAppMigrationLedger([
+          inventoryRecord({
+            inventoryGaps: [{ source: 'provider_media', reason: 'external_store_not_inventoried' }],
+          }),
+        ]),
       'INVALID_INVENTORY_COMPLETENESS',
     );
   });

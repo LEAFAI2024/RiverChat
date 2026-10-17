@@ -543,6 +543,9 @@ function createLedgerEntry(
   const sourceRecordCounts = normalizeSourceRecordCounts(record.sourceRecordCounts);
   const inventoryGaps = validateLegacyWhatsAppInventoryGaps(record.inventoryGaps);
   const inventoryCompleteness = normalizeInventoryCompleteness(record.inventoryCompleteness);
+  if (inventoryCompleteness === 'complete' && inventoryGaps.length > 0) {
+    throw new LegacyWhatsAppMigrationDecisionError('INVALID_INVENTORY_COMPLETENESS');
+  }
   const evidence = normalizeEvidence(record.identityEvidence, sourceScope);
   const quarantineReasons = [...evidence.quarantineReasons];
   if (inventoryCompleteness !== 'complete') {
