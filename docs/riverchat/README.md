@@ -1,14 +1,16 @@
 # RiverChat 系统文档总目录
 
-基础盘点：2026-10-12；Task/Subtask/Work Order 复查：2026-10-17（Asia/Singapore）。来源：当前工作区代码与本地 OpenSpec；包含未提交变更，不代表某个已发布版本。
+基础盘点：2026-10-12；Task/Subtask/Work Order、Contacts/WhatsApp 复查：2026-10-17（Asia/Singapore）。来源：当前工作区代码与本地 OpenSpec；包含未提交变更，不代表某个已发布版本。
 
 ## 阅读入口
+
+先看 [服務模組與文件檔案](service-modules-and-files.md)：重新核對使用者貼上的早期摘要，整合M01–M18、服務/檔案位置、AI互動、舊說法修正及待補文件。
 
 | 文档 | 用途 | 状态 |
 |---|---|---|
 | [Module Catalog](module-catalog.md) | 模块、Sub Module、页面、相关文件、AI 互动及缺口 | 已建立第一版 |
 | [Capability Matrix](capability-matrix.md) | 人与 AI 的读取、修改、执行能力及接通条件 | 已建立第一版 |
-| [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) | 详细功能、页面、数据、权限与当前代码接线 | 已补第一批；实际部署待验收 |
+| [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) | 详细功能、页面、数据、权限与当前代码接线 | 已补工作模块；实际部署待验收 |
 | `integrations/` | PMS、Wiki/SOP、MCP 契约与工具目录 | 后续补充，尚未建立 |
 | [Task / Work Order Workflow](workflows/task-work-order.md) | 浏览关联、同步、AI SQL、工单写入与失败状态 | 已补第一批；实际流程待验收 |
 | `governance/` | 文档维护规则与验收证据索引 | 后续补充，尚未建立 |
@@ -58,3 +60,24 @@ Task/Subtask 记录里出现准确的 Work Order ID，只表示该来源记录�
 每份 Workflow 固定包含：触发者、前置条件、步骤、调用工具、读写数据、批准点、成功结果、失败/不确定结果及恢复方式。Skill 描述的目标工作流不自动视为已经接通的运行流程。
 
 模块编号 M01–M18 保持稳定；子模块使用 Mxx-Sxx。新增功能扩充编号，不因目录迁移重新编号。Module Catalog 当前列关键入口和契约，不是所有源文件的完整清单。
+
+## Contacts / WhatsApp 详细文档（2026-10-17）
+
+- [Contact List](modules/contacts.md)：个人联系人、来源互动、社区人员、单位住户与权限差异。
+- [WhatsApp](modules/whatsapp.md)：10个子模块、个人/公司AI读取、审批接口、接收与媒体。
+- [Contacts / WhatsApp Workflow](workflows/contacts-whatsapp.md)：W05–W10 的查看、同步、AI读取、发送与摘要流程。
+
+本节只覆盖联络人及 WhatsApp；当前源码包含并发编辑，验收需绑定实际部署版本。
+
+## PMS / MCP / SOP 详细文档（2026-10-17）
+
+- [PMS Capability](modules/pms.md)：业务工具、模块权限、注册条件与专用业务页关系。
+- [MCP Tools](modules/mcp.md)：Builder、认证、目录、执行、Actions及默认关闭authority基础。
+- [SOP / Wiki / SmartIO](modules/sop.md)：23定义、LEAF_WIKI动作权限、表单归属与明确阻挡。
+- [W11–W14](workflows/pms-mcp-sop.md)：配置、调用、SOP维护和表单流程。
+
+本次修正Wiki一律未配置政策的旧结论：当前已有动作授权及RPC条件接线，真实凭证/连接待验收；错误日志与裁图生成仍明确阻挡。
+
+## Skills / Memory / To-Do / Notebook（2026-10-17）
+
+[Skills](modules/skills.md)、[Memory](modules/memory.md)、[To-Do](modules/todos.md)、[Notebook](modules/notebook.md)、[W15–W18](workflows/knowledge-follow-up.md) 已補原始碼詳情。一次性To-Do通知/喚醒未正式接線，不能由Recurring Schedule推定可用。

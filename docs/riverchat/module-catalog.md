@@ -1,8 +1,10 @@
 # Module Catalog
 
-基础盘点：2026-10-12；M04/M05 复查：2026-10-17。范围与状态定义见 [总目录](README.md)。下列相对路径均指当前工作区。所有模块的当前部署状态仍待验收。
+基础盘点：2026-10-12；M04/M05/M06/M07/M08/M09/M11/M12/M13/M14/M15 复查：2026-10-17。范围与状态定义见 [总目录](README.md)。下列相对路径均指当前工作区。所有模块的当前部署状态仍待验收。
 
-## 模块与 Sub Module
+## 模块与核心 Sub Module
+
+下表只列关键子模块与入口，不是完整子模块目录；完整划分见各模块详情。
 
 | ID | 模块／子模块 | 入口与呈现 | AI 互动 | 实现与接通状态 |
 |---|---|---|---|---|
@@ -11,15 +13,15 @@
 | M03 | LEAF Access：S01 登录；S02 Group；S03 对话范围；S04 缓存/草稿；S05 权限刷新 | 登录、GroupSwitch、Drafts；`/api/auth/leaf` | 服务器绑定身份与当前对话 Group，约束所有 LEAF 工具 | 已实现；授权源与当前部署待验收；缓存不授权业务写入 |
 | M04 | Tasks：S01 捕获/搜索；S02 TaskDetail；S03 Subtasks；S04 工单引用；S05 聊天关联 | `/tasks`、`/tasks/:groupId/:taskId`、Related work | `LEAF_TASKS READ` 下由 `leaf_query_local_work_sql` 读取系统 Group 库存；Task/Subtask 中的 Work Order ID 仅为关联编号 | 页面/API/只读 SQL 与两种同步已实现；账号 UI 快照和系统库存分开，完整性须逐次核实；关联编号不授予工单明细权限 |
 | M05 | Work Orders：S01 列表/筛选；S02 摘要；S03 创建/更新；S04 分类；S05 指派；S06 TaskLinks | `/work-orders` 与准确 ID 详情 | `LEAF_WORK_ORDERS READ` 下读系统工单来源或 PMS 准确 full detail；跨表关系还需 Task 来源 | 专用读写 API 已实现；列表保留分页元数据，准确详情返回 full；指派另需 `ASSIGN_USER`；UI全量遍历及写入待验收 |
-| M06 | To-Do：S01 个人待办；S02 完成/取消；S03 Recurring；S04 执行记录 | `/todos`；一次性/重复视图，复用 SchedulePanel | 指定 Agent 与指令，排程唤起并留下执行记录 | 页面/处理/唤起代码已实现；实际自动执行待验收 |
+| M06 | To-Do：S01 个人待办；S02 完成/取消；S03 Recurring；S04 执行记录 | `/todos`；一次性/重复视图，复用 SchedulePanel | 指定 Agent 与指令，排程唤起并留下执行记录 | 一次性儲存/編輯已實現，通知wake缺正式接線；Recurring獨立走Schedule，實際執行待驗收 |
 | M07 | Notebook：S01 笔记；S02 层级分类；S03 归档/恢复/删除；S04 Daily Log | `/notebook`、My Notes/Daily Log；`/api/notebook` | `leaf_save_note`、`leaf_search_notes`；Daily Log 保存有限来源资料 | 已实现；daily.ts 已有生成逻辑；自动每日启用状态待核对 |
-| M08 | WhatsApp：S01 连接/接收；S02 聊天/消息；S03 搜索；S04 群组；S05 媒体/上传；S06 手动发送/转发；S07 摘要/转文字 | `/whatsapp`；`/api/auth/leaf/whatsapp` | 仅可选摘要、账号允许的用户触发转文字；消息交给 AI/Task 延期 | 页面/API/worker 已实现；连接及媒体/发送待验收；自动回复延期 |
-| M09 | Contacts：S01 WhatsApp 列表；S02 详情/聊天；S03 社区单位/住户；S04 来源绑定/档案 | `/contacts`、Contacts/Community | 社区工具查单位、成员；来源 ID 用于准确关系，文本匹配仅候选 | 已实现相关页面与服务；完整目录覆盖待核对；Google/手机来源未确认接通 |
+| M08 | WhatsApp：S01 连接/接收；S02 聊天/消息；S03 搜索；S04 群组；S05 媒体/上传；S06 手动发送/转发；S07 摘要/转文字 | `/whatsapp`；`/api/auth/leaf/whatsapp` | 个人4个/公司3个只读工具已注册接线，另有摘要/转文字及approved-reply API；自动回复/消息交接不能推断已完成 | 页面/API/worker、AI读取与公司line-data接线已实现；真实连接/媒体/发送/审批待验收 |
+| M09 | Contacts：S01 WhatsApp 列表；S02 详情/聊天；S03 社区单位/住户；S04 来源绑定/档案 | `/contacts`、Contacts/Community | 社区工具查单位、成员；来源 ID 用于准确关系，文本匹配仅候选 | 个人联系人、Group人员archive和有界单位住户查询已实现；完整居民同步未建立，Google/手机来源未确认 |
 | M10 | Voice：S01 原生录音/STT/TTS；S02 Natural Voice；S03 会话/回答绑定；S04 管理/日志 | 聊天语音控件、`client/src/voice`、语音管理 API | 转文字进入原生聊天，回答送回会话播放 | 适配与管理代码已实现；外部 Engine、实际通话与清理待验收 |
 | M11 | Skills：S01 列表/启用；S02 创建/上传；S03 编辑/文件；S04 分享；S05 部署加载 | SkillsView、侧栏、`/api/skills`、`skill/` | 提供工作指令；不自行建立连接或注册排程 | 已实现管理与加载；本地 4 个 SKILL.md；数据库 Skill 数量未查 |
 | M12 | Memory：S01 个人共享；S02 Agent 分区；S03 增删改；S04 Opt-out | Memories 侧栏、`/api/memories` | 为 AI 保留持续记忆；启用取决于角色与配置 | 已实现 API/UI；当前模型使用及数据库内容未查 |
 | M13 | PMS Capability：S01 Task详情；S02 人员/分类；S03 供应商；S04 工单；S05 预约 | `leaf_pms_*` 工具与独立业务 API | 按工具 Schema、Group、权限、资源归属调用 PMS | 本地目录 16 定义；通用注册排除 get_ai_tasks；读写接通须分别验收 |
-| M14 | Wiki/SOP/SmartIO：S01 SOP 文件；S02 Master；S03 Manifest/变化；S04 错误记录；S05 表单；S06 提交；S07 表单修改任务 | `leaf_sop_*` 工具定义 | 查 SOP/表单结构、按准确 ID 读写；不是本地文件夹自动访问 | 23 定义及注册逻辑存在；运行路径明确阻挡未配置的 Wiki 凭证/政策 |
+| M14 | Wiki/SOP/SmartIO：S01 SOP 文件；S02 Master；S03 Manifest/变化；S04 错误记录；S05 表单；S06 提交；S07 表单修改任务（详情沿用这些编号） | `leaf_sop_*` 工具定义 | 查 SOP/表单结构、按准确 ID 读写；不是本地文件夹自动访问 | 23定义；LEAF_WIKI动作授权及RPC条件接线已实现；缺Token拒绝，错误日志/裁图生成仍阻挡；实际待验收 |
 | M15 | MCP/Actions：S01 服务器连接；S02 工具发现；S03 OAuth；S04 Custom Actions；S05 权限与批准 | MCP/Builder 组件、`/api/mcp`、`/api/actions` | Agent 加载并调用配置工具；LEAF 工具另外绑定服务器权限 | 框架已实现；配置的外部服务器清单未查；不能声称所有泛用工具已有 LEAF 分类权限 |
 | M16 | Administration：S01 用户/角色/Group；S02 功能权限；S03 Skills；S04 语音；S05 审计/观测；S06 公司 WhatsApp 号码 | `/api/admin/*`；后台页面与基础服务 | 控制 AI 功能与工具的可用性，不替代业务授权 | 管理接口已挂载；公司号码需开关，迁移/分析代码存在但运行闭合未确认 |
 | M17 | Runtime：S01 启停；S02 数据库/缓存/搜索；S03 文件存储；S04 备份；S05 发布/健康/日志 | start-leaf-chat.ps1、scripts、infrastructure/runtime | 支撑 Agent、worker、排程和资料持久化 | 有运行脚本；本轮未启停、备份或查生产健康状态 |
@@ -42,7 +44,7 @@
 | M11 | [Skills UI](../../client/src/components/Skills)、[deployment.ts](../../packages/api/src/skills/deployment.ts)、[route](../../api/server/routes/skills.js)、[skill](../../skill) | [mcp-skills-registration](../../openspec/changes/leaf-mcp-skills-registration) |
 | M12 | [Memory API](../../api/server/routes/memories.js)、[Memory UI](../../client/src/components/SidePanel/Memories)、[memory config](../../packages/api/src/memory/config.ts) | 非 Notebook；详细配置后续补充 |
 | M13 | [pms.json](../../packages/api/src/leaf/mcp/pms.json)、[tools.ts](../../packages/api/src/leaf/mcp/tools.ts)、[runtime.ts](../../packages/api/src/leaf/login/runtime.ts) | [mcp-skills-registration](../../openspec/changes/leaf-mcp-skills-registration) |
-| M14 | [wiki.json](../../packages/api/src/leaf/mcp/wiki.json)、[tools.ts](../../packages/api/src/leaf/mcp/tools.ts)、[runtime.ts](../../packages/api/src/leaf/login/runtime.ts) | 同上；Wiki 独立访问政策阻挡 |
+| M14 | [wiki.json](../../packages/api/src/leaf/mcp/wiki.json)、[tools.ts](../../packages/api/src/leaf/mcp/tools.ts)、[runtime.ts](../../packages/api/src/leaf/login/runtime.ts) | 同上；LEAF_WIKI动作授权，Token/资源/批准条件与明确阻挡见SOP详情 |
 | M15 | [mcp](../../packages/api/src/mcp)、[actions](../../packages/api/src/actions)、[MCP UI](../../client/src/components/MCP)、[MCPBuilder](../../client/src/components/SidePanel/MCPBuilder) | [feature gate 限制](../../packages/api/src/leaf/features/README.md) |
 | M16 | [admin routes](../../api/server/routes/admin)、[company-line admin](../../packages/api/src/leaf/whatsapp-company-lines/admin.ts)、[migration](../../packages/api/src/leaf/whatsapp-company-lines/migration.ts)、[analysis](../../packages/api/src/leaf/whatsapp-company-lines/analysis.ts) | [company-lines](../../openspec/changes/leaf-whatsapp-company-lines)；旧任务表不能替代新代码证据 |
 | M17 | [启动](../../start-leaf-chat.ps1)、[runtime](../../infrastructure/runtime)、[scripts](../../scripts)、[package.json](../../package.json) | [native-runtime-consolidation](../../openspec/changes/native-runtime-consolidation) |
@@ -66,4 +68,20 @@
 - [Work Orders](modules/work-orders.md)：full detail、列表边界、字段授权、指派及未知写入结果。
 - [Workflow](workflows/task-work-order.md)：W01–W04 的触发、步骤、结果与失败处理。
 
-其余模块仍是基础盘点日期的状态，不能据本次局部复查宣称全系统已更新。
+未列入下方复查入口的模块仍处于基础盘点日期状态；局部源码复查不能代表全系统已更新或通过部署验收。
+
+## Contacts / WhatsApp 复查入口
+
+[Contact List](modules/contacts.md)、[WhatsApp](modules/whatsapp.md)、[W05–W10](workflows/contacts-whatsapp.md)。旧“消息AI读取工具移除”的结论已由当前 assistant-tools/runtime/initialize 接线更新。公司line-data捕获、读取与verified identity已出现实际接线；员工交接、迁移、分析/备份仍须独立验收。
+
+## PMS / MCP / SOP 当前详情
+
+[PMS](modules/pms.md)、[MCP](modules/mcp.md)、[SOP](modules/sop.md)、[W11–W14](workflows/pms-mcp-sop.md)。M14不再一律因Wiki政策未配置拒绝，按工具动作和资源检查；M15 authority proof默认关闭且README说明未接入当前路径。来源定义数仍为PMS16、Wiki23，不是可用工具总数。
+
+## 全域檔案與早期摘要複核
+
+[服務模組與文件檔案](service-modules-and-files.md) 統整全部18個領域的程式/文件索引，並標出尚無獨立專篇的模組。2026-10-17補查To-Do/Schedule、Notebook daily、Skills、Memory路由及Calendar/Email占位；部署驗收仍未執行。
+
+## M06/M07/M11/M12詳細復查
+
+[To-Do](modules/todos.md)、[Notebook](modules/notebook.md)、[Skills](modules/skills.md)、[Memory](modules/memory.md)、[W15–W18](workflows/knowledge-follow-up.md)。2026-10-17：一次性待辦通知明確未接通；Notebook手動daily產生有UI/API，自動每日未確認。

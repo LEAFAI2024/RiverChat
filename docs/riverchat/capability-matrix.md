@@ -1,6 +1,6 @@
 # Capability Matrix
 
-基础盘点：2026-10-12；Task/Subtask/Work Order 复查：2026-10-17。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点，所有当前部署操作均待验收。
+基础盘点：2026-10-12；Task/Subtask/Work Order、Contacts/WhatsApp、PMS/MCP/SOP 复查：2026-10-17。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点，所有当前部署操作均待验收。
 
 ## 人与 AI 的能力
 
@@ -11,15 +11,15 @@
 | M03 Access | 登录、选择 Group、刷新、草稿 | 服务器绑定会话范围 | 不由模型修改权限 | READ 与 EXECUTE 分开；过期/撤销范围拒绝 |
 | M04 Tasks | 搜索/读快照、准确 ID 刷新、关联聊天 | `LEAF_TASKS READ` 下读取 Task/Subtask；来源中的 Work Order ID 是关联编号，不是工单明细 | 聊天关联是本地元数据；不代表 PMS Task 写入 | 账号同步与系统 Group 同步已实现；UI账号快照不自动等于系统完整库存 |
 | M05 工单 | 有创建/更新/指派专用路由 | `LEAF_WORK_ORDERS READ` 下读取系统 SQL 工单来源或获授权远端 full detail；列表为有界来源页 | 通用 AI 写入需人工批准且通过 execute 权限；不能由专用 UI API 存在推断 AI 可写 | 读工单明细与读 Task/Subtask 中的关联编号分开授权；指派另需 `ASSIGN_USER` |
-| M06 To-Do | 创建/编辑/完成/取消、排程 | 排程指定的 Agent 工作 | 复用 trigger；外部动作仍需原权限 | 启用、错过执行、时区与结果待验收 |
+| M06 To-Do | 一次性紀錄CRUD/狀態；Recurring走Schedule | Recurring指定Agent；一次性不enqueue | 一次性notify_user未接通；Recurring仍需當次工具權限 | wake adapter無production source/worker；Schedule實際執行待驗收 |
 | M07 Notebook | 创建/编辑/分类/归档/删除、Daily Log | leaf_save_note / leaf_search_notes | 保存笔记不自动创建 Task 或发送消息 | Daily Log 来源有限；自动生产启用未确认 |
-| M08 WhatsApp | 读消息、媒体、手动发/转发 | 可选摘要及用户触发转文字 | 自动回复与消息→AI/Task 延期 | 账号所有权与 Group 权限分开；通用消息查询工具已移除 |
-| M09 Contacts | 搜索、详情、来源关联、准确聊天跳转 | 社区单位/住户/角色人员读取 | 不按同名/电话自动合并；无自动多收件人发送证明 | WhatsApp 联系人另需 CONTACTS READ |
+| M08 WhatsApp | 读消息、媒体、手动发/转发 | 个人4工具/公司3工具只读消息查询；另有摘要及用户触发转文字 | approved-reply注册/来源绑定/发送接口已实现；自动回复与消息→AI/Task闭合未确认 | 个人所有权、公司指派与聊天Group分别校验；只读工具已接线，当前部署待验收 |
+| M09 Contacts | 搜索、详情、来源关联、准确聊天跳转 | 社区单位/住户/角色人员读取；WhatsApp消息另经个人/公司专用工具 | 不按同名/电话自动合并；无自动多收件人发送证明 | WhatsApp 联系人另需 CONTACTS READ |
 | M10 Voice | 启停语音、原生录音/播放 | 文字进入当前原生 Agent 聊天 | 沿用聊天工具权限，语音不自动授权动作 | Engine 与真实通话待验收 |
 | M11 Skills | 创建/上传/编辑/分享/启用 | 加载工作指令及关联文件 | Skill 不赋予工具、权限或排程 | 本地文件/数据库 Skill 分开 |
 | M12 Memory | 读写删除记忆、Opt-out | 按配置与 Agent 分区使用记忆 | 使用已授权记忆工具 | 不等于 Notebook 或业务原始事实 |
 | M13 PMS | 专用业务页与批准入口 | 获授权远端工具 | 通用 mutation 需批准与在线 execute 检查 | 定义≠注册≠授权≠调用通过 |
-| M14 SOP/表单 | 目录定义支持读写表单/SOP | 当前运行调用阻挡 | 当前运行调用阻挡 | Wiki 独立凭证/政策未配置拒绝；未枚举真实远端文件 |
+| M14 SOP/表单 | 23定义支持SOP/表单操作 | LEAF_WIKI READ与Group/资源校验后可进入RPC | 对应CREATE/UPDATE/DELETE、mutation批准及资源归属；错误日志/裁图生成仍阻挡 | 条件接线已实现；Token/开关/真实调用待验收 |
 | M15 MCP | 配置服务器/Actions/OAuth | 加载可用工具 | 依据对应服务器与授权 | 任意配置工具不能宣称全部受 LEAF feature gate 分类 |
 | M16 管理 | 用户/角色/Group/功能、公司号码基础 | 不从聊天获得管理权限 | 按管理 capability 与审计 | 公司号码开关、迁移及分析运行闭合待核对 |
 | M17 Runtime | 有启停/备份/部署脚本 | 支撑执行，不是业务知识来源 | 本轮未运行 | 服务在线、恢复能力与版本匹配待验收 |
@@ -54,7 +54,7 @@ Task 与 Work Order 读取权限边界：`LEAF_TASKS READ` 可读 Task/Subtask �
 
 ## Wiki/SOP/SmartIO 工具目录：23 个定义
 
-来源：[wiki.json](../../packages/api/src/leaf/mcp/wiki.json)。工具名称在 Agent 中以 `leaf_` 加前缀。运行代码遇到未配置凭证/政策时返回 `WIKI_MCP_TOKEN_NOT_CONFIGURED` 或 `WIKI_ACCESS_POLICY_NOT_CONFIGURED`；本轮未验证任何远端成功调用。
+来源：[wiki.json](../../packages/api/src/leaf/mcp/wiki.json)。工具名称在 Agent 中以 `leaf_` 加前缀。当前运行代码已用LEAF_WIKI按动作授权并进入RPC；缺凭证返回 `WIKI_MCP_TOKEN_NOT_CONFIGURED`。错误日志工具返回 `WIKI_GLOBAL_ADMIN_SCOPE_REQUIRED`，裁图生成返回 `WIKI_RESOURCE_SCOPE_NOT_VERIFIED`；其他资源另查归属。未验证任何远端成功调用。
 
 | 子领域 | 工具 | 资料／流程 |
 |---|---|---|
@@ -86,14 +86,47 @@ SmartIO 的 task 是表单编辑任务，不能自动当作 PMS Task/Subtask。
 | Task/Subtask | 当前源 Schema、分页/覆盖、准确 ID 刷新、聊天关联跨账号拒绝 |
 | Work Order | 有限读取标识；创建/更新/指派的真实来源响应与批准/授权路径 |
 | WhatsApp/Contacts | 本人连接、原始媒体、发送状态、断线、账号隔离、联系人来源身份 |
-| Wiki/SOP | 独立凭证/政策、成功的授权读取；再单独规划写入验收 |
+| Wiki/SOP | LEAF_WIKI角色动作、Token/开关、Group/资源和真实授权读取；再单独规划批准写入验收 |
 | Skill/Memory | 部署实际加载、数据库 Skill 清单、模型使用、退出与分区隔离 |
 | To-Do/Daily Log | 排程记录与真实执行、时区/错过处理、Daily Log 生成/更新来源 |
 | Voice | 真实通话、回答绑定、取消/End、浏览器与 Engine 资源清理 |
 | 公司号码 | 管理开关、身份验证、转交隔离、迁移 ledger、增量分析/备份接线 |
 
-本轮验证仅针对文档链接、文件存在性及源目录工具计数；没有业务写入，也没有将历史 tests.md/tasks.md 的结论升级为当前验收。
+本段记录的验证仅针对文档链接、文件存在性及源目录工具计数；代码复查范围以各更新段落为准。没有业务写入，也没有将历史 tests.md/tasks.md 的结论升级为当前验收。
 
 ## 2026-10-17 更新说明
 
 Task 与工单的详细能力见 [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) 和 [Workflow](workflows/task-work-order.md)。当前系统同步不再按旧版接口阻挡描述；准确工单详情不再按旧版 summary_only 描述；AI主查询改为系统库存SQL。只更新这些领域，其余集成状态尚未重验。未读取生产同步ledger、未调用远端、未执行真实写入或浏览器验收。
+
+## 2026-10-17 Contacts / WhatsApp 更新
+
+详细见 [Contacts](modules/contacts.md)、[WhatsApp](modules/whatsapp.md) 与 [Workflow](workflows/contacts-whatsapp.md)。以下是当前定义及runtime/Agent注册的源码证据，不是线上启用证明。
+
+| 能力 | 当前代码状态 | 接通/验收边界 |
+|---|---|---|
+| 个人AI只读（4） | leaf_personal_whatsapp_accounts、leaf_personal_whatsapp_chats、leaf_personal_whatsapp_messages、leaf_personal_whatsapp_all_chat_window | READ+本人账号；个人时间窗有页数/字节预算，检查coverage；真实调用待验收 |
+| 公司AI只读（3） | leaf_company_whatsapp_lines、leaf_company_whatsapp_chats、leaf_company_whatsapp_messages | 公司开关+对话Group+独立号码指派；真实交接失权待验收 |
+| approved reply | 注册/读取审批、验证同用户assistant来源、发送ledger | 不等于自动回复/多人发送；UI完整入口和端到端待核对 |
+| 公司捕获/读取 | active verified identity、tenant/line/generation source scan与line-data读取 | 当前runtime/capture仍有并发修改；迁移/无指派运行/分析备份待验收 |
+| 社区目录 | 本地人员archive+显式sync；另有单位住户bounded查询 | PMS与VISITOR权限不同；不能宣称完整居民目录 |
+| Contacts interaction | owner/account/JID来源与message引用写入 | 公司line读取分支与旧owned-binding interaction兼容待验收 |
+
+来源：[assistant-tools](../../packages/api/src/leaf/whatsapp/assistant-tools.ts)、[runtime授权port](../../packages/api/src/leaf/login/runtime.ts)、[Agent注册](../../packages/api/src/agents/initialize.ts)、[Contacts runtime](../../packages/api/src/leaf/contacts/runtime.ts)。本轮未访问私人消息、生产DB、provider或浏览器，也未执行测试与发送。
+
+## 2026-10-17 PMS / MCP / SOP 复查
+
+详见 [PMS](modules/pms.md)、[MCP](modules/mcp.md)、[SOP](modules/sop.md) 与 [Workflow](workflows/pms-mcp-sop.md)。
+
+| 能力 | 实现/接通 | 验收 |
+|---|---|---|
+| 固定PMS/Wiki注册 | LEAF_ALL_MCP_TOOLS=true且有工作endpoint；PMS16定义减去get_ai_tasks，加Wiki23定义 | 当前运行配置/注册待验收，非工具可用总数 |
+| Wiki动作 | wikiToolActions覆盖READ/CREATE/UPDATE/DELETE，authorizeWikiRemoteTool检查LEAF_WIKI | 取代旧一律政策阻挡，实际权限与调用待验收 |
+| Wiki资源 | 表单/提交/task preflight、Group、Schema与归因验证；错误日志/裁图仍明确拒绝 | 远端资源与拒绝路径待验收 |
+| 通用MCP | Builder/连接/OAuth/目录/执行代码存在 | 未盘点私有配置和当前tools/list |
+| Authority proof | 默认关闭基础代码，README说明现有运行路径未调用 | 不得写为已接通 |
+
+本轮只改文档，未执行测试、远端工具、OAuth或业务写入。
+
+## M06/M07/M11/M12更新（2026-10-17）
+
+詳見 [To-Do](modules/todos.md)、[Notebook](modules/notebook.md)、[Skills](modules/skills.md)、[Memory](modules/memory.md)。一次性To-Do不派送notify_user，wake adapter未正式接入；Recurring走獨立Schedule。Notebook有手動daily UI/API；Skill已存在手動/always-apply解析但runtime載入待驗收；Memory有分區與Opt-out，DELETE目前檢查UPDATE權。未操作個人資料或排程。
