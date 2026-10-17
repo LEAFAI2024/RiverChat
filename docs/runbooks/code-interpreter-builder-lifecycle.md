@@ -2,9 +2,9 @@
 
 This manual package builder is separate from the formal native LibreChat runtime and the Kubernetes package-init job. It does not start the formal application stack or enable automatic container restoration.
 
-Run `infrastructure/code-interpreter/build-packages.sh` only in its intended checkout and after the runtime owner has approved the package build. Host Python 3.9+ is now required; `BUILDER_PYTHON` may explicitly name that interpreter. Missing Python, unsupported host identity, or missing Docker fails before creating a container. No interpreter/WSL/Docker Desktop is installed or started automatically. The current lifecycle implementation supports Windows/Linux host process identity; Darwin hosts are explicitly unsupported and rejected. Linux arm64/amd64 package installation functions remain unchanged.
+Run `infrastructure/code-interpreter/build-packages.sh` only in its intended checkout and after the runtime owner has approved the package build. Host Python 3.9+ is now required; `BUILDER_PYTHON` may explicitly name that interpreter. Missing Python, unsupported host identity, or missing Docker fails before creating a container. No interpreter/WSL/Docker Desktop is installed or started automatically. Lifecycle code paths exist for Windows/Linux/WSL/macOS host process identity and locking, but the full Docker lifecycle has not been validated on every host; treat non-Windows hosts as unverified until their own isolated runtime acceptance passes. Linux arm64/amd64 package installation functions remain unchanged.
 
-The builder uses its existing `data/pkgs` bind directory and preserves its contents. `FORCE_REBUILD=1` remains rejected: package retirement requires a separate scoped inventory, verified backup and authorization.
+The local builder uses its existing `data/pkgs` bind directory and preserves its contents. `FORCE_REBUILD=1` is rejected by this script: package retirement requires a separate scoped inventory, verified backup and authorization. This restriction does not change the separate `docker/package-init.sh` path, where `FORCE_REBUILD=true` still removes `/pkgs/*`.
 
 ## Creation and execution
 
@@ -23,7 +23,7 @@ TERM intent is durably recorded before issuing the request. Interrupted intent/o
 
 Every lifecycle/Docker CLI has a bounded observation window. If its CLI is still running, completion is unknown, identity is unavailable, or a response is invalid, the helper leaves pending state and its active/operation locks. It neither kills the CLI nor repeats the operation; even an old/reused PID cannot authorize a retry. A second invocation is rejected. Logs retain the actual PID/creation identity, output files and result without printing full command arguments or credentials.
 
-Do not delete locks or pending records to bypass this protection. The owner must first inspect the exact recorded CLI/container identity, establish its actual outcome and perform a separately approved resolution. Pending create output does not authorize guessing a container ID; pending TERM/rm does not authorize repeating it blindly.
+Do not delete locks or pending records to bypass this protection. A process interruption while writing an owner lock can leave an unreadable lock; reconciliation deliberately preserves it and requires manual review because its owner cannot be proven. The owner must inspect the exact recorded CLI/container identity, establish its actual outcome and perform a separately approved resolution. Pending create output does not authorize guessing a container ID; pending TERM/rm does not authorize repeating it blindly. Unique state-temp filenames prevent an interrupted save from blocking later writes; old temporary files are retained as evidence and are not treated as current state.
 
 ## Acceptance status
 
