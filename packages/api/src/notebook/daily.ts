@@ -38,7 +38,7 @@ const evidenceSchema = z.discriminatedUnion('kind', [
     })
     .strict(),
 ]);
-const selectionText = NOTEBOOK_DAILY_SELECTION;
+const selectionText: typeof NOTEBOOK_DAILY_SELECTION = NOTEBOOK_DAILY_SELECTION;
 export interface DailyLogProvenance {
   version: 1;
   producer: 'notebook:daily';
