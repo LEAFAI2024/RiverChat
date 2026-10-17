@@ -55,6 +55,7 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
   const preview = useWhatsAppForwardPreview(userId, accountId, source.chatId, source.id);
   const message = preview.data?.message;
   const chats = useWhatsAppChats(userId, accountId, false, search);
+  const recipients = chats.data?.pages.flatMap((page) => page.items);
   const features = useWhatsAppFeatures(userId);
   const connection = useWhatsAppConnection(userId, accountId, features.data?.connections === true);
   const send = useWhatsAppSend(userId, accountId, target?.id ?? '');
@@ -154,20 +155,31 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
                 error={chats.error}
                 retry={() => void chats.refetch()}
               />
+              {recipients?.length === 0 &&
+                !chats.isLoading &&
+                !chats.isFetching &&
+                !chats.hasNextPage &&
+                !chats.error && (
+                  <p role="status" className="py-3 text-sm text-text-secondary">
+                    {localize(
+                      search.trim()
+                        ? 'com_ui_whatsapp_no_filtered_chats'
+                        : 'com_ui_whatsapp_no_chats',
+                    )}
+                  </p>
+                )}
               <ul className="max-h-64 space-y-1 overflow-y-auto">
-                {chats.data?.pages
-                  .flatMap((page) => page.items)
-                  .map((chat) => (
-                    <li key={chat.id}>
-                      <Button
-                        variant="ghost"
-                        className="h-auto w-full justify-start py-2 text-left"
-                        onClick={() => setTarget(chat)}
-                      >
-                        <span className="truncate">{chat.title ?? chat.id}</span>
-                      </Button>
-                    </li>
-                  ))}
+                {recipients?.map((chat) => (
+                  <li key={chat.id}>
+                    <Button
+                      variant="ghost"
+                      className="h-auto w-full justify-start py-2 text-left"
+                      onClick={() => setTarget(chat)}
+                    >
+                      <span className="truncate">{chat.title ?? chat.id}</span>
+                    </Button>
+                  </li>
+                ))}
               </ul>
               {chats.hasNextPage && (
                 <Button

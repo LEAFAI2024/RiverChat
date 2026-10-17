@@ -148,6 +148,40 @@ test('full refetch resets cursor tracking after a later-page failure', async () 
   ).toBe('cursor-a');
 });
 
+test('a retained refetch handler cannot reset the active query cursor cycle', async () => {
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({ data: { items: [message], nextCursor: null } })
+    .mockResolvedValueOnce({ data: { items: [message], nextCursor: 'cursor-a' } })
+    .mockResolvedValueOnce({ data: { items: [], nextCursor: 'cursor-b' } })
+    .mockResolvedValueOnce({ data: { items: [], nextCursor: 'cursor-c' } })
+    .mockResolvedValueOnce({ data: { items: [], nextCursor: 'cursor-a' } });
+  const { wrapper } = setup();
+  const { result, rerender } = renderHook(
+    ({ search }) =>
+      useWhatsAppMessageSearch('user-A', 'personal', message.chatId, { search }, true),
+    { wrapper, initialProps: { search: 'old' } },
+  );
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  const staleRefetch = result.current.refetch;
+
+  rerender({ search: 'active' });
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  await act(async () => {
+    await result.current.fetchNextPage();
+    await result.current.fetchNextPage();
+  });
+
+  expect(() => staleRefetch()).toThrow('WHATSAPP_READ_RETIRED');
+  await act(async () => {
+    await result.current.fetchNextPage();
+  });
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.error?.message).toBe('WHATSAPP_SEARCH_PAGE_INVALID');
+  expect(get).toHaveBeenCalledTimes(5);
+});
+
 test('filter change, close, logout and retained handlers cannot leak retired reads', async () => {
   const pending: Array<(value: { data: typeof page }) => void> = [];
   const get = jest

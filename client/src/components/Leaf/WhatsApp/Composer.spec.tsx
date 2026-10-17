@@ -661,7 +661,7 @@ test('header search result opens the exact original QuotePreview', async () => {
   );
   await ready();
   fireEvent.click(screen.getByRole('button', { name: 'Search messages & attachments' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Open original message' }));
+  fireEvent.click(await screen.findByRole('button', { name: /Open original message/ }));
   expect(await screen.findByText(translation.com_ui_whatsapp_quote_preview)).toBeInTheDocument();
   await waitFor(() =>
     expect(fixture.calls.some((call) => call.path.endsWith('/messages/source%2Fa'))).toBe(true),

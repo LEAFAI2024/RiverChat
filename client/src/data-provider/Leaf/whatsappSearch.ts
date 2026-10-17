@@ -106,6 +106,7 @@ export function useWhatsAppMessageSearch(
   );
   const { queryClient } = scope;
   const refetch = (...args: Parameters<typeof query.refetch>) => {
+    assertCurrent();
     requestedCursors.current = { identity, values: new Set<string>() };
     return query.refetch(...args);
   };

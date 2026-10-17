@@ -133,6 +133,7 @@ test('result buttons expose distinct sender, time and content context and open e
       message.text,
     ),
   );
+  expect(firstResult).toHaveAccessibleName(/Open original message/);
   expect(secondResult).toHaveAccessibleName(
     resultNamePattern(
       otherMessage.senderName,

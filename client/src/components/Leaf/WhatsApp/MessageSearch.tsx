@@ -210,6 +210,7 @@ function SearchPanel({
                   onSelect(message.id);
                 }}
               >
+                <span className="sr-only">{localize('com_ui_whatsapp_message_search_open')}:</span>
                 <div className="w-full min-w-0 space-y-1">
                   <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-text-secondary">
                     <span className="truncate">

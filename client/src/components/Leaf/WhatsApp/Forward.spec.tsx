@@ -260,6 +260,56 @@ const frozen = () => {
   expect(screen.getByRole('button', { name: 'Change recipient' })).toBeDisabled();
 };
 
+test('recipient picker distinguishes an empty account from an empty search result', async () => {
+  onChats = (_call, response) =>
+    json(response, { items: [], nextCursor: null } satisfies WhatsAppPage<WhatsAppChat>);
+  mount();
+
+  await screen.findByText(translation.com_ui_whatsapp_no_chats);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Forward recipient' }), {
+    target: { value: 'missing recipient' },
+  });
+  await screen.findByText(translation.com_ui_whatsapp_no_filtered_chats);
+  expect(writes()).toEqual([]);
+});
+
+test('recipient picker waits for cursor pagination to finish before showing an empty state', async () => {
+  let held!: ServerResponse;
+  onChats = (call, response) => {
+    const cursor = new URL(call.path, 'http://qc.invalid').searchParams.get('cursor');
+    if (cursor === null) {
+      json(response, { items: [], nextCursor: 'qc-empty-page-2' });
+    } else if (cursor === 'qc-empty-page-2') {
+      held = response;
+    } else {
+      expect(cursor).toBe('qc-empty-page-3');
+      json(response, { items: [group], nextCursor: null });
+    }
+  };
+  mount();
+
+  const more = await screen.findByRole('button', { name: 'Load more chats' });
+  expect(screen.queryByText(translation.com_ui_whatsapp_no_chats)).not.toBeInTheDocument();
+  fireEvent.click(more);
+  await waitFor(() => expect(held).toBeDefined());
+  expect(more).toBeDisabled();
+  expect(screen.queryByText(translation.com_ui_whatsapp_no_chats)).not.toBeInTheDocument();
+
+  await act(async () =>
+    json(held, { items: [], nextCursor: 'qc-empty-page-3' } satisfies WhatsAppPage<WhatsAppChat>),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Load more chats' })).toBeEnabled(),
+  );
+  expect(screen.queryByText(translation.com_ui_whatsapp_no_chats)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Load more chats' }));
+
+  await screen.findByRole('button', { name: group.title });
+  expect(screen.queryByText(translation.com_ui_whatsapp_no_chats)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Load more chats' })).not.toBeInTheDocument();
+  expect(writes()).toEqual([]);
+});
+
 test('authoritative preview replaces cached A with server B and sends exact verified evidence', async () => {
   const authority = {
     ...source,
