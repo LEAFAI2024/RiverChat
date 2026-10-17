@@ -402,6 +402,31 @@ it('End before start acknowledgement waits for the exact returned epoch', async 
   });
   expect(test.bridge.reject).not.toHaveBeenCalled();
 });
+it('End waits for native cancellation to finish before closing the request flow', async () => {
+  const test = setup(43);
+  await test.flow.onTurn(request);
+  acknowledgeNativeVoiceStart(43, 'conversation', 'request', 123);
+  await settle();
+
+  let finishCancellation!: () => void;
+  test.cancelNative.mockImplementationOnce(
+    () => new Promise<void>((resolve) => (finishCancellation = resolve)),
+  );
+  let closed = false;
+  const closing = test.flow.close().then(() => {
+    closed = true;
+  });
+  await settle();
+  expect(test.cancelNative).toHaveBeenCalledWith({
+    conversationId: 'conversation',
+    generationCreatedAt: 123,
+  });
+  expect(closed).toBe(false);
+
+  finishCancellation();
+  await closing;
+  expect(closed).toBe(true);
+});
 it('a confirmed 4xx start denial ends without cancelling a nonexistent generation', async () => {
   const test = setup(24);
   await test.flow.onTurn(request);

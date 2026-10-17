@@ -32,7 +32,12 @@ export function createVoiceSession(
   const closeServerOnce = () => {
     const sessionId = admission?.sessionId;
     if (!sessionId) return Promise.resolve();
-    serverClosing ??= Promise.resolve().then(() => ports.close(sessionId));
+    serverClosing ??= Promise.resolve()
+      .then(() => ports.close(sessionId))
+      .catch((error: unknown) => {
+        serverClosing = undefined;
+        throw error;
+      });
     return serverClosing;
   };
   const binding = createVoiceBinding(context, async () => {

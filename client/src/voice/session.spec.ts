@@ -197,17 +197,22 @@ it('confirms local media release without claiming a failed native cancellation s
   await expect(session.start()).rejects.toThrow('VOICE_SESSION_ALREADY_STARTED');
 });
 
-it('retries local cleanup but does not repeat a failed server close', async () => {
+it('retries a failed server close without repeating a close that already succeeded', async () => {
   const { session, ports } = setup();
   await session.start();
-  ports.close = jest.fn().mockRejectedValue(new Error('remote cleanup failed'));
+  ports.close = jest
+    .fn()
+    .mockRejectedValueOnce(new Error('remote cleanup failed'))
+    .mockResolvedValueOnce(undefined);
   await expect(session.close()).rejects.toThrow('VOICE_SESSION_CLEANUP_FAILED');
   expect(session.isMediaReleased()).toBe(true);
   expect(session.getState()).toBe('failed');
-  await expect(session.close()).rejects.toThrow('VOICE_SESSION_CLEANUP_FAILED');
-  expect(ports.close).toHaveBeenCalledTimes(1);
+  await session.close();
+  expect(ports.close).toHaveBeenCalledTimes(2);
   expect(ports.close).toHaveBeenCalledWith('sid');
   expect(ports.disposeMedia).toHaveBeenCalledTimes(4);
+  expect(session.isMediaReleased()).toBe(true);
+  expect(session.getState()).toBe('closed');
   await expect(session.start()).rejects.toThrow('VOICE_SESSION_ALREADY_STARTED');
   expect(ports.create).toHaveBeenCalledTimes(1);
 });
