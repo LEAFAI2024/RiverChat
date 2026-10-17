@@ -51,11 +51,20 @@ describe('Experimental server configuration', () => {
     expect(source).not.toContain('initializeScheduleEngine(');
   });
 
-  it('runs cross-tenant startup work in the system context', () => {
-    expect(source).toContain('await runAsSystem(seedDatabase);');
-    expect(source).toMatch(
-      /await runAsSystem\(async \(\) => \{\s+await performStartupChecks\(appConfig\);\s+await updateInterfacePerms/,
-    );
+  it('runs data seeding and role migrations in a background chain after listening', () => {
+    const startupChecksIndex = source.indexOf('await performStartupChecks(appConfig);');
+    const listenIndex = source.indexOf('const server = app.listen');
+    const dataInitIndex = source.indexOf('const startupDataMigrations = initializeStartupData({');
+    const migrationsIndex = source.indexOf('await checkMigrations();', dataInitIndex);
+    const backgroundCatchIndex = source.indexOf('void startupDataMigrations.catch(', dataInitIndex);
+
+    expect(startupChecksIndex).toBeGreaterThan(-1);
+    expect(listenIndex).toBeGreaterThan(startupChecksIndex);
+    expect(dataInitIndex).toBeGreaterThan(listenIndex);
+    expect(migrationsIndex).toBeGreaterThan(dataInitIndex);
+    expect(backgroundCatchIndex).toBeGreaterThan(dataInitIndex);
+    expect(source).not.toContain('await startupDataInitialization;');
+    expect(source.indexOf('await runAsSystem(seedDatabase);')).toBe(-1);
   });
 
   it('configures routed subagent controls before a worker accepts requests', () => {

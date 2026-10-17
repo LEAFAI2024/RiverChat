@@ -128,6 +128,36 @@ describe('Startup readiness wiring', () => {
     expect(appConfigIndex).toBeGreaterThan(redisReadyIndex);
   });
 
+  it('runs best-effort startup data and migrations after listening without gating readiness', () => {
+    const startupChecksIndex = source.indexOf('await performStartupChecks(appConfig);');
+    const listenIndex = source.indexOf('const server = app.listen');
+    const dataInitIndex = source.indexOf('const startupDataMigrations = initializeStartupData({');
+    const migrationsIndex = source.indexOf('await checkMigrations();', dataInitIndex);
+    const readyIndex = source.indexOf('serverReady = true;');
+    const backgroundCatchIndex = source.indexOf('void startupDataMigrations.catch(', dataInitIndex);
+
+    expect(startupChecksIndex).toBeGreaterThan(-1);
+    expect(listenIndex).toBeGreaterThan(startupChecksIndex);
+    expect(dataInitIndex).toBeGreaterThan(listenIndex);
+    expect(migrationsIndex).toBeGreaterThan(dataInitIndex);
+    expect(backgroundCatchIndex).toBeGreaterThan(dataInitIndex);
+    expect(readyIndex).toBeGreaterThan(dataInitIndex);
+    expect(source.indexOf('await startupDataInitialization;')).toBe(-1);
+    expect(source.indexOf('await runAsSystem(seedDatabase);')).toBe(-1);
+  });
+
+  it('mounts login routes before the chat-only readiness gate', () => {
+    const loginRoutesIndex = source.indexOf(
+      "app.use('/api/auth', preAuthTenantMiddleware, routes.auth);",
+    );
+    const readinessGateIndex = source.indexOf(
+      "app.use('/api/agents/chat', rejectChatStartsUntilReady);",
+    );
+
+    expect(loginRoutesIndex).toBeGreaterThan(-1);
+    expect(readinessGateIndex).toBeGreaterThan(loginRoutesIndex);
+  });
+
   it('configures generation streams before the server accepts requests', () => {
     const streamConfigIndex = source.indexOf('configureGenerationStreams();');
     const listenIndex = source.indexOf('const server = app.listen');

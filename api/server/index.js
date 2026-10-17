@@ -53,6 +53,7 @@ const {
   seedDatabase,
 } = require('~/models');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
+const initializeStartupData = require('./services/initializeStartupData');
 const { capabilityContextMiddleware } = require('./middleware/roles/capabilities');
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
@@ -176,7 +177,6 @@ const startServer = async () => {
     );
   }
 
-  await runAsSystem(seedDatabase);
   /* Recover stuck `status: 'pending'` records from a crash mid-render.
    * `runAsSystem` is required — `File` is tenant-isolated and strict
    * mode rejects unscoped queries. Lazy sweep in the preview endpoint
@@ -217,7 +217,6 @@ const startServer = async () => {
   });
   await runAsSystem(async () => {
     await performStartupChecks(appConfig);
-    await updateInterfacePermissions({ appConfig, getRoleByName, updateAccessPermissions });
   });
 
   const indexPath = path.join(appConfig.paths.dist, 'index.html');
@@ -256,8 +255,8 @@ const startServer = async () => {
   app.get('/health', (_req, res) => res.status(200).send('OK'));
   app.get('/livez', (_req, res) => res.status(200).send('OK'));
   app.get('/readyz', (_req, res) => {
-    // LEAF data initialization is reported by /api/auth/leaf/readyz and must
-    // not remove an otherwise healthy core API (including login) from service.
+    // Best-effort LEAF data initialization must not make the core API (including login)
+    // unavailable; failures are logged by initializeStartupData for operator follow-up.
     if (!serverReady) {
       return res.status(503).send('NOT_READY');
     }
@@ -409,6 +408,26 @@ const startServer = async () => {
       logger.info(`Server listening at http://${host == '0.0.0.0' ? 'localhost' : host}:${port}`);
     }
 
+    const startupDataMigrations = initializeStartupData({
+      runAsSystem,
+      seedDatabase,
+      updateInterfacePermissions,
+      appConfig,
+      getRoleByName,
+      updateAccessPermissions,
+      logger,
+    }).then(async (initialized) => {
+      if (!initialized) {
+        logger.warn(
+          '[startup-data] Core API startup is continuing with existing persisted data; some seeded or synchronized settings may be stale.',
+        );
+      }
+      await checkMigrations();
+    });
+    void startupDataMigrations.catch((error) => {
+      logger.error('[startup-data] Background startup migration chain failed:', error);
+    });
+
     /**
      * The listen callback is async, so any rejection from these awaits would
      * otherwise be detached from `startServer().catch(...)` (which only
@@ -422,8 +441,6 @@ const startServer = async () => {
         await initializeMCPs();
         await initializeOAuthReconnectManager();
       });
-      await checkMigrations();
-
       const inspectFlags = process.execArgv.some((arg) => arg.startsWith('--inspect'));
       if (inspectFlags || isEnabled(process.env.MEM_DIAG)) {
         memoryDiagnostics.start();

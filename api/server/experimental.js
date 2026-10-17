@@ -33,6 +33,7 @@ const {
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
+const initializeStartupData = require('./services/initializeStartupData');
 const { capabilityContextMiddleware } = require('./middleware/roles/capabilities');
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
@@ -368,9 +369,6 @@ if (cluster.isMaster) {
       );
     }
 
-    /** Seed database (idempotent) */
-    await runAsSystem(seedDatabase);
-
     /* Mirrors `server/index.js`; `runAsSystem` for tenant-isolated File. */
     runAsSystem(sweepOrphanedPreviews).catch((err) => {
       logger.error('[sweepOrphanedPreviews] Background sweep failed:', err);
@@ -394,7 +392,6 @@ if (cluster.isMaster) {
     startExpiredFileSweepOnce();
     await runAsSystem(async () => {
       await performStartupChecks(appConfig);
-      await updateInterfacePerms({ appConfig, getRoleByName, updateAccessPermissions });
     });
 
     /** Load index.html for SPA serving */
@@ -546,6 +543,26 @@ if (cluster.isMaster) {
         }:${port}`,
       );
 
+      const startupDataMigrations = initializeStartupData({
+        runAsSystem,
+        seedDatabase,
+        updateInterfacePermissions: updateInterfacePerms,
+        appConfig,
+        getRoleByName,
+        updateAccessPermissions,
+        logger,
+      }).then(async (initialized) => {
+        if (!initialized) {
+          logger.warn(
+            `[Worker ${process.pid}] Core API startup is continuing with existing persisted data; some seeded or synchronized settings may be stale.`,
+          );
+        }
+        await checkMigrations();
+      });
+      void startupDataMigrations.catch((error) => {
+        logger.error(`[Worker ${process.pid}] Background startup migration chain failed:`, error);
+      });
+
       /**
        * The listen callback is async, so any rejection from these awaits
        * would otherwise be detached from `startServer().catch(...)`. Without
@@ -557,7 +574,6 @@ if (cluster.isMaster) {
         /** Initialize MCP servers and OAuth reconnection for this worker */
         await initializeMCPs();
         await initializeOAuthReconnectManager();
-        await checkMigrations();
         await initializeAgentTriggerService({ address: server.address() });
       } catch (initErr) {
         logger.error(`Worker ${process.pid} post-listen initialization failed:`, initErr);
