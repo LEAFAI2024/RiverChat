@@ -18,6 +18,7 @@ const {
   Constants,
   FileSources,
   ResourceType,
+  SystemRoles,
 } = require('librechat-data-provider');
 const { updateUserPluginAuth, deleteUserPluginAuth } = require('~/server/services/PluginService');
 const { verifyOTPOrBackupCode } = require('~/server/services/twoFactorService');
@@ -367,12 +368,22 @@ const deleteUserController = async (req, res) => {
   let triggerDeletionFence;
   let scheduleSuspensionToken;
   let userDeleted = false;
+  let userDocumentDeleteAttempted = false;
+  let destructiveCleanupStarted = false;
+  let adminRoleChangedDuringCleanup = false;
 
   try {
     const existingUser = await db.getUserById(
       user.id,
-      '+totpSecret +backupCodes _id twoFactorEnabled',
+      '+totpSecret +backupCodes _id twoFactorEnabled role',
     );
+    if (user.role === SystemRoles.ADMIN || existingUser?.role === SystemRoles.ADMIN) {
+      return res.status(503).json({
+        code: 'ADMIN_USER_DELETE_BLOCKED',
+        message:
+          'Administrator self-deletion is disabled because this MongoDB deployment cannot guarantee role safety.',
+      });
+    }
     if (existingUser && existingUser.twoFactorEnabled) {
       const { token, backupCode } = req.body;
       const result = await verifyOTPOrBackupCode({ user: existingUser, token, backupCode });
@@ -428,9 +439,11 @@ const deleteUserController = async (req, res) => {
         throw new Error('Company-line offboarding requires the persisted user tenant');
       }
       const leafRuntime = require('~/server/services/leaf');
+      destructiveCleanupStarted = true;
       await leafRuntime.offboardWhatsAppPlatformUser(existingUser.tenantId, user.id, user.id);
     }
 
+    destructiveCleanupStarted = true;
     await db.deleteMessages({ user: user.id });
     await db.deleteAllUserSessions({ userId: user.id });
     await db.deleteTransactions({ user: user.id });
@@ -473,6 +486,7 @@ const deleteUserController = async (req, res) => {
     await db.removeUserFromAllGroups(user.id);
     await db.deleteAclEntries({ principalId: user._id });
     await db.deleteSchedulesByUser(user.id);
+    userDocumentDeleteAttempted = true;
     const deleteResult = await db.deleteUserById(user.id);
     if (deleteResult.deletedCount !== 1) {
       throw new Error('User disappeared before account deletion could commit');
@@ -482,6 +496,35 @@ const deleteUserController = async (req, res) => {
     logger.info(`User deleted account. Email: ${user.email} ID: ${user.id}`);
     res.status(200).send({ message: 'User deleted' });
   } catch (err) {
+    if (err?.code === 'ADMIN_USER_DELETE_BLOCKED' && !destructiveCleanupStarted) {
+      // The role-aware Mongo fence rejected the request before any personal-data cleanup.
+      // It did not acquire this attempt's fence, so do not cancel another owner's fence.
+      triggerDeletionFence = undefined;
+      logger.warn('[deleteUserController] ADMIN account deletion refused by the user fence');
+      return res.status(503).json({
+        code: 'ADMIN_USER_DELETE_BLOCKED',
+        message:
+          'Administrator self-deletion is disabled because this MongoDB deployment cannot guarantee role safety.',
+      });
+    }
+    if (err?.code === 'ADMIN_USER_DELETE_BLOCKED') {
+      // A concurrent role change can make the final atomic delete predicate fail after
+      // cleanup began. Keep the account, run normal reversible recovery, and report that
+      // cleanup may be partial instead of claiming it was rejected before cleanup.
+      adminRoleChangedDuringCleanup = true;
+    }
+
+    const mutationMayHaveCommitted =
+      userDocumentDeleteAttempted &&
+      (err?.mutationMayHaveCommitted === true ||
+        err?.userDocumentMutationMayHaveCommitted === true ||
+        err?.userDocumentMutationCommitted === true);
+    if (mutationMayHaveCommitted) {
+      // Do not restore schedules or release durable deletion fences when Mongo may
+      // already have removed the principal. The auth cache was invalidated by the data layer.
+      userDeleted = true;
+    }
+
     // The account survives this failed attempt, so its schedules must too: restore the
     // exact rows this attempt suspended (re-enabled/re-armed from their snapshot). Fenced
     // to the token, so a schedule the owner deleted meanwhile is not resurrected. A
@@ -525,6 +568,19 @@ const deleteUserController = async (req, res) => {
       }
     }
     logger.error('[deleteUserController]', err);
+    if (mutationMayHaveCommitted || err?.code === 'USER_DELETE_STATE_UNCERTAIN') {
+      return res.status(503).json({
+        code: err?.code ?? 'USER_DELETE_STATE_UNCERTAIN',
+        message: 'Account deletion may have completed; sign-in state is being reconciled.',
+      });
+    }
+    if (adminRoleChangedDuringCleanup) {
+      return res.status(503).json({
+        code: 'ADMIN_ROLE_CHANGED_DURING_DELETE',
+        message:
+          'The account was retained after its role changed to ADMIN; some personal data may already have been removed.',
+      });
+    }
     return res.status(500).json({ message: 'Something went wrong.' });
   }
 };

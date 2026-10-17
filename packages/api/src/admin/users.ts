@@ -155,6 +155,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
     let targetUserId: string | undefined;
     let triggerDeletionFence: Date | undefined;
     let userDeleted = false;
+    let userDocumentDeleteAttempted = false;
 
     try {
       const { id } = req.params as { id: string };
@@ -170,11 +171,15 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
       }
 
       const [targetUser] = await findUsers({ _id: id }, 'role tenantId', { limit: 1 });
-      if (targetUser?.role === SystemRoles.ADMIN) {
-        const adminCount = await countUsers({ role: SystemRoles.ADMIN });
-        if (adminCount <= 1) {
-          return res.status(400).json({ error: 'Cannot delete the last admin user' });
-        }
+      if (!targetUser) {
+        return res.status(404).json({ error: 'User not found' });
+      }
+      if (targetUser.role === SystemRoles.ADMIN) {
+        return res.status(403).json({
+          code: 'ADMIN_USER_DELETE_BLOCKED',
+          error:
+            'ADMIN user deletion is disabled because this deployment cannot guarantee role safety',
+        });
       }
 
       triggerDeletionFence = new Date();
@@ -187,9 +192,73 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         triggerDeletionFence = undefined;
         return res.status(404).json({ error: 'User not found' });
       }
-      await prepareAgentTriggerUserPurge(id, triggerDeletionFence, targetUser?.tenantId);
+      await prepareAgentTriggerUserPurge(id, triggerDeletionFence, targetUser.tenantId);
       await drainAgentTriggerDeliveriesForUser(id);
 
+      const objectId = new Types.ObjectId(id);
+      const cleanupResults = await Promise.allSettled([
+        purgeAgentTriggerDeliveriesForUser(id),
+        deleteConfig(PrincipalType.USER, id),
+        deleteAclEntries({ principalType: PrincipalType.USER, principalId: objectId }),
+      ]);
+      const cleanup = {
+        triggerDeliveries: cleanupResults[0].status === 'fulfilled' ? 'completed' : 'uncertain',
+        config: cleanupResults[1].status === 'fulfilled' ? 'completed' : 'uncertain',
+        aclEntries: cleanupResults[2].status === 'fulfilled' ? 'completed' : 'uncertain',
+      } as const;
+      const unresolvedOperations: string[] = [];
+      const cleanupOutcomes = [
+        ['triggerDeliveries', cleanupResults[0]],
+        ['config', cleanupResults[1]],
+        ['aclEntries', cleanupResults[2]],
+      ] as const;
+      for (const [operation, result] of cleanupOutcomes) {
+        if (result.status === 'rejected') {
+          unresolvedOperations.push(operation);
+          logger.error(
+            `[adminUsers] cascade cleanup outcome is uncertain for user ${id} (${operation}):`,
+            result.reason,
+          );
+        }
+      }
+
+      if (unresolvedOperations.length > 0) {
+        const fenceReleaseResults = await Promise.allSettled([
+          cancelAgentTriggerUserPurge(id, triggerDeletionFence),
+          cancelAgentTriggerUserDeletion(id, triggerDeletionFence),
+        ]);
+        const fenceReleaseFailed = fenceReleaseResults.some(
+          (releaseResult) => releaseResult.status === 'rejected' || releaseResult.value !== true,
+        );
+        for (const [index, releaseResult] of fenceReleaseResults.entries()) {
+          if (releaseResult.status === 'rejected' || releaseResult.value !== true) {
+            logger.error(
+              `[adminUsers] failed to release deletion fence after cleanup failure for user ${id} (${index})`,
+              releaseResult.status === 'rejected'
+                ? releaseResult.reason
+                : 'Fence release not confirmed',
+            );
+          }
+        }
+        if (!fenceReleaseFailed) {
+          triggerDeletionFence = undefined;
+        }
+        return res.status(500).json({
+          code: 'USER_DELETION_CLEANUP_UNCERTAIN',
+          error: 'The user remains, but some related cleanup could not be confirmed',
+          user: { id, state: 'present' },
+          cleanup,
+          reconciliation: {
+            principalType: PrincipalType.USER,
+            principalId: id,
+            unresolvedOperations,
+            deletionFence: fenceReleaseFailed ? 'uncertain' : 'released',
+            retrySameEndpoint: !fenceReleaseFailed,
+          },
+        });
+      }
+
+      userDocumentDeleteAttempted = true;
       const result = await deleteUserById(id);
 
       if (result.deletedCount === 0) {
@@ -199,31 +268,20 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         return res.status(404).json({ error: 'User not found' });
       }
       userDeleted = true;
-      await purgeAgentTriggerDeliveriesForUser(id);
-
-      if (targetUser?.role === SystemRoles.ADMIN) {
-        const remaining = await countUsers({ role: SystemRoles.ADMIN });
-        if (remaining === 0) {
-          logger.error(
-            `[adminUsers] CRITICAL: last admin deleted via race condition, user: ${id}. ` +
-              'Manual DB intervention required to restore an ADMIN user.',
-          );
-        }
-      }
-
-      const objectId = new Types.ObjectId(id);
-      const cleanupResults = await Promise.allSettled([
-        deleteConfig(PrincipalType.USER, id),
-        deleteAclEntries({ principalType: PrincipalType.USER, principalId: objectId }),
-      ]);
-      for (const r of cleanupResults) {
-        if (r.status === 'rejected') {
-          logger.error('[adminUsers] cascade cleanup failed for user:', id, r.reason);
-        }
-      }
-
       return res.status(200).json({ message: result.message || 'User deleted successfully' });
     } catch (error) {
+      const mutationMayHaveCommitted =
+        userDocumentDeleteAttempted &&
+        ((error as { mutationMayHaveCommitted?: boolean })?.mutationMayHaveCommitted === true ||
+          (error as { userDocumentMutationMayHaveCommitted?: boolean })
+            ?.userDocumentMutationMayHaveCommitted === true ||
+          (error as { userDocumentMutationCommitted?: boolean })?.userDocumentMutationCommitted ===
+            true);
+      if (mutationMayHaveCommitted) {
+        // Do not release the durable deletion fence when Mongo may have committed.
+        // The cache layer already attempted strict invalidation; retain the error for repair.
+        userDeleted = true;
+      }
       if (targetUserId != null && triggerDeletionFence != null && !userDeleted) {
         try {
           await cancelAgentTriggerUserPurge(targetUserId, triggerDeletionFence);
@@ -237,6 +295,49 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         }
       }
       logger.error('[adminUsers] deleteUser error:', error);
+      if ((error as { code?: string })?.code === 'ADMIN_USER_DELETE_BLOCKED') {
+        return res.status(403).json({
+          code: 'ADMIN_USER_DELETE_BLOCKED',
+          error:
+            'ADMIN user deletion is disabled because this deployment cannot guarantee role safety',
+        });
+      }
+      if (mutationMayHaveCommitted) {
+        return res.status(503).json({
+          code: (error as { code?: string })?.code ?? 'USER_DELETE_STATE_UNCERTAIN',
+          error: 'User deletion may have completed; sign-in state is being reconciled',
+          user: { id: targetUserId, state: 'uncertain' },
+          cleanup: {
+            triggerDeliveries: 'completed',
+            config: 'completed',
+            aclEntries: 'completed',
+          },
+          reconciliation: {
+            principalType: PrincipalType.USER,
+            principalId: targetUserId,
+            unresolvedOperations: ['userDeletion'],
+            verifyPrincipalStateBeforeRetry: true,
+          },
+        });
+      }
+      if (userDeleted) {
+        return res.status(500).json({
+          code: 'USER_DELETION_POST_COMMIT_CLEANUP_UNCERTAIN',
+          error: 'The user was deleted, but post-delete cleanup could not be confirmed',
+          user: { id: targetUserId, state: 'deleted' },
+          cleanup: {
+            triggerDeliveries: 'uncertain',
+            config: 'not_attempted',
+            aclEntries: 'not_attempted',
+          },
+          reconciliation: {
+            principalType: PrincipalType.USER,
+            principalId: targetUserId,
+            unresolvedOperations: ['triggerDeliveries'],
+            verifyPrincipalRemainsAbsentBeforeRetry: true,
+          },
+        });
+      }
       return res.status(500).json({ error: 'Failed to delete user' });
     }
   }

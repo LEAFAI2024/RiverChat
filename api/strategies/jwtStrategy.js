@@ -6,7 +6,7 @@ const {
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const { SystemRoles } = require('librechat-data-provider');
 const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
-const { getUserById, updateUser } = require('~/models');
+const { getUserById } = require('~/models');
 
 const AGENT_TRIGGER_ADMISSION_PATHS = ['/api/agents/chat/agents', '/api/agents/chat/steer/deliver'];
 
@@ -66,7 +66,6 @@ const jwtLogin = () =>
           user.idOnTheSource ??= null;
           if (!user.role) {
             user.role = SystemRoles.USER;
-            await runAsSystem(() => updateUser(user.id, { role: user.role }));
           }
           done(null, user);
         } else {

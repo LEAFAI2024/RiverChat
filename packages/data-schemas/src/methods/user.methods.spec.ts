@@ -1,10 +1,17 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { AUTH_USER_DOC_BY_ID_PREFIX, CacheKeys } from 'librechat-data-provider';
+import {
+  AUTH_USER_DOC_BY_ID_PREFIX,
+  AUTH_USER_DOC_CACHE_GENERATION_KEY,
+  CacheKeys,
+  SystemRoles,
+} from 'librechat-data-provider';
 import type * as t from '~/types';
 import {
+  AdminUserDeletionBlockedError,
   AuthUserDocCacheInvalidationError,
   createUserMethods,
+  UserDeletionStateUncertainError,
   USER_DELETION_FENCE_STALE_MS,
 } from './user';
 import balanceSchema from '~/schema/balance';
@@ -356,6 +363,46 @@ describe('User Methods - Database Tests', () => {
       expect(updated?.email).toBe('test@example.com');
     });
 
+    test('updates profile fields without applying a stale ADMIN role', async () => {
+      const user = await User.create({
+        name: 'Before auth refresh',
+        email: 'stale-admin-role@example.com',
+        provider: 'saml',
+        role: SystemRoles.USER,
+      });
+
+      const updated = await methods.updateUser(user._id.toString(), {
+        name: 'After auth refresh',
+        role: SystemRoles.ADMIN,
+      });
+
+      expect(updated).toMatchObject({ name: 'After auth refresh', role: SystemRoles.USER });
+      await expect(User.findById(user._id).lean()).resolves.toMatchObject({
+        name: 'After auth refresh',
+        role: SystemRoles.USER,
+      });
+    });
+
+    test('updates profile fields without reverting a renamed role from stale auth data', async () => {
+      const user = await User.create({
+        name: 'Before role rename refresh',
+        email: 'stale-renamed-role@example.com',
+        provider: 'openid',
+        role: 'senior-editor',
+      });
+
+      const updated = await methods.updateUser(user._id.toString(), {
+        name: 'After role rename refresh',
+        role: 'editor',
+      });
+
+      expect(updated).toMatchObject({ name: 'After role rename refresh', role: 'senior-editor' });
+      await expect(User.findById(user._id).lean()).resolves.toMatchObject({
+        name: 'After role rename refresh',
+        role: 'senior-editor',
+      });
+    });
+
     test('should remove expiresAt field on update', async () => {
       const user = await User.create({
         name: 'TTL User',
@@ -382,6 +429,7 @@ describe('User Methods - Database Tests', () => {
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id?.toString()}`;
       const cache = {
         get: jest.fn().mockResolvedValue(['auth-cache-key-a', 'auth-cache-key-b']),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(true),
       };
       const getCache = jest.fn().mockReturnValue(cache);
@@ -392,6 +440,10 @@ describe('User Methods - Database Tests', () => {
       });
 
       expect(getCache).toHaveBeenCalledWith(CacheKeys.AUTH_USER_DOC);
+      expect(cache.set).toHaveBeenCalledWith(
+        AUTH_USER_DOC_CACHE_GENERATION_KEY,
+        expect.any(String),
+      );
       expect(cache.get).toHaveBeenCalledWith(indexKey);
       expect(cache.delete).toHaveBeenCalledWith('auth-cache-key-a');
       expect(cache.delete).toHaveBeenCalledWith('auth-cache-key-b');
@@ -421,6 +473,42 @@ describe('User Methods - Database Tests', () => {
       });
       await expect(User.findById(userId).lean()).resolves.toMatchObject({
         name: 'Updated Missing Cache User',
+      });
+    });
+
+    test('fails closed when the generation barrier write is not confirmed', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Generation Barrier User',
+        email: 'generation-barrier@example.com',
+        provider: 'openid',
+      });
+      const cache = {
+        throwOnErrors: false,
+        get: jest.fn().mockResolvedValue(undefined),
+        set: jest.fn().mockResolvedValue(false),
+        delete: jest.fn().mockResolvedValue(true),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+      const userId = user._id.toString();
+
+      await expect(
+        methodsWithCache.updateUser(userId, { name: 'Updated Generation Barrier User' }),
+      ).rejects.toMatchObject({
+        code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+        userId,
+        userDocumentMutationCommitted: true,
+      });
+
+      expect(cache.set).toHaveBeenCalledWith(
+        AUTH_USER_DOC_CACHE_GENERATION_KEY,
+        expect.any(String),
+      );
+      expect(cache.get).not.toHaveBeenCalled();
+      expect(cache.delete).toHaveBeenCalledWith(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+      expect(process.env.AUTH_USER_CACHE_MODE).toBe('off');
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({
+        name: 'Updated Generation Barrier User',
       });
     });
 
@@ -455,6 +543,7 @@ describe('User Methods - Database Tests', () => {
       const cache = {
         throwOnErrors: false,
         get: jest.fn().mockRejectedValue(cacheError),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(true),
       };
       const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
@@ -488,6 +577,7 @@ describe('User Methods - Database Tests', () => {
       const cache = {
         throwOnErrors: false,
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockRejectedValue(cacheError),
       };
       const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
@@ -528,6 +618,7 @@ describe('User Methods - Database Tests', () => {
           }
           return undefined;
         }),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(false),
       };
       const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
@@ -557,6 +648,7 @@ describe('User Methods - Database Tests', () => {
       const cache = {
         throwOnErrors: false,
         get: jest.fn().mockResolvedValue(undefined),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(false),
       };
       const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
@@ -590,6 +682,7 @@ describe('User Methods - Database Tests', () => {
           .mockImplementation(async (key: string) =>
             key === indexKey ? ['auth-cache-key-a'] : undefined,
           ),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(true),
       };
       const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
@@ -613,6 +706,7 @@ describe('User Methods - Database Tests', () => {
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id?.toString()}`;
       const cache = {
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(true),
       };
       const getCache = jest.fn().mockReturnValue(cache);
@@ -638,6 +732,7 @@ describe('User Methods - Database Tests', () => {
       const cache = {
         throwOnErrors: false,
         get: jest.fn().mockResolvedValue(undefined),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockRejectedValue(cacheError),
       };
       const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
@@ -656,6 +751,89 @@ describe('User Methods - Database Tests', () => {
       const result = await methods.updateUser(fakeId.toString(), { name: 'Test' });
 
       expect(result).toBeNull();
+    });
+
+    test('ignores a stale role while updating profile after the account-deletion fence is acquired', async () => {
+      const user = await User.create({
+        name: 'Fenced Role User',
+        email: 'fenced-role-user@example.com',
+        provider: 'local',
+        role: SystemRoles.USER,
+      });
+      const userId = user._id.toString();
+      const startedAt = new Date('2026-10-17T10:00:00.000Z');
+
+      await expect(methods.beginAgentTriggerUserDeletion(userId, startedAt)).resolves.toBe(
+        'acquired',
+      );
+      const updated = await methods.updateUser(userId, {
+        name: 'Profile Updated During Deletion',
+        role: SystemRoles.ADMIN,
+      });
+      expect(updated).toMatchObject({
+        name: 'Profile Updated During Deletion',
+        role: SystemRoles.USER,
+      });
+
+      await expect(
+        User.findById(userId).select('+agentTriggerDeletionStartedAt').lean(),
+      ).resolves.toMatchObject({
+        name: 'Profile Updated During Deletion',
+        role: SystemRoles.USER,
+        agentTriggerDeletionStartedAt: startedAt,
+      });
+    });
+
+    test('a stale profile update cannot demote an ADMIN before account-deletion fencing', async () => {
+      const user = await User.create({
+        name: 'Promoted Before Fence',
+        email: 'promoted-before-fence@example.com',
+        provider: 'local',
+        role: SystemRoles.ADMIN,
+      });
+      const userId = user._id.toString();
+
+      await expect(
+        methods.updateUser(userId, { name: 'Profile Refreshed', role: SystemRoles.USER }),
+      ).resolves.toMatchObject({
+        name: 'Profile Refreshed',
+        role: SystemRoles.ADMIN,
+      });
+      await expect(methods.beginAgentTriggerUserDeletion(userId, new Date())).rejects.toMatchObject(
+        { code: 'ADMIN_USER_DELETE_BLOCKED' },
+      );
+
+      await expect(
+        User.findById(userId).select('+agentTriggerDeletionStartedAt').lean(),
+      ).resolves.toMatchObject({ name: 'Profile Refreshed', role: SystemRoles.ADMIN });
+      await expect(
+        User.findById(userId).select('+agentTriggerDeletionStartedAt').lean(),
+      ).resolves.not.toHaveProperty('agentTriggerDeletionStartedAt');
+    });
+
+    test('a stale role in a concurrent profile refresh cannot defeat the account-deletion fence', async () => {
+      const user = await User.create({
+        name: 'Concurrent Role Fence',
+        email: 'concurrent-role-fence@example.com',
+        provider: 'local',
+        role: SystemRoles.USER,
+      });
+      const userId = user._id.toString();
+      const startedAt = new Date();
+
+      const [profileUpdate, deletionFence] = await Promise.allSettled([
+        methods.updateUser(userId, { name: 'Concurrent profile refresh', role: SystemRoles.ADMIN }),
+        methods.beginAgentTriggerUserDeletion(userId, startedAt),
+      ]);
+      const stored = await User.findById(userId).select('+agentTriggerDeletionStartedAt').lean();
+
+      expect(profileUpdate.status).toBe('fulfilled');
+      expect(deletionFence).toMatchObject({ status: 'fulfilled', value: 'acquired' });
+      expect(stored).toMatchObject({
+        name: 'Concurrent profile refresh',
+        role: SystemRoles.USER,
+        agentTriggerDeletionStartedAt: startedAt,
+      });
     });
   });
 
@@ -822,6 +1000,7 @@ describe('User Methods - Database Tests', () => {
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id?.toString()}`;
       const cache = {
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(true),
       };
       const getCache = jest.fn().mockReturnValue(cache);
@@ -844,10 +1023,17 @@ describe('User Methods - Database Tests', () => {
         provider: 'local',
       });
 
-      const result = await methods.deleteUserById(user._id?.toString() || '');
+      const userId = user._id.toString();
+      const deleteSpy = jest.spyOn(User, 'deleteOne');
+      const result = await methods.deleteUserById(userId);
 
       expect(result.deletedCount).toBe(1);
       expect(result.message).toBe('User was deleted successfully.');
+      expect(deleteSpy).toHaveBeenCalledWith({
+        _id: userId,
+        role: { $ne: SystemRoles.ADMIN },
+      });
+      deleteSpy.mockRestore();
 
       const found = await User.findById(user._id);
       expect(found).toBeNull();
@@ -860,9 +1046,137 @@ describe('User Methods - Database Tests', () => {
       expect(result.deletedCount).toBe(0);
       expect(result.message).toBe('No user found with that ID.');
     });
+
+    test('refuses to delete an ADMIN on standalone Mongo', async () => {
+      const admin = await User.create({
+        name: 'Protected Admin',
+        email: 'protected-admin@example.com',
+        provider: 'local',
+        role: SystemRoles.ADMIN,
+      });
+      const userId = admin._id.toString();
+
+      await expect(methods.deleteUserById(userId)).rejects.toBeInstanceOf(
+        AdminUserDeletionBlockedError,
+      );
+      await expect(methods.deleteUserById(userId)).rejects.toMatchObject({
+        code: 'ADMIN_USER_DELETE_BLOCKED',
+        mutationMayHaveCommitted: false,
+      });
+      await expect(User.findById(userId).lean()).resolves.toMatchObject({
+        role: SystemRoles.ADMIN,
+      });
+    });
+
+    test('invalidates auth cache when a delete command returns an uncertain outcome', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Uncertain Delete User',
+        email: 'uncertain-delete@example.com',
+        provider: 'openid',
+      });
+      const userId = user._id.toString();
+      const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
+      const writeError = new Error('connection ended after server commit');
+      const cache = {
+        throwOnErrors: false,
+        get: jest.fn().mockResolvedValue(['auth-cache-key-uncertain']),
+        set: jest.fn().mockResolvedValue(true),
+        delete: jest.fn().mockResolvedValue(true),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+      const collection = User.collection as unknown as {
+        deleteOne: (...args: unknown[]) => Promise<unknown>;
+      };
+      const deleteOne = collection.deleteOne.bind(collection);
+      const deleteSpy = jest
+        .spyOn(collection, 'deleteOne')
+        .mockImplementation(async (...args: unknown[]) => {
+          await deleteOne(...args);
+          throw writeError;
+        });
+
+      try {
+        await expect(methodsWithCache.deleteUserById(userId)).rejects.toMatchObject({
+          code: 'USER_DELETE_STATE_UNCERTAIN',
+          mutationMayHaveCommitted: true,
+          userId,
+          cause: writeError,
+        } satisfies Partial<UserDeletionStateUncertainError>);
+      } finally {
+        deleteSpy.mockRestore();
+      }
+
+      expect(cache.get).toHaveBeenCalledWith(indexKey);
+      expect(cache.delete).toHaveBeenCalledWith('auth-cache-key-uncertain');
+      expect(cache.delete).toHaveBeenCalledWith(indexKey);
+      await expect(User.findById(userId).lean()).resolves.toBeNull();
+    });
+
+    test('marks cache failure as mutation-uncertain when delete outcome is also uncertain', async () => {
+      enableAuthUserDocCache();
+      const user = await User.create({
+        name: 'Uncertain Cache Failure',
+        email: 'uncertain-cache-failure@example.com',
+        provider: 'openid',
+      });
+      const userId = user._id.toString();
+      const writeError = new Error('connection ended after server commit');
+      const cacheError = new Error('cache unavailable');
+      const cache = {
+        throwOnErrors: false,
+        get: jest.fn().mockResolvedValue(['auth-cache-key-failure']),
+        delete: jest.fn().mockRejectedValue(cacheError),
+        set: jest.fn().mockResolvedValue(true),
+      };
+      const methodsWithCache = createUserMethods(mongoose, { getCache: () => cache });
+      const collection = User.collection as unknown as {
+        deleteOne: (...args: unknown[]) => Promise<unknown>;
+      };
+      const deleteOne = collection.deleteOne.bind(collection);
+      const deleteSpy = jest
+        .spyOn(collection, 'deleteOne')
+        .mockImplementation(async (...args: unknown[]) => {
+          await deleteOne(...args);
+          throw writeError;
+        });
+
+      try {
+        await expect(methodsWithCache.deleteUserById(userId)).rejects.toMatchObject({
+          code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+          userId,
+          userDocumentMutationCommitted: false,
+          userDocumentMutationMayHaveCommitted: true,
+          invalidationCause: cacheError,
+        });
+      } finally {
+        deleteSpy.mockRestore();
+      }
+
+      await expect(User.findById(userId).lean()).resolves.toBeNull();
+    });
   });
 
   describe('agent trigger account-deletion fence', () => {
+    test('refuses to fence an ADMIN on standalone Mongo', async () => {
+      const admin = await User.create({
+        name: 'Fence Protected Admin',
+        email: 'fence-protected-admin@example.com',
+        provider: 'local',
+        role: SystemRoles.ADMIN,
+      });
+      const userId = admin._id.toString();
+
+      await expect(methods.beginAgentTriggerUserDeletion(userId, new Date())).rejects.toMatchObject(
+        {
+          code: 'ADMIN_USER_DELETE_BLOCKED',
+          mutationMayHaveCommitted: false,
+        },
+      );
+      const unchanged = await User.findById(userId).select('+agentTriggerDeletionStartedAt').lean();
+      expect(unchanged?.agentTriggerDeletionStartedAt).toBeUndefined();
+    });
+
     test('blocks trigger admission until the owning deletion attempt releases it', async () => {
       const user = await User.create({
         name: 'Trigger Fence',
@@ -1065,6 +1379,7 @@ describe('User Methods - Database Tests', () => {
 
       const cache = {
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(true),
       };
       const methodsWithCache = createUserMethods(mongoose, {
@@ -1353,6 +1668,7 @@ describe('User Methods - Database Tests', () => {
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
       const cache = {
         get: jest.fn().mockResolvedValue(['auth-cache-key-a']),
+        set: jest.fn().mockResolvedValue(true),
         delete: jest.fn().mockResolvedValue(true),
       };
       const methodsWithCache = createUserMethods(mongoose, {

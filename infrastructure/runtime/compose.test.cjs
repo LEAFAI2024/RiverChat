@@ -63,6 +63,35 @@ test('API waits for both authoritative databases', () => {
   assert.equal(compose.services.api.init, true);
 });
 
+test('MongoDB uses the canonical single-node rs0 replica set and gates API readiness on PRIMARY', () => {
+  assert.equal(
+    compose.services.api.environment.MONGO_URI,
+    'mongodb://mongodb:27017/${RIVERCHAT_DATABASE:?Preserve the application database name}?replicaSet=rs0',
+  );
+  assert.deepEqual(compose.services.mongodb.command, [
+    'mongod',
+    '--replSet',
+    'rs0',
+    '--bind_ip_all',
+  ]);
+  assert.deepEqual(compose.services.mongodb.volumes, [
+    'mongo-data:/data/db',
+    'mongo-config:/data/configdb',
+  ]);
+
+  const [kind, executable, quiet, evalFlag, bootstrap] = compose.services.mongodb.healthcheck.test;
+  assert.deepEqual([kind, executable, quiet, evalFlag], ['CMD', 'mongosh', '--quiet', '--eval']);
+  assert.match(bootstrap, /replSetInitiate:\s*\{\s*_id:\s*"rs0"/);
+  assert.match(bootstrap, /host:\s*"mongodb:27017"/);
+  assert.match(bootstrap, /hello\.setName !== "rs0"/);
+  assert.match(bootstrap, /hello\.me === "mongodb:27017"/);
+  assert.match(bootstrap, /hello\.hosts\.length === 1/);
+  assert.match(bootstrap, /canonicalMember && hello\.isWritablePrimary === true/);
+  assert.deepEqual(compose.services.api.depends_on.mongodb, {
+    condition: 'service_healthy',
+  });
+});
+
 test('native startup requires permanent keys and preserves local images', () => {
   assert.equal(compose.services.api.environment.LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS, 'true');
   const images = compose.services.api.volumes.find(

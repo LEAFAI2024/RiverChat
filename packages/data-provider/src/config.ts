@@ -2667,6 +2667,7 @@ export enum CacheKeys {
 }
 
 export const AUTH_USER_DOC_BY_ID_PREFIX = 'auth-user-doc-byid';
+export const AUTH_USER_DOC_CACHE_GENERATION_KEY = `${AUTH_USER_DOC_BY_ID_PREFIX}:__generation__`;
 
 /**
  * Enum for violation types, used to identify, log, and cache violations.

@@ -157,17 +157,20 @@ const rolePermissionsSchema = new Schema(
   { _id: false },
 );
 
-const roleSchema: Schema<IRole> = new Schema({
-  name: { type: String, required: true, index: true },
-  description: { type: String, default: '' },
-  permissions: {
-    type: rolePermissionsSchema,
+const roleSchema: Schema<IRole> = new Schema(
+  {
+    name: { type: String, required: true, index: true },
+    description: { type: String, default: '' },
+    permissions: {
+      type: rolePermissionsSchema,
+    },
+    tenantId: {
+      type: String,
+      index: true,
+    },
   },
-  tenantId: {
-    type: String,
-    index: true,
-  },
-});
+  { optimisticConcurrency: true },
+);
 
 roleSchema.index({ name: 1, tenantId: 1 }, { unique: true });
 

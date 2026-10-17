@@ -3,7 +3,7 @@ const { get } = require('lodash');
 const passport = require('passport');
 const client = require('openid-client');
 const jwtDecode = require('jsonwebtoken/decode');
-const { hashToken, logger, tenantStorage } = require('@librechat/data-schemas');
+const { hashToken, logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const { Strategy: OpenIDStrategy } = require('openid-client/passport');
 const { CacheKeys, ErrorTypes, SystemRoles } = require('librechat-data-provider');
 const {
@@ -26,7 +26,13 @@ const {
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
-const { findUser, createUser, updateUser, findRolesByNames } = require('~/models');
+const {
+  findUser,
+  createUser,
+  updateUser,
+  updateUsersRoleByIds,
+  findRolesByNames,
+} = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 const getLogStores = require('~/cache/getLogStores');
 
@@ -556,6 +562,22 @@ async function applyOpenIdRoleSync({
   user.role = result.selectedRole;
 }
 
+async function persistOpenIdRoleChange(user, newRole, expectedCurrentRole) {
+  if (typeof expectedCurrentRole !== 'string' || expectedCurrentRole.length === 0) {
+    throw new Error('Cannot safely synchronize OpenID role without the current persisted role');
+  }
+
+  const updateRole = async () =>
+    updateUsersRoleByIds([user._id.toString()], newRole, { expectedCurrentRole });
+
+  if (user.tenantId) {
+    await tenantStorage.run({ tenantId: user.tenantId }, async () => await updateRole());
+    return;
+  }
+
+  await runAsSystem(async () => await updateRole());
+}
+
 /**
  * Process OpenID authentication tokenset and userinfo
  * This is the core logic extracted from the passport strategy callback
@@ -712,6 +734,8 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     }
   }
 
+  const roleBeforeClaims = user.role;
+
   const adminRole = process.env.OPENID_ADMIN_ROLE;
   const adminRoleParameterPath = process.env.OPENID_ADMIN_ROLE_PARAMETER_PATH;
   const adminRoleTokenKind = process.env.OPENID_ADMIN_ROLE_TOKEN_KIND;
@@ -819,7 +843,14 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     }
   }
 
-  user = await updateUser(user._id, user);
+  const roleAfterClaims = user.role;
+  const { role: _role, ...userUpdateData } = user;
+  user = await updateUser(user._id, userUpdateData);
+
+  if (roleAfterClaims !== roleBeforeClaims) {
+    await persistOpenIdRoleChange(user, roleAfterClaims, roleBeforeClaims);
+  }
+  user.role = roleAfterClaims;
 
   logger.info(
     `[openidStrategy] login success openidId: ${user.openidId} | email: ${user.email} | username: ${user.username} `,

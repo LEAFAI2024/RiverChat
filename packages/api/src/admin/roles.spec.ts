@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
+import type { ClientSession } from 'mongoose';
 import { PrincipalType, SystemRoles } from 'librechat-data-provider';
-import type { IRole, IUser } from '@librechat/data-schemas';
+import type { IRole, ISystemGrant, IUser } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { AdminRolesDeps } from './roles';
@@ -14,9 +15,11 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 const validUserId = new Types.ObjectId().toString();
+const mockTransactionSession = {} as ClientSession;
 
 function mockRole(overrides: Partial<IRole> = {}): IRole {
   return {
+    _id: new Types.ObjectId(),
     name: 'editor',
     description: 'Can edit content',
     permissions: {},
@@ -33,6 +36,17 @@ function mockUser(overrides: Partial<IUser> = {}): IUser {
     role: 'editor',
     ...overrides,
   } as IUser;
+}
+
+function mockGrant(overrides: Partial<ISystemGrant> = {}): ISystemGrant {
+  return {
+    _id: new Types.ObjectId(),
+    principalType: PrincipalType.ROLE,
+    principalId: 'editor',
+    capability: 'manage:users',
+    grantedAt: new Date('2026-01-01T00:00:00.000Z'),
+    ...overrides,
+  } as ISystemGrant;
 }
 
 function createReqRes(
@@ -64,18 +78,28 @@ function createDeps(overrides: Partial<AdminRolesDeps> = {}): AdminRolesDeps {
     getRoleByName: jest.fn().mockResolvedValue(null),
     createRoleByName: jest.fn().mockResolvedValue(mockRole()),
     updateRoleByName: jest.fn().mockResolvedValue(mockRole()),
+    renameRoleByName: jest.fn().mockResolvedValue(mockRole({ name: 'renamed' })),
     updateAccessPermissions: jest.fn().mockResolvedValue(undefined),
-    deleteRoleByName: jest.fn().mockResolvedValue(mockRole()),
+    deleteRoleByName: jest.fn().mockImplementation(async (_name, _roleId, options) => {
+      try {
+        await options?.prepare?.();
+        await options?.cascade?.(mockTransactionSession);
+      } catch (cause) {
+        throw Object.assign(new Error('Role deletion transaction was aborted', { cause }), {
+          code: 'ROLE_DELETION_TRANSACTION_ABORTED',
+          mutationMayHaveCommitted: false,
+        });
+      }
+      return mockRole();
+    }),
     findUser: jest.fn().mockResolvedValue(null),
-    updateUser: jest.fn().mockResolvedValue(mockUser()),
-    updateUsersByRole: jest.fn().mockResolvedValue(undefined),
-    findUserIdsByRole: jest.fn().mockResolvedValue(['uid-1', 'uid-2']),
     updateUsersRoleByIds: jest.fn().mockResolvedValue(undefined),
     listUsersByRole: jest.fn().mockResolvedValue([]),
     countUsersByRole: jest.fn().mockResolvedValue(0),
     deleteConfig: jest.fn().mockResolvedValue(null),
     deleteAclEntries: jest.fn().mockResolvedValue(undefined),
     deleteGrantsForPrincipal: jest.fn().mockResolvedValue([]),
+    prepareAuditLogIndexes: jest.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -198,6 +222,23 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(404);
       expect(json).toHaveBeenCalledWith({ error: 'Role not found' });
+    });
+
+    it('returns an actionable conflict when deletion partially completed and can be retried', async () => {
+      const conflict = new RoleConflictError(
+        'Role "editor" changed during deletion. Its users were moved to USER; retry deletion.',
+      );
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
+        deleteRoleByName: jest.fn().mockRejectedValue(conflict),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({ params: { name: 'editor' } });
+
+      await handlers.deleteRole(req, res);
+
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({ error: conflict.message });
     });
 
     it('returns 500 on error', async () => {
@@ -425,7 +466,7 @@ describe('createAdminRolesHandlers', () => {
       const role = mockRole({ name: 'senior-editor' });
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        updateRoleByName: jest.fn().mockResolvedValue(role),
+        renameRoleByName: jest.fn().mockResolvedValue(role),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({
@@ -437,14 +478,14 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ role });
-      expect(deps.updateRoleByName).toHaveBeenCalledWith('editor', { name: 'senior-editor' });
+      expect(deps.renameRoleByName).toHaveBeenCalledWith('editor', 'senior-editor', undefined);
     });
 
     it('trims name before storage', async () => {
       const role = mockRole({ name: 'trimmed' });
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        updateRoleByName: jest.fn().mockResolvedValue(role),
+        renameRoleByName: jest.fn().mockResolvedValue(role),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res } = createReqRes({
@@ -454,26 +495,14 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.updateRole(req, res);
 
-      expect(deps.updateRoleByName).toHaveBeenCalledWith('editor', { name: 'trimmed' });
+      expect(deps.renameRoleByName).toHaveBeenCalledWith('editor', 'trimmed', undefined);
     });
 
-    it('migrates users before renaming role', async () => {
+    it('uses the coordinated data method to rename the role and its members', async () => {
       const role = mockRole({ name: 'new-name' });
-      const callOrder: string[] = [];
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        findUserIdsByRole: jest.fn().mockImplementation(() => {
-          callOrder.push('findUserIdsByRole');
-          return Promise.resolve(['uid-1']);
-        }),
-        updateUsersByRole: jest.fn().mockImplementation(() => {
-          callOrder.push('updateUsersByRole');
-          return Promise.resolve();
-        }),
-        updateRoleByName: jest.fn().mockImplementation(() => {
-          callOrder.push('updateRoleByName');
-          return Promise.resolve(role);
-        }),
+        renameRoleByName: jest.fn().mockResolvedValue(role),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status } = createReqRes({
@@ -484,15 +513,14 @@ describe('createAdminRolesHandlers', () => {
       await handlers.updateRole(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
-      expect(deps.findUserIdsByRole).toHaveBeenCalledWith('editor');
-      expect(deps.updateUsersByRole).toHaveBeenCalledWith('editor', 'new-name');
-      expect(callOrder).toEqual(['findUserIdsByRole', 'updateUsersByRole', 'updateRoleByName']);
+      expect(deps.renameRoleByName).toHaveBeenCalledWith('editor', 'new-name', undefined);
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
-    it('does not rename role when user migration fails', async () => {
+    it('returns a failure when coordinated rename fails', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        updateUsersByRole: jest.fn().mockRejectedValue(new Error('migration failed')),
+        renameRoleByName: jest.fn().mockRejectedValue(new Error('rename failed')),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status } = createReqRes({
@@ -504,6 +532,7 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(500);
       expect(deps.updateRoleByName).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('does not migrate users when name unchanged', async () => {
@@ -520,14 +549,14 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.updateRole(req, res);
 
-      expect(deps.updateUsersByRole).not.toHaveBeenCalled();
+      expect(deps.renameRoleByName).not.toHaveBeenCalled();
     });
 
     it('renames and updates description in a single request', async () => {
       const role = mockRole({ name: 'senior-editor', description: 'Updated desc' });
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        updateRoleByName: jest.fn().mockResolvedValue(role),
+        renameRoleByName: jest.fn().mockResolvedValue(role),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({
@@ -539,9 +568,7 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ role });
-      expect(deps.updateUsersByRole).toHaveBeenCalledWith('editor', 'senior-editor');
-      expect(deps.updateRoleByName).toHaveBeenCalledWith('editor', {
-        name: 'senior-editor',
+      expect(deps.renameRoleByName).toHaveBeenCalledWith('editor', 'senior-editor', {
         description: 'Updated desc',
       });
     });
@@ -666,12 +693,10 @@ describe('createAdminRolesHandlers', () => {
       expect(json).toHaveBeenCalledWith({ error: 'Role not found' });
     });
 
-    it('rolls back user migration when rename fails', async () => {
-      const ids = ['uid-1', 'uid-2'];
+    it('returns 404 when coordinated rename cannot find the role', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        findUserIdsByRole: jest.fn().mockResolvedValue(ids),
-        updateRoleByName: jest.fn().mockResolvedValue(null),
+        renameRoleByName: jest.fn().mockResolvedValue(null),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({
@@ -683,17 +708,14 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(404);
       expect(json).toHaveBeenCalledWith({ error: 'Role not found' });
-      expect(deps.updateUsersByRole).toHaveBeenCalledTimes(1);
-      expect(deps.updateUsersByRole).toHaveBeenCalledWith('editor', 'new-name');
-      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith(ids, 'editor');
     });
 
-    it('rolls back user migration when rename throws', async () => {
-      const ids = ['uid-1', 'uid-2'];
+    it('returns 409 when coordinated rename detects a duplicate target', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        findUserIdsByRole: jest.fn().mockResolvedValue(ids),
-        updateRoleByName: jest.fn().mockRejectedValue(new Error('db crash')),
+        renameRoleByName: jest
+          .fn()
+          .mockRejectedValue(new RoleConflictError('Role "new-name" already exists')),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status } = createReqRes({
@@ -703,30 +725,27 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.updateRole(req, res);
 
-      expect(status).toHaveBeenCalledWith(500);
-      expect(deps.updateUsersByRole).toHaveBeenCalledTimes(1);
-      expect(deps.updateUsersByRole).toHaveBeenCalledWith('editor', 'new-name');
-      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith(ids, 'editor');
+      expect(status).toHaveBeenCalledWith(409);
     });
 
-    it('logs rollback failure and still returns 500', async () => {
+    it('returns 503 when rename state needs verification', async () => {
+      const uncertainError = Object.assign(new Error('Inspect role state before retrying'), {
+        code: 'ROLE_RENAME_STATE_UNCERTAIN',
+      });
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        findUserIdsByRole: jest.fn().mockResolvedValue(['uid-1']),
-        updateUsersRoleByIds: jest.fn().mockRejectedValue(new Error('rollback failed')),
-        updateRoleByName: jest.fn().mockRejectedValue(new Error('rename failed')),
+        renameRoleByName: jest.fn().mockRejectedValue(uncertainError),
       });
       const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status } = createReqRes({
+      const { req, res, status, json } = createReqRes({
         params: { name: 'editor' },
         body: { name: 'new-name' },
       });
 
       await handlers.updateRole(req, res);
 
-      expect(status).toHaveBeenCalledWith(500);
-      expect(deps.updateUsersByRole).toHaveBeenCalledTimes(1);
-      expect(deps.updateUsersRoleByIds).toHaveBeenCalledTimes(1);
+      expect(status).toHaveBeenCalledWith(503);
+      expect(json).toHaveBeenCalledWith({ error: uncertainError.message });
     });
 
     it('returns 400 when description exceeds max length', async () => {
@@ -761,43 +780,6 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(500);
       expect(json).toHaveBeenCalledWith({ error: 'Failed to update role' });
-    });
-
-    it('does not roll back when error occurs before user migration', async () => {
-      const deps = createDeps({
-        getRoleByName: jest
-          .fn()
-          .mockResolvedValueOnce(mockRole())
-          .mockRejectedValueOnce(new Error('db crash')),
-      });
-      const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status } = createReqRes({
-        params: { name: 'editor' },
-        body: { name: 'new-name' },
-      });
-
-      await handlers.updateRole(req, res);
-
-      expect(status).toHaveBeenCalledWith(500);
-      expect(deps.updateUsersByRole).not.toHaveBeenCalled();
-    });
-
-    it('does not migrate users when findUserIdsByRole throws', async () => {
-      const deps = createDeps({
-        getRoleByName: jest.fn().mockResolvedValueOnce(mockRole()).mockResolvedValueOnce(null),
-        findUserIdsByRole: jest.fn().mockRejectedValue(new Error('db crash')),
-      });
-      const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status } = createReqRes({
-        params: { name: 'editor' },
-        body: { name: 'new-name' },
-      });
-
-      await handlers.updateRole(req, res);
-
-      expect(status).toHaveBeenCalledWith(500);
-      expect(deps.updateUsersByRole).not.toHaveBeenCalled();
-      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('returns existing role early when update body has no changes', async () => {
@@ -966,37 +948,89 @@ describe('createAdminRolesHandlers', () => {
 
   describe('deleteRole', () => {
     it('deletes role and returns 200', async () => {
-      const deps = createDeps();
+      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(mockRole()) });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({ params: { name: 'editor' } });
 
       await handlers.deleteRole(req, res);
 
-      expect(deps.deleteRoleByName).toHaveBeenCalledWith('editor');
+      expect(deps.getRoleByName).toHaveBeenCalledWith('editor');
+      expect(deps.deleteRoleByName).toHaveBeenCalledWith('editor', expect.any(Types.ObjectId), {
+        prepare: expect.any(Function),
+        cascade: expect.any(Function),
+      });
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ success: true });
     });
 
-    it('cleans up grants after successful deletion', async () => {
-      const deps = createDeps();
-      const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status } = createReqRes({ params: { name: 'editor' } });
-
-      await handlers.deleteRole(req, res);
-
-      expect(status).toHaveBeenCalledWith(200);
-      expect(deps.deleteConfig).toHaveBeenCalledWith(PrincipalType.ROLE, 'editor');
-      expect(deps.deleteAclEntries).toHaveBeenCalledWith({
-        principalType: PrincipalType.ROLE,
-        principalId: 'editor',
+    it('passes all related cleanup through the role transaction callback', async () => {
+      let finishConfigCleanup!: () => void;
+      let signalCleanupStarted!: () => void;
+      let roleExists = true;
+      const configCleanup = new Promise<void>((resolve) => {
+        finishConfigCleanup = resolve;
       });
+      const cleanupStarted = new Promise<void>((resolve) => {
+        signalCleanupStarted = resolve;
+      });
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockImplementation(async () => (roleExists ? mockRole() : null)),
+        createRoleByName: jest.fn().mockImplementation(async (roleData) => {
+          if (roleExists) {
+            throw new RoleConflictError('Role "editor" already exists');
+          }
+          roleExists = true;
+          return mockRole(roleData);
+        }),
+        deleteRoleByName: jest.fn().mockImplementation(async (_name, _roleId, options) => {
+          await options?.prepare?.();
+          await options?.cascade?.(mockTransactionSession);
+          if (!roleExists) return null;
+          roleExists = false;
+          return mockRole();
+        }),
+        deleteConfig: jest.fn(() => {
+          signalCleanupStarted();
+          return configCleanup.then(() => null);
+        }),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({ params: { name: 'editor' } });
+
+      const deletion = handlers.deleteRole(req, res);
+      await cleanupStarted;
+
+      expect(deps.deleteRoleByName).toHaveBeenCalledTimes(1);
+      expect(deps.deleteConfig).toHaveBeenCalledWith(
+        PrincipalType.ROLE,
+        'editor',
+        mockTransactionSession,
+      );
+      finishConfigCleanup();
+      await deletion;
+
+      expect(roleExists).toBe(false);
+      expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({ success: true });
+      expect(deps.deleteRoleByName).toHaveBeenCalledWith('editor', expect.any(Types.ObjectId), {
+        prepare: expect.any(Function),
+        cascade: expect.any(Function),
+      });
+      expect(deps.deleteAclEntries).toHaveBeenCalledWith(
+        {
+          principalType: PrincipalType.ROLE,
+          principalId: 'editor',
+        },
+        { session: mockTransactionSession },
+      );
       expect(deps.deleteGrantsForPrincipal).toHaveBeenCalledWith(PrincipalType.ROLE, 'editor', {
         tenantId: undefined,
+        session: mockTransactionSession,
       });
     });
 
     it('passes tenantId to grant cleanup', async () => {
-      const deps = createDeps();
+      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(mockRole()) });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status } = createReqRes({
         params: { name: 'editor' },
@@ -1008,24 +1042,42 @@ describe('createAdminRolesHandlers', () => {
       expect(status).toHaveBeenCalledWith(200);
       expect(deps.deleteGrantsForPrincipal).toHaveBeenCalledWith(PrincipalType.ROLE, 'editor', {
         tenantId: 'tenant-1',
+        session: mockTransactionSession,
+      });
+    });
+
+    it('passes the exact role identity read by the handler into the delete precondition', async () => {
+      const role = mockRole();
+      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(role) });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status } = createReqRes({ params: { name: 'editor' } });
+
+      await handlers.deleteRole(req, res);
+
+      expect(status).toHaveBeenCalledWith(200);
+      expect(deps.deleteRoleByName).toHaveBeenCalledWith('editor', role._id, {
+        prepare: expect.any(Function),
+        cascade: expect.any(Function),
       });
     });
 
     it('does not clean up when role not found', async () => {
-      const deps = createDeps({ deleteRoleByName: jest.fn().mockResolvedValue(null) });
+      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(null) });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status } = createReqRes({ params: { name: 'nonexistent' } });
 
       await handlers.deleteRole(req, res);
 
       expect(status).toHaveBeenCalledWith(404);
+      expect(deps.deleteRoleByName).not.toHaveBeenCalled();
       expect(deps.deleteConfig).not.toHaveBeenCalled();
       expect(deps.deleteAclEntries).not.toHaveBeenCalled();
       expect(deps.deleteGrantsForPrincipal).not.toHaveBeenCalled();
     });
 
-    it('succeeds even when grant cleanup fails', async () => {
+    it('reports a transaction abort when related grant deletion fails', async () => {
       const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
         deleteGrantsForPrincipal: jest.fn().mockRejectedValue(new Error('cleanup failed')),
       });
       const handlers = createAdminRolesHandlers(deps);
@@ -1033,22 +1085,65 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.deleteRole(req, res);
 
-      expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ success: true });
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith({
+        code: 'ROLE_DELETION_TRANSACTION_ABORTED',
+        error: 'Role deletion transaction was aborted',
+        success: false,
+        role: { name: 'editor', state: 'present' },
+      });
+      expect(deps.deleteRoleByName).toHaveBeenCalledTimes(1);
     });
 
-    it('emits a grant.removed audit entry for each grant removed by the cascade', async () => {
-      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+    it('does not write grant audits unless the audit writer returns a record', async () => {
+      const grant = mockGrant({ tenantId: 'tenant-1' });
+      const recordAuditEntry = jest.fn().mockResolvedValue(null);
       const deps = createDeps({
-        deleteGrantsForPrincipal: jest.fn().mockResolvedValue([
-          { capability: 'manage:users', tenantId: 'tenant-1' },
-          { capability: 'read:users', tenantId: 'tenant-1' },
-        ]),
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
+        deleteGrantsForPrincipal: jest.fn().mockResolvedValue([grant]),
         recordAuditEntry,
       });
       const handlers = createAdminRolesHandlers(deps);
       const userId = new Types.ObjectId();
-      const { req, res, status } = createReqRes({
+      const { req, res, status, json } = createReqRes({
+        params: { name: 'editor' },
+        user: { _id: userId, role: 'admin', tenantId: 'tenant-1' },
+      });
+
+      await handlers.deleteRole(req, res);
+
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'ROLE_DELETION_TRANSACTION_ABORTED',
+          success: false,
+          role: { name: 'editor', state: 'present' },
+        }),
+      );
+      expect(recordAuditEntry).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'grant.removed',
+          target: expect.objectContaining({ id: 'editor' }),
+        }),
+        { failClosed: true, session: mockTransactionSession },
+      );
+    });
+
+    it('emits a grant.removed audit entry for each grant removed by the cascade', async () => {
+      const recordAuditEntry = jest.fn().mockResolvedValue({ _id: new Types.ObjectId() });
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
+        deleteGrantsForPrincipal: jest
+          .fn()
+          .mockResolvedValue([
+            mockGrant({ capability: 'manage:users', tenantId: 'tenant-1' }),
+            mockGrant({ capability: 'read:users', tenantId: 'tenant-1' }),
+          ]),
+        recordAuditEntry,
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const userId = new Types.ObjectId();
+      const { req, res, status, json } = createReqRes({
         params: { name: 'editor' },
         user: { _id: userId, role: 'admin', tenantId: 'tenant-1' },
       });
@@ -1056,6 +1151,10 @@ describe('createAdminRolesHandlers', () => {
       await handlers.deleteRole(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({
+        success: true,
+        audit: { state: 'recorded', attemptedEntries: 2, failedEntries: 0 },
+      });
       expect(recordAuditEntry).toHaveBeenCalledTimes(2);
       expect(recordAuditEntry).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -1065,19 +1164,83 @@ describe('createAdminRolesHandlers', () => {
           metadata: { capability: 'manage:users' },
           tenantId: 'tenant-1',
         }),
+        { failClosed: true, session: mockTransactionSession },
       );
     });
 
-    it('scopes each cascade audit entry to the removed grant’s own tenant', async () => {
-      const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
+    it('aborts the transaction when a grant audit writer returns no record', async () => {
+      const grant = mockGrant({ tenantId: 'tenant-1' });
+      const recordAuditEntry = jest.fn().mockResolvedValue(null);
       const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
+        deleteGrantsForPrincipal: jest.fn().mockResolvedValue([grant]),
+        recordAuditEntry,
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { name: 'editor' },
+        user: { _id: new Types.ObjectId(), role: 'admin', tenantId: 'tenant-1' },
+      });
+
+      await handlers.deleteRole(req, res);
+
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'ROLE_DELETION_TRANSACTION_ABORTED',
+          success: false,
+          role: { name: 'editor', state: 'present' },
+        }),
+      );
+      expect(recordAuditEntry).toHaveBeenCalledWith(expect.any(Object), {
+        failClosed: true,
+        session: mockTransactionSession,
+      });
+      expect(deps.deleteRoleByName).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry automatically when the grant audit result is uncertain', async () => {
+      const recordAuditEntry = jest
+        .fn()
+        .mockRejectedValue(new Error('audit write outcome unknown'));
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
+        deleteGrantsForPrincipal: jest
+          .fn()
+          .mockResolvedValue([mockGrant({ tenantId: 'tenant-1' })]),
+        recordAuditEntry,
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { name: 'editor' },
+        user: { _id: new Types.ObjectId(), role: 'admin', tenantId: 'tenant-1' },
+      });
+
+      await handlers.deleteRole(req, res);
+
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          code: 'ROLE_DELETION_TRANSACTION_ABORTED',
+          success: false,
+          role: { name: 'editor', state: 'present' },
+        }),
+      );
+      expect(recordAuditEntry).toHaveBeenCalledTimes(1);
+      expect(deps.deleteRoleByName).toHaveBeenCalledTimes(1);
+    });
+
+    it('scopes each cascade audit entry to the removed grant’s own tenant', async () => {
+      const recordAuditEntry = jest.fn().mockResolvedValue({ _id: new Types.ObjectId() });
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
         // a platform admin (no tenantId) deletes a role holding both a
         // platform-level grant and a tenant-scoped one
         deleteGrantsForPrincipal: jest
           .fn()
           .mockResolvedValue([
-            { capability: 'read:users' },
-            { capability: 'manage:users', tenantId: 'tenant-x' },
+            mockGrant({ capability: 'read:users' }),
+            mockGrant({ capability: 'manage:users', tenantId: 'tenant-x' }),
           ]),
         recordAuditEntry,
       });
@@ -1093,16 +1256,21 @@ describe('createAdminRolesHandlers', () => {
       // platform grant → platform chain (tenantId undefined)
       expect(recordAuditEntry).toHaveBeenCalledWith(
         expect.objectContaining({ metadata: { capability: 'read:users' }, tenantId: undefined }),
+        { failClosed: true, session: mockTransactionSession },
       );
       // tenant grant → that tenant's chain, not the caller's (undefined) scope
       expect(recordAuditEntry).toHaveBeenCalledWith(
         expect.objectContaining({ metadata: { capability: 'manage:users' }, tenantId: 'tenant-x' }),
+        { failClosed: true, session: mockTransactionSession },
       );
     });
 
     it('does not audit when the deleted role had no grants', async () => {
       const recordAuditEntry = jest.fn().mockResolvedValue(undefined);
-      const deps = createDeps({ recordAuditEntry });
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
+        recordAuditEntry,
+      });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status } = createReqRes({
         params: { name: 'editor' },
@@ -1115,8 +1283,9 @@ describe('createAdminRolesHandlers', () => {
       expect(recordAuditEntry).not.toHaveBeenCalled();
     });
 
-    it('succeeds even when all cascade operations fail', async () => {
+    it('reports an aborted transaction when related config cleanup fails', async () => {
       const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
         deleteConfig: jest.fn().mockRejectedValue(new Error('config cleanup failed')),
         deleteAclEntries: jest.fn().mockRejectedValue(new Error('acl cleanup failed')),
         deleteGrantsForPrincipal: jest.fn().mockRejectedValue(new Error('grant cleanup failed')),
@@ -1126,8 +1295,14 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.deleteRole(req, res);
 
-      expect(status).toHaveBeenCalledWith(200);
-      expect(json).toHaveBeenCalledWith({ success: true });
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith({
+        code: 'ROLE_DELETION_TRANSACTION_ABORTED',
+        error: 'Role deletion transaction was aborted',
+        success: false,
+        role: { name: 'editor', state: 'present' },
+      });
+      expect(deps.deleteRoleByName).toHaveBeenCalledTimes(1);
     });
 
     it('returns 403 for system role', async () => {
@@ -1143,7 +1318,7 @@ describe('createAdminRolesHandlers', () => {
     });
 
     it('returns 404 when role not found', async () => {
-      const deps = createDeps({ deleteRoleByName: jest.fn().mockResolvedValue(null) });
+      const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(null) });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({ params: { name: 'nonexistent' } });
 
@@ -1155,6 +1330,7 @@ describe('createAdminRolesHandlers', () => {
 
     it('returns 500 on error', async () => {
       const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole()),
         deleteRoleByName: jest.fn().mockRejectedValue(new Error('db down')),
       });
       const handlers = createAdminRolesHandlers(deps);
@@ -1298,7 +1474,9 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.addRoleMember(req, res);
 
-      expect(deps.updateUser).toHaveBeenCalledWith(validUserId, { role: 'editor' });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], 'editor', {
+        expectedCurrentRole: 'viewer',
+      });
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ success: true });
     });
@@ -1318,7 +1496,7 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ success: true });
-      expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('returns 400 when userId is missing', async () => {
@@ -1396,7 +1574,7 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(400);
       expect(json).toHaveBeenCalledWith({ error: 'Cannot remove the last admin user' });
-      expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('allows reassigning an admin when multiple admins exist', async () => {
@@ -1404,7 +1582,7 @@ describe('createAdminRolesHandlers', () => {
         getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: 'editor' })),
         findUser: jest.fn().mockResolvedValue(mockUser({ role: SystemRoles.ADMIN })),
         countUsersByRole: jest.fn().mockResolvedValue(3),
-        updateUser: jest.fn().mockResolvedValue(mockUser({ role: 'editor' })),
+        updateUsersRoleByIds: jest.fn().mockResolvedValue(undefined),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status } = createReqRes({
@@ -1415,15 +1593,20 @@ describe('createAdminRolesHandlers', () => {
       await handlers.addRoleMember(req, res);
 
       expect(status).toHaveBeenCalledWith(200);
-      expect(deps.updateUser).toHaveBeenCalledWith(validUserId, { role: 'editor' });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], 'editor', {
+        expectedCurrentRole: SystemRoles.ADMIN,
+        minimumRemainingInRole: 1,
+      });
     });
 
-    it('rolls back assignment when post-write admin count is zero', async () => {
+    it('returns a conflict if the last-admin guard changes before reassignment', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: 'editor' })),
         findUser: jest.fn().mockResolvedValue(mockUser({ role: SystemRoles.ADMIN })),
-        countUsersByRole: jest.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(0),
-        updateUser: jest.fn().mockResolvedValue(mockUser()),
+        countUsersByRole: jest.fn().mockResolvedValue(2),
+        updateUsersRoleByIds: jest
+          .fn()
+          .mockRejectedValue(new RoleConflictError('Cannot move users; an admin must remain')),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({
@@ -1433,10 +1616,59 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.addRoleMember(req, res);
 
-      expect(deps.updateUser).toHaveBeenCalledTimes(2);
-      expect(deps.updateUser).toHaveBeenLastCalledWith(validUserId, { role: SystemRoles.ADMIN });
-      expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'Cannot remove the last admin user' });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledTimes(1);
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], 'editor', {
+        expectedCurrentRole: SystemRoles.ADMIN,
+        minimumRemainingInRole: 1,
+      });
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({ error: 'Cannot move users; an admin must remain' });
+    });
+
+    it('returns a conflict if the user role changed after it was read', async () => {
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: 'editor' })),
+        findUser: jest.fn().mockResolvedValue(mockUser({ role: 'viewer' })),
+        updateUsersRoleByIds: jest
+          .fn()
+          .mockRejectedValue(new RoleConflictError('User assignment changed before update')),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { name: 'editor' },
+        body: { userId: validUserId },
+      });
+
+      await handlers.addRoleMember(req, res);
+
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], 'editor', {
+        expectedCurrentRole: 'viewer',
+      });
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({ error: 'User assignment changed before update' });
+    });
+
+    it('fails closed with 503 when protected ADMIN changes lack transaction support', async () => {
+      const unavailable = Object.assign(
+        new Error('This ADMIN reassignment requires MongoDB transaction support'),
+        { code: 'ROLE_SAFETY_UNAVAILABLE' },
+      );
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: 'editor' })),
+        findUser: jest.fn().mockResolvedValue(mockUser({ role: SystemRoles.ADMIN })),
+        countUsersByRole: jest.fn().mockResolvedValue(2),
+        updateUsersRoleByIds: jest.fn().mockRejectedValue(unavailable),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { name: 'editor' },
+        body: { userId: validUserId },
+      });
+
+      await handlers.addRoleMember(req, res);
+
+      expect(status).toHaveBeenCalledWith(503);
+      expect(json).toHaveBeenCalledWith({ error: unavailable.message });
     });
 
     it('returns 403 when adding to a non-ADMIN system role', async () => {
@@ -1453,14 +1685,14 @@ describe('createAdminRolesHandlers', () => {
       expect(json).toHaveBeenCalledWith({
         error: 'Cannot directly assign members to a system role',
       });
-      expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('allows promoting a non-admin user to the ADMIN role', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: SystemRoles.ADMIN })),
         findUser: jest.fn().mockResolvedValue(mockUser({ role: 'editor' })),
-        updateUser: jest.fn().mockResolvedValue(mockUser({ role: SystemRoles.ADMIN })),
+        updateUsersRoleByIds: jest.fn().mockResolvedValue(undefined),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({
@@ -1470,7 +1702,9 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.addRoleMember(req, res);
 
-      expect(deps.updateUser).toHaveBeenCalledWith(validUserId, { role: SystemRoles.ADMIN });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], SystemRoles.ADMIN, {
+        expectedCurrentRole: 'editor',
+      });
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ success: true });
     });
@@ -1479,7 +1713,7 @@ describe('createAdminRolesHandlers', () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValue(mockRole()),
         findUser: jest.fn().mockResolvedValue(mockUser({ role: 'viewer' })),
-        updateUser: jest.fn().mockRejectedValue(new Error('timeout')),
+        updateUsersRoleByIds: jest.fn().mockRejectedValue(new Error('timeout')),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({
@@ -1491,6 +1725,28 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(500);
       expect(json).toHaveBeenCalledWith({ error: 'Failed to add role member' });
+    });
+
+    it('returns a conflict when the target role disappears before assignment', async () => {
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: 'editor' })),
+        findUser: jest.fn().mockResolvedValue(mockUser({ role: 'viewer' })),
+        updateUsersRoleByIds: jest
+          .fn()
+          .mockRejectedValue(new RoleConflictError('Cannot assign users to missing role "editor"')),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { name: 'editor' },
+        body: { userId: validUserId },
+      });
+
+      await handlers.addRoleMember(req, res);
+
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({
+        error: 'Cannot assign users to missing role "editor"',
+      });
     });
   });
 
@@ -1507,7 +1763,9 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.removeRoleMember(req, res);
 
-      expect(deps.updateUser).toHaveBeenCalledWith(validUserId, { role: SystemRoles.USER });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], SystemRoles.USER, {
+        expectedCurrentRole: 'editor',
+      });
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ success: true });
     });
@@ -1584,7 +1842,7 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(400);
       expect(json).toHaveBeenCalledWith({ error: 'User is not a member of this role' });
-      expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('returns 400 when removing the last admin user', async () => {
@@ -1602,7 +1860,7 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(400);
       expect(json).toHaveBeenCalledWith({ error: 'Cannot remove the last admin user' });
-      expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('allows removing an admin when multiple admins exist', async () => {
@@ -1620,42 +1878,20 @@ describe('createAdminRolesHandlers', () => {
 
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ success: true });
-      expect(deps.updateUser).toHaveBeenCalledWith(validUserId, { role: SystemRoles.USER });
-    });
-
-    it('rolls back removal when post-write check finds zero admins', async () => {
-      const deps = createDeps({
-        getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: SystemRoles.ADMIN })),
-        findUser: jest.fn().mockResolvedValue(mockUser({ role: SystemRoles.ADMIN })),
-        countUsersByRole: jest.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(0),
-      });
-      const handlers = createAdminRolesHandlers(deps);
-      const { req, res, status, json } = createReqRes({
-        params: { name: SystemRoles.ADMIN, userId: validUserId },
-      });
-
-      await handlers.removeRoleMember(req, res);
-
-      expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'Cannot remove the last admin user' });
-      expect(deps.updateUser).toHaveBeenCalledTimes(2);
-      expect(deps.updateUser).toHaveBeenNthCalledWith(1, validUserId, {
-        role: SystemRoles.USER,
-      });
-      expect(deps.updateUser).toHaveBeenNthCalledWith(2, validUserId, {
-        role: SystemRoles.ADMIN,
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], SystemRoles.USER, {
+        expectedCurrentRole: SystemRoles.ADMIN,
+        minimumRemainingInRole: 1,
       });
     });
 
-    it('returns 400 even when rollback updateUser throws', async () => {
+    it('returns a conflict if the last-admin guard changes before removal', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValue(mockRole({ name: SystemRoles.ADMIN })),
         findUser: jest.fn().mockResolvedValue(mockUser({ role: SystemRoles.ADMIN })),
-        countUsersByRole: jest.fn().mockResolvedValueOnce(2).mockResolvedValueOnce(0),
-        updateUser: jest
+        countUsersByRole: jest.fn().mockResolvedValue(2),
+        updateUsersRoleByIds: jest
           .fn()
-          .mockResolvedValueOnce(mockUser({ role: SystemRoles.USER }))
-          .mockRejectedValueOnce(new Error('rollback failed')),
+          .mockRejectedValue(new RoleConflictError('Cannot move users; an admin must remain')),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({
@@ -1664,16 +1900,20 @@ describe('createAdminRolesHandlers', () => {
 
       await handlers.removeRoleMember(req, res);
 
-      expect(status).toHaveBeenCalledWith(400);
-      expect(json).toHaveBeenCalledWith({ error: 'Cannot remove the last admin user' });
-      expect(deps.updateUser).toHaveBeenCalledTimes(2);
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith({ error: 'Cannot move users; an admin must remain' });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledTimes(1);
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith([validUserId], SystemRoles.USER, {
+        expectedCurrentRole: SystemRoles.ADMIN,
+        minimumRemainingInRole: 1,
+      });
     });
 
     it('returns 500 on unexpected error', async () => {
       const deps = createDeps({
         getRoleByName: jest.fn().mockResolvedValue(mockRole()),
         findUser: jest.fn().mockResolvedValue(mockUser({ role: 'editor' })),
-        updateUser: jest.fn().mockRejectedValue(new Error('timeout')),
+        updateUsersRoleByIds: jest.fn().mockRejectedValue(new Error('timeout')),
       });
       const handlers = createAdminRolesHandlers(deps);
       const { req, res, status, json } = createReqRes({

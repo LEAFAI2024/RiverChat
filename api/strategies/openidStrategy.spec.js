@@ -2,7 +2,13 @@ const undici = require('undici');
 const fetch = require('node-fetch');
 const jwtDecode = require('jsonwebtoken/decode');
 const { ErrorTypes, FileSources } = require('librechat-data-provider');
-const { findUser, createUser, updateUser, findRolesByNames } = require('~/models');
+const {
+  findUser,
+  createUser,
+  updateUser,
+  updateUsersRoleByIds,
+  findRolesByNames,
+} = require('~/models');
 const {
   getOpenIdProxyDispatcher,
   resolveAppConfigForUser,
@@ -99,6 +105,7 @@ jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUser: jest.fn(),
   updateUser: jest.fn(),
+  updateUsersRoleByIds: jest.fn(),
   findRolesByNames: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({
@@ -112,6 +119,7 @@ jest.mock('@librechat/data-schemas', () => ({
   tenantStorage: {
     run: jest.fn((_context, fn) => fn()),
   },
+  runAsSystem: jest.fn((fn) => fn()),
   hashToken: jest.fn().mockResolvedValue('hashed-token'),
 }));
 jest.mock('~/cache/getLogStores', () =>
@@ -267,12 +275,13 @@ describe('setupOpenId', () => {
     // By default, assume that no user is found, so createUser will be called
     findUser.mockResolvedValue(null);
     createUser.mockImplementation(async (userData) => {
-      // simulate created user with an _id property
-      return { _id: 'newUserId', ...userData };
+      // Mongoose applies the persisted USER default when a new user is created.
+      return { _id: 'newUserId', role: 'USER', ...userData };
     });
     updateUser.mockImplementation(async (id, userData) => {
       return { _id: id, ...userData };
     });
+    updateUsersRoleByIds.mockResolvedValue(undefined);
     findRolesByNames.mockImplementation(async (roleNames) =>
       roleNames.map((roleName) => ({ name: roleName })),
     );
@@ -526,6 +535,7 @@ describe('setupOpenId', () => {
       openidId: '',
       username: '',
       name: '',
+      role: 'USER',
     };
     findUser.mockImplementation(async (query) => {
       if (query.openidId === tokenset.claims().sub || query.email === tokenset.claims().email) {
@@ -1201,7 +1211,7 @@ describe('setupOpenId', () => {
       const { user } = await validate(tokenset);
 
       expect(user).toBeTruthy();
-      expect(user.role).toBeUndefined();
+      expect(user.role).toBe('USER');
     });
 
     it('reuses already-resolved overage groups for admin role check (no duplicate Graph call)', async () => {
@@ -1292,7 +1302,7 @@ describe('setupOpenId', () => {
 
       // No Graph call since admin uses access token (not id)
       expect(undici.fetch).not.toHaveBeenCalled();
-      expect(user.role).toBeUndefined();
+      expect(user.role).toBe('USER');
     });
 
     it('resolves admin via Graph independently when OPENID_REQUIRED_ROLE is not configured', async () => {
@@ -1336,7 +1346,7 @@ describe('setupOpenId', () => {
 
       const { user } = await validate(tokenset);
       expect(user).toBeTruthy();
-      expect(user.role).toBeUndefined();
+      expect(user.role).toBe('USER');
     });
 
     it('denies login and logs error when OBO exchange throws', async () => {
@@ -1626,8 +1636,8 @@ describe('setupOpenId', () => {
     // Act
     const { user } = await validate(tokenset);
 
-    // Assert – verify that the user role is not defined
-    expect(user.role).toBeUndefined();
+    // The token does not grant admin; new users retain the schema's default USER role.
+    expect(user.role).toBe('USER');
   });
 
   describe('OpenID role sync', () => {
@@ -1648,10 +1658,11 @@ describe('setupOpenId', () => {
       const { user } = await validate(tokenset);
 
       expect(user.role).toBe('STANDARD-USER');
-      expect(updateUser).toHaveBeenCalledWith(
-        'newUserId',
-        expect.objectContaining({ role: 'STANDARD-USER' }),
-      );
+      expect(updateUsersRoleByIds).toHaveBeenCalledWith(['newUserId'], 'STANDARD-USER', {
+        expectedCurrentRole: 'USER',
+      });
+      expect(updateUser.mock.calls[0]?.[1]).not.toHaveProperty('role');
+      expect(require('@librechat/data-schemas').runAsSystem).toHaveBeenCalledTimes(1);
     });
 
     it('does not run when disabled', async () => {
@@ -1663,7 +1674,7 @@ describe('setupOpenId', () => {
 
       const { user } = await validate(tokenset);
 
-      expect(user.role).toBeUndefined();
+      expect(user.role).toBe('USER');
       expect(findRolesByNames).not.toHaveBeenCalled();
     });
 
@@ -1676,6 +1687,9 @@ describe('setupOpenId', () => {
       const { user } = await validate(tokenset);
 
       expect(user.role).toBe('ADMIN');
+      expect(updateUsersRoleByIds).toHaveBeenCalledWith(['newUserId'], 'ADMIN', {
+        expectedCurrentRole: 'USER',
+      });
     });
 
     it('preserves an existing ADMIN role when admin is manually assigned', async () => {
@@ -1707,6 +1721,7 @@ describe('setupOpenId', () => {
 
       expect(user.role).toBe('ADMIN');
       expect(findRolesByNames).not.toHaveBeenCalled();
+      expect(updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('uses fallback when a valid role claim has no configured role match', async () => {
@@ -1732,10 +1747,7 @@ describe('setupOpenId', () => {
       const { user } = await validate(tokenset);
 
       expect(user.role).toBe('USER');
-      expect(updateUser).toHaveBeenCalledWith(
-        'newUserId',
-        expect.objectContaining({ role: 'USER' }),
-      );
+      expect(updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('applies fallback when the role claim is absent from the token', async () => {
@@ -1749,10 +1761,7 @@ describe('setupOpenId', () => {
       const { user } = await validate(tokenset);
 
       expect(user.role).toBe('USER');
-      expect(updateUser).toHaveBeenCalledWith(
-        'newUserId',
-        expect.objectContaining({ role: 'USER' }),
-      );
+      expect(updateUsersRoleByIds).not.toHaveBeenCalled();
     });
 
     it('rejects login when configured sync roles do not exist', async () => {
@@ -1796,10 +1805,9 @@ describe('setupOpenId', () => {
       const { user } = await validate(tokenset);
 
       expect(user.role).toBe('STANDARD-USER');
-      expect(updateUser).toHaveBeenCalledWith(
-        existingAdminUser._id,
-        expect.objectContaining({ role: 'STANDARD-USER' }),
-      );
+      expect(updateUsersRoleByIds).toHaveBeenCalledWith([existingAdminUser._id], 'STANDARD-USER', {
+        expectedCurrentRole: 'ADMIN',
+      });
     });
 
     it('wraps role lookup in tenant context for tenant users', async () => {
@@ -1833,6 +1841,10 @@ describe('setupOpenId', () => {
         { tenantId: 'tenant-a' },
         expect.any(Function),
       );
+      expect(tenantStorage.run).toHaveBeenCalledTimes(2);
+      expect(updateUsersRoleByIds).toHaveBeenCalledWith([existingUser._id], 'BASIC-USER', {
+        expectedCurrentRole: 'USER',
+      });
     });
 
     it('re-enforces tenant login policy after role sync changes the role', async () => {
@@ -1917,6 +1929,34 @@ describe('setupOpenId', () => {
       const { user } = await validate({ ...tokenset, access_token: undefined });
 
       expect(user.role).toBe('BASIC-USER');
+      expect(updateUsersRoleByIds).not.toHaveBeenCalled();
+    });
+
+    it('fails authentication when the protected role update rejects a stale role', async () => {
+      const staleRoleError = new Error('Role assignment changed before update');
+      updateUsersRoleByIds.mockRejectedValueOnce(staleRoleError);
+      jwtDecode.mockReturnValue({
+        roles: ['requiredRole', 'STANDARD-USER'],
+        permissions: ['not-admin'],
+      });
+
+      await expect(validate(tokenset)).rejects.toThrow(staleRoleError);
+      expect(updateUsersRoleByIds).toHaveBeenCalledWith(['newUserId'], 'STANDARD-USER', {
+        expectedCurrentRole: 'USER',
+      });
+    });
+
+    it('does not authorize a role change when the existing role is unavailable for compare-and-set', async () => {
+      createUser.mockImplementationOnce(async (userData) => ({ _id: 'newUserId', ...userData }));
+      jwtDecode.mockReturnValue({
+        roles: ['requiredRole', 'STANDARD-USER'],
+        permissions: ['not-admin'],
+      });
+
+      await expect(validate(tokenset)).rejects.toThrow(
+        'Cannot safely synchronize OpenID role without the current persisted role',
+      );
+      expect(updateUsersRoleByIds).not.toHaveBeenCalled();
     });
   });
 
@@ -1952,12 +1992,9 @@ describe('setupOpenId', () => {
 
     // Assert – verify that the user was demoted
     expect(user.role).toBe('USER');
-    expect(updateUser).toHaveBeenCalledWith(
-      existingAdminUser._id,
-      expect.objectContaining({
-        role: 'USER',
-      }),
-    );
+    expect(updateUsersRoleByIds).toHaveBeenCalledWith([existingAdminUser._id], 'USER', {
+      expectedCurrentRole: 'ADMIN',
+    });
     expect(logger.info).toHaveBeenCalledWith(
       expect.stringContaining('demoted from admin - role no longer present in token'),
     );
@@ -1999,12 +2036,8 @@ describe('setupOpenId', () => {
 
     // Assert – verify that the admin user was NOT demoted
     expect(user.role).toBe('ADMIN');
-    expect(updateUser).toHaveBeenCalledWith(
-      existingAdminUser._id,
-      expect.objectContaining({
-        role: 'ADMIN',
-      }),
-    );
+    expect(updateUser.mock.calls[0]?.[1]).not.toHaveProperty('role');
+    expect(updateUsersRoleByIds).not.toHaveBeenCalled();
   });
 
   describe('lodash get - nested path extraction', () => {
@@ -2205,7 +2238,7 @@ describe('setupOpenId', () => {
 
       const { user } = await validate(tokenset);
 
-      expect(user.role).toBeUndefined();
+      expect(user.role).toBe('USER');
     });
 
     it('should handle array admin role value', async () => {
@@ -2239,7 +2272,7 @@ describe('setupOpenId', () => {
 
       const { user } = await validate(tokenset);
 
-      expect(user.role).toBeUndefined();
+      expect(user.role).toBe('USER');
     });
 
     it('should grant admin when admin role claim is a space-separated string containing the admin role', async () => {
@@ -2279,7 +2312,7 @@ describe('setupOpenId', () => {
       const { user } = await validate(tokenset);
 
       // Assert – admin role is not granted
-      expect(user.role).toBeUndefined();
+      expect(user.role).toBe('USER');
     });
 
     it('should handle nested path with special characters in keys', async () => {

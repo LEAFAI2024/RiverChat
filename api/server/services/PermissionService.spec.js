@@ -293,6 +293,31 @@ describe('PermissionService', () => {
       expect(principalId).toBe(currentUser._id.toString());
     });
 
+    test('updates Entra identity metadata without changing an existing user role', async () => {
+      const currentUser = await User.create({
+        name: 'ACL Principal Entra User',
+        email: 'acl-principal-entra-user@example.com',
+        idOnTheSource: undefined,
+        role: 'FACILITY-MANAGER',
+      });
+
+      const principalId = await ensurePrincipalExists({
+        type: PrincipalType.USER,
+        name: 'Entra User',
+        email: currentUser.email,
+        idOnTheSource: 'entra-principal-123',
+        source: 'entra',
+      });
+
+      const persistedUser = await User.findById(currentUser._id).lean().exec();
+      expect(principalId).toBe(currentUser._id.toString());
+      expect(persistedUser).toMatchObject({
+        idOnTheSource: 'entra-principal-123',
+        provider: 'openid',
+        role: 'FACILITY-MANAGER',
+      });
+    });
+
     test('rejects a local group id outside the current request context', async () => {
       const outsideGroup = await Group.create({
         name: 'ACL Principal Outside Group',

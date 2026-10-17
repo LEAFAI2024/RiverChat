@@ -10,6 +10,7 @@ const {
   getOpenIdIssuer,
   normalizeOpenIdIssuer,
   buildAuthUserDocCacheKey,
+  captureAuthUserDocCacheGeneration,
   getAuthUserDocCacheMode,
   getCachedAuthUserDoc,
   getValidOpenIdReuseUserId,
@@ -154,9 +155,16 @@ const openIdJwtLogin = (openIdConfig) => {
         const authUserCacheMode = getAuthUserDocCacheMode();
         const authUserCacheStore =
           authUserCacheMode !== 'off' && authUserCacheKey ? getAuthUserDocCacheStore() : undefined;
+        const authUserCacheGeneration = authUserCacheStore
+          ? await captureAuthUserDocCacheGeneration(authUserCacheStore)
+          : undefined;
         const cachedUser =
           authUserCacheMode !== 'off' && authUserCacheStore && authUserCacheKey
-            ? await getCachedAuthUserDoc(authUserCacheStore, authUserCacheKey)
+            ? await getCachedAuthUserDoc(
+                authUserCacheStore,
+                authUserCacheKey,
+                authUserCacheGeneration,
+              )
             : undefined;
 
         const servedCachedUser =
@@ -202,7 +210,6 @@ const openIdJwtLogin = (openIdConfig) => {
           }
           if (!user.role) {
             user.role = SystemRoles.USER;
-            updateData.role = user.role;
           }
 
           if (Object.keys(updateData).length > 0) {
@@ -215,8 +222,17 @@ const openIdJwtLogin = (openIdConfig) => {
                 userId: user.id,
                 cacheKey: authUserCacheKey,
               });
-            } else if (!servedCachedUser && isUserInAuthCacheScope(user, authUserCacheScope)) {
-              await setCachedAuthUserDoc(authUserCacheStore, authUserCacheKey, user);
+            } else if (
+              !servedCachedUser &&
+              authUserCacheGeneration !== undefined &&
+              isUserInAuthCacheScope(user, authUserCacheScope)
+            ) {
+              await setCachedAuthUserDoc(
+                authUserCacheStore,
+                authUserCacheKey,
+                user,
+                authUserCacheGeneration,
+              );
             }
           }
 

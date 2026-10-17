@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const { Keyv } = require('keyv');
 const { Time, CacheKeys, ViolationTypes } = require('librechat-data-provider');
 const {
@@ -6,10 +7,60 @@ const {
   cacheConfig,
   sessionCache,
   standardCache,
+  keyvRedisClient,
+  ioredisClient,
+  instrumentIORedisClient,
   violationCache,
   userPrincipalsCache,
   registerShutdownTask,
 } = require('@librechat/api');
+
+const ROLE_CACHE_LOCK_TTL_MS = 30000;
+const ROLE_CACHE_LOCK_WAIT_MS = 30000;
+const releaseRoleCacheLockScript = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`;
+const renewRoleCacheLockScript = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
+end
+return 0
+`;
+
+const roleCache = standardCache(CacheKeys.ROLES);
+const roleCacheIsRedisBacked =
+  keyvRedisClient != null &&
+  !cacheConfig.FORCED_IN_MEMORY_CACHE_NAMESPACES?.includes(CacheKeys.ROLES);
+if (roleCacheIsRedisBacked) {
+  roleCache.crossProcess = true;
+  roleCache.lockWaitMs = ROLE_CACHE_LOCK_WAIT_MS;
+  roleCache.lockTtlMs = ROLE_CACHE_LOCK_TTL_MS;
+  roleCache.staleEvictionDelayMs = ROLE_CACHE_LOCK_WAIT_MS + 500;
+}
+const roleRedisClient = ioredisClient
+  ? instrumentIORedisClient(ioredisClient, CacheKeys.ROLES)
+  : ioredisClient;
+if (roleCacheIsRedisBacked && roleRedisClient) {
+  roleCache.acquireLock = async (key) => {
+    const token = randomUUID();
+    const result = await roleRedisClient.set(key, token, 'PX', ROLE_CACHE_LOCK_TTL_MS, 'NX');
+    return result === 'OK' ? token : null;
+  };
+  roleCache.renewLock = async (key, token) =>
+    (await roleRedisClient.eval(
+      renewRoleCacheLockScript,
+      1,
+      key,
+      token,
+      ROLE_CACHE_LOCK_TTL_MS,
+    )) === 1;
+  roleCache.releaseLock = async (key, token) => {
+    await roleRedisClient.eval(releaseRoleCacheLockScript, 1, key, token);
+  };
+}
 
 /** No-op store registered when the user principals cache is disabled (TTL of 0). */
 const disabledCache = {
@@ -44,7 +95,7 @@ const namespaces = {
   [CacheKeys.OPENID_SESSION]: sessionCache(CacheKeys.OPENID_SESSION),
   [CacheKeys.SAML_SESSION]: sessionCache(CacheKeys.SAML_SESSION),
 
-  [CacheKeys.ROLES]: standardCache(CacheKeys.ROLES),
+  [CacheKeys.ROLES]: roleCache,
   [CacheKeys.USER_PRINCIPALS]: userPrincipalsCache() ?? disabledCache,
   [CacheKeys.APP_CONFIG]: standardCache(CacheKeys.APP_CONFIG),
   [CacheKeys.CONFIG_STORE]: standardCache(CacheKeys.CONFIG_STORE),

@@ -1,7 +1,12 @@
 import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import {
   AUTH_USER_DOC_BY_ID_PREFIX,
+  AUTH_USER_DOC_CACHE_GENERATION_KEY,
+  PrincipalType,
+  PrincipalModel,
+  ResourceType,
+  PermissionBits,
   SystemRoles,
   Permissions,
   roleDefaults,
@@ -11,7 +16,12 @@ import {
 import type { IRole, IUser, RolePermissions } from '..';
 import { _resetStrictCache } from '../models/plugins/tenantIsolation';
 import { scopedCacheKey, tenantStorage } from '~/config/tenantContext';
-import { createRoleMethods } from './role';
+import { createRoleMethods, RoleConflictError } from './role';
+import { createConfigMethods } from './config';
+import { createAclEntryMethods } from './aclEntry';
+import { createSystemGrantMethods } from './systemGrant';
+import { createAuditLogMethods } from './auditLog';
+import { SystemCapabilities } from '../admin/capabilities';
 import { createModels } from '../models';
 
 jest.mock('~/config/winston', () => ({
@@ -20,6 +30,8 @@ jest.mock('~/config/winston', () => ({
   info: jest.fn(),
   debug: jest.fn(),
 }));
+
+const mockLogger = jest.requireMock('~/config/winston') as { error: jest.Mock };
 
 const mockCache = {
   get: jest.fn(),
@@ -31,11 +43,26 @@ const mockCache = {
 
 const mockGetCache = jest.fn().mockReturnValue(mockCache);
 
+function expectGenerationAdvancedBeforeIndexRead(userId: string): void {
+  const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
+  const generationCall = mockCache.set.mock.calls.findIndex(
+    ([key]) => key === AUTH_USER_DOC_CACHE_GENERATION_KEY,
+  );
+  const indexReadCall = mockCache.get.mock.calls.findIndex(([key]) => key === indexKey);
+  expect(generationCall).toBeGreaterThanOrEqual(0);
+  expect(mockCache.set.mock.calls[generationCall]?.[1]).toEqual(expect.any(String));
+  expect(indexReadCall).toBeGreaterThanOrEqual(0);
+  expect(mockCache.set.mock.invocationCallOrder[generationCall]).toBeLessThan(
+    mockCache.get.mock.invocationCallOrder[indexReadCall],
+  );
+}
+
 let Role: mongoose.Model<IRole>;
 let User: mongoose.Model<IUser>;
 let getRoleByName: ReturnType<typeof createRoleMethods>['getRoleByName'];
 let findRolesByNames: ReturnType<typeof createRoleMethods>['findRolesByNames'];
 let updateAccessPermissions: ReturnType<typeof createRoleMethods>['updateAccessPermissions'];
+let migrateRoleSchema: ReturnType<typeof createRoleMethods>['migrateRoleSchema'];
 let initializeRoles: ReturnType<typeof createRoleMethods>['initializeRoles'];
 let createRoleByName: ReturnType<typeof createRoleMethods>['createRoleByName'];
 let deleteRoleByName: ReturnType<typeof createRoleMethods>['deleteRoleByName'];
@@ -44,9 +71,12 @@ let updateUsersRoleByIds: ReturnType<typeof createRoleMethods>['updateUsersRoleB
 let listUsersByRole: ReturnType<typeof createRoleMethods>['listUsersByRole'];
 let countUsersByRole: ReturnType<typeof createRoleMethods>['countUsersByRole'];
 let updateRoleByName: ReturnType<typeof createRoleMethods>['updateRoleByName'];
+let renameRoleByName: ReturnType<typeof createRoleMethods>['renameRoleByName'];
 let listRoles: ReturnType<typeof createRoleMethods>['listRoles'];
 let countRoles: ReturnType<typeof createRoleMethods>['countRoles'];
-let mongoServer: MongoMemoryServer;
+let mongoServer: MongoMemoryReplSet;
+
+jest.setTimeout(60000);
 
 describe('RiverChat feature role persistence', () => {
   it('seeds missing feature blocks but preserves explicit revocation across restarts', async () => {
@@ -80,7 +110,7 @@ describe('RiverChat feature role persistence', () => {
 });
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   const mongoUri = mongoServer.getUri();
   await mongoose.connect(mongoUri);
   createModels(mongoose);
@@ -90,10 +120,12 @@ beforeAll(async () => {
   getRoleByName = methods.getRoleByName;
   findRolesByNames = methods.findRolesByNames;
   updateAccessPermissions = methods.updateAccessPermissions;
+  migrateRoleSchema = methods.migrateRoleSchema;
   initializeRoles = methods.initializeRoles;
   createRoleByName = methods.createRoleByName;
   deleteRoleByName = methods.deleteRoleByName;
   updateRoleByName = methods.updateRoleByName;
+  renameRoleByName = methods.renameRoleByName;
   updateUsersByRole = methods.updateUsersByRole;
   updateUsersRoleByIds = methods.updateUsersRoleByIds;
   listUsersByRole = methods.listUsersByRole;
@@ -117,7 +149,9 @@ beforeEach(async () => {
   mockCache.delete.mockReset();
   mockCache.clear.mockReset();
   mockCache.clear.mockResolvedValue(undefined);
+  mockCache.set.mockResolvedValue(true);
   mockCache.delete.mockResolvedValue(true);
+  mockLogger.error.mockClear();
   mockCache.throwOnErrors = false;
   delete process.env.AUTH_USER_CACHE_MODE;
 });
@@ -206,6 +240,57 @@ describe('findRolesByNames', () => {
   });
 });
 
+describe('getRoleByName - cache failures', () => {
+  it('logs cache read failures and returns the authoritative MongoDB role', async () => {
+    const stored = await Role.create({
+      name: 'cache-read-failure',
+      description: 'MongoDB value',
+      permissions: {},
+    });
+    const failure = new Error('role cache read failed');
+    mockCache.get.mockRejectedValueOnce(failure);
+
+    const role = await getRoleByName(stored.name);
+
+    expect(role.description).toBe('MongoDB value');
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to read role cache'),
+      failure,
+    );
+  });
+
+  it('logs cache fill failures and still returns MongoDB data', async () => {
+    const stored = await Role.create({
+      name: 'cache-fill-failure',
+      description: 'MongoDB value',
+      permissions: {},
+    });
+    const failure = new Error('role cache fill failed');
+    mockCache.set.mockRejectedValueOnce(failure);
+
+    const role = await getRoleByName(stored.name);
+
+    expect(role.description).toBe('MongoDB value');
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to fill role cache'),
+      failure,
+    );
+  });
+
+  it('continues to reject when the MongoDB lookup fails', async () => {
+    const failure = new Error('MongoDB unavailable');
+    const findSpy = jest.spyOn(Role, 'findOne').mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    try {
+      await expect(getRoleByName('mongo-read-failure')).rejects.toMatchObject({ cause: failure });
+    } finally {
+      findSpy.mockRestore();
+    }
+  });
+});
+
 describe('updateAccessPermissions', () => {
   it('should update permissions when changes are needed', async () => {
     await new Role({
@@ -280,9 +365,7 @@ describe('updateAccessPermissions', () => {
     const exec = jest.fn().mockRejectedValue(failure);
     const lean = jest.fn().mockReturnValue({ exec });
     const select = jest.fn().mockReturnValue({ lean });
-    const updateSpy = jest
-      .spyOn(Role, 'findOneAndUpdate')
-      .mockReturnValue({ select } as never);
+    const updateSpy = jest.spyOn(Role, 'findOneAndUpdate').mockReturnValue({ select } as never);
 
     try {
       await expect(
@@ -291,7 +374,7 @@ describe('updateAccessPermissions', () => {
           { [PermissionTypes.PROMPTS]: { SHARE: true } },
           role.toObject(),
         ),
-      ).rejects.toMatchObject({ cause: failure });
+      ).rejects.toBe(failure);
       expect(exec).toHaveBeenCalledTimes(1);
       expect(mockCache.set).not.toHaveBeenCalled();
     } finally {
@@ -299,7 +382,7 @@ describe('updateAccessPermissions', () => {
     }
   });
 
-  it('should reject when publishing the updated role to cache fails', async () => {
+  it('keeps an updated permission committed when cache publication fails', async () => {
     const role = await Role.create({
       name: 'cache-publication-failure',
       permissions: { [PermissionTypes.PROMPTS]: { SHARE: false } },
@@ -307,17 +390,19 @@ describe('updateAccessPermissions', () => {
     const failure = new Error('role cache publication failed');
     mockCache.set.mockRejectedValueOnce(failure);
 
-    await expect(
-      updateAccessPermissions(
-        role.name,
-        { [PermissionTypes.PROMPTS]: { SHARE: true } },
-        role.toObject(),
-      ),
-    ).rejects.toMatchObject({ cause: failure });
+    await updateAccessPermissions(
+      role.name,
+      { [PermissionTypes.PROMPTS]: { SHARE: true } },
+      role.toObject(),
+    );
 
     expect(mockCache.set).toHaveBeenCalledTimes(1);
     const persisted = await Role.findOne({ name: role.name }).lean().exec();
     expect(persisted?.permissions[PermissionTypes.PROMPTS]?.SHARE).toBe(true);
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Role database mutation committed, but cache refill failed'),
+      failure,
+    );
   });
 
   it('should update only specified permissions', async () => {
@@ -571,6 +656,78 @@ describe('updateAccessPermissions', () => {
     const updatedRole = await getRoleByName(SystemRoles.USER);
     expect(updatedRole.permissions[PermissionTypes.MULTI_CONVO]).toEqual({ USE: true });
   });
+
+  it('preserves concurrent updates to different permission blocks when callers pass stale role snapshots', async () => {
+    const role = await Role.create({
+      name: 'concurrent-permissions',
+      permissions: {
+        [PermissionTypes.PROMPTS]: { SHARE: false },
+        [PermissionTypes.AGENTS]: { SHARE: false },
+      },
+    });
+    const staleSnapshot = role.toObject() as IRole;
+
+    await Promise.all([
+      updateAccessPermissions(
+        role.name,
+        { [PermissionTypes.PROMPTS]: { SHARE: true } },
+        staleSnapshot,
+      ),
+      updateAccessPermissions(
+        role.name,
+        { [PermissionTypes.AGENTS]: { SHARE: true } },
+        staleSnapshot,
+      ),
+    ]);
+
+    const persisted = await Role.findById(role._id).lean().exec();
+    expect(persisted?.permissions[PermissionTypes.PROMPTS]?.SHARE).toBe(true);
+    expect(persisted?.permissions[PermissionTypes.AGENTS]?.SHARE).toBe(true);
+  });
+
+  it('rejects a stale permission write if the stored role version changes before the update', async () => {
+    const role = await Role.create({
+      name: 'permission-version-conflict',
+      permissions: { [PermissionTypes.PROMPTS]: { SHARE: false } },
+    });
+    const originalFindOneAndUpdate = Role.findOneAndUpdate.bind(Role);
+    const updateSpy = jest.spyOn(Role, 'findOneAndUpdate').mockImplementationOnce(((
+      filter: Parameters<typeof Role.findOneAndUpdate>[0],
+      update: Parameters<typeof Role.findOneAndUpdate>[1],
+      options: Parameters<typeof Role.findOneAndUpdate>[2],
+    ) => ({
+      select: () => ({
+        lean: () => ({
+          exec: async () => {
+            await Role.collection.updateOne(
+              { _id: role._id },
+              {
+                $set: { [`permissions.${PermissionTypes.PROMPTS}.CREATE`]: true },
+                $inc: { __v: 1 },
+              },
+            );
+            return originalFindOneAndUpdate(filter, update, options).select('-__v').lean().exec();
+          },
+        }),
+      }),
+    })) as never);
+
+    try {
+      await expect(
+        updateAccessPermissions(role.name, {
+          [PermissionTypes.PROMPTS]: { SHARE: true },
+        }),
+      ).rejects.toThrow('changed while updating permissions');
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    const persisted = await Role.findById(role._id).lean().exec();
+    expect(persisted?.permissions[PermissionTypes.PROMPTS]).toEqual({
+      SHARE: false,
+      CREATE: true,
+    });
+  });
 });
 
 describe('initializeRoles', () => {
@@ -584,6 +741,7 @@ describe('initializeRoles', () => {
     mockCache.set.mockImplementation(async (key: string, role: IRole) => {
       roles.set(key, role);
     });
+    mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
     return roles;
   }
 
@@ -797,16 +955,48 @@ describe('initializeRoles', () => {
     expect(mockGetCache).not.toHaveBeenCalled();
   });
 
-  it('rejects cache publication failure instead of reporting successful initialization', async () => {
+  it('creates a single default USER role when login and startup initialization race', async () => {
+    const [role] = await Promise.all([getRoleByName(SystemRoles.USER), initializeRoles()]);
+
+    expect(role.name).toBe(SystemRoles.USER);
+    expect(await Role.countDocuments({ name: SystemRoles.USER })).toBe(1);
+    expect(await Role.countDocuments({ name: SystemRoles.ADMIN })).toBe(1);
+    expect((await getRoleByName(SystemRoles.USER)).permissions).toEqual(
+      roleDefaults[SystemRoles.USER].permissions,
+    );
+  });
+
+  it('continues seeding roles when cache publication fails after persistence', async () => {
     const failure = new Error('role cache write failed');
     mockCache.set.mockRejectedValueOnce(failure);
 
+    await initializeRoles();
+
+    const savedRoles = await Role.find({ name: { $in: [SystemRoles.ADMIN, SystemRoles.USER] } })
+      .lean()
+      .exec();
+    expect(savedRoles).toHaveLength(2);
+    expect(
+      savedRoles.find(({ name }) => name === SystemRoles.ADMIN)?.permissions.LEAF_TASKS?.USE,
+    ).toBe(true);
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Role database mutation committed, but cache refill failed'),
+      failure,
+    );
+  });
+
+  it('does not modify a role when its cache key cannot be invalidated', async () => {
+    const originalPermissions = { PROMPTS: { SHARED_GLOBAL: true } };
+    await Role.collection.insertOne({ name: SystemRoles.ADMIN, permissions: originalPermissions });
+    const failure = new Error('role cache invalidation failed');
+    mockCache.delete.mockRejectedValueOnce(failure);
+
     await expect(initializeRoles()).rejects.toBe(failure);
 
-    const saved = await Role.findOne({ name: SystemRoles.ADMIN }).lean().exec();
-    expect(saved?.permissions.LEAF_TASKS?.USE).toBe(true);
+    const stored = await Role.collection.findOne({ name: SystemRoles.ADMIN });
+    expect(stored?.permissions).toEqual(originalPermissions);
     expect(await Role.findOne({ name: SystemRoles.USER }).lean().exec()).toBeNull();
-    expect(mockCache.set).toHaveBeenCalledTimes(1);
+    expect(mockCache.set).not.toHaveBeenCalled();
   });
 
   it('should create default roles if they do not exist', async () => {
@@ -1131,6 +1321,201 @@ describe('initializeRoles - SHARE permission preservation', () => {
   });
 });
 
+describe('migrateRoleSchema', () => {
+  it('moves legacy top-level permission blocks into permissions and removes the old fields', async () => {
+    await Role.collection.insertOne({
+      name: 'legacy-role',
+      permissions: { [PermissionTypes.PROMPTS]: { USE: false } },
+      [PermissionTypes.PROMPTS]: { USE: true, CREATE: true },
+    } as never);
+
+    await expect(migrateRoleSchema('legacy-role')).resolves.toBe(1);
+
+    const migrated = await Role.collection.findOne({ name: 'legacy-role' });
+    expect(migrated?.permissions?.[PermissionTypes.PROMPTS]).toEqual({
+      USE: true,
+      CREATE: true,
+    });
+    expect(migrated).not.toHaveProperty(PermissionTypes.PROMPTS);
+  });
+
+  it('re-reads permissions after acquiring the cross-process role lock', async () => {
+    const legacyRole = await Role.collection.insertOne({
+      name: 'legacy-role-race',
+      permissions: { [PermissionTypes.PROMPTS]: { USE: false } },
+      [PermissionTypes.PROMPTS]: { CREATE: true },
+    } as never);
+    const lockableCache = mockCache as typeof mockCache & {
+      crossProcess?: boolean;
+      lockWaitMs?: number;
+      lockTtlMs?: number;
+      acquireLock?: (key: string) => Promise<string | null>;
+      renewLock?: (key: string, token: string) => Promise<boolean>;
+      releaseLock?: (key: string, token: string) => Promise<unknown>;
+    };
+    lockableCache.crossProcess = true;
+    lockableCache.lockWaitMs = 1000;
+    lockableCache.lockTtlMs = 30000;
+    lockableCache.acquireLock = jest.fn(async () => {
+      await Role.collection.updateOne(
+        { _id: legacyRole.insertedId },
+        { $set: { [`permissions.${PermissionTypes.PROMPTS}.USE`]: true } },
+      );
+      return 'role-lock-token';
+    });
+    lockableCache.renewLock = jest.fn().mockResolvedValue(true);
+    lockableCache.releaseLock = jest.fn().mockResolvedValue(undefined);
+
+    try {
+      await expect(migrateRoleSchema('legacy-role-race')).resolves.toBe(1);
+    } finally {
+      delete lockableCache.crossProcess;
+      delete lockableCache.lockWaitMs;
+      delete lockableCache.lockTtlMs;
+      delete lockableCache.acquireLock;
+      delete lockableCache.renewLock;
+      delete lockableCache.releaseLock;
+    }
+
+    const migrated = await Role.collection.findOne({ _id: legacyRole.insertedId });
+    expect(migrated?.permissions?.[PermissionTypes.PROMPTS]).toEqual({
+      USE: true,
+      CREATE: true,
+    });
+    expect(migrated).not.toHaveProperty(PermissionTypes.PROMPTS);
+  });
+
+  it('renews the cross-process lock during a slow role cache publication', async () => {
+    await Role.create({ name: 'long-role-update', description: 'Before' });
+    const lockableCache = mockCache as typeof mockCache & {
+      crossProcess?: boolean;
+      lockTtlMs?: number;
+      acquireLock?: (key: string) => Promise<string | null>;
+      renewLock?: (key: string, token: string) => Promise<boolean>;
+      releaseLock?: (key: string, token: string) => Promise<unknown>;
+    };
+    lockableCache.crossProcess = true;
+    lockableCache.lockTtlMs = 30;
+    lockableCache.acquireLock = jest.fn().mockResolvedValue('role-lock-token');
+    lockableCache.renewLock = jest.fn().mockResolvedValue(true);
+    lockableCache.releaseLock = jest.fn().mockResolvedValue(undefined);
+    mockCache.set.mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(true), 80)),
+    );
+
+    try {
+      await updateRoleByName('long-role-update', { description: 'After' });
+      expect((lockableCache.renewLock as jest.Mock).mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      delete lockableCache.crossProcess;
+      delete lockableCache.lockTtlMs;
+      delete lockableCache.acquireLock;
+      delete lockableCache.renewLock;
+      delete lockableCache.releaseLock;
+    }
+  });
+
+  it('does not write when lease renewal confirms the process no longer owns the lock', async () => {
+    await Role.create({ name: 'lost-role-lock', description: 'Before' });
+    const lockableCache = mockCache as typeof mockCache & {
+      crossProcess?: boolean;
+      lockTtlMs?: number;
+      acquireLock?: (key: string) => Promise<string | null>;
+      renewLock?: (key: string, token: string) => Promise<boolean>;
+      releaseLock?: (key: string, token: string) => Promise<unknown>;
+    };
+    lockableCache.crossProcess = true;
+    lockableCache.lockTtlMs = 30000;
+    lockableCache.acquireLock = jest.fn().mockResolvedValue('expired-token');
+    lockableCache.renewLock = jest.fn().mockResolvedValue(false);
+    lockableCache.releaseLock = jest.fn().mockResolvedValue(undefined);
+
+    try {
+      await expect(
+        updateRoleByName('lost-role-lock', { description: 'Should not persist' }),
+      ).rejects.toThrow('Role cache lock ownership was lost');
+    } finally {
+      delete lockableCache.crossProcess;
+      delete lockableCache.lockTtlMs;
+      delete lockableCache.acquireLock;
+      delete lockableCache.renewLock;
+      delete lockableCache.releaseLock;
+    }
+
+    const unchanged = await Role.findOne({ name: 'lost-role-lock' }).lean().exec();
+    expect(unchanged?.description).toBe('Before');
+  });
+
+  it('evicts a role cache fill when the distributed lease is lost during publication', async () => {
+    await Role.create({ name: 'lost-cache-fill', description: 'Authoritative' });
+    const lockableCache = mockCache as typeof mockCache & {
+      crossProcess?: boolean;
+      lockTtlMs?: number;
+      acquireLock?: (key: string) => Promise<string | null>;
+      renewLock?: (key: string, token: string) => Promise<boolean>;
+      releaseLock?: (key: string, token: string) => Promise<unknown>;
+    };
+    lockableCache.crossProcess = true;
+    lockableCache.lockTtlMs = 30000;
+    lockableCache.acquireLock = jest.fn().mockResolvedValue('expired-token');
+    lockableCache.renewLock = jest.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    lockableCache.releaseLock = jest.fn().mockResolvedValue(undefined);
+
+    try {
+      const role = await getRoleByName('lost-cache-fill');
+      expect(role.description).toBe('Authoritative');
+      expect(mockCache.set).toHaveBeenCalledWith('lost-cache-fill', expect.anything());
+      expect(mockCache.delete).toHaveBeenCalledWith('lost-cache-fill');
+    } finally {
+      delete lockableCache.crossProcess;
+      delete lockableCache.lockTtlMs;
+      delete lockableCache.acquireLock;
+      delete lockableCache.renewLock;
+      delete lockableCache.releaseLock;
+    }
+  });
+
+  it('reports an uncertain committed mutation when lock ownership is lost after the database write', async () => {
+    await Role.create({ name: 'lost-after-write', description: 'Before' });
+    const lockableCache = mockCache as typeof mockCache & {
+      crossProcess?: boolean;
+      lockTtlMs?: number;
+      acquireLock?: (key: string) => Promise<string | null>;
+      renewLock?: (key: string, token: string) => Promise<boolean>;
+      releaseLock?: (key: string, token: string) => Promise<unknown>;
+    };
+    lockableCache.crossProcess = true;
+    lockableCache.lockTtlMs = 30000;
+    lockableCache.acquireLock = jest.fn().mockResolvedValue('role-lock-token');
+    lockableCache.renewLock = jest
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    lockableCache.releaseLock = jest.fn().mockResolvedValue(undefined);
+
+    try {
+      await expect(
+        updateRoleByName('lost-after-write', { description: 'After' }),
+      ).rejects.toMatchObject({
+        code: 'ROLE_CACHE_MUTATION_STATE_UNCERTAIN',
+        mutationMayHaveCommitted: true,
+      });
+    } finally {
+      delete lockableCache.crossProcess;
+      delete lockableCache.lockTtlMs;
+      delete lockableCache.acquireLock;
+      delete lockableCache.renewLock;
+      delete lockableCache.releaseLock;
+    }
+
+    expect((await Role.findOne({ name: 'lost-after-write' }).lean().exec())?.description).toBe(
+      'After',
+    );
+    expect(mockCache.delete).toHaveBeenCalledWith('lost-after-write');
+  });
+});
+
 describe('createRoleByName', () => {
   it('creates a custom role and caches it', async () => {
     const role = await createRoleByName({ name: 'editor', description: 'Can edit' });
@@ -1207,27 +1592,279 @@ describe('deleteRoleByName', () => {
     expect(result).toBeNull();
   });
 
+  it('does not delete a replacement role with the same name when the expected identity changed', async () => {
+    const original = await createRoleByName({ name: 'editor' });
+    await Role.deleteOne({ _id: original._id });
+    const replacement = await createRoleByName({ name: 'editor' });
+
+    const deleted = await deleteRoleByName('editor', original._id);
+
+    expect(deleted).toBeNull();
+    expect(await Role.findById(replacement._id).lean()).not.toBeNull();
+  });
+
+  it('rolls back role, config, ACL, grants, membership, and prior audit rows when grant audit fails', async () => {
+    await Promise.all([
+      mongoose.models.Config.deleteMany({}),
+      mongoose.models.AclEntry.deleteMany({}),
+      mongoose.models.SystemGrant.deleteMany({}),
+      mongoose.models.AuditLog.collection.deleteMany({}),
+    ]);
+    const role = await createRoleByName({ name: 'editor' });
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const configMethods = createConfigMethods(mongoose);
+    const aclMethods = createAclEntryMethods(mongoose);
+    const grantMethods = createSystemGrantMethods(mongoose);
+    const auditMethods = createAuditLogMethods(mongoose);
+    await configMethods.upsertConfig(
+      PrincipalType.ROLE,
+      'editor',
+      PrincipalModel.ROLE,
+      { interface: { modelSelect: false } },
+      10,
+    );
+    await (mongoose.models.AclEntry as mongoose.Model<Record<string, unknown>>).create({
+      principalType: PrincipalType.ROLE,
+      principalId: 'editor',
+      principalModel: PrincipalModel.ROLE,
+      resourceType: ResourceType.AGENT,
+      resourceId: new mongoose.Types.ObjectId(),
+      permBits: PermissionBits.VIEW,
+    });
+    await grantMethods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: 'editor',
+      capability: SystemCapabilities.READ_USERS,
+      tenantId: 'tenant-1',
+      grantedBy: user._id,
+    });
+    await grantMethods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: 'editor',
+      capability: SystemCapabilities.READ_ROLES,
+      tenantId: 'tenant-1',
+      grantedBy: user._id,
+    });
+    await auditMethods.prepareAuditLogIndexes();
+
+    const writeAuditEntry = auditMethods.recordAuditEntry;
+    let auditCalls = 0;
+    const failure = new Error('second grant audit write failed');
+    const recordAuditEntry: typeof auditMethods.recordAuditEntry = async (input, options) => {
+      auditCalls += 1;
+      if (auditCalls === 2) {
+        throw failure;
+      }
+      return writeAuditEntry(input, options);
+    };
+
+    await expect(
+      deleteRoleByName('editor', role._id, {
+        prepare: auditMethods.prepareAuditLogIndexes,
+        cascade: async (session) => {
+          await configMethods.deleteConfig(PrincipalType.ROLE, 'editor', session);
+          await aclMethods.deleteAclEntries(
+            { principalType: PrincipalType.ROLE, principalId: 'editor' },
+            { session },
+          );
+          const grants = await grantMethods.deleteGrantsForPrincipal(PrincipalType.ROLE, 'editor', {
+            session,
+          });
+          for (const grant of grants) {
+            await recordAuditEntry(
+              {
+                action: 'grant.removed',
+                actor: { type: 'user', id: user._id, name: 'Alice' },
+                target: { type: 'role', id: 'editor', name: 'editor' },
+                metadata: { capability: grant.capability },
+                tenantId: grant.tenantId,
+              },
+              { failClosed: true, session },
+            );
+          }
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: 'ROLE_DELETION_TRANSACTION_ABORTED',
+      cause: failure,
+    });
+
+    expect(await Role.findById(role._id).lean()).not.toBeNull();
+    expect((await User.findById(user._id).lean())?.role).toBe('editor');
+    expect(
+      await mongoose.models.Config.countDocuments({
+        principalType: PrincipalType.ROLE,
+        principalId: 'editor',
+      }),
+    ).toBe(1);
+    expect(
+      await mongoose.models.AclEntry.countDocuments({
+        principalType: PrincipalType.ROLE,
+        principalId: 'editor',
+      }),
+    ).toBe(1);
+    expect(
+      await mongoose.models.SystemGrant.countDocuments({
+        principalType: PrincipalType.ROLE,
+        principalId: 'editor',
+      }),
+    ).toBe(2);
+    expect(await mongoose.models.AuditLog.countDocuments({ action: 'grant.removed' })).toBe(0);
+  });
+
+  it('serializes concurrent same-name recreation and stale deletion cannot touch replacement data', async () => {
+    await Promise.all([
+      mongoose.models.Config.deleteMany({}),
+      mongoose.models.AclEntry.deleteMany({}),
+      mongoose.models.SystemGrant.deleteMany({}),
+      mongoose.models.AuditLog.collection.deleteMany({}),
+    ]);
+    const original = await createRoleByName({ name: 'editor' });
+    let releaseCascade!: () => void;
+    let signalCascadeStarted!: () => void;
+    const cascadeGate = new Promise<void>((resolve) => {
+      releaseCascade = resolve;
+    });
+    const cascadeStarted = new Promise<void>((resolve) => {
+      signalCascadeStarted = resolve;
+    });
+    const deletion = deleteRoleByName('editor', original._id, {
+      cascade: async () => {
+        signalCascadeStarted();
+        await cascadeGate;
+      },
+    });
+    await cascadeStarted;
+
+    let replacementCreated = false;
+    const replacementPromise = createRoleByName({ name: 'editor' }).then((replacement) => {
+      replacementCreated = true;
+      return replacement;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(replacementCreated).toBe(false);
+
+    releaseCascade();
+    await deletion;
+    const replacement = await replacementPromise;
+
+    const configMethods = createConfigMethods(mongoose);
+    const grantMethods = createSystemGrantMethods(mongoose);
+    const acl = mongoose.models.AclEntry as mongoose.Model<Record<string, unknown>>;
+    await configMethods.upsertConfig(
+      PrincipalType.ROLE,
+      'editor',
+      PrincipalModel.ROLE,
+      { interface: { modelSelect: true } },
+      10,
+    );
+    await acl.create({
+      principalType: PrincipalType.ROLE,
+      principalId: 'editor',
+      principalModel: PrincipalModel.ROLE,
+      resourceType: ResourceType.AGENT,
+      resourceId: new mongoose.Types.ObjectId(),
+      permBits: PermissionBits.VIEW,
+    });
+    await grantMethods.grantCapability({
+      principalType: PrincipalType.ROLE,
+      principalId: 'editor',
+      capability: SystemCapabilities.READ_USERS,
+    });
+
+    const staleCascade = jest.fn();
+    await expect(
+      deleteRoleByName('editor', original._id, { cascade: staleCascade }),
+    ).resolves.toBeNull();
+    expect(staleCascade).not.toHaveBeenCalled();
+    expect(await Role.findById(replacement._id).lean()).not.toBeNull();
+    expect(
+      await mongoose.models.Config.countDocuments({
+        principalType: PrincipalType.ROLE,
+        principalId: 'editor',
+      }),
+    ).toBe(1);
+    expect(
+      await mongoose.models.AclEntry.countDocuments({
+        principalType: PrincipalType.ROLE,
+        principalId: 'editor',
+      }),
+    ).toBe(1);
+    expect(
+      await mongoose.models.SystemGrant.countDocuments({
+        principalType: PrincipalType.ROLE,
+        principalId: 'editor',
+      }),
+    ).toBe(1);
+  });
+
+  it('rolls back role deletion and member reassignment when the member write fails', async () => {
+    await createRoleByName({ name: 'editor' });
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const failure = new Error('member assignment failed');
+    const updateMany = jest.spyOn(User, 'updateMany').mockReturnValueOnce({
+      exec: () => Promise.reject(failure),
+    } as never);
+
+    try {
+      await expect(deleteRoleByName('editor')).rejects.toMatchObject({
+        code: 'ROLE_SAFETY_STATE_UNCERTAIN',
+        cause: failure,
+      });
+    } finally {
+      updateMany.mockRestore();
+    }
+
+    expect(await Role.exists({ name: 'editor' })).not.toBeNull();
+    expect((await User.findById(user._id).lean())?.role).toBe('editor');
+  });
+
   it('throws for system roles', async () => {
     await expect(deleteRoleByName(SystemRoles.ADMIN)).rejects.toThrow(/Cannot delete system role/);
     await expect(deleteRoleByName(SystemRoles.USER)).rejects.toThrow(/Cannot delete system role/);
   });
 
-  it('sets cache entry to null after deletion', async () => {
+  it('invalidates the cached role after deletion', async () => {
     await createRoleByName({ name: 'editor' });
     mockCache.set.mockClear();
 
     await deleteRoleByName('editor');
 
-    expect(mockCache.set).toHaveBeenCalledWith('editor', null);
+    expect(mockCache.delete).toHaveBeenCalledWith('editor');
+  });
+
+  it('does not reassign users or delete a role when role-cache invalidation fails', async () => {
+    await createRoleByName({ name: 'editor' });
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const failure = new Error('role cache invalidation failed');
+    mockCache.delete.mockRejectedValueOnce(failure);
+
+    await expect(deleteRoleByName('editor')).rejects.toBe(failure);
+
+    expect(await Role.exists({ name: 'editor' })).not.toBeNull();
+    expect((await User.findById(user._id).lean())?.role).toBe('editor');
   });
 
   it('returns null and invalidates cache when role does not exist', async () => {
-    mockCache.set.mockClear();
-
     const result = await deleteRoleByName('nonexistent');
 
     expect(result).toBeNull();
-    expect(mockCache.set).toHaveBeenCalledWith('nonexistent', null);
+    expect(mockCache.delete).toHaveBeenCalledWith('nonexistent');
   });
 
   it('invalidates cached auth user documents for reassigned users', async () => {
@@ -1259,9 +1896,11 @@ describe('deleteRoleByName', () => {
       `${AUTH_USER_DOC_BY_ID_PREFIX}:${bob._id.toString()}`,
     );
     expect(mockCache.throwOnErrors).toBe(true);
+    expectGenerationAdvancedBeforeIndexRead(alice._id.toString());
+    expectGenerationAdvancedBeforeIndexRead(bob._id.toString());
   });
 
-  it('clears the auth cache when retrying a role delete after reassignment invalidation failed', async () => {
+  it('reports a committed role deletion when member auth-cache invalidation fails', async () => {
     process.env.AUTH_USER_CACHE_MODE = 'on';
     await createRoleByName({ name: 'editor' });
     const user = await User.create({
@@ -1271,35 +1910,193 @@ describe('deleteRoleByName', () => {
       username: 'alice',
     });
     mockCache.get.mockResolvedValue(['auth-cache-alice']);
-    mockCache.delete.mockRejectedValueOnce(new Error('cache backend unavailable'));
+    mockCache.delete.mockImplementation(async (key: string) => {
+      if (key === 'auth-cache-alice') {
+        throw new Error('cache backend unavailable');
+      }
+      return true;
+    });
 
     await expect(deleteRoleByName('editor')).rejects.toMatchObject({
       code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
       userDocumentMutationCommitted: true,
     });
     expect((await User.findById(user._id).lean())?.role).toBe(SystemRoles.USER);
-    expect(await Role.exists({ name: 'editor' })).not.toBeNull();
-
-    await deleteRoleByName('editor');
-
-    expect(mockCache.clear).toHaveBeenCalledTimes(1);
     expect(await Role.exists({ name: 'editor' })).toBeNull();
   });
 });
 
+describe('renameRoleByName', () => {
+  it('renames the role and its assigned users together', async () => {
+    await createRoleByName({ name: 'editor' });
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+
+    const renamed = await renameRoleByName('editor', 'senior-editor', {
+      description: 'Senior editor',
+    });
+
+    expect(renamed).toMatchObject({ name: 'senior-editor', description: 'Senior editor' });
+    expect(await Role.exists({ name: 'editor' })).toBeNull();
+    expect(await Role.exists({ name: 'senior-editor' })).not.toBeNull();
+    expect((await User.findById(user._id).lean())?.role).toBe('senior-editor');
+    expect(mockCache.delete).toHaveBeenCalledWith('editor');
+    expect(mockCache.delete).toHaveBeenCalledWith('senior-editor');
+  });
+
+  it('does not move users when the target role already exists', async () => {
+    await createRoleByName({ name: 'editor' });
+    await createRoleByName({ name: 'senior-editor' });
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+
+    await expect(renameRoleByName('editor', 'senior-editor')).rejects.toBeInstanceOf(
+      RoleConflictError,
+    );
+
+    expect((await User.findById(user._id).lean())?.role).toBe('editor');
+    expect(await Role.exists({ name: 'editor' })).not.toBeNull();
+  });
+
+  it('rolls back a rename when the member assignment fails', async () => {
+    await createRoleByName({ name: 'editor' });
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const failure = new Error('member assignment failed');
+    const updateMany = jest.spyOn(User, 'updateMany').mockReturnValueOnce({
+      exec: () => Promise.reject(failure),
+    } as never);
+
+    try {
+      await expect(renameRoleByName('editor', 'senior-editor')).rejects.toMatchObject({
+        code: 'ROLE_SAFETY_STATE_UNCERTAIN',
+        cause: failure,
+      });
+    } finally {
+      updateMany.mockRestore();
+    }
+
+    expect(await Role.exists({ name: 'editor' })).not.toBeNull();
+    expect(await Role.exists({ name: 'senior-editor' })).toBeNull();
+    expect((await User.findById(user._id).lean())?.role).toBe('editor');
+  });
+});
+
+describe('database fencing for membership mutations', () => {
+  it('serializes reassignment against a role rename across independent method instances', async () => {
+    await createRoleByName({ name: 'editor' });
+    await createRoleByName({ name: 'reviewer' });
+    const user = await User.create({
+      name: 'Concurrent Rename Member',
+      email: 'concurrent-rename-member@example.com',
+      role: 'editor',
+      username: 'concurrent-rename-member',
+    });
+    /** Separate method instances bypass the in-process lock map; only Mongo fencing
+     * can serialize these writes. */
+    const independentMethods = createRoleMethods(mongoose, { getCache: () => undefined });
+
+    const results = await Promise.allSettled([
+      updateUsersRoleByIds([user._id.toString()], 'reviewer', { expectedCurrentRole: 'editor' }),
+      independentMethods.renameRoleByName('editor', 'senior-editor'),
+    ]);
+
+    const storedUser = await User.findById(user._id).lean();
+    const oldRoleExists = await Role.exists({ name: 'editor' });
+    const newRoleExists = await Role.exists({ name: 'senior-editor' });
+    expect(newRoleExists).not.toBeNull();
+    expect(storedUser?.role === 'editor').toBe(oldRoleExists !== null);
+    expect(['editor', 'reviewer', 'senior-editor']).toContain(storedUser?.role);
+    expect(results.some(({ status }) => status === 'fulfilled')).toBe(true);
+  });
+
+  it('serializes reassignment against role deletion without leaving orphaned members', async () => {
+    await createRoleByName({ name: 'editor' });
+    await createRoleByName({ name: 'reviewer' });
+    const user = await User.create({
+      name: 'Concurrent Delete Member',
+      email: 'concurrent-delete-member@example.com',
+      role: 'editor',
+      username: 'concurrent-delete-member',
+    });
+    const independentMethods = createRoleMethods(mongoose, { getCache: () => undefined });
+
+    const results = await Promise.allSettled([
+      updateUsersRoleByIds([user._id.toString()], 'reviewer', { expectedCurrentRole: 'editor' }),
+      independentMethods.deleteRoleByName('editor'),
+    ]);
+
+    const storedUser = await User.findById(user._id).lean();
+    const oldRoleExists = await Role.exists({ name: 'editor' });
+    expect(storedUser?.role === 'editor').toBe(oldRoleExists !== null);
+    expect([SystemRoles.USER, 'reviewer', 'editor']).toContain(storedUser?.role);
+    expect(results.some(({ status }) => status === 'fulfilled')).toBe(true);
+  });
+
+  it('fails closed when MongoDB transactions are unavailable for a membership change', async () => {
+    await createRoleByName({ name: 'editor' });
+    await createRoleByName({ name: 'reviewer' });
+    const user = await User.create({
+      name: 'Transaction Required Member',
+      email: 'transaction-required-member@example.com',
+      role: 'editor',
+      username: 'transaction-required-member',
+    });
+    const sessionFailure = new Error('transactions are unsupported');
+    const startSession = jest.spyOn(mongoose, 'startSession').mockResolvedValue({
+      withTransaction: async () => {
+        throw sessionFailure;
+      },
+      endSession: async () => undefined,
+    } as never);
+
+    try {
+      await expect(
+        updateUsersRoleByIds([user._id.toString()], 'reviewer', { expectedCurrentRole: 'editor' }),
+      ).rejects.toMatchObject({ code: 'ROLE_SAFETY_UNAVAILABLE', mutationMayHaveCommitted: false });
+    } finally {
+      startSession.mockRestore();
+    }
+
+    expect((await User.findById(user._id).lean())?.role).toBe('editor');
+    expect(await Role.exists({ name: 'editor' })).not.toBeNull();
+    expect(await Role.exists({ name: 'reviewer' })).not.toBeNull();
+  });
+});
+
 describe('updateRoleByName - cache on rename', () => {
-  it('invalidates old key and populates new key on rename', async () => {
+  it('requires the safe rename path when a role name changes', async () => {
     await createRoleByName({ name: 'editor', description: 'Can edit' });
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    mockCache.delete.mockClear();
     mockCache.set.mockClear();
 
-    const updated = await updateRoleByName('editor', { name: 'senior-editor' });
-
-    expect(updated.name).toBe('senior-editor');
-    expect(mockCache.set).toHaveBeenCalledWith('editor', null);
-    expect(mockCache.set).toHaveBeenCalledWith(
-      'senior-editor',
-      expect.objectContaining({ name: 'senior-editor' }),
+    await expect(updateRoleByName('editor', { name: 'senior-editor' })).rejects.toBeInstanceOf(
+      RoleConflictError,
     );
+
+    expect(await Role.exists({ name: 'editor' })).not.toBeNull();
+    expect(await Role.exists({ name: 'senior-editor' })).toBeNull();
+    expect((await User.findById(user._id).lean())?.role).toBe('editor');
+    expect(mockCache.delete).not.toHaveBeenCalled();
+    expect(mockCache.set).not.toHaveBeenCalled();
   });
 
   it('writes same key when name unchanged', async () => {
@@ -1308,11 +2105,98 @@ describe('updateRoleByName - cache on rename', () => {
 
     await updateRoleByName('editor', { description: 'Updated desc' });
 
+    expect(mockCache.delete).toHaveBeenCalledWith('editor');
     expect(mockCache.set).toHaveBeenCalledWith(
       'editor',
       expect.objectContaining({ name: 'editor', description: 'Updated desc' }),
     );
     expect(mockCache.set).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['editor', 'senior-editor'])(
+    'does not update the database when invalidating the %s cache key fails',
+    async (failingKey) => {
+      const stored = await Role.create({
+        name: 'editor',
+        description: 'Before',
+        permissions: {},
+      });
+      const failure = new Error(`failed to invalidate ${failingKey}`);
+      mockCache.delete.mockImplementation(async (key: string) => {
+        if (key === failingKey) throw failure;
+        return true;
+      });
+      const mutation = renameRoleByName('editor', 'senior-editor');
+
+      await expect(mutation).rejects.toBe(failure);
+
+      expect(await Role.findById(stored._id).lean().exec()).toMatchObject({
+        name: 'editor',
+        description: 'Before',
+      });
+      expect(await Role.exists({ name: 'senior-editor' })).toBeNull();
+      expect(mockCache.set).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a committed update readable from MongoDB when cache refill fails', async () => {
+    const stored = await Role.create({
+      name: 'editor',
+      description: 'Before',
+      permissions: {},
+    });
+    const roles = new Map<string, IRole>([['editor', stored.toObject() as IRole]]);
+    mockCache.get.mockImplementation(async (key: string) => roles.get(key));
+    mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
+    mockCache.set.mockImplementation(async (key: string, role: IRole) => {
+      roles.set(key, role);
+    });
+    const failure = new Error('role cache refill failed');
+    mockCache.set.mockRejectedValueOnce(failure);
+
+    await updateRoleByName('editor', { description: 'After' });
+    expect(roles.has('editor')).toBe(false);
+    expect((await Role.findById(stored._id).lean().exec())?.description).toBe('After');
+    expect(mockLogger.error).toHaveBeenCalledWith(
+      expect.stringContaining('Role database mutation committed, but cache refill failed'),
+      failure,
+    );
+
+    const roleReadBack = await getRoleByName('editor');
+    expect(roleReadBack.description).toBe('After');
+    expect(roles.get('editor')?.description).toBe('After');
+  });
+
+  it('does not let a pre-update cache read overwrite the committed role', async () => {
+    await Role.create({ name: 'editor', description: 'Before', permissions: {} });
+    const roles = new Map<string, IRole>();
+    let signalStaleWriteStarted!: () => void;
+    let allowStaleWrite!: () => void;
+    const staleWriteStarted = new Promise<void>((resolve) => {
+      signalStaleWriteStarted = resolve;
+    });
+    const staleWriteGate = new Promise<void>((resolve) => {
+      allowStaleWrite = resolve;
+    });
+    mockCache.get.mockImplementation(async (key: string) => roles.get(key));
+    mockCache.delete.mockImplementation(async (key: string) => roles.delete(key));
+    mockCache.set.mockImplementation(async (key: string, role: IRole | null) => {
+      if (role?.description === 'Before') {
+        signalStaleWriteStarted();
+        await staleWriteGate;
+      }
+      if (role) {
+        roles.set(key, role);
+      }
+    });
+
+    const staleRead = getRoleByName('editor');
+    await staleWriteStarted;
+    const update = updateRoleByName('editor', { description: 'After' });
+    allowStaleWrite();
+    await Promise.all([staleRead, update]);
+
+    expect(roles.get(scopedCacheKey('editor'))?.description).toBe('After');
   });
 });
 
@@ -1379,6 +2263,7 @@ describe('listUsersByRole', () => {
 
 describe('updateUsersByRole', () => {
   it('migrates all users from one role to another', async () => {
+    await Role.create({ name: 'senior-editor', permissions: {} });
     await User.create([
       { name: 'Alice', email: 'alice@test.com', role: 'editor', username: 'alice' },
       { name: 'Bob', email: 'bob@test.com', role: 'editor', username: 'bob' },
@@ -1411,6 +2296,7 @@ describe('updateUsersByRole', () => {
 
   it('invalidates cached auth user documents for migrated users', async () => {
     process.env.AUTH_USER_CACHE_MODE = 'on';
+    await Role.create({ name: 'senior-editor', permissions: {} });
     const [alice, bob] = await User.create([
       { name: 'Alice', email: 'alice@test.com', role: 'editor', username: 'alice' },
       { name: 'Bob', email: 'bob@test.com', role: 'editor', username: 'bob' },
@@ -1436,10 +2322,215 @@ describe('updateUsersByRole', () => {
     expect(mockCache.delete).toHaveBeenCalledWith(
       `${AUTH_USER_DOC_BY_ID_PREFIX}:${bob._id.toString()}`,
     );
+    expectGenerationAdvancedBeforeIndexRead(alice._id.toString());
+    expectGenerationAdvancedBeforeIndexRead(bob._id.toString());
   });
 });
 
 describe('updateUsersRoleByIds', () => {
+  beforeEach(async () => {
+    await Role.create({ name: 'admin-lite', description: 'Test role' });
+  });
+
+  it('refuses to assign users to a role that is no longer present', async () => {
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+
+    await expect(updateUsersRoleByIds([user._id.toString()], 'deleted-role')).rejects.toThrow(
+      'Cannot assign users to missing role "deleted-role"',
+    );
+    expect((await User.findById(user._id).lean())?.role).toBe('editor');
+  });
+
+  it('preserves a minimum number of users in the expected source role', async () => {
+    await Role.create({ name: SystemRoles.ADMIN, permissions: {} });
+    const admin = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: SystemRoles.ADMIN,
+      username: 'alice',
+    });
+
+    await expect(
+      updateUsersRoleByIds([admin._id.toString()], 'admin-lite', {
+        expectedCurrentRole: SystemRoles.ADMIN,
+        minimumRemainingInRole: 1,
+      }),
+    ).rejects.toBeInstanceOf(RoleConflictError);
+
+    expect((await User.findById(admin._id).lean())?.role).toBe(SystemRoles.ADMIN);
+  });
+
+  it('rejects a conditional reassignment when the user no longer has the expected role', async () => {
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'viewer',
+      username: 'alice',
+    });
+
+    await expect(
+      updateUsersRoleByIds([user._id.toString()], 'admin-lite', {
+        expectedCurrentRole: 'editor',
+      }),
+    ).rejects.toBeInstanceOf(RoleConflictError);
+
+    expect((await User.findById(user._id).lean())?.role).toBe('viewer');
+  });
+
+  it('keeps the expected source role in the atomic update filter', async () => {
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const originalUpdateMany = User.updateMany.bind(User);
+    let assignmentFilter: Record<string, unknown> | undefined;
+    const updateMany = jest
+      .spyOn(User, 'updateMany')
+      .mockImplementation((filter, update, options) => {
+        assignmentFilter = filter as Record<string, unknown>;
+        return originalUpdateMany(filter, update, options);
+      });
+
+    try {
+      await updateUsersRoleByIds([user._id.toString()], 'admin-lite', {
+        expectedCurrentRole: 'editor',
+      });
+    } finally {
+      updateMany.mockRestore();
+    }
+
+    expect(assignmentFilter).toMatchObject({
+      role: 'editor',
+      agentTriggerDeletionStartedAt: { $exists: false },
+    });
+    expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+  });
+
+  it('serializes admin reassignments across independent method instances', async () => {
+    await Role.create([
+      { name: SystemRoles.ADMIN, permissions: {} },
+      { name: SystemRoles.USER, permissions: {} },
+    ]);
+    const [alice, bob] = await User.create([
+      { name: 'Alice', email: 'alice@test.com', role: SystemRoles.ADMIN, username: 'alice' },
+      { name: 'Bob', email: 'bob@test.com', role: SystemRoles.ADMIN, username: 'bob' },
+    ]);
+
+    const independentMongoose = new mongoose.Mongoose();
+    try {
+      await independentMongoose.connect(mongoServer.getUri());
+      createModels(independentMongoose as typeof mongoose);
+      const independentMethods = createRoleMethods(independentMongoose as typeof mongoose, {
+        getCache: mockGetCache,
+      });
+      const results = await Promise.allSettled([
+        updateUsersRoleByIds([alice._id.toString()], 'admin-lite', {
+          expectedCurrentRole: SystemRoles.ADMIN,
+          minimumRemainingInRole: 1,
+        }),
+        independentMethods.updateUsersRoleByIds([bob._id.toString()], SystemRoles.USER, {
+          expectedCurrentRole: SystemRoles.ADMIN,
+          minimumRemainingInRole: 1,
+        }),
+      ]);
+
+      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+      const rejected = results.find((result) => result.status === 'rejected');
+      expect(rejected).toMatchObject({
+        status: 'rejected',
+        reason: expect.any(RoleConflictError),
+      });
+      expect(await User.countDocuments({ role: SystemRoles.ADMIN })).toBe(1);
+    } finally {
+      await independentMongoose.disconnect();
+    }
+  });
+
+  it('fails closed on standalone MongoDB without changing the last-admin role', async () => {
+    const standaloneServer = await MongoMemoryServer.create();
+    const standaloneMongoose = new mongoose.Mongoose();
+    try {
+      await standaloneMongoose.connect(standaloneServer.getUri());
+      createModels(standaloneMongoose as typeof mongoose);
+      const standaloneRole = standaloneMongoose.models.Role;
+      const standaloneUser = standaloneMongoose.models.User as mongoose.Model<IUser>;
+      const standaloneMethods = createRoleMethods(standaloneMongoose as typeof mongoose);
+      await standaloneRole.create([
+        { name: SystemRoles.ADMIN, permissions: {} },
+        { name: 'admin-lite', permissions: {} },
+      ]);
+      const admin = await standaloneUser.create({
+        name: 'Standalone Admin',
+        email: 'standalone-admin@test.com',
+        role: SystemRoles.ADMIN,
+        username: 'standalone-admin',
+      });
+
+      await expect(
+        standaloneMethods.updateUsersRoleByIds([admin._id.toString()], 'admin-lite', {
+          expectedCurrentRole: SystemRoles.ADMIN,
+          minimumRemainingInRole: 1,
+        }),
+      ).rejects.toMatchObject({ code: 'ROLE_SAFETY_UNAVAILABLE', mutationMayHaveCommitted: false });
+      expect((await standaloneUser.findById(admin._id).lean())?.role).toBe(SystemRoles.ADMIN);
+    } finally {
+      await standaloneMongoose.disconnect();
+      await standaloneServer.stop();
+    }
+  });
+
+  it('reports an uncertain protected reassignment when auth-cache invalidation fails after commit', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    await Role.create({ name: SystemRoles.ADMIN, permissions: {} });
+    const admins = await User.create([
+      { name: 'Alice', email: 'alice@test.com', role: SystemRoles.ADMIN, username: 'alice' },
+      { name: 'Bob', email: 'bob@test.com', role: SystemRoles.ADMIN, username: 'bob' },
+    ]);
+    mockCache.get.mockResolvedValue(undefined);
+    mockCache.delete.mockRejectedValueOnce(new Error('auth cache unavailable'));
+
+    await expect(
+      updateUsersRoleByIds([admins[0]!._id.toString()], 'admin-lite', {
+        expectedCurrentRole: SystemRoles.ADMIN,
+        minimumRemainingInRole: 1,
+      }),
+    ).rejects.toMatchObject({
+      code: 'ROLE_SAFETY_STATE_UNCERTAIN',
+      mutationMayHaveCommitted: true,
+    });
+
+    expect((await User.findById(admins[0]!._id).lean())?.role).toBe('admin-lite');
+    expect(await User.countDocuments({ role: SystemRoles.ADMIN })).toBe(1);
+  });
+
+  it('serializes user assignment with deletion of the target role', async () => {
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: SystemRoles.USER,
+      username: 'alice',
+    });
+
+    const assignment = updateUsersRoleByIds([user._id.toString()], 'admin-lite');
+    const deletion = deleteRoleByName('admin-lite');
+    const [assignmentResult, deletionResult] = await Promise.allSettled([assignment, deletion]);
+
+    expect(deletionResult.status).toBe('fulfilled');
+    expect(await Role.exists({ name: 'admin-lite' })).toBeNull();
+    expect((await User.findById(user._id).lean())?.role).toBe(SystemRoles.USER);
+    if (assignmentResult.status === 'rejected') {
+      expect(assignmentResult.reason).toBeInstanceOf(RoleConflictError);
+    }
+  });
+
   it('invalidates cached auth user documents for explicitly reassigned users', async () => {
     process.env.AUTH_USER_CACHE_MODE = 'on';
     const [alice, bob] = await User.create([
@@ -1469,6 +2560,33 @@ describe('updateUsersRoleByIds', () => {
     expect(mockCache.delete).toHaveBeenCalledWith(
       `${AUTH_USER_DOC_BY_ID_PREFIX}:${bob._id.toString()}`,
     );
+    expectGenerationAdvancedBeforeIndexRead(alice._id.toString());
+    expectGenerationAdvancedBeforeIndexRead(bob._id.toString());
+  });
+
+  it('fails closed before reverse-index cleanup when auth-cache generation cannot advance', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id.toString()}`;
+    mockCache.set.mockImplementation(async (key: string) =>
+      key === AUTH_USER_DOC_CACHE_GENERATION_KEY ? false : true,
+    );
+
+    await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject({
+      code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+      failedUserIds: [user._id.toString()],
+      userDocumentMutationCommitted: true,
+    });
+    expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+    expect(mockCache.get).not.toHaveBeenCalledWith(indexKey);
+    expect(mockCache.delete).toHaveBeenCalledWith(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+    expect(mockCache.delete).not.toHaveBeenCalledWith(indexKey);
+    expect(process.env.AUTH_USER_CACHE_MODE).toBe('off');
   });
 
   it('fails explicitly when the auth user document cache is unavailable after reassignment', async () => {
@@ -1479,7 +2597,9 @@ describe('updateUsersRoleByIds', () => {
       role: 'editor',
       username: 'alice',
     });
-    mockGetCache.mockReturnValueOnce(undefined);
+    mockGetCache.mockImplementation((key: string) =>
+      key === CacheKeys.AUTH_USER_DOC ? undefined : mockCache,
+    );
 
     await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject({
       code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
@@ -1491,9 +2611,50 @@ describe('updateUsersRoleByIds', () => {
     expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
   });
 
+  it('invalidates auth user documents when a role write commits but its result is lost', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const user = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id.toString()}`;
+    mockCache.get.mockImplementation(async (key: string) =>
+      key === indexKey ? ['auth-cache-alice'] : undefined,
+    );
+    const originalStartSession = mongoose.startSession.bind(mongoose);
+    const startSession = jest
+      .spyOn(mongoose, 'startSession')
+      .mockImplementation(async (...args: Parameters<typeof mongoose.startSession>) => {
+        const session = await originalStartSession(...args);
+        const originalWithTransaction = session.withTransaction.bind(session);
+        jest.spyOn(session, 'withTransaction').mockImplementation(async (callback, options) => {
+          await originalWithTransaction(callback, options);
+          throw new Error('transaction response timed out after commit');
+        });
+        return session;
+      });
+
+    try {
+      await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject(
+        {
+          code: 'ROLE_SAFETY_STATE_UNCERTAIN',
+          mutationMayHaveCommitted: true,
+        },
+      );
+    } finally {
+      startSession.mockRestore();
+    }
+    expect(mockCache.delete).toHaveBeenCalledWith(indexKey);
+    expect(mockCache.delete).toHaveBeenCalledWith('auth-cache-alice');
+    expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+  });
+
   it.each([
-    ['get', { get: undefined, delete: mockCache.delete }],
-    ['delete', { get: mockCache.get, delete: undefined }],
+    ['get', { get: undefined, delete: mockCache.delete, set: mockCache.set }],
+    ['delete', { get: mockCache.get, delete: undefined, set: mockCache.set }],
+    ['set', { get: mockCache.get, delete: mockCache.delete, set: undefined }],
   ])(
     'fails explicitly when the auth cache %s operation is unavailable',
     async (_operation, cache) => {
@@ -1504,7 +2665,9 @@ describe('updateUsersRoleByIds', () => {
         role: 'editor',
         username: 'alice',
       });
-      mockGetCache.mockReturnValueOnce(cache);
+      mockGetCache.mockImplementation((key: string) =>
+        key === CacheKeys.AUTH_USER_DOC ? cache : mockCache,
+      );
 
       await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject(
         {
@@ -1512,6 +2675,10 @@ describe('updateUsersRoleByIds', () => {
           userDocumentMutationCommitted: true,
         },
       );
+      expect(process.env.AUTH_USER_CACHE_MODE).toBe('off');
+      if (_operation !== 'delete') {
+        expect(mockCache.delete).toHaveBeenCalledWith(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+      }
       expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
     },
   );
@@ -1525,9 +2692,18 @@ describe('updateUsersRoleByIds', () => {
       username: 'alice',
     });
     const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${user._id.toString()}`;
-    mockCache.get.mockImplementation(async (key: string) =>
-      key === indexKey ? ['auth-cache-alice'] : undefined,
-    );
+    let cacheGeneration = 'before-role-update';
+    mockCache.get.mockImplementation(async (key: string) => {
+      if (key === indexKey) return ['auth-cache-alice'];
+      if (key === AUTH_USER_DOC_CACHE_GENERATION_KEY) return cacheGeneration;
+      return undefined;
+    });
+    mockCache.set.mockImplementation(async (key: string, value: unknown) => {
+      if (key === AUTH_USER_DOC_CACHE_GENERATION_KEY) {
+        cacheGeneration = value as string;
+      }
+      return true;
+    });
     mockCache.delete.mockRejectedValueOnce(new Error('cache backend unavailable'));
 
     await expect(updateUsersRoleByIds([user._id.toString()], 'admin-lite')).rejects.toMatchObject({
@@ -1536,6 +2712,13 @@ describe('updateUsersRoleByIds', () => {
       userDocumentMutationCommitted: true,
     });
     expect((await User.findById(user._id).lean())?.role).toBe('admin-lite');
+    expect(mockCache.set).toHaveBeenCalledWith(
+      AUTH_USER_DOC_CACHE_GENERATION_KEY,
+      expect.any(String),
+    );
+    expect(cacheGeneration).not.toBe('before-role-update');
+    expect(mockCache.delete).not.toHaveBeenCalledWith(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+    expect(process.env.AUTH_USER_CACHE_MODE).toBe('on');
   });
 
   it('fails explicitly when a cache entry remains after deletion reports false', async () => {

@@ -155,6 +155,7 @@ const {
   acceptTerms,
   deleteUserById,
   deleteMessages,
+  getUserById,
   beginAgentTriggerUserDeletion,
   cancelAgentTriggerUserDeletion,
 } = require('~/models');
@@ -353,6 +354,146 @@ describe('deleteUserController', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockQuiesceUserSchedules.mockResolvedValue(true);
+  });
+
+  it.each([
+    { label: 'authenticated role', requestRole: 'ADMIN', persistedRole: 'USER' },
+    { label: 'persisted role', requestRole: 'USER', persistedRole: 'ADMIN' },
+  ])(
+    'refuses ADMIN self-deletion before cleanup using $label',
+    async ({ requestRole, persistedRole }) => {
+      const userId = new mongoose.Types.ObjectId();
+      getUserById.mockResolvedValueOnce({ role: persistedRole, twoFactorEnabled: false });
+      const req = {
+        user: {
+          id: userId.toString(),
+          _id: userId,
+          role: requestRole,
+          email: 'admin@test.com',
+        },
+      };
+
+      await deleteUserController(req, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(503);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        code: 'ADMIN_USER_DELETE_BLOCKED',
+        message:
+          'Administrator self-deletion is disabled because this MongoDB deployment cannot guarantee role safety.',
+      });
+      expect(beginAgentTriggerUserDeletion).not.toHaveBeenCalled();
+      expect(mockQuiesceUserSchedules).not.toHaveBeenCalled();
+      expect(deleteMessages).not.toHaveBeenCalled();
+      expect(deleteUserById).not.toHaveBeenCalled();
+    },
+  );
+
+  it('maps an atomic ADMIN fence refusal to 503 before any user cleanup', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const adminError = Object.assign(new Error('ADMIN deletion blocked'), {
+      code: 'ADMIN_USER_DELETE_BLOCKED',
+      mutationMayHaveCommitted: false,
+    });
+    beginAgentTriggerUserDeletion.mockRejectedValueOnce(adminError);
+
+    await deleteUserController(
+      {
+        user: {
+          id: userId.toString(),
+          _id: userId,
+          role: 'USER',
+          email: 'raced-admin@test.com',
+        },
+      },
+      mockRes,
+    );
+
+    expect(mockRes.status).toHaveBeenCalledWith(503);
+    expect(mockRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'ADMIN_USER_DELETE_BLOCKED' }),
+    );
+    expect(deleteMessages).not.toHaveBeenCalled();
+    expect(deleteUserById).not.toHaveBeenCalled();
+    expect(cancelAgentTriggerUserDeletion).not.toHaveBeenCalled();
+    expect(mockCancelAgentTriggerUserPurge).not.toHaveBeenCalled();
+  });
+
+  it('reports a late ADMIN role change without claiming cleanup was untouched', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const adminError = Object.assign(new Error('ADMIN deletion blocked'), {
+      code: 'ADMIN_USER_DELETE_BLOCKED',
+      mutationMayHaveCommitted: false,
+    });
+    deleteUserById.mockRejectedValueOnce(adminError);
+
+    await deleteUserController(
+      {
+        user: {
+          id: userId.toString(),
+          _id: userId,
+          role: 'USER',
+          email: 'role-changed@test.com',
+        },
+      },
+      mockRes,
+    );
+
+    expect(deleteMessages).toHaveBeenCalledWith({ user: userId.toString() });
+    expect(mockRes.status).toHaveBeenCalledWith(503);
+    expect(mockRes.json).toHaveBeenCalledWith({
+      code: 'ADMIN_ROLE_CHANGED_DURING_DELETE',
+      message:
+        'The account was retained after its role changed to ADMIN; some personal data may already have been removed.',
+    });
+    expect(mockRestoreUserSchedules).toHaveBeenCalled();
+    expect(cancelAgentTriggerUserDeletion).toHaveBeenCalled();
+  });
+
+  it('preserves fences and does not restore schedules after an uncertain user delete', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const uncertainError = Object.assign(new Error('delete result unknown'), {
+      code: 'USER_DELETE_STATE_UNCERTAIN',
+      mutationMayHaveCommitted: true,
+    });
+    deleteUserById.mockRejectedValueOnce(uncertainError);
+
+    await deleteUserController(
+      { user: { id: userId.toString(), _id: userId, email: 'uncertain@test.com' } },
+      mockRes,
+    );
+
+    expect(mockRes.status).toHaveBeenCalledWith(503);
+    expect(mockRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'USER_DELETE_STATE_UNCERTAIN' }),
+    );
+    expect(mockRestoreUserSchedules).not.toHaveBeenCalled();
+    expect(cancelAgentTriggerUserDeletion).not.toHaveBeenCalled();
+    expect(mockCancelAgentTriggerUserPurge).not.toHaveBeenCalled();
+    expect(mockPurgeAgentTriggerDeliveriesForUser).not.toHaveBeenCalled();
+  });
+
+  it('preserves fences when the committed deletion cannot invalidate auth cache', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const cacheError = Object.assign(new Error('auth cache unavailable'), {
+      code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED',
+      userDocumentMutationCommitted: true,
+      userDocumentMutationMayHaveCommitted: true,
+    });
+    deleteUserById.mockRejectedValueOnce(cacheError);
+
+    await deleteUserController(
+      { user: { id: userId.toString(), _id: userId, email: 'cache-failure@test.com' } },
+      mockRes,
+    );
+
+    expect(mockRes.status).toHaveBeenCalledWith(503);
+    expect(mockRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED' }),
+    );
+    expect(mockRestoreUserSchedules).not.toHaveBeenCalled();
+    expect(cancelAgentTriggerUserDeletion).not.toHaveBeenCalled();
+    expect(mockCancelAgentTriggerUserPurge).not.toHaveBeenCalled();
+    expect(mockPurgeAgentTriggerDeliveriesForUser).not.toHaveBeenCalled();
   });
 
   it('should return 200 on successful deletion', async () => {

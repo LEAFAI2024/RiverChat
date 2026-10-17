@@ -1,10 +1,11 @@
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
-import { CacheKeys } from 'librechat-data-provider';
+import { AUTH_USER_DOC_CACHE_GENERATION_KEY, CacheKeys } from 'librechat-data-provider';
 import {
   AUTH_USER_DOC_CACHE_TTL_MS,
   buildAuthUserDocCacheKey,
   buildAuthUserDocReverseIndexKey,
+  captureAuthUserDocCacheGeneration,
   getAuthUserDocCacheMode,
   getCachedAuthUserDoc,
   invalidateCachedAuthUserDoc,
@@ -43,8 +44,10 @@ function restoreEnv() {
 
 function makeStore() {
   const values = new Map<string, unknown>();
+  values.set(AUTH_USER_DOC_CACHE_GENERATION_KEY, 'generation-0');
   return {
     values,
+    throwOnErrors: false,
     get: async <T = unknown>(key: string) => values.get(key) as T | undefined,
     set: jest.fn(async (key: string, value: unknown, _ttl?: number) => {
       values.set(key, value);
@@ -136,7 +139,7 @@ describe('auth user document cache helpers', () => {
       scope: 'org-b',
     });
 
-    expect(key).toMatch(/^auth-user-doc:v2:/);
+    expect(key).toMatch(/^auth-user-doc:v3:/);
     expect(key).toBe(equivalent);
     expect(key).not.toBe(otherTenant);
     expect(key).not.toBe(caseVariantTenant);
@@ -146,23 +149,33 @@ describe('auth user document cache helpers', () => {
     expect(buildAuthUserDocCacheKey({ strategy: 'openid-jwt' })).toBeUndefined();
   });
 
+  it('exports the exact shared generation key through the data-provider package', () => {
+    expect(AUTH_USER_DOC_CACHE_GENERATION_KEY).toBe('auth-user-doc-byid:__generation__');
+  });
+
   it('sanitizes sensitive fields and remembers cache keys by user id', async () => {
     const store = makeStore();
-    const cacheKey = 'auth-user-doc:v2:key';
+    const cacheKey = 'auth-user-doc:v3:key';
     const userId = new Types.ObjectId();
+    const generation = await captureAuthUserDocCacheGeneration(store);
 
-    await setCachedAuthUserDoc(store, cacheKey, {
-      _id: userId,
-      id: userId.toString(),
-      email: 'user@example.com',
-      provider: 'openid',
-      password: 'secret',
-      refreshToken: [{ refreshToken: 'secret' }],
-      federatedTokens: { access_token: 'secret' },
-      openidTokens: { access_token: 'secret' },
-      totpSecret: 'secret',
-      backupCodes: [{ codeHash: 'secret', used: false }],
-    });
+    await setCachedAuthUserDoc(
+      store,
+      cacheKey,
+      {
+        _id: userId,
+        id: userId.toString(),
+        email: 'user@example.com',
+        provider: 'openid',
+        password: 'secret',
+        refreshToken: [{ refreshToken: 'secret' }],
+        federatedTokens: { access_token: 'secret' },
+        openidTokens: { access_token: 'secret' },
+        totpSecret: 'secret',
+        backupCodes: [{ codeHash: 'secret', used: false }],
+      },
+      generation,
+    );
 
     const cached = store.values.get(cacheKey) as { user: Record<string, unknown> };
     expect(cached.user).toMatchObject({
@@ -179,7 +192,11 @@ describe('auth user document cache helpers', () => {
 
     expect(store.set).toHaveBeenCalledWith(
       cacheKey,
-      expect.objectContaining({ version: 2, user: expect.any(Object) }),
+      expect.objectContaining({
+        version: 3,
+        generation: 'generation-0',
+        user: expect.any(Object),
+      }),
       AUTH_USER_DOC_CACHE_TTL_MS,
     );
     expect(store.values.get(buildAuthUserDocReverseIndexKey(userId.toString()))).toEqual([
@@ -197,19 +214,30 @@ describe('auth user document cache helpers', () => {
     const objectId = new Types.ObjectId();
     const userId = objectId.toString();
     const indexKey = buildAuthUserDocReverseIndexKey(userId);
+    const generation = await captureAuthUserDocCacheGeneration(store);
     store.values.set(
       indexKey,
       Array.from({ length: 20 }, (_value, index) => `existing-key-${index}`),
     );
 
-    await setCachedAuthUserDoc(store, 'existing-key-10', {
-      _id: objectId,
-      email: 'user@example.com',
-    });
-    await setCachedAuthUserDoc(store, 'new-key', {
-      _id: objectId,
-      email: 'user@example.com',
-    });
+    await setCachedAuthUserDoc(
+      store,
+      'existing-key-10',
+      {
+        _id: objectId,
+        email: 'user@example.com',
+      },
+      generation,
+    );
+    await setCachedAuthUserDoc(
+      store,
+      'new-key',
+      {
+        _id: objectId,
+        email: 'user@example.com',
+      },
+      generation,
+    );
 
     const indexed = store.values.get(indexKey);
     expect(indexed).toHaveLength(20);
@@ -220,11 +248,139 @@ describe('auth user document cache helpers', () => {
 
   it('returns cached user documents only for the current cache version', async () => {
     const store = makeStore();
-    store.values.set('current', { version: 2, cachedAt: Date.now(), user: { id: 'user-1' } });
-    store.values.set('stale', { version: 1, cachedAt: Date.now(), user: { id: 'user-2' } });
+    store.values.set('current', {
+      version: 3,
+      generation: 'generation-0',
+      cachedAt: Date.now(),
+      user: { id: 'user-1' },
+    });
+    store.values.set('stale', {
+      version: 2,
+      generation: 'generation-0',
+      cachedAt: Date.now(),
+      user: { id: 'user-2' },
+    });
 
-    await expect(getCachedAuthUserDoc(store, 'current')).resolves.toEqual({ id: 'user-1' });
-    await expect(getCachedAuthUserDoc(store, 'stale')).resolves.toBeUndefined();
+    await expect(getCachedAuthUserDoc(store, 'current', 'generation-0')).resolves.toEqual({
+      id: 'user-1',
+    });
+    await expect(getCachedAuthUserDoc(store, 'stale', 'generation-0')).resolves.toBeUndefined();
+  });
+
+  it('rejects a hit when the generation changes while the cached document is being read', async () => {
+    const store = makeStore();
+    store.values.set('cached-user', {
+      version: 3,
+      generation: 'generation-0',
+      cachedAt: Date.now(),
+      user: { id: 'user-1', role: 'USER' },
+    });
+    let releaseRead!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      store.get = async <T = unknown>(key: string) => {
+        if (key === 'cached-user') {
+          resolve();
+          await new Promise<void>((resume) => {
+            releaseRead = resume;
+          });
+        }
+        return store.values.get(key) as T | undefined;
+      };
+    });
+
+    const cachedRead = getCachedAuthUserDoc(store, 'cached-user', 'generation-0');
+    await readStarted;
+    await invalidateCachedAuthUserDoc(store, {});
+    releaseRead();
+
+    await expect(cachedRead).resolves.toBeUndefined();
+  });
+
+  it('does not write a lookup result after its captured generation was invalidated', async () => {
+    const store = makeStore();
+    const generation = await captureAuthUserDocCacheGeneration(store);
+    await invalidateCachedAuthUserDoc(store, { userId: 'user-1' });
+
+    await setCachedAuthUserDoc(store, 'stale-lookup', { role: 'USER' }, generation);
+
+    expect(store.set).not.toHaveBeenCalledWith(
+      'stale-lookup',
+      expect.anything(),
+      expect.anything(),
+    );
+  });
+
+  it('rejects a stale write that crosses invalidation after its final generation check', async () => {
+    const store = makeStore();
+    const generation = await captureAuthUserDocCacheGeneration(store);
+    const userId = new Types.ObjectId();
+    let releaseWrite!: () => void;
+    let signalWriteStarted!: () => void;
+    const writeStarted = new Promise<void>((resolve) => {
+      signalWriteStarted = resolve;
+    });
+    const releasePendingWrite = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    const originalSet = store.set.getMockImplementation()!;
+    store.set.mockImplementation(async (key, value, ttl) => {
+      if (key === 'stale-write') {
+        signalWriteStarted();
+        await releasePendingWrite;
+      }
+      return originalSet(key, value, ttl);
+    });
+
+    const staleWrite = setCachedAuthUserDoc(
+      store,
+      'stale-write',
+      { _id: userId, role: 'USER' },
+      generation,
+    );
+    await writeStarted;
+    await invalidateCachedAuthUserDoc(store, {
+      userId: userId.toString(),
+      cacheKey: 'stale-write',
+    });
+    releaseWrite();
+    await staleWrite;
+
+    expect(store.values.get('stale-write')).toMatchObject({ generation: 'generation-0' });
+    const currentGeneration = await captureAuthUserDocCacheGeneration(store);
+    expect(currentGeneration).not.toBe(generation);
+    await expect(
+      getCachedAuthUserDoc(store, 'stale-write', currentGeneration),
+    ).resolves.toBeUndefined();
+  });
+
+  it('falls back to the database when the generation cannot be confirmed', async () => {
+    const store = makeStore();
+    store.get = async <T = unknown>(key: string): Promise<T | undefined> => {
+      if (key === AUTH_USER_DOC_CACHE_GENERATION_KEY) {
+        throw new Error('redis unavailable');
+      }
+      return undefined;
+    };
+
+    await expect(captureAuthUserDocCacheGeneration(store)).resolves.toBeUndefined();
+    await expect(getCachedAuthUserDoc(store, 'cached-user', undefined)).resolves.toBeUndefined();
+    await setCachedAuthUserDoc(store, 'uncertain-generation', {}, undefined);
+    expect(store.set).not.toHaveBeenCalled();
+  });
+
+  it('does not treat a missing generation key as an initialized cache generation', async () => {
+    const store = makeStore();
+    store.values.delete(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+
+    await expect(captureAuthUserDocCacheGeneration(store)).resolves.toBeUndefined();
+    await expect(getCachedAuthUserDoc(store, 'cached-user', undefined)).resolves.toBeUndefined();
+    await setCachedAuthUserDoc(store, 'uncertain-generation', {}, undefined);
+
+    expect(store.set).not.toHaveBeenCalledWith(
+      'uncertain-generation',
+      expect.anything(),
+      expect.anything(),
+    );
   });
 
   it('invalidates explicit and reverse-indexed cache keys', async () => {
@@ -233,14 +389,61 @@ describe('auth user document cache helpers', () => {
 
     await invalidateCachedAuthUserDoc(store, { userId: 'user-1', cacheKey: 'key-c' });
 
+    expect(store.set).toHaveBeenCalledWith(AUTH_USER_DOC_CACHE_GENERATION_KEY, expect.any(String));
     expect(store.delete).toHaveBeenCalledWith(buildAuthUserDocReverseIndexKey('user-1'));
     expect(store.delete).toHaveBeenCalledWith('key-a');
     expect(store.delete).toHaveBeenCalledWith('key-b');
     expect(store.delete).toHaveBeenCalledWith('key-c');
   });
 
+  it('disables auth caching and removes the shared generation when invalidation fails', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const store = makeStore();
+    store.set.mockResolvedValue(false);
+
+    await invalidateCachedAuthUserDoc(store, { userId: 'user-1' });
+
+    expect(store.delete).toHaveBeenCalledWith(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+    expect(process.env.AUTH_USER_CACHE_MODE).toBe('off');
+    await expect(captureAuthUserDocCacheGeneration(store)).resolves.toBeUndefined();
+    await expect(getCachedAuthUserDoc(store, 'cached-user', undefined)).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[authUserDocCache] Cache invalidation failed; auth cache disabled',
+      {
+        error: 'Auth user document cache generation could not be advanced.',
+        disableError: undefined,
+      },
+    );
+  });
+
+  it('keeps the advanced generation when reverse-index cleanup fails', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    const store = makeStore();
+    const indexKey = buildAuthUserDocReverseIndexKey('user-1');
+    store.values.set(indexKey, ['cached-user']);
+    store.get = async <T = unknown>(key: string) => {
+      if (key === indexKey) {
+        throw new Error('reverse index unavailable');
+      }
+      return store.values.get(key) as T | undefined;
+    };
+    const originalGeneration = store.values.get(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+
+    await invalidateCachedAuthUserDoc(store, { userId: 'user-1' });
+
+    const currentGeneration = store.values.get(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+    expect(currentGeneration).not.toBe(originalGeneration);
+    expect(store.delete).not.toHaveBeenCalledWith(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+    expect(process.env.AUTH_USER_CACHE_MODE).toBe('on');
+    expect(currentGeneration).toEqual(expect.any(String));
+    await expect(
+      getCachedAuthUserDoc(store, 'cached-user', 'generation-0'),
+    ).resolves.toBeUndefined();
+  });
+
   it('logs cache failures without throwing', async () => {
     const store = {
+      throwOnErrors: false,
       get: async <T = unknown>(): Promise<T | undefined> => {
         throw new Error('redis unavailable');
       },
@@ -248,10 +451,10 @@ describe('auth user document cache helpers', () => {
       delete: jest.fn(),
     };
 
-    await expect(getCachedAuthUserDoc(store, 'key')).resolves.toBeUndefined();
+    await expect(captureAuthUserDocCacheGeneration(store)).resolves.toBeUndefined();
 
     expect(logger.warn).toHaveBeenCalledWith(
-      '[authUserDocCache] Cache read failed; falling back to user lookup',
+      '[authUserDocCache] Cache generation unavailable; falling back to user lookup',
       { error: 'redis unavailable' },
     );
   });

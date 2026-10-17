@@ -225,6 +225,7 @@ function makeDeps(appConfig: AppConfig = makeConfig()) {
   return {
     findUser: makeFindUser(makeUser()),
     updateUser: jest.fn(),
+    updateUsersRoleByIds: jest.fn().mockResolvedValue(undefined),
     getRolesByNames: jest.fn(async (roleNames: string[]) =>
       roleNames.map((roleName) => ({ name: roleName })),
     ),
@@ -1502,6 +1503,7 @@ describe('createRemoteAgentAuth', () => {
           openidIssuer: BASE_ISSUER,
         }),
       );
+      expect(mockUpdateUser.mock.calls[0]?.[1]).not.toHaveProperty('role');
       expect(mockNext).toHaveBeenCalled();
     });
 
@@ -1592,7 +1594,10 @@ describe('createRemoteAgentAuth', () => {
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
 
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'STANDARD-USER' });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith(['uid123'], 'STANDARD-USER', {
+        expectedCurrentRole: 'user',
+      });
+      expect(deps.updateUser).not.toHaveBeenCalled();
       expect(req.user).toMatchObject({ role: 'STANDARD-USER' });
       expect(mockNext).toHaveBeenCalled();
     });
@@ -1609,7 +1614,10 @@ describe('createRemoteAgentAuth', () => {
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
 
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'USER' });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith(['uid123'], 'USER', {
+        expectedCurrentRole: 'user',
+      });
+      expect(deps.updateUser).not.toHaveBeenCalled();
       expect(req.user).toMatchObject({ role: 'USER' });
     });
 
@@ -1625,7 +1633,10 @@ describe('createRemoteAgentAuth', () => {
       const req = makeReq({ authorization: `Bearer ${FAKE_TOKEN}` });
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
 
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'USER' });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith(['uid123'], 'USER', {
+        expectedCurrentRole: 'user',
+      });
+      expect(deps.updateUser).not.toHaveBeenCalled();
       expect(req.user).toMatchObject({ role: 'USER' });
     });
 
@@ -1644,6 +1655,7 @@ describe('createRemoteAgentAuth', () => {
 
       expect(deps.getRolesByNames).not.toHaveBeenCalled();
       expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
       expect(req.user).toMatchObject({ role: SystemRoles.ADMIN });
     });
 
@@ -1657,6 +1669,7 @@ describe('createRemoteAgentAuth', () => {
 
       expect(deps.getRolesByNames).not.toHaveBeenCalled();
       expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
       expect(req.user).toMatchObject({ role: 'user' });
     });
 
@@ -1673,6 +1686,7 @@ describe('createRemoteAgentAuth', () => {
       await createRemoteAgentAuth(asDeps(deps))(req as Request, makeRes().res, mockNext);
 
       expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
       expect(req.user).toMatchObject({ role: 'user' });
     });
 
@@ -1695,7 +1709,9 @@ describe('createRemoteAgentAuth', () => {
         ['STANDARD-USER', 'BASIC-USER', 'USER'],
         'name',
       );
-      expect(deps.updateUser).toHaveBeenCalledWith('uid123', { role: 'BASIC-USER' });
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith(['uid123'], 'BASIC-USER', {
+        expectedCurrentRole: 'user',
+      });
       expect(req.user).toMatchObject({ tenantId: 'tenant-role-sync', role: 'BASIC-USER' });
     });
 
@@ -1722,7 +1738,48 @@ describe('createRemoteAgentAuth', () => {
       expect(status).toHaveBeenCalledWith(401);
       expect(json).toHaveBeenCalledWith({ error: 'Unauthorized' });
       expect(deps.updateUser).not.toHaveBeenCalled();
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
       expect(req.user).toBeUndefined();
+      expect(mockNext).not.toHaveBeenCalled();
+    });
+
+    it('fails closed when the protected role update rejects a stale assignment', async () => {
+      enableApiRoleSync();
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+
+      const deps = makeDeps();
+      deps.updateUsersRoleByIds.mockRejectedValueOnce(new Error('role conflict'));
+      const { res, status, json } = makeRes();
+      await createRemoteAgentAuth(asDeps(deps))(
+        makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,
+        res,
+        mockNext,
+      );
+
+      expect(deps.updateUsersRoleByIds).toHaveBeenCalledWith(['uid123'], 'STANDARD-USER', {
+        expectedCurrentRole: 'user',
+      });
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith({ error: 'Internal server error' });
+      expect(mockNext).not.toHaveBeenCalled();
+    });
+
+    it('does not sync a role when the persisted current role is unavailable', async () => {
+      enableApiRoleSync();
+      setupOidcMocks({ sub: 'sub123', email: 'agent@test.com', roles: ['STANDARD-USER'] });
+
+      const deps = makeDeps();
+      deps.findUser = makeFindUser(makeUser({ role: undefined }));
+      const { res, status, json } = makeRes();
+      await createRemoteAgentAuth(asDeps(deps))(
+        makeReq({ authorization: `Bearer ${FAKE_TOKEN}` }) as Request,
+        res,
+        mockNext,
+      );
+
+      expect(deps.updateUsersRoleByIds).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json).toHaveBeenCalledWith({ error: 'Internal server error' });
       expect(mockNext).not.toHaveBeenCalled();
     });
   });

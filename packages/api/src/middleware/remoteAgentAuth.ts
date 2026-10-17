@@ -26,6 +26,7 @@ export interface RemoteAgentAuthDeps {
   apiKeyMiddleware: RequestHandler;
   findUser: UserMethods['findUser'];
   getRolesByNames: RoleMethods['findRolesByNames'];
+  updateUsersRoleByIds: ProtectedRoleUpdater;
   updateUser: UserMethods['updateUser'];
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
 }
@@ -45,8 +46,18 @@ type CacheEntry<T> = {
   promise: Promise<T>;
 };
 type ScopeClaim = string | string[] | undefined;
+type ProtectedRoleUpdater = (
+  userIds: string[],
+  newRole: string,
+  options: { expectedCurrentRole: string },
+) => Promise<void>;
 type UserResolution =
-  | { status: 'resolved'; user: IUser; updateData: Partial<IUser> }
+  | {
+      status: 'resolved';
+      user: IUser;
+      updateData: Partial<IUser>;
+      expectedCurrentRole?: string;
+    }
   | { status: 'missing' }
   | { status: 'rejected'; error: string };
 
@@ -473,6 +484,8 @@ async function resolveUser(
   if (user == null) return { status: 'missing' };
 
   user.id = String(user._id);
+  const expectedCurrentRole =
+    typeof user.role === 'string' && user.role.length > 0 ? user.role : undefined;
 
   const updateData: Partial<IUser> = {};
 
@@ -484,14 +497,13 @@ async function resolveUser(
 
   if (!user.role) {
     user.role = SystemRoles.USER;
-    updateData.role = SystemRoles.USER;
   }
 
   user.federatedTokens = {
     access_token: token,
     ...(payload.exp != null ? { expires_at: payload.exp } : {}),
   };
-  return { status: 'resolved', user, updateData };
+  return { status: 'resolved', user, updateData, expectedCurrentRole };
 }
 
 async function selectOpenIdRoleForOpenIdSync(
@@ -575,6 +587,25 @@ async function updateResolvedUser(
   await update();
 }
 
+async function updateResolvedUserRole(
+  userResolution: Extract<UserResolution, { status: 'resolved' }>,
+  role: string,
+  updateUsersRoleByIds: RemoteAgentAuthDeps['updateUsersRoleByIds'],
+): Promise<void> {
+  const { user, expectedCurrentRole } = userResolution;
+  if (!expectedCurrentRole) {
+    throw new Error('Cannot safely synchronize OpenID role without the current persisted role');
+  }
+
+  const update = async () => updateUsersRoleByIds([user.id], role, { expectedCurrentRole });
+  if (user.tenantId && getTenantId() !== user.tenantId) {
+    await tenantStorage.run({ tenantId: user.tenantId }, async () => await update());
+    return;
+  }
+
+  await update();
+}
+
 /**
  * Factory for Remote Agent API auth middleware.
  *
@@ -600,6 +631,7 @@ export function createRemoteAgentAuth({
   apiKeyMiddleware,
   findUser,
   getRolesByNames,
+  updateUsersRoleByIds,
   updateUser,
   getAppConfig,
 }: RemoteAgentAuthDeps): RequestHandler {
@@ -713,7 +745,6 @@ export function createRemoteAgentAuth({
       const roleChanged = Boolean(selectedRole);
       if (selectedRole) {
         userResolution.user.role = selectedRole;
-        userResolution.updateData.role = selectedRole;
       }
 
       if (
@@ -730,6 +761,10 @@ export function createRemoteAgentAuth({
       }
 
       await updateResolvedUser(userResolution, updateUser);
+
+      if (selectedRole) {
+        await updateResolvedUserRole(userResolution, selectedRole, updateUsersRoleByIds);
+      }
 
       req.user = userResolution.user;
       return continueWithAuthenticatedTenantContext(req, res, next);

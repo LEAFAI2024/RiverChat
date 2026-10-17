@@ -4,20 +4,20 @@ services:
   api:
     image: ${RIVERCHAT_IMAGE:?Set an immutable paired application image}
     init: true
-    restart: "no"
+    restart: 'no'
     env_file:
       - ./private/api.env
     environment:
       HOST: 0.0.0.0
-      PORT: "33080"
+      PORT: '33080'
       NODE_ENV: production
       LIBRECHAT_SHUTDOWN_MODE: cooperative
       NODE_OPTIONS: --max-old-space-size=4096
-      LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS: "true"
-      LEAF_LOGIN_ENABLED: "true"
-      LEAF_WHATSAPP_CONNECTIONS_ENABLED: "true"
+      LIBRECHAT_REQUIRE_CONFIGURED_CREDENTIALS: 'true'
+      LEAF_LOGIN_ENABLED: 'true'
+      LEAF_WHATSAPP_CONNECTIONS_ENABLED: 'true'
       CONFIG_PATH: /app/librechat.yaml
-      MONGO_URI: mongodb://mongodb:27017/${RIVERCHAT_DATABASE:?Preserve the application database name}
+      MONGO_URI: mongodb://mongodb:27017/${RIVERCHAT_DATABASE:?Preserve the application database name}?replicaSet=rs0
       LEAF_DATABASE_URL: ${LEAF_DATABASE_URL:?Set the preserved LEAF database DSN using leaf-postgres}
       LEAF_PUBLIC_ORIGIN: ${RIVERCHAT_PUBLIC_ORIGIN:?Set the browser origin}
       DOMAIN_CLIENT: ${RIVERCHAT_PUBLIC_ORIGIN}
@@ -28,7 +28,7 @@ services:
       LEAF_WHATSAPP_STORE_ROOT: /app/data/whatsapp
       LEAF_WHATSAPP_UPLOAD_ROOT: /app/data/whatsapp-uploads
     ports:
-      - "127.0.0.1:33080:33080"
+      - '127.0.0.1:33080:33080'
     volumes:
       - type: bind
         source: ./private/librechat.yaml
@@ -67,7 +67,13 @@ services:
       leaf-postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:33080/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:33080/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 10s
       timeout: 5s
       retries: 12
@@ -76,9 +82,9 @@ services:
 
   web:
     image: nginx:1.28-alpine
-    restart: "no"
+    restart: 'no'
     ports:
-      - "127.0.0.1:33090:80"
+      - '127.0.0.1:33090:80'
     volumes:
       - type: bind
         source: ./nginx.conf
@@ -91,11 +97,11 @@ services:
 
   admin-panel:
     image: ${RIVERCHAT_ADMIN_IMAGE:?Set the paired admin image digest}
-    restart: "no"
+    restart: 'no'
     ports:
-      - "127.0.0.1:3050:3000"
+      - '127.0.0.1:3050:3000'
     environment:
-      PORT: "3000"
+      PORT: '3000'
       SESSION_SECRET: ${ADMIN_PANEL_SESSION_SECRET:?Preserve the administration session secret}
       API_SERVER_URL: http://api:33080
       VITE_API_BASE_URL: ${RIVERCHAT_PUBLIC_ORIGIN}
@@ -106,19 +112,45 @@ services:
 
   mongodb:
     image: mongo:8.0.20
-    restart: "no"
+    restart: 'no'
+    command: ['mongod', '--replSet', 'rs0', '--bind_ip_all']
     volumes:
       - mongo-data:/data/db
       - mongo-config:/data/configdb
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok === 1 ? 0 : 1)"]
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - |
+          const admin = db.getSiblingDB("admin");
+          let hello = admin.runCommand({ hello: 1 });
+          if (hello.ok !== 1) quit(1);
+          if (hello.setName && hello.setName !== "rs0") quit(1);
+          if (!hello.setName) {
+            const initialized = admin.runCommand({
+              replSetInitiate: {
+                _id: "rs0",
+                members: [{ _id: 0, host: "mongodb:27017" }]
+              }
+            });
+            if (initialized.ok !== 1) quit(1);
+          }
+          hello = admin.runCommand({ hello: 1 });
+          const canonicalMember = hello.setName === "rs0"
+            && hello.me === "mongodb:27017"
+            && Array.isArray(hello.hosts)
+            && hello.hosts.length === 1
+            && hello.hosts[0] === "mongodb:27017";
+          quit(hello.ok === 1 && canonicalMember && hello.isWritablePrimary === true ? 0 : 1);
       interval: 10s
       timeout: 5s
       retries: 12
 
   leaf-postgres:
     image: postgres:17-alpine
-    restart: "no"
+    restart: 'no'
     environment:
       POSTGRES_DB: ${RIVERCHAT_DATABASE}
       POSTGRES_USER: ${LEAF_POSTGRES_USER:?Preserve the existing database user}
@@ -126,7 +158,7 @@ services:
     volumes:
       - leaf-postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 10s
       timeout: 5s
       retries: 12

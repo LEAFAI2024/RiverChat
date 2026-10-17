@@ -39,6 +39,7 @@ jest.mock('@librechat/api', () => ({
   getOpenIdIssuer: jest.fn(() => 'https://issuer.example.com'),
   normalizeOpenIdIssuer: jest.requireActual('@librechat/api').normalizeOpenIdIssuer,
   buildAuthUserDocCacheKey: jest.fn(() => 'auth-user-doc-key'),
+  captureAuthUserDocCacheGeneration: jest.fn(),
   getAuthUserDocCacheMode: jest.fn(() => 'off'),
   getCachedAuthUserDoc: jest.fn(),
   getValidOpenIdReuseUserId: jest.fn(),
@@ -64,6 +65,7 @@ jest.mock('~/cache/getLogStores', () => mockGetLogStores);
 
 const {
   buildAuthUserDocCacheKey,
+  captureAuthUserDocCacheGeneration,
   findOpenIDUser,
   getAuthUserDocCacheMode,
   getCachedAuthUserDoc,
@@ -81,6 +83,7 @@ function resetAuthUserDocCacheMocks() {
   mockAuthUserDocCacheStore.delete.mockResolvedValue(undefined);
   mockGetLogStores.mockReturnValue(mockAuthUserDocCacheStore);
   buildAuthUserDocCacheKey.mockReturnValue('auth-user-doc-key');
+  captureAuthUserDocCacheGeneration.mockResolvedValue('generation-1');
   getAuthUserDocCacheMode.mockReturnValue('off');
   getCachedAuthUserDoc.mockResolvedValue(undefined);
   getValidOpenIdReuseUserId.mockReturnValue(null);
@@ -468,6 +471,7 @@ describe('openIdJwtStrategy – auth user document cache', () => {
 
     expect(findOpenIDUser).toHaveBeenCalled();
     expect(mockGetLogStores).not.toHaveBeenCalled();
+    expect(captureAuthUserDocCacheGeneration).not.toHaveBeenCalled();
     expect(getCachedAuthUserDoc).not.toHaveBeenCalled();
     expect(setCachedAuthUserDoc).not.toHaveBeenCalled();
   });
@@ -492,6 +496,12 @@ describe('openIdJwtStrategy – auth user document cache', () => {
       issuer: 'https://issuer.example.com',
       tenantId: 'tenant-a',
     });
+    expect(captureAuthUserDocCacheGeneration).toHaveBeenCalledWith(mockAuthUserDocCacheStore);
+    expect(getCachedAuthUserDoc).toHaveBeenCalledWith(
+      mockAuthUserDocCacheStore,
+      'auth-user-doc-key',
+      'generation-1',
+    );
     expect(findOpenIDUser).not.toHaveBeenCalled();
     expect(user).toMatchObject({
       id: 'cached-user',
@@ -540,6 +550,7 @@ describe('openIdJwtStrategy – auth user document cache', () => {
       mockAuthUserDocCacheStore,
       'auth-user-doc-key',
       expect.objectContaining({ id: 'user-abc' }),
+      'generation-1',
     );
     expect(invalidateCachedAuthUserDoc).not.toHaveBeenCalled();
   });
@@ -574,6 +585,7 @@ describe('openIdJwtStrategy – auth user document cache', () => {
       mockAuthUserDocCacheStore,
       'auth-user-doc-key',
       expect.objectContaining({ id: 'tenant-b-user', tenantId: 'tenant-b' }),
+      'generation-1',
     );
   });
 
@@ -626,7 +638,7 @@ describe('openIdJwtStrategy – auth user document cache', () => {
     expect(setCachedAuthUserDoc).not.toHaveBeenCalled();
   });
 
-  it('invalidates instead of populating when login mutates the user', async () => {
+  it('does not persist a derived USER role or invalidate cache when the stored role is absent', async () => {
     getAuthUserDocCacheMode.mockReturnValue('on');
     findOpenIDUser.mockResolvedValue({
       user: { ...baseUser, role: undefined },
@@ -636,12 +648,57 @@ describe('openIdJwtStrategy – auth user document cache', () => {
 
     await invokeVerify(req, payload);
 
-    expect(updateUser).toHaveBeenCalledWith('user-abc', { role: SystemRoles.USER });
-    expect(setCachedAuthUserDoc).not.toHaveBeenCalled();
-    expect(invalidateCachedAuthUserDoc).toHaveBeenCalledWith(mockAuthUserDocCacheStore, {
-      userId: 'user-abc',
-      cacheKey: 'auth-user-doc-key',
+    expect(updateUser).not.toHaveBeenCalled();
+    expect(setCachedAuthUserDoc).toHaveBeenCalledWith(
+      mockAuthUserDocCacheStore,
+      'auth-user-doc-key',
+      expect.objectContaining({ role: SystemRoles.USER }),
+      'generation-1',
+    );
+    expect(invalidateCachedAuthUserDoc).not.toHaveBeenCalled();
+  });
+
+  it('captures the cache generation before the database lookup and carries it to the write', async () => {
+    getAuthUserDocCacheMode.mockReturnValue('on');
+    let finishLookup;
+    let markLookupStarted;
+    const lookupStarted = new Promise((resolve) => {
+      markLookupStarted = resolve;
     });
+    const pendingLookup = new Promise((resolve) => {
+      finishLookup = resolve;
+    });
+    findOpenIDUser.mockImplementation(() => {
+      markLookupStarted();
+      return pendingLookup;
+    });
+
+    const verification = invokeVerify(req, payload);
+    await lookupStarted;
+    expect(captureAuthUserDocCacheGeneration.mock.invocationCallOrder[0]).toBeLessThan(
+      findOpenIDUser.mock.invocationCallOrder[0],
+    );
+
+    finishLookup({ user: { ...baseUser }, error: null, migration: false });
+    await verification;
+
+    expect(setCachedAuthUserDoc).toHaveBeenCalledWith(
+      mockAuthUserDocCacheStore,
+      'auth-user-doc-key',
+      expect.objectContaining({ id: 'user-abc' }),
+      'generation-1',
+    );
+  });
+
+  it('bypasses cache writes when the generation was not confirmed', async () => {
+    getAuthUserDocCacheMode.mockReturnValue('on');
+    captureAuthUserDocCacheGeneration.mockResolvedValue(undefined);
+    findOpenIDUser.mockResolvedValue({ user: { ...baseUser }, error: null, migration: false });
+
+    await invokeVerify(req, payload);
+
+    expect(findOpenIDUser).toHaveBeenCalled();
+    expect(setCachedAuthUserDoc).not.toHaveBeenCalled();
   });
 });
 
@@ -867,13 +924,27 @@ describe('openIdJwtStrategy – OPENID_EMAIL_CLAIM', () => {
     expect(findUser).toHaveBeenCalledTimes(2);
     expect(findUser.mock.calls[1][0]).toEqual({ email: 'legacy@corp.com' });
     expect(user).toBeTruthy();
-    expect(updateUser).toHaveBeenCalledWith(
-      'legacy-db-id',
-      expect.objectContaining({
-        provider: 'openid',
-        openidId: payloadNoEmail.sub,
-        openidIssuer: 'https://issuer.example.com',
-      }),
-    );
+    expect(updateUser).toHaveBeenCalledWith('legacy-db-id', {
+      provider: 'openid',
+      openidId: payloadNoEmail.sub,
+      openidIssuer: 'https://issuer.example.com',
+    });
+  });
+
+  it('fails authentication when required OpenID migration metadata cannot be persisted', async () => {
+    const payloadWithMigration = {
+      ...payload,
+      sub: 'migrated-subject',
+    };
+    findOpenIDUser.mockResolvedValue({
+      user: { _id: { toString: () => 'legacy-db-id' }, role: SystemRoles.USER },
+      error: null,
+      migration: true,
+    });
+    updateUser.mockRejectedValue(new Error('profile update unavailable'));
+
+    await expect(
+      invokeVerify({ headers: { authorization: 'Bearer tok' }, session: {} }, payloadWithMigration),
+    ).rejects.toThrow('profile update unavailable');
   });
 });

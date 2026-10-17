@@ -19,6 +19,7 @@ const requireRemoteAgentAuth = createRemoteAgentAuth({
   apiKeyMiddleware,
   findUser: db.findUser,
   getRolesByNames: db.findRolesByNames,
+  updateUsersRoleByIds: db.updateUsersRoleByIds,
   updateUser: db.updateUser,
   getAppConfig,
 });

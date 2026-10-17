@@ -1,4 +1,4 @@
-import type { Document, Types } from 'mongoose';
+import type { ClientSession, Document, Types } from 'mongoose';
 import type {
   AdminAuditLogEntry,
   AuditAction,
@@ -90,6 +90,8 @@ export interface RecordAuditEntryOptions {
    * default is fail-open so audit emission never blocks a privileged operation.
    */
   failClosed?: boolean;
+  /** Joins the caller's MongoDB transaction when audit and business data share a database. */
+  session?: ClientSession;
 }
 
 export interface AuditLogFilters {

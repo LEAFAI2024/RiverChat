@@ -1,7 +1,10 @@
 import mongoose, { FilterQuery } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import {
   AUTH_USER_DOC_BY_ID_PREFIX,
+  AUTH_USER_DOC_CACHE_GENERATION_KEY,
   CacheKeys,
+  SystemRoles,
   type RefillIntervalUnit,
   type StatefulCodeEnvironment,
 } from 'librechat-data-provider';
@@ -34,9 +37,15 @@ export class AuthUserDocCacheInvalidationError extends Error {
   readonly code = 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED';
   readonly userId: string;
   readonly userDocumentMutationCommitted: boolean;
+  readonly userDocumentMutationMayHaveCommitted: boolean;
   readonly invalidationCause: unknown;
 
-  constructor(userId: string, userDocumentMutationCommitted: boolean, cause: unknown) {
+  constructor(
+    userId: string,
+    userDocumentMutationCommitted: boolean,
+    cause: unknown,
+    userDocumentMutationMayHaveCommitted: boolean = userDocumentMutationCommitted,
+  ) {
     super(
       `Auth user document cache invalidation failed for user ${userId}; ` +
         `database mutation ${userDocumentMutationCommitted ? 'was committed' : 'was not confirmed'}.`,
@@ -44,7 +53,34 @@ export class AuthUserDocCacheInvalidationError extends Error {
     this.name = 'AuthUserDocCacheInvalidationError';
     this.userId = userId;
     this.userDocumentMutationCommitted = userDocumentMutationCommitted;
+    this.userDocumentMutationMayHaveCommitted = userDocumentMutationMayHaveCommitted;
     this.invalidationCause = cause;
+  }
+}
+
+/** ADMIN account deletion is disabled unless it can be safely coordinated. */
+export class AdminUserDeletionBlockedError extends Error {
+  readonly code = 'ADMIN_USER_DELETE_BLOCKED';
+  readonly mutationMayHaveCommitted = false;
+  readonly userId: string;
+
+  constructor(userId: string) {
+    super('ADMIN user deletion is disabled because this deployment cannot guarantee role safety.');
+    this.name = 'AdminUserDeletionBlockedError';
+    this.userId = userId;
+  }
+}
+
+/** The delete command failed after dispatch, so its commit outcome cannot be inferred. */
+export class UserDeletionStateUncertainError extends Error {
+  readonly code = 'USER_DELETE_STATE_UNCERTAIN';
+  readonly mutationMayHaveCommitted = true;
+  readonly userId: string;
+
+  constructor(userId: string, cause: unknown) {
+    super(`The deletion outcome for user ${userId} is uncertain.`, { cause });
+    this.name = 'UserDeletionStateUncertainError';
+    this.userId = userId;
   }
 }
 
@@ -307,12 +343,14 @@ export function createUserMethods(
   }
 
   /**
-   * Update a user with new data without overwriting existing properties.
+   * Auth strategies may pass full, stale user snapshots; role mutations belong to protected role methods.
    */
   async function updateUser(userId: string, updateData: Partial<IUser>): Promise<IUser | null> {
     const User = mongoose.models.User;
+    const safeUpdateData = { ...updateData };
+    delete safeUpdateData.role;
     const updateOperation = {
-      $set: updateData,
+      $set: safeUpdateData,
       $unset: { expiresAt: '' }, // Remove the expiresAt field to prevent TTL
     };
     const updated = await User.findByIdAndUpdate(userId, updateOperation, {
@@ -326,12 +364,15 @@ export function createUserMethods(
   async function invalidateAuthUserDocCache(
     userId: string,
     userDocumentMutationCommitted: boolean,
+    userDocumentMutationMayHaveCommitted = userDocumentMutationCommitted,
   ): Promise<void> {
     if (!isAuthUserDocCacheEnabled()) {
       return;
     }
+    let cache: CacheStore | undefined;
+    let generationAdvanced = false;
     try {
-      const cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
+      cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
       if (typeof cache?.get !== 'function' || typeof cache?.delete !== 'function') {
         throw new Error('Auth user document cache or its get/delete operations are unavailable.');
       }
@@ -345,18 +386,55 @@ export function createUserMethods(
       if (typeof cacheWithErrorPolicy.throwOnErrors === 'boolean') {
         cacheWithErrorPolicy.throwOnErrors = true;
       }
+      const authCache = cache as CacheStore;
+
+      const generationWritten = await authCache.set(
+        AUTH_USER_DOC_CACHE_GENERATION_KEY,
+        randomUUID(),
+      );
+      if (generationWritten !== true) {
+        throw new Error('Auth user document cache generation could not be advanced.');
+      }
+      generationAdvanced = true;
 
       const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
-      const cachedKeys = await cache.get(indexKey);
+      const cachedKeys = await authCache.get(indexKey);
       if (cachedKeys !== undefined && !isStringArray(cachedKeys)) {
         throw new Error('Auth user document cache reverse index has an invalid value.');
       }
       if (isStringArray(cachedKeys)) {
-        await Promise.all(cachedKeys.map((key) => deleteAuthUserDocCacheKey(cache, key)));
+        await Promise.all(cachedKeys.map((key) => deleteAuthUserDocCacheKey(authCache, key)));
       }
-      await deleteAuthUserDocCacheKey(cache, indexKey);
+      await deleteAuthUserDocCacheKey(authCache, indexKey);
     } catch (error) {
-      throw new AuthUserDocCacheInvalidationError(userId, userDocumentMutationCommitted, error);
+      let invalidationCause: unknown = error;
+      if (!generationAdvanced) {
+        process.env.AUTH_USER_CACHE_MODE = 'off';
+        try {
+          const failedCache = cache;
+          if (
+            !failedCache ||
+            typeof failedCache.delete !== 'function' ||
+            typeof failedCache.get !== 'function'
+          ) {
+            throw new Error(
+              'Auth user document cache cannot be disabled after invalidation failure.',
+            );
+          }
+          await deleteAuthUserDocCacheKey(failedCache, AUTH_USER_DOC_CACHE_GENERATION_KEY);
+        } catch (disableError) {
+          invalidationCause = Object.assign(
+            new Error('Auth cache invalidation and shared cache disable both failed.'),
+            { cause: error, disableError },
+          );
+        }
+      }
+      throw new AuthUserDocCacheInvalidationError(
+        userId,
+        userDocumentMutationCommitted,
+        invalidationCause,
+        userDocumentMutationMayHaveCommitted,
+      );
     }
   }
 
@@ -434,21 +512,36 @@ export function createUserMethods(
    * Delete a user by their unique ID.
    */
   async function deleteUserById(userId: string): Promise<UserDeleteResult> {
+    const User = mongoose.models.User;
+    let result: Awaited<ReturnType<typeof User.deleteOne>>;
     try {
-      const User = mongoose.models.User;
-      const result = await User.deleteOne({ _id: userId });
-      if (result.deletedCount === 0) {
-        return { deletedCount: 0, message: 'No user found with that ID.' };
-      }
-      await invalidateAuthUserDocCache(userId, true);
-      return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
+      // The role predicate is part of the delete command itself: a concurrent role
+      // promotion cannot turn this into an ADMIN deletion after a prior read.
+      result = await User.deleteOne({ _id: userId, role: { $ne: SystemRoles.ADMIN } });
     } catch (error: unknown) {
-      if (error instanceof AuthUserDocCacheInvalidationError) {
-        throw error;
+      try {
+        // A transport/server error can happen after Mongo committed the delete. Clear
+        // auth cache before surfacing uncertainty; preserve both facts if that fails.
+        await invalidateAuthUserDocCache(userId, false, true);
+      } catch (cacheError) {
+        if (cacheError instanceof AuthUserDocCacheInvalidationError) {
+          throw cacheError;
+        }
+        throw new UserDeletionStateUncertainError(userId, { error, cacheError });
       }
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      throw new Error('Error deleting user: ' + errorMessage);
+      throw new UserDeletionStateUncertainError(userId, error);
     }
+
+    if (result.deletedCount === 0) {
+      const adminStillExists = await User.exists({ _id: userId, role: SystemRoles.ADMIN });
+      if (adminStillExists) {
+        throw new AdminUserDeletionBlockedError(userId);
+      }
+      return { deletedCount: 0, message: 'No user found with that ID.' };
+    }
+
+    await invalidateAuthUserDocCache(userId, true);
+    return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
   }
 
   /** Establishes the durable admission fence used while account deletion drains triggers. */
@@ -461,14 +554,25 @@ export function createUserMethods(
     }
     const User = mongoose.models.User;
     const result = await User.updateOne(
-      { _id: userId, agentTriggerDeletionStartedAt: { $exists: false } },
+      {
+        _id: userId,
+        role: { $ne: SystemRoles.ADMIN },
+        agentTriggerDeletionStartedAt: { $exists: false },
+      },
       { $set: { agentTriggerDeletionStartedAt: startedAt } },
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId, true);
       return 'acquired';
     }
-    return (await User.exists({ _id: userId })) == null ? 'missing' : 'in_progress';
+    const currentUser = await User.findById(userId).select('role').lean<{ role?: string }>();
+    if (currentUser == null) {
+      return 'missing';
+    }
+    if (currentUser.role === SystemRoles.ADMIN) {
+      throw new AdminUserDeletionBlockedError(userId);
+    }
+    return 'in_progress';
   }
 
   /** Replaces an abandoned fence only for an operator-confirmed offline deployment.

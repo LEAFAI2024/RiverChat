@@ -21,7 +21,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   AGENT_TRIGGER_SCOPE: 'agent_trigger',
-  ...jest.requireActual('../../packages/api/src/leaf/login/guards'),
+  ...jest.requireActual('../../packages/api/dist/index.cjs'),
 }));
 
 jest.mock('~/models', () => ({
@@ -60,7 +60,6 @@ describe('jwtStrategy', () => {
   });
   beforeEach(() => {
     jest.clearAllMocks();
-    updateUser.mockResolvedValue({});
     jwtLogin();
   });
 
@@ -174,7 +173,7 @@ describe('jwtStrategy', () => {
     expect((await invokeVerify({ id: 'synthetic-leaf-user' })).user.provider).toBe('leaf');
   });
 
-  it('runs globally scoped authentication reads and writes in system context', async () => {
+  it('runs globally scoped reads in system context and applies USER only to the authenticated snapshot', async () => {
     getUserById.mockResolvedValue({
       _id: { toString: () => 'user-system' },
     });
@@ -182,12 +181,12 @@ describe('jwtStrategy', () => {
     const { user } = await invokeVerify({ id: 'user-system' });
 
     expect(user).toMatchObject({ id: 'user-system', role: SystemRoles.USER });
-    expect(mockRunAsSystem).toHaveBeenCalledTimes(2);
+    expect(mockRunAsSystem).toHaveBeenCalledTimes(1);
     expect(getUserById).toHaveBeenCalledWith(
       'user-system',
       '-password -__v -totpSecret -backupCodes +agentTriggerDeletionStartedAt',
     );
-    expect(updateUser).toHaveBeenCalledWith('user-system', { role: SystemRoles.USER });
+    expect(updateUser).not.toHaveBeenCalled();
   });
 
   it('preserves a stored idOnTheSource for federated users', async () => {

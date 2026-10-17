@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import {
   AUTH_USER_DOC_BY_ID_PREFIX,
+  AUTH_USER_DOC_CACHE_GENERATION_KEY,
   CacheKeys,
   Permissions,
   PermissionTypes,
@@ -8,7 +10,7 @@ import {
   permissionsSchema,
   removeNullishValues,
 } from 'librechat-data-provider';
-import type { Model } from 'mongoose';
+import type { ClientSession, Model, Types } from 'mongoose';
 import type { CacheStore, IRole, IUser } from '~/types';
 import { scopedCacheKey, getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { escapeRegExp } from '~/utils/string';
@@ -85,6 +87,55 @@ class RoleAuthUserDocCacheInvalidationError extends Error {
   }
 }
 
+class RoleCacheCoordinationError extends Error {
+  readonly code: string;
+  readonly mutationMayHaveCommitted: boolean;
+
+  constructor(message: string, cause?: unknown, mutationMayHaveCommitted = false) {
+    super(message, { cause });
+    this.name = 'RoleCacheCoordinationError';
+    this.code = mutationMayHaveCommitted
+      ? 'ROLE_CACHE_MUTATION_STATE_UNCERTAIN'
+      : 'ROLE_CACHE_COORDINATION_FAILED';
+    this.mutationMayHaveCommitted = mutationMayHaveCommitted;
+  }
+}
+
+class RoleSafetyUnavailableError extends Error {
+  readonly code = 'ROLE_SAFETY_UNAVAILABLE';
+  readonly mutationMayHaveCommitted = false;
+
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
+    this.name = 'RoleSafetyUnavailableError';
+  }
+}
+
+class RoleSafetyStateUncertainError extends Error {
+  readonly code = 'ROLE_SAFETY_STATE_UNCERTAIN';
+  readonly mutationMayHaveCommitted = true;
+
+  constructor(message: string, cause?: unknown) {
+    super(message, { cause });
+    this.name = 'RoleSafetyStateUncertainError';
+  }
+}
+
+class RoleDeletionTransactionAbortedError extends Error {
+  readonly code = 'ROLE_DELETION_TRANSACTION_ABORTED';
+  readonly mutationMayHaveCommitted = false;
+
+  constructor(roleName: string, cause: unknown) {
+    super(
+      `Role deletion transaction for "${roleName}" was aborted; the role and related records were not deleted.`,
+      { cause },
+    );
+    this.name = 'RoleDeletionTransactionAbortedError';
+  }
+}
+
+const ROLE_CACHE_LOCK_POLL_MS = 25;
+
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry: unknown) => typeof entry === 'string');
 }
@@ -96,6 +147,68 @@ function isSystemRoleName(name: string): boolean {
 
 function isAuthUserDocCacheEnabled(): boolean {
   return process.env.AUTH_USER_CACHE_MODE === 'on';
+}
+
+async function invalidateRoleCache(
+  cache: CacheStore | undefined,
+  roleNames: string[],
+): Promise<void> {
+  if (!cache) {
+    return;
+  }
+  if (typeof cache.delete !== 'function') {
+    throw new Error('Role cache does not support key invalidation');
+  }
+
+  for (const key of new Set(roleNames.map(scopedCacheKey))) {
+    const deleted = await cache.delete(key);
+    if (deleted !== true) {
+      const remaining = await cache.get(key);
+      if (remaining != null) {
+        throw new Error(`Role cache key "${key}" remained after invalidation`);
+      }
+    }
+  }
+}
+
+function roleVersionFilter(version: unknown): Record<string, unknown> {
+  return typeof version === 'number' ? { __v: version } : { __v: { $exists: false } };
+}
+
+const roleMutationTransactionOptions = {
+  readPreference: 'primary' as const,
+  readConcern: { level: 'snapshot' as const },
+  writeConcern: { w: 'majority' as const },
+};
+
+async function fenceRoleDocumentsForMembershipChange(
+  mongoose: typeof import('mongoose'),
+  session: ClientSession,
+  roleNames: string[],
+  requiredTargetName: string,
+): Promise<void> {
+  const uniqueNames = [...new Set(roleNames)];
+  const Role = mongoose.models.Role as Model<IRole>;
+  const roleDocuments = (await Role.find({ name: { $in: uniqueNames } })
+    .select('_id name __v')
+    .session(session)
+    .lean()
+    .exec()) as Array<Pick<IRole, '_id' | 'name'> & { __v?: number }>;
+
+  if (!roleDocuments.some(({ name }) => name === requiredTargetName)) {
+    throw new RoleConflictError(`Cannot assign users to missing role "${requiredTargetName}"`);
+  }
+
+  for (const role of roleDocuments.sort((left, right) => left.name.localeCompare(right.name))) {
+    const result = await Role.updateOne(
+      { _id: role._id, ...roleVersionFilter(role.__v) },
+      { $inc: { __v: 1 } },
+      { session },
+    ).exec();
+    if (result.matchedCount !== 1) {
+      throw new RoleConflictError(`Role "${role.name}" changed concurrently; reload and retry.`);
+    }
+  }
 }
 
 export class RoleConflictError extends Error {
@@ -125,7 +238,12 @@ export function createRoleMethods(
     roleNames: string[],
     fieldsToSelect?: string | string[] | null,
   ) => Promise<IRole[]>;
-  updateRoleByName: (roleName: string, updates: Partial<IRole>) => Promise<IRole>;
+  updateRoleByName: (roleName: string, updates: Partial<IRole>) => Promise<IRole | null>;
+  renameRoleByName: (
+    currentName: string,
+    newName: string,
+    updates?: Partial<IRole>,
+  ) => Promise<IRole | null>;
   updateAccessPermissions: (
     roleName: string,
     permissionsUpdate: Record<string, Record<string, boolean>>,
@@ -133,105 +251,433 @@ export function createRoleMethods(
   ) => Promise<void>;
   migrateRoleSchema: (roleName?: string) => Promise<number>;
   createRoleByName: (roleData: Partial<IRole>) => Promise<IRole>;
-  deleteRoleByName: (roleName: string) => Promise<IRole | null>;
+  deleteRoleByName: (
+    roleName: string,
+    expectedRoleId?: Types.ObjectId | string,
+    options?: {
+      prepare?: () => Promise<void>;
+      cascade?: (session: ClientSession) => Promise<void>;
+    },
+  ) => Promise<IRole | null>;
   updateUsersByRole: (oldRole: string, newRole: string) => Promise<void>;
   findUserIdsByRole: (roleName: string) => Promise<string[]>;
-  updateUsersRoleByIds: (userIds: string[], newRole: string) => Promise<void>;
+  updateUsersRoleByIds: (
+    userIds: string[],
+    newRole: string,
+    options?: { expectedCurrentRole?: string; minimumRemainingInRole?: number },
+  ) => Promise<void>;
   listUsersByRole: (
     roleName: string,
     options?: { limit?: number; offset?: number },
   ) => Promise<IUser[]>;
   countUsersByRole: (roleName: string) => Promise<number>;
 } {
+  const localRoleCacheLocks = new Map<string, Promise<void>>();
+
+  async function withLocalRoleCacheLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = localRoleCacheLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => gate);
+    localRoleCacheLocks.set(key, tail);
+    await previous;
+
+    try {
+      return await operation();
+    } finally {
+      release();
+      if (localRoleCacheLocks.get(key) === tail) {
+        localRoleCacheLocks.delete(key);
+      }
+    }
+  }
+
+  async function withRoleCacheLocks<T>(
+    cache: CacheStore | undefined,
+    roleNames: string[],
+    operation: (assertLockOwnership?: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    const keys = [...new Set(roleNames.map(scopedCacheKey))].sort();
+    const runWithDistributedLocks = async (): Promise<T> => {
+      if (cache?.crossProcess && (!cache.acquireLock || !cache.releaseLock || !cache.renewLock)) {
+        throw new RoleCacheCoordinationError(
+          'Cross-process role cache is missing distributed lock operations or lease renewal',
+        );
+      }
+
+      const heldLocks: Array<{ key: string; token: string }> = [];
+      let renewalFailure: unknown;
+      let renewalTask: Promise<void> | undefined;
+      let renewalTimer: ReturnType<typeof setInterval> | undefined;
+
+      const renewHeldLocks = async () => {
+        if (!cache?.renewLock) {
+          return;
+        }
+        for (const { key, token } of heldLocks) {
+          let renewed: boolean;
+          try {
+            renewed = await cache.renewLock(key, token);
+          } catch (error) {
+            throw new RoleCacheCoordinationError(
+              `Failed to renew the role cache lock "${key}"`,
+              error,
+            );
+          }
+          if (!renewed) {
+            throw new RoleCacheCoordinationError(`Role cache lock ownership was lost for "${key}"`);
+          }
+        }
+      };
+
+      const renewLocks = () => {
+        if (!cache?.renewLock) {
+          return Promise.resolve();
+        }
+        if (!renewalTask) {
+          renewalTask = renewHeldLocks()
+            .catch((error) => {
+              renewalFailure = error;
+              throw error;
+            })
+            .finally(() => {
+              renewalTask = undefined;
+            });
+        }
+        return renewalTask;
+      };
+
+      const assertLockOwnership = async () => {
+        if (renewalFailure) {
+          throw renewalFailure;
+        }
+        await renewLocks();
+      };
+
+      const startLockRenewal = () => {
+        if (renewalTimer || !cache?.renewLock || heldLocks.length === 0) {
+          return;
+        }
+        const ttlMs = Math.max(cache.lockTtlMs ?? 30000, 1);
+        renewalTimer = setInterval(
+          () => {
+            if (renewalFailure) {
+              return;
+            }
+            void renewLocks().catch((error) => {
+              logger.error(
+                'Role cache lock renewal failed; subsequent writes will be rejected',
+                error,
+              );
+            });
+          },
+          Math.max(Math.floor(ttlMs / 3), 10),
+        );
+        renewalTimer.unref?.();
+      };
+
+      try {
+        if (cache?.acquireLock) {
+          for (const key of keys) {
+            const lockKey = `${CacheKeys.ROLES}_LOCK:${key}`;
+            const deadline = Date.now() + Math.max(cache.lockWaitMs ?? 0, 0);
+            let token: string | null;
+            try {
+              token = await cache.acquireLock(lockKey);
+              while (!token && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, ROLE_CACHE_LOCK_POLL_MS));
+                token = await cache.acquireLock(lockKey);
+              }
+            } catch (error) {
+              throw new RoleCacheCoordinationError(
+                `Failed to acquire the role cache lock for "${key}"`,
+                error,
+              );
+            }
+            if (!token) {
+              throw new RoleCacheCoordinationError(
+                `Timed out waiting for the role cache lock for "${key}"`,
+              );
+            }
+            heldLocks.push({ key: lockKey, token });
+            startLockRenewal();
+          }
+        }
+        return await operation(assertLockOwnership);
+      } finally {
+        if (renewalTimer) {
+          clearInterval(renewalTimer);
+        }
+        await renewalTask?.catch(() => undefined);
+        for (const { key, token } of heldLocks.reverse()) {
+          try {
+            await cache?.releaseLock?.(key, token);
+          } catch (error) {
+            logger.error(`Failed to release role cache lock "${key}"; it will expire`, error);
+          }
+        }
+      }
+    };
+
+    const runWithLocalLocks = async (index: number): Promise<T> => {
+      if (index === keys.length) {
+        return runWithDistributedLocks();
+      }
+      return withLocalRoleCacheLock(keys[index], () => runWithLocalLocks(index + 1));
+    };
+
+    return runWithLocalLocks(0);
+  }
+
+  function scheduleRoleCacheInvalidation(cache: CacheStore | undefined, roleNames: string[]): void {
+    if (!cache?.crossProcess || typeof cache.delete !== 'function') {
+      return;
+    }
+    const delayMs = Math.max(cache.staleEvictionDelayMs ?? 3000, 0);
+    const timer = setTimeout(() => {
+      invalidateRoleCache(cache, roleNames).catch((error) => {
+        logger.error('Delayed role cache invalidation failed after a role mutation', error);
+      });
+    }, delayMs);
+    timer.unref?.();
+  }
+
+  async function runRoleCacheMutationLocked<T>(
+    cache: CacheStore | undefined,
+    roleNames: string[],
+    operation: () => Promise<T>,
+    cacheEntries?: (result: T) => Array<{ roleName: string; value: unknown }>,
+    assertLockOwnership?: () => Promise<void>,
+  ): Promise<T> {
+    await invalidateRoleCache(cache, roleNames);
+    await assertLockOwnership?.();
+    try {
+      const result = await operation();
+      try {
+        await assertLockOwnership?.();
+      } catch (error) {
+        try {
+          await invalidateRoleCache(cache, roleNames);
+        } catch (invalidationError) {
+          throw new RoleCacheCoordinationError(
+            'Role mutation may have committed after lock ownership was lost, and role cache invalidation failed; inspect the role before retrying',
+            invalidationError,
+            true,
+          );
+        }
+        throw new RoleCacheCoordinationError(
+          'Role mutation may have committed after lock ownership was lost; inspect the role before retrying',
+          error,
+          true,
+        );
+      }
+      if (cache && cacheEntries) {
+        for (const { roleName, value } of cacheEntries(result)) {
+          try {
+            await assertLockOwnership?.();
+          } catch (error) {
+            try {
+              await invalidateRoleCache(cache, roleNames);
+            } catch (invalidationError) {
+              throw new RoleCacheCoordinationError(
+                `Role mutation may have committed, lock ownership was lost before cache refill for "${roleName}", and role cache invalidation failed; inspect the role before retrying`,
+                invalidationError,
+                true,
+              );
+            }
+            throw new RoleCacheCoordinationError(
+              `Role mutation may have committed, but lock ownership was lost before cache refill for "${roleName}"; inspect the role before retrying`,
+              error,
+              true,
+            );
+          }
+          try {
+            await cache.set(scopedCacheKey(roleName), value);
+          } catch (error) {
+            logger.error(
+              `Role database mutation committed, but cache refill failed for "${roleName}"`,
+              error,
+            );
+          }
+          try {
+            await assertLockOwnership?.();
+          } catch (error) {
+            try {
+              await invalidateRoleCache(cache, roleNames);
+            } catch (invalidationError) {
+              throw new RoleCacheCoordinationError(
+                `Role mutation may have committed and cache refill for "${roleName}" lost lock ownership; cache invalidation also failed, so inspect the role before retrying`,
+                invalidationError,
+                true,
+              );
+            }
+            throw new RoleCacheCoordinationError(
+              `Role mutation may have committed, but lock ownership was lost during cache refill for "${roleName}"; inspect the role before retrying`,
+              error,
+              true,
+            );
+          }
+        }
+      }
+      return result;
+    } finally {
+      scheduleRoleCacheInvalidation(cache, roleNames);
+    }
+  }
+
+  async function runRoleCacheMutation<T>(
+    cache: CacheStore | undefined,
+    roleNames: string[],
+    operation: (assertLockOwnership?: () => Promise<void>) => Promise<T>,
+    cacheEntries?: (result: T) => Array<{ roleName: string; value: unknown }>,
+  ): Promise<T> {
+    return withRoleCacheLocks(cache, roleNames, (assertLockOwnership) =>
+      runRoleCacheMutationLocked(
+        cache,
+        roleNames,
+        () => operation(assertLockOwnership),
+        cacheEntries,
+        assertLockOwnership,
+      ),
+    );
+  }
+
   /**
    * Initialize default roles in the system.
    * Creates the default roles (ADMIN, USER) if they don't exist in the database.
    * Updates existing roles with new permission types if they're missing.
    */
   async function initializeRoles(): Promise<void> {
-    const Role = mongoose.models.Role;
+    const Role = mongoose.models.Role as Model<IRole>;
 
     for (const roleName of [SystemRoles.ADMIN, SystemRoles.USER]) {
-      // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
-      // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw read is required to see the off-schema field.
-      const legacyDoc = await Role.collection.findOne({ name: roleName });
-      if (legacyDoc?.permissions) {
-        const set: Record<string, unknown> = {};
-        const unset: Record<string, ''> = {};
-        for (const permType of ['PROMPTS', 'AGENTS']) {
-          const block = legacyDoc.permissions[permType];
-          if (block && 'SHARED_GLOBAL' in block) {
-            if (!('SHARE' in block)) {
-              set[`permissions.${permType}.SHARE`] = block.SHARED_GLOBAL;
-            }
-            unset[`permissions.${permType}.SHARED_GLOBAL`] = '';
-          }
-        }
-        if (Object.keys(unset).length) {
-          const update: Record<string, unknown> = { $unset: unset };
-          if (Object.keys(set).length) {
-            update.$set = set;
-          }
-          // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw $unset is required to drop the off-schema field.
-          await Role.collection.updateOne({ name: roleName }, update);
-        }
-      }
-      let role = await Role.findOne({ name: roleName });
-      const userLegacyDoc =
-        roleName === SystemRoles.USER && role
-          ? legacyDoc?._id.equals(role._id)
-            ? legacyDoc
-            : await Role.collection.findOne({ _id: role._id })
-          : undefined;
-      const rawUserPermissions = userLegacyDoc?.permissions;
-      const defaultPerms = roleDefaults[roleName].permissions;
-
-      if (!role) {
-        role = new Role({ ...roleDefaults[roleName], description: '' });
-      } else {
-        if (role.description == null) {
-          role.description = '';
-        }
-        const permissions = role.toObject()?.permissions ?? {};
-        role.permissions = role.permissions || {};
-        for (const permType of Object.keys(defaultPerms)) {
-          const defaultBlock = defaultPerms[permType as keyof typeof defaultPerms] as Record<
-            string,
-            unknown
-          >;
-          const retainedActions = userLegacyDoc
-            ? legacyUserFeatureActions[permType as keyof typeof legacyUserFeatureActions]
-            : undefined;
-          if (
-            retainedActions &&
-            !Object.prototype.hasOwnProperty.call(rawUserPermissions ?? {}, permType)
-          ) {
-            const retainedBlock = { ...defaultBlock };
-            for (const action of retainedActions) retainedBlock[action] = true;
-            role.permissions[permType] = retainedBlock;
-            continue;
-          }
-          const existingBlock = (
-            retainedActions ? rawUserPermissions?.[permType] : permissions[permType]
-          ) as Record<string, unknown> | null | undefined;
-          if (existingBlock == null) {
-            role.permissions[permType] = defaultBlock;
-            continue;
-          }
-          const mergedBlock: Record<string, unknown> = { ...existingBlock };
-          for (const field of Object.keys(defaultBlock)) {
-            if (mergedBlock[field] == null) {
-              mergedBlock[field] = defaultBlock[field];
-            }
-          }
-          role.permissions[permType] = mergedBlock;
-        }
-      }
-      await role.save();
       const cache = deps.getCache?.(CacheKeys.ROLES);
-      if (cache) {
-        await cache.set(scopedCacheKey(roleName), role.toObject());
-      }
+      await runRoleCacheMutation(
+        cache,
+        [roleName],
+        async (assertLockOwnership) => {
+          // Strict mode hides off-schema SHARED_GLOBAL and won't $unset it on save; migrate it via the raw driver.
+          // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw read is required to see the off-schema field.
+          const legacyDoc = await Role.collection.findOne({ name: roleName });
+          if (legacyDoc?.permissions) {
+            const set: Record<string, unknown> = {};
+            const unset: Record<string, ''> = {};
+            for (const permType of ['PROMPTS', 'AGENTS']) {
+              const block = legacyDoc.permissions[permType];
+              if (block && 'SHARED_GLOBAL' in block) {
+                if (!('SHARE' in block)) {
+                  set[`permissions.${permType}.SHARE`] = block.SHARED_GLOBAL;
+                }
+                unset[`permissions.${permType}.SHARED_GLOBAL`] = '';
+              }
+            }
+            if (Object.keys(unset).length) {
+              const update: Record<string, unknown> = {
+                $unset: unset,
+                $inc: { __v: 1 },
+              };
+              if (Object.keys(set).length) {
+                update.$set = set;
+              }
+              await assertLockOwnership?.();
+              // eslint-disable-next-line no-restricted-syntax -- Role is a global (non-tenant) collection; raw $unset is required to drop the off-schema field.
+              const migrationResult = await Role.collection.updateOne(
+                { _id: legacyDoc._id, ...roleVersionFilter(legacyDoc.__v) },
+                update,
+              );
+              if (migrationResult.matchedCount !== 1) {
+                throw new RoleCacheCoordinationError(
+                  `Role "${roleName}" changed during legacy permission migration; retry initialization`,
+                );
+              }
+            }
+          }
+          let role = await Role.findOne({ name: roleName });
+          let userLegacyDoc;
+          if (roleName === SystemRoles.USER && role) {
+            if (legacyDoc?._id.equals(role._id)) {
+              userLegacyDoc = legacyDoc;
+            } else {
+              // eslint-disable-next-line no-restricted-syntax -- The model query above scoped this exact system-role _id; the raw read is only to see the legacy off-schema permissions.
+              userLegacyDoc = await Role.collection.findOne({ _id: role._id });
+            }
+          }
+          const rawUserPermissions = userLegacyDoc?.permissions;
+          const defaultPerms = roleDefaults[roleName].permissions;
+
+          if (!role) {
+            try {
+              await assertLockOwnership?.();
+              role = await Role.findOneAndUpdate(
+                { name: roleName },
+                { $setOnInsert: { ...roleDefaults[roleName], description: '' } },
+                { new: true, upsert: true, setDefaultsOnInsert: true },
+              );
+            } catch (error) {
+              if (!(
+                error &&
+                typeof error === 'object' &&
+                'code' in error &&
+                error.code === 11000
+              )) {
+                throw error;
+              }
+              role = await Role.findOne({ name: roleName });
+              if (!role) {
+                throw error;
+              }
+            }
+          } else {
+            if (role.description == null) {
+              role.description = '';
+            }
+            const permissions = role.toObject()?.permissions ?? {};
+            role.permissions = role.permissions || {};
+            const mutablePermissions = role.permissions as unknown as Record<
+              string,
+              Record<string, boolean>
+            >;
+            for (const permType of Object.keys(defaultPerms) as Array<keyof typeof defaultPerms>) {
+              const defaultBlock = defaultPerms[permType] as Record<string, boolean>;
+              const retainedActions = userLegacyDoc
+                ? legacyUserFeatureActions[permType as keyof typeof legacyUserFeatureActions]
+                : undefined;
+              if (
+                retainedActions &&
+                !Object.prototype.hasOwnProperty.call(rawUserPermissions ?? {}, permType)
+              ) {
+                const retainedBlock = { ...defaultBlock };
+                for (const action of retainedActions) retainedBlock[action] = true;
+                mutablePermissions[permType] = retainedBlock as Record<string, boolean>;
+                continue;
+              }
+              const existingBlock = (
+                retainedActions ? rawUserPermissions?.[permType] : permissions[permType]
+              ) as Record<string, boolean> | null | undefined;
+              if (existingBlock == null) {
+                mutablePermissions[permType] = defaultBlock;
+                continue;
+              }
+              const mergedBlock: Record<string, boolean> = { ...existingBlock };
+              for (const field of Object.keys(defaultBlock)) {
+                if (mergedBlock[field] == null) {
+                  mergedBlock[field] = defaultBlock[field];
+                }
+              }
+              mutablePermissions[permType] = mergedBlock;
+            }
+          }
+          if (role == null) {
+            throw new Error(`Role "${roleName}" could not be loaded or created`);
+          }
+          await assertLockOwnership?.();
+          await role.save();
+          return role.toObject() as IRole;
+        },
+        (role) => [{ roleName, value: role }],
+      );
     }
   }
 
@@ -267,34 +713,140 @@ export function createRoleMethods(
     roleName: string,
     fieldsToSelect: string | string[] | null = null,
   ): Promise<IRole> {
-    const cache = deps.getCache?.(CacheKeys.ROLES);
+    let cache: CacheStore | undefined;
     try {
-      if (cache) {
-        const cachedRole = await cache.get(scopedCacheKey(roleName));
+      cache = deps.getCache?.(CacheKeys.ROLES);
+    } catch (error) {
+      logger.error(`Failed to access role cache for "${roleName}"; reading from MongoDB`, error);
+    }
+
+    const cacheKey = scopedCacheKey(roleName);
+    const hasDistributedCoordination = Boolean(
+      cache?.acquireLock && cache.releaseLock && cache.renewLock,
+    );
+    const canUseSharedCache = Boolean(
+      cache && !(cache.crossProcess && !hasDistributedCoordination),
+    );
+    if (cache?.crossProcess && !hasDistributedCoordination) {
+      logger.error(
+        `Role cache coordination is unavailable for "${roleName}"; reading authoritative MongoDB data without cache`,
+      );
+    }
+    if (cache && canUseSharedCache) {
+      try {
+        const cachedRole = await cache.get(cacheKey);
         if (cachedRole) {
           return cachedRole as IRole;
         }
+      } catch (error) {
+        logger.error(`Failed to read role cache for "${roleName}"; reading from MongoDB`, error);
       }
+    }
+
+    const readRoleFromMongo = async (): Promise<IRole | null> => {
       const Role = mongoose.models.Role;
       let query = Role.findOne({ name: roleName });
       if (fieldsToSelect) {
         query = query.select(fieldsToSelect);
       }
-      const role = await query.lean().exec();
+      let role = (await query.lean().exec()) as IRole | null;
 
       if (!role && systemRoleValues.has(roleName)) {
-        const newRole = await new Role(roleDefaults[roleName as keyof typeof roleDefaults]).save();
-        if (cache) {
-          await cache.set(scopedCacheKey(roleName), newRole);
+        try {
+          let createQuery = Role.findOneAndUpdate(
+            { name: roleName },
+            { $setOnInsert: roleDefaults[roleName as keyof typeof roleDefaults] },
+            { new: true, upsert: true, setDefaultsOnInsert: true },
+          );
+          if (fieldsToSelect) {
+            createQuery = createQuery.select(fieldsToSelect);
+          }
+          role = (await createQuery.lean().exec()) as IRole | null;
+        } catch (error) {
+          if (!(error && typeof error === 'object' && 'code' in error && error.code === 11000)) {
+            throw error;
+          }
+          let retryQuery = Role.findOne({ name: roleName });
+          if (fieldsToSelect) {
+            retryQuery = retryQuery.select(fieldsToSelect);
+          }
+          role = (await retryQuery.lean().exec()) as IRole | null;
+          if (!role) {
+            throw error;
+          }
         }
-        return newRole.toObject() as IRole;
       }
-      if (cache) {
-        await cache.set(scopedCacheKey(roleName), role);
+
+      return role;
+    };
+
+    const readFromMongo = async (
+      allowCacheFill: boolean,
+      assertLockOwnership?: () => Promise<void>,
+    ): Promise<IRole> => {
+      let role: IRole | null;
+      try {
+        role = await readRoleFromMongo();
+      } catch (error) {
+        const retrievalError = new Error(
+          `Failed to retrieve or create role: ${(error as Error).message}`,
+        ) as Error & { cause?: unknown };
+        retrievalError.cause = error;
+        throw retrievalError;
+      }
+
+      if (cache && allowCacheFill && !fieldsToSelect) {
+        await assertLockOwnership?.();
+        try {
+          await cache.set(cacheKey, role);
+        } catch (error) {
+          logger.error(`Failed to fill role cache for "${roleName}"; using MongoDB data`, error);
+        }
+        try {
+          await assertLockOwnership?.();
+        } catch (error) {
+          try {
+            await invalidateRoleCache(cache, [roleName]);
+          } catch (invalidationError) {
+            const cacheCoherenceError = new Error(
+              `Role cache ownership was lost and the stale cache entry for "${roleName}" could not be evicted`,
+              { cause: invalidationError },
+            );
+            logger.error(cacheCoherenceError.message, invalidationError);
+            throw cacheCoherenceError;
+          }
+          throw error;
+        }
       }
       return role as unknown as IRole;
+    };
+
+    if (!cache || !canUseSharedCache) {
+      return readFromMongo(false);
+    }
+
+    try {
+      return await withRoleCacheLocks(cache, [roleName], async (assertLockOwnership) => {
+        try {
+          const cachedRole = await cache.get(cacheKey);
+          if (cachedRole) {
+            return cachedRole as IRole;
+          }
+        } catch (error) {
+          logger.error(`Failed to read role cache for "${roleName}"; reading from MongoDB`, error);
+          return readFromMongo(false);
+        }
+        return readFromMongo(true, assertLockOwnership);
+      });
     } catch (error) {
-      throw new Error(`Failed to retrieve or create role: ${(error as Error).message}`);
+      if (!(error instanceof RoleCacheCoordinationError)) {
+        throw error;
+      }
+      const retrievalError = new Error(
+        `Role cache coordination failed for "${roleName}"; reading authoritative MongoDB data without cache`,
+      );
+      logger.error(retrievalError.message, error);
+      return readFromMongo(false);
     }
   }
 
@@ -351,29 +903,39 @@ export function createRoleMethods(
   /**
    * Update role values by name.
    */
-  async function updateRoleByName(roleName: string, updates: Partial<IRole>): Promise<IRole> {
+  async function updateRoleByName(
+    roleName: string,
+    updates: Partial<IRole>,
+  ): Promise<IRole | null> {
+    if (updates.name !== undefined && updates.name !== roleName) {
+      throw new RoleConflictError('Role names must be changed with renameRoleByName.');
+    }
     const cache = deps.getCache?.(CacheKeys.ROLES);
+    const cacheNames = [roleName];
+
     try {
-      const Role = mongoose.models.Role;
-      const role = await Role.findOneAndUpdate({ name: roleName }, { $set: updates }, { new: true })
-        .select('-__v')
-        .lean()
-        .exec();
-      if (cache) {
-        if (updates.name && updates.name !== roleName) {
-          await Promise.all([
-            cache.set(scopedCacheKey(roleName), null),
-            cache.set(scopedCacheKey(updates.name), role),
-          ]);
-        } else {
-          await cache.set(scopedCacheKey(roleName), role);
-        }
-      }
-      return role as unknown as IRole;
+      return await runRoleCacheMutation(
+        cache,
+        cacheNames,
+        async (assertLockOwnership) => {
+          const Role = mongoose.models.Role;
+          const role = await Role.findOne({ name: roleName }).exec();
+          if (!role) {
+            return null;
+          }
+          Object.assign(role, updates);
+          await assertLockOwnership?.();
+          await role.save();
+          return role.toObject({ versionKey: false }) as IRole;
+        },
+        (role) => (role ? [{ roleName, value: role }] : []),
+      );
     } catch (error) {
+      if (error instanceof RoleConflictError || error instanceof RoleCacheCoordinationError) {
+        throw error;
+      }
       if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
-        const targetName = updates.name ?? roleName;
-        throw new RoleConflictError(`Role "${targetName}" already exists`);
+        throw new RoleConflictError(`Role "${roleName}" already exists`);
       }
       const updateError = new Error(
         `Failed to update role: ${(error as Error).message}`,
@@ -385,6 +947,140 @@ export function createRoleMethods(
     }
   }
 
+  /** Renames a role and its members atomically; MongoDB role-document writes fence reassignment. */
+  async function renameRoleByName(
+    currentName: string,
+    newName: string,
+    updates: Partial<IRole> = {},
+  ): Promise<IRole | null> {
+    if (currentName === newName) {
+      return await updateRoleByName(currentName, updates);
+    }
+    if (updates.name !== undefined && updates.name !== newName) {
+      throw new RoleConflictError('Rename updates cannot specify a different role name.');
+    }
+
+    const cache = deps.getCache?.(CacheKeys.ROLES);
+    const Role = mongoose.models.Role as Model<IRole>;
+    const User = mongoose.models.User as Model<IUser>;
+    return await runRoleCacheMutation(
+      cache,
+      [currentName, newName],
+      async (assertLockOwnership) => {
+        const session = await mongoose.startSession();
+        let databaseWriteAttempted = false;
+        let affectedUserIds: string[] = [];
+        let renamedRole: IRole | null = null;
+        try {
+          await session.withTransaction(async () => {
+            await assertLockOwnership?.();
+            const role = await Role.findOne({ name: currentName })
+              .select('_id name __v')
+              .session(session)
+              .exec();
+            if (!role) {
+              renamedRole = null;
+              return;
+            }
+            const conflictingRole = await Role.exists({ name: newName }).session(session).exec();
+            if (conflictingRole) {
+              throw new RoleConflictError(`Role "${newName}" already exists`);
+            }
+
+            const members = await User.find({ role: currentName })
+              .select('_id')
+              .session(session)
+              .lean()
+              .exec();
+            affectedUserIds = members.map((member) => member._id.toString());
+
+            const roleUpdates = { ...updates };
+            delete roleUpdates.name;
+            delete roleUpdates._id;
+            const roleResult = await Role.updateOne(
+              { _id: role._id, name: currentName, ...roleVersionFilter(role.__v) },
+              { $set: { ...roleUpdates, name: newName }, $inc: { __v: 1 } },
+              { session },
+            ).exec();
+            if (roleResult.matchedCount !== 1) {
+              throw new RoleConflictError(`Role "${currentName}" changed concurrently; retry.`);
+            }
+            databaseWriteAttempted = true;
+
+            if (affectedUserIds.length > 0) {
+              const assignment = await User.updateMany(
+                {
+                  _id: { $in: affectedUserIds },
+                  role: currentName,
+                  agentTriggerDeletionStartedAt: { $exists: false },
+                },
+                { $set: { role: newName } },
+                { session },
+              ).exec();
+              if (assignment.matchedCount !== affectedUserIds.length) {
+                throw new RoleConflictError(
+                  `Role "${currentName}" has a member being deleted or changed; retry the rename.`,
+                );
+              }
+            }
+
+            await assertLockOwnership?.();
+            const updated = await Role.findById(role._id).session(session).exec();
+            if (!updated) {
+              throw new RoleConflictError(`Role "${newName}" disappeared during its rename.`);
+            }
+            renamedRole = updated.toObject({ versionKey: false }) as IRole;
+          }, roleMutationTransactionOptions);
+        } catch (error) {
+          if (error instanceof RoleConflictError || error instanceof RoleCacheCoordinationError) {
+            throw error;
+          }
+          if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
+            throw new RoleConflictError(`Role "${newName}" already exists`);
+          }
+          if (!databaseWriteAttempted) {
+            throw new RoleSafetyUnavailableError(
+              'Role rename requires MongoDB transaction support; no rename was committed.',
+              error,
+            );
+          }
+          let cacheFailure: unknown;
+          if (affectedUserIds.length > 0) {
+            try {
+              await invalidateAuthUserDocCache(affectedUserIds);
+            } catch (invalidationError) {
+              cacheFailure = invalidationError;
+            }
+          }
+          throw new RoleSafetyStateUncertainError(
+            `Role rename to "${newName}" did not return a confirmed transaction result; verify the role and its members before retrying.`,
+            cacheFailure ? { transactionError: error, cacheFailure } : error,
+          );
+        } finally {
+          await session.endSession().catch((error) => {
+            logger.error('Failed to end MongoDB session after role rename', error);
+          });
+        }
+
+        if (affectedUserIds.length > 0) {
+          try {
+            await invalidateAuthUserDocCache(affectedUserIds);
+          } catch (error) {
+            if (error instanceof RoleAuthUserDocCacheInvalidationError) {
+              throw error;
+            }
+            throw new RoleSafetyStateUncertainError(
+              `Role "${newName}" was renamed, but its members' auth cache could not be invalidated; verify the members before retrying.`,
+              error,
+            );
+          }
+        }
+        return renamedRole;
+      },
+      (role) => (role ? [{ roleName: newName, value: role }] : []),
+    );
+  }
+
   /**
    * Updates access permissions for a specific role and multiple permission types.
    */
@@ -393,6 +1089,9 @@ export function createRoleMethods(
     permissionsUpdate: Record<string, Record<string, boolean>>,
     roleData?: IRole,
   ): Promise<void> {
+    // Callers may supply a role snapshot, but permission writes must start from a fresh
+    // database read while holding the same role lock as other role mutations.
+    void roleData;
     const updates: Record<string, Record<string, boolean>> = {};
     for (const [permissionType, permissions] of Object.entries(permissionsUpdate)) {
       if (
@@ -407,140 +1106,161 @@ export function createRoleMethods(
     }
 
     try {
-      const role = roleData ?? (await getRoleByName(roleName));
-      if (!role) {
-        return;
-      }
-
-      const currentPermissions =
-        ((role as unknown as Record<string, unknown>).permissions as Record<
-          string,
-          Record<string, boolean>
-        >) || {};
-      const updatedPermissions: Record<string, Record<string, boolean>> = { ...currentPermissions };
-      let hasChanges = false;
-
-      const unsetFields: Record<string, number> = {};
-      const permissionTypes = Object.keys(permissionsSchema.shape || {});
-      for (const permType of permissionTypes) {
-        if (
-          (role as unknown as Record<string, unknown>)[permType] &&
-          typeof (role as unknown as Record<string, unknown>)[permType] === 'object'
-        ) {
-          logger.info(
-            `Migrating '${roleName}' role from old schema: found '${permType}' at top level`,
-          );
-
-          updatedPermissions[permType] = {
-            ...updatedPermissions[permType],
-            ...((role as unknown as Record<string, unknown>)[permType] as Record<string, boolean>),
-          };
-
-          unsetFields[permType] = 1;
-          hasChanges = true;
+      const cache = deps.getCache?.(CacheKeys.ROLES);
+      await withRoleCacheLocks(cache, [roleName], async (assertLockOwnership) => {
+        const Role = mongoose.models.Role;
+        const role = (await Role.findOne({ name: roleName }).lean().exec()) as IRole | null;
+        if (!role) {
+          return;
         }
-      }
 
-      // Migrate legacy SHARED_GLOBAL → SHARE for PROMPTS and AGENTS.
-      // SHARED_GLOBAL was removed in favour of SHARE in PR #11283. If the DB still has
-      // SHARED_GLOBAL but not SHARE, inherit the value so sharing intent is preserved.
-      const legacySharedGlobalTypes = ['PROMPTS', 'AGENTS'];
-      for (const legacyPermType of legacySharedGlobalTypes) {
-        const existingTypePerms = currentPermissions[legacyPermType];
-        if (
-          existingTypePerms &&
-          'SHARED_GLOBAL' in existingTypePerms &&
-          !('SHARE' in existingTypePerms) &&
-          updates[legacyPermType] &&
-          // Don't override an explicit SHARE value the caller already provided
-          !('SHARE' in updates[legacyPermType])
-        ) {
-          const inheritedValue = existingTypePerms['SHARED_GLOBAL'];
-          updates[legacyPermType]['SHARE'] = inheritedValue;
-          logger.info(
-            `Migrating '${roleName}' role ${legacyPermType}.SHARED_GLOBAL=${inheritedValue} → SHARE`,
-          );
-        }
-      }
+        const currentPermissions =
+          ((role as unknown as Record<string, unknown>).permissions as Record<
+            string,
+            Record<string, boolean>
+          >) || {};
+        const updatedPermissions: Record<string, Record<string, boolean>> = {
+          ...currentPermissions,
+        };
+        let hasChanges = false;
 
-      for (const [permissionType, permissions] of Object.entries(updates)) {
-        const currentTypePermissions = currentPermissions[permissionType] || {};
-        updatedPermissions[permissionType] = { ...currentTypePermissions };
-
-        for (const [permission, value] of Object.entries(permissions)) {
-          if (currentTypePermissions[permission] !== value) {
-            updatedPermissions[permissionType][permission] = value;
-            hasChanges = true;
+        const unsetFields: Record<string, number> = {};
+        const permissionTypes = Object.keys(permissionsSchema.shape || {});
+        for (const permType of permissionTypes) {
+          if (
+            (role as unknown as Record<string, unknown>)[permType] &&
+            typeof (role as unknown as Record<string, unknown>)[permType] === 'object'
+          ) {
             logger.info(
-              `Updating '${roleName}' role permission '${permissionType}' '${permission}' from ${currentTypePermissions[permission]} to: ${value}`,
+              `Migrating '${roleName}' role from old schema: found '${permType}' at top level`,
+            );
+
+            updatedPermissions[permType] = {
+              ...updatedPermissions[permType],
+              ...((role as unknown as Record<string, unknown>)[permType] as Record<
+                string,
+                boolean
+              >),
+            };
+
+            unsetFields[permType] = 1;
+            hasChanges = true;
+          }
+        }
+
+        // Migrate legacy SHARED_GLOBAL → SHARE for PROMPTS and AGENTS.
+        // SHARED_GLOBAL was removed in favour of SHARE in PR #11283. If the DB still has
+        // SHARED_GLOBAL but not SHARE, inherit the value so sharing intent is preserved.
+        const legacySharedGlobalTypes = ['PROMPTS', 'AGENTS'];
+        for (const legacyPermType of legacySharedGlobalTypes) {
+          const existingTypePerms = currentPermissions[legacyPermType];
+          if (
+            existingTypePerms &&
+            'SHARED_GLOBAL' in existingTypePerms &&
+            !('SHARE' in existingTypePerms) &&
+            updates[legacyPermType] &&
+            // Don't override an explicit SHARE value the caller already provided
+            !('SHARE' in updates[legacyPermType])
+          ) {
+            const inheritedValue = existingTypePerms['SHARED_GLOBAL'];
+            updates[legacyPermType]['SHARE'] = inheritedValue;
+            logger.info(
+              `Migrating '${roleName}' role ${legacyPermType}.SHARED_GLOBAL=${inheritedValue} → SHARE`,
             );
           }
         }
-      }
 
-      // Clean up orphaned SHARED_GLOBAL fields left in DB after the schema rename.
-      // Since we $set the full permissions object, deleting from updatedPermissions
-      // is sufficient to remove the field from MongoDB.
-      for (const legacyPermType of legacySharedGlobalTypes) {
-        const existingTypePerms = currentPermissions[legacyPermType];
-        if (existingTypePerms && 'SHARED_GLOBAL' in existingTypePerms) {
-          if (!updates[legacyPermType]) {
-            // permType wasn't in the update payload so the migration block above didn't run.
-            // Create a writable copy and handle the SHARED_GLOBAL → SHARE inheritance here
-            // to avoid removing SHARED_GLOBAL without writing SHARE (data loss).
-            updatedPermissions[legacyPermType] = { ...existingTypePerms };
-            if (!('SHARE' in existingTypePerms)) {
-              updatedPermissions[legacyPermType]['SHARE'] = existingTypePerms['SHARED_GLOBAL'];
+        for (const [permissionType, permissions] of Object.entries(updates)) {
+          const currentTypePermissions = currentPermissions[permissionType] || {};
+          updatedPermissions[permissionType] = { ...currentTypePermissions };
+
+          for (const [permission, value] of Object.entries(permissions)) {
+            if (currentTypePermissions[permission] !== value) {
+              updatedPermissions[permissionType][permission] = value;
+              hasChanges = true;
               logger.info(
-                `Migrating '${roleName}' role ${legacyPermType}.SHARED_GLOBAL=${existingTypePerms['SHARED_GLOBAL']} → SHARE`,
+                `Updating '${roleName}' role permission '${permissionType}' '${permission}' from ${currentTypePermissions[permission]} to: ${value}`,
               );
             }
           }
-          delete updatedPermissions[legacyPermType]['SHARED_GLOBAL'];
-          hasChanges = true;
-          logger.info(
-            `Removed legacy SHARED_GLOBAL field from '${roleName}' role ${legacyPermType} permissions`,
-          );
         }
-      }
 
-      if (hasChanges) {
-        const Role = mongoose.models.Role;
-        const updateObj = { permissions: updatedPermissions };
+        // Clean up orphaned SHARED_GLOBAL fields left in DB after the schema rename.
+        // Since we $set the full permissions object, deleting from updatedPermissions
+        // is sufficient to remove the field from MongoDB.
+        for (const legacyPermType of legacySharedGlobalTypes) {
+          const existingTypePerms = currentPermissions[legacyPermType];
+          if (existingTypePerms && 'SHARED_GLOBAL' in existingTypePerms) {
+            if (!updates[legacyPermType]) {
+              // permType wasn't in the update payload so the migration block above didn't run.
+              // Create a writable copy and handle the SHARED_GLOBAL → SHARE inheritance here
+              // to avoid removing SHARED_GLOBAL without writing SHARE (data loss).
+              updatedPermissions[legacyPermType] = { ...existingTypePerms };
+              if (!('SHARE' in existingTypePerms)) {
+                updatedPermissions[legacyPermType]['SHARE'] = existingTypePerms['SHARED_GLOBAL'];
+                logger.info(
+                  `Migrating '${roleName}' role ${legacyPermType}.SHARED_GLOBAL=${existingTypePerms['SHARED_GLOBAL']} → SHARE`,
+                );
+              }
+            }
+            delete updatedPermissions[legacyPermType]['SHARED_GLOBAL'];
+            hasChanges = true;
+            logger.info(
+              `Removed legacy SHARED_GLOBAL field from '${roleName}' role ${legacyPermType} permissions`,
+            );
+          }
+        }
 
-        if (Object.keys(unsetFields).length > 0) {
-          logger.info(
-            `Unsetting old schema fields for '${roleName}' role: ${Object.keys(unsetFields).join(', ')}`,
-          );
+        if (hasChanges) {
+          if (Object.keys(unsetFields).length > 0) {
+            logger.info(
+              `Unsetting old schema fields for '${roleName}' role: ${Object.keys(unsetFields).join(', ')}`,
+            );
+          }
 
           try {
-            await Role.updateOne(
-              { name: roleName },
-              {
-                $set: updateObj,
-                $unset: unsetFields,
+            await runRoleCacheMutationLocked(
+              cache,
+              [roleName],
+              async () => {
+                const updatedRole = await Role.findOneAndUpdate(
+                  {
+                    _id: role._id,
+                    ...roleVersionFilter((role as unknown as { __v?: unknown }).__v),
+                  },
+                  {
+                    $set: { permissions: updatedPermissions },
+                    ...(Object.keys(unsetFields).length > 0 ? { $unset: unsetFields } : {}),
+                    $inc: { __v: 1 },
+                  },
+                  { new: true },
+                )
+                  .select('-__v')
+                  .lean()
+                  .exec();
+                if (!updatedRole) {
+                  throw new RoleCacheCoordinationError(
+                    `Role "${roleName}" changed while updating permissions; retry the update`,
+                  );
+                }
+                return updatedRole;
               },
+              (updatedRole) => (updatedRole ? [{ roleName, value: updatedRole }] : []),
+              assertLockOwnership,
             );
-
-            const cache = deps.getCache?.(CacheKeys.ROLES);
-            const updatedRole = await Role.findOne({ name: roleName }).select('-__v').lean().exec();
-            if (cache) {
-              await cache.set(scopedCacheKey(roleName), updatedRole);
-            }
-
-            logger.info(`Updated role '${roleName}' and removed old schema fields`);
           } catch (updateError) {
             logger.error(`Error during role migration update: ${(updateError as Error).message}`);
             throw updateError;
           }
-        } else {
-          await updateRoleByName(roleName, updateObj as unknown as Partial<IRole>);
-        }
 
-        logger.info(`Updated '${roleName}' role permissions`);
-      } else {
-        logger.info(`No changes needed for '${roleName}' role permissions`);
-      }
+          if (Object.keys(unsetFields).length > 0) {
+            logger.info(`Updated role '${roleName}' and removed old schema fields`);
+          }
+          logger.info(`Updated '${roleName}' role permissions`);
+        } else {
+          logger.info(`No changes needed for '${roleName}' role permissions`);
+        }
+      });
     } catch (error) {
       logger.error(`Failed to update ${roleName} role permissions:`, error);
       throw error;
@@ -553,57 +1273,92 @@ export function createRoleMethods(
   async function migrateRoleSchema(roleName?: string): Promise<number> {
     try {
       const Role = mongoose.models.Role;
-      let roles;
+      let roleReferences: Array<Pick<IRole, '_id' | 'name'>>;
       if (roleName) {
-        const role = await Role.findOne({ name: roleName });
-        roles = role ? [role] : [];
+        const role = (await Role.findOne({ name: roleName })
+          .select('_id name')
+          .lean()
+          .exec()) as Pick<IRole, '_id' | 'name'> | null;
+        roleReferences = role ? [role] : [];
       } else {
-        roles = await Role.find({});
+        roleReferences = (await Role.find({}).select('_id name').lean().exec()) as unknown as Array<
+          Pick<IRole, '_id' | 'name'>
+        >;
       }
 
-      logger.info(`Migrating ${roles.length} roles to new schema structure`);
+      logger.info(`Migrating ${roleReferences.length} roles to new schema structure`);
       let migratedCount = 0;
 
-      for (const role of roles) {
-        const permissionTypes = Object.keys(permissionsSchema.shape || {});
-        const unsetFields: Record<string, number> = {};
-        let hasOldSchema = false;
+      for (const roleReference of roleReferences) {
+        const cache = deps.getCache?.(CacheKeys.ROLES);
+        try {
+          const didMigrate = await withRoleCacheLocks(
+            cache,
+            [roleReference.name],
+            async (assertLockOwnership) => {
+              // Read the legacy document after taking the role lock. The declared schema omits
+              // legacy top-level permission fields, so use the raw read only after the Mongoose
+              // query above supplied this exact, tenant-scoped document id.
+              // eslint-disable-next-line no-restricted-syntax -- Exact _id was obtained from the tenant-scoped model query; raw access is needed for fields removed from the schema.
+              const role = await Role.collection.findOne({ _id: roleReference._id });
+              if (!role) {
+                return false;
+              }
 
-        for (const permType of permissionTypes) {
-          if (role[permType] && typeof role[permType] === 'object') {
-            hasOldSchema = true;
-            role.permissions = role.permissions || {};
-            role.permissions[permType] = {
-              ...role.permissions[permType],
-              ...role[permType],
-            };
-            unsetFields[permType] = 1;
-          }
-        }
+              const permissionTypes = Object.keys(permissionsSchema.shape || {});
+              const updatedPermissions: Record<string, unknown> = { ...role.permissions };
+              const unsetFields: Record<string, number> = {};
+              for (const permType of permissionTypes) {
+                const legacyBlock = role[permType];
+                if (legacyBlock && typeof legacyBlock === 'object') {
+                  updatedPermissions[permType] = {
+                    ...(updatedPermissions[permType] as Record<string, unknown> | undefined),
+                    ...(legacyBlock as Record<string, unknown>),
+                  };
+                  unsetFields[permType] = 1;
+                }
+              }
 
-        if (hasOldSchema) {
-          try {
-            logger.info(`Migrating role '${role.name}' from old schema structure`);
+              if (Object.keys(unsetFields).length === 0) {
+                return false;
+              }
 
-            await Role.updateOne(
-              { _id: role._id },
-              {
-                $set: { permissions: role.permissions },
-                $unset: unsetFields,
-              },
-            );
+              logger.info(`Migrating role '${role.name}' from old schema structure`);
+              await runRoleCacheMutationLocked(
+                cache,
+                [role.name],
+                async () => {
+                  // eslint-disable-next-line no-restricted-syntax -- A raw update is required to unset fields that are deliberately absent from the current Mongoose schema.
+                  const migrationResult = await Role.collection.updateOne(
+                    { _id: role._id, ...roleVersionFilter(role.__v) },
+                    {
+                      $set: { permissions: updatedPermissions },
+                      $unset: unsetFields,
+                      $inc: { __v: 1 },
+                    },
+                  );
+                  if (migrationResult.matchedCount !== 1) {
+                    throw new RoleCacheCoordinationError(
+                      `Role "${role.name}" changed during schema migration; retry the migration`,
+                    );
+                  }
+                  return Role.findById(role._id).lean().exec();
+                },
+                (updatedRole) => (updatedRole ? [{ roleName: role.name, value: updatedRole }] : []),
+                assertLockOwnership,
+              );
+              return true;
+            },
+          );
 
-            const cache = deps.getCache?.(CacheKeys.ROLES);
-            if (cache) {
-              const updatedRole = await Role.findById(role._id).lean().exec();
-              await cache.set(scopedCacheKey(role.name), updatedRole);
-            }
-
+          if (didMigrate) {
             migratedCount++;
-            logger.info(`Migrated role '${role.name}'`);
-          } catch (error) {
-            logger.error(`Failed to migrate role '${role.name}': ${(error as Error).message}`);
+            logger.info(`Migrated role '${roleReference.name}'`);
           }
+        } catch (error) {
+          logger.error(
+            `Failed to migrate role '${roleReference.name}': ${(error as Error).message}`,
+          );
         }
       }
 
@@ -626,86 +1381,184 @@ export function createRoleMethods(
       throw new RoleConflictError(`Cannot create role with reserved system name: ${name}`);
     }
     const Role = mongoose.models.Role;
-    const existing = await Role.findOne({ name: trimmed }).lean();
-    if (existing) {
-      throw new RoleConflictError(`Role "${trimmed}" already exists`);
-    }
-    let role;
+    const cache = deps.getCache?.(CacheKeys.ROLES);
     try {
-      role = await new Role({ ...roleData, name: trimmed }).save();
+      const role = await runRoleCacheMutation(
+        cache,
+        [trimmed],
+        async (assertLockOwnership) => {
+          const existing = await Role.findOne({ name: trimmed }).lean();
+          if (existing) {
+            throw new RoleConflictError(`Role "${trimmed}" already exists`);
+          }
+          try {
+            await assertLockOwnership?.();
+            return await new Role({ ...roleData, name: trimmed }).save();
+          } catch (error) {
+            if (error && typeof error === 'object' && 'code' in error && error.code === 11000) {
+              throw new RoleConflictError(`Role "${trimmed}" already exists`);
+            }
+            throw error;
+          }
+        },
+        (createdRole) => [{ roleName: trimmed, value: createdRole.toObject() }],
+      );
+      return role.toObject() as IRole;
     } catch (err) {
-      /**
-       * The compound unique index `{ name: 1, tenantId: 1 }` on the role schema
-       * (roleSchema.index in schema/role.ts) triggers error 11000 when a concurrent
-       * request races past the findOne check above. This catch converts it into
-       * the same user-facing message as the application-level duplicate check.
-       */
       if (err && typeof err === 'object' && 'code' in err && err.code === 11000) {
         throw new RoleConflictError(`Role "${trimmed}" already exists`);
       }
       throw err;
     }
-    try {
-      const cache = deps.getCache?.(CacheKeys.ROLES);
-      if (cache) {
-        await cache.set(scopedCacheKey(role.name), role.toObject());
-      }
-    } catch (cacheError) {
-      logger.error(`[createRoleByName] cache set failed for "${role.name}":`, cacheError);
-    }
-    return role.toObject() as IRole;
   }
 
-  /**
-   * Guards against deleting system roles. Reassigns affected users back to USER.
-   *
-   * No existence pre-check is performed: for a nonexistent role the `updateMany`
-   * is a harmless no-op and `findOneAndDelete` returns null. This makes the
-   * function idempotent — a retry after a partial failure will still clean up
-   * orphaned user references and cache entries.
-   *
-   * Without a MongoDB transaction the two writes are non-atomic — if the delete
-   * fails after the reassignment, users will already have been moved to USER
-   * while the role document still exists. Recovery requires the caller to retry
-   * the delete call, which will succeed since the `updateMany` is a no-op on
-   * the second pass.
-   */
-  async function deleteRoleByName(roleName: string): Promise<IRole | null> {
+  /** Deletes a custom role and reassigns its members in one MongoDB transaction. */
+  async function deleteRoleByName(
+    roleName: string,
+    expectedRoleId?: Types.ObjectId | string,
+    options?: {
+      prepare?: () => Promise<void>;
+      cascade?: (session: ClientSession) => Promise<void>;
+    },
+  ): Promise<IRole | null> {
     if (isSystemRoleName(roleName)) {
       throw new Error(`Cannot delete system role: ${roleName}`);
     }
-    const Role = mongoose.models.Role;
+    const Role = mongoose.models.Role as Model<IRole>;
     const User = mongoose.models.User as Model<IUser>;
-    const affectedUserIds = await findUserIdsByRole(roleName);
-    await User.updateMany({ role: roleName }, { $set: { role: SystemRoles.USER } });
-    if (affectedUserIds.length > 0) {
-      await invalidateAuthUserDocCache(affectedUserIds);
-    } else if (await Role.exists({ name: roleName })) {
-      // A previous attempt may have reassigned users before cache invalidation
-      // failed. On retry they no longer match the old role, so invalidate this
-      // dedicated namespace before deleting the still-existing role.
-      await clearAuthUserDocCache();
-    }
-    const deleted = await Role.findOneAndDelete({ name: roleName }).lean();
-    try {
-      const cache = deps.getCache?.(CacheKeys.ROLES);
-      if (cache) {
-        // Setting null evicts the stale document. getRoleByName treats falsy cached
-        // values as a miss and falls through to the DB, so this does not provide
-        // negative caching — it only prevents serving the pre-deletion document.
-        await cache.set(scopedCacheKey(roleName), null);
+    const cache = deps.getCache?.(CacheKeys.ROLES);
+    return await runRoleCacheMutation(cache, [roleName], async (assertLockOwnership) => {
+      await options?.prepare?.();
+      const session = await mongoose.startSession();
+      let databaseWriteAttempted = false;
+      let affectedUserIds: string[] = [];
+      let deletedRole: IRole | null = null;
+      let cascadeFailure: unknown;
+      try {
+        await session.withTransaction(async () => {
+          await assertLockOwnership?.();
+          const role = await Role.findOne({
+            name: roleName,
+            ...(expectedRoleId != null && { _id: expectedRoleId }),
+          })
+            .session(session)
+            .exec();
+          if (!role) {
+            deletedRole = null;
+            return;
+          }
+
+          const roleFence = await Role.updateOne(
+            { _id: role._id, name: roleName, ...roleVersionFilter(role.__v) },
+            { $inc: { __v: 1 } },
+            { session },
+          ).exec();
+          if (roleFence.matchedCount !== 1) {
+            throw new RoleConflictError(`Role "${roleName}" changed concurrently; retry deletion.`);
+          }
+          databaseWriteAttempted = true;
+
+          if (options?.cascade) {
+            try {
+              await options.cascade(session);
+            } catch (error) {
+              cascadeFailure = error;
+              throw error;
+            }
+          }
+
+          const members = await User.find({ role: roleName })
+            .select('_id')
+            .session(session)
+            .lean()
+            .exec();
+          affectedUserIds = members.map((member) => member._id.toString());
+          if (affectedUserIds.length > 0) {
+            const assignment = await User.updateMany(
+              {
+                _id: { $in: affectedUserIds },
+                role: roleName,
+                agentTriggerDeletionStartedAt: { $exists: false },
+              },
+              { $set: { role: SystemRoles.USER } },
+              { session },
+            ).exec();
+            if (assignment.matchedCount !== affectedUserIds.length) {
+              throw new RoleConflictError(
+                `Role "${roleName}" has a member being deleted or changed; retry deletion.`,
+              );
+            }
+          }
+
+          const nextVersion = (typeof role.__v === 'number' ? role.__v : 0) + 1;
+          const deletion = await Role.deleteOne(
+            { _id: role._id, name: roleName, __v: nextVersion },
+            { session },
+          ).exec();
+          if (deletion.deletedCount !== 1) {
+            throw new RoleConflictError(`Role "${roleName}" changed during deletion; retry.`);
+          }
+          await assertLockOwnership?.();
+          deletedRole = role.toObject({ versionKey: false }) as IRole;
+        }, roleMutationTransactionOptions);
+      } catch (error) {
+        if (error instanceof RoleConflictError || error instanceof RoleCacheCoordinationError) {
+          throw error;
+        }
+        if (cascadeFailure !== undefined) {
+          throw new RoleDeletionTransactionAbortedError(roleName, cascadeFailure);
+        }
+        if (!databaseWriteAttempted) {
+          throw new RoleSafetyUnavailableError(
+            'Role deletion requires MongoDB transaction support; no deletion was committed.',
+            error,
+          );
+        }
+        let cacheFailure: unknown;
+        if (affectedUserIds.length > 0) {
+          try {
+            await invalidateAuthUserDocCache(affectedUserIds);
+          } catch (invalidationError) {
+            cacheFailure = invalidationError;
+          }
+        }
+        throw new RoleSafetyStateUncertainError(
+          `Role deletion for "${roleName}" did not return a confirmed transaction result; verify the role and its members before retrying.`,
+          cacheFailure ? { transactionError: error, cacheFailure } : error,
+        );
+      } finally {
+        await session.endSession().catch((error) => {
+          logger.error('Failed to end MongoDB session after role deletion', error);
+        });
       }
-    } catch (cacheError) {
-      logger.error(`[deleteRoleByName] cache invalidation failed for "${roleName}":`, cacheError);
-    }
-    return deleted as IRole | null;
+
+      if (affectedUserIds.length > 0) {
+        try {
+          await invalidateAuthUserDocCache(affectedUserIds);
+        } catch (error) {
+          if (error instanceof RoleAuthUserDocCacheInvalidationError) {
+            throw error;
+          }
+          throw new RoleSafetyStateUncertainError(
+            `Role "${roleName}" was deleted, but its members' auth cache could not be invalidated; verify the members before retrying.`,
+            error,
+          );
+        }
+      }
+      return deletedRole;
+    });
   }
 
   async function updateUsersByRole(oldRole: string, newRole: string): Promise<void> {
-    const User = mongoose.models.User as Model<IUser>;
     const affectedUserIds = await findUserIdsByRole(oldRole);
-    await User.updateMany({ role: oldRole }, { $set: { role: newRole } });
-    await invalidateAuthUserDocCache(affectedUserIds);
+    if (oldRole === SystemRoles.ADMIN && newRole !== SystemRoles.ADMIN) {
+      await updateUsersRoleByIds(affectedUserIds, newRole, {
+        expectedCurrentRole: SystemRoles.ADMIN,
+        minimumRemainingInRole: 1,
+      });
+      return;
+    }
+    await updateUsersRoleByIds(affectedUserIds, newRole, { expectedCurrentRole: oldRole });
   }
 
   async function findUserIdsByRole(roleName: string): Promise<string[]> {
@@ -714,13 +1567,322 @@ export function createRoleMethods(
     return users.map((u) => u._id.toString());
   }
 
-  async function updateUsersRoleByIds(userIds: string[], newRole: string): Promise<void> {
-    if (userIds.length === 0) {
+  async function reassignUsersWithRoleFence(
+    userIds: string[],
+    newRole: string,
+    expectedCurrentRole: string | undefined,
+    assertLockOwnership?: () => Promise<void>,
+  ): Promise<void> {
+    const uniqueUserIds = [...new Set(userIds)];
+    if (uniqueUserIds.length === 0) {
       return;
     }
+
     const User = mongoose.models.User as Model<IUser>;
-    await User.updateMany({ _id: { $in: userIds } }, { $set: { role: newRole } });
-    await invalidateAuthUserDocCache(userIds);
+    const session = await mongoose.startSession();
+    let userWriteAttempted = false;
+    try {
+      await session.withTransaction(async () => {
+        await assertLockOwnership?.();
+        const users = await User.find({ _id: { $in: uniqueUserIds } })
+          .select('_id role')
+          .session(session)
+          .lean<IUser[]>()
+          .exec();
+        if (users.length !== uniqueUserIds.length) {
+          throw new RoleConflictError(
+            'One or more users disappeared before their role could be changed; reload and retry.',
+          );
+        }
+
+        if (expectedCurrentRole && users.some((user) => user.role !== expectedCurrentRole)) {
+          throw new RoleConflictError(
+            `User assignment changed before moving to "${newRole}"; reload the role members and retry.`,
+          );
+        }
+
+        if (users.some(({ role }) => typeof role !== 'string' || role.length === 0)) {
+          throw new RoleConflictError(
+            'One or more users have no current role; reload and repair the role assignment first.',
+          );
+        }
+        const currentRoles = [
+          ...new Set(users.map(({ role }) => role).filter((role): role is string => !!role)),
+        ];
+        await fenceRoleDocumentsForMembershipChange(
+          mongoose,
+          session,
+          [...currentRoles, newRole],
+          newRole,
+        );
+
+        const assignmentFilter: Record<string, unknown> = {
+          _id: { $in: uniqueUserIds },
+          agentTriggerDeletionStartedAt: { $exists: false },
+        };
+        assignmentFilter.role = expectedCurrentRole ?? { $in: currentRoles };
+        userWriteAttempted = true;
+        const assignment = await User.updateMany(
+          assignmentFilter,
+          { $set: { role: newRole } },
+          { session },
+        ).exec();
+        if (assignment.matchedCount !== uniqueUserIds.length) {
+          throw new RoleConflictError(
+            'A user role assignment or account-deletion fence changed concurrently; reload and retry.',
+          );
+        }
+        await assertLockOwnership?.();
+      }, roleMutationTransactionOptions);
+    } catch (error) {
+      if (error instanceof RoleConflictError || error instanceof RoleCacheCoordinationError) {
+        throw error;
+      }
+      if (!userWriteAttempted) {
+        throw new RoleSafetyUnavailableError(
+          'The role assignment transaction did not reach a user write; no role assignment was committed.',
+          error,
+        );
+      }
+      let cacheFailure: unknown;
+      try {
+        await invalidateAuthUserDocCache(uniqueUserIds);
+      } catch (invalidationError) {
+        cacheFailure = invalidationError;
+      }
+      throw new RoleSafetyStateUncertainError(
+        'The role assignment transaction did not return a confirmed result; verify the affected users before retrying.',
+        cacheFailure ? { transactionError: error, cacheFailure } : error,
+      );
+    } finally {
+      await session.endSession().catch((error) => {
+        logger.error('Failed to end MongoDB session after user role reassignment', error);
+      });
+    }
+
+    try {
+      await invalidateAuthUserDocCache(uniqueUserIds);
+    } catch (error) {
+      if (error instanceof RoleAuthUserDocCacheInvalidationError) {
+        throw error;
+      }
+      throw new RoleSafetyStateUncertainError(
+        'The role assignment committed, but auth-cache invalidation failed; verify the affected users before retrying.',
+        error,
+      );
+    }
+  }
+
+  async function updateUsersRoleByIds(
+    userIds: string[],
+    newRole: string,
+    options: { expectedCurrentRole?: string; minimumRemainingInRole?: number } = {},
+  ): Promise<void> {
+    const uniqueUserIds = [...new Set(userIds)];
+    if (uniqueUserIds.length === 0) {
+      return;
+    }
+    if (options.minimumRemainingInRole !== undefined && !options.expectedCurrentRole) {
+      throw new Error('minimumRemainingInRole requires expectedCurrentRole');
+    }
+    const cache = deps.getCache?.(CacheKeys.ROLES);
+    const User = mongoose.models.User as Model<IUser>;
+    const reducesAdmin =
+      options.expectedCurrentRole === SystemRoles.ADMIN && newRole !== SystemRoles.ADMIN;
+
+    if (reducesAdmin) {
+      await withRoleCacheLocks(cache, [SystemRoles.ADMIN, newRole], async (assertLockOwnership) => {
+        await reassignUsersWhilePreservingAdmin(userIds, newRole, assertLockOwnership);
+      });
+      return;
+    }
+
+    const lockedRoleNames = options.expectedCurrentRole
+      ? [newRole, options.expectedCurrentRole]
+      : [newRole];
+    await withRoleCacheLocks(cache, lockedRoleNames, async (assertLockOwnership) => {
+      await assertLockOwnership?.();
+      if (options.expectedCurrentRole) {
+        const eligibleUserCount = await User.countDocuments({
+          _id: { $in: uniqueUserIds },
+          role: options.expectedCurrentRole,
+          agentTriggerDeletionStartedAt: { $exists: false },
+        });
+        if (eligibleUserCount !== uniqueUserIds.length) {
+          throw new RoleConflictError(
+            `User assignment or account-deletion state changed before moving to "${newRole}"; reload and retry.`,
+          );
+        }
+        const currentRoleCount = await User.countDocuments({ role: options.expectedCurrentRole });
+        const remainingCount = currentRoleCount - eligibleUserCount;
+        if (
+          options.minimumRemainingInRole !== undefined &&
+          remainingCount < options.minimumRemainingInRole
+        ) {
+          throw new RoleConflictError(
+            `Cannot move users from "${options.expectedCurrentRole}"; at least ${options.minimumRemainingInRole} member must remain`,
+          );
+        }
+      }
+      await reassignUsersWithRoleFence(
+        uniqueUserIds,
+        newRole,
+        options.expectedCurrentRole,
+        assertLockOwnership,
+      );
+    });
+  }
+
+  async function reassignUsersWhilePreservingAdmin(
+    userIds: string[],
+    newRole: string,
+    assertLockOwnership?: () => Promise<void>,
+  ): Promise<void> {
+    const uniqueUserIds = [...new Set(userIds)];
+    if (uniqueUserIds.length === 0) {
+      return;
+    }
+
+    const Role = mongoose.models.Role as Model<IRole>;
+    const User = mongoose.models.User as Model<IUser>;
+    const session = await mongoose.startSession();
+    let userWriteAttempted = false;
+    let transactionError: unknown;
+
+    try {
+      await session.withTransaction(async () => {
+        await assertLockOwnership?.();
+        const adminRole = await Role.findOne({ name: SystemRoles.ADMIN })
+          .select('_id __v')
+          .session(session)
+          .lean()
+          .exec();
+        if (!adminRole) {
+          throw new RoleSafetyUnavailableError(
+            'The ADMIN role record is unavailable; the protected reassignment was not performed.',
+          );
+        }
+
+        const adminFence = await Role.updateOne(
+          { _id: adminRole._id, ...roleVersionFilter(adminRole.__v) },
+          { $inc: { __v: 1 } },
+          { session },
+        ).exec();
+        if (adminFence.matchedCount !== 1) {
+          throw new RoleConflictError('The ADMIN role changed concurrently; reload and retry.');
+        }
+
+        const targetRole = await Role.findOne({ name: newRole })
+          .select('_id __v')
+          .session(session)
+          .lean()
+          .exec();
+        if (!targetRole) {
+          throw new RoleConflictError(`Cannot assign users to missing role "${newRole}"`);
+        }
+
+        const targetFence = await Role.updateOne(
+          { _id: targetRole._id, ...roleVersionFilter(targetRole.__v) },
+          { $inc: { __v: 1 } },
+          { session },
+        ).exec();
+        if (targetFence.matchedCount !== 1) {
+          throw new RoleConflictError(`Role "${newRole}" changed concurrently; reload and retry.`);
+        }
+
+        const eligibleUserCount = await User.countDocuments({
+          _id: { $in: uniqueUserIds },
+          role: SystemRoles.ADMIN,
+          agentTriggerDeletionStartedAt: { $exists: false },
+        })
+          .session(session)
+          .exec();
+        if (eligibleUserCount !== uniqueUserIds.length) {
+          throw new RoleConflictError(
+            'User assignment changed before moving from ADMIN; reload the role members and retry.',
+          );
+        }
+
+        const currentAdminCount = await User.countDocuments({ role: SystemRoles.ADMIN })
+          .session(session)
+          .exec();
+        if (currentAdminCount - eligibleUserCount < 1) {
+          throw new RoleConflictError('Cannot remove the last admin user.');
+        }
+
+        userWriteAttempted = true;
+        const assignment = await User.updateMany(
+          {
+            _id: { $in: uniqueUserIds },
+            role: SystemRoles.ADMIN,
+            agentTriggerDeletionStartedAt: { $exists: false },
+          },
+          { $set: { role: newRole } },
+          { session },
+        ).exec();
+        if (assignment.matchedCount !== uniqueUserIds.length) {
+          throw new RoleConflictError(
+            'User assignment changed during the protected reassignment; reload and retry.',
+          );
+        }
+        await assertLockOwnership?.();
+      }, roleMutationTransactionOptions);
+    } catch (error) {
+      transactionError = error;
+    }
+
+    if (transactionError) {
+      if (userWriteAttempted) {
+        try {
+          await invalidateAuthUserDocCache(uniqueUserIds);
+        } catch (cacheError) {
+          await session.endSession().catch((endError) => {
+            logger.error(
+              'Failed to end MongoDB session after protected role reassignment',
+              endError,
+            );
+          });
+          throw new RoleSafetyStateUncertainError(
+            'The protected ADMIN reassignment may have committed and auth-cache invalidation failed; verify the affected users before retrying.',
+            cacheError,
+          );
+        }
+      }
+
+      await session.endSession().catch((endError) => {
+        logger.error('Failed to end MongoDB session after protected role reassignment', endError);
+      });
+
+      if (transactionError instanceof RoleConflictError) {
+        throw transactionError;
+      }
+      if (transactionError instanceof RoleSafetyUnavailableError) {
+        throw transactionError;
+      }
+      if (userWriteAttempted) {
+        throw new RoleSafetyStateUncertainError(
+          'The protected ADMIN reassignment did not return a confirmed transaction result; verify the affected users before retrying.',
+          transactionError,
+        );
+      }
+      throw new RoleSafetyUnavailableError(
+        'This ADMIN reassignment requires MongoDB transaction support; no user role change was committed.',
+        transactionError,
+      );
+    }
+
+    try {
+      await invalidateAuthUserDocCache(uniqueUserIds);
+    } catch (cacheError) {
+      throw new RoleSafetyStateUncertainError(
+        'The protected ADMIN reassignment committed, but auth-cache invalidation failed; verify the affected users before retrying.',
+        cacheError,
+      );
+    } finally {
+      await session.endSession().catch((endError) => {
+        logger.error('Failed to end MongoDB session after protected role reassignment', endError);
+      });
+    }
   }
 
   async function invalidateAuthUserDocCache(userIds: string[]): Promise<void> {
@@ -731,8 +1893,14 @@ export function createRoleMethods(
     let cache: CacheStore | undefined;
     try {
       cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
-      if (typeof cache?.get !== 'function' || typeof cache.delete !== 'function') {
-        throw new Error('Auth user document cache or its get/delete operations are unavailable.');
+      if (
+        typeof cache?.get !== 'function' ||
+        typeof cache.delete !== 'function' ||
+        typeof cache.set !== 'function'
+      ) {
+        throw new Error(
+          'Auth user document cache or its get/delete/set operations are unavailable.',
+        );
       }
 
       const cacheWithErrorPolicy = cache as CacheStore & { throwOnErrors?: boolean };
@@ -740,13 +1908,59 @@ export function createRoleMethods(
         cacheWithErrorPolicy.throwOnErrors = true;
       }
     } catch (cause) {
+      process.env.AUTH_USER_CACHE_MODE = 'off';
+      let invalidationCause: unknown = cause;
+      try {
+        const failedCache = cache;
+        if (!failedCache || typeof failedCache.delete !== 'function') {
+          throw new Error('Auth user document cache has no delete operation.');
+        }
+        const generationDeleted = await failedCache.delete(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+        if (
+          generationDeleted !== true &&
+          (typeof failedCache.get !== 'function' ||
+            (await failedCache.get(AUTH_USER_DOC_CACHE_GENERATION_KEY)) !== undefined)
+        ) {
+          throw new Error('Auth user document cache generation could not be disabled.');
+        }
+      } catch (disableError) {
+        invalidationCause = Object.assign(
+          new Error('Auth cache validation and shared cache disable both failed.'),
+          { cause, disableError },
+        );
+      }
       throw new RoleAuthUserDocCacheInvalidationError(
         uniqueUserIds,
-        uniqueUserIds.map((userId) => ({ userId, cause })),
+        uniqueUserIds.map((userId) => ({ userId, cause: invalidationCause })),
       );
     }
 
     const authCache = cache as CacheStore;
+    try {
+      const generationUpdated = await authCache.set!(
+        AUTH_USER_DOC_CACHE_GENERATION_KEY,
+        randomUUID(),
+      );
+      if (generationUpdated !== true) {
+        throw new Error('Auth user document cache generation could not be advanced.');
+      }
+    } catch (cause) {
+      process.env.AUTH_USER_CACHE_MODE = 'off';
+      let invalidationCause: unknown = cause;
+      try {
+        await deleteAuthUserDocCacheKey(authCache, AUTH_USER_DOC_CACHE_GENERATION_KEY);
+      } catch (disableError) {
+        invalidationCause = Object.assign(
+          new Error('Auth cache invalidation and shared cache disable both failed.'),
+          { cause, disableError },
+        );
+      }
+      throw new RoleAuthUserDocCacheInvalidationError(
+        uniqueUserIds,
+        uniqueUserIds.map((userId) => ({ userId, cause: invalidationCause })),
+      );
+    }
+
     const invalidations = await Promise.allSettled(
       uniqueUserIds.map(async (userId) => {
         const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
@@ -766,21 +1980,6 @@ export function createRoleMethods(
     if (failures.length > 0) {
       throw new RoleAuthUserDocCacheInvalidationError(uniqueUserIds, failures);
     }
-  }
-
-  async function clearAuthUserDocCache(): Promise<void> {
-    if (!isAuthUserDocCacheEnabled()) {
-      return;
-    }
-    const cache = deps.getCache?.(CacheKeys.AUTH_USER_DOC);
-    if (typeof cache?.clear !== 'function') {
-      throw new Error('Auth user document cache cannot be cleared before retrying role deletion.');
-    }
-    const cacheWithErrorPolicy = cache as CacheStore & { throwOnErrors?: boolean };
-    if (typeof cacheWithErrorPolicy.throwOnErrors === 'boolean') {
-      cacheWithErrorPolicy.throwOnErrors = true;
-    }
-    await cache.clear();
   }
 
   async function deleteAuthUserDocCacheKey(cache: CacheStore, key: string): Promise<void> {
@@ -820,6 +2019,7 @@ export function createRoleMethods(
     getRoleByName,
     findRolesByNames,
     updateRoleByName,
+    renameRoleByName,
     updateAccessPermissions,
     migrateRoleSchema,
     createRoleByName,

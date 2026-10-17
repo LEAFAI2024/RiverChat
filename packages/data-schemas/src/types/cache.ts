@@ -14,7 +14,11 @@ export interface CacheStore {
   staleEvictionDelayMs?: number;
   /** Acquires a cross-process build lock; resolves a release token, or null when already held. */
   acquireLock?: (key: string) => Promise<string | null>;
+  /** Renews a lease only if the supplied token still owns it. */
+  renewLock?: (key: string, token: string) => Promise<boolean>;
   releaseLock?: (key: string, token: string) => Promise<unknown>;
   /** Max time to wait for another process holding the build lock to fill the cache. */
   lockWaitMs?: number;
+  /** Lease duration used by acquireLock and renewLock. */
+  lockTtlMs?: number;
 }

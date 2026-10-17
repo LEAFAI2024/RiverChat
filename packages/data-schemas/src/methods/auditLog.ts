@@ -51,6 +51,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 export interface AuditLogMethods {
+  prepareAuditLogIndexes: () => Promise<void>;
   recordAuditEntry: (
     input: RecordAuditEntryInput,
     options?: RecordAuditEntryOptions,
@@ -305,16 +306,26 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
    * write retries.
    */
   let indexPromise: Promise<unknown> | null = null;
+  let indexesReady = false;
   function ensureIndexes(): Promise<unknown> {
     if (!indexPromise) {
       indexPromise = model()
         .createIndexes()
+        .then((result) => {
+          indexesReady = true;
+          return result;
+        })
         .catch((err) => {
           indexPromise = null;
+          indexesReady = false;
           throw err;
         });
     }
     return indexPromise;
+  }
+
+  async function prepareAuditLogIndexes(): Promise<void> {
+    await ensureIndexes();
   }
 
   async function recordAuditEntry(
@@ -344,10 +355,14 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
     for (let attempt = 0; attempt < MAX_APPEND_RETRIES; attempt++) {
       try {
         /** Guarantee the unique seq index exists before serializing on it. */
+        if (options?.session && !indexesReady) {
+          throw new Error('Audit log indexes must be prepared before the MongoDB transaction.');
+        }
         await ensureIndexes();
         const last = await AuditLog.findOne({ chainKey })
           .sort({ seq: -1 })
           .select('seq hash')
+          .session(options?.session ?? null)
           .lean<{ seq: number; hash: string }>();
         const prevSeq = last?.seq ?? 0;
         const prevHash = last?.hash ?? GENESIS_HASH;
@@ -369,7 +384,7 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
           prevHash,
           createdAt,
         });
-        const doc = await AuditLog.create({
+        const entry = {
           schemaVersion: AUDIT_SCHEMA_VERSION,
           category,
           action: input.action,
@@ -385,10 +400,13 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
           prevHash,
           hash,
           createdAt,
-        });
+        };
+        const doc = options?.session
+          ? (await AuditLog.create([entry], { session: options.session }))[0]!
+          : await AuditLog.create(entry);
         return doc;
       } catch (err) {
-        if (isDuplicateKeyError(err) && attempt < MAX_APPEND_RETRIES - 1) {
+        if (isDuplicateKeyError(err) && !options?.session && attempt < MAX_APPEND_RETRIES - 1) {
           /** Jittered backoff de-correlates racing writers before they recompute
            * the tail `seq`, so the next attempt is very unlikely to collide. */
           await sleep(Math.floor(Math.random() * APPEND_BACKOFF_MS * (attempt + 1)));
@@ -704,6 +722,7 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
   }
 
   return {
+    prepareAuditLogIndexes,
     recordAuditEntry,
     listAuditLogPage,
     findAuditLogEntry,

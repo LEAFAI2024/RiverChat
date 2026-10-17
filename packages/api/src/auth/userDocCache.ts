@@ -1,10 +1,14 @@
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { logger } from '@librechat/data-schemas';
-import { AUTH_USER_DOC_BY_ID_PREFIX, CacheKeys } from 'librechat-data-provider';
+import {
+  AUTH_USER_DOC_BY_ID_PREFIX,
+  AUTH_USER_DOC_CACHE_GENERATION_KEY,
+  CacheKeys,
+} from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import { cacheConfig } from '~/cache/cacheConfig';
 
-const AUTH_USER_DOC_CACHE_VERSION = 2;
+const AUTH_USER_DOC_CACHE_VERSION = 3;
 export const AUTH_USER_DOC_CACHE_TTL_MS = 5000;
 
 export type AuthUserDocCacheMode = 'off' | 'on';
@@ -13,6 +17,7 @@ export interface AuthUserDocCacheStore {
   get: <T = unknown>(key: string) => Promise<T | undefined>;
   set: (key: string, value: unknown, ttl?: number) => Promise<unknown>;
   delete: (key: string) => Promise<unknown>;
+  throwOnErrors?: boolean;
 }
 
 export interface AuthUserDocCacheKeyInput {
@@ -26,6 +31,7 @@ export interface AuthUserDocCacheKeyInput {
 
 interface CachedAuthUserDoc {
   version: number;
+  generation: string;
   cachedAt: number;
   user: CachedAuthUser;
 }
@@ -41,6 +47,7 @@ type UserIdInput = {
 };
 
 let warnedAuthUserDocCacheRequiresRedis = false;
+let warnedAuthUserDocCacheGenerationUnavailable = false;
 
 export function getAuthUserDocCacheTtlMs(): number {
   return AUTH_USER_DOC_CACHE_TTL_MS;
@@ -112,6 +119,37 @@ export function buildAuthUserDocReverseIndexKey(userId: string): string {
   return `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
 }
 
+function requireAuthUserDocCacheErrors(store: AuthUserDocCacheStore): void {
+  if (typeof store.throwOnErrors === 'boolean') {
+    store.throwOnErrors = true;
+  }
+}
+
+export async function captureAuthUserDocCacheGeneration(
+  store: AuthUserDocCacheStore,
+): Promise<string | undefined> {
+  try {
+    requireAuthUserDocCacheErrors(store);
+    const generation = await store.get<unknown>(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+    if (generation === undefined) {
+      if (!warnedAuthUserDocCacheGenerationUnavailable) {
+        warnedAuthUserDocCacheGenerationUnavailable = true;
+        logger.warn('[authUserDocCache] Cache generation is missing; falling back to user lookup');
+      }
+      return undefined;
+    }
+    if (typeof generation !== 'string' || generation.length === 0) {
+      throw new Error('Auth user document cache generation has an invalid value.');
+    }
+    return generation;
+  } catch (error) {
+    logger.warn('[authUserDocCache] Cache generation unavailable; falling back to user lookup', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  }
+}
+
 function sanitizeUserForCache(user: Partial<IUser>): CachedAuthUser {
   const id = getUserId(user);
   const { _id: _ignored, ...rest } = user;
@@ -149,10 +187,27 @@ async function rememberUserCacheKey(
 export async function getCachedAuthUserDoc(
   store: AuthUserDocCacheStore,
   cacheKey: string,
+  expectedGeneration: string | undefined,
 ): Promise<CachedAuthUser | undefined> {
+  if (expectedGeneration === undefined) {
+    return undefined;
+  }
   try {
+    const beforeRead = await captureAuthUserDocCacheGeneration(store);
+    if (beforeRead === undefined || beforeRead !== expectedGeneration) {
+      return undefined;
+    }
     const cached = await store.get<CachedAuthUserDoc>(cacheKey);
-    if (!cached || cached.version !== AUTH_USER_DOC_CACHE_VERSION || !cached.user) {
+    if (
+      !cached ||
+      cached.version !== AUTH_USER_DOC_CACHE_VERSION ||
+      cached.generation !== expectedGeneration ||
+      !cached.user
+    ) {
+      return undefined;
+    }
+    const afterRead = await captureAuthUserDocCacheGeneration(store);
+    if (afterRead === undefined || afterRead !== expectedGeneration) {
       return undefined;
     }
     return cached.user;
@@ -168,13 +223,22 @@ export async function setCachedAuthUserDoc(
   store: AuthUserDocCacheStore,
   cacheKey: string,
   user: Partial<IUser>,
+  expectedGeneration: string | undefined,
 ): Promise<void> {
+  if (expectedGeneration === undefined) {
+    return;
+  }
   try {
+    const currentGeneration = await captureAuthUserDocCacheGeneration(store);
+    if (currentGeneration === undefined || currentGeneration !== expectedGeneration) {
+      return;
+    }
     const sanitized = sanitizeUserForCache(user);
     await store.set(
       cacheKey,
       {
         version: AUTH_USER_DOC_CACHE_VERSION,
+        generation: expectedGeneration,
         cachedAt: Date.now(),
         user: sanitized,
       } satisfies CachedAuthUserDoc,
@@ -198,7 +262,16 @@ export async function invalidateCachedAuthUserDoc(
   if (!store) {
     return;
   }
+  let generationAdvanced = false;
   try {
+    requireAuthUserDocCacheErrors(store);
+    const generation = randomUUID();
+    const generationWritten = await store.set(AUTH_USER_DOC_CACHE_GENERATION_KEY, generation);
+    if (generationWritten !== true) {
+      throw new Error('Auth user document cache generation could not be advanced.');
+    }
+    generationAdvanced = true;
+
     const keys = new Set<string>();
     if (input.cacheKey) {
       keys.add(input.cacheKey);
@@ -215,8 +288,29 @@ export async function invalidateCachedAuthUserDoc(
     }
     await Promise.all([...keys].map((key) => store.delete(key)));
   } catch (error) {
-    logger.warn('[authUserDocCache] Cache invalidation failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    let disableError: unknown;
+    if (!generationAdvanced) {
+      process.env.AUTH_USER_CACHE_MODE = 'off';
+      try {
+        const deleted = await store.delete(AUTH_USER_DOC_CACHE_GENERATION_KEY);
+        if (
+          deleted !== true &&
+          (await store.get(AUTH_USER_DOC_CACHE_GENERATION_KEY)) !== undefined
+        ) {
+          throw new Error('Auth user document cache generation remained after disable attempt.');
+        }
+      } catch (failure) {
+        disableError = failure;
+      }
+    }
+    logger.warn(
+      generationAdvanced
+        ? '[authUserDocCache] Cache cleanup failed after generation advanced'
+        : '[authUserDocCache] Cache invalidation failed; auth cache disabled',
+      {
+        error: error instanceof Error ? error.message : String(error),
+        disableError: disableError instanceof Error ? disableError.message : disableError,
+      },
+    );
   }
 }

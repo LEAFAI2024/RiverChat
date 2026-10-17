@@ -15,7 +15,7 @@ import type {
   RecordAuditEntryInput,
   RecordAuditEntryOptions,
 } from '@librechat/data-schemas';
-import type { FilterQuery, Types } from 'mongoose';
+import type { ClientSession, FilterQuery, Types } from 'mongoose';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { parsePagination } from './pagination';
@@ -101,6 +101,27 @@ function validateDescription(description: unknown): string | null {
   return null;
 }
 
+function getErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return undefined;
+  }
+  return typeof error.code === 'string' ? error.code : undefined;
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Role operation could not be completed safely';
+}
+
+function isRoleCoordinationFailure(error: unknown): boolean {
+  const code = getErrorCode(error);
+  return (
+    code?.startsWith('ROLE_CACHE_') === true ||
+    code?.startsWith('ROLE_SAFETY_') === true ||
+    code === 'ROLE_RENAME_STATE_UNCERTAIN' ||
+    code === 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED'
+  );
+}
+
 interface RoleNameParams {
   name: string;
 }
@@ -117,20 +138,33 @@ export interface AdminRolesDeps {
   getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
   createRoleByName: (roleData: Partial<IRole>) => Promise<IRole>;
   updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
+  renameRoleByName: (
+    currentName: string,
+    newName: string,
+    updates?: Partial<IRole>,
+  ) => Promise<IRole | null>;
   updateAccessPermissions: (
     name: string,
     perms: Record<string, Record<string, boolean>>,
     roleData?: IRole,
   ) => Promise<void>;
-  deleteRoleByName: (name: string) => Promise<IRole | null>;
+  deleteRoleByName: (
+    name: string,
+    expectedRoleId?: Types.ObjectId | string,
+    options?: {
+      prepare?: () => Promise<void>;
+      cascade?: (session: ClientSession) => Promise<void>;
+    },
+  ) => Promise<IRole | null>;
   findUser: (
     criteria: FilterQuery<IUser>,
     fields?: string | string[] | null,
   ) => Promise<IUser | null>;
-  updateUser: (userId: string, data: Partial<IUser>) => Promise<IUser | null>;
-  updateUsersByRole: (oldRole: string, newRole: string) => Promise<void>;
-  findUserIdsByRole: (roleName: string) => Promise<string[]>;
-  updateUsersRoleByIds: (userIds: string[], newRole: string) => Promise<void>;
+  updateUsersRoleByIds: (
+    userIds: string[],
+    newRole: string,
+    options?: { expectedCurrentRole?: string; minimumRemainingInRole?: number },
+  ) => Promise<void>;
   listUsersByRole: (
     roleName: string,
     options?: { limit?: number; offset?: number },
@@ -140,25 +174,30 @@ export interface AdminRolesDeps {
   deleteConfig: (
     principalType: PrincipalType,
     principalId: string | Types.ObjectId,
+    session?: ClientSession,
   ) => Promise<IConfig | null>;
   /** Removes all ACL entries scoped to this principal. */
-  deleteAclEntries: (filter: {
-    principalType: PrincipalType;
-    principalId: string | Types.ObjectId;
-  }) => Promise<void>;
+  deleteAclEntries: (
+    filter: {
+      principalType: PrincipalType;
+      principalId: string | Types.ObjectId;
+    },
+    options?: { session?: ClientSession },
+  ) => Promise<unknown>;
   /** Removes all system capability grants held by this principal and returns
    * the removed grants so each can be audited. */
   deleteGrantsForPrincipal: (
     principalType: PrincipalType,
     principalId: string | Types.ObjectId,
-    options?: { tenantId?: string },
+    options?: { tenantId?: string; session?: ClientSession },
   ) => Promise<ISystemGrant[]>;
-  /** Optional audit emission for grants removed by the role-deletion cascade.
-   * Failure is logged but never blocks the deletion (which has already happened). */
+  /** Ensures audit indexes exist before a role-deletion Mongo transaction starts. */
+  prepareAuditLogIndexes: () => Promise<void>;
+  /** Audit writer shares the role deletion Mongo session for atomic grant-removal evidence. */
   recordAuditEntry?: (
     input: RecordAuditEntryInput,
-    options?: RecordAuditEntryOptions,
-  ) => Promise<void>;
+    options?: RecordAuditEntryOptions & { session?: ClientSession },
+  ) => Promise<unknown>;
 }
 
 export function createAdminRolesHandlers(deps: AdminRolesDeps): {
@@ -178,56 +217,19 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     getRoleByName,
     createRoleByName,
     updateRoleByName,
+    renameRoleByName,
     updateAccessPermissions,
     deleteRoleByName,
     findUser,
-    updateUser,
-    updateUsersByRole,
-    findUserIdsByRole,
     updateUsersRoleByIds,
     listUsersByRole,
     countUsersByRole,
     deleteConfig,
     deleteAclEntries,
     deleteGrantsForPrincipal,
+    prepareAuditLogIndexes,
     recordAuditEntry,
   } = deps;
-
-  /** Emits a `grant.removed` audit entry for each grant the role-deletion cascade
-   * removed, so the cascade leaves the same forensic trail as an explicit revoke.
-   * Fail-open: the role is already deleted, so a failed audit is logged, not
-   * propagated. Sequential to keep the per-tenant hash chain ordered. */
-  async function emitGrantRemovals(
-    req: ServerRequest,
-    roleName: string,
-    grants: ISystemGrant[],
-  ): Promise<void> {
-    if (!recordAuditEntry || grants.length === 0) return;
-    const user = req.user;
-    const userId = user?._id?.toString() ?? user?.id;
-    if (!user || !userId) return;
-    const actorName = user.name || user.username || user.email || userId;
-    const context = buildAuditContext(req);
-    for (const grant of grants) {
-      try {
-        await recordAuditEntry({
-          action: 'grant.removed',
-          outcome: 'success',
-          severity: 'warning',
-          actor: { type: 'user', id: userId, name: actorName },
-          target: { type: PrincipalType.ROLE, id: roleName, name: roleName },
-          metadata: { capability: grant.capability },
-          context,
-          /** Scope each entry to the removed grant's own tenant — a platform
-           * admin's role deletion can remove tenant-scoped grants, and those
-           * removals must land in the affected tenant's chain, not the caller's. */
-          tenantId: grant.tenantId,
-        });
-      } catch (err) {
-        logger.error('[adminRoles] grant.removed audit failed during role deletion', err);
-      }
-    }
-  }
 
   async function listRolesHandler(req: ServerRequest, res: Response) {
     try {
@@ -301,52 +303,6 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     }
   }
 
-  async function rollbackMigratedUsers(
-    migratedIds: string[],
-    currentName: string,
-    newName: string,
-  ): Promise<void> {
-    if (migratedIds.length === 0) {
-      return;
-    }
-    try {
-      await updateUsersRoleByIds(migratedIds, currentName);
-    } catch (rollbackError) {
-      logger.error(
-        `[adminRoles] CRITICAL: rename rollback failed — ${migratedIds.length} users have dangling role "${newName}": [${migratedIds.join(', ')}]`,
-        rollbackError,
-      );
-    }
-  }
-
-  /**
-   * Renames a role by migrating users to the new name and updating the role document.
-   *
-   * The ID snapshot from `findUserIdsByRole` is a point-in-time read. Users assigned
-   * to `currentName` between the snapshot and the bulk `updateUsersByRole` write will
-   * be moved to `newName` but will NOT be reverted on rollback. This window is narrow
-   * and only relevant under concurrent admin operations during a rename.
-   */
-  async function renameRole(
-    currentName: string,
-    newName: string,
-    extraUpdates?: Partial<IRole>,
-  ): Promise<IRole | null> {
-    const migratedIds = await findUserIdsByRole(currentName);
-    await updateUsersByRole(currentName, newName);
-    try {
-      const updates: Partial<IRole> = { name: newName, ...extraUpdates };
-      const role = await updateRoleByName(currentName, updates);
-      if (!role) {
-        await rollbackMigratedUsers(migratedIds, currentName, newName);
-      }
-      return role;
-    } catch (error) {
-      await rollbackMigratedUsers(migratedIds, currentName, newName);
-      throw error;
-    }
-  }
-
   async function updateRoleHandler(req: ServerRequest, res: Response) {
     try {
       const { name } = req.params as RoleNameParams;
@@ -401,7 +357,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       if (isRename) {
         const descUpdate =
           body.description !== undefined ? { description: body.description } : undefined;
-        const role = await renameRole(name, trimmedName, descUpdate);
+        const role = await renameRoleByName(name, trimmedName, descUpdate);
         if (!role) {
           return res.status(404).json({ error: 'Role not found' });
         }
@@ -416,6 +372,9 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     } catch (error) {
       if (error instanceof RoleConflictError) {
         return res.status(409).json({ error: error.message });
+      }
+      if (isRoleCoordinationFailure(error)) {
+        return res.status(503).json({ error: getErrorMessage(error) });
       }
       logger.error('[adminRoles] updateRole error:', error);
       return res.status(500).json({ error: 'Failed to update role' });
@@ -473,28 +432,106 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         return res.status(403).json({ error: 'Cannot delete system role' });
       }
 
-      const deleted = await deleteRoleByName(name);
+      const existing = await getRoleByName(name);
+      if (!existing) {
+        return res.status(404).json({ error: 'Role not found' });
+      }
+      const roleId = existing._id;
+      if (!roleId) {
+        return res.status(500).json({
+          code: 'ROLE_IDENTITY_UNAVAILABLE',
+          error: 'Role deletion is blocked because its identity could not be confirmed',
+        });
+      }
+      let auditSummary:
+        | { state: 'not_required'; attemptedEntries: 0; failedEntries: 0 }
+        | { state: 'recorded'; attemptedEntries: number; failedEntries: 0 } = {
+        state: 'not_required',
+        attemptedEntries: 0,
+        failedEntries: 0,
+      };
+      const tenantId = req.user?.tenantId;
+      const deleted = await deleteRoleByName(name, roleId, {
+        prepare: prepareAuditLogIndexes,
+        cascade: async (session) => {
+          await deleteConfig(PrincipalType.ROLE, name, session);
+          await deleteAclEntries(
+            { principalType: PrincipalType.ROLE, principalId: name },
+            { session },
+          );
+          const grants = await deleteGrantsForPrincipal(PrincipalType.ROLE, name, {
+            tenantId,
+            session,
+          });
+          if (grants.length === 0) {
+            auditSummary = {
+              state: 'not_required',
+              attemptedEntries: 0,
+              failedEntries: 0,
+            };
+            return;
+          }
+
+          const user = req.user;
+          const userId = user?._id?.toString() ?? user?.id;
+          if (!recordAuditEntry || !user || !userId) {
+            throw new Error(
+              'Grant-removal audit cannot be written without an audit writer and actor.',
+            );
+          }
+          const actorName = user.name || user.username || user.email || userId;
+          const context = buildAuditContext(req);
+          for (const grant of grants) {
+            const recorded = await recordAuditEntry(
+              {
+                action: 'grant.removed',
+                outcome: 'success',
+                severity: 'warning',
+                actor: { type: 'user', id: userId, name: actorName },
+                target: { type: PrincipalType.ROLE, id: name, name },
+                metadata: { capability: grant.capability },
+                context,
+                tenantId: grant.tenantId,
+              },
+              { failClosed: true, session },
+            );
+            if (recorded == null) {
+              throw new Error(`Grant-removal audit was not recorded for ${grant.capability}.`);
+            }
+          }
+          auditSummary = {
+            state: 'recorded',
+            attemptedEntries: grants.length,
+            failedEntries: 0,
+          };
+        },
+      });
       if (!deleted) {
         return res.status(404).json({ error: 'Role not found' });
       }
 
-      const tenantId = req.user?.tenantId;
-      const [configResult, aclResult, grantsResult] = await Promise.allSettled([
-        deleteConfig(PrincipalType.ROLE, name),
-        deleteAclEntries({ principalType: PrincipalType.ROLE, principalId: name }),
-        deleteGrantsForPrincipal(PrincipalType.ROLE, name, { tenantId }),
-      ]);
-      for (const result of [configResult, aclResult, grantsResult]) {
-        if (result.status === 'rejected') {
-          logger.error('[adminRoles] cascade cleanup failed for role:', name, result.reason);
-        }
-      }
-      if (grantsResult.status === 'fulfilled') {
-        await emitGrantRemovals(req, name, grantsResult.value);
-      }
-
-      return res.status(200).json({ success: true });
+      return res
+        .status(200)
+        .json(
+          auditSummary.state === 'not_required'
+            ? { success: true }
+            : { success: true, audit: auditSummary },
+        );
     } catch (error) {
+      if (error instanceof RoleConflictError) {
+        return res.status(409).json({ error: error.message });
+      }
+      if (getErrorCode(error) === 'ROLE_DELETION_TRANSACTION_ABORTED') {
+        return res.status(500).json({
+          code: 'ROLE_DELETION_TRANSACTION_ABORTED',
+          error: getErrorMessage(error),
+          success: false,
+          role: { name: (req.params as RoleNameParams).name, state: 'present' },
+        });
+      }
+      if (isRoleCoordinationFailure(error)) {
+        return res.status(503).json({ error: getErrorMessage(error) });
+      }
       logger.error('[adminRoles] deleteRole error:', error);
       return res.status(500).json({ error: 'Failed to delete role' });
     }
@@ -572,28 +609,21 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         }
       }
 
-      const updated = await updateUser(userId, { role: name });
-      if (!updated) {
-        return res.status(404).json({ error: 'User not found' });
-      }
-
-      if (user.role === SystemRoles.ADMIN && name !== SystemRoles.ADMIN) {
-        const postCount = await countUsersByRole(SystemRoles.ADMIN);
-        if (postCount === 0) {
-          try {
-            await updateUser(userId, { role: SystemRoles.ADMIN });
-          } catch (rollbackError) {
-            logger.error(
-              `[adminRoles] CRITICAL: admin rollback failed in addRoleMember for user ${userId}:`,
-              rollbackError,
-            );
-          }
-          return res.status(400).json({ error: 'Cannot remove the last admin user' });
-        }
-      }
+      await updateUsersRoleByIds([userId], name, {
+        expectedCurrentRole: user.role,
+        ...(user.role === SystemRoles.ADMIN && name !== SystemRoles.ADMIN
+          ? { minimumRemainingInRole: 1 }
+          : {}),
+      });
 
       return res.status(200).json({ success: true });
     } catch (error) {
+      if (error instanceof RoleConflictError) {
+        return res.status(409).json({ error: error.message });
+      }
+      if (isRoleCoordinationFailure(error)) {
+        return res.status(503).json({ error: getErrorMessage(error) });
+      }
       logger.error('[adminRoles] addRoleMember error:', error);
       return res.status(500).json({ error: 'Failed to add role member' });
     }
@@ -635,28 +665,19 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         }
       }
 
-      const removed = await updateUser(userId, { role: SystemRoles.USER });
-      if (!removed) {
-        return res.status(404).json({ error: 'User not found' });
-      }
-
-      if (name === SystemRoles.ADMIN) {
-        const postCount = await countUsersByRole(SystemRoles.ADMIN);
-        if (postCount === 0) {
-          try {
-            await updateUser(userId, { role: SystemRoles.ADMIN });
-          } catch (rollbackError) {
-            logger.error(
-              `[adminRoles] CRITICAL: admin rollback failed for user ${userId}:`,
-              rollbackError,
-            );
-          }
-          return res.status(400).json({ error: 'Cannot remove the last admin user' });
-        }
-      }
+      await updateUsersRoleByIds([userId], SystemRoles.USER, {
+        expectedCurrentRole: name,
+        ...(name === SystemRoles.ADMIN ? { minimumRemainingInRole: 1 } : {}),
+      });
 
       return res.status(200).json({ success: true });
     } catch (error) {
+      if (error instanceof RoleConflictError) {
+        return res.status(409).json({ error: error.message });
+      }
+      if (isRoleCoordinationFailure(error)) {
+        return res.status(503).json({ error: getErrorMessage(error) });
+      }
       logger.error('[adminRoles] removeRoleMember error:', error);
       return res.status(500).json({ error: 'Failed to remove role member' });
     }
