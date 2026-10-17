@@ -6,12 +6,16 @@ const nonBlank = z
   .string()
   .min(1)
   .refine((value) => value.trim().length > 0);
+const accessCode = z
+  .string()
+  .min(1)
+  .refine((value) => value.trim().length > 0 && value === value.trim());
 const id = z.union([nonBlank, z.number().int().nonnegative()]);
 const disabledValue = z.enum(['all', 'submit']);
 const actions = z
   .object({ disabled: z.union([z.literal(''), disabledValue, z.array(disabledValue)]) })
   .passthrough();
-const feature = z.object({ id, code: nonBlank, name: nonBlank, actions }).passthrough();
+const feature = z.object({ id, code: accessCode, name: nonBlank, actions }).passthrough();
 const category = feature.extend({ features: z.array(feature) }).passthrough();
 const submodule = feature
   .extend({ categories: z.array(category), features: z.array(feature) })
@@ -56,9 +60,11 @@ export const accessSchema: z.ZodType<AccessPayload> = z
       z
         .object({
           package_id: id,
-          package_code: nonBlank,
+          package_code: accessCode,
           package_name: nonBlank,
-          roles: z.array(z.object({ id, role_code: nonBlank, role_name: nonBlank }).passthrough()),
+          roles: z.array(
+            z.object({ id, role_code: accessCode, role_name: nonBlank }).passthrough(),
+          ),
           modules: z.array(moduleSchema),
         })
         .passthrough(),
@@ -118,8 +124,11 @@ export function hasPermission(payload: AccessPayload, request: PermissionRequest
     typeof request !== 'object' ||
     typeof request.moduleCode !== 'string' ||
     request.moduleCode.trim().length === 0 ||
+    request.moduleCode !== request.moduleCode.trim() ||
     (request.featureCode !== undefined &&
-      (typeof request.featureCode !== 'string' || request.featureCode.trim().length === 0)) ||
+      (typeof request.featureCode !== 'string' ||
+        request.featureCode.trim().length === 0 ||
+        request.featureCode !== request.featureCode.trim())) ||
     !['read', 'analyze', 'draft'].includes(request.capability)
   ) {
     return false;

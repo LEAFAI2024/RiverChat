@@ -54,10 +54,12 @@ function isAuthorizationFailure(error: unknown): boolean {
   );
 }
 
+// Exact capture performs source and persistence work per ID; keep each request bounded.
+const maxExactTaskCaptureIds = 100;
 const captureRequest = z
   .object({
     groupId: z.string().regex(/^[1-9][0-9]*$/),
-    taskIds: z.array(z.number().int().positive().safe()).min(1),
+    taskIds: z.array(z.number().int().positive().safe()).min(1).max(maxExactTaskCaptureIds),
   })
   .strict();
 const sourceValidationErrors = new Set([

@@ -87,6 +87,32 @@ describe('source permissions', () => {
         }),
       ).toBe(true);
     });
+    test.each([' MODULE__PMS', 'MODULE__PMS '])(
+      'rejects a permission request with padded module code %j',
+      (moduleCode) => {
+        expect(hasPermission(emptyDenials(), { moduleCode, capability: 'read' })).toBe(false);
+      },
+    );
+    test.each([' FEATURE_DIRECT', 'FEATURE_DIRECT '])(
+      'rejects a permission request with padded feature code %j',
+      (featureCode) => {
+        expect(
+          hasPermission(accessFixture(), {
+            moduleCode: 'MODULE__PMS',
+            featureCode,
+            capability: 'read',
+          }),
+        ).toBe(false);
+      },
+    );
+    test.each([' MODULE__PMS', 'MODULE__PMS '])(
+      'rejects a source permission payload with padded code %j',
+      (code) => {
+        const payload = accessFixture();
+        payload.packages[0].modules[0].code = code;
+        expect(() => parseAccess(payload, '1', '1')).toThrow('INVALID_ACCESS_RESPONSE');
+      },
+    );
     test('mode is included in the durable snapshot hash', () => {
       const payload = accessFixture();
       expect(payloadHash({ ...payload, return_mode: 'disabled_only' })).not.toBe(

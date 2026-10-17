@@ -295,6 +295,25 @@ describe('LeafWorkService bounded batch', () => {
       service.captureExactIds(context, { groupId: '764', taskIds: [1, 1] }),
     ).rejects.toThrow('INVALID_WORK_REQUEST');
   });
+
+  test('rejects oversized exact Task batches before authorization or source calls', async () => {
+    const authorize = jest.fn();
+    const capture = jest.fn();
+    const recordFailure = jest.fn();
+    const getTask = jest.fn();
+    const store = { authorize, capture, recordFailure } as unknown as LeafWorkStore;
+    const client = { getTask } as unknown as LeafWorkClient;
+    const service = new LeafWorkService(store, client);
+    const taskIds = Array.from({ length: 101 }, (_, index) => index + 1);
+
+    await expect(
+      service.captureExactIds(context, { groupId: '764', taskIds }),
+    ).rejects.toMatchObject({ code: 'INVALID_WORK_REQUEST' });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(getTask).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
+    expect(recordFailure).not.toHaveBeenCalled();
+  });
 });
 
 describe('LeafWorkService Group synchronization', () => {
