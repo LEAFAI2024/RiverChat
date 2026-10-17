@@ -1,11 +1,39 @@
 import { randomUUID } from 'node:crypto';
+import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
 import { FoundationError } from '../foundation/types';
 import type { ExactTaskCapture } from './store';
-import { maxWorkCapturePayloadBytes, maxWorkResponseBytes } from './limits';
+import {
+  maxWorkCapturePayloadBytes,
+  maxWorkPayloadProperties,
+  maxWorkResponseBytes,
+  maxWorkTaskDetailDurationMs,
+  maxWorkTaskDetailPages,
+} from './limits';
 import { preflightWorkJson, validateLosslessJsonNumbers } from './payload';
 
 const responseReadChunkBytes = 64 * 1024;
+
+function countWorkJsonProperties(value: unknown, initialCount = 0): number {
+  let propertyCount = initialCount;
+  const pending = [value];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (Array.isArray(current)) {
+      propertyCount += current.length;
+      if (propertyCount > maxWorkPayloadProperties)
+        throw new FoundationError('INVALID_WORK_RESPONSE');
+      for (const item of current) pending.push(item);
+    } else if (current !== null && typeof current === 'object') {
+      const values = Object.values(current);
+      propertyCount += values.length;
+      if (propertyCount > maxWorkPayloadProperties)
+        throw new FoundationError('INVALID_WORK_RESPONSE');
+      for (const child of values) pending.push(child);
+    }
+  }
+  return propertyCount;
+}
 
 async function cancelInvalidResponseBody(
   response: Response,
@@ -51,7 +79,13 @@ async function readBoundedEnvelopeText(response: Response): Promise<string> {
   let currentOffset = 0;
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      let result: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        result = await reader.read();
+      } catch {
+        throw new FoundationError('WORK_SOURCE_TRANSPORT_FAILED');
+      }
+      const { done, value } = result;
       if (done) break;
       if (value.byteLength === 0) continue;
       if (bytesRead + value.byteLength > maxWorkResponseBytes)
@@ -80,7 +114,8 @@ async function readBoundedEnvelopeText(response: Response): Promise<string> {
         copiedBytes += copiedLength;
       }
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof FoundationError) throw error;
     throw new FoundationError('INVALID_WORK_ENVELOPE');
   } finally {
     reader.releaseLock();
@@ -168,14 +203,14 @@ export class LeafWorkClient {
       throw new FoundationError('INVALID_WORK_ENDPOINT');
   }
 
-  private async callTool(name: string, args: object): Promise<unknown> {
+  private async callTool(name: string, args: object, timeoutMs = 5000): Promise<unknown> {
     const id = randomUUID();
     let response: Response;
     try {
       response = await this.fetchImpl(this.endpoint, {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(timeoutMs),
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           jsonrpc: '2.0',
@@ -197,7 +232,8 @@ export class LeafWorkClient {
     let body: unknown;
     try {
       body = JSON.parse(await readBoundedEnvelopeText(response)) as unknown;
-    } catch {
+    } catch (error) {
+      if (error instanceof FoundationError) throw error;
       throw new FoundationError('INVALID_WORK_ENVELOPE');
     }
     const parsed = envelope.safeParse(body);
@@ -272,17 +308,31 @@ export class LeafWorkClient {
     let sourceTask: Record<string, unknown> | null = null;
     let assignedAdmin: unknown;
     let expectedTotal: number | null = null;
+    let sourcePropertyCount = 0;
+    let sourceCaptureBytes = 0;
     const subtasks: Record<string, unknown>[] = [];
     const seenCursors = new Set<string>();
     const seenSubtasks = new Set<number>();
+    const startedAt = performance.now();
+    let pageCount = 0;
     while (true) {
-      const payload = await this.callTool('get_ai_task_details', {
-        id_group: Number(groupId),
-        ai_tasks_id: String(taskId),
-        include_subtasks: true,
-        subtask_limit: 200,
-        ...(cursor === null ? {} : { subtask_cursor: cursor }),
-      });
+      const remainingMs = maxWorkTaskDetailDurationMs - (performance.now() - startedAt);
+      if (remainingMs <= 0) throw new FoundationError('WORK_SOURCE_TRANSPORT_FAILED');
+      if (pageCount >= maxWorkTaskDetailPages) throw new FoundationError('INVALID_WORK_RESPONSE');
+      pageCount += 1;
+      const payload = await this.callTool(
+        'get_ai_task_details',
+        {
+          id_group: Number(groupId),
+          ai_tasks_id: String(taskId),
+          include_subtasks: true,
+          subtask_limit: 200,
+          ...(cursor === null ? {} : { subtask_cursor: cursor }),
+        },
+        Math.min(5000, remainingMs),
+      );
+      if (performance.now() - startedAt >= maxWorkTaskDetailDurationMs)
+        throw new FoundationError('WORK_SOURCE_TRANSPORT_FAILED');
       const page = detail.safeParse(payload);
       if (
         !page.success ||
@@ -292,13 +342,27 @@ export class LeafWorkClient {
         (sourceTask !== null &&
           JSON.stringify(sourceTask) !== JSON.stringify(page.data.ai_tasks)) ||
         (expectedTotal !== null && expectedTotal !== page.data.subtasks.total) ||
-        page.data.subtasks.items.length > 200
+        page.data.subtasks.items.length > 200 ||
+        (page.data.subtasks.has_more && page.data.subtasks.items.length === 0)
       )
         throw new FoundationError('INVALID_WORK_RESPONSE');
       if (sourceTask === null) {
         sourceTask = page.data.ai_tasks;
         assignedAdmin = page.data.assigned_admin;
         expectedTotal = page.data.subtasks.total;
+        sourcePropertyCount = countWorkJsonProperties(sourceTask, 3);
+        sourcePropertyCount = countWorkJsonProperties(assignedAdmin, sourcePropertyCount);
+        // Each Subtask needs one array slot and its two required ID properties.
+        if (expectedTotal > Math.floor((maxWorkPayloadProperties - sourcePropertyCount) / 3))
+          throw new FoundationError('INVALID_WORK_RESPONSE');
+        const emptyCapture = {
+          ai_tasks: sourceTask,
+          ai_subtasks: [],
+          assigned_admin: assignedAdmin,
+        };
+        sourceCaptureBytes = Buffer.byteLength(JSON.stringify(emptyCapture), 'utf8');
+        if (sourceCaptureBytes > maxWorkCapturePayloadBytes)
+          throw new FoundationError('INVALID_WORK_RESPONSE');
       } else if (JSON.stringify(assignedAdmin) !== JSON.stringify(page.data.assigned_admin))
         throw new FoundationError('INVALID_WORK_RESPONSE');
       for (const item of page.data.subtasks.items) {
@@ -310,6 +374,12 @@ export class LeafWorkClient {
           item.ai_tasks_id !== taskId ||
           seenSubtasks.has(id)
         )
+          throw new FoundationError('INVALID_WORK_RESPONSE');
+        sourcePropertyCount = countWorkJsonProperties(item, sourcePropertyCount + 1);
+        const serializedItem = JSON.stringify(item);
+        sourceCaptureBytes +=
+          Buffer.byteLength(serializedItem, 'utf8') + (subtasks.length > 0 ? 1 : 0);
+        if (sourceCaptureBytes > maxWorkCapturePayloadBytes)
           throw new FoundationError('INVALID_WORK_RESPONSE');
         seenSubtasks.add(id);
         subtasks.push(item);
@@ -339,6 +409,8 @@ export class LeafWorkClient {
     preflightWorkJson(sourcePayload, 'INVALID_WORK_RESPONSE');
     if (Buffer.byteLength(JSON.stringify(sourcePayload), 'utf8') > maxWorkCapturePayloadBytes)
       throw new FoundationError('INVALID_WORK_RESPONSE');
+    if (performance.now() - startedAt >= maxWorkTaskDetailDurationMs)
+      throw new FoundationError('WORK_SOURCE_TRANSPORT_FAILED');
     return {
       sourcePayload,
       task: sourceTask,
