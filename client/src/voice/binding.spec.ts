@@ -57,12 +57,18 @@ describe('voice context fencing', () => {
     expect(releases).toBe(1);
   });
 
-  it('keeps failed cleanup visible and never reactivates the binding', async () => {
+  it('retries failed cleanup without reactivating the binding', async () => {
+    const dispose = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('CLEANUP_FAILED'))
+      .mockResolvedValue(undefined);
     const binding = createVoiceBinding(context, async () => {
-      throw new Error('CLEANUP_FAILED');
+      await dispose();
     });
     await expect(binding.close()).rejects.toThrow('CLEANUP_FAILED');
     expect(binding.matches(context)).toBe(false);
-    await expect(binding.close()).rejects.toThrow('CLEANUP_FAILED');
+    await binding.close();
+    expect(binding.matches(context)).toBe(false);
+    expect(dispose).toHaveBeenCalledTimes(2);
   });
 });

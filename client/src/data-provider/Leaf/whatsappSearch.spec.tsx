@@ -115,6 +115,39 @@ test('rejects a repeated cursor in a multi-page cycle', async () => {
   expect(result.current.data).toBeUndefined();
 });
 
+test('full refetch resets cursor tracking after a later-page failure', async () => {
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({ data: { items: [message], nextCursor: 'cursor-a' } })
+    .mockResolvedValueOnce({ data: { items: [], nextCursor: 'cursor-b' } })
+    .mockRejectedValueOnce(new Error('WHATSAPP_SOURCE_UNAVAILABLE'))
+    .mockResolvedValueOnce({ data: { items: [message], nextCursor: 'cursor-a' } })
+    .mockResolvedValueOnce({ data: { items: [], nextCursor: 'cursor-b' } });
+  const { wrapper } = setup();
+  const { result } = renderHook(
+    () => useWhatsAppMessageSearch('user-A', 'personal', message.chatId, {}, true),
+    { wrapper },
+  );
+
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  await act(async () => {
+    await result.current.fetchNextPage();
+  });
+  await act(async () => {
+    await result.current.fetchNextPage();
+  });
+  await waitFor(() => expect(result.current.isError).toBe(true));
+
+  await act(async () => {
+    await result.current.refetch();
+  });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(get).toHaveBeenCalledTimes(5);
+  expect(
+    new URL(String(get.mock.calls[4][0]), 'https://local.test').searchParams.get('cursor'),
+  ).toBe('cursor-a');
+});
+
 test('filter change, close, logout and retained handlers cannot leak retired reads', async () => {
   const pending: Array<(value: { data: typeof page }) => void> = [];
   const get = jest

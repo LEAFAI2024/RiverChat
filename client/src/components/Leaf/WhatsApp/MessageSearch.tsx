@@ -205,7 +205,6 @@ function SearchPanel({
               <Button
                 variant="ghost"
                 className="h-auto w-full justify-start px-2 py-3 text-left"
-                aria-label={localize('com_ui_whatsapp_message_search_open')}
                 onClick={() => {
                   query.assertCurrent();
                   onSelect(message.id);

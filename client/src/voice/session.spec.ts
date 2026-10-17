@@ -160,6 +160,32 @@ it('attempts server close even when media disposal fails and reports cleanup fai
   expect(session.isMediaReleased()).toBe(false);
 });
 
+it('retries local media cleanup on a later close without repeating server close', async () => {
+  const { session, ports } = setup();
+  await session.start();
+  const cause = new Error('first media release unconfirmed');
+  ports.disposeMedia = jest
+    .fn()
+    .mockRejectedValueOnce(cause)
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce(undefined);
+
+  await expect(session.close()).rejects.toMatchObject({
+    message: 'VOICE_SESSION_CLEANUP_FAILED',
+    errors: [cause],
+  });
+  expect(session.isMediaReleased()).toBe(false);
+  expect(ports.close).toHaveBeenCalledTimes(1);
+
+  await session.close();
+
+  expect(ports.disposeMedia).toHaveBeenCalledTimes(4);
+  expect(ports.close).toHaveBeenCalledTimes(1);
+  expect(session.isMediaReleased()).toBe(true);
+  expect(session.getState()).toBe('closed');
+});
+
 it('confirms local media release without claiming a failed native cancellation succeeded', async () => {
   const { session, ports } = setup();
   await session.start();
@@ -171,7 +197,7 @@ it('confirms local media release without claiming a failed native cancellation s
   await expect(session.start()).rejects.toThrow('VOICE_SESSION_ALREADY_STARTED');
 });
 
-it('releases local media but reports server close failure without restarting or retrying', async () => {
+it('retries local cleanup but does not repeat a failed server close', async () => {
   const { session, ports } = setup();
   await session.start();
   ports.close = jest.fn().mockRejectedValue(new Error('remote cleanup failed'));
@@ -181,7 +207,7 @@ it('releases local media but reports server close failure without restarting or 
   await expect(session.close()).rejects.toThrow('VOICE_SESSION_CLEANUP_FAILED');
   expect(ports.close).toHaveBeenCalledTimes(1);
   expect(ports.close).toHaveBeenCalledWith('sid');
-  expect(ports.disposeMedia).toHaveBeenCalledTimes(2);
+  expect(ports.disposeMedia).toHaveBeenCalledTimes(4);
   await expect(session.start()).rejects.toThrow('VOICE_SESSION_ALREADY_STARTED');
   expect(ports.create).toHaveBeenCalledTimes(1);
 });

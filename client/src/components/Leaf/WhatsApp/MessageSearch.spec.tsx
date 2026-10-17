@@ -37,6 +37,18 @@ const message = {
   text: '報價',
   media: { type: 'document', filename: 'actual-quote.pdf' },
 };
+const otherMessage = {
+  ...message,
+  id: 'original/other',
+  timestamp: '2026-10-08T05:10:00Z',
+  senderName: 'Second supplier',
+  text: 'Invoice ready',
+  media: { type: 'document', filename: 'invoice.pdf' },
+};
+function resultNamePattern(...context: string[]) {
+  const escaped = context.map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(escaped.join('.*'));
+}
 function mount(open = true) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -82,10 +94,10 @@ afterEach(() => {
   clients.clear();
   jest.restoreAllMocks();
 });
-test('explicit search displays source filename/speaker and opens only exact original ID', async () => {
+test('result buttons expose distinct sender, time and content context and open exact IDs', async () => {
   const get = jest
     .spyOn(axios, 'get')
-    .mockResolvedValue({ data: { items: [message], nextCursor: null } });
+    .mockResolvedValue({ data: { items: [message, otherMessage], nextCursor: null } });
   const { onSelect, onOpenChange } = mount();
   const dialog = await screen.findByRole('dialog');
   await within(dialog).findByText('actual-quote.pdf');
@@ -97,7 +109,39 @@ test('explicit search displays source filename/speaker and opens only exact orig
   expect(
     new URL(String(get.mock.calls[1][0]), 'https://local.test').searchParams.get('search'),
   ).toBe('報價%');
-  fireEvent.click(await within(dialog).findByRole('button', { name: 'Open original message' }));
+  const firstResult = await within(dialog).findByRole('button', {
+    name: resultNamePattern(
+      message.senderName,
+      new Date(message.timestamp).toLocaleString(),
+      message.media.filename,
+      message.text,
+    ),
+  });
+  const secondResult = within(dialog).getByRole('button', {
+    name: resultNamePattern(
+      otherMessage.senderName,
+      new Date(otherMessage.timestamp).toLocaleString(),
+      otherMessage.media.filename,
+      otherMessage.text,
+    ),
+  });
+  expect(firstResult).toHaveAccessibleName(
+    resultNamePattern(
+      message.senderName,
+      new Date(message.timestamp).toLocaleString(),
+      message.media.filename,
+      message.text,
+    ),
+  );
+  expect(secondResult).toHaveAccessibleName(
+    resultNamePattern(
+      otherMessage.senderName,
+      new Date(otherMessage.timestamp).toLocaleString(),
+      otherMessage.media.filename,
+      otherMessage.text,
+    ),
+  );
+  fireEvent.click(firstResult);
   expect(onSelect).toHaveBeenCalledWith(message.id);
   expect(onOpenChange).toHaveBeenCalledWith(false);
   expect(axios.post).not.toHaveBeenCalled();

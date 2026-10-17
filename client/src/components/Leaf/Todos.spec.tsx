@@ -200,6 +200,19 @@ it('shows the empty state only after a successful response with no items', () =>
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
+it('does not show the empty state while a later page may contain a matching reminder', () => {
+  const state = mockHook();
+  state.query = {
+    isSuccess: true,
+    hasNextPage: true,
+    data: { pages: [{ items: [{ ...item, status: 'completed' }] }] },
+    fetchNextPage: jest.fn(),
+  };
+  mockHook.mockReturnValue(state);
+  render(<Todos />);
+  expect(screen.queryByText('com_ui_todo_empty')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'com_ui_todo_more' })).toBeInTheDocument();
+});
 it('reschedules an existing reminder with its revision', async () => {
   render(<Todos />);
   fireEvent.click(screen.getByText('com_ui_edit'));

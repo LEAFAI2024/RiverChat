@@ -26,9 +26,17 @@ export function createVoiceSession(
   let admission: Admission | undefined;
   let starting: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
+  let serverClosing: Promise<void> | undefined;
   let mediaReleased = false;
   const abort = new AbortController();
+  const closeServerOnce = () => {
+    const sessionId = admission?.sessionId;
+    if (!sessionId) return Promise.resolve();
+    serverClosing ??= Promise.resolve().then(() => ports.close(sessionId));
+    return serverClosing;
+  };
   const binding = createVoiceBinding(context, async () => {
+    mediaReleased = false;
     const [native] = await Promise.allSettled([Promise.resolve().then(ports.stopNative)]);
     const [media] = await Promise.allSettled([Promise.resolve().then(ports.disposeMedia)]);
     // A late create/join/connect must settle before final cleanup and server close.
@@ -39,7 +47,7 @@ export function createVoiceSession(
       );
     const final = await Promise.allSettled([
       Promise.resolve().then(ports.disposeMedia),
-      Promise.resolve().then(() => (admission ? ports.close(admission.sessionId) : undefined)),
+      closeServerOnce(),
     ]);
     mediaReleased = media.status === 'fulfilled' && final[0].status === 'fulfilled';
     const failures = [native, media, ...final].flatMap((result) =>
@@ -59,7 +67,10 @@ export function createVoiceSession(
     if (closing) return closing;
     state = 'closing';
     abort.abort(new Error('VOICE_SESSION_ENDED'));
-    closing = binding.close();
+    closing = binding.close().catch((error: unknown) => {
+      closing = undefined;
+      throw error;
+    });
     return closing;
   };
   const start = () => {

@@ -31,7 +31,12 @@ export function createVoiceBinding(context: VoiceContext, dispose: () => Promise
 
   const close = () => {
     active = false;
-    closing ??= Promise.resolve().then(dispose);
+    closing ??= Promise.resolve()
+      .then(dispose)
+      .catch((error: unknown) => {
+        closing = undefined;
+        throw error;
+      });
     return closing;
   };
 

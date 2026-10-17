@@ -65,14 +65,14 @@ export function useWhatsAppMessageSearch(
         if (signal?.aborted) throw new Error('WHATSAPP_READ_RETIRED');
       };
       check();
+      const cursors = requestedCursors.current;
       const params = new URLSearchParams();
       for (const [key, value] of Object.entries({ search, type, senderId, after, before }))
         if (value !== undefined && value !== '') params.set(key, value);
       if (pageParam !== undefined) {
         if (typeof pageParam !== 'string') throw new Error('WHATSAPP_CURSOR_INVALID');
-        if (requestedCursors.current.values.has(pageParam))
-          throw new Error('WHATSAPP_SEARCH_PAGE_INVALID');
-        requestedCursors.current.values.add(pageParam);
+        if (cursors.values.has(pageParam)) throw new Error('WHATSAPP_SEARCH_PAGE_INVALID');
+        cursors.values.add(pageParam);
         params.set('cursor', pageParam);
       }
       try {
@@ -85,12 +85,12 @@ export function useWhatsAppMessageSearch(
         if (
           page.items.some((item) => item.chatId !== chatId) ||
           new Set(page.items.map((item) => item.id)).size !== page.items.length ||
-          (page.nextCursor !== null && requestedCursors.current.values.has(page.nextCursor))
+          (page.nextCursor !== null && cursors.values.has(page.nextCursor))
         )
           throw new Error('WHATSAPP_SEARCH_PAGE_INVALID');
         return page;
       } catch (error) {
-        if (pageParam !== undefined) requestedCursors.current.values.delete(pageParam);
+        if (pageParam !== undefined) cursors.values.delete(pageParam);
         throw error;
       }
     },
@@ -105,6 +105,10 @@ export function useWhatsAppMessageSearch(
     },
   );
   const { queryClient } = scope;
+  const refetch = (...args: Parameters<typeof query.refetch>) => {
+    requestedCursors.current = { identity, values: new Set<string>() };
+    return query.refetch(...args);
+  };
   useEffect(() => {
     lifetime.retired = false;
     if (!readable) void queryClient.cancelQueries(queryKey, { exact: true });
@@ -115,6 +119,7 @@ export function useWhatsAppMessageSearch(
   }, [queryClient, queryKey, readable, lifetime]);
   return {
     ...query,
+    refetch,
     active: scope.active,
     assertCurrent,
     data: readable && !query.isError ? query.data : undefined,

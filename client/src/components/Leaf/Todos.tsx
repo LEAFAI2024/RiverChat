@@ -219,7 +219,7 @@ function TodoWorkspace({ userId }: { userId?: string }) {
                 </Button>
               </div>
             )}
-            {query.isSuccess && shown.length === 0 && (
+            {query.isSuccess && shown.length === 0 && !query.hasNextPage && (
               <p className="py-8 text-text-secondary">{localize('com_ui_todo_empty')}</p>
             )}
             <ul className="divide-y divide-border-light">
