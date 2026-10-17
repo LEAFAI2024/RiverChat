@@ -18,19 +18,27 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   let sourceId = String(Date.now());
   let sourceName = '';
   let sourceFullName = '';
-  let sourceStatus = 1;
+  let loginStatus = 1;
+  let profileStatus = 1;
+  let groupStatus = 1;
+  let unavailablePaths = new Set<string>();
   let sourceGroups: Array<{ id_group: string; group_name: string }> = [];
   let accessFailure = false;
   const nativeInputs: Array<{ id: string; identity: VerifiedIdentity }> = [];
   const server = createServer((request, response) => {
     request.resume();
     response.setHeader('Content-Type', 'application/json');
+    if (unavailablePaths.has(request.url ?? '')) {
+      response.statusCode = 503;
+      response.end(JSON.stringify({ status_code: 0 }));
+      return;
+    }
     response.end(
       JSON.stringify(
         request.url === '/api/user/group'
-          ? { status_code: sourceStatus, group: sourceGroups }
+          ? { status_code: groupStatus, group: sourceGroups }
           : {
-              status_code: sourceStatus,
+              status_code: request.url === '/api/user/login' ? loginStatus : profileStatus,
               id_user: sourceId,
               user_email: 'bridge@example.org',
               user_name: sourceName,
@@ -84,7 +92,10 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   });
   beforeEach(() => {
     sourceId = String(Number(sourceId) + 1);
-    sourceStatus = 1;
+    loginStatus = 1;
+    profileStatus = 1;
+    groupStatus = 1;
+    unavailablePaths = new Set();
     sourceName = '';
     sourceFullName = '';
     sourceGroups = [{ id_group: '764', group_name: 'Synthetic test Group' }];
@@ -257,7 +268,7 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
   });
 
   it('does not turn missing current LEAF identity into a successful login', async () => {
-    sourceStatus = 0;
+    loginStatus = 0;
     await expect(bridge.login('bridge@example.org', 'password')).rejects.toThrow(
       'LEAF_AUTHORIZATION_FAILED',
     );
@@ -279,17 +290,34 @@ integration('Login Bridge with real PostgreSQL and local HTTP source', () => {
     expect(rows.rows[0].protected_session).toBe('');
   });
 
-  it('revokes on explicit upstream authorization failure but not identity supplied by browser', async () => {
-    const session = await bridge.login('bridge@example.org', 'password');
-    const context = await bridge.context(session.riverUserId, session.sessionId);
-    sourceStatus = 0;
-    await expect(bridge.refresh(context, 'reconnect', 'explicit-denial')).rejects.toThrow(
-      'LEAF_AUTHORIZATION_FAILED',
-    );
-    await expect(bridge.context(session.riverUserId, session.sessionId)).rejects.toThrow(
-      'SESSION_INVALID',
-    );
-  });
+  it.each([
+    ['profile', 'denied', 'LEAF_PROFILE_REFRESH_DENIED'],
+    ['group', 'denied', 'LEAF_GROUP_REFRESH_DENIED'],
+    ['profile', 'unavailable', 'LOGIN_HTTP_FAILED'],
+    ['group', 'unavailable', 'LOGIN_HTTP_FAILED'],
+  ])(
+    'preserves verified memberships and session when %s refresh is %s',
+    async (endpoint, outcome, code) => {
+      const session = await bridge.login('bridge@example.org', 'password');
+      const context = await bridge.context(session.riverUserId, session.sessionId);
+      await bridge.refresh(context, 'manual', randomUUID());
+      const before = await foundation.readWorkspaceContext(context);
+      const path = endpoint === 'profile' ? '/api/user/view' : '/api/user/group';
+      if (outcome === 'denied') {
+        if (endpoint === 'profile') profileStatus = 0;
+        else groupStatus = 0;
+      } else {
+        unavailablePaths.add(path);
+      }
+
+      await expect(bridge.refresh(context, 'reconnect', randomUUID())).rejects.toThrow(code);
+
+      await expect(bridge.context(session.riverUserId, session.sessionId)).resolves.toEqual(
+        context,
+      );
+      await expect(foundation.readWorkspaceContext(context)).resolves.toEqual(before);
+    },
+  );
 
   it('restores the same account cache key after logout and denies key sharing across users', async () => {
     const first = await bridge.login('bridge@example.org', 'password');

@@ -20,6 +20,11 @@ const groups = z.object({
   group: z.array(z.object({ id_group: identifier, group_name: z.string().min(1) })),
 });
 const envelope = z.object({ status_code: z.union([z.number(), z.string()]) }).passthrough();
+const denialCodes = {
+  'user/login': 'LEAF_AUTHORIZATION_FAILED',
+  'user/view': 'LEAF_PROFILE_REFRESH_DENIED',
+  'user/group': 'LEAF_GROUP_REFRESH_DENIED',
+} as const;
 
 export interface LeafLoginResult extends VerifiedIdentity {
   sessionToken: string;
@@ -94,7 +99,7 @@ export class LeafLoginClient {
       // This is a fixed operation name, never a credential, token, URL or source payload.
       // Keep the denied stage observable so login and later identity checks are distinguishable.
       console.warn('[leaf-login-upstream-denial]', path);
-      throw new FoundationError('LEAF_AUTHORIZATION_FAILED');
+      throw new FoundationError(denialCodes[path]);
     }
     if (parsed.data.status_code !== 1 && parsed.data.status_code !== '1') {
       throw new FoundationError('LEAF_REQUEST_REJECTED');

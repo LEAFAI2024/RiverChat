@@ -50,7 +50,7 @@ integration(
     let groups: string[];
     let mode: 'mixed' | 'all-invalid' | 'service-auth' | 'partial-service-auth';
     let profileMismatch: boolean;
-    let upstreamDenied: boolean;
+    let deniedPaths: Set<string>;
     let expireDuringAccess: boolean;
     let nativeId: string;
     const issued = jest.fn();
@@ -95,13 +95,14 @@ integration(
         fetchImpl: Object.assign(
           async (input: Parameters<typeof fetch>[0]) => {
             const path = new URL(String(input)).pathname;
+            const statusCode = deniedPaths.has(path) ? 0 : 1;
             if (path.endsWith('/group'))
               return Response.json({
-                status_code: upstreamDenied ? 0 : 1,
+                status_code: statusCode,
                 group: groups.map((id) => ({ id_group: id, group_name: `Synthetic ${id}` })),
               });
             return Response.json({
-              status_code: upstreamDenied ? 0 : 1,
+              status_code: statusCode,
               id_user: path.endsWith('/view') && profileMismatch ? '9999' : String(userId),
               user_email: 'synthetic@example.org',
               user_name: 'Synthetic',
@@ -176,7 +177,7 @@ integration(
       groups = ['20', '315', '764'];
       mode = 'mixed';
       profileMismatch = false;
-      upstreamDenied = false;
+      deniedPaths = new Set();
       expireDuringAccess = false;
       issued.mockClear();
     });
@@ -265,17 +266,37 @@ integration(
       expect(response.body.error_code).toBe('LOGIN_IDENTITY_MISMATCH');
       await assertCompensated();
     });
-    it('preserves whole-session revocation after explicit personal authorization denial', async () => {
+    it.each([
+      ['/api/user/view', 'LEAF_PROFILE_REFRESH_DENIED'],
+      ['/api/user/group', 'LEAF_GROUP_REFRESH_DENIED'],
+    ])('preserves session and verified snapshots after %s denial', async (path, errorCode) => {
       const response = await login();
       expect(response.status).toBe(200);
       const cookie = response.headers['set-cookie'][0].split(';')[0];
-      upstreamDenied = true;
+      const initial = await ownerRequest('post', '/sync', cookie).send({
+        reason: 'manual',
+        requestId: randomUUID(),
+      });
+      expect(initial.status).toBe(200);
+      const before = await ownerRequest('get', '/context', cookie);
+      deniedPaths.add(path);
       const denied = await ownerRequest('post', '/sync', cookie).send({
         reason: 'manual',
         requestId: randomUUID(),
       });
-      expect(denied.body.error_code).toBe('LEAF_AUTHORIZATION_FAILED');
-      expect((await ownerRequest('get', '/context', cookie)).status).toBe(401);
+      expect(denied.status).toBe(400);
+      expect(denied.body.error_code).toBe(errorCode);
+      const after = await ownerRequest('get', '/context', cookie);
+      expect(after.status).toBe(200);
+      expect(after.body.groups).toEqual(before.body.groups);
+    });
+    it('rejects denial by the actual LEAF login endpoint without issuing a bridge session', async () => {
+      deniedPaths.add('/api/user/login');
+      const response = await login();
+      expect(response.status).toBe(403);
+      expect(response.body.error_code).toBe('LEAF_AUTHORIZATION_FAILED');
+      expect(response.headers['set-cookie']).toBeUndefined();
+      await assertCompensated();
     });
     it('rejects whole-login session expiry during otherwise usable Group acquisition', async () => {
       expireDuringAccess = true;

@@ -427,10 +427,9 @@ export class LeafLoginBridge {
       );
       await this.updateVerifiedSessionName(context, verifiedName, fence);
     } catch (error) {
-      if (
-        error instanceof FoundationError &&
-        ['LEAF_AUTHORIZATION_FAILED', 'LOGIN_IDENTITY_MISMATCH'].includes(error.code)
-      ) {
+      // A denied profile/group refresh is not proof that the authenticated login changed.
+      // The verified profile ID mismatch is the authoritative identity-revocation signal here.
+      if (error instanceof FoundationError && error.code === 'LOGIN_IDENTITY_MISMATCH') {
         await this.logout(context);
       }
       throw error;

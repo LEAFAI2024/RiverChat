@@ -234,11 +234,18 @@ describe('LEAF login contract over real HTTP', () => {
     },
   );
 
-  it('group authorization denial still rejects identity even when source role code is explicitly empty', async () => {
+  it('group refresh denial fails verification without being classified as login denial', async () => {
     profile = { ...sourceUser, user_role_codes: { '3': [''] } };
     membership = { status_code: 0, group: [] };
     await expect(client.verify('opaque-test-session', '17')).rejects.toMatchObject({
-      code: 'LEAF_AUTHORIZATION_FAILED',
+      code: 'LEAF_GROUP_REFRESH_DENIED',
+    });
+  });
+
+  it('profile refresh denial fails verification without being classified as login denial', async () => {
+    profile = { ...sourceUser, status_code: 0 };
+    await expect(client.verify('opaque-test-session', '17')).rejects.toMatchObject({
+      code: 'LEAF_PROFILE_REFRESH_DENIED',
     });
   });
 
