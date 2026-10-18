@@ -23,11 +23,6 @@ jest.mock('~/components/Chat/Menus/Endpoints/components/SpecIcon', () => ({
   ),
 }));
 
-jest.mock('~/components/Endpoints/MinimalIcon', () => ({
-  __esModule: true,
-  default: () => <span data-testid="minimal-icon" />,
-}));
-
 jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils'),
   renderAgentAvatar: () => <span data-testid="agent-avatar" />,
@@ -84,10 +79,13 @@ describe('FavoriteItem', () => {
   });
 
   describe('type="model"', () => {
-    it('renders model name and minimal icon', () => {
+    it('renders model name and LEAF icon', () => {
       render(<FavoriteItem type="model" item={baseModel} />);
       expect(screen.getByText('gpt-5')).toBeInTheDocument();
-      expect(screen.getByTestId('minimal-icon')).toBeInTheDocument();
+      expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
+        'src',
+        '/assets/leaf-chat-logo.jpg',
+      );
     });
 
     it('has aria-label formatted as "<model> (com_ui_model)"', () => {

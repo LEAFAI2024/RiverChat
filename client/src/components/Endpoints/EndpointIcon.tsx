@@ -16,6 +16,7 @@ import ConvoIconURL from '~/components/Endpoints/ConvoIconURL';
 import MinimalIcon from '~/components/Endpoints/MinimalIcon';
 import LeafIcon from '~/components/LeafIcon';
 import { resolveProviderIcon } from '~/hooks/Endpoint';
+import LeafIcon from '~/components/LeafIcon';
 import { isImageURL } from '~/utils/icons';
 
 const emptyEndpointsConfig = {} as TEndpointsConfig;

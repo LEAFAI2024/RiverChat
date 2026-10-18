@@ -131,7 +131,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
       tabIndex={0}
       aria-label={ariaLabel}
       aria-keyshortcuts={keyShortcuts}
-      className="group text-text-primary hover:bg-surface-nav-hover focus-visible:ring-text-primary relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
+      className="text-text-primary hover:bg-surface-nav-hover focus-visible:ring-text-primary outline-hidden focus-visible:outline-hidden group relative flex w-full cursor-pointer items-center justify-between rounded-lg p-2 text-sm focus-visible:ring-2 focus-visible:ring-inset"
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       data-testid="favorite-item"

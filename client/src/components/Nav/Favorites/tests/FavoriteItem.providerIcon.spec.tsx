@@ -3,7 +3,7 @@ import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import FavoriteItem from '../FavoriteItem';
 
-/** Model favorites retain LEAF branding across provider configurations. */
+/** Model favorites use LEAF branding regardless of provider icon configuration. */
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useFavorites: () => ({
@@ -28,8 +28,8 @@ const llamaModel: FavoriteModel = {
   endpoint: 'MetaLlama',
 };
 
-describe('FavoriteItem type="model" LEAF art', () => {
-  it('keeps LEAF art with a named provider icon', () => {
+describe('FavoriteItem type="model" LEAF icon', () => {
+  it('uses the LEAF icon with a named provider icon', () => {
     render(<FavoriteItem type="model" item={claudeModel} endpointsConfig={endpointsConfig} />);
     expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
       'src',
@@ -37,7 +37,7 @@ describe('FavoriteItem type="model" LEAF art', () => {
     );
   });
 
-  it('keeps LEAF art with a custom provider image', () => {
+  it('uses the LEAF icon with a custom provider image', () => {
     render(<FavoriteItem type="model" item={llamaModel} endpointsConfig={endpointsConfig} />);
     expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
       'src',
@@ -45,7 +45,7 @@ describe('FavoriteItem type="model" LEAF art', () => {
     );
   });
 
-  it('keeps LEAF art without provider configuration', () => {
+  it('uses the LEAF icon without provider configuration', () => {
     render(<FavoriteItem type="model" item={claudeModel} />);
     expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
       'src',
