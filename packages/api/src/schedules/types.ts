@@ -6,6 +6,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
+import type { TScheduleCadence } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type { TScheduleCadence } from 'librechat-data-provider';
 import type { AgentTriggerEnqueueOptions, AgentTriggerEnvelope } from '../agents/triggers';

@@ -342,11 +342,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
               scheduleId: run.scheduleId,
               scheduledFor: run.scheduledFor,
               status: run.status as
-                | 'success'
-                | 'error'
-                | 'interrupted'
-                | 'skipped_balance'
-                | 'skipped_overlap',
+                'success' | 'error' | 'interrupted' | 'skipped_balance' | 'skipped_overlap',
               conversationId: run.conversationId,
               error: run.error,
               mcp: run.mcp,

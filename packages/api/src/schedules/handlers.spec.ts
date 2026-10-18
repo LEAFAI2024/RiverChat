@@ -588,21 +588,22 @@ describe('create idempotency', () => {
   );
 
   it('replays the same monthly day without inserting or arming another schedule', async () => {
+    const cadence = { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth: 31 } as const;
     const original = fullScheduleDoc();
     original.file_ids = undefined;
-    original.cadence = { frequency: 'monthly', hour: 8, minute: 0, dayOfMonth: 31 };
+    original.cadence = cadence;
     const deps = makeCreateDeps({ isUserDeleting: async () => false });
     jest.spyOn(deps.methods, 'getScheduleByClientRequestId').mockResolvedValue(original);
     jest.spyOn(deps.methods, 'getScheduleById').mockResolvedValue(original);
     const req = makeCreateReq();
-    Object.assign(req, { body: { ...CREATE_BODY, cadence: original.cadence } });
+    Object.assign(req, { body: { ...CREATE_BODY, cadence } });
     const { res, captured } = makeRes();
     await createSchedulesHandlers(deps).createSchedule(req, res);
-    expect(captured.body).toEqual(expect.objectContaining({ cadence: original.cadence }));
+    expect(captured.body).toEqual(expect.objectContaining({ cadence }));
     expect(captured.status).not.toBe(409);
     expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
     expect(deps.methods.armSchedule).not.toHaveBeenCalled();
-    expect(toWireSchedule(original).cadence.dayOfMonth).toBe(31);
+    expect(toWireSchedule(original).cadence).toEqual(cadence);
   });
 
   it('preserves the pre-monthly daily create digest', () => {
