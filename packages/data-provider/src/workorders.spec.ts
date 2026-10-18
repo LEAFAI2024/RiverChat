@@ -1,5 +1,7 @@
+import axios from 'axios';
 import type { WorkOrderUpdateRequest } from './workorders';
 import type { dataService } from './index';
+import { assignWorkOrderAssignees, updateWorkOrder } from './data-service';
 
 type IsAssignable<Source, Target> = [Source] extends [Target] ? true : false;
 type ExpectTrue<Value extends true> = Value;
@@ -80,4 +82,64 @@ it('allows partial updates', () => {
     false,
     false,
   ]);
+});
+
+describe('work-order mutation response identity', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('rejects update acknowledgements without the requested Work Order ID', async () => {
+    const patch = jest
+      .spyOn(axios, 'patch')
+      .mockResolvedValueOnce({
+        data: { submitted: true, sourceMessage: 'Work order saved', workOrderId: 1142 },
+      })
+      .mockResolvedValueOnce({
+        data: { submitted: true, sourceMessage: 'Work order saved', workOrderId: 1143 },
+      })
+      .mockResolvedValueOnce({
+        data: { submitted: true, sourceMessage: 'Work order saved' },
+      });
+
+    await expect(updateWorkOrder('764', 1142, { content: 'Recorded findings' })).resolves.toEqual({
+      submitted: true,
+      sourceMessage: 'Work order saved',
+      workOrderId: 1142,
+    });
+    await expect(updateWorkOrder('764', 1142, { content: 'Recorded findings' })).rejects.toThrow(
+      'WORK_ORDER_IDENTITY_MISMATCH',
+    );
+    await expect(updateWorkOrder('764', 1142, { content: 'Recorded findings' })).rejects.toThrow(
+      'WORK_ORDER_IDENTITY_MISMATCH',
+    );
+    expect(patch).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects assignment acknowledgements without the requested Work Order ID', async () => {
+    const put = jest
+      .spyOn(axios, 'put')
+      .mockResolvedValueOnce({
+        data: { submitted: true, sourceMessage: 'Assignees updated', workOrderId: 1142 },
+      })
+      .mockResolvedValueOnce({
+        data: { submitted: true, sourceMessage: 'Assignees updated', workOrderId: 1143 },
+      })
+      .mockResolvedValueOnce({
+        data: { submitted: true, sourceMessage: 'Assignees updated' },
+      });
+
+    await expect(
+      assignWorkOrderAssignees('764', 1142, { user_ids: [5], mode: 'replace' }),
+    ).resolves.toEqual({
+      submitted: true,
+      sourceMessage: 'Assignees updated',
+      workOrderId: 1142,
+    });
+    await expect(
+      assignWorkOrderAssignees('764', 1142, { user_ids: [5], mode: 'replace' }),
+    ).rejects.toThrow('WORK_ORDER_IDENTITY_MISMATCH');
+    await expect(
+      assignWorkOrderAssignees('764', 1142, { user_ids: [5], mode: 'replace' }),
+    ).rejects.toThrow('WORK_ORDER_IDENTITY_MISMATCH');
+    expect(put).toHaveBeenCalledTimes(3);
+  });
 });

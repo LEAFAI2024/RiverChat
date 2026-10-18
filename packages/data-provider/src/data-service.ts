@@ -106,22 +106,38 @@ export const getWorkOrderAssignees = (
   groupId: string,
   id: number,
 ): Promise<WorkOrderAssigneesResponse> => request.get(endpoints.workOrderAssignees(groupId, id));
-export const assignWorkOrderAssignees = (
+export const assignWorkOrderAssignees = async (
   groupId: string,
   id: number,
   input: WorkOrderAssignRequest,
-): Promise<WorkOrderMutationResponse> =>
-  request.put(endpoints.workOrderAssignees(groupId, id), input);
+): Promise<WorkOrderMutationResponse> => {
+  const response: WorkOrderMutationResponse = await request.put(
+    endpoints.workOrderAssignees(groupId, id),
+    input,
+  );
+  if (response.workOrderId !== id) {
+    throw new Error('WORK_ORDER_IDENTITY_MISMATCH');
+  }
+  return response;
+};
 export const createWorkOrder = (
   groupId: string,
   input: WorkOrderCreateRequest,
 ): Promise<WorkOrderMutationResponse> => request.post(endpoints.workOrders(groupId), input);
-export const updateWorkOrder = (
+export const updateWorkOrder = async (
   groupId: string,
   id: number,
   input: WorkOrderUpdateRequest,
-): Promise<WorkOrderMutationResponse> =>
-  request.patch(endpoints.workOrderDetail(groupId, id), input);
+): Promise<WorkOrderMutationResponse> => {
+  const response: WorkOrderMutationResponse = await request.patch(
+    endpoints.workOrderDetail(groupId, id),
+    input,
+  );
+  if (response.workOrderId !== id) {
+    throw new Error('WORK_ORDER_IDENTITY_MISMATCH');
+  }
+  return response;
+};
 
 export function getInsightsAccess(): Promise<TInsightsAccessResponse> {
   return request.get(endpoints.insightsAccess());
