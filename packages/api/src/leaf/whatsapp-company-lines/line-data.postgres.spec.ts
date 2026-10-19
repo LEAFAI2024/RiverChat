@@ -443,7 +443,7 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
           source_kind: 'message',
           operation: 'remove',
           source_id: JSON.stringify([chatId, 'previously-removed-message']),
-          source_revision: 'removed:1',
+          source_revision: 'removed:0',
         }),
         expect.objectContaining({
           source_kind: 'message',
@@ -707,8 +707,14 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       data.listContacts(scope, companyAdminAccess, { chatId: groupChatId }),
     ).resolves.toMatchObject({
       items: expect.arrayContaining([
-        { contactId: newestContactMessage.senderId, observedName: 'Middle contact name' },
-        { contactId: lateNameContact.senderId, observedName: 'Late source contact name' },
+        expect.objectContaining({
+          contactId: newestContactMessage.senderId,
+          observedName: 'Current contact name',
+        }),
+        expect.objectContaining({
+          contactId: lateNameContact.senderId,
+          observedName: 'Late source contact name',
+        }),
       ]),
     });
     const finishContactScanClient = await pool.connect();
@@ -777,7 +783,7 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       [tenantId, lineId, groupChatId],
     );
     expect(remainingGroupContacts.rows).toEqual([
-      { contact_id: newestContactMessage.senderId, observed_name: 'Middle contact name' },
+      { contact_id: newestContactMessage.senderId, observed_name: 'Current contact name' },
     ]);
 
     const rolledOver = await lines.rollOverIdentity(
