@@ -478,6 +478,9 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       unassignedLines: 1,
     });
     await expect(data.listChats(scope, access)).resolves.toEqual({ items: [], nextCursor: null });
+    await expect(data.readChat(scope, access, chatId)).rejects.toMatchObject({
+      code: 'CHAT_NOT_FOUND',
+    });
     await expect(data.readMessages(scope, access, chatId)).rejects.toMatchObject({
       code: 'CHAT_NOT_FOUND',
     });
@@ -511,6 +514,11 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
     const companyAdminAccess = { platformUserId, companyAdminAuthorized: true as const };
     await expect(data.listChats(scope, companyAdminAccess)).resolves.toMatchObject({
       items: [{ id: chatId, title: 'Synthetic facilities contact' }],
+    });
+    await expect(data.readChat(scope, companyAdminAccess, chatId)).resolves.toMatchObject({
+      id: chatId,
+      title: 'Synthetic facilities contact',
+      mode: null,
     });
     await expect(data.readMessages(scope, companyAdminAccess, chatId)).resolves.toMatchObject({
       items: [

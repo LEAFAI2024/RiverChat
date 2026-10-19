@@ -15,25 +15,41 @@ export function parseContactChatLink(search: string) {
     parameters.getAll('accountId').length !== 1 ||
     parameters.getAll('chatId').length !== 1 ||
     !accountId?.trim() ||
+    accountId !== accountId.trim() ||
+    accountId.includes('\0') ||
     accountId.length > 256 ||
     !chatId?.trim() ||
+    chatId !== chatId.trim() ||
+    chatId.includes('\0') ||
     chatId.length > 256
   )
     return null;
   return { accountId, chatId };
 }
 
-export function useContactChat(userId: string, accountId: string, contactId?: string) {
+export function useContactChat(
+  userId: string,
+  accountId: string,
+  contactId?: string,
+  kind: 'personal' | 'company' = 'personal',
+) {
   const client = useQueryClient();
   const { session, active } = useWhatsAppSession(userId);
-  const target = `${accountId}\u0000${contactId ?? ''}`;
+  const target = `${kind}\u0000${accountId}\u0000${contactId ?? ''}`;
   const currentTarget = useRef(target);
   currentTarget.current = target;
   const validTarget =
-    !!accountId.trim() && accountId.length <= 256 && !!contactId?.trim() && contactId.length <= 256;
+    !!accountId.trim() &&
+    accountId === accountId.trim() &&
+    !accountId.includes('\0') &&
+    accountId.length <= 256 &&
+    !!contactId?.trim() &&
+    contactId === contactId.trim() &&
+    !contactId.includes('\0') &&
+    contactId.length <= 256;
   const key = useMemo(
-    () => ['leaf-contact-chat', userId, session.generation, accountId, contactId],
-    [userId, session.generation, accountId, contactId],
+    () => ['leaf-contact-chat', userId, session.generation, kind, accountId, contactId],
+    [userId, session.generation, kind, accountId, contactId],
   );
   const lifetime = useMemo(() => ({ key, retired: false }), [key]);
   useLayoutEffect(() => {
@@ -49,8 +65,12 @@ export function useContactChat(userId: string, accountId: string, contactId?: st
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       if (lifetime.retired || !validTarget || currentTarget.current !== target)
         throw new Error('WHATSAPP_CONTACT_CHAT_TARGET_INVALID');
+      const path =
+        kind === 'company'
+          ? `chats/${encodeURIComponent(contactId ?? '')}`
+          : `contacts/${encodeURIComponent(contactId ?? '')}/chat`;
       const chat = await request.get<WhatsAppChat>(
-        `${apiBaseUrl()}/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/contacts/${encodeURIComponent(contactId ?? '')}/chat`,
+        `${apiBaseUrl()}/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(accountId)}/${path}`,
         { signal },
       );
       if (signal?.aborted) throw new Error('WHATSAPP_CONTACT_CHAT_READ_RETIRED');

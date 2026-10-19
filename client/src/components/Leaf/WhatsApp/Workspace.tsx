@@ -145,7 +145,7 @@ function Inbox({
 }) {
   const localize = useLocalize();
   const [selectedChat, setChat] = useState<WhatsAppChat>();
-  const contactChat = useContactChat(userId, account.id, requestedChatId);
+  const contactChat = useContactChat(userId, account.id, requestedChatId, account.kind);
   const chat = requestedChatId ? contactChat.data : selectedChat;
   const navigate = useNavigate();
   const missingChat =

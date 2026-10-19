@@ -21,6 +21,7 @@ class ScriptedPool implements PostgresPool {
   lastSourceCursor = '-1';
   sourceScanCompleted = false;
   reads: object[][] = [];
+  exactChatRows: object[] = [];
   contacts: object[] = [];
   changedMessages: object[] = [];
   removedMessages: object[] = [];
@@ -78,7 +79,8 @@ class ScriptedPool implements PostgresPool {
           }
         } else if (sql.includes('UPDATE leaf_whatsapp_company.source_state SET')) {
           this.sourceCursor = String(Math.max(Number(this.sourceCursor), Number(values?.[3])));
-        } else if (sql.includes('SELECT chat.chat_id FROM leaf_whatsapp_company.chats'))
+        } else if (sql.includes('SELECT chat.chat_id,chat.title,')) rows = this.exactChatRows;
+        else if (sql.includes('SELECT chat.chat_id FROM leaf_whatsapp_company.chats'))
           rows = [{ chat_id: '12025550123@s.whatsapp.net' }];
         else if (sql.includes('FROM leaf_whatsapp_company.contacts contact')) rows = this.contacts;
         else if (sql.includes('SELECT m.payload')) rows = this.reads.shift() ?? [];
@@ -123,6 +125,39 @@ function batch(overrides: Partial<WhatsAppSourceBatch> = {}): WhatsAppSourceBatc
 }
 
 describe('WhatsApp company-line data store', () => {
+  test('reads an exact assigned chat and fails closed for a missing or empty chat', async () => {
+    const pool = new ScriptedPool();
+    const store = new WhatsAppCompanyLineDataStore(pool);
+    await expect(store.readChat(scope, access, message.chatId)).rejects.toMatchObject({
+      code: 'CHAT_NOT_FOUND',
+    });
+    pool.exactChatRows = [
+      {
+        chat_id: message.chatId,
+        title: 'Facilities contact',
+        last_message_at: message.timestamp,
+      },
+    ];
+    await expect(store.readChat(scope, access, message.chatId)).resolves.toEqual({
+      id: message.chatId,
+      title: 'Facilities contact',
+      lastMessageAt: message.timestamp,
+      mode: null,
+    });
+    const read = pool.calls.find(({ sql }) => sql.includes('SELECT chat.chat_id,chat.title,'));
+    expect(read?.sql).toContain('chat.chat_id=$4');
+    expect(read?.sql).toContain('NOT message.removed');
+    expect(read?.sql).toContain('line_assignment_events assignment');
+    expect(read?.values).toEqual([
+      scope.tenantId,
+      scope.lineId,
+      scope.identityGeneration,
+      message.chatId,
+      access.platformUserId,
+      false,
+    ]);
+  });
+
   test('persists messages and observed contacts under verified phone-generation scope', async () => {
     const pool = new ScriptedPool();
     const store = new WhatsAppCompanyLineDataStore(pool);

@@ -50,6 +50,8 @@ test('parses exact encoded identifiers and rejects partial or duplicated links',
     '?accountId=A',
     '?accountId=A&accountId=B&chatId=x',
     '?accountId=A&chatId=x&chatId=y',
+    '?accountId=A&chatId=%20group%40g.us',
+    '?accountId=A&chatId=group%40g.us%00',
   ])
     expect(parseContactChatLink(input)).toBeNull();
 });
@@ -100,6 +102,40 @@ test('opens only the exact requested contact through the owned-account endpoint'
   expect(get.mock.calls[0][0]).toBe(
     '/api/auth/leaf/whatsapp/accounts/account%2FA/contacts/60123%40s.whatsapp.net/chat',
   );
+});
+
+test('company links use exact chat reads and never call the personal contact resolver', async () => {
+  const first = { ...descriptor, id: 'first@g.us' };
+  const second = { ...descriptor, id: 'second@g.us' };
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (String(url).endsWith('/chats/first%40g.us')) return { data: first };
+    if (String(url).endsWith('/chats/second%40g.us')) return { data: second };
+    throw new Error(`UNEXPECTED_GET:${url}`);
+  });
+  const { result, rerender } = renderHook(
+    ({ chatId }) => useContactChat('owner-A', 'company/A', chatId, 'company'),
+    { wrapper: wrapper(), initialProps: { chatId: first.id } },
+  );
+  await waitFor(() => expect(result.current.data).toEqual(first));
+  rerender({ chatId: second.id });
+  await waitFor(() => expect(result.current.data).toEqual(second));
+  expect(get.mock.calls.map(([url]) => url)).toEqual([
+    '/api/auth/leaf/whatsapp/accounts/company%2FA/chats/first%40g.us',
+    '/api/auth/leaf/whatsapp/accounts/company%2FA/chats/second%40g.us',
+  ]);
+});
+
+test('a removed company chat stays absent and its read cannot be retried after session lock', async () => {
+  const get = jest.spyOn(axios, 'get').mockRejectedValue(new Error('WHATSAPP_CHAT_NOT_FOUND'));
+  const { result } = renderHook(
+    () => useContactChat('owner-A', 'company/A', 'missing@g.us', 'company'),
+    { wrapper: wrapper() },
+  );
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.data).toBeUndefined();
+  act(() => lockActiveLeafSession());
+  await expect(result.current.refetch()).rejects.toThrow('LEAF_CACHE_LOCKED');
+  expect(get).toHaveBeenCalledTimes(1);
 });
 
 test('retained refetch cannot request after the contact screen unmounts', async () => {

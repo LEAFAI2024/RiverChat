@@ -358,6 +358,8 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     },
     listChats: (scope: WhatsAppCompanyLineDataScope, access, options) =>
       companyDataStore.listChats(scope, access, options),
+    readChat: (scope: WhatsAppCompanyLineDataScope, access, chatId) =>
+      companyDataStore.readChat(scope, access, chatId),
     readMessages: (scope: WhatsAppCompanyLineDataScope, access, chatId, cursor, query) =>
       companyDataStore.readMessages(scope, access, chatId, cursor, query),
     listContacts: (scope, access, options) => companyDataStore.listContacts(scope, access, options),

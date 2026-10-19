@@ -628,6 +628,61 @@ export class WhatsAppCompanyLineDataStore {
     }, suppliedClient);
   }
 
+  async readChat(
+    scope: WhatsAppCompanyLineDataScope,
+    access: WhatsAppCompanyLineDataAccess,
+    chatId: string,
+  ): Promise<WhatsAppChat> {
+    validateScope(scope);
+    validateAccess(access);
+    if (typeof chatId !== 'string' || chatId.length === 0 || chatId.trim() !== chatId)
+      throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+    const client = await this.pool.connect();
+    try {
+      const assignment = currentAssignmentExists('chat', '$5', '$6');
+      const result = await client.query<{
+        chat_id: string;
+        title: string | null;
+        last_message_at: string;
+      }>(
+        `SELECT chat.chat_id,chat.title,
+           to_char(MAX(message.source_timestamp) AT TIME ZONE 'UTC',
+             'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last_message_at
+         FROM leaf_whatsapp_company.chats chat
+         JOIN leaf_whatsapp_company.identity_generations identity
+           ON identity.tenant_id=chat.tenant_id AND identity.line_id=chat.line_id
+             AND identity.generation=chat.identity_generation
+         JOIN leaf_whatsapp_company.messages message
+           ON message.tenant_id=chat.tenant_id AND message.line_id=chat.line_id
+             AND message.identity_generation=chat.identity_generation
+             AND message.chat_id=chat.chat_id AND NOT message.removed
+         WHERE chat.tenant_id=$1 AND chat.line_id=$2 AND chat.identity_generation=$3
+           AND chat.chat_id=$4 AND identity.lifecycle IN ('active','disconnected')
+           AND ${assignment}
+         GROUP BY chat.chat_id,chat.title`,
+        [
+          scope.tenantId,
+          scope.lineId,
+          scope.identityGeneration,
+          chatId,
+          access.platformUserId,
+          access.companyAdminAuthorized ?? false,
+        ],
+      );
+      const row = result.rows[0];
+      if (result.rows.length !== 1 || !row?.last_message_at)
+        throw new WhatsAppCompanyLineError('CHAT_NOT_FOUND');
+      return {
+        id: row.chat_id,
+        ...(row.title === null ? {} : { title: row.title }),
+        lastMessageAt: row.last_message_at,
+        mode: null,
+      };
+    } finally {
+      client.release();
+    }
+  }
+
   async readMessages(
     scope: WhatsAppCompanyLineDataScope,
     access: WhatsAppCompanyLineDataAccess,

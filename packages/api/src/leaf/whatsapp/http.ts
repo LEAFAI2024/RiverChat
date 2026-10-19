@@ -83,6 +83,11 @@ export interface WhatsAppHttpOptions {
         includePreferences?: boolean;
       },
     ) => Promise<WhatsAppPage<WhatsAppChat | WhatsAppPreferredChat>>;
+    readChat: (
+      scope: WhatsAppCompanyLineDataScope,
+      access: WhatsAppCompanyLineDataAccess,
+      chatId: string,
+    ) => Promise<WhatsAppChat>;
     readMessages: (
       scope: WhatsAppCompanyLineDataScope,
       access: WhatsAppCompanyLineDataAccess,
@@ -219,7 +224,8 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
   };
   const chatId = (req: Request): string => {
     const parsed = z.string().min(1).max(256).safeParse(req.params.chatId);
-    if (!parsed.success) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+    if (!parsed.success || parsed.data !== parsed.data.trim() || parsed.data.includes('\0'))
+      throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
     return parsed.data;
   };
   router.get(
@@ -387,6 +393,22 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
         sort.data,
         binding,
         unread[0] === 'true',
+      );
+    }),
+  );
+  router.get(
+    '/accounts/:accountId/chats/:chatId',
+    handle(async (req) => {
+      if (Object.keys(req.query).length > 0) throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
+      const company = await companyAccess(req);
+      if (!company) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      return options.companyLines!.readChat(
+        company.scope,
+        {
+          platformUserId: company.owner.riverUserId,
+          ...(company.companyAdminRead ? { companyAdminAuthorized: true as const } : {}),
+        },
+        chatId(req),
       );
     }),
   );

@@ -66,6 +66,12 @@ describe('company-line WhatsApp reads', () => {
     ],
     nextCursor: null,
   }));
+  const readChat = jest.fn(async () => ({
+    id: chatId,
+    title: 'Facilities group',
+    lastMessageAt: page.items[0].timestamp,
+    mode: null as const,
+  }));
   const readMessages = jest.fn(async () => page);
   const listContacts = jest.fn(async () => contactPage);
   const reported: string[] = [];
@@ -105,6 +111,7 @@ describe('company-line WhatsApp reads', () => {
             : null;
         },
         listChats,
+        readChat,
         readMessages,
         listContacts,
       },
@@ -132,6 +139,7 @@ describe('company-line WhatsApp reads', () => {
 
   beforeEach(() => {
     listChats.mockClear();
+    readChat.mockClear();
     readMessages.mockClear();
     listContacts.mockClear();
     reported.length = 0;
@@ -149,6 +157,13 @@ describe('company-line WhatsApp reads', () => {
   });
 
   test('routes chat and message reads through the assigned company phone data scope', async () => {
+    const exactChat = await request(app)
+      .get(`/accounts/${accountId}/chats/${encodeURIComponent(chatId)}`)
+      .set('x-user', assignedUser)
+      .expect(200);
+    expect(exactChat.body.id).toBe(chatId);
+    expect(readChat).toHaveBeenCalledWith(scope, { platformUserId: assignedUser }, chatId);
+
     const chats = await request(app)
       .get(`/accounts/${accountId}/chats?search=Facilities&kind=group&sort=oldest`)
       .set('x-user', assignedUser)
@@ -280,12 +295,18 @@ describe('company-line WhatsApp reads', () => {
   });
 
   test('former assignee cannot fall back to its old personal copy of a managed line', async () => {
+    const exact = await request(app)
+      .get(`/accounts/${accountId}/chats/${encodeURIComponent(chatId)}`)
+      .set('x-user', formerUser)
+      .expect(404);
+    expect(exact.body.error_code).toBe('WHATSAPP_ACCOUNT_NOT_FOUND');
     const response = await request(app)
       .get(`/accounts/${accountId}/chats`)
       .set('x-user', formerUser)
       .expect(404);
     expect(response.body.error_code).toBe('WHATSAPP_ACCOUNT_NOT_FOUND');
     expect(listChats).not.toHaveBeenCalled();
+    expect(readChat).not.toHaveBeenCalled();
     expect(readMessages).not.toHaveBeenCalled();
     expect(reported).toContain('WHATSAPP_ACCOUNT_NOT_FOUND');
   });
@@ -304,5 +325,24 @@ describe('company-line WhatsApp reads', () => {
       .set('x-user', assignedUser)
       .expect(404);
     expect(missingChat.body.error_code).toBe('WHATSAPP_CHAT_NOT_FOUND');
+
+    readChat.mockRejectedValueOnce(new WhatsAppCompanyLineError('CHAT_NOT_FOUND'));
+    const missingExact = await request(app)
+      .get(`/accounts/${accountId}/chats/${encodeURIComponent(chatId)}`)
+      .set('x-user', assignedUser)
+      .expect(404);
+    expect(missingExact.body.error_code).toBe('WHATSAPP_CHAT_NOT_FOUND');
+  });
+
+  test('rejects malformed exact-chat links before reading company data', async () => {
+    await request(app)
+      .get(`/accounts/${accountId}/chats/${encodeURIComponent(' leading@g.us')}`)
+      .set('x-user', assignedUser)
+      .expect(404);
+    await request(app)
+      .get(`/accounts/${accountId}/chats/${encodeURIComponent(chatId)}?cursor=other`)
+      .set('x-user', assignedUser)
+      .expect(404);
+    expect(readChat).not.toHaveBeenCalled();
   });
 });
