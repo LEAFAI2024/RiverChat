@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
-import { FoundationError } from '../foundation/types';
 import { createResidentLookupRouter } from './resident-http';
+import { FoundationError } from '../foundation/types';
 
 const readAt = '2026-10-08T01:00:00.000Z';
 const house = 'ID: 123 | Unit: A-1 | Address: Test | Status: active | id_group: 764';
@@ -11,11 +11,15 @@ const member =
 describe('community resident HTTP admission', () => {
   let allowed: boolean;
   let revokeAfterRead: boolean;
+  let emptyHouseSearch: boolean;
+  let sourceFailure: Error | undefined;
   let sourceCalls: number;
   let app: express.Express;
   beforeEach(() => {
     allowed = true;
     revokeAfterRead = false;
+    emptyHouseSearch = false;
+    sourceFailure = undefined;
     sourceCalls = 0;
     app = express();
     app.use(
@@ -39,14 +43,21 @@ describe('community resident HTTP admission', () => {
         createReader() {
           return async (name) => {
             sourceCalls++;
+            if (sourceFailure) throw sourceFailure;
             if (revokeAfterRead && name === 'leaf_find_house_members') allowed = false;
             const tool = name === 'leaf_find_houses' ? 'find_houses' : 'find_house_members';
+            let content = member;
+            if (name === 'leaf_find_houses') {
+              content = house;
+              if (emptyHouseSearch) content = '';
+            }
             return {
               sourceTool: tool,
               groupId: '764',
               sourceReadAt: readAt,
               completeness: 'bounded_source_response',
-              content: [name === 'leaf_find_houses' ? house : member],
+              ...(name === 'leaf_find_houses' ? { rawResultCount: 1 } : {}),
+              content: emptyHouseSearch && name === 'leaf_find_houses' ? [] : [content],
             };
           };
         },
@@ -78,6 +89,31 @@ describe('community resident HTTP admission', () => {
       items: [{ memberId: '456', name: 'Resident', phone: '0123456789' }],
     });
     expect(sourceCalls).toBe(2);
+  });
+
+  test('does not claim a unit is absent when the bounded source cannot confirm coverage', async () => {
+    emptyHouseSearch = true;
+    const response = await get().set('x-test-user', 'u');
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      success: false,
+      error_code: 'CONTACTS_SOURCE_COVERAGE_INSUFFICIENT',
+      write_allowed: false,
+    });
+    expect(sourceCalls).toBe(1);
+  });
+
+  test('does not convert source failures into an empty resident list', async () => {
+    sourceFailure = new Error('upstream failure');
+    const response = await get().set('x-test-user', 'u');
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({
+      success: false,
+      error_code: 'CONTACTS_DIRECTORY_FAILED',
+      write_allowed: false,
+    });
+    expect(JSON.stringify(response.body)).not.toContain('upstream failure');
+    expect(sourceCalls).toBe(1);
   });
 
   test('rejects missing or unexpected query parameters', async () => {

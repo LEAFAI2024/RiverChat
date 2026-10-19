@@ -8,7 +8,7 @@
 |---|---|---|---|
 | M08-S01 账号/连接 | `/whatsapp`；账号、连接状态、配对、connect/disconnect、接收偏好 | runtime、连接 registry/process/API 已接线；受 `LEAF_WHATSAPP_CONNECTIONS_ENABLED`、provider executable/hash/store 配置约束 | 待验收 |
 | M08-S02 聊天/消息 | 账号聊天列表、消息时间线、单条定位、分页、阅读位置、聊天偏好 | 已实现；账号或公司 line 数据分支 | 待验收 |
-| M08-S03 搜索 | 聊天身份搜索；单聊天消息关键词与时间查询、结果定位 | 已实现；聊天名搜索与消息正文搜索分开，cursor 控制覆盖 | 待验收；当前搜索文件有其他窗口修改 |
+| M08-S03 搜索 | 聊天身份搜索；单聊天消息关键词与时间查询、结果定位 | 已实现；聊天名搜索与消息正文搜索分开，cursor 控制覆盖 | 待验收；2026-10-17 工作树快照含并行未提交修改 |
 | M08-S04 群组 | 群名、成员/来源信息、mentions、消息回复 | 已实现展示/发送结构；不代表管理手机群成员或自动授权群消息 | 待验收 |
 | M08-S05 媒体/上传 | 图片/相册、视频、音频、文件、原始媒体获取；附件上传和语音输入组件 | 有组件、media/upload API、类型/原始数据验证路径；编码器需独立配置 | 待验收；不保证历史媒体在 provider 仍可下载 |
 | M08-S06 手动发送/转发 | 输入框、回复、附件、Forward 预览、发送状态及未知结果检查 | send provider、ledger、clientRequestId 与 dispatch fence 已实现 | 待验收；未知结果不可盲重试 |
@@ -65,6 +65,6 @@ API 统一前缀 `/api/auth/leaf/whatsapp`。包含 accounts/contacts/chats/mess
 
 ## 验收缺口
 
-需验证同版本UI/API、配对/接收/断线恢复、source scan、原始附件及hash、搜索时间边界/分页、会话切换、公司转交失权、7个工具注册条件与实际只读调用、审批来源/内容绑定、发送不确定结果及防重复、摘要同意与定时执行。其他窗口正在修改搜索、Forward、runtime/capture/line-data，部署前须重新核对。
+需验证同版本UI/API、配对/接收/断线恢复、source scan、原始附件及hash、搜索时间边界/分页、会话切换、公司转交失权、7个工具注册条件与实际只读调用、审批来源/内容绑定、发送不确定结果及防重复、摘要同意与定时执行。2026-10-17 工作树快照包含搜索、Forward、runtime/capture/line-data 的并行未提交修改；部署前须针对同一构建重新核对。这不是目前其他窗口的工作状态。
 
 历史 [Personal WhatsApp OpenSpec](../../../openspec/changes/leaf-personal-whatsapp) 与 [Company Lines](../../../openspec/changes/leaf-whatsapp-company-lines) 只作对照，不覆盖当前代码。本轮未运行测试，未发送消息、启动接收、调用收费模型或变更开关。

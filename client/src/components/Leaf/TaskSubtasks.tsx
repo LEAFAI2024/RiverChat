@@ -13,14 +13,14 @@ function SubtaskWorkOrder({
   const localize = useLocalize();
   if (workOrderId === null) {
     return (
-      <p className="text-sm text-text-secondary">
+      <p className="text-text-secondary text-sm">
         {localize('com_ui_leaf_tasks_subtask_no_work_order')}
       </p>
     );
   }
   if (!Number.isSafeInteger(workOrderId) || workOrderId <= 0) {
     return (
-      <p className="text-sm text-text-secondary">
+      <p className="text-text-secondary text-sm">
         {localize('com_ui_leaf_tasks_subtask_work_order_unresolved')}
       </p>
     );
@@ -105,7 +105,7 @@ export default function TaskSubtasks({
           )}
           <ul className="space-y-2">
             {task.subtasks.map((subtask) => (
-              <li key={subtask.subtask_id} className="rounded-lg border border-border-light p-3">
+              <li key={subtask.subtask_id} className="border-border-light rounded-lg border p-3">
                 <Link className="font-medium underline" to={url(undefined, subtask.subtask_id)}>
                   {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
                 </Link>

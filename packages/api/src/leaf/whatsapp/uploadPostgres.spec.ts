@@ -1,15 +1,15 @@
-import { Pool } from 'pg';
 import { z } from 'zod';
-import express from 'express';
+import { Pool } from 'pg';
 import JSZip from 'jszip';
+import express from 'express';
 import request from 'supertest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { once } from 'node:events';
+import { promisify } from 'node:util';
+import { Readable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
+import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import {
   mkdtemp,
@@ -23,28 +23,66 @@ import {
   link,
   realpath,
 } from 'node:fs/promises';
-import type { PoolClient } from 'pg';
-import type { AddressInfo } from 'node:net';
 import type { WhatsAppSendRequest } from 'librechat-data-provider';
-import type { AuthContext } from '../foundation/types';
-import type { WhatsAppSendProvider } from './sendProvider';
-import type { WhatsAppUploadHttpOptions } from './uploadHttp';
-import type { WhatsAppBinding } from './types';
+import type { AddressInfo } from 'node:net';
+import type { PoolClient } from 'pg';
 import type { WhatsAppUploadTypeDetector } from './uploadSecurity';
+import type { WhatsAppUploadHttpOptions } from './uploadHttp';
+import type { WhatsAppSendProvider } from './sendProvider';
+import type { AuthContext } from '../foundation/types';
+import type { WhatsAppBinding } from './types';
+import { inspectWhatsAppUpload, WHATSAPP_UPLOAD_MAX_BYTES } from './uploadSecurity';
+import { canonicalWhatsAppSource, ownedWhatsAppBinding } from './bindings';
 import { LeafFoundation, hash } from '../foundation/service';
+import { createWhatsAppUploadRouter } from './uploadHttp';
+import { whatsappSendArguments } from './sendProvider';
+import { FoundationError } from '../foundation/types';
+import { createWhatsAppSendRouter } from './sendHttp';
 import { LeafLoginBridge } from '../login/bridge';
 import { LeafLoginClient } from '../login/client';
-import { FoundationError } from '../foundation/types';
-import { canonicalWhatsAppSource, ownedWhatsAppBinding } from './bindings';
-import { inspectWhatsAppUpload, WHATSAPP_UPLOAD_MAX_BYTES } from './uploadSecurity';
-import { createWhatsAppUploadRouter } from './uploadHttp';
-import { createWhatsAppSendRouter } from './sendHttp';
 import { WhatsAppManualSend } from './send';
 import { WhatsAppUploads } from './uploads';
 import { WhatsAppStore } from './store';
-import { whatsappSendArguments } from './sendProvider';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
+
+function createOverlapBarrier(participants: number) {
+  let arrivals = 0;
+  let release!: () => void;
+  const allArrived = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  return {
+    get arrivals() {
+      return arrivals;
+    },
+    async wait(): Promise<void> {
+      arrivals++;
+      if (arrivals > participants) throw new Error('OVERLAP_BARRIER_OVERFLOW');
+      if (arrivals === participants) release();
+      await allArrived;
+    },
+  };
+}
+
+describe('WhatsApp upload concurrency test barrier', () => {
+  test('holds the first operation until both have reached the overlap point', async () => {
+    const barrier = createOverlapBarrier(2);
+    let released = 0;
+    const first = barrier.wait().then(() => released++);
+
+    expect(barrier.arrivals).toBe(1);
+    expect(released).toBe(0);
+
+    const second = barrier.wait().then(() => released++);
+    await Promise.all([first, second]);
+
+    expect(barrier.arrivals).toBe(2);
+    expect(released).toBe(2);
+  });
+});
+
 const fileTypeModule = require.resolve('../../../../../api/node_modules/file-type/index.js');
 // Jest's CJS resolver cannot load file-type's module-sync ESM export; execute the real library in Node.
 const fileTypeFromFile: WhatsAppUploadTypeDetector = async (path) => {
@@ -707,30 +745,116 @@ integration(
         .set(headers())
         .expect(404);
     });
-    test('expiry cleanup removes owned unbound staging only, retains bound/active/unowned/original files', async () => {
+    test('expiry cleanup removes owned unbound and terminal bound staging, but retains active dispatches', async () => {
       const expired = await stage();
       const active = await stage();
-      const bound = await stage();
+      const sent = await stage();
+      const dispatching = await stage();
       await service.send(
         binding,
-        input({ attachment: { uploadId: bound.uploadId } }),
+        input({ attachment: { uploadId: sent.uploadId } }),
+        authorize,
+        async () => {},
+      );
+      const dispatchingRequestId = randomUUID();
+      await service.send(
+        binding,
+        input({
+          clientRequestId: dispatchingRequestId,
+          attachment: { uploadId: dispatching.uploadId },
+        }),
         authorize,
         async () => {},
       );
       await pool.query(
         `UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second'
       WHERE tenant_id=$1 AND upload_id=ANY($2::uuid[])`,
-        [tenantId, [expired.uploadId, bound.uploadId]],
+        [tenantId, [expired.uploadId, sent.uploadId, dispatching.uploadId]],
+      );
+      await pool.query(
+        `UPDATE leaf_whatsapp.manual_sends SET state='dispatching',error_code=NULL,
+          provider_message_id=NULL,acknowledged_at=NULL,provider_history=NULL
+        WHERE tenant_id=$1 AND account_id=$2 AND client_request_id=$3`,
+        [tenantId, binding.accountId, dispatchingRequestId],
       );
       await writeFile(join(binding.storePath, 'original.pdf'), bytes);
       const unowned = randomUUID();
       await mkdir(join(root, unowned));
       await writeFile(join(root, unowned, 'payload'), bytes);
-      expect(await uploads.cleanupExpired(binding, authorize)).toBe(1);
+      expect(await uploads.cleanupExpired(binding, authorize)).toBe(2);
       expect(await readdir(root)).toEqual(
-        expect.arrayContaining([active.uploadId, bound.uploadId, unowned]),
+        expect.arrayContaining([active.uploadId, dispatching.uploadId, unowned]),
       );
       expect(await readdir(root)).not.toContain(expired.uploadId);
+      expect(await readdir(root)).not.toContain(sent.uploadId);
+      expect(await count()).toBe(2);
+      expect(await readFile(join(binding.storePath, 'original.pdf'))).toEqual(bytes);
+    });
+    test('concurrent repeated expiry cleanup removes one owned upload and preserves unrelated files', async () => {
+      const expired = await stage();
+      const retained = await stage();
+      const unowned = randomUUID();
+      await pool.query(
+        `UPDATE leaf_whatsapp.uploads SET expires_at=clock_timestamp()-interval '1 second'
+         WHERE tenant_id=$1 AND upload_id=$2`,
+        [tenantId, expired.uploadId],
+      );
+      await mkdir(join(root, unowned));
+      await writeFile(join(root, unowned, 'payload'), bytes);
+
+      const overlap = createOverlapBarrier(2);
+      let authorizationCalls = 0;
+      const authorizeAtOverlap = async (client: PoolClient) => {
+        if (authorizationCalls < 2) {
+          authorizationCalls++;
+          await overlap.wait();
+        }
+        await authorize(client);
+      };
+      const cleanupCounts = await Promise.all([
+        uploads.cleanupExpired(binding, authorizeAtOverlap),
+        uploads.cleanupExpired(binding, authorizeAtOverlap),
+      ]);
+
+      expect(overlap.arrivals).toBe(2);
+      expect(cleanupCounts.reduce((total, count) => total + count, 0)).toBe(1);
+      expect(await uploads.cleanupExpired(binding, authorize)).toBe(0);
+      expect(await count()).toBe(1);
+      expect(await readdir(root)).toEqual(expect.arrayContaining([retained.uploadId, unowned]));
+      expect(await readdir(root)).not.toContain(expired.uploadId);
+      expect(await readFile(join(root, retained.uploadId, 'payload'))).toEqual(bytes);
+      expect(await readFile(join(root, unowned, 'payload'))).toEqual(bytes);
+    });
+    test('parallel cancellation removes only the two requested upload receipts', async () => {
+      const first = await stage();
+      const second = await stage();
+      const retained = await stage();
+      const unowned = randomUUID();
+      await mkdir(join(root, unowned));
+      await writeFile(join(root, unowned, 'payload'), bytes);
+      await writeFile(join(binding.storePath, 'original.pdf'), bytes);
+
+      const overlap = createOverlapBarrier(2);
+      let authorizationCalls = 0;
+      const authorizeAtOverlap = async (client: PoolClient) => {
+        if (authorizationCalls < 2) {
+          authorizationCalls++;
+          await overlap.wait();
+        }
+        await authorize(client);
+      };
+      await Promise.all([
+        uploads.cancel(binding, first.uploadId, authorizeAtOverlap),
+        uploads.cancel(binding, second.uploadId, authorizeAtOverlap),
+      ]);
+
+      expect(overlap.arrivals).toBe(2);
+      expect(await count()).toBe(1);
+      expect(await readdir(root)).toEqual(expect.arrayContaining([retained.uploadId, unowned]));
+      expect(await readdir(root)).not.toContain(first.uploadId);
+      expect(await readdir(root)).not.toContain(second.uploadId);
+      expect(await readFile(join(root, retained.uploadId, 'payload'))).toEqual(bytes);
+      expect(await readFile(join(root, unowned, 'payload'))).toEqual(bytes);
       expect(await readFile(join(binding.storePath, 'original.pdf'))).toEqual(bytes);
     });
     test('streaming capacity limit rejects 100 MiB plus one byte and permits explicit rollback', async () => {

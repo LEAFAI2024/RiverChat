@@ -1,14 +1,13 @@
 import { z } from 'zod';
 import { DatabaseSync } from 'node:sqlite';
 import type { WhatsAppGroupInfo, WhatsAppParticipant } from 'librechat-data-provider';
-import type { WhatsAppBinding } from './types';
-import type { WhatsAppStore } from './store';
-import { canonicalWhatsAppSource } from './bindings';
+import type { WhatsAppBinding, WhatsAppSourceStore } from './types';
+import { whatsappDirectJidPattern, whatsappGroupJidPattern } from './identifiers';
 import { FoundationError } from '../foundation/types';
 import { readWhatsAppContactNames } from './contacts';
+import { canonicalWhatsAppSource } from './bindings';
 
-export const whatsappGroupJidPattern = '^[0-9]+(-[0-9]+)?@g[.]us$';
-export const whatsappDirectJidPattern = '^[0-9]+@(s[.]whatsapp[.]net|lid)$';
+export { whatsappDirectJidPattern, whatsappGroupJidPattern } from './identifiers';
 const groupId = z
   .string()
   .max(256)
@@ -52,7 +51,7 @@ function nonblank(value: string | null): string | undefined {
 
 /** The oldest participant timestamp bounds freshness; the snapshot does not prove completeness. */
 export async function readWhatsAppGroup(
-  store: WhatsAppStore,
+  store: WhatsAppSourceStore,
   binding: WhatsAppBinding,
   chatId: string,
 ): Promise<WhatsAppGroupInfo> {

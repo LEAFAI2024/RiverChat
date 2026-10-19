@@ -1,20 +1,20 @@
 import { StrictMode } from 'react';
-import type { ContextType } from 'react';
+import i18next from 'i18next';
 import { webcrypto } from 'node:crypto';
 import axios, { AxiosError } from 'axios';
-import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { PermissionTypes, Permissions, roleDefaults, SystemRoles } from 'librechat-data-provider';
+import type { ContextType } from 'react';
 import type { CommunityContactsSnapshot } from '../../../../../../packages/data-provider/src/communitycontacts';
 import {
   beginLeafSession,
   captureLeafSession,
   lockActiveLeafSession,
 } from '~/data-provider/Leaf/session';
-import { AuthContext } from '~/hooks/AuthContext';
 import translation from '~/locales/en/translation.json';
+import { AuthContext } from '~/hooks/AuthContext';
 import Community from '../Community';
 
 jest.mock('~/utils', () => ({ cn: jest.requireActual('~/utils/cn').default }));
@@ -95,6 +95,8 @@ function authContextValue(): TestAuthContext {
     },
     token: 'test-session-token',
     isLoginPending: false,
+    isAuthReady: true,
+    completeAuthentication: jest.fn(),
     error: undefined,
     login: jest.fn(),
     logout: jest.fn(),

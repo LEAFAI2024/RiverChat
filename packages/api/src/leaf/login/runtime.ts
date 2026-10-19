@@ -286,9 +286,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ? new WhatsAppCompanyLineStore(pool)
       : null;
   let whatsappCompanyLineAdminRouter = Router();
-  pool.on('error', () => options.reportFailure('LEAF_DATABASE_POOL_FAILED'));
+  pool.on('error', () => reportFailureSafely(options.reportFailure, 'LEAF_DATABASE_POOL_FAILED'));
   pool.on('connect', (client) => {
-    client.on('error', () => options.reportFailure('LEAF_DATABASE_CONNECTION_FAILED'));
+    client.on('error', () =>
+      reportFailureSafely(options.reportFailure, 'LEAF_DATABASE_CONNECTION_FAILED'),
+    );
   });
   const leasePool = new Pool({
     connectionString: required('LEAF_DATABASE_URL'),
@@ -296,9 +298,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
   });
-  leasePool.on('error', () => options.reportFailure('LEAF_LEASE_POOL_FAILED'));
+  leasePool.on('error', () => reportFailureSafely(options.reportFailure, 'LEAF_LEASE_POOL_FAILED'));
   leasePool.on('connect', (client) => {
-    client.on('error', () => options.reportFailure('LEAF_LEASE_CONNECTION_FAILED'));
+    client.on('error', () =>
+      reportFailureSafely(options.reportFailure, 'LEAF_LEASE_CONNECTION_FAILED'),
+    );
   });
   const foundation = new LeafFoundation({
     pool,
@@ -403,7 +407,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     await voiceCredentials.bootstrap();
     await voiceAdmissions.bootstrap();
   });
-  void voiceReady.catch(() => options.reportFailure('VOICE_STORAGE_UNAVAILABLE'));
+  void voiceReady.catch(() =>
+    reportFailureSafely(options.reportFailure, 'VOICE_STORAGE_UNAVAILABLE'),
+  );
   const whatsapp = createWhatsAppRuntime({
     pool,
     env: options.env,
@@ -463,7 +469,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       },
     });
   } else if (companyLineAdminEnabled) {
-    options.reportFailure('WHATSAPP_COMPANY_LINE_ADMIN_ADAPTER_UNAVAILABLE');
+    reportFailureSafely(options.reportFailure, 'WHATSAPP_COMPANY_LINE_ADMIN_ADAPTER_UNAVAILABLE');
     whatsappCompanyLineAdminRouter.use((_request, response) => {
       response.setHeader('Cache-Control', 'no-store');
       response.status(503).json({
@@ -475,7 +481,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   }
   const initialization = createLeafInitializationReadiness(ready, () => whatsapp.start());
   const whatsappStartup = initialization.ready;
-  void whatsappStartup.catch(() => options.reportFailure('WHATSAPP_STARTUP_FAILED'));
+  void whatsappStartup.catch(() => reportBootstrapFailure('WHATSAPP_STARTUP_FAILED'));
   const authorizeWhatsAppTranscription = async (req: Request, accountId: string) => {
     await createLeafFeatureAuthorizer(req, options)(PermissionTypes.LEAF_WHATSAPP, 'READ');
     await ready;
@@ -509,7 +515,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       }
       await systemWork.syncDueGroups();
     })()
-      .catch(() => options.reportFailure('LEAF_SYSTEM_WORK_SYNC_FAILED'))
+      .catch(() => reportFailureSafely(options.reportFailure, 'LEAF_SYSTEM_WORK_SYNC_FAILED'))
       .finally(() => {
         workSyncRunning = false;
         workSyncPromise = null;
@@ -534,9 +540,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     void ready
       .then(() => bridge.daily())
       .then((result) => {
-        for (const code of result.failures) options.reportFailure(code);
+        for (const code of result.failures) reportFailureSafely(options.reportFailure, code);
       })
-      .catch(() => options.reportFailure('LEAF_DAILY_SYNC_FAILED'))
+      .catch(() => reportFailureSafely(options.reportFailure, 'LEAF_DAILY_SYNC_FAILED'))
       .finally(() => {
         dailyRunning = false;
       });

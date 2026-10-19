@@ -44,7 +44,7 @@ export default function GroupInfo({
     <Dialog open onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="inset-y-4 left-auto right-4 flex max-h-full w-[calc(100%-2rem)] max-w-md translate-x-0 translate-y-0 flex-col overflow-hidden rounded-theme-surface p-0 sm:inset-y-4 sm:right-4 sm:m-0"
+        className="inset-y-4 left-auto right-4 flex max-h-full w-[calc(100%-2rem)] max-w-md translate-x-0 translate-y-0 flex-col overflow-hidden p-0 sm:inset-y-4 sm:right-4 sm:m-0"
       >
         <DialogHeader className="shrink-0 pr-4">
           <div className="flex items-center justify-between gap-2">
@@ -64,30 +64,30 @@ export default function GroupInfo({
           {snapshot && (
             <>
               <div className="flex items-center gap-3">
-                <UsersRound aria-hidden="true" className="size-8 shrink-0 text-text-secondary" />
+                <UsersRound aria-hidden="true" className="text-text-secondary size-8 shrink-0" />
                 <h3 className="min-w-0 break-words font-semibold">
                   {snapshot.name ?? snapshot.id}
                 </h3>
               </div>
-              <p className="break-all text-xs text-text-secondary">{snapshot.id}</p>
+              <p className="text-text-secondary break-all text-xs">{snapshot.id}</p>
               {snapshot.ownerId && (
                 <div
                   aria-label={localize('com_ui_whatsapp_group_owner')}
-                  className="flex items-start gap-3 rounded-theme-control bg-surface-secondary p-3"
+                  className="bg-surface-secondary flex items-start gap-3 rounded-theme-control p-3"
                 >
                   <UserRound
                     aria-hidden="true"
-                    className="mt-0.5 size-5 shrink-0 text-text-secondary"
+                    className="text-text-secondary mt-0.5 size-5 shrink-0"
                   />
                   <div className="min-w-0">
-                    <p className="text-xs text-text-secondary">
+                    <p className="text-text-secondary text-xs">
                       {localize('com_ui_whatsapp_group_owner')}
                     </p>
                     <p className="break-words text-sm font-medium">
                       {owner?.name ?? snapshot.ownerId}
                     </p>
                     {owner?.name && (
-                      <p className="break-all text-xs text-text-secondary">{snapshot.ownerId}</p>
+                      <p className="text-text-secondary break-all text-xs">{snapshot.ownerId}</p>
                     )}
                   </div>
                 </div>
@@ -97,14 +97,14 @@ export default function GroupInfo({
                   count: snapshot.participants.length,
                 })}
               </p>
-              <p className="text-xs text-text-secondary">
+              <p className="text-text-secondary text-xs">
                 {localize('com_ui_whatsapp_snapshot_updated')}{' '}
                 <time dateTime={snapshot.updatedAt}>
                   {new Date(snapshot.updatedAt).toLocaleString('en')}
                 </time>
               </p>
               {snapshot.participantsUpdatedAt && (
-                <p className="text-xs text-text-secondary">
+                <p className="text-text-secondary text-xs">
                   {localize('com_ui_whatsapp_members_updated')}{' '}
                   <time dateTime={snapshot.participantsUpdatedAt}>
                     {new Date(snapshot.participantsUpdatedAt).toLocaleString('en')}
@@ -127,15 +127,15 @@ export default function GroupInfo({
               <ul className="space-y-3" aria-label={localize('com_ui_whatsapp_members')}>
                 {members?.map((member) => (
                   <li key={member.id} className="flex items-center gap-3">
-                    <UserRound aria-hidden="true" className="size-5 shrink-0 text-text-secondary" />
+                    <UserRound aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
                     <div className="min-w-0 flex-1">
                       <p className="break-words text-sm font-medium">{member.name ?? member.id}</p>
                       {member.name && (
-                        <p className="break-all text-xs text-text-secondary">{member.id}</p>
+                        <p className="text-text-secondary break-all text-xs">{member.id}</p>
                       )}
                     </div>
                     {member.role !== 'member' && (
-                      <span className="rounded-theme-control bg-surface-secondary px-2 py-1 text-xs text-text-secondary">
+                      <span className="bg-surface-secondary text-text-secondary rounded-theme-control px-2 py-1 text-xs">
                         {localize(
                           member.role === 'superadmin'
                             ? 'com_ui_whatsapp_superadmin'

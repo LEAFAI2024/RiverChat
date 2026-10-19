@@ -230,6 +230,7 @@ export class WhatsAppConnectionRegistry {
         VALUES ($1,$2,$3,$4,$5,$6,false,true)
         ON CONFLICT(account_id) DO UPDATE SET desired_running=true
         WHERE connections.tenant_id=EXCLUDED.tenant_id
+          AND connections.river_user_id=EXCLUDED.river_user_id
           AND connections.store_path=EXCLUDED.store_path
         RETURNING ${columns}`,
         [...scope(binding), binding.label, binding.storePath, binding.timeZone],

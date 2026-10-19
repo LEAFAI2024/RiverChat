@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { WhatsAppSourceBatch } from '../whatsapp/types';
-import { readWhatsAppSource } from '../whatsapp/source';
+import { mkdtempSync, rmSync } from 'node:fs';
 import type { PostgresClient, PostgresPool, PostgresQueryResult } from './postgres';
+import type { WhatsAppSourceBatch } from '../whatsapp/types';
 import { WhatsAppCompanyLineDataStore } from './line-data';
+import { readWhatsAppSource } from '../whatsapp/source';
 
 interface Call {
   sql: string;
@@ -160,6 +160,18 @@ describe('WhatsApp company-line data store', () => {
     expect(
       pool.calls.some(({ sql }) => sql.includes('INSERT INTO leaf_whatsapp_company.contacts')),
     ).toBe(true);
+    const contactPrune = pool.calls.find(({ sql }) =>
+      sql.startsWith('DELETE FROM leaf_whatsapp_company.contacts'),
+    );
+    expect(contactPrune?.sql).toContain('NOT EXISTS');
+    expect(contactPrune?.sql).toContain('AND NOT active.removed');
+    expect(contactPrune?.sql).toContain('active.payload IS NOT NULL');
+    expect(contactPrune?.values).toEqual([
+      scope.tenantId,
+      scope.lineId,
+      scope.identityGeneration,
+      JSON.stringify(batch().removals),
+    ]);
     const analysisCalls = pool.calls.filter(({ sql }) =>
       sql.includes('INSERT INTO leaf_whatsapp_company.analysis_work_items'),
     );
@@ -192,6 +204,34 @@ describe('WhatsApp company-line data store', () => {
     expect(analysisCalls[0].sql).toContain('ON CONFLICT');
     expect(pool.calls[pool.calls.length - 1]?.sql).toBe('COMMIT');
     expect(pool.released).toEqual([false, false]);
+  });
+
+  test('merges contact names by the newest source timestamp and message id', async () => {
+    const pool = new ScriptedPool();
+    pool.sourceLockHeld = true;
+    const store = new WhatsAppCompanyLineDataStore(pool);
+
+    await store.beginSourceScan(scope, testScanId);
+    await store.capture(scope, batch(), testScanId);
+
+    const contactWrite = pool.calls.find(({ sql }) =>
+      sql.includes('INSERT INTO leaf_whatsapp_company.contacts'),
+    );
+    expect(contactWrite?.sql).toMatch(
+      /observed_name=CASE[\s\S]*?stored\.observed_name IS NULL[\s\S]*?stored\.observed_name_at IS NOT NULL[\s\S]*?stored\.observed_name_message_id IS NOT NULL[\s\S]*?EXCLUDED\.observed_name_at,EXCLUDED\.observed_name_message_id\)[\s\S]*?stored\.observed_name_at,stored\.observed_name_message_id\)[\s\S]*?THEN EXCLUDED\.observed_name ELSE stored\.observed_name END/,
+    );
+    expect(contactWrite?.sql.match(/stored\.observed_name IS NULL/g)).toHaveLength(3);
+    expect(contactWrite?.sql).not.toContain('stored.observed_name_at IS NULL');
+    expect(contactWrite?.sql).not.toContain('stored.observed_name_message_id IS NULL');
+    expect(contactWrite?.sql).not.toContain(
+      'COALESCE(stored.observed_name_at,stored.last_seen_at)',
+    );
+    expect(contactWrite?.sql).not.toContain(
+      'COALESCE(stored.observed_name_message_id,stored.last_source_message_id)',
+    );
+    expect(contactWrite?.sql).toMatch(
+      /last_source_message_id=CASE WHEN[\s\S]*?EXCLUDED\.last_seen_at,EXCLUDED\.last_source_message_id\)[\s\S]*?stored\.last_seen_at,stored\.last_source_message_id\)/,
+    );
   });
 
   test('fails closed when the provider account does not identify the active verified generation', async () => {

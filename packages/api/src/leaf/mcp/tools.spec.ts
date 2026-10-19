@@ -37,51 +37,37 @@ const exactWorkOrder = JSON.stringify({
 
 const fixtures: Array<[string, RemoteInput['arguments']]> = [
   ['get_ai_task_details', { ai_tasks_id: '17' }],
-  ['get_users_by_group', { id_group: 764, for_work_order_assignee: 1, limit: 200 }],
-  ['get_main_category', { id_group: 764 }],
-  ['get_feedback_category', { id_group: 764 }],
-  ['create_category', { category: { category_name: 'Unit fixture category', id_group: 764 } }],
+  ['get_users_by_group', { for_work_order_assignee: 1, limit: 200 }],
+  ['get_main_category', {}],
+  ['get_feedback_category', {}],
+  ['create_category', { category: { category_name: 'Unit fixture category' } }],
   ['update_category', { id_category: 7, category: { category_name: 'Unit fixture update' } }],
-  ['get_vendors_by_group', { id_group: 764 }],
+  ['get_vendors_by_group', {}],
   ['get_vendor_users_by_vendor', { id_vendor: 9 }],
   ['get_work_orders', {}],
-  ['create_work_order', { id_group: 764, title: 'Unit fixture inspection' }],
+  ['create_work_order', { title: 'Unit fixture inspection' }],
   ['update_work_order', { id_work_order: '1016', title: 'Unit fixture update' }],
   ['get_work_order_assignees', { id_work_order: 1016 }],
   ['assign_work_order_assignees', { id_work_order: 1016, user_ids: [42] }],
   [
     'create_facility_booking',
     {
-      id_user: 42,
       id_item: 3,
       start_time: '2026-10-07 10:00:00',
       end_time: '2026-10-07 11:00:00',
     },
   ],
   ['update_facility_booking', { id_booking: '8', booking: { title: 'Unit fixture update' } }],
-  ['sop_list_tree', { group_id: 764 }],
-  ['sop_read_file', { group_id: 764, path: 'UnitFixture/readme.txt' }],
-  [
-    'sop_write_file',
-    { group_id: 764, path: 'UnitFixture/readme.txt', data: 'Unit fixture content' },
-  ],
-  ['sop_create_file', { group_id: 764, path: 'UnitFixture/new.txt' }],
-  ['sop_create_folder', { group_id: 764, dir: 'UnitFixture' }],
-  ['sop_delete_file', { group_id: 764, path: 'UnitFixture/readme.txt' }],
-  ['sop_list_masters', { group_id: 764 }],
-  ['sop_create_master', { group_id: 764, type: 'unit-fixture' }],
-  ['sop_list_errors', {}],
-  ['sop_get_error', { id: 'unit-error' }],
-  ['sop_get_manifest', { group_id: 764 }],
-  ['sop_changes_since', { group_id: 764 }],
-  ['sop_resolve_error', { id: 'unit-error' }],
-  [
-    'sop_smartio_crop_to_form',
-    {
-      image_base64:
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
-    },
-  ],
+  ['sop_list_tree', {}],
+  ['sop_read_file', { path: 'UnitFixture/readme.txt' }],
+  ['sop_write_file', { path: 'UnitFixture/readme.txt', data: 'Unit fixture content' }],
+  ['sop_create_file', { path: 'UnitFixture/new.txt' }],
+  ['sop_create_folder', { dir: 'UnitFixture' }],
+  ['sop_delete_file', { path: 'UnitFixture/readme.txt' }],
+  ['sop_list_masters', {}],
+  ['sop_create_master', { type: 'unit-fixture' }],
+  ['sop_get_manifest', {}],
+  ['sop_changes_since', {}],
   ['sop_smartio_list_forms', {}],
   ['sop_smartio_get_form', { thread_id: 'unit-thread', form_id: 'unit-form' }],
   [
@@ -176,11 +162,22 @@ function sent(fetchMock: ReturnType<typeof mockHttp>) {
 
 const requiredFields = [
   ...pmsCatalog.filter((entry) => entry.name !== 'get_ai_tasks'),
-  ...wikiCatalog,
+  ...wikiCatalog.filter(
+    (entry) =>
+      ![
+        'sop_list_errors',
+        'sop_get_error',
+        'sop_resolve_error',
+        'sop_smartio_crop_to_form',
+      ].includes(entry.name),
+  ),
 ].flatMap((entry) => {
   const required = 'required' in entry.inputSchema ? entry.inputSchema.required : [];
   if (!required) return [];
-  return required.map((field) => ({ remote: entry.name, field }));
+  return required
+    .filter((field) => field !== 'id_group' && field !== 'group_id')
+    .filter((field) => !(entry.name === 'create_facility_booking' && field === 'id_user'))
+    .map((field) => ({ remote: entry.name, field }));
 });
 
 describe('additional PMS and Wiki tool definitions', () => {
@@ -213,7 +210,13 @@ describe('additional PMS and Wiki tool definitions', () => {
     expect(wikiToolActions).toEqual(Object.fromEntries(expected));
     expect(Object.keys(wikiToolActions)).toHaveLength(wikiCatalog.length);
     for (const [remote, action] of expected) {
-      expect(remoteWriteNames.includes(toolName(remote))).toBe(action !== 'READ');
+      const exposed = ![
+        'sop_list_errors',
+        'sop_get_error',
+        'sop_resolve_error',
+        'sop_smartio_crop_to_form',
+      ].includes(remote);
+      expect(remoteWriteNames.includes(toolName(remote))).toBe(exposed && action !== 'READ');
     }
   });
 
@@ -229,12 +232,12 @@ describe('additional PMS and Wiki tool definitions', () => {
     expect(authorize).toHaveBeenCalledTimes(2);
   });
 
-  test('publishes 38 scoped definitions while retaining the official catalog', () => {
+  test('publishes only 34 scoped definitions while retaining the official catalogs', () => {
     expect(pmsCatalog).toHaveLength(16);
     expect(wikiCatalog).toHaveLength(23);
-    expect(remoteDefinitions).toHaveLength(38);
-    expect(new Set(remoteDefinitions.map(({ name }) => name)).size).toBe(38);
-    expect(remoteDefinitions.filter(({ wiki }) => wiki)).toHaveLength(23);
+    expect(remoteDefinitions).toHaveLength(34);
+    expect(new Set(remoteDefinitions.map(({ name }) => name)).size).toBe(34);
+    expect(remoteDefinitions.filter(({ wiki }) => wiki)).toHaveLength(19);
     expect(remoteDefinitions.filter(({ wiki }) => !wiki)).toHaveLength(15);
     expect(new Set(remoteDefinitions.map(({ remote }) => remote))).toEqual(
       new Set(fixtures.map(([remote]) => remote)),
@@ -246,6 +249,14 @@ describe('additional PMS and Wiki tool definitions', () => {
     ).toEqual(remoteDefinitions.map(({ name }) => name));
   });
 
+  test.each(['sop_list_errors', 'sop_get_error', 'sop_resolve_error', 'sop_smartio_crop_to_form'])(
+    '%s is not registered when the current bridge cannot scope it',
+    (remote) => {
+      expect(remoteDefinitions.some((definition) => definition.remote === remote)).toBe(false);
+      expect(remoteWriteNames).not.toContain(toolName(remote));
+    },
+  );
+
   test.each(fixtures)('%s accepts its explicit required-field fixture', (remote, args) => {
     const definition = remoteDefinitions.find(({ name }) => name === toolName(remote));
     expect(definition).toBeDefined();
@@ -254,6 +265,46 @@ describe('additional PMS and Wiki tool definitions', () => {
     else expect(definition?.permission?.capability).toBe(definition?.mutation ? 'execute' : 'read');
     expect(remoteWriteNames.includes(toolName(remote))).toBe(definition?.mutation);
   });
+
+  test.each(['get_users_by_group', 'sop_read_file'] as const)(
+    '%s requires an explicit authorized Group context and does not default one',
+    (remote) => {
+      const definition = remoteDefinitions.find(({ name }) => name === toolName(remote));
+      if (!definition) throw new Error(`Missing ${remote} definition`);
+      const args = fixture(remote).arguments;
+      expect(definition.schema.safeParse({ arguments: args }).success).toBe(false);
+      expect(definition.schema.safeParse({ groupId: '0', arguments: args }).success).toBe(false);
+    },
+  );
+
+  test.each([
+    ['get_users_by_group', 'id_group', 764],
+    ['get_work_orders', 'id_group', 764],
+    ['create_work_order', 'ai_subtasks_id', 17],
+    ['assign_work_order_assignees', 'by_id_user', 42],
+    ['create_facility_booking', 'id_user', 42],
+    ['sop_read_file', 'group_id', 764],
+    ['sop_smartio_submit_form', 'user_id', '42'],
+    ['sop_smartio_submit_form', 'group_id', '764'],
+  ] as const)('%s does not expose assistant-supplied identity field %s', (remote, field, value) => {
+    const definition = remoteDefinitions.find(({ name }) => name === toolName(remote));
+    if (!definition) throw new Error(`Missing ${remote} definition`);
+    const args = { ...fixture(remote).arguments, [field]: value };
+    expect(definition.schema.safeParse({ groupId: '764', arguments: args }).success).toBe(false);
+  });
+
+  test.each(['create_category', 'update_category'] as const)(
+    '%s does not expose nested assistant-supplied Group identity',
+    (remote) => {
+      const definition = remoteDefinitions.find(({ name }) => name === toolName(remote));
+      if (!definition) throw new Error(`Missing ${remote} definition`);
+      const args = {
+        ...fixture(remote).arguments,
+        category: { category_name: 'Unit fixture', id_group: 764 },
+      };
+      expect(definition.schema.safeParse({ groupId: '764', arguments: args }).success).toBe(false);
+    },
+  );
 
   test.each(requiredFields)(
     '$remote rejects missing $field before HTTP',
@@ -304,7 +355,6 @@ describe('Wiki missing credential guards', () => {
     if (!write) throw new Error('Missing Wiki write definition');
     expect(JSON.parse(await write.invoke(fixture('sop_write_file')))).toEqual({
       success: false,
-      write_allowed: false,
       code: 'WIKI_MCP_TOKEN_NOT_CONFIGURED',
     });
     expect(fetchMock).not.toHaveBeenCalled();
@@ -321,14 +371,14 @@ describe('Wiki missing credential guards', () => {
 
 describe('Wiki mocked-source contract scope guards with an explicit unit-only token', () => {
   test.each(['sop_write_file', 'sop_create_file', 'sop_delete_file'])(
-    '%s rejects another Group with zero HTTP',
+    '%s rejects assistant-supplied Group identity with zero HTTP',
     async (remote) => {
       const input = fixture(remote);
       input.arguments.group_id = 765;
       const fetchMock = mockHttp();
       await expect(
         client(fetchMock, 'unit-fixture-token').call(toolName(remote), input, ownerAuthContext),
-      ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
+      ).rejects.toThrow();
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
@@ -1025,7 +1075,10 @@ describe('Wiki mocked-source contract scope guards with an explicit unit-only to
       ]);
       expect(sent(fetchMock)[0].arguments).toEqual({ group_id: '764', limit: 500 });
       if (remote === 'sop_smartio_submit_form') {
-        expect(sent(fetchMock)[2].arguments.group_id).toBe('764');
+        expect(sent(fetchMock)[2].arguments).toMatchObject({
+          group_id: '764',
+          user_id: ownerAuthContext.leafUserId,
+        });
       } else {
         expect(sent(fetchMock)[2].arguments).toMatchObject({
           thread_id: 'unit-thread',
@@ -1059,17 +1112,20 @@ describe('Wiki mocked-source contract scope guards with an explicit unit-only to
     ]);
   });
 
-  test('refuses crop_to_form because its source contract has no Group or exact form target', async () => {
-    const fetchMock = mockHttp();
-    await expect(
-      client(fetchMock, 'unit-fixture-token').call(
-        toolName('sop_smartio_crop_to_form'),
-        fixture('sop_smartio_crop_to_form'),
-        ownerAuthContext,
-      ),
-    ).rejects.toThrow('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
+  test.each(['sop_list_errors', 'sop_get_error', 'sop_resolve_error', 'sop_smartio_crop_to_form'])(
+    '%s refuses direct calls because it is not registered',
+    async (remote) => {
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock, 'unit-fixture-token').call(
+          toolName(remote),
+          { groupId: '764', arguments: {} },
+          ownerAuthContext,
+        ),
+      ).rejects.toThrow('MCP_TOOL_NOT_ALLOWED');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('PMS scope and ownership preflights', () => {
@@ -1246,16 +1302,24 @@ describe('PMS scope and ownership preflights', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  test.each(['create_work_order', 'create_category', 'update_category'])(
-    '%s rejects a mismatched group with zero HTTP and zero writes',
-    async (remote) => {
+  test.each([
+    ['create_work_order', 765],
+    ['create_category', 764],
+    ['create_category', 765],
+    ['update_category', 764],
+    ['update_category', 765],
+  ] as const)(
+    '%s rejects assistant-supplied Group identity %i with zero HTTP and zero writes',
+    async (remote, groupId) => {
       const input = fixture(remote);
-      if (remote === 'create_work_order') input.arguments.id_group = 765;
-      else input.arguments.category = { category_name: 'Unit fixture', id_group: 765 };
+      if (remote === 'create_work_order') input.arguments.id_group = groupId;
+      else input.arguments.category = { category_name: 'Unit fixture', id_group: groupId };
       const fetchMock = mockHttp();
       await expect(
         client(fetchMock).call(toolName(remote), input, ownerAuthContext),
-      ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
+      ).rejects.toThrow(
+        remote === 'create_work_order' ? 'MCP_ARGUMENTS_INVALID' : 'GROUP_NOT_AUTHORIZED',
+      );
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
@@ -1360,7 +1424,6 @@ describe('PMS scope and ownership preflights', () => {
     async (cursor) => {
       const fetchMock = mockHttp({ text: '[]' });
       const input = fixture('get_work_orders');
-      input.arguments.id_group = 764;
       input.arguments.limit = 1;
       input.arguments.cursor = cursor;
       await client(fetchMock).call('leaf_pms_get_work_orders', input, ownerAuthContext);
@@ -1377,49 +1440,84 @@ describe('PMS scope and ownership preflights', () => {
     },
   );
 
-  test.each([1, true, {}])('rejects invalid WorkOrder cursor values %j', async (cursor) => {
-    const fetchMock = mockHttp();
-    const input = fixture('get_work_orders');
-    input.arguments.id_group = 764;
-    input.arguments.cursor = cursor;
-    await expect(
-      client(fetchMock).call('leaf_pms_get_work_orders', input, ownerAuthContext),
-    ).rejects.toThrow();
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
+  test.each([1, true, {}, '', 'x'.repeat(4097)])(
+    'rejects invalid WorkOrder cursor values %j',
+    async (cursor) => {
+      const fetchMock = mockHttp();
+      const input = fixture('get_work_orders');
+      input.arguments.cursor = cursor;
+      await expect(
+        client(fetchMock).call('leaf_pms_get_work_orders', input, ownerAuthContext),
+      ).rejects.toThrow();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
-  test('refuses booking creation attributed to another user after facility ownership lookup', async () => {
-    const fetchMock = mockHttp({ text: '[{"id_item":3,"id_group":764}]' });
-    const input = fixture('create_facility_booking');
-    input.arguments.id_user = 43;
-    await expect(
-      client(fetchMock).call('leaf_pms_create_facility_booking', input, ownerAuthContext),
-    ).rejects.toThrow('MCP_ACTOR_MISMATCH');
+  test('injects the authenticated user into facility booking requests', async () => {
+    const fetchMock = mockHttp(
+      { text: '[{"id_item":3,"id_group":764}]' },
+      { text: '{"success":true}' },
+    );
+    await client(fetchMock).call(
+      'leaf_pms_create_facility_booking',
+      fixture('create_facility_booking'),
+      ownerAuthContext,
+    );
     expect(sent(fetchMock)).toEqual([
       { name: 'get_eqp_items_by_group', arguments: { id_group: 764 } },
-    ]);
-  });
-
-  test('refuses a booking update attributed to another user', async () => {
-    const fetchMock = mockHttp({ text: '{"bookings":[{"id_booking":8,"id_user":42}]}' });
-    const input = fixture('update_facility_booking');
-    input.arguments.booking = { id_user: 43 };
-    input.verification = { dateFrom: '2026-10-07', dateTo: '2026-10-08' };
-    await expect(
-      client(fetchMock).call('leaf_pms_update_facility_booking', input, ownerAuthContext),
-    ).rejects.toThrow('MCP_ACTOR_MISMATCH');
-    expect(sent(fetchMock)).toEqual([
       {
-        name: 'get_eqp_bookings_by_group',
+        name: 'create_facility_booking',
         arguments: {
-          id_group: 764,
-          date_from: '2026-10-07',
-          date_to: '2026-10-08',
-          include_canceled: true,
+          id_user: 42,
+          id_item: 3,
+          start_time: '2026-10-07 10:00:00',
+          end_time: '2026-10-07 11:00:00',
         },
       },
     ]);
   });
+
+  test('refuses model-supplied facility booking user IDs before HTTP', async () => {
+    const fetchMock = mockHttp();
+    const input = fixture('create_facility_booking');
+    input.arguments.id_user = 43;
+    await expect(
+      client(fetchMock).call('leaf_pms_create_facility_booking', input, ownerAuthContext),
+    ).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test.each(['not-a-user-id', '9007199254740992', '0'])(
+    'requires a valid authenticated user ID before booking: %s',
+    async (leafUserId) => {
+      const fetchMock = mockHttp();
+      await expect(
+        client(fetchMock).call(
+          'leaf_pms_create_facility_booking',
+          fixture('create_facility_booking'),
+          { ...ownerAuthContext, leafUserId },
+        ),
+      ).rejects.toThrow('MCP_AUTHENTICATED_USER_INVALID');
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
+    ['id_user', 42, 'MCP_ACTOR_MISMATCH'],
+    ['id_group', 764, 'GROUP_NOT_AUTHORIZED'],
+  ] as const)(
+    'refuses assistant-supplied booking %s before HTTP, even when it matches the session',
+    async (field, value, code) => {
+      const fetchMock = mockHttp();
+      const input = fixture('update_facility_booking');
+      input.arguments.booking = { [field]: value };
+      input.verification = { dateFrom: '2026-10-07', dateTo: '2026-10-08' };
+      await expect(
+        client(fetchMock).call('leaf_pms_update_facility_booking', input, ownerAuthContext),
+      ).rejects.toThrow(code);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
   test.each<RemoteInput['verification']>([
     undefined,
@@ -1442,10 +1540,14 @@ describe('PMS scope and ownership preflights', () => {
     async (category_name) => {
       const fetchMock = mockHttp();
       const input = fixture('create_category');
-      input.arguments.category = { category_name, id_group: 764 };
+      input.arguments.category = { category_name };
       await expect(
         client(fetchMock).call('leaf_pms_create_category', input, ownerAuthContext),
-      ).rejects.toThrow('MISSING_REQUIRED_FIELD');
+      ).rejects.toThrow(
+        typeof category_name === 'string' && !category_name.trim()
+          ? 'MISSING_REQUIRED_FIELD'
+          : 'MCP_ARGUMENTS_INVALID',
+      );
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
@@ -1463,7 +1565,6 @@ describe('PMS write failures and RPC envelopes', () => {
       if (!read) throw new Error('Missing PMS read definition');
       expect(JSON.parse(await read.invoke(fixture('get_vendors_by_group')))).toEqual({
         success: false,
-        write_allowed: false,
         code: 'MCP_SOURCE_FAILED',
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -1524,7 +1625,7 @@ describe('PMS write failures and RPC envelopes', () => {
       if (!write) throw new Error('Missing PMS write definition');
       expect(JSON.parse(await write.invoke(fixture('create_work_order')))).toEqual({
         success: false,
-        write_allowed: false,
+        write_outcome: 'unknown',
         code: 'MCP_WRITE_OUTCOME_UNKNOWN',
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);

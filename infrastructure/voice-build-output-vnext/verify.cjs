@@ -5,13 +5,17 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
-const { externalRoot, inventory, plan } = require('./recipe.cjs');
+const { externalRoot, inventory, isSamePath, isWithin, plan } = require('./recipe.cjs');
 
 function verifyManifest(manifest) {
   assert.equal(manifest.schema, 1, 'BAD_MANIFEST_SCHEMA');
   const target = plan(manifest.releaseId, manifest.baseImage);
-  assert.equal(manifest.bundle, target.bundle, 'BUNDLE_PATH_MISMATCH');
-  assert.equal(manifest.dockerfile, path.join(__dirname, 'Dockerfile'), 'DOCKERFILE_PATH_MISMATCH');
+  assert.equal(isSamePath(manifest.bundle, target.bundle), true, 'BUNDLE_PATH_MISMATCH');
+  assert.equal(
+    isSamePath(manifest.dockerfile, path.join(__dirname, 'Dockerfile')),
+    true,
+    'DOCKERFILE_PATH_MISMATCH',
+  );
   assert.match(manifest.sourceCommit, /^[a-f0-9]{40}$/, 'BAD_SOURCE_COMMIT');
   assert.ok(Array.isArray(manifest.files), 'BAD_MANIFEST_FILES');
   assert.deepEqual(inventory(target.bundle), manifest.files, 'BUNDLE_CHANGED');
@@ -26,8 +30,16 @@ function verifyImage(manifest, probe, imageId) {
   return { imageId, releaseId: manifest.releaseId, files: manifest.files.length };
 }
 
+function loadManifest(manifestFile) {
+  const contents = fs.readFileSync(manifestFile);
+  return {
+    manifest: JSON.parse(contents.toString('utf8')),
+    sha256: crypto.createHash('sha256').update(contents).digest('hex'),
+  };
+}
+
 function runDocker(args) {
-  const result = spawnSync('docker.exe', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const result = spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   if (result.error) throw result.error;
   assert.equal(result.status, 0, 'DOCKER_COMMAND_FAILED:' + result.status + ':' + result.stderr);
   return result.stdout.trim();
@@ -48,10 +60,15 @@ function verifyActualImage(manifest, imageId) {
 if (require.main === module) {
   assert.ok(process.argv.length === 3 || process.argv.length === 4, 'USAGE: verify manifest [image-id]');
   const manifestFile = path.resolve(process.argv[2]);
-  assert.equal(path.dirname(manifestFile).startsWith(externalRoot + path.sep), true, 'MANIFEST_OUTSIDE_EXTERNAL_ROOT');
-  const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+  assert.equal(isWithin(externalRoot, path.dirname(manifestFile)), true, 'MANIFEST_OUTSIDE_EXTERNAL_ROOT');
+  const loaded = loadManifest(manifestFile);
+  const manifest = loaded.manifest;
   const target = verifyManifest(manifest);
-  assert.equal(manifestFile, path.join(target.releaseRoot, 'manifest.json'), 'MANIFEST_PATH_MISMATCH');
+  assert.equal(
+    isSamePath(manifestFile, path.join(target.releaseRoot, 'manifest.json')),
+    true,
+    'MANIFEST_PATH_MISMATCH',
+  );
   if (process.argv.length === 3) {
     process.stdout.write(JSON.stringify({ releaseId: manifest.releaseId, files: manifest.files.length, bundleVerified: true }) + '\n');
   } else {
@@ -60,7 +77,7 @@ if (require.main === module) {
     const imageResult = verifyActualImage(manifest, process.argv[3]);
     const receipt = {
       ...imageResult,
-      manifestSha256: crypto.createHash('sha256').update(fs.readFileSync(manifestFile)).digest('hex'),
+      manifestSha256: loaded.sha256,
       verifiedAt: new Date().toISOString(),
     };
     fs.writeFileSync(receiptFile, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
@@ -68,4 +85,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { verifyManifest, verifyImage, verifyActualImage };
+module.exports = { loadManifest, verifyManifest, verifyImage, verifyActualImage };

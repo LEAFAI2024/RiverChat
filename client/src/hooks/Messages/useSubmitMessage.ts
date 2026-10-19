@@ -1,9 +1,10 @@
 import { useCallback } from 'react';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
 import { replaceSpecialVars } from 'librechat-data-provider';
-import type { TMessage } from 'librechat-data-provider';
+import type { TMessage, TReasoningOverride } from 'librechat-data-provider';
 import { useChatContext, useChatFormContext, useAddedChatContext } from '~/Providers';
 import { useGetLatestMessage } from '~/hooks/Messages/useLatestMessage';
+import { useWorkSelection } from '~/components/Chat/Selection/context';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { mainTextareaId } from '~/common';
 import store from '~/store';
@@ -14,6 +15,7 @@ export default function useSubmitMessage() {
   const { conversation: addedConvo } = useAddedChatContext();
   const { ask, index, getMessages, setMessages } = useChatContext();
   const getLatestMessage = useGetLatestMessage(index);
+  const workSelection = useWorkSelection();
 
   const autoSendPrompts = useRecoilValue(store.autoSendPrompts);
   const setActivePrompt = useSetRecoilState(store.activePromptByIndex(index));
@@ -24,8 +26,10 @@ export default function useSubmitMessage() {
       overrideFiles?: TMessage['files'];
       overrideQuotes?: string[];
       overrideManualSkills?: string[];
+      overrideReasoning?: TReasoningOverride | null;
       overrideClientRequestId?: string;
       overrideRecoverySteerId?: string;
+      overrideSelectionReferenceId?: string;
       overrideExpectedPredecessorCreatedAt?: number;
       overrideQueuedMessageOrigin?: unknown;
       submittedUserMessageId?: string;
@@ -38,15 +42,33 @@ export default function useSubmitMessage() {
       const isLatestInRootMessages = rootMessages?.some(
         (message) => message.messageId === latestMessage?.messageId,
       );
+      const selectionReferenceId =
+        data.overrideSelectionReferenceId != null &&
+        workSelection?.getSubmittedSelection(data.overrideSelectionReferenceId) != null
+          ? data.overrideSelectionReferenceId
+          : undefined;
+      if (data.overrideSelectionReferenceId != null && selectionReferenceId == null) {
+        return false;
+      }
+      if (selectionReferenceId && data.overrideRecoverySteerId) {
+        if (
+          !workSelection?.copySubmittedSelection(selectionReferenceId, data.overrideRecoverySteerId)
+        ) {
+          return false;
+        }
+      }
       if (!isLatestInRootMessages && latestMessage) {
         setMessages([...(rootMessages || []), latestMessage]);
       }
 
+      const overrideUserMessageId =
+        data.overrideRecoverySteerId ?? data.submittedUserMessageId ?? selectionReferenceId;
+
       const submitted = ask(
         {
           text: data.text,
-          ...((data.overrideRecoverySteerId ?? data.submittedUserMessageId) != null && {
-            overrideUserMessageId: data.overrideRecoverySteerId ?? data.submittedUserMessageId,
+          ...(overrideUserMessageId != null && {
+            overrideUserMessageId,
           }),
         },
         {
@@ -56,6 +78,7 @@ export default function useSubmitMessage() {
           overrideFiles: data.overrideFiles,
           overrideQuotes: data.overrideQuotes,
           overrideManualSkills: data.overrideManualSkills,
+          overrideReasoning: data.overrideReasoning,
           overrideClientRequestId: data.overrideClientRequestId,
           overrideRecoverySteerId: data.overrideRecoverySteerId,
           overrideExpectedPredecessorCreatedAt: data.overrideExpectedPredecessorCreatedAt,
@@ -68,16 +91,18 @@ export default function useSubmitMessage() {
       methods.reset();
       return data.submittedUserMessageId;
     },
-    [ask, methods, addedConvo, setMessages, getMessages, getLatestMessage],
+    [ask, methods, addedConvo, setMessages, getMessages, getLatestMessage, workSelection],
   );
 
   const submitPrompt = useCallback(
     (text: string) => {
       const parsedText = replaceSpecialVars({ text, user });
-      if (autoSendPrompts) {
-        submitMessage({ text: parsedText });
+      if (autoSendPrompts && submitMessage({ text: parsedText }) !== false) {
         return;
       }
+      /** A refused auto-send still belongs to the user. Stage it exactly like
+       * a non-auto-sent prompt so every picker, including variable dialogs,
+       * preserves the text for the composer's guarded submit route. */
 
       const textarea = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;
       const currentText = textarea?.value ?? methods.getValues('text');

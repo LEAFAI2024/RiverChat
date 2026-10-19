@@ -1,5 +1,6 @@
-import { Room, RoomEvent, ConnectionState, Track } from 'livekit-client';
 import { ContentTypes } from 'librechat-data-provider';
+import { VoiceTurnError } from '@leaf/voice-text-bridge';
+import { Room, RoomEvent, ConnectionState, Track } from 'livekit-client';
 import type {
   RemoteParticipant,
   RemoteTrack,
@@ -7,12 +8,8 @@ import type {
   TextStreamHandler,
   TextStreamReader,
 } from 'livekit-client';
-import type { TMessage } from 'librechat-data-provider';
 import type { TurnRequest } from '@leaf/voice-text-bridge';
-import { VoiceTurnError } from '@leaf/voice-text-bridge';
-import { createVoiceRequests } from './requests';
-import { createVoiceRoom } from './room';
-import { createVoiceSession } from './session';
+import type { TMessage } from 'librechat-data-provider';
 import {
   acknowledgeNativeVoiceStart,
   acknowledgeNativeVoiceAnswer,
@@ -20,6 +17,9 @@ import {
   finishNativeVoice,
   stopNativeVoice,
 } from './native';
+import { createVoiceRequests } from './requests';
+import { createVoiceSession } from './session';
+import { createVoiceRoom } from './room';
 
 const context = {
   principalId: 'user',
@@ -464,7 +464,15 @@ it('benchmark close rejection propagates through real Room and Session, retainin
         ([, value]) => typeof value === 'string' && value.includes('room.dispose_complete'),
       ),
     ).toBe(false);
-    await expect(test.session.close()).rejects.toBe(failure);
+    await expect(test.session.close()).rejects.toMatchObject({
+      message: 'VOICE_SESSION_CLEANUP_FAILED',
+      errors: expect.arrayContaining([
+        expect.objectContaining({
+          message: 'VOICE_ROOM_CLEANUP_FAILED',
+          errors: expect.arrayContaining([cause]),
+        }),
+      ]),
+    });
   } finally {
     Object.defineProperty(window, 'AudioContext', { configurable: true, value: originalContext });
     Object.defineProperty(window, 'MediaStream', { configurable: true, value: originalStream });

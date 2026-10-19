@@ -1,38 +1,24 @@
 import { z } from 'zod';
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { lstat, mkdtemp, open, readFile, realpath, rmdir, unlink } from 'node:fs/promises';
-import type { WhatsAppUploadEvidence } from './uploadSecurity';
+import type {
+  WhatsAppResolvedUpload,
+  WhatsAppVoiceArtifact,
+  WhatsAppVoiceEncoderConfig,
+} from './contracts';
 import type { WhatsAppBinding } from './types';
-import type { WhatsAppResolvedUpload } from './uploads';
-import { whatsappUploadDirectory, WHATSAPP_UPLOAD_MAX_BYTES } from './uploadSecurity';
 import {
   readWhatsAppUploadBytes,
   validateWhatsAppVoiceBytes,
   whatsappVoiceNeedsConversion,
   WHATSAPP_VOICE_MIME,
 } from './uploads';
+import { whatsappUploadDirectory, WHATSAPP_UPLOAD_MAX_BYTES } from './uploadSecurity';
 import { FoundationError } from '../foundation/types';
 
-export interface WhatsAppVoiceEncoderConfig {
-  executablePath: string;
-  executableSha256: string;
-  /** Conversion deadline only: 30 seconds when omitted, maximum 60 seconds. */
-  timeoutMs?: number;
-}
-
-export interface WhatsAppVoiceArtifact extends WhatsAppUploadEvidence {
-  tenantId: string;
-  riverUserId: string;
-  accountId: string;
-  uploadId: string;
-  clientRequestId: string;
-  stagingRoot: string;
-  sourceSha256: string;
-  sourceByteLength: number;
-  encoderSha256: string;
-}
+export type { WhatsAppVoiceArtifact, WhatsAppVoiceEncoderConfig } from './contracts';
 
 const configSchema = z
   .object({

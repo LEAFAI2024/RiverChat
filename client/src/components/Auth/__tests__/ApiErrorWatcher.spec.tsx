@@ -42,6 +42,7 @@ it.each([401, 403, 500, 503])(
     const error: TError = { message: 'Synthetic API failure', response: { status } };
     act(() => context.setError(error));
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_error');
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Synthetic API failure');
     expect(screen.getByText('Existing authenticated content')).toBeVisible();
     expect(context.error).toBe(error);
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
@@ -72,5 +73,6 @@ it('presents transport errors without an HTTP response and never rewrites the er
   const error = new Error('Synthetic network error');
   act(() => context.setError(error));
   expect(screen.getByRole('alert')).toBeVisible();
+  expect(screen.getByRole('alert')).not.toHaveTextContent('Synthetic network error');
   expect(context.error).toBe(error);
 });

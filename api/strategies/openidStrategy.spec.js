@@ -4,10 +4,10 @@ const jwtDecode = require('jsonwebtoken/decode');
 const { ErrorTypes, FileSources } = require('librechat-data-provider');
 const {
   findUser,
-  createUser,
   updateUser,
   updateUsersRoleByIds,
   findRolesByNames,
+  createUserIfAbsent,
 } = require('~/models');
 const {
   getOpenIdProxyDispatcher,
@@ -103,10 +103,12 @@ jest.mock('@librechat/api', () => {
 });
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
-  createUser: jest.fn(),
+  createUserIfAbsent: jest.fn(),
   updateUser: jest.fn(),
   updateUsersRoleByIds: jest.fn(),
   findRolesByNames: jest.fn(),
+  findBalanceByUser: jest.fn(),
+  recordAuditEntry: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/api'),
@@ -272,11 +274,11 @@ describe('setupOpenId', () => {
       permissions: ['admin'],
     });
 
-    // By default, assume that no user is found, so createUser will be called
+    // By default, assume that no user is found, so createUserIfAbsent will be called
     findUser.mockResolvedValue(null);
-    createUser.mockImplementation(async (userData) => {
+    createUserIfAbsent.mockImplementation(async (userData) => {
       // Mongoose applies the persisted USER default when a new user is created.
-      return { _id: 'newUserId', role: 'USER', ...userData };
+      return { ok: true, value: { _id: 'newUserId', role: 'USER', ...userData } };
     });
     updateUser.mockImplementation(async (id, userData) => {
       return { _id: id, ...userData };
@@ -429,7 +431,7 @@ describe('setupOpenId', () => {
     expect(getOpenIdIssuer.mock.calls[0][1]).toEqual(
       expect.objectContaining({ issuer: 'https://fake-issuer.com' }),
     );
-    expect(createUser).toHaveBeenCalledWith(
+    expect(createUserIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: 'openid',
         openidId: userinfo.sub,
@@ -439,8 +441,6 @@ describe('setupOpenId', () => {
         name: `${userinfo.given_name} ${userinfo.family_name}`,
       }),
       { enabled: false },
-      true,
-      true,
     );
   });
 
@@ -456,11 +456,9 @@ describe('setupOpenId', () => {
 
     // Assert
     expect(user.username).toBe(expectUsername);
-    expect(createUser).toHaveBeenCalledWith(
+    expect(createUserIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({ username: expectUsername }),
       { enabled: false },
-      true,
-      true,
     );
   });
 
@@ -476,11 +474,9 @@ describe('setupOpenId', () => {
 
     // Assert
     expect(user.username).toBe(expectUsername);
-    expect(createUser).toHaveBeenCalledWith(
+    expect(createUserIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({ username: expectUsername }),
       { enabled: false },
-      true,
-      true,
     );
   });
 
@@ -494,11 +490,9 @@ describe('setupOpenId', () => {
 
     // Assert – username should equal the sub (converted as-is)
     expect(user.username).toBe(userinfo.sub);
-    expect(createUser).toHaveBeenCalledWith(
+    expect(createUserIfAbsent).toHaveBeenCalledWith(
       expect.objectContaining({ username: userinfo.sub }),
       { enabled: false },
-      true,
-      true,
     );
   });
 
@@ -585,7 +579,7 @@ describe('setupOpenId', () => {
     // Assert – verify that the strategy rejects login
     expect(result.user).toBe(false);
     expect(result.details.message).toBe(ErrorTypes.AUTH_FAILED);
-    expect(createUser).not.toHaveBeenCalled();
+    expect(createUserIfAbsent).not.toHaveBeenCalled();
     expect(updateUser).not.toHaveBeenCalled();
   });
 
@@ -612,8 +606,107 @@ describe('setupOpenId', () => {
 
     expect(result.user).toBe(false);
     expect(result.details.message).toBe(ErrorTypes.AUTH_FAILED);
-    expect(createUser).not.toHaveBeenCalled();
+    expect(createUserIfAbsent).not.toHaveBeenCalled();
     expect(updateUser).not.toHaveBeenCalled();
+  });
+
+  describe('concurrent first login', () => {
+    const raceCreateWith = (existingUser) => {
+      let created = false;
+      const matches = (query) =>
+        Object.entries(query).every(([field, value]) => existingUser[field] === value);
+      findUser.mockImplementation(async (query) =>
+        created && matches(query) ? existingUser : null,
+      );
+      createUserIfAbsent.mockImplementation(async () => {
+        created = true;
+        return { ok: false, error: { code: 'user_exists' } };
+      });
+    };
+
+    it('continues as the user the other request created', async () => {
+      raceCreateWith({
+        _id: 'winnerUserId',
+        provider: 'openid',
+        openidId: tokenset.claims().sub,
+        openidIssuer: 'https://fake-issuer.com',
+        email: tokenset.claims().email,
+        username: 'testusername',
+        name: 'First Last',
+      });
+
+      const { user } = await validate(tokenset);
+
+      expect(createUserIfAbsent).toHaveBeenCalledTimes(1);
+      expect(updateUser).toHaveBeenCalledWith(
+        'winnerUserId',
+        expect.objectContaining({ openidId: tokenset.claims().sub }),
+      );
+      expect(user).toEqual(
+        expect.objectContaining({ _id: 'winnerUserId', email: tokenset.claims().email }),
+      );
+    });
+
+    it("writes this callback's claims over the ones the other request stored", async () => {
+      raceCreateWith({
+        _id: 'winnerUserId',
+        provider: 'openid',
+        openidId: tokenset.claims().sub,
+        openidIssuer: 'https://fake-issuer.com',
+        email: 'old@example.com',
+        emailVerified: false,
+        username: 'old-username',
+        name: 'Old Name',
+      });
+
+      await validate(tokenset);
+
+      expect(updateUser).toHaveBeenCalledWith(
+        'winnerUserId',
+        expect.objectContaining({
+          email: tokenset.claims().email,
+          emailVerified: true,
+          username: tokenset.claims().preferred_username,
+          name: `${tokenset.claims().given_name} ${tokenset.claims().family_name}`,
+        }),
+      );
+    });
+
+    it('fails the login while the account it found has no start balance yet', async () => {
+      const { findBalanceByUser } = require('~/models');
+      const { getBalanceConfig } = require('@librechat/api');
+      getBalanceConfig.mockReturnValue({ enabled: true, startBalance: 500 });
+      findBalanceByUser.mockResolvedValue(null);
+      raceCreateWith({
+        _id: 'winnerUserId',
+        provider: 'openid',
+        openidId: tokenset.claims().sub,
+        openidIssuer: 'https://fake-issuer.com',
+        email: tokenset.claims().email,
+      });
+
+      const result = await validate(tokenset);
+
+      expect(findBalanceByUser).toHaveBeenCalledWith('winnerUserId');
+      expect(result.user).toBe(false);
+      expect(result.details.message).toBe(ErrorTypes.AUTH_FAILED);
+      expect(updateUser).not.toHaveBeenCalled();
+      getBalanceConfig.mockReturnValue({ enabled: false });
+    });
+
+    it('fails the login when another provider took the email in the meantime', async () => {
+      raceCreateWith({
+        _id: 'localUserId',
+        provider: 'local',
+        email: tokenset.claims().email,
+      });
+
+      const result = await validate(tokenset);
+
+      expect(result.user).toBe(false);
+      expect(result.details.message).toBe(ErrorTypes.AUTH_FAILED);
+      expect(updateUser).not.toHaveBeenCalled();
+    });
   });
 
   it('should enforce the required role and reject login if missing', async () => {
@@ -660,7 +753,7 @@ describe('setupOpenId', () => {
 
     // Assert – login succeeds when required role is present after splitting
     expect(user).toBeTruthy();
-    expect(createUser).toHaveBeenCalled();
+    expect(createUserIfAbsent).toHaveBeenCalled();
   });
 
   it('should allow login when roles claim is a comma-separated string containing the required role', async () => {
@@ -674,7 +767,7 @@ describe('setupOpenId', () => {
 
     // Assert – login succeeds when required role is present after splitting
     expect(user).toBeTruthy();
-    expect(createUser).toHaveBeenCalled();
+    expect(createUserIfAbsent).toHaveBeenCalled();
   });
 
   it('should allow login when roles claim is a mixed comma-and-space-separated string containing the required role', async () => {
@@ -688,7 +781,7 @@ describe('setupOpenId', () => {
 
     // Assert – login succeeds when required role is present after splitting
     expect(user).toBeTruthy();
-    expect(createUser).toHaveBeenCalled();
+    expect(createUserIfAbsent).toHaveBeenCalled();
   });
 
   it('should reject login when roles claim is a space-separated string that does not contain the required role', async () => {
@@ -720,7 +813,7 @@ describe('setupOpenId', () => {
     expect(user).toBeTruthy();
     expect(user.email).toBe(tokenset.claims().email);
     expect(user.username).toBe(tokenset.claims().preferred_username);
-    expect(createUser).toHaveBeenCalled();
+    expect(createUserIfAbsent).toHaveBeenCalled();
   });
 
   it('should allow login when required role is found in userinfo claims', async () => {
@@ -1148,10 +1241,12 @@ describe('setupOpenId', () => {
 
       // First call: cache miss → OBO exchange → cache set
       await validate(tokenset);
+      /** The entry expires 30s (OPENID_EXPIRY_BUFFER_SECONDS) before the credential it holds, so a
+       *  token served from cache cannot expire in transit and 401 downstream. */
       expect(mockSet).toHaveBeenCalledWith(
         '1234:overage',
         { access_token: 'exchanged_graph_token' },
-        3600000,
+        3570000,
       );
       expect(openidClient.genericGrantRequest).toHaveBeenCalledTimes(1);
 
@@ -1947,7 +2042,10 @@ describe('setupOpenId', () => {
     });
 
     it('does not authorize a role change when the existing role is unavailable for compare-and-set', async () => {
-      createUser.mockImplementationOnce(async (userData) => ({ _id: 'newUserId', ...userData }));
+      createUserIfAbsent.mockImplementationOnce(async (userData) => ({
+        ok: true,
+        value: { _id: 'newUserId', ...userData },
+      }));
       jwtDecode.mockReturnValue({
         roles: ['requiredRole', 'STANDARD-USER'],
         permissions: ['not-admin'],
@@ -2453,11 +2551,9 @@ describe('setupOpenId', () => {
       const { user } = await validate({ ...tokenset, claims: () => userinfo });
 
       expect(user.email).toBe('user@corp.example.com');
-      expect(createUser).toHaveBeenCalledWith(
+      expect(createUserIfAbsent).toHaveBeenCalledWith(
         expect.objectContaining({ email: 'user@corp.example.com' }),
         expect.anything(),
-        true,
-        true,
       );
     });
 

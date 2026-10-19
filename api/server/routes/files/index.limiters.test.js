@@ -38,13 +38,20 @@ jest.mock('~/server/middleware', () => ({
 jest.mock('~/server/services/leaf', () => ({
   authorizeWhatsAppTranscription: (...args) => mockAccountAuthorization(...args),
 }));
+jest.mock('@librechat/api', () => ({
+  restoreTenantContextFromReq: (_req, _res, next) => next(),
+}));
 jest.mock('~/server/services/Files/Audio', () => ({
   speechToText: (...args) => mockSpeechHandler(...args),
 }));
 
 jest.mock('./multer', () => ({
   createMulterInstance: jest.fn(async () => ({
-    single: jest.fn(() => (...args) => mockAudioUpload(...args)),
+    single: jest.fn(
+      () =>
+        (...args) =>
+          mockAudioUpload(...args),
+    ),
   })),
 }));
 
@@ -198,7 +205,6 @@ describe('file route limiter wiring', () => {
     ['LEAF_ROLE_LOOKUP_UNAVAILABLE', 503],
     ['WHATSAPP_BINDING_CONFLICT', 503],
     ['WHATSAPP_TRANSCRIPTION_UNAVAILABLE', 503],
-    ['UNEXPECTED_AUTHORIZATION_FAILURE', 503],
   ])('returns %s as %i before upload or STT', async (code, status) => {
     const previous = process.env.LEAF_LOGIN_ENABLED;
     process.env.LEAF_LOGIN_ENABLED = 'true';
@@ -213,6 +219,30 @@ describe('file route limiter wiring', () => {
       expect(response.status).toBe(status);
       expect(response.body).toEqual({ success: false, error_code: code });
       expect(mockAccountAuthorization).toHaveBeenCalledTimes(1);
+      expect(mockAudioUpload).not.toHaveBeenCalled();
+      expect(mockSpeechHandler).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.LEAF_LOGIN_ENABLED;
+      else process.env.LEAF_LOGIN_ENABLED = previous;
+    }
+  });
+
+  it('does not expose an unknown authorization error code', async () => {
+    const previous = process.env.LEAF_LOGIN_ENABLED;
+    process.env.LEAF_LOGIN_ENABLED = 'true';
+    mockAccountAuthorization.mockRejectedValue(
+      Object.assign(new Error('Authorization rejected'), { code: 'INTERNAL_DATABASE_DETAIL' }),
+    );
+    try {
+      const response = await request(app).post(
+        '/api/files/speech/whatsapp/21a1f592-6d7e-4e86-a2b9-f21efea08d43/stt',
+      );
+
+      expect(response.status).toBe(503);
+      expect(response.body).toEqual({
+        success: false,
+        error_code: 'WHATSAPP_TRANSCRIPTION_UNAVAILABLE',
+      });
       expect(mockAudioUpload).not.toHaveBeenCalled();
       expect(mockSpeechHandler).not.toHaveBeenCalled();
     } finally {

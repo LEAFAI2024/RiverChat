@@ -54,7 +54,7 @@ Task 与 Work Order 读取权限边界：`LEAF_TASKS READ` 可读 Task/Subtask �
 
 ## Wiki/SOP/SmartIO 工具目录：23 个定义
 
-来源：[wiki.json](../../packages/api/src/leaf/mcp/wiki.json)。工具名称在 Agent 中以 `leaf_` 加前缀。当前运行代码已用LEAF_WIKI按动作授权并进入RPC；缺凭证返回 `WIKI_MCP_TOKEN_NOT_CONFIGURED`。错误日志工具返回 `WIKI_GLOBAL_ADMIN_SCOPE_REQUIRED`，裁图生成返回 `WIKI_RESOURCE_SCOPE_NOT_VERIFIED`；其他资源另查归属。未验证任何远端成功调用。
+来源：[wiki.json](../../packages/api/src/leaf/mcp/wiki.json)。工具名称在 Agent 中以 `leaf_` 加前缀。当前运行代码已用LEAF_WIKI按动作授权并进入RPC；缺凭证返回 `WIKI_MCP_TOKEN_NOT_CONFIGURED`。错误日志与裁图生成工具目前未注册，直接调用统一以 `MCP_TOOL_NOT_ALLOWED` 拒绝；其他已注册资源仍按对应Group/资源归属检查。未验证任何远端成功调用。
 
 | 子领域 | 工具 | 资料／流程 |
 |---|---|---|
@@ -130,3 +130,16 @@ Task 与工单的详细能力见 [Tasks](modules/tasks.md)、[Subtasks](modules/
 ## M06/M07/M11/M12更新（2026-10-17）
 
 詳見 [To-Do](modules/todos.md)、[Notebook](modules/notebook.md)、[Skills](modules/skills.md)、[Memory](modules/memory.md)。一次性To-Do不派送notify_user，wake adapter未正式接入；Recurring走獨立Schedule。Notebook有手動daily UI/API；Skill已存在手動/always-apply解析但runtime載入待驗收；Memory有分區與Opt-out，DELETE目前檢查UPDATE權。未操作個人資料或排程。
+
+## 其餘六領域狀態更新（其他領域截至 2026-10-17；Runtime 於 2026-10-18 更新）
+
+| 領域 | 實作/接線證據 | 未接通或待驗收 |
+|---|---|---|
+| AI Chat | 原生route/request/initialize、generation/SSE/批准與resume | 模型/搜尋/附件實際配置與重接/終止待驗收 |
+| 對話組織 | Project CRUD/分配、Prompts路由、Bookmarks與share | 實際資源權、Project刪除語意、分享撤銷待驗收；不改Group/Task關係 |
+| 登入/Group | bridge/foundation、固定對話room、加密cache與draft API | 真實身份來源、權限刷新、失權/離線/多tab待驗收；cache不授權寫入 |
+| Voice | bootstrap/admission/join/close/events與原生回答綁定 | 單一READY Group、本人對話、模型/Agent及開關；Engine/媒體清理待驗收 |
+| 管理 | ACCESS_ADMIN加操作能力、角色/設定/Voice/公司號碼接口 | user DELETE路由仍註解；配對後台patch/image與權限生效待驗收 |
+| Runtime | 正式launcher、五核心Compose服務、readiness與合作Stop | Docker Desktop與RiverChat登入自動啟動已按授權設定；冷開機仍未驗收；Compose與五個核實容器均為`unless-stopped`；10/15舊容器當時為`no`；無每服務memory/CPU cap；備份還原未驗收 |
+
+詳細入口見 [W19–W24](workflows/chat-access-runtime.md) 及其中模組連結。本輪未調用模型、啟動麥克風/瀏覽器、修改帳號、執行build/啟停或測試。

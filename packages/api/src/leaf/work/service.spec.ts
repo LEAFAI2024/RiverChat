@@ -1,10 +1,10 @@
-import type { AuthContext } from '../foundation/types';
-import { FoundationError } from '../foundation/types';
 import type { LeafWorkTask } from 'librechat-data-provider';
+import type { LeafSystemWorkSync } from './system-sync';
+import type { AuthContext } from '../foundation/types';
 import type { LeafWorkClient } from './client';
 import type { LeafWorkStore } from './store';
+import { FoundationError } from '../foundation/types';
 import { LeafWorkService } from './service';
-import type { LeafSystemWorkSync } from './system-sync';
 
 const context: AuthContext = {
   tenantId: 'tenant-a',
@@ -28,8 +28,9 @@ describe('LeafWorkService bounded batch', () => {
         task(2, '2026-09-30 10:00:00'),
         task(3, null),
         task(4, '2026-10-03', 'unverified_legacy'),
+        task(5, '2026-10-15Tinvalid'),
       ],
-      page: { total: 4, limit: 50, hasMore: false },
+      page: { total: 5, limit: 50, hasMore: false },
     });
     const capturedWorkOrderInventory = jest.fn().mockResolvedValue({
       captured: 0,
@@ -58,9 +59,9 @@ describe('LeafWorkService bounded batch', () => {
       fromDate: '2026-10-01',
       throughDate: '2026-10-15',
       tasks: {
-        captured: 4,
+        captured: 5,
         createdInWindow: 1,
-        missingOrInvalidEntryDate: 1,
+        missingOrInvalidEntryDate: 2,
         unverified: 1,
         lastSourceReadAt: '2026-10-05T00:00:00.000Z',
       },
@@ -317,6 +318,46 @@ describe('LeafWorkService bounded batch', () => {
 });
 
 describe('LeafWorkService Group synchronization', () => {
+  test('reports an unavailable Task source without changing an existing local snapshot', async () => {
+    const checkpointGroupSyncRun = jest.fn().mockResolvedValue(undefined);
+    const store = {
+      authorize: jest.fn().mockResolvedValue('snapshot-v1'),
+      startGroupSyncRun: jest.fn().mockResolvedValue('run-source-unavailable'),
+      checkpointGroupSyncRun,
+      finishGroupSyncRun: jest.fn().mockResolvedValue('failed'),
+      capture: jest.fn(),
+      captureWorkOrder: jest.fn(),
+      recordFailure: jest.fn(),
+    } as unknown as LeafWorkStore;
+    const client = {
+      listTaskIds: jest
+        .fn()
+        .mockRejectedValue(new FoundationError('WORK_TASK_SOURCE_CONTRACT_UNAVAILABLE')),
+      getTask: jest.fn(),
+    } as unknown as LeafWorkClient;
+    const service = new LeafWorkService(store, client);
+
+    await expect(service.syncGroup(context, '764')).resolves.toEqual({
+      runId: 'run-source-unavailable',
+      status: 'failed',
+      tasks: { total: null, captured: 0, failed: 0 },
+      workOrders: { total: null, captured: 0, failed: 0 },
+    });
+    expect(store.startGroupSyncRun).toHaveBeenCalledWith(context, '764', {
+      sourceTool: 'get_ai_tasks',
+      sourceContract: 'pms-catalog-v1',
+    });
+    expect(checkpointGroupSyncRun).toHaveBeenCalledWith(
+      context,
+      '764',
+      'run-source-unavailable',
+      expect.objectContaining({ lastErrorCode: 'SOURCE_UNAVAILABLE' }),
+    );
+    expect(store.capture).not.toHaveBeenCalled();
+    expect(store.captureWorkOrder).not.toHaveBeenCalled();
+    expect(store.recordFailure).not.toHaveBeenCalled();
+  });
+
   test('backfills only saved Work Order references without claiming a complete Group inventory', async () => {
     const source = {
       requestedGroupId: '764',
@@ -459,7 +500,7 @@ describe('LeafWorkService Group synchronization', () => {
     });
     expect(store.startGroupSyncRun).toHaveBeenCalledWith(context, '764', {
       sourceTool: 'get_ai_tasks',
-      sourceContract: 'leaf-task-registry-v1',
+      sourceContract: 'pms-catalog-v1',
     });
     expect(store.capture).toHaveBeenCalledWith(context, '764', 2061, source);
     expect(store.captureWorkOrder).not.toHaveBeenCalled();

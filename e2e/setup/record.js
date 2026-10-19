@@ -2,12 +2,36 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const dns = require('node:dns').promises;
+const net = require('node:net');
 
 const rootPath = path.resolve(__dirname, '../..');
-const baseURL = process.env.E2E_BASE_URL;
-if (!baseURL) throw new Error('E2E_BASE_URL_REQUIRED: specify an isolated test endpoint');
-if (['3050', '3080', '3090', '33080', '33090'].includes(new URL(baseURL).port)) {
-  throw new Error('E2E_ISOLATED_PORT_REQUIRED');
+let baseURL;
+let parsedBaseURL;
+function parseIsolatedEndpoint(rawURL) {
+  let url;
+  try {
+    url = new URL(rawURL);
+  } catch {
+    throw new Error('E2E_BASE_URL_INVALID');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('E2E_HTTP_PROTOCOL_REQUIRED');
+  }
+  const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!['localhost', '127.0.0.1', '::1'].includes(hostname)) {
+    throw new Error('E2E_ISOLATED_HOST_REQUIRED');
+  }
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  if (['80', '443', '3050', '3080', '3090', '3210', '33080', '33090'].includes(port)) {
+    throw new Error('E2E_ISOLATED_PORT_REQUIRED');
+  }
+  return url;
+}
+function configureIsolatedEndpoint() {
+  baseURL = process.env.E2E_BASE_URL;
+  if (!baseURL) throw new Error('E2E_BASE_URL_REQUIRED: specify an isolated test endpoint');
+  parsedBaseURL = parseIsolatedEndpoint(baseURL);
 }
 const storageStatePath = path.resolve(rootPath, 'e2e/storageState.json');
 const configTemplatePath = path.resolve(rootPath, 'e2e/config/librechat.e2e.yaml');
@@ -174,10 +198,21 @@ function formatDate(date) {
     .replace(/[:T]/g, '-');
 }
 
-function writeRuntimeMockConfig() {
+function writeRuntimeMockConfig(targetPath = configPath) {
   const template = fs.readFileSync(configTemplatePath, 'utf8');
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  fs.writeFileSync(configPath, template);
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  try {
+    fs.writeFileSync(targetPath, template, { flag: 'wx' });
+    return true;
+  } catch (error) {
+    if (error.code !== 'EEXIST') {
+      throw error;
+    }
+    if (fs.readFileSync(targetPath, 'utf8') !== template) {
+      throw new Error('E2E_MOCK_CONFIG_ALREADY_EXISTS');
+    }
+    return false;
+  }
 }
 
 function parseArgs(argv) {
@@ -236,7 +271,7 @@ Options:
 
 Examples:
   node e2e/setup/record.js
-  node e2e/setup/record.js --profile=local --url=http://localhost:3080/c/new
+  node e2e/setup/record.js --profile=local --url=http://localhost:3333/c/new
 `);
 }
 
@@ -257,6 +292,93 @@ async function waitForURL(url, timeoutMs) {
     }
   }
   return false;
+}
+
+async function assertEndpointIsUnoccupied(url) {
+  const endpoint = new URL(url);
+  const host = endpoint.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(endpoint.port || (endpoint.protocol === 'https:' ? 443 : 80));
+  let addresses;
+
+  try {
+    addresses = await dns.lookup(host, { all: true, verbatim: true });
+  } catch {
+    throw new Error('E2E_PORT_STATUS_UNKNOWN');
+  }
+  if (addresses.length === 0) {
+    throw new Error('E2E_PORT_STATUS_UNKNOWN');
+  }
+
+  for (const { address } of addresses) {
+    const occupied = await new Promise((resolve, reject) => {
+      const socket = net.createConnection({ host: address, port });
+      const finish = (error, isOccupied) => {
+        clearTimeout(timer);
+        socket.destroy();
+        if (error) {
+          reject(error);
+        } else {
+          resolve(isOccupied);
+        }
+      };
+      const timer = setTimeout(() => finish(new Error('E2E_PORT_STATUS_UNKNOWN')), 1000);
+
+      socket.once('connect', () => finish(null, true));
+      socket.once('error', (error) => {
+        if (error.code === 'ECONNREFUSED') {
+          finish(null, false);
+        } else {
+          finish(new Error('E2E_PORT_STATUS_UNKNOWN'));
+        }
+      });
+    });
+
+    if (occupied) {
+      throw new Error('E2E_EXISTING_SERVER_NOT_VERIFIED');
+    }
+  }
+}
+
+async function prepareRecording(profile, url, writeConfig = writeRuntimeMockConfig) {
+  await assertEndpointIsUnoccupied(url);
+  if (profile === 'mock') {
+    writeConfig();
+  }
+}
+
+function waitForServerReady(child, env, timeoutMs) {
+  const listeningMarkers = [
+    `Server listening at http://${env.HOST}:${env.PORT}`,
+    `Server listening on all interfaces at port ${env.PORT}.`,
+  ];
+
+  return new Promise((resolve, reject) => {
+    let output = '';
+    const timer = setTimeout(() => finish(new Error('E2E_SERVER_START_TIMEOUT')), timeoutMs);
+    const finish = (error) => {
+      clearTimeout(timer);
+      child.stdout.off('data', onData);
+      child.off('exit', onExit);
+      child.off('error', onError);
+      if (error) reject(error);
+      else resolve();
+    };
+    const onData = (chunk) => {
+      output = (output + chunk.toString()).slice(-4096);
+      if (listeningMarkers.some((marker) => output.includes(marker))) {
+        finish();
+      }
+    };
+    const onExit = () => finish(new Error('E2E_SERVER_PROCESS_EXITED_BEFORE_LISTEN'));
+    const onError = () => finish(new Error('E2E_SERVER_PROCESS_ERROR'));
+
+    child.stdout.on('data', onData);
+    child.once('exit', onExit);
+    child.once('error', onError);
+    if (child.exitCode !== null) {
+      finish(new Error('E2E_SERVER_PROCESS_EXITED_BEFORE_LISTEN'));
+    }
+  });
 }
 
 function spawnProcess(name, command, args, env) {
@@ -320,8 +442,10 @@ async function writeStorageState(env, storagePath) {
 
   try {
     const page = await browser.newPage();
+    /** Specs send with Enter, which the app no longer does by default. */
     await page.context().addInitScript(() => {
       localStorage.setItem('navVisible', 'true');
+      localStorage.setItem('enterToSend', 'true');
     });
 
     await page.goto(baseURL, { timeout });
@@ -380,7 +504,18 @@ function runCodegen(options, env) {
 }
 
 async function main() {
-  const options = parseArgs(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
+    printHelp();
+    return;
+  }
+
+  configureIsolatedEndpoint();
+  const options = parseArgs(args);
+  const parsedTargetURL = parseIsolatedEndpoint(options.url);
+  if (parsedTargetURL.origin !== parsedBaseURL.origin) {
+    throw new Error('E2E_TARGET_ORIGIN_MISMATCH');
+  }
   if (options.help) {
     printHelp();
     return;
@@ -394,21 +529,22 @@ async function main() {
   const children = [];
 
   try {
-    if (options.profile === 'mock') {
-      writeRuntimeMockConfig();
+    const { host, port } = getServerAddress();
+    if (env.HOST !== host || String(env.PORT) !== String(port)) {
+      throw new Error('E2E_SERVER_BINDING_MISMATCH');
     }
-
-    if (await waitForURL(baseURL, 1000)) {
-      if (options.profile === 'mock') {
-        console.warn('[record] Reusing an existing app server; make sure it uses e2e mock config.');
-      }
-    } else {
-      children.push(
-        spawnProcess('app', 'node', [path.resolve(rootPath, 'e2e/setup/start-server.js')], env),
-      );
-      if (!(await waitForURL(baseURL, 120000))) {
-        throw new Error(`LibreChat server did not become ready at ${baseURL}`);
-      }
+    await prepareRecording(options.profile, baseURL);
+    await assertEndpointIsUnoccupied(baseURL);
+    const appServer = spawnProcess(
+      'app',
+      'node',
+      [path.resolve(rootPath, 'e2e/setup/start-server.js')],
+      env,
+    );
+    children.push(appServer);
+    await waitForServerReady(appServer, env, 120000);
+    if (!(await waitForURL(baseURL, 120000))) {
+      throw new Error(`LibreChat server did not become ready at ${baseURL}`);
     }
 
     await writeStorageState(env, options.storage);
@@ -423,7 +559,16 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  console.error('[record] Failed:', error);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error('[record] Failed:', error);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  assertEndpointIsUnoccupied,
+  prepareRecording,
+  waitForServerReady,
+  writeRuntimeMockConfig,
+};

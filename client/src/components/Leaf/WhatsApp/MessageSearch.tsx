@@ -63,13 +63,15 @@ function SearchPanel({
     !invalid,
   );
   const seen = new Set<string>();
-  const messages = query.data?.pages
-    .flatMap((page) => page.items)
-    .filter((item) => {
-      if (seen.has(item.id)) return false;
-      seen.add(item.id);
-      return true;
-    });
+  const messages = invalid
+    ? undefined
+    : query.data?.pages
+        .flatMap((page) => page.items)
+        .filter((item) => {
+          if (seen.has(item.id)) return false;
+          seen.add(item.id);
+          return true;
+        });
   if (!query.active) return null;
   return (
     <>
@@ -132,31 +134,43 @@ function SearchPanel({
           >
             {localize('com_ui_reset')}
           </Button>
-          <details className="w-full text-xs text-text-secondary">
+          <details className="text-text-secondary w-full text-xs">
             <summary className="cursor-pointer">
               {localize('com_ui_whatsapp_search_filters')}
             </summary>
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
-              <Label className="space-y-1 sm:col-span-2">
-                <span>{localize('com_ui_whatsapp_search_sender')}</span>
-                <Input value={sender} onChange={(event) => setSender(event.target.value)} />
-              </Label>
-              <Label className="space-y-1">
-                <span>{localize('com_ui_whatsapp_search_after')}</span>
+              <div className="space-y-1 sm:col-span-2">
+                <Label htmlFor="whatsapp-search-sender">
+                  {localize('com_ui_whatsapp_search_sender')}
+                </Label>
                 <Input
+                  id="whatsapp-search-sender"
+                  value={sender}
+                  onChange={(event) => setSender(event.target.value)}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="whatsapp-search-after">
+                  {localize('com_ui_whatsapp_search_after')}
+                </Label>
+                <Input
+                  id="whatsapp-search-after"
                   type="datetime-local"
                   value={after}
                   onChange={(event) => setAfter(event.target.value)}
                 />
-              </Label>
-              <Label className="space-y-1">
-                <span>{localize('com_ui_whatsapp_search_before')}</span>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="whatsapp-search-before">
+                  {localize('com_ui_whatsapp_search_before')}
+                </Label>
                 <Input
+                  id="whatsapp-search-before"
                   type="datetime-local"
                   value={before}
                   onChange={(event) => setBefore(event.target.value)}
                 />
-              </Label>
+              </div>
             </div>
             <p className="mt-1">
               {localize('com_ui_whatsapp_search_timezone', {
@@ -167,7 +181,7 @@ function SearchPanel({
         </div>
       </form>
       {invalid && (
-        <p role="alert" className="px-6 text-sm text-text-secondary">
+        <p role="alert" className="text-text-secondary px-6 text-sm">
           {localize('com_ui_whatsapp_search_invalid_dates')}
         </p>
       )}
@@ -191,20 +205,21 @@ function SearchPanel({
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
         <Status
           loading={query.isLoading && query.isFetching}
-          error={query.error}
-          retry={() => void query.refetch()}
+          error={invalid ? null : query.error}
+          retry={invalid ? undefined : () => void query.refetch()}
         />
         {messages?.length === 0 && (
-          <p role="status" className="py-4 text-sm text-text-secondary">
+          <p role="status" className="text-text-secondary py-4 text-sm">
             {localize('com_ui_whatsapp_message_search_empty')}
           </p>
         )}
-        <ul className="divide-y divide-border-light">
+        <ul className="divide-border-light divide-y">
           {messages?.map((message) => (
             <li key={message.id}>
               <Button
-                variant="ghost"
-                className="h-auto w-full justify-start px-2 py-3 text-left"
+                variant="row-action"
+                size="row"
+                className="w-full justify-start whitespace-normal text-left"
                 onClick={() => {
                   query.assertCurrent();
                   onSelect(message.id);
@@ -212,7 +227,7 @@ function SearchPanel({
               >
                 <span className="sr-only">{localize('com_ui_whatsapp_message_search_open')}:</span>
                 <div className="w-full min-w-0 space-y-1">
-                  <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-text-secondary">
+                  <div className="text-text-secondary flex min-w-0 items-center justify-between gap-2 text-xs">
                     <span className="truncate">
                       {message.fromMe
                         ? localize('com_ui_whatsapp_message_search_from_me')

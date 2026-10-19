@@ -41,7 +41,7 @@ export default function Settings({
   return (
     <>
       <section
-        className="space-y-4 border-b border-border-light p-4"
+        className="border-border-light space-y-4 border-b p-4"
         aria-labelledby={`${id}-settings-title`}
       >
         <h2 id={`${id}-settings-title`} className="font-semibold">
@@ -77,16 +77,16 @@ export default function Settings({
             <Input id={`${id}-timezone`} value={account.settings.timeZone} readOnly />
           </div>
         </div>
-        <p id={`${id}-mode-help`} className="text-sm text-text-secondary">
+        <p id={`${id}-mode-help`} className="text-text-secondary text-sm">
           {localize('com_ui_whatsapp_mode_help')}
         </p>
-        <p className="text-sm text-text-secondary">{localize('com_ui_whatsapp_draft_help')}</p>
+        <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_draft_help')}</p>
         <div className="flex max-w-xl items-center justify-between gap-4">
           <div className="space-y-1">
             <Label htmlFor={`${id}-transcription`}>
               {localize('com_ui_whatsapp_transcription_enable')}
             </Label>
-            <p className="text-sm text-text-secondary">
+            <p className="text-text-secondary text-sm">
               {localize('com_ui_whatsapp_transcription_help')}
             </p>
           </div>
@@ -121,10 +121,10 @@ export default function Settings({
         <Status error={save.error} retry={submit} loading={save.isLoading} />
       </section>
       <details
-        className="border-b border-border-light p-4"
+        className="border-border-light border-b p-4"
         onToggle={(event) => setDailySummaryOpen(event.currentTarget.open)}
       >
-        <summary className="cursor-pointer font-semibold text-text-primary">
+        <summary className="text-text-primary cursor-pointer font-semibold">
           {localize('com_ui_whatsapp_daily_summary')}
         </summary>
         {dailySummaryOpen && <DailySummary userId={userId} accountId={account.id} />}

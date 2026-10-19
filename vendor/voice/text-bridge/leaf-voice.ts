@@ -74,8 +74,11 @@ export class VoiceTextBridge {
     private readonly sessionId: string,
     private readonly contextRef: string,
     private readonly hooks: Hooks,
+    private readonly ackTimeoutMs: number,
   ) {
     if (!sessionId || !contextRef) throw new Error('Missing session/context binding');
+    if (!Number.isSafeInteger(ackTimeoutMs) || ackTimeoutMs < 1 || ackTimeoutMs > 30000)
+      throw new Error('VOICE_ACK_TIMEOUT_INVALID');
     room.registerTextStreamHandler(topic, (reader, sender) => {
       void this.receive(reader, sender.identity).catch((error: unknown) => {
         if (error instanceof VoiceTurnError) {
@@ -217,8 +220,8 @@ export class VoiceTextBridge {
   }
 
   private async send(type: string, id: string, fields: { [key: string]: unknown }) {
-    // The existing Engine ACK is the only remote consumption feedback. No
-    // retries or timers: one event at a time, cancelled/disposed sends release it.
+    // The existing Engine ACK is the only remote consumption feedback. One event
+    // at a time; a missing ACK fails the session instead of holding the send slot.
     while (this.sending) await this.sending.done;
     if (this.disposed || !this.ready || !this.agentIdentity)
       throw new Error('VOICE_SESSION_NOT_READY');
@@ -247,6 +250,11 @@ export class VoiceTextBridge {
     const sending = { id, type, acknowledge, reject, done, finish };
     this.sending = sending;
     record.sent.add(type); // Register before send: the ACK can arrive inline.
+    let acknowledgementTimedOut = false;
+    const timer = setTimeout(() => {
+      acknowledgementTimedOut = true;
+      reject(new Error('VOICE_ACK_TIMEOUT'));
+    }, this.ackTimeoutMs);
     try {
       await Promise.all([
         this.room.localParticipant.sendText(event, {
@@ -255,7 +263,11 @@ export class VoiceTextBridge {
         }),
         ack,
       ]);
+    } catch (error) {
+      if (acknowledgementTimedOut) void this.stopAfterFailure(error);
+      throw error;
     } finally {
+      clearTimeout(timer);
       if (this.sending === sending) this.sending = undefined;
       finish();
     }

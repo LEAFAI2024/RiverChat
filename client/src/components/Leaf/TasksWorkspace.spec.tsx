@@ -1,11 +1,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import type { ComponentProps, ReactNode } from 'react';
 import type {
   LeafStoredWorkOrderSnapshot,
   LeafWorkOrderDetailResponse,
   LeafWorkTask,
   LeafTaskConversationsResponse,
 } from 'librechat-data-provider';
+import type { ComponentProps, ReactNode } from 'react';
 import TasksWorkspace from './TasksWorkspace';
 
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({
@@ -17,6 +17,7 @@ jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({
 
 const mockAuth = jest.fn();
 const mockCanReadWorkOrders = jest.fn(() => true);
+const mockCanUpdateTasks = jest.fn(() => true);
 const mockContext = jest.fn();
 const mockRoom = jest.fn();
 const mockTasks = jest.fn();
@@ -47,7 +48,14 @@ jest.mock('react-router-dom', () => ({
 }));
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => mockAuth() }));
 jest.mock('~/components/Leaf/FeatureAccess', () => ({
+  __esModule: true,
+  default: ({ children }: { children: ReactNode }) =>
+    mockCanReadWorkOrders() ? <>{children}</> : <p role="alert" />,
   useFeatureAccess: () => mockCanReadWorkOrders(),
+}));
+jest.mock('~/hooks/Roles/useHasAccess', () => ({
+  __esModule: true,
+  default: () => mockCanUpdateTasks(),
 }));
 jest.mock('~/hooks/useLocalize', () => ({
   __esModule: true,
@@ -167,6 +175,7 @@ test('explicit details query keeps the independent Task detail view', () => {
 beforeEach(() => {
   localStorage.clear();
   mockCanReadWorkOrders.mockReturnValue(true);
+  mockCanUpdateTasks.mockReturnValue(true);
   mockCapture.mockReturnValue({
     mutate: jest.fn(),
     isLoading: false,
@@ -863,6 +872,15 @@ test('detail retains chat return and offers explicit link only for READY bound G
   expect(mockLink).toHaveBeenCalledWith({ groupId: '764', taskId: 2061 });
 });
 
+test('Task detail does not offer chat relationship writes without Task update access', () => {
+  mockParams.mockReturnValue({ groupId: '764', taskId: '2061' });
+  mockSearch.mockReturnValue(new URLSearchParams('chat=chat-1'));
+  mockCanUpdateTasks.mockReturnValue(false);
+  render(<TasksWorkspace />);
+  expect(screen.queryByRole('button', { name: 'com_ui_leaf_tasks_link_chat' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'com_ui_leaf_tasks_unlink_chat' })).toBeNull();
+});
+
 test('Task detail exposes a single-Task LEAF refresh with its bounded scope notice', () => {
   mockParams.mockReturnValue({ groupId: '764', taskId: '2061' });
   const mutate = jest.fn();
@@ -1094,6 +1112,17 @@ test('Work Order route shows only captured Task/Subtask references and links bac
   expect(mockTasks).not.toHaveBeenCalled();
 });
 
+test('Work Order route denies access and starts no Work Order reads without Work Order permission', () => {
+  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
+  mockCanReadWorkOrders.mockReturnValue(false);
+  render(<TasksWorkspace />);
+
+  expect(screen.getByRole('alert')).toBeInTheDocument();
+  expect(mockWorkOrderDetail).not.toHaveBeenCalled();
+  expect(mockWorkOrderReferences).not.toHaveBeenCalled();
+  expect(screen.queryByText('com_ui_leaf_work_order_references_only')).toBeNull();
+});
+
 test('Work Order references label legacy Task/Subtask payloads as unverified', () => {
   mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
   mockWorkOrderReferences.mockReturnValue({
@@ -1216,6 +1245,89 @@ test('Work Order route displays the stored payload and exact linked Task/Subtask
     screen.getByRole('link', { name: 'com_ui_leaf_work_task_id:2061' }).getAttribute('href'),
   ).toBe('/tasks/764/2061');
   expect(screen.queryByText('com_ui_leaf_work_order_references_only')).toBeNull();
+});
+
+test('hides cached Work Order snapshots and references when their reads fail', () => {
+  mockParams.mockReturnValue({ groupId: '764', workOrderId: '81' });
+  mockWorkOrderDetail.mockReturnValue({
+    data: {
+      availability: 'captured_snapshot',
+      groupId: '764',
+      workOrderId: 81,
+      snapshot: {
+        capture_id: 'stale-wo-capture',
+        group_id: '764',
+        work_order_id: 81,
+        source_identity: 'stale-source-identity',
+        source_tool: 'stale-source-tool',
+        source_payload: { title: 'STALE PRIVATE WORK ORDER' },
+        source_payload_hash: 'stale-hash',
+        source_read_at: '2026-09-30T00:00:00Z',
+        captured_at: '2026-09-30T00:00:01Z',
+        reference_completeness: 'captured_only_unconfirmed',
+        subtask_references_page: {
+          limit: 25,
+          offset: 0,
+          total: 0,
+          hasMore: false,
+          unit: 'subtask_references',
+        },
+        subtask_references: [],
+      },
+    } satisfies LeafWorkOrderDetailResponse,
+    isLoading: false,
+    isError: true,
+    isSuccess: false,
+  });
+  const { rerender } = render(<TasksWorkspace />);
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_work_error');
+  expect(screen.queryByText('com_ui_leaf_work_order_stored_snapshot')).toBeNull();
+  expect(screen.queryByText('STALE PRIVATE WORK ORDER')).toBeNull();
+
+  mockWorkOrderDetail.mockReturnValue({
+    data: {
+      availability: 'reference_only',
+      groupId: '764',
+      workOrderId: 81,
+      snapshot: null,
+    } satisfies LeafWorkOrderDetailResponse,
+    isLoading: false,
+    isError: false,
+    isSuccess: true,
+  });
+  mockWorkOrderReferences.mockReturnValue({
+    data: {
+      completeness: 'bounded_captured_references',
+      linkedContent: { workOrders: 'references_only', houses: 'id_only', complaints: 'id_only' },
+      groupId: '764',
+      workOrderId: 81,
+      page: { limit: 25, offset: 0, total: 1, hasMore: false, unit: 'tasks' },
+      tasks: [
+        {
+          ...task,
+          subtasks: [
+            {
+              subtask_id: 209,
+              work_order_id: 81,
+              source_order: 0,
+              payload: { action: 'STALE PRIVATE REFERENCE' },
+              payload_integrity: 'verified',
+            },
+          ],
+        },
+      ],
+    },
+    isLoading: false,
+    isError: true,
+    isSuccess: false,
+  });
+  rerender(<TasksWorkspace />);
+
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_work_error');
+  expect(screen.queryByText('STALE PRIVATE REFERENCE')).toBeNull();
+  expect(screen.queryByRole('link', { name: 'com_ui_leaf_work_task_id:2061' })).toBeNull();
+  expect(screen.queryByRole('navigation', { name: 'com_ui_leaf_work_pagination' })).toBeNull();
 });
 
 test('legacy Work Order links without a stored hash are visibly unverified', () => {

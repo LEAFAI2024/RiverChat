@@ -2,8 +2,14 @@
  * @jest-environment jsdom
  */
 import {
+  agentQueuedTurn,
   buildLoginRedirectUrl,
   getSharedLinks,
+  agentQueuedTurnsByConversation,
+  enableTwoFactorSetup,
+  confirmTwoFactorSetup,
+  acknowledgeTwoFactorSetup,
+  finalizeTwoFactorSetup,
   leafWorkCapture,
   leafWorkOrder,
   leafWorkOrderReferences,
@@ -124,5 +130,38 @@ describe('leafTaskConversations', () => {
     expect(leafTaskConversations('764', 1902, 10, 25)).toBe(
       '/api/auth/leaf/work/tasks/764/1902/conversations?limit=10&offset=25',
     );
+  });
+});
+
+describe('agent queued turns', () => {
+  it('encodes conversation identity exactly once', () => {
+    expect(agentQueuedTurnsByConversation('conversation/a b')).toBe(
+      '/api/agents/chat/queued-turns?conversationId=conversation%2Fa%20b',
+    );
+  });
+
+  it('encodes deduplicated known request identities as repeated bounded query values', () => {
+    expect(
+      agentQueuedTurnsByConversation('conversation/one', [
+        'request/one',
+        'request,two',
+        'request/one',
+      ]),
+    ).toBe(
+      '/api/agents/chat/queued-turns?conversationId=conversation%2Fone&clientRequestIds=request%2Fone&clientRequestIds=request%2Ctwo',
+    );
+  });
+
+  it('encodes queued-turn identity as one path segment', () => {
+    expect(agentQueuedTurn('turn/a b')).toBe('/api/agents/chat/queued-turns/turn%2Fa%20b');
+  });
+});
+
+describe('required two-factor setup endpoints', () => {
+  it('uses the purpose-specific setup paths', () => {
+    expect(enableTwoFactorSetup()).toBe('/api/auth/2fa/setup');
+    expect(confirmTwoFactorSetup()).toBe('/api/auth/2fa/setup/confirm');
+    expect(acknowledgeTwoFactorSetup()).toBe('/api/auth/2fa/setup/acknowledge');
+    expect(finalizeTwoFactorSetup()).toBe('/api/auth/2fa/setup/finalize');
   });
 });

@@ -2,6 +2,8 @@ const {
   AGENT_TRIGGER_SCOPE,
   isDisabledLeafPrincipal,
   isLeafOwnerCleanupRequest,
+  isTokenRetired,
+  continueAfterBearerRetirement,
 } = require('@librechat/api');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const { SystemRoles } = require('librechat-data-provider');
@@ -52,22 +54,36 @@ const jwtLogin = () =>
           return;
         }
         if (user) {
-          if (isDisabledLeafPrincipal(user)) {
-            if (isLeafOwnerCleanupRequest(req)) {
+          return await continueAfterBearerRetirement(
+            user,
+            { issuedAt: payload?.iat, issuedAtMs: payload?.issuedAtMs },
+            'jwt',
+            payload?.id,
+            done,
+            (message) => logger.warn(message),
+            async () => {
+              if (isDisabledLeafPrincipal(user)) {
+                if (isLeafOwnerCleanupRequest(req)) {
+                  user.id = user._id.toString();
+                  done(null, user);
+                  return;
+                }
+                done(null, false, {
+                  message: 'LEAF login is disabled',
+                  code: 'LEAF_LOGIN_DISABLED',
+                });
+                return;
+              }
               user.id = user._id.toString();
+              /** Absent on the full doc means local user; null skips getUserPrincipals' fallback lookup */
+              user.idOnTheSource ??= null;
+              if (!user.role) {
+                user.role = SystemRoles.USER;
+              }
               done(null, user);
-              return;
-            }
-            done(null, false, { message: 'LEAF login is disabled', code: 'LEAF_LOGIN_DISABLED' });
-            return;
-          }
-          user.id = user._id.toString();
-          /** Absent on the full doc means local user; null skips getUserPrincipals' fallback lookup */
-          user.idOnTheSource ??= null;
-          if (!user.role) {
-            user.role = SystemRoles.USER;
-          }
-          done(null, user);
+            },
+            isTokenRetired,
+          );
         } else {
           logger.warn('[jwtLogin] JwtStrategy => no user found: ' + payload?.id);
           done(null, false);

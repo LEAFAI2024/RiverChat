@@ -14,14 +14,14 @@ import {
   CacheKeys,
 } from 'librechat-data-provider';
 import type { IRole, IUser, RolePermissions } from '..';
-import { _resetStrictCache } from '../models/plugins/tenantIsolation';
 import { scopedCacheKey, tenantStorage } from '~/config/tenantContext';
+import { _resetStrictCache } from '../models/plugins/tenantIsolation';
 import { createRoleMethods, RoleConflictError } from './role';
-import { createConfigMethods } from './config';
-import { createAclEntryMethods } from './aclEntry';
-import { createSystemGrantMethods } from './systemGrant';
-import { createAuditLogMethods } from './auditLog';
 import { SystemCapabilities } from '../admin/capabilities';
+import { createSystemGrantMethods } from './systemGrant';
+import { createAclEntryMethods } from './aclEntry';
+import { createAuditLogMethods } from './auditLog';
+import { createConfigMethods } from './config';
 import { createModels } from '../models';
 
 jest.mock('~/config/winston', () => ({
@@ -84,7 +84,7 @@ describe('RiverChat feature role persistence', () => {
     const admin = await Role.findOne({ name: SystemRoles.ADMIN }).lean().exec();
     const user = await Role.findOne({ name: SystemRoles.USER }).lean().exec();
     expect(admin?.permissions.LEAF_TASKS?.USE).toBe(true);
-    expect(user?.permissions.LEAF_TASKS?.USE).toBe(false);
+    expect(user?.permissions.LEAF_TASKS?.USE).toBe(true);
     expect(admin?.permissions.LEAF_CALENDAR?.USE).toBe(false);
     await updateAccessPermissions(SystemRoles.ADMIN, { LEAF_TASKS: { USE: false, READ: false } });
     await initializeRoles();
@@ -778,7 +778,7 @@ describe('initializeRoles', () => {
     expect(user).toEqual(await Role.findOne({ name: SystemRoles.USER }).lean().exec());
   });
 
-  it('preserves raw partial blocks and explicit denials instead of treating them as missing', async () => {
+  it('fills missing USER actions from established defaults while preserving explicit denials', async () => {
     useRoleCache();
     await Role.collection.insertOne({
       name: SystemRoles.USER,
@@ -793,13 +793,19 @@ describe('initializeRoles', () => {
     await initializeRoles();
 
     const user = await getRoleByName(SystemRoles.USER);
-    expect(user.permissions.LEAF_TASKS).toEqual({ ...closedPermissions, READ: true });
-    expect(user.permissions.LEAF_NOTEBOOK).toEqual(closedPermissions);
-    expect(user.permissions.LEAF_VOICE).toEqual({ ...closedPermissions, CREATE: true });
+    expect(user.permissions.LEAF_TASKS).toEqual({
+      ...legacyUserPermissions.LEAF_TASKS,
+      USE: false,
+      CREATE: false,
+    });
+    expect(user.permissions.LEAF_NOTEBOOK).toEqual(legacyUserPermissions.LEAF_NOTEBOOK);
+    expect(user.permissions.LEAF_VOICE).toEqual({
+      ...legacyUserPermissions.LEAF_VOICE,
+      USE: false,
+    });
     expect(user.permissions.LEAF_WHATSAPP).toEqual({
-      ...closedPermissions,
-      USE: true,
-      UPDATE: true,
+      ...legacyUserPermissions.LEAF_WHATSAPP,
+      READ: false,
     });
     expect(user.permissions.LEAF_WORK_ORDERS).toEqual(legacyUserPermissions.LEAF_WORK_ORDERS);
   });
@@ -843,7 +849,10 @@ describe('initializeRoles', () => {
       await initializeRoles();
 
       const user = await getRoleByName(SystemRoles.USER);
-      expect(user.permissions.LEAF_NOTEBOOK).toEqual({ ...closedPermissions, READ: true });
+      expect(user.permissions.LEAF_NOTEBOOK).toEqual({
+        ...legacyUserPermissions.LEAF_NOTEBOOK,
+        USE: false,
+      });
       expect(user.permissions.LEAF_TASKS).toEqual(legacyUserPermissions.LEAF_TASKS);
       expect(user).toEqual(await Role.findOne({ name: SystemRoles.USER }).lean().exec());
     });
@@ -851,26 +860,28 @@ describe('initializeRoles', () => {
     expect(await Role.findOne({ name: SystemRoles.USER }).lean().exec()).toEqual(base);
   });
 
-  it('keeps newly installed USER feature defaults closed on the first and repeated seeds', async () => {
+  it('seeds new USER roles with the established per-feature LEAF operations', async () => {
     useRoleCache();
     await initializeRoles();
     await initializeRoles();
 
     const user = await getRoleByName(SystemRoles.USER);
-    for (const feature of [
-      PermissionTypes.LEAF_TASKS,
-      PermissionTypes.LEAF_WORK_ORDERS,
-      PermissionTypes.LEAF_TODOS,
-      PermissionTypes.LEAF_NOTEBOOK,
-      PermissionTypes.LEAF_WHATSAPP,
-      PermissionTypes.LEAF_CONTACTS,
-      PermissionTypes.LEAF_VOICE,
-      PermissionTypes.LEAF_CALENDAR,
-      PermissionTypes.LEAF_EMAIL,
-    ]) {
-      expect(user.permissions[feature as PermissionTypes]).toEqual(closedPermissions);
+    const expected = {
+      [PermissionTypes.LEAF_TASKS]: legacyUserPermissions.LEAF_TASKS,
+      [PermissionTypes.LEAF_WORK_ORDERS]: legacyUserPermissions.LEAF_WORK_ORDERS,
+      [PermissionTypes.LEAF_TODOS]: legacyUserPermissions.LEAF_TODOS,
+      [PermissionTypes.LEAF_NOTEBOOK]: legacyUserPermissions.LEAF_NOTEBOOK,
+      [PermissionTypes.LEAF_WHATSAPP]: legacyUserPermissions.LEAF_WHATSAPP,
+      [PermissionTypes.LEAF_CONTACTS]: legacyUserPermissions.LEAF_CONTACTS,
+      [PermissionTypes.LEAF_VOICE]: legacyUserPermissions.LEAF_VOICE,
+      [PermissionTypes.LEAF_CALENDAR]: closedPermissions,
+      [PermissionTypes.LEAF_EMAIL]: closedPermissions,
+      [PermissionTypes.LEAF_WIKI]: closedPermissions,
+    };
+    for (const [feature, permissions] of Object.entries(expected)) {
+      expect(user.permissions[feature as PermissionTypes]).toEqual(permissions);
       expect(roleDefaults[SystemRoles.USER].permissions[feature as PermissionTypes]).toEqual(
-        closedPermissions,
+        permissions,
       );
     }
   });
@@ -1385,6 +1396,40 @@ describe('migrateRoleSchema', () => {
     expect(migrated).not.toHaveProperty(PermissionTypes.PROMPTS);
   });
 
+  it('fails the migration result when a role could not be migrated', async () => {
+    await Role.collection.insertOne({
+      name: 'legacy-role-lock-failure',
+      permissions: { [PermissionTypes.PROMPTS]: { USE: false } },
+      [PermissionTypes.PROMPTS]: { CREATE: true },
+    } as never);
+    const lockableCache = mockCache as typeof mockCache & {
+      crossProcess?: boolean;
+      lockWaitMs?: number;
+      acquireLock?: (key: string) => Promise<string | null>;
+      renewLock?: (key: string, token: string) => Promise<boolean>;
+      releaseLock?: (key: string, token: string) => Promise<unknown>;
+    };
+    lockableCache.crossProcess = true;
+    lockableCache.lockWaitMs = 0;
+    lockableCache.acquireLock = jest.fn().mockRejectedValue(new Error('synthetic lock failure'));
+    lockableCache.renewLock = jest.fn().mockResolvedValue(true);
+    lockableCache.releaseLock = jest.fn().mockResolvedValue(undefined);
+
+    try {
+      await expect(migrateRoleSchema('legacy-role-lock-failure')).rejects.toMatchObject({
+        code: 'ROLE_SCHEMA_MIGRATION_FAILED',
+        migratedCount: 0,
+        failedRoleNames: ['legacy-role-lock-failure'],
+      });
+    } finally {
+      delete lockableCache.crossProcess;
+      delete lockableCache.lockWaitMs;
+      delete lockableCache.acquireLock;
+      delete lockableCache.renewLock;
+      delete lockableCache.releaseLock;
+    }
+  });
+
   it('renews the cross-process lock during a slow role cache publication', async () => {
     await Role.create({ name: 'long-role-update', description: 'Before' });
     const lockableCache = mockCache as typeof mockCache & {
@@ -1585,6 +1630,100 @@ describe('deleteRoleByName', () => {
     expect(alice!.role).toBe(SystemRoles.USER);
     expect(bob!.role).toBe(SystemRoles.USER);
     expect(carol!.role).toBe(SystemRoles.USER);
+  });
+
+  it('assigns the default role only while a user still has no role', async () => {
+    await initializeRoles();
+    const userId = new mongoose.Types.ObjectId();
+    await User.collection.insertOne({
+      _id: userId,
+      name: 'Legacy user',
+      email: 'legacy-user@example.com',
+      username: 'legacy-user',
+      role: null,
+    });
+
+    await updateUsersRoleByIds([userId.toString()], SystemRoles.USER, {
+      expectedCurrentRole: null,
+    });
+
+    expect((await User.findById(userId).lean())?.role).toBe(SystemRoles.USER);
+  });
+
+  it('does not replace a role assigned before default-role repair', async () => {
+    await initializeRoles();
+    await createRoleByName({ name: 'editor' });
+    const userId = new mongoose.Types.ObjectId();
+    await User.collection.insertOne({
+      _id: userId,
+      name: 'Concurrently assigned user',
+      email: 'concurrent-role@example.com',
+      username: 'concurrent-role',
+      role: 'editor',
+    });
+
+    await expect(
+      updateUsersRoleByIds([userId.toString()], SystemRoles.USER, { expectedCurrentRole: null }),
+    ).rejects.toMatchObject({ name: 'RoleConflictError' });
+    expect((await User.findById(userId).lean())?.role).toBe('editor');
+  });
+
+  it('reports committed deletion when post-delete role-cache invalidation fails', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    await createRoleByName({ name: 'editor' });
+    const member = await User.create({
+      name: 'Alice',
+      email: 'alice@test.com',
+      role: 'editor',
+      username: 'alice',
+    });
+    const memberIndexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${member._id.toString()}`;
+    mockCache.get.mockImplementation(async (key: string) =>
+      key === memberIndexKey ? ['auth-cache-alice'] : undefined,
+    );
+    mockCache.delete.mockClear();
+    let roleCacheEvictions = 0;
+    mockCache.delete.mockImplementation(async (key: string) => {
+      if (key === 'editor' && roleCacheEvictions++ === 1) {
+        throw new Error('post-delete cache eviction failed');
+      }
+      return true;
+    });
+
+    await expect(deleteRoleByName('editor')).rejects.toMatchObject({
+      code: 'ROLE_CACHE_MUTATION_STATE_UNCERTAIN',
+      mutationMayHaveCommitted: true,
+    });
+    expect(await Role.exists({ name: 'editor' })).toBeNull();
+    expect((await User.findById(member._id).lean())?.role).toBe(SystemRoles.USER);
+    expect(mockCache.delete).toHaveBeenCalledWith('auth-cache-alice');
+    expect(mockCache.delete).toHaveBeenCalledWith(memberIndexKey);
+
+    await expect(deleteRoleByName('editor')).resolves.toBeNull();
+    expect(roleCacheEvictions).toBeGreaterThanOrEqual(3);
+  });
+
+  it('leaves a role recreated under the same name when the expected id no longer matches', async () => {
+    const original = await createRoleByName({ name: 'editor' });
+    await Role.deleteOne({ name: 'editor' });
+    await createRoleByName({ name: 'editor' });
+    await User.create({ name: 'Dana', email: 'dana@test.com', role: 'editor', username: 'dana' });
+
+    const result = await deleteRoleByName('editor', { id: String(original._id) });
+
+    expect(result).toBeNull();
+    expect(await Role.exists({ name: 'editor' })).toBeTruthy();
+    const dana = await User.findOne({ email: 'dana@test.com' }).lean();
+    expect(dana!.role).toBe('editor');
+  });
+
+  it('deletes the role when the expected id matches', async () => {
+    const created = await createRoleByName({ name: 'editor' });
+
+    const result = await deleteRoleByName('editor', { id: String(created._id) });
+
+    expect(result?.name).toBe('editor');
+    expect(await Role.exists({ name: 'editor' })).toBeNull();
   });
 
   it('returns null when role does not exist', async () => {
@@ -2077,6 +2216,30 @@ describe('database fencing for membership mutations', () => {
 });
 
 describe('updateRoleByName - cache on rename', () => {
+  it('does not commit a role change when lenient cache operations hide eviction failure', async () => {
+    const stored = await Role.create({
+      name: 'cache-eviction-failure',
+      description: 'Before',
+      permissions: {},
+    });
+    const failure = new Error('redis unavailable');
+    mockCache.delete.mockImplementation(async () => {
+      if (mockCache.throwOnErrors) throw failure;
+      return false;
+    });
+    mockCache.get.mockResolvedValue(undefined);
+
+    await expect(
+      updateRoleByName('cache-eviction-failure', { description: 'After' }),
+    ).rejects.toThrow();
+
+    expect(mockCache.throwOnErrors).toBe(true);
+    expect((await Role.findById(stored._id).lean().exec())?.description).toBe('Before');
+
+    mockCache.get.mockRejectedValue(new Error('redis unavailable'));
+    await expect(getRoleByName(stored.name)).resolves.toMatchObject({ description: 'Before' });
+  });
+
   it('requires the safe rename path when a role name changes', async () => {
     await createRoleByName({ name: 'editor', description: 'Can edit' });
     const user = await User.create({
@@ -2508,6 +2671,52 @@ describe('updateUsersRoleByIds', () => {
     });
 
     expect((await User.findById(admins[0]!._id).lean())?.role).toBe('admin-lite');
+    expect(await User.countDocuments({ role: SystemRoles.ADMIN })).toBe(1);
+  });
+
+  it('invalidates auth user documents when a protected admin write commits but its result is lost', async () => {
+    process.env.AUTH_USER_CACHE_MODE = 'on';
+    await Role.create({ name: SystemRoles.ADMIN, permissions: {} });
+    const admins = await User.create([
+      { name: 'Alice', email: 'alice@test.com', role: SystemRoles.ADMIN, username: 'alice' },
+      { name: 'Bob', email: 'bob@test.com', role: SystemRoles.ADMIN, username: 'bob' },
+    ]);
+    const affectedUserId = admins[0]!._id.toString();
+    const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${affectedUserId}`;
+    mockCache.get.mockImplementation(async (key: string) =>
+      key === indexKey ? ['auth-cache-alice'] : undefined,
+    );
+    const originalStartSession = mongoose.startSession.bind(mongoose);
+    const startSession = jest
+      .spyOn(mongoose, 'startSession')
+      .mockImplementation(async (...args: Parameters<typeof mongoose.startSession>) => {
+        const session = await originalStartSession(...args);
+        const originalWithTransaction = session.withTransaction.bind(session);
+        jest.spyOn(session, 'withTransaction').mockImplementation(async (callback, options) => {
+          await originalWithTransaction(callback, options);
+          throw new Error('transaction response timed out after commit');
+        });
+        return session;
+      });
+
+    try {
+      await expect(
+        updateUsersRoleByIds([affectedUserId], 'admin-lite', {
+          expectedCurrentRole: SystemRoles.ADMIN,
+          minimumRemainingInRole: 1,
+        }),
+      ).rejects.toMatchObject({
+        code: 'ROLE_SAFETY_STATE_UNCERTAIN',
+        mutationMayHaveCommitted: true,
+      });
+    } finally {
+      startSession.mockRestore();
+    }
+
+    expect(mockCache.delete).toHaveBeenCalledWith(indexKey);
+    expect(mockCache.delete).toHaveBeenCalledWith('auth-cache-alice');
+    expectGenerationAdvancedBeforeIndexRead(affectedUserId);
+    expect((await User.findById(affectedUserId).lean())?.role).toBe('admin-lite');
     expect(await User.countDocuments({ role: SystemRoles.ADMIN })).toBe(1);
   });
 

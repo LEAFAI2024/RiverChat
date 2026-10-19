@@ -1,3 +1,4 @@
+import { ErrorTypes, TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE } from 'librechat-data-provider';
 import getLoginError from './getLoginError';
 
 describe('getLoginError', () => {
@@ -18,5 +19,45 @@ describe('getLoginError', () => {
   it('distinguishes LEAF login denial from an unavailable access service', () => {
     expect(getLoginError('ACCESS_SERVICE_AUTH_FAILED')).toBe('com_auth_error_login_access');
     expect(getLoginError('LEAF_AUTHORIZATION_FAILED')).toBe('com_auth_error_login_leaf_denied');
+  });
+
+  it.each([
+    [
+      'LEAF_AUTHORIZATION_FAILED: Request failed with status code 403',
+      'com_auth_error_login_leaf_denied',
+    ],
+    [
+      'ACCESS_SERVICE_AUTH_FAILED: Request failed with status code 401',
+      'com_auth_error_login_access',
+    ],
+    ['ACCESS_TRANSPORT_FAILED: Request failed with status code 403', 'com_auth_error_login_access'],
+    ['LEAF_REQUEST_REJECTED: Request failed with status code 401', 'com_auth_error_login_access'],
+    ['LEAF_INTEGRATION_FAILED: Request failed with status code 401', 'com_auth_error_login_server'],
+    [
+      'LEAF_INTEGRATION_UNAVAILABLE: Request failed with status code 403',
+      'com_auth_error_login_server',
+    ],
+    ['LEAF_BOOTSTRAP_FAILED: Request failed with status code 401', 'com_auth_error_login_server'],
+    ['LEAF_SESSION_EXPIRED: Request failed with status code 401', 'com_auth_error_login_session'],
+    ['LEAF_STARTUP_RETIRED: Request failed with status code 403', 'com_auth_error_login_session'],
+    ['LEAF_COMPOSER_RETIRED: Request failed with status code 401', 'com_auth_error_login_session'],
+  ])('prioritizes the specific code in %p', (errorText, key) => {
+    expect(getLoginError(errorText)).toBe(key);
+  });
+
+  it.each([
+    [ErrorTypes.AUTH_CROSS_ORIGIN, 'com_auth_error_login_cross_origin'],
+    [TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE, 'com_auth_error_login_federated_two_factor'],
+    ['Request failed with status code 403', 'com_auth_error_login_ban'],
+    ['Request failed with status code 429', 'com_auth_error_login_rl'],
+    ['Request failed with status code 422', 'com_auth_error_login_unverified'],
+    ['Request failed with status code 500', 'com_auth_error_login_server'],
+    ['Request failed with status code 401', 'com_auth_error_login'],
+  ])('maps %p to %p', (errorText, key) => {
+    expect(getLoginError(errorText)).toBe(key);
+  });
+
+  it('uses the unknown error message when no error is available', () => {
+    expect(getLoginError('')).toBe('com_auth_error_login_unknown');
   });
 });

@@ -149,11 +149,13 @@ describe('verified cumulative voice answer suffix', () => {
     await answer.append('ab');
     expect(send.mock.calls).toEqual([['a'], ['b']]);
   });
-  it('rejects a turn after 1024 delivered deltas', async () => {
+  it('does not reject a valid answer because it arrived in more than 1024 deltas', async () => {
     const send = jest.fn().mockResolvedValue(undefined);
     const answer = createAnswerForwarder(send);
-    for (let index = 1; index <= 1024; index++) await answer.append('a'.repeat(index));
-    await expect(answer.append('a'.repeat(1025))).rejects.toThrow('VOICE_ANSWER_LIMIT');
-    expect(send).toHaveBeenCalledTimes(1024);
+    for (let index = 1; index <= 1025; index++) await answer.append('a'.repeat(index));
+    await answer.drain();
+    expect(send.mock.calls.map(([chunk]) => chunk).join('')).toBe('a'.repeat(1025));
+    expect(send).toHaveBeenCalledTimes(1025);
+    expect(answer.hasDelivered()).toBe(true);
   });
 });

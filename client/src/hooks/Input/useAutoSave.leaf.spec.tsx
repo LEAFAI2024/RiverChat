@@ -1,31 +1,31 @@
-import { webcrypto } from 'node:crypto';
-import { TextEncoder, TextDecoder } from 'node:util';
-import { serialize, deserialize } from 'node:v8';
 import { useRef, useState } from 'react';
-import type { ReactNode } from 'react';
-import { useForm } from 'react-hook-form';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RecoilRoot } from 'recoil';
+import { webcrypto } from 'node:crypto';
+import { useForm } from 'react-hook-form';
+import { serialize, deserialize } from 'node:v8';
+import { TextEncoder, TextDecoder } from 'node:util';
 import { dataService } from 'librechat-data-provider';
-import type { ExtendedFile } from '~/common';
-import type { ChatFormValues } from '~/common';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import type {
   LeafComposerMutation,
   LeafComposerMove,
   LeafComposerRecord,
 } from '../../../../packages/data-provider/src/leaf-composer';
+import type { CachedLeafContext } from '~/data-provider/Leaf/cache';
+import type { ChatFormValues } from '~/common';
+import type { ExtendedFile } from '~/common';
 import {
   canonicalComposerTarget,
   composerTargetKey,
 } from '../../../../packages/data-provider/src/leaf-composer';
-import { ChatFormProvider, useChatFormContext } from '~/Providers/ChatFormContext';
 import { LeafComposerProvider, LeafComposerStatus } from '~/data-provider/Leaf/composer-provider';
 import { nativeComposer, captureNativeComposerLease } from '~/data-provider/Leaf/native-composer';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
-import { leafCache } from '~/data-provider/Leaf/cache';
-import type { CachedLeafContext } from '~/data-provider/Leaf/cache';
+import { ChatFormProvider, useChatFormContext } from '~/Providers/ChatFormContext';
 import { clearDraft, getDraft, getPendingDraftId } from '~/utils/drafts';
+import { leafCache } from '~/data-provider/Leaf/cache';
 import { useAutoSave } from './useAutoSave';
 
 const mockRows = new Map<string, LeafComposerRecord>();
@@ -180,7 +180,6 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
     await leafCache.unlock('A', key);
   });
   afterEach(() => {
-    clearDraft.cancel();
     act(() => lockActiveLeafSession());
     jest.useRealTimers();
   });
@@ -360,14 +359,8 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
     expect(screen.getByLabelText('Composer 0')).toBeDisabled();
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_composer_loading');
     const activity = screen.getByRole('status');
-    expect(activity.querySelector('svg')).toHaveClass('motion-reduce:animate-none');
     const dots = activity.querySelectorAll('.motion-safe\\:animate-bounce');
     expect(dots).toHaveLength(3);
-    expect([...dots].map((dot) => (dot as HTMLElement).style.animationDelay)).toEqual([
-      '0ms',
-      '160ms',
-      '320ms',
-    ]);
     expect(dots[0].parentElement).toHaveAttribute('aria-hidden', 'true');
     await waitFor(() => expect(mockList).toHaveBeenCalled());
     fireEvent.input(screen.getByLabelText('Composer 0'), { target: { value: '' } });

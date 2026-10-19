@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Button,
@@ -17,7 +18,6 @@ import {
   TableCell,
   TableRowHeader,
 } from '@librechat/client';
-import { PermissionTypes } from 'librechat-data-provider';
 import type {
   LeafGroup,
   LeafWorkPage,
@@ -38,16 +38,17 @@ import {
   useLeafWorkTask,
   useLeafWorkTasks,
 } from '~/data-provider/Leaf';
+import FeatureAccess, { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
-import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
-import useLocalize from '~/hooks/useLocalize';
 import { formatDisplayDateTime } from '~/utils/date';
-import TaskDetail from './TaskDetail';
-import TaskSubtasks from './TaskSubtasks';
-import WorkDate from './WorkDate';
+import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from './groupSort';
+import TaskSubtasks from './TaskSubtasks';
+import TaskDetail from './TaskDetail';
+import WorkDate from './WorkDate';
 
 const isUsable = (group: LeafGroup) =>
   !!group.snapshot && (group.state === 'FRESH' || group.state === 'CACHED');
@@ -139,7 +140,7 @@ function TaskIndex({
         </Button>
       </form>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p role="status" className="text-sm text-text-secondary">
+        <p role="status" className="text-text-secondary text-sm">
           {page && localize('com_ui_leaf_tasks_result_count', { count: page.total })}
         </p>
         <Button
@@ -166,7 +167,7 @@ function TaskIndex({
             role="region"
             aria-label={localize('com_ui_leaf_tasks_title')}
             tabIndex={0}
-            className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-border-heavy"
+            className="focus-visible:outline-border-heavy overflow-x-auto focus-visible:outline focus-visible:outline-2"
           >
             <Table
               unwrapped
@@ -192,7 +193,7 @@ function TaskIndex({
                       'com_ui_leaf_tasks_column_actions',
                     ] as const
                   ).map((key) => (
-                    <TableHead key={key} scope="col" className="h-9 whitespace-nowrap px-3 py-2">
+                    <TableHead key={key} scope="col" size="compact" className="whitespace-nowrap">
                       {localize(key)}
                     </TableHead>
                   ))}
@@ -241,7 +242,7 @@ function TaskIndex({
 
                   return (
                     <TableRow key={task.capture_id}>
-                      <TableRowHeader className="whitespace-nowrap px-3 py-2 align-top">
+                      <TableRowHeader size="compact" className="whitespace-nowrap align-top">
                         <button
                           type="button"
                           aria-label={taskLabel}
@@ -251,7 +252,7 @@ function TaskIndex({
                           {task.task_id}
                         </button>
                       </TableRowHeader>
-                      <TableCell className="w-72 max-w-72 px-3 py-2 align-top">
+                      <TableCell size="compact" className="w-72 max-w-72 align-top">
                         <Link
                           className="block truncate font-medium underline underline-offset-4"
                           title={task.name ?? undefined}
@@ -260,24 +261,24 @@ function TaskIndex({
                           {task.name}
                         </Link>
                         {task.completeness === 'legacy_incomplete_source' && (
-                          <p className="text-xs text-text-secondary">
+                          <p className="text-text-secondary text-xs">
                             {localize('com_ui_leaf_work_legacy')}
                           </p>
                         )}
                       </TableCell>
-                      <TableCell className="whitespace-nowrap px-3 py-2 align-top">
+                      <TableCell size="compact" className="whitespace-nowrap align-top">
                         {task.status}
                       </TableCell>
-                      <TableCell className="max-w-48 break-words px-3 py-2 align-top">
+                      <TableCell size="compact" className="max-w-48 break-words align-top">
                         {priorityText}
                       </TableCell>
-                      <TableCell className="whitespace-nowrap px-3 py-2 align-top">
+                      <TableCell size="compact" className="whitespace-nowrap align-top">
                         <WorkDate value={task.task_payload.entry_date} />
                       </TableCell>
-                      <TableCell className="whitespace-nowrap px-3 py-2 align-top">
+                      <TableCell size="compact" className="whitespace-nowrap align-top">
                         <WorkDate value={task.task_payload.end_date} />
                       </TableCell>
-                      <TableCell className="px-3 py-2 align-top">
+                      <TableCell size="compact" className="align-top">
                         <span
                           aria-label={localize('com_ui_leaf_work_captured_subtasks', {
                             count: task.subtasks.length,
@@ -288,14 +289,14 @@ function TaskIndex({
                         >
                           {task.subtasks.length}
                           {task.subtasks_may_be_truncated && (
-                            <span aria-hidden="true" className="ml-1 text-text-secondary">
+                            <span aria-hidden="true" className="text-text-secondary ml-1">
                               *
                             </span>
                           )}
                         </span>
                       </TableCell>
                       {canReadWorkOrders && (
-                        <TableCell className="min-w-44 px-3 py-2 align-top">
+                        <TableCell size="compact" className="min-w-44 align-top">
                           <span className="sr-only">
                             {localize('com_ui_leaf_work_order_reference_count', {
                               count: workOrderIds.length,
@@ -306,7 +307,7 @@ function TaskIndex({
                               {workOrderIds.map((workOrderId) => (
                                 <li key={workOrderId}>
                                   <Link
-                                    className="whitespace-nowrap font-medium text-text-primary underline underline-offset-4"
+                                    className="text-text-primary whitespace-nowrap font-medium underline underline-offset-4"
                                     aria-label={localize('com_ui_leaf_work_order_reference_link', {
                                       id: String(workOrderId),
                                     })}
@@ -321,12 +322,12 @@ function TaskIndex({
                             </ul>
                           )}
                           {references.hasUnresolvedReference && (
-                            <p className="mt-1 text-xs text-text-secondary">
+                            <p className="text-text-secondary mt-1 text-xs">
                               {localize('com_ui_leaf_work_order_unresolved_zero_card')}
                             </p>
                           )}
                           {references.invalidReferences.map(({ subtaskId, workOrderId }) => (
-                            <p key={subtaskId} className="mt-1 text-xs text-text-secondary">
+                            <p key={subtaskId} className="text-text-secondary mt-1 text-xs">
                               {localize('com_ui_leaf_work_order_invalid_reference', {
                                 subtaskId: String(subtaskId),
                                 workOrderId: String(workOrderId),
@@ -335,7 +336,7 @@ function TaskIndex({
                           ))}
                         </TableCell>
                       )}
-                      <TableCell className="px-3 py-2 align-top">
+                      <TableCell size="compact" className="align-top">
                         <Button
                           type="button"
                           variant="outline"
@@ -353,7 +354,7 @@ function TaskIndex({
             </Table>
           </div>
           {page && <WorkPageControls page={page} onOffsetChange={setOffset} />}
-          <details className="text-sm text-text-secondary">
+          <details className="text-text-secondary text-sm">
             <summary>{localize('com_ui_wo_source')}</summary>
             <p id="leaf-task-index-scope">{localize('com_ui_leaf_tasks_index_scope')}</p>
             {tasks.some((task) => task.subtasks_may_be_truncated) && (
@@ -363,7 +364,7 @@ function TaskIndex({
         </>
       )}
       <section
-        className="space-y-3 text-sm text-text-secondary"
+        className="text-text-secondary space-y-3 text-sm"
         aria-labelledby="leaf-work-attempts-title"
       >
         <details>
@@ -372,7 +373,7 @@ function TaskIndex({
               {localize('com_ui_leaf_work_attempts_title')}
             </h2>
           </summary>
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_leaf_work_attempts_scope')}
           </p>
           {attempts.isLoading && (
@@ -393,7 +394,7 @@ function TaskIndex({
               {attempts.data.attempts.map((attempt, index) => (
                 <li
                   key={`${attempt.task_id}:${attempt.attempted_at}:${index}`}
-                  className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md border border-border-light p-3"
+                  className="border-border-light flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-md border p-3"
                 >
                   <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
                     <span className="font-medium">
@@ -407,11 +408,11 @@ function TaskIndex({
                       {localize('com_ui_leaf_work_task_id', { id: String(attempt.task_id) })}
                     </span>
                     {attempt.outcome === 'failed' && attempt.error_code && (
-                      <span className="text-sm text-text-secondary">{attempt.error_code}</span>
+                      <span className="text-text-secondary text-sm">{attempt.error_code}</span>
                     )}
                   </div>
                   <time
-                    className="text-sm text-text-secondary"
+                    className="text-text-secondary text-sm"
                     dateTime={new Date(attempt.attempted_at).toISOString()}
                   >
                     {formatDisplayDateTime(new Date(attempt.attempted_at))}
@@ -471,6 +472,10 @@ function TaskPage({
 }) {
   const localize = useLocalize();
   const group = groups.find((entry) => entry.groupId === groupId && isUsable(entry));
+  const canUpdateTasks = useHasAccess({
+    permissionType: PermissionTypes.LEAF_TASKS,
+    permission: Permissions.UPDATE,
+  });
   const exactIdValid = Number.isSafeInteger(taskId) && taskId > 0;
   const result = useLeafWorkTask(accountId, exactIdValid ? group?.groupId : undefined, taskId);
   const task = result.isSuccess ? result.data : undefined;
@@ -529,7 +534,7 @@ function TaskPage({
                 capture.isLoading ? 'com_ui_leaf_tasks_refreshing' : 'com_ui_leaf_tasks_refresh',
               )}
             </Button>
-            <p className="text-sm text-text-secondary">
+            <p className="text-text-secondary text-sm">
               {localize('com_ui_leaf_tasks_refresh_scope')}
             </p>
             {capture.isSuccess && (
@@ -539,7 +544,7 @@ function TaskPage({
           </section>
           <TaskPageContent task={task} canReadWorkOrders={canReadWorkOrders} />
           <section
-            className="space-y-3 border-t border-border-medium pt-4"
+            className="border-border-medium space-y-3 border-t pt-4"
             aria-label={localize('com_ui_leaf_task_chats_title')}
           >
             <h3 className="font-semibold">{localize('com_ui_leaf_task_chats_title')}</h3>
@@ -567,7 +572,7 @@ function TaskPage({
                     {taskChats.data.conversations.map((conversation) => (
                       <li
                         key={conversation.conversation_id}
-                        className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border-medium p-3"
+                        className="border-border-medium flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
                       >
                         <Link
                           className="break-all underline focus-visible:outline focus-visible:outline-2"
@@ -577,7 +582,7 @@ function TaskPage({
                             id: conversation.conversation_id.slice(0, 8),
                           })}
                         </Link>
-                        <span className="text-sm text-text-secondary">
+                        <span className="text-text-secondary text-sm">
                           {localize('com_ui_leaf_task_chat_linked', {
                             time: formatDisplayDateTime(new Date(conversation.linked_at)),
                           })}
@@ -612,7 +617,7 @@ function TaskPage({
           </section>
           {chatId && (
             <section
-              className="border-t border-border-medium pt-4"
+              className="border-border-medium border-t pt-4"
               aria-label={localize('com_ui_leaf_related_title')}
             >
               {bound.error && (
@@ -636,7 +641,7 @@ function TaskPage({
                   retry={() => void related.refetch()}
                 />
               )}
-              {eligible && !related.isError && related.data && (
+              {eligible && canUpdateTasks && !related.isError && related.data && (
                 <Button
                   variant="outline"
                   disabled={action.isLoading}
@@ -686,8 +691,12 @@ function WorkOrderReferencesPage({
     workOrderId,
     offset,
   );
-  const snapshot = detail.data?.availability === 'captured_snapshot' ? detail.data.snapshot : null;
-  const referenceOnly = exactIdValid && detail.data?.availability === 'reference_only';
+  const snapshot =
+    !detail.isError && detail.data?.availability === 'captured_snapshot'
+      ? detail.data.snapshot
+      : null;
+  const referenceOnly =
+    exactIdValid && !detail.isError && detail.data?.availability === 'reference_only';
   const references = useLeafWorkOrderReferences(
     accountId,
     exactIdValid && referenceOnly ? group?.groupId : undefined,
@@ -716,7 +725,7 @@ function WorkOrderReferencesPage({
             <h2 className="text-xl font-semibold">
               {localize('com_ui_leaf_work_order_detail_page', { id: String(workOrderId) })}
             </h2>
-            <p className="text-sm text-text-secondary">
+            <p className="text-text-secondary text-sm">
               {localize('com_ui_leaf_work_group', { name: group.name })}
             </p>
           </header>
@@ -737,7 +746,7 @@ function WorkOrderReferencesPage({
           )}
           {referenceOnly && (
             <>
-              <p className="text-sm text-text-secondary">
+              <p className="text-text-secondary text-sm">
                 {localize('com_ui_leaf_work_order_references_only')}
               </p>
               {references.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
@@ -753,16 +762,19 @@ function WorkOrderReferencesPage({
           {referenceOnly && references.isSuccess && references.data?.page.total === 0 && (
             <p role="status">{localize('com_ui_leaf_work_order_reference_empty')}</p>
           )}
-          {referenceOnly && references.data && references.data.tasks.length > 0 && (
-            <ul className="space-y-3">
-              {references.data.tasks.map((task) => (
-                <li key={task.capture_id}>
-                  <WorkOrderTaskReference task={task} workOrderId={workOrderId} />
-                </li>
-              ))}
-            </ul>
-          )}
-          {referenceOnly && references.data?.page && (
+          {referenceOnly &&
+            !references.isError &&
+            references.data &&
+            references.data.tasks.length > 0 && (
+              <ul className="space-y-3">
+                {references.data.tasks.map((task) => (
+                  <li key={task.capture_id}>
+                    <WorkOrderTaskReference task={task} workOrderId={workOrderId} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          {referenceOnly && !references.isError && references.data?.page && (
             <WorkPageControls page={references.data.page} onOffsetChange={setOffset} />
           )}
         </>
@@ -782,12 +794,12 @@ function WorkOrderSnapshot({
 }) {
   const localize = useLocalize();
   return (
-    <article className="min-w-0 space-y-4 rounded-lg border border-border-medium p-4">
+    <article className="border-border-medium min-w-0 space-y-4 rounded-lg border p-4">
       <h3 className="text-lg font-semibold">
         {localize('com_ui_leaf_work_order_stored_snapshot')}
       </h3>
       {snapshot.source_payload?.completeness === 'summary_only' && (
-        <p role="status" className="text-sm text-text-secondary">
+        <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_leaf_work_order_summary_only')}
         </p>
       )}
@@ -819,12 +831,12 @@ function WorkOrderSnapshot({
       </section>
       <section className="space-y-2" aria-label={localize('com_ui_leaf_work_order_snapshot_links')}>
         <h4 className="text-sm font-medium">{localize('com_ui_leaf_work_order_snapshot_links')}</h4>
-        <p className="text-sm text-text-secondary">
+        <p className="text-text-secondary text-sm">
           {localize('com_ui_leaf_work_order_snapshot_links_completeness')}
         </p>
         <WorkPageControls page={snapshot.subtask_references_page} onOffsetChange={onOffsetChange} />
         {snapshot.subtask_references.length === 0 && (
-          <p role="status" className="text-sm text-text-secondary">
+          <p role="status" className="text-text-secondary text-sm">
             {localize('com_ui_leaf_work_order_snapshot_links_empty')}
           </p>
         )}
@@ -833,7 +845,7 @@ function WorkOrderSnapshot({
             {snapshot.subtask_references.map((reference) => (
               <li
                 key={`${reference.task_capture_id}:${reference.subtask_id}`}
-                className="rounded-md border border-border-light p-3"
+                className="border-border-light rounded-md border p-3"
               >
                 <Link
                   className="font-medium underline underline-offset-4"
@@ -841,12 +853,12 @@ function WorkOrderSnapshot({
                 >
                   {localize('com_ui_leaf_work_task_id', { id: String(reference.task_id) })}
                 </Link>
-                <p className="text-sm text-text-secondary">
+                <p className="text-text-secondary text-sm">
                   {localize('com_ui_leaf_work_subtask_id', {
                     id: String(reference.subtask_id),
                   })}
                 </p>
-                <p className="text-xs text-text-secondary">
+                <p className="text-text-secondary text-xs">
                   {localize(
                     reference.payload_integrity === 'verified'
                       ? 'com_ui_leaf_work_payload_integrity_verified'
@@ -859,7 +871,7 @@ function WorkOrderSnapshot({
           </ul>
         )}
       </section>
-      <p className="text-xs text-text-secondary">
+      <p className="text-text-secondary text-xs">
         {localize('com_ui_leaf_work_order_snapshot_scope', { id: String(workOrderId) })}
       </p>
     </article>
@@ -885,7 +897,7 @@ function WorkPageControls({
       className="flex flex-wrap items-center justify-between gap-2"
       aria-label={localize('com_ui_leaf_work_pagination')}
     >
-      <p className="text-sm text-text-secondary">
+      <p className="text-text-secondary text-sm">
         {localize(summaryKey, {
           start: String(start),
           end: String(end),
@@ -917,7 +929,7 @@ function WorkPageControls({
 function SnapshotMetadata({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
-      <dt className="text-xs font-medium text-text-secondary">{label}</dt>
+      <dt className="text-text-secondary text-xs font-medium">{label}</dt>
       <dd className="break-words text-sm">{value}</dd>
     </div>
   );
@@ -928,7 +940,7 @@ function JsonFields({ value }: { value: LeafWorkObject }) {
     <dl className="grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2">
       {Object.entries(value).map(([field, content]) => (
         <div key={field} className="min-w-0">
-          <dt className="break-all text-xs font-medium text-text-secondary">{field}</dt>
+          <dt className="text-text-secondary break-all text-xs font-medium">{field}</dt>
           <dd className="min-w-0 break-words text-sm">
             <pre className="whitespace-pre-wrap break-words font-sans text-sm">
               {typeof content === 'object' && content !== null
@@ -953,7 +965,7 @@ function WorkOrderTaskReference({
   const linkedSubtasks = task.subtasks.filter((subtask) => subtask.work_order_id === workOrderId);
 
   return (
-    <article className="min-w-0 space-y-3 rounded-lg border border-border-medium p-4">
+    <article className="border-border-medium min-w-0 space-y-3 rounded-lg border p-4">
       <header className="space-y-1">
         <Link
           className="font-medium underline underline-offset-4"
@@ -962,13 +974,13 @@ function WorkOrderTaskReference({
           {localize('com_ui_leaf_work_task_id', { id: String(task.task_id) })}
         </Link>
         {task.name && <h3 className="break-words text-base font-medium">{task.name}</h3>}
-        {task.status && <p className="text-sm text-text-secondary">{task.status}</p>}
+        {task.status && <p className="text-text-secondary text-sm">{task.status}</p>}
         {task.subtasks_may_be_truncated && (
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_leaf_work_order_links_partial')}
           </p>
         )}
-        <p className="text-xs text-text-secondary">
+        <p className="text-text-secondary text-xs">
           {localize('com_ui_leaf_work_captured', {
             time: formatDisplayDateTime(new Date(task.source_read_at)),
           })}
@@ -979,7 +991,7 @@ function WorkOrderTaskReference({
         {linkedSubtasks.map((subtask) => (
           <div
             key={subtask.subtask_id}
-            className="space-y-2 rounded-md border border-border-light p-3"
+            className="border-border-light space-y-2 rounded-md border p-3"
           >
             <p className="font-medium">
               {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
@@ -987,7 +999,7 @@ function WorkOrderTaskReference({
               {localize('com_ui_leaf_work_order_reference', { id: String(workOrderId) })}
             </p>
             {subtask.payload_integrity && (
-              <p className="text-xs text-text-secondary">
+              <p className="text-text-secondary text-xs">
                 {localize(
                   subtask.payload_integrity === 'verified'
                     ? 'com_ui_leaf_work_reference_integrity_verified'
@@ -998,7 +1010,7 @@ function WorkOrderTaskReference({
             <dl className="grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2">
               {Object.entries(subtask.payload).map(([field, value]) => (
                 <div key={field} className="min-w-0">
-                  <dt className="break-all text-xs font-medium text-text-secondary">{field}</dt>
+                  <dt className="text-text-secondary break-all text-xs font-medium">{field}</dt>
                   <dd className="min-w-0 break-words text-sm">
                     <pre className="whitespace-pre-wrap break-words font-sans text-sm">
                       {typeof value === 'object' && value !== null
@@ -1091,7 +1103,7 @@ function AccountTasksWorkspace({
   if (context.locked) contextLabel = 'com_ui_leaf_session_locked';
   else if (context.isError) contextLabel = 'com_ui_leaf_context_failed';
   return (
-    <main className="h-full min-w-0 flex-1 overflow-y-auto bg-surface-primary px-4 py-5 text-text-primary sm:px-6">
+    <main className="bg-surface-primary text-text-primary h-full min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
       <div className="mx-auto w-full max-w-7xl space-y-5">
         <header className="flex items-center gap-3">
           <OpenSidebar className="md:hidden" testId="tasks-open-sidebar-button" />
@@ -1130,7 +1142,7 @@ function AccountTasksWorkspace({
               </Select>
             </div>
             {!validGroup && (
-              <p className="text-sm text-text-secondary">
+              <p className="text-text-secondary text-sm">
                 {localize('com_ui_leaf_tasks_explicit_group')}
               </p>
             )}
@@ -1146,14 +1158,16 @@ function AccountTasksWorkspace({
           </>
         )}
         {view && groupId && workOrderId !== undefined && (
-          <WorkOrderReferencesPage
-            key={`${accountId}:${groupId}:work-order:${workOrderId}`}
-            accountId={accountId}
-            groupId={groupId}
-            workOrderId={parsedWorkOrderId}
-            sourceTaskId={sourceTaskId}
-            groups={groups}
-          />
+          <FeatureAccess permissionType={PermissionTypes.LEAF_WORK_ORDERS} leafOnly>
+            <WorkOrderReferencesPage
+              key={`${accountId}:${groupId}:work-order:${workOrderId}`}
+              accountId={accountId}
+              groupId={groupId}
+              workOrderId={parsedWorkOrderId}
+              sourceTaskId={sourceTaskId}
+              groups={groups}
+            />
+          </FeatureAccess>
         )}
         {view && groupId && workOrderId === undefined && taskId !== undefined && (
           <TaskPage

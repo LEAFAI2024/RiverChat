@@ -24,6 +24,18 @@ export function createVoicePcmBenchmark(mark: Mark) {
   const event = (channel: Channel, name: Event, sampleIntervalMs?: number, errorCode?: string) =>
     mark(`benchmark.${channel}_${name}`, sampleIntervalMs, errorCode);
 
+  const stopSampling = () => {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    frame = undefined;
+    lastSample = undefined;
+  };
+
+  function scheduleSample() {
+    if (!disposed && context?.state === 'running' && probes.size && frame === undefined) {
+      frame = requestAnimationFrame(sample);
+    }
+  }
+
   const remove = (channel: Channel) => {
     const probe = probes.get(channel);
     if (!probe) return;
@@ -31,13 +43,21 @@ export function createVoicePcmBenchmark(mark: Mark) {
     probe.analyser.disconnect();
     probes.delete(channel);
     event(channel, 'track_removed');
+    if (!probes.size) stopSampling();
   };
 
   const resume = async () => {
-    if (!context || disposed || context.state === 'running') return;
+    if (!context || disposed) return;
+    if (context.state === 'running') {
+      scheduleSample();
+      return;
+    }
     try {
       await context.resume();
-      if ((context as AudioContext).state === 'running') return;
+      if ((context as AudioContext).state === 'running') {
+        scheduleSample();
+        return;
+      }
     } catch {
       mark('benchmark.context_unavailable', undefined, 'VOICE_BENCHMARK_CONTEXT_RESUME_FAILED');
       return;
@@ -48,29 +68,31 @@ export function createVoicePcmBenchmark(mark: Mark) {
   const sample = (now: number) => {
     frame = undefined;
     if (disposed) return;
+    if (context?.state !== 'running') {
+      lastSample = undefined;
+      return;
+    }
     const interval = lastSample === undefined ? undefined : now - lastSample;
     lastSample = now;
-    if (context?.state === 'running') {
-      for (const [channel, probe] of probes) {
-        try {
-          probe.analyser.getFloatTimeDomainData(probe.samples);
-          let sum = 0;
-          for (const value of probe.samples) sum += value * value;
-          const rms = Math.sqrt(sum / probe.samples.length);
-          if (!probe.active && rms >= START_RMS) {
-            probe.active = true;
-            event(channel, 'start', interval);
-          } else if (probe.active && rms < END_RMS) {
-            probe.active = false;
-            event(channel, 'end', interval);
-          }
-        } catch {
-          event(channel, 'unavailable', interval, 'VOICE_BENCHMARK_SAMPLE_FAILED');
-          remove(channel);
+    for (const [channel, probe] of probes) {
+      try {
+        probe.analyser.getFloatTimeDomainData(probe.samples);
+        let sum = 0;
+        for (const value of probe.samples) sum += value * value;
+        const rms = Math.sqrt(sum / probe.samples.length);
+        if (!probe.active && rms >= START_RMS) {
+          probe.active = true;
+          event(channel, 'start', interval);
+        } else if (probe.active && rms < END_RMS) {
+          probe.active = false;
+          event(channel, 'end', interval);
         }
+      } catch {
+        event(channel, 'unavailable', interval, 'VOICE_BENCHMARK_SAMPLE_FAILED');
+        remove(channel);
       }
     }
-    if (probes.size) frame = requestAnimationFrame(sample);
+    if (probes.size) scheduleSample();
     else lastSample = undefined;
   };
 
@@ -86,6 +108,8 @@ export function createVoicePcmBenchmark(mark: Mark) {
         context = new AudioContext();
         context.onstatechange = () => {
           if (disposed) return;
+          if (context?.state === 'running') scheduleSample();
+          else stopSampling();
           mark(
             context?.state === 'running'
               ? 'benchmark.context_running'
@@ -114,7 +138,7 @@ export function createVoicePcmBenchmark(mark: Mark) {
         active: false,
       });
       void resume();
-      if (frame === undefined) frame = requestAnimationFrame(sample);
+      scheduleSample();
     } catch {
       event(channel, 'unavailable', undefined, 'VOICE_BENCHMARK_ATTACH_FAILED');
     }

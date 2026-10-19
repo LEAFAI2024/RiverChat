@@ -14,6 +14,7 @@ module.exports = {
   ...apiConfig,
   roots: ['<rootDir>'],
   testMatch: ['<rootDir>/**/*.spec.js'],
+  testResultsProcessor: path.resolve(__dirname, 'junit.cjs'),
   setupFiles: apiConfig.setupFiles.map((f) => path.resolve(apiDir, f)),
   moduleNameMapper: resolvedMapper,
 };

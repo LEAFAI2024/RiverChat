@@ -16,6 +16,7 @@ async function setup(
   rejectFirst = 0,
   inlineRejectionAck = false,
   autoAck = true,
+  ackTimeoutMs = 30000,
 ) {
   const room = new Room();
   let handler!: TextStreamHandler;
@@ -78,34 +79,40 @@ async function setup(
   let ready: Promise<string> | undefined;
   const errors: Error[] = [];
   let rejectionsRemaining = rejectFirst;
-  const bridge = new VoiceTextBridge(room, 'session', 'context', {
-    onReady: () => {},
-    onTurn: async (request) => {
-      if (rejectionsRemaining > 0) {
-        rejectionsRemaining--;
-        await bridge.reject(request.request_id, 'PLATFORM_UNAVAILABLE');
-        return;
-      }
-      turn = createVoiceTurn({
-        requestId: request.request_id,
-        generationRef: 'ref',
-        generation,
-        bridge,
-        cancelNative,
-      });
-      ready = turn.ready.then(
-        () => 'ready',
-        (error: Error) => error.message,
-      );
-      if (cancelBeforeAcceptance) await turn.cancel();
+  const bridge = new VoiceTextBridge(
+    room,
+    'session',
+    'context',
+    {
+      onReady: () => {},
+      onTurn: async (request) => {
+        if (rejectionsRemaining > 0) {
+          rejectionsRemaining--;
+          await bridge.reject(request.request_id, 'PLATFORM_UNAVAILABLE');
+          return;
+        }
+        turn = createVoiceTurn({
+          requestId: request.request_id,
+          generationRef: 'ref',
+          generation,
+          bridge,
+          cancelNative,
+        });
+        ready = turn.ready.then(
+          () => 'ready',
+          (error: Error) => error.message,
+        );
+        if (cancelBeforeAcceptance) await turn.cancel();
+      },
+      onCancel: async () => {
+        if (turn) await turn.cancel(true);
+      },
+      onError: (error) => {
+        errors.push(error);
+      },
     },
-    onCancel: async () => {
-      if (turn) await turn.cancel(true);
-    },
-    onError: (error) => {
-      errors.push(error);
-    },
-  });
+    ackTimeoutMs,
+  );
   const receive = async (
     type: string,
     requestId = 'request',
@@ -347,6 +354,22 @@ describe('real VoiceTextBridge transport races without connect or microphone', (
     expect(test.errors).toEqual([]);
     expect(test.bridge.getAgentIdentity()).toBe('agent');
     await test.bridge.dispose();
+  });
+  it('fails and disposes the session when an outbound Engine ACK never arrives', async () => {
+    jest.useFakeTimers();
+    try {
+      const test = await setup(false, 0, false, false, 25);
+      await test.receive('turn.request');
+      expect(test.sent).toEqual(['turn.accepted']);
+
+      jest.advanceTimersByTime(25);
+      expect(await test.ready()).toBe('VOICE_ACK_TIMEOUT');
+      expect(test.bridge.getAgentIdentity()).toBeUndefined();
+      expect(test.errors.map((error) => error.message)).toContain('VOICE_ACK_TIMEOUT');
+      await test.bridge.dispose();
+    } finally {
+      jest.useRealTimers();
+    }
   });
   it('pre-accept Engine cancellation omits generation while acceptance delivery is delayed; the next turn stays in the same room', async () => {
     const test = await setup();

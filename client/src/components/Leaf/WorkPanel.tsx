@@ -1,5 +1,6 @@
-import { useNavigate, useParams } from 'react-router-dom';
 import { X } from 'lucide-react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Button, Dialog, DialogContent, DialogTitle, useMediaQuery } from '@librechat/client';
 import {
   useLeafLifecycle,
@@ -7,12 +8,22 @@ import {
   useLeafRelatedWork,
   useLeafWorkRelation,
 } from '~/data-provider/Leaf';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { currentContext } from '~/data-provider/Leaf/context';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
-import useLocalize from '~/hooks/useLocalize';
 import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
 
-function RelatedContent({ accountId, onClose }: { accountId: string; onClose: () => void }) {
+function RelatedContent({
+  accountId,
+  canDeleteTasks,
+  onClose,
+}: {
+  accountId: string;
+  canDeleteTasks: boolean;
+  onClose: () => void;
+}) {
   const localize = useLocalize();
   const navigate = useNavigate();
   const { conversationId } = useParams();
@@ -50,10 +61,18 @@ function RelatedContent({ accountId, onClose }: { accountId: string; onClose: ()
     navigate(`/tasks?chat=${encodeURIComponent(conversationId)}`);
   };
   return (
-    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm text-text-primary">
+    <div className="text-text-primary min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm">
       {!persisted && <p role="status">{localize('com_ui_leaf_related_saved_only')}</p>}
       {bindingPending && <p role="status">{localize('com_ui_loading')}</p>}
-      {persisted && !bindingPending && !room && (
+      {persisted && !bindingPending && bound.error && (
+        <div role="alert">
+          <p>{localize('com_ui_leaf_related_binding_error')}</p>
+          <Button variant="outline" onClick={() => void bound.refetch()}>
+            {localize('com_ui_leaf_retry')}
+          </Button>
+        </div>
+      )}
+      {persisted && !bindingPending && !bound.error && !room && (
         <p role="status">{localize('com_ui_leaf_related_scope_unavailable')}</p>
       )}
       {room && related.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
@@ -61,12 +80,12 @@ function RelatedContent({ accountId, onClose }: { accountId: string; onClose: ()
       {room && tasks?.length === 0 && <p role="status">{localize('com_ui_leaf_related_empty')}</p>}
       {room && tasks && (
         <>
-          <p className="text-xs text-text-secondary">{localize('com_ui_leaf_work_bounded')}</p>
+          <p className="text-text-secondary text-xs">{localize('com_ui_leaf_work_bounded')}</p>
           <ul className="space-y-2">
             {tasks.map((task) => (
               <li
                 key={`${task.group_id}:${task.task_id}`}
-                className="min-w-0 rounded-lg border border-border-medium p-2"
+                className="border-border-medium min-w-0 rounded-lg border p-2"
               >
                 <button
                   type="button"
@@ -76,22 +95,24 @@ function RelatedContent({ accountId, onClose }: { accountId: string; onClose: ()
                   {localize('com_ui_leaf_work_task_id', { id: String(task.task_id) })}
                   {task.name ? ` · ${task.name}` : ''}
                 </button>
-                <p className="text-xs text-text-secondary">
+                <p className="text-text-secondary text-xs">
                   {localize('com_ui_leaf_work_captured', {
                     time: formatDisplayDateTime(new Date(task.source_read_at)),
                   })}
                 </p>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={relation.unlink.isLoading}
-                  onClick={() =>
-                    relation.unlink.mutate({ groupId: task.group_id, taskId: task.task_id })
-                  }
-                >
-                  {localize('com_ui_leaf_tasks_unlink_chat')}
-                </Button>
+                {canDeleteTasks && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={relation.unlink.isLoading}
+                    onClick={() =>
+                      relation.unlink.mutate({ groupId: task.group_id, taskId: task.task_id })
+                    }
+                  >
+                    {localize('com_ui_leaf_tasks_unlink_chat')}
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
@@ -113,9 +134,14 @@ export default function WorkPanel({ onClose }: { onClose: () => void }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const mobile = useMediaQuery('(max-width: 1023px)');
-  if (user?.provider !== 'leaf') return null;
+  const canReadTasks = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
+  const canDeleteTasks = useHasAccess({
+    permissionType: PermissionTypes.LEAF_TASKS,
+    permission: Permissions.DELETE,
+  });
+  if (user?.provider !== 'leaf' || !canReadTasks) return null;
   const header = (
-    <div className="flex items-center justify-between border-b border-border-medium p-3">
+    <div className="border-border-medium flex items-center justify-between border-b p-3">
       <h2 className="font-medium">{localize('com_ui_leaf_related_title')}</h2>
       <Button
         type="button"
@@ -135,11 +161,11 @@ export default function WorkPanel({ onClose }: { onClose: () => void }) {
           id="leaf-work-panel"
           showCloseButton={false}
           aria-describedby={undefined}
-          className="inset-0 left-0 top-0 flex h-[100dvh] max-h-[100dvh] w-full max-w-none translate-x-0 translate-y-0 flex-col overflow-hidden rounded-none bg-surface-dialog p-0"
+          className="inset-0 left-0 top-0 flex h-[100dvh] max-h-[100dvh] w-full max-w-none translate-x-0 translate-y-0 flex-col overflow-hidden p-0"
         >
           <DialogTitle className="sr-only">{localize('com_ui_leaf_related_title')}</DialogTitle>
           {header}
-          <RelatedContent accountId={user.id} onClose={onClose} />
+          <RelatedContent accountId={user.id} canDeleteTasks={canDeleteTasks} onClose={onClose} />
         </DialogContent>
       </Dialog>
     );
@@ -147,10 +173,10 @@ export default function WorkPanel({ onClose }: { onClose: () => void }) {
     <aside
       id="leaf-work-panel"
       aria-label={localize('com_ui_leaf_related_title')}
-      className="flex min-h-0 w-80 shrink-0 flex-col border-l border-border-medium bg-surface-primary"
+      className="border-border-medium bg-surface-primary flex min-h-0 w-80 shrink-0 flex-col border-l"
     >
       {header}
-      <RelatedContent accountId={user.id} onClose={onClose} />
+      <RelatedContent accountId={user.id} canDeleteTasks={canDeleteTasks} onClose={onClose} />
     </aside>
   );
 }

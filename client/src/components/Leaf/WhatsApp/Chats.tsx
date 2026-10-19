@@ -10,19 +10,19 @@ import {
   SelectValue,
 } from '@librechat/client';
 import type {
-  WhatsAppChat,
-  WhatsAppPreferredChat,
-} from '../../../../../packages/data-provider/src/whatsapp';
-import type {
   WhatsAppChatFilter,
   WhatsAppChatSort,
 } from '../../../../../packages/data-provider/src/whatsappGroup';
+import type {
+  WhatsAppChat,
+  WhatsAppPreferredChat,
+} from '../../../../../packages/data-provider/src/whatsapp';
 import {
   useWhatsAppPreferences,
   useWhatsAppPreferredChats,
 } from '~/data-provider/Leaf/whatsappPreferences';
-import useLocalize from '~/hooks/useLocalize';
 import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
 import Status from './Status';
 
 function ChatRow({
@@ -46,11 +46,12 @@ function ChatRow({
       <div className="flex items-center gap-1">
         <Button
           variant={selected ? 'secondary' : 'row-action'}
-          className="h-auto min-w-0 flex-1 justify-start whitespace-normal px-2 py-1.5 text-left text-sm"
+          size="row"
+          className="min-w-0 flex-1 whitespace-normal"
           aria-pressed={selected}
           onClick={() => select(chat)}
         >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-surface-secondary text-text-secondary">
+          <span className="bg-surface-secondary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-full">
             {chat.id.endsWith('@g.us') ? (
               <UsersRound aria-hidden="true" className="size-4" />
             ) : (
@@ -61,7 +62,7 @@ function ChatRow({
             <span className="block truncate">{chat.title || chat.id}</span>
             <time
               dateTime={chat.lastMessageAt}
-              className="block text-xs font-normal text-text-secondary"
+              className="text-text-secondary block text-xs font-normal"
             >
               {formatDisplayDateTime(new Date(chat.lastMessageAt), {
                 month: 'short',
@@ -73,7 +74,7 @@ function ChatRow({
           </span>
           {state.unreadCount !== null && state.unreadCount > 0 && (
             <span
-              className="shrink-0 text-xs text-text-primary"
+              className="text-text-primary shrink-0 text-xs"
               aria-label={localize('com_ui_whatsapp_unread_count', { count: state.unreadCount })}
             >
               {state.unreadCount}
@@ -81,7 +82,7 @@ function ChatRow({
           )}
           {state.unreadCount === null && (
             <span
-              className="max-w-20 truncate text-xs font-normal text-text-secondary"
+              className="text-text-secondary max-w-20 truncate text-xs font-normal"
               title={localize('com_ui_whatsapp_unread_unknown')}
             >
               {localize('com_ui_whatsapp_unread_unknown')}
@@ -181,11 +182,8 @@ export default function Chats({
       aria-label={localize('com_ui_whatsapp_chats')}
     >
       <div className="shrink-0">
-        <div className="relative mx-3 mb-1 mt-2">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-secondary"
-          />
+        <div className="mx-3 mb-1 mt-2 flex items-center gap-2">
+          <Search aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
           <Input
             ref={input}
             type="text"
@@ -193,14 +191,14 @@ export default function Chats({
             value={search}
             aria-label={localize('com_ui_whatsapp_search_chats')}
             placeholder={localize('com_ui_whatsapp_search_placeholder')}
-            className="h-8 pl-9 pr-8 text-sm"
+            className="h-8 min-w-0 flex-1"
             onChange={(event) => setSearch(event.target.value)}
           />
           {search.length > 0 && (
             <Button
               variant="section-action"
               size="icon-xs"
-              className="absolute right-1 top-1/2 -translate-y-1/2"
+              className="shrink-0"
               aria-label={localize('com_ui_clear_search')}
               onClick={() => {
                 setSearch('');
@@ -219,8 +217,7 @@ export default function Chats({
           {(['all', 'direct', 'group'] as const).map((kind) => (
             <Button
               key={kind}
-              size="sm"
-              className="h-7 px-2 text-xs"
+              size="compact"
               variant={filter === kind ? 'secondary' : 'ghost'}
               aria-pressed={filter === kind}
               onClick={() => {
@@ -233,8 +230,7 @@ export default function Chats({
             </Button>
           ))}
           <Button
-            size="sm"
-            className="h-7 px-2 text-xs"
+            size="compact"
             variant={unreadOnly ? 'secondary' : 'ghost'}
             aria-pressed={unreadOnly}
             aria-describedby={unreadScopeId}
@@ -256,7 +252,7 @@ export default function Chats({
             }}
           >
             <SelectTrigger
-              className="ml-auto h-7 w-auto shrink-0 gap-1 border-0 px-1 py-0 shadow-none"
+              className="ml-auto w-auto shrink-0"
               aria-label={`${localize('com_ui_whatsapp_sort_chats')}: ${sortLabel}`}
               title={sortLabel}
             >
@@ -279,7 +275,7 @@ export default function Chats({
           retry={() => void chats.refetch()}
         />
         {items?.length === 0 && !loading && !chats.isError && (
-          <p role="status" className="p-4 text-sm text-text-secondary">
+          <p role="status" className="text-text-secondary p-4 text-sm">
             {localize(
               !search.trim() && (unreadOnly || filter !== 'all')
                 ? 'com_ui_whatsapp_no_filtered_chats'

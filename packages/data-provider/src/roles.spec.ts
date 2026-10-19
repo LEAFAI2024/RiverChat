@@ -1,4 +1,9 @@
-import { Permissions, PermissionTypes, permissionsSchema } from './permissions';
+import {
+  Permissions,
+  PermissionTypes,
+  leafFeaturePermissionTypes,
+  permissionsSchema,
+} from './permissions';
 import { SystemRoles, roleDefaults } from './roles';
 
 const RESOURCE_MANAGEMENT_FIELDS: Permissions[] = [
@@ -14,31 +19,26 @@ const RESOURCE_MANAGEMENT_FIELDS: Permissions[] = [
  * Add new types here if they gate shared/multi-user resources.
  */
 const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
-  PermissionTypes.LEAF_TASKS,
-  PermissionTypes.LEAF_WORK_ORDERS,
-  PermissionTypes.LEAF_TODOS,
-  PermissionTypes.LEAF_NOTEBOOK,
-  PermissionTypes.LEAF_WHATSAPP,
-  PermissionTypes.LEAF_CONTACTS,
-  PermissionTypes.LEAF_CALENDAR,
-  PermissionTypes.LEAF_EMAIL,
-  PermissionTypes.LEAF_VOICE,
-  PermissionTypes.LEAF_WIKI,
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
 ];
 
 describe('roleDefaults', () => {
-  it('keeps voice disabled for both system roles until explicitly configured', () => {
-    for (const systemRole of [SystemRoles.ADMIN, SystemRoles.USER]) {
-      expect(roleDefaults[systemRole].permissions.LEAF_VOICE).toEqual({
-        USE: false,
-        READ: false,
-        CREATE: false,
-        UPDATE: false,
-        DELETE: false,
-      });
-    }
+  it('keeps voice disabled for ADMIN while retaining the existing USER operations', () => {
+    expect(roleDefaults[SystemRoles.ADMIN].permissions.LEAF_VOICE).toEqual({
+      USE: false,
+      READ: false,
+      CREATE: false,
+      UPDATE: false,
+      DELETE: false,
+    });
+    expect(roleDefaults[SystemRoles.USER].permissions.LEAF_VOICE).toEqual({
+      USE: true,
+      READ: true,
+      CREATE: true,
+      UPDATE: false,
+      DELETE: false,
+    });
   });
   it('keeps Wiki MCP access disabled for both system roles until explicitly configured', () => {
     for (const systemRole of [SystemRoles.ADMIN, SystemRoles.USER]) {
@@ -81,6 +81,25 @@ describe('roleDefaults', () => {
       }
     });
 
+    it('retains only the established operations for each existing LEAF feature', () => {
+      const expected: Record<string, Record<string, boolean>> = {
+        LEAF_TASKS: { USE: true, READ: true, CREATE: true, UPDATE: false, DELETE: true },
+        LEAF_WORK_ORDERS: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: false },
+        LEAF_TODOS: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: false },
+        LEAF_NOTEBOOK: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: true },
+        LEAF_WHATSAPP: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: true },
+        LEAF_CONTACTS: { USE: true, READ: true, CREATE: true, UPDATE: true, DELETE: false },
+        LEAF_CALENDAR: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
+        LEAF_EMAIL: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
+        LEAF_VOICE: { USE: true, READ: true, CREATE: true, UPDATE: false, DELETE: false },
+        LEAF_WIKI: { USE: false, READ: false, CREATE: false, UPDATE: false, DELETE: false },
+      };
+
+      for (const type of leafFeaturePermissionTypes) {
+        expect(userPerms[type]).toEqual(expected[type]);
+      }
+    });
+
     it('should never grant CREATE, SHARE, or SHARE_PUBLIC by default for resource-management types', () => {
       for (const permType of RESOURCE_PERMISSION_TYPES) {
         const permissions = userPerms[permType] as Record<string, boolean>;
@@ -118,6 +137,9 @@ describe('roleDefaults', () => {
 
         const isTracked =
           restrictedSet.has(permType) ||
+          leafFeaturePermissionTypes.includes(
+            permType as (typeof leafFeaturePermissionTypes)[number],
+          ) ||
           permType === PermissionTypes.MEMORIES ||
           permType === PermissionTypes.PROMPTS ||
           permType === PermissionTypes.AGENTS ||

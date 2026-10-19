@@ -11,6 +11,7 @@ export default defineConfig({
     telemetry: 'src/telemetry.ts',
     credentials: 'src/credentials.ts',
     'leaf/work/sql-worker': 'src/leaf/work/sql-worker.ts',
+    'agents/files/edit-worker': 'src/agents/files/edit-worker.ts',
   },
   format: ['cjs'],
   platform: 'node',

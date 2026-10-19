@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-import mockTranslations from '~/locales/en/translation.json';
 import ToolsDropdown from '~/components/Chat/Input/ToolsDropdown';
+import mockTranslations from '~/locales/en/translation.json';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: keyof typeof mockTranslations) => mockTranslations[key],
@@ -12,8 +12,6 @@ jest.mock('~/hooks', () => ({
 }));
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => ({ data: {} }) }));
 jest.mock('~/Providers', () => ({ useBadgeRowContext: () => ({}) }));
-jest.mock('~/components/Chat/Input/ArtifactsSubMenu', () => () => null);
-jest.mock('~/components/Chat/Input/MCPSubMenu', () => () => null);
 
 describe('Natural voice composer menu', () => {
   it('opens the real dropdown in voice-only mode without exposing Skills', async () => {

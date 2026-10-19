@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Button } from '@librechat/client';
 import { Mic, Square } from 'lucide-react';
+import { Alert, Button } from '@librechat/client';
 import useLocalize from '~/hooks/useLocalize';
 
 export interface RecordProps {
@@ -211,7 +211,7 @@ function Recorder({ ownerKey, disabled = false, onConfirm }: RecordProps) {
   const busy = phase === 'requesting' || phase === 'stopping' || phase === 'confirming';
   const previewRecording = attempt.current;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs text-text-secondary">
+    <div className="text-text-secondary flex min-w-0 flex-wrap items-center gap-2 text-xs">
       {error && (
         <Alert variant="error" className="w-full">
           {localize('com_ui_leaf_operation_failed', { context: 'whatsapp_record' })}
@@ -238,13 +238,7 @@ function Recorder({ ownerKey, disabled = false, onConfirm }: RecordProps) {
           <span role="status">
             {localize('com_ui_use_micrphone', { context: 'whatsapp_recording' })}
           </span>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 px-2 text-xs"
-            disabled={disabled}
-            onClick={stop}
-          >
+          <Button variant="outline" size="xs" disabled={disabled} onClick={stop}>
             <Square aria-hidden="true" className="size-4" />
             {localize('com_ui_stop', { context: 'whatsapp_record' })}
           </Button>
@@ -273,8 +267,7 @@ function Recorder({ ownerKey, disabled = false, onConfirm }: RecordProps) {
           />
           <Button
             variant="outline"
-            size="sm"
-            className="h-8 px-2 text-xs"
+            size="xs"
             disabled={disabled || busy}
             onClick={() => void confirm()}
           >
@@ -283,7 +276,7 @@ function Recorder({ ownerKey, disabled = false, onConfirm }: RecordProps) {
         </>
       )}
       {phase !== 'idle' && (
-        <Button variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={cancel}>
+        <Button variant="ghost" size="xs" onClick={cancel}>
           {localize('com_ui_cancel')}
         </Button>
       )}

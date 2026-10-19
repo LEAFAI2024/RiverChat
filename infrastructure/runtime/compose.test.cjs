@@ -7,7 +7,7 @@ const YAML = require('yaml');
 const text = readFileSync(join(__dirname, 'compose.yaml'), 'utf8');
 const compose = YAML.parse(text);
 
-test('voice transport is opt-in, private-CA validated and uses no published port', () => {
+test('voice transport is optional, private-CA validated and uses no published port', () => {
   const voice = YAML.parse(readFileSync(join(__dirname, 'voice-compose.yaml'), 'utf8'));
   assert.equal(voice.networks['voice-control'].external, true);
   assert.equal(voice.networks['voice-control'].name, 'leaf-voice-control');
@@ -20,14 +20,19 @@ test('voice transport is opt-in, private-CA validated and uses no published port
   assert.equal(ca.bind.create_host_path, false);
   assert.match(ca.source, /RIVERCHAT_VOICE_CA_FILE:\?/);
   const startup = readFileSync(join(__dirname, '../../scripts/start-native-runtime.ps1'), 'utf8');
-  assert.match(startup, /if \(\$voiceCaPath\)/);
+  assert.match(startup, /function Get-RuntimeVoiceOverlayStatus/);
+  assert.match(startup, /network', 'ls', '--format', '\{\{\.Name\}\}'/);
+  assert.match(startup, /if \(\$voiceOverlayStatus\.Enabled\)/);
   assert.match(startup, /\$script:composeArgs \+= @\('--file', \$voiceComposeFile\)/);
+  assert.doesNotMatch(startup, /function (?:Start-VoiceProxy|Assert-VoiceProxyReachable)\b/);
+  assert.doesNotMatch(startup, /voice-proxy-reachability|RUNTIME_VOICE_PROXY_REQUIRES_REVIEW/);
 });
 
 test('retired administration launchers cannot start a second runtime', () => {
   const root = join(__dirname, '../..');
   for (const path of [
     'docker-compose.unified.yaml',
+    'deploy-compose.yml',
     'scripts/unify-leaf-admin.ps1',
     'scripts/restore-unified-admin.ps1',
   ]) {
@@ -36,6 +41,15 @@ test('retired administration launchers cannot start a second runtime', () => {
   const historical = YAML.parse(readFileSync(join(root, 'docker-compose.yml'), 'utf8'));
   assert.equal(historical.services['admin-panel'], undefined);
   assert.equal(historical.services.api, undefined);
+  assert.deepEqual(Object.keys(historical.services).sort(), [
+    'meilisearch',
+    'mongodb',
+    'rag_api',
+    'vectordb',
+  ]);
+  for (const service of Object.values(historical.services)) {
+    assert.deepEqual(service.profiles, ['legacy-rag']);
+  }
 });
 
 test('one API owns the web and administration paths', () => {
@@ -131,10 +145,58 @@ test('only the three approved local ports are exposed', () => {
   );
 });
 
+test('all five core services are started only by the guarded sign-in launcher', () => {
+  const services = YAML.parse(text).services;
+  assert.deepEqual(Object.keys(services).sort(), [
+    'admin-panel',
+    'api',
+    'leaf-postgres',
+    'mongodb',
+    'web',
+  ]);
+  for (const [name, service] of Object.entries(services)) {
+    assert.equal(service.restart, 'no', `${name} must not bypass the guarded sign-in launcher`);
+  }
+});
+
+test('runtime and build changes trigger their focused CI gates', () => {
+  const root = join(__dirname, '../..');
+  const workflow = readFileSync(join(root, '.github/workflows/static-checks.yml'), 'utf8');
+  const packageJson = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  const runtimeFilter = workflow.match(/            runtime:\r?\n((?:              .*\r?\n)+)/);
+  assert.ok(runtimeFilter, 'runtime path filter is missing');
+  for (const pattern of [
+    "- 'infrastructure/**'",
+    "- 'Dockerfile*'",
+    "- 'docker-compose.yml'",
+    "- '.env.example'",
+    "- '.github/workflows/docker-publish.yml'",
+  ]) {
+    assert.ok(workflow.includes(pattern), `workflow trigger is missing ${pattern}`);
+  }
+  assert.match(runtimeFilter[1], /infrastructure\/\*\*/);
+  assert.match(runtimeFilter[1], /Dockerfile\*/);
+  assert.match(
+    packageJson.scripts['test:runtime:contracts'],
+    /voice-build-output-vnext\/recipe\.spec\.cjs/,
+  );
+});
+
 test('native Docker build cannot hide a failed frontend build', () => {
   const dockerfile = readFileSync(join(__dirname, '../../Dockerfile'), 'utf8');
+  const multiDockerfile = readFileSync(join(__dirname, '../../Dockerfile.multi'), 'utf8');
+  const packageJson = JSON.parse(readFileSync(join(__dirname, '../../package.json'), 'utf8'));
   assert.match(dockerfile, /RUN set -eu; \\\r?\n\s+# React client build/);
   assert.match(dockerfile, /COPY.*packages\/client\/package.json/);
+  assert.match(dockerfile, /EXPOSE 33080/);
+  assert.match(dockerfile, /CMD \["npm", "run", "backend"\]/);
+  assert.match(multiDockerfile, /EXPOSE 33080/);
+  assert.match(multiDockerfile, /CMD \["node", "server\/index\.js"\]/);
+  assert.doesNotMatch(multiDockerfile, /EXPOSE 3080|server\/experimental\.js/);
+  assert.equal(
+    packageJson.scripts.backend,
+    'cross-env NODE_ENV=production node api/server/index.js',
+  );
 });
 
 test('WhatsApp musl build uses the fixed official source, CGO and SQLite FTS5', () => {

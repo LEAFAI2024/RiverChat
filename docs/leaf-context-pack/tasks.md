@@ -1,6 +1,8 @@
 # 工作資料與三種視角
 
-版本 2026-09-29.3。狀態：已唯讀核對 Group 764 的 7 筆任務及回傳的 16 筆子任務；尚未建立完整工作 DB table 或同步服務。最新實測見 [MCP 查證](mcp-task-verification-20260929.md)。
+版本 2026-09-29.3。以下資料欄位、MCP 回應與同步需求是 2026-09-29 的歷史研究快照；當時唯讀核對 Group 764 的 7 筆任務及回傳的 16 筆子任務，見 [MCP 查證](mcp-task-verification-20260929.md)。
+
+**後續原碼狀態（2026-10-17）：**RiverChat 已有獨立的系統工作庫與 Group 同步 worker，來源及限制見 [`packages/api/src/leaf/work/README.md`](../../packages/api/src/leaf/work/README.md)。該系統庫不是本文件下方所規劃的角色上下文／分析資料包；原碼存在不證明同步器在部署中啟用，也不證明 Group 764 已完成同步。下文的 MCP 欄位、實測筆數與「尚未實作」均只描述 2026-09-29 快照或此上下文包本身。
 
 ## 已查證到什麼
 
@@ -40,9 +42,9 @@
 
 Manager 模板提供追蹤／協調的工作方式；Technician 模板提供處理／測試紀錄的工作方式。模板不產生 assignment、Reporting line 或工具權限。
 
-## 保存與同步（未建表）
+## 保存與同步（2026-09-29 設計草稿；不是目前系統工作庫狀態）
 
-預定 PostgreSQL 主存：work_snapshots、task_records、subtask_records、work_order_records、user_work_relations、analysis_records。snapshot 記錄 tenant／Group／來源、授權依據、擷取時間、頁面完整性與錯誤；原始 payload 和 projection 分開，關聯以 source IDs，不猜 WO ID 或複製其他 Group 的 rows。
+此上下文包當時預定 PostgreSQL 主存：work_snapshots、task_records、subtask_records、work_order_records、user_work_relations、analysis_records。這些是設計中的表名，不是目前程式 schema。後續實作的是另一組 `work_system_*` 系統工作庫表；它記錄 Group/來源同步狀態，但不表示本設計的 user_work_relations 或 analysis_records 已實作。snapshot 設計要求保存 tenant／Group／來源、授權依據、擷取時間、頁面完整性與錯誤；原始 payload 和 projection 分開，關聯以 source IDs，不猜 WO ID 或複製其他 Group 的 rows。
 
 所有未解決事項獨立於建立日期取得：pending／inprogress，failed 另列需檢查；未解決子任務與已完成 parent 衝突也應標示，不丟掉。加上未來 14／30 日工作窗口，但只有來源已核對的 scheduled／due 欄位才能做未來或逾期判斷，不能拿 entry_date 冒充預定日。30 日是 rolling window，不是曆月；時間以已核對來源時區處理，日期篩選使用半開區間。
 

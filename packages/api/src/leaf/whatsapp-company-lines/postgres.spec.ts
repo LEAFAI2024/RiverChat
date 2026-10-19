@@ -65,6 +65,22 @@ describe('WhatsApp company-line PostgreSQL schema bootstrap', () => {
     ]);
     expect(pool.calls[pool.calls.length - 1].queryText).toBe('COMMIT');
     expect(pool.calls.some(({ queryText }) => queryText === 'ROLLBACK')).toBe(false);
+    const identityConfirmationConstraint = pool.calls.find(({ queryText }) =>
+      queryText.includes('ADD CONSTRAINT company_line_identity_confirmation_required'),
+    );
+    expect(identityConfirmationConstraint?.queryText).toContain('NOT VALID');
+    expect(
+      pool.calls.filter(({ queryText }) =>
+        /\bVALIDATE\s+CONSTRAINT\s+company_line_identity_confirmation_required\b/i.test(queryText),
+      ),
+    ).toEqual([]);
+    const executedStatements = pool.calls.map(({ queryText }) => queryText).join('\n');
+    expect(executedStatements).not.toMatch(
+      /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO)\s+leaf_whatsapp_company\.identity_generations\b/i,
+    );
+    expect(
+      pool.calls.filter(({ queryText }) => /^\s*(?:INSERT|UPDATE|DELETE|MERGE)\b/i.test(queryText)),
+    ).toEqual([]);
     expect(pool.released).toBe(true);
     expect(pool.releaseErrors).toEqual([undefined]);
   });
@@ -81,6 +97,10 @@ describe('WhatsApp company-line PostgreSQL schema bootstrap', () => {
     expect(statements).toContain('e164_phone_number IS NOT NULL');
     expect(statements).toContain('verified_by_user_id');
     expect(statements).toContain('verification_reference');
+    expect(statements).toContain('ADD COLUMN IF NOT EXISTS observed_name_at timestamptz');
+    expect(statements).toContain(
+      'ADD COLUMN IF NOT EXISTS observed_name_message_id text COLLATE "C"',
+    );
     expect(statements).toContain('previous_staff_profile_id uuid');
     expect(statements).toContain('assigned_staff_profile_id uuid');
     expect(statements).toContain('platform_user_id text');
@@ -108,6 +128,18 @@ describe('WhatsApp company-line PostgreSQL schema bootstrap', () => {
     expect(statements).not.toMatch(
       /(?:CREATE|ALTER|DROP)\s+TABLE\s+leaf_whatsapp\.(?:accounts|chats|messages)/i,
     );
+  });
+
+  test('does not update existing contact rows during schema bootstrap', async () => {
+    const pool = new TestPostgresPool();
+
+    await bootstrapWhatsAppCompanyLineSchema(pool);
+
+    const executedStatements = pool.calls.map(({ queryText }) => queryText).join('\n');
+    expect(executedStatements).not.toMatch(/\bUPDATE\s+leaf_whatsapp_company\.contacts\b/i);
+    expect(
+      pool.calls.filter(({ queryText }) => /^\s*(?:INSERT|UPDATE|DELETE|MERGE)\b/i.test(queryText)),
+    ).toEqual([]);
   });
 
   test('rolls back and rethrows the original database error when schema creation fails', async () => {

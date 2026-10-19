@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Ellipsis } from 'lucide-react';
+import { Ellipsis, Zap } from 'lucide-react';
+import type { ReactNode } from 'react';
 import MessageTimestamp from './MessageTimestamp';
+import useLocalize from '~/hooks/useLocalize';
 import HeaderLabel from './HeaderLabel';
 import { cn } from '~/utils';
 
@@ -19,8 +20,73 @@ type MessageRowProps = {
   hasParallelContent?: boolean;
   fullWidth?: boolean;
   isEditing?: boolean;
+  /** Marks a host-authored turn with no author to name (background-tool
+   *  wake-ups, external events): it uses the transcript side without a bubble,
+   *  under this visible heading. */
+  systemLabel?: string;
+  /** A user-side turn written by someone other than the reader — a parent agent
+   *  briefing its subagent, a subagent reporting back. It keeps the user's
+   *  position and bubble, under the same avatar-and-name header an agent turn
+   *  carries. */
+  showAuthor?: boolean;
+  /** Outline the user-side bubble instead of filling it: content the host
+   *  delivered rather than words someone typed. */
+  outlined?: boolean;
   className?: string;
 };
+
+/** `mb-1` keeps the name off its own first line of body text. Static per side:
+ *  every agent row in a thread renders one, so it is never merged at runtime. */
+const authorHeaderClasses = {
+  start:
+    'text-text-primary mb-1 flex min-h-7 w-full items-center gap-2 text-sm font-semibold select-none',
+  end: 'text-text-primary mb-1 flex min-h-7 items-center justify-end gap-2 text-sm font-semibold select-none',
+} as const;
+
+/** The author line every visible-author turn shares, so an agent's turn and an
+ *  agent-written user-side turn cannot drift apart. A render helper rather than
+ *  a component, so a main chat row's tree stays exactly as deep as before. */
+function renderAuthorHeader({
+  icon,
+  label,
+  hoverLabel,
+  headerPrefix,
+  timestamp,
+  align,
+}: Pick<MessageRowProps, 'icon' | 'label' | 'hoverLabel' | 'headerPrefix' | 'timestamp'> & {
+  align: 'start' | 'end';
+}) {
+  return (
+    <h2 className={authorHeaderClasses[align]}>
+      {align === 'end' && (
+        <MessageTimestamp value={timestamp} className="mr-auto shrink-0 font-normal" />
+      )}
+      <span
+        aria-hidden="true"
+        className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-full"
+      >
+        {icon}
+      </span>
+      <span className="sr-only">{headerPrefix}</span>
+      <HeaderLabel label={label} hoverLabel={hoverLabel} />
+      {align === 'start' && (
+        <MessageTimestamp value={timestamp} className="ml-auto shrink-0 font-normal" />
+      )}
+    </h2>
+  );
+}
+
+export function getMessageRowWidthClass({
+  fullWidth = false,
+  hasParallelContent = false,
+}: {
+  fullWidth?: boolean;
+  hasParallelContent?: boolean;
+} = {}) {
+  if (fullWidth) return 'w-full max-w-full sm:px-2';
+  if (hasParallelContent) return 'w-full sm:px-2 md:max-w-[58rem] xl:max-w-[70rem]';
+  return 'w-full sm:px-2 md:max-w-3xl xl:max-w-4xl';
+}
 
 export default function MessageRow({
   id,
@@ -37,16 +103,17 @@ export default function MessageRow({
   hasParallelContent = false,
   fullWidth = false,
   isEditing = false,
+  systemLabel,
+  showAuthor = false,
+  outlined = false,
 }: MessageRowProps) {
+  const localize = useLocalize();
   const actionsStore = Ariakit.usePopoverStore({ placement: 'bottom-start' });
   // Same column as ChatForm: max-width plus `sm:px-2`, so the body lines
   // up with the composer surface rather than the form's outer box.
-  let widthClass = 'w-full sm:px-2 md:max-w-3xl xl:max-w-4xl';
-  if (fullWidth) {
-    widthClass = 'w-full max-w-full sm:px-2';
-  } else if (hasParallelContent) {
-    widthClass = 'w-full sm:px-2 md:max-w-[58rem] xl:max-w-[70rem]';
-  }
+  const widthClass = getMessageRowWidthClass({ fullWidth, hasParallelContent });
+  const isSystem = systemLabel != null && systemLabel !== '';
+  const isUserSide = isCreatedByUser && !isSystem;
 
   return (
     <div
@@ -55,51 +122,64 @@ export default function MessageRow({
       aria-label={ariaLabel}
       className={cn(
         'message-render group mx-auto flex min-w-0 flex-1 font-theme-ui transition-[max-width] duration-theme-normal motion-reduce:transition-none',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
-        isCreatedByUser ? 'justify-end' : 'items-start',
+        'focus-visible:ring-text-primary focus-visible:outline-hidden focus-visible:ring-2',
+        isUserSide ? 'justify-end' : 'items-start',
         widthClass,
         className,
       )}
     >
       <div
+        data-system-turn={isSystem || undefined}
         className={cn(
           'relative flex min-w-0 flex-col',
-          isCreatedByUser ? 'user-turn' : 'agent-turn',
+          isUserSide && 'user-turn',
+          !isUserSide && !isSystem && 'agent-turn',
           (hasParallelContent || isEditing) && 'w-full',
           !hasParallelContent &&
-            isCreatedByUser &&
+            isUserSide &&
             cn('ml-auto items-end', !isEditing && 'w-fit max-w-[90%] sm:max-w-[85%]'),
-          !hasParallelContent && !isCreatedByUser && !isEditing && 'flex-1',
+          !hasParallelContent && !isUserSide && !isEditing && 'flex-1',
         )}
       >
-        {!hasParallelContent &&
-          (isCreatedByUser ? (
-            <h2 className="sr-only">
-              {headerPrefix}
-              {label}
+        {isSystem && (
+          <h2 className="text-text-secondary mb-1 flex select-none items-center gap-1.5 pr-1.5 text-xs font-medium">
+            <Zap size={12} aria-hidden="true" />
+            {systemLabel}
+            <span className="sr-only">
               <MessageTimestamp value={timestamp} />
-            </h2>
-          ) : (
-            /** `mb-1` keeps the name off its own first line of body text. */
-            <h2 className="mb-1 flex min-h-7 w-full select-none items-center gap-2 text-sm font-semibold text-text-primary">
-              <span
-                aria-hidden="true"
-                className="flex size-6 flex-shrink-0 items-center justify-center overflow-hidden"
-              >
-                {icon}
-              </span>
-              <span className="sr-only">{headerPrefix}</span>
-              <HeaderLabel label={label} hoverLabel={hoverLabel} />
-              <MessageTimestamp value={timestamp} className="ml-auto shrink-0 font-normal" />
-            </h2>
-          ))}
+            </span>
+          </h2>
+        )}
+        {!hasParallelContent && !isSystem && isCreatedByUser && !showAuthor && (
+          <h2 className="sr-only">
+            {headerPrefix}
+            {label}
+            <MessageTimestamp value={timestamp} />
+          </h2>
+        )}
+        {!hasParallelContent &&
+          !isSystem &&
+          (!isCreatedByUser || showAuthor) &&
+          renderAuthorHeader({
+            icon,
+            label,
+            hoverLabel,
+            headerPrefix,
+            timestamp,
+            align: isCreatedByUser ? 'end' : 'start',
+          })}
 
-        <div className={cn('flex w-full flex-col gap-1', isCreatedByUser && 'items-end')}>
+        <div className={cn('flex w-full flex-col gap-1', isUserSide && 'items-end')}>
           <div
             className={cn(
-              'flex min-h-[20px] max-w-full flex-grow flex-col gap-0',
-              isCreatedByUser && !isEditing
-                ? 'w-fit rounded-theme-surface rounded-br-theme-control bg-surface-tertiary px-theme-normal py-2.5'
+              'flex min-h-[1.25rem] max-w-full grow flex-col gap-0',
+              isUserSide && !isEditing
+                ? cn(
+                    'w-fit rounded-theme-surface rounded-br-theme-control px-theme-normal',
+                    isSystem || outlined
+                      ? 'border-border-medium border py-1.5'
+                      : 'bg-surface-user-message py-2.5',
+                  )
                 : 'w-full',
             )}
             data-testid="message-body"
@@ -112,9 +192,9 @@ export default function MessageRow({
             <>
               <Ariakit.PopoverDisclosure
                 store={actionsStore}
-                aria-label="Message actions"
+                aria-label={localize('com_ui_whatsapp_message_actions')}
                 className={cn(
-                  'absolute -left-8 top-0 z-10 flex size-7 items-center justify-center rounded-theme-control bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+                  'bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:ring-text-primary absolute -left-8 top-0 z-10 flex size-7 items-center justify-center rounded-theme-control focus-visible:outline-none focus-visible:ring-2',
                   '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100',
                 )}
               >
@@ -125,7 +205,7 @@ export default function MessageRow({
                 portal
                 unmountOnHide
                 gutter={4}
-                className="message-actions-popover group z-50 rounded-theme-surface border border-border-medium bg-surface-primary p-1 shadow-lg"
+                className="message-actions-popover border-border-medium bg-surface-primary group z-50 rounded-theme-surface border p-1 shadow-lg"
               >
                 {footer}
               </Ariakit.Popover>

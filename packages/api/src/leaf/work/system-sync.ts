@@ -1,11 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
-import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { FoundationError } from '../foundation/types';
-import { LeafWorkClient } from './client';
-import { isWorkCalendarDate } from './dates';
+import { isDeepStrictEqual } from 'node:util';
+import { createHash, randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
 import { LeafWorkOrderMcpReader, parseSystemAssignees } from './work-order-mcp-reader';
+import { FoundationError } from '../foundation/types';
+import { isWorkCalendarDate } from './dates';
+import { LeafWorkClient } from './client';
 
 const groupIdSchema = z
   .string()
@@ -745,7 +745,11 @@ export class LeafSystemWorkSync {
       throw new FoundationError('INVALID_WORK_SEARCH');
     const where = `tenant_id=$1 AND group_id=$2 AND active=true AND EXISTS (
       SELECT 1 FROM jsonb_array_elements((source_json::jsonb)->'ai_subtasks') AS subtask
-      WHERE subtask->>'id_work_order'=$3)`;
+      WHERE jsonb_typeof(subtask->'ai_subtasks_id')='number'
+        AND jsonb_typeof(subtask->'ai_tasks_id')='number'
+        AND subtask->>'ai_tasks_id'=task_id::text
+        AND jsonb_typeof(subtask->'id_work_order')='number'
+        AND subtask->>'id_work_order'=$3)`;
     const values = [this.tenantId, groupId, String(workOrderId)];
     const count = await db.query<{ total: string }>(
       `SELECT COUNT(*)::text AS total FROM leaf_foundation.work_system_tasks WHERE ${where}`,
@@ -849,8 +853,13 @@ export class LeafSystemWorkSync {
       order_total: number | null;
       task_captured: number;
       order_captured: number;
+      stored_orders_with_assignees: string;
     }>(
-      `SELECT status,finished_at,task_total,order_total,task_captured,order_captured
+      `SELECT status,finished_at,task_total,order_total,task_captured,order_captured,
+         (SELECT COUNT(*)::text FROM leaf_foundation.work_system_orders
+          WHERE tenant_id=$1 AND group_id=$2 AND active=true
+            AND assignees_source_json IS NOT NULL AND assignees_source_hash IS NOT NULL)
+            AS stored_orders_with_assignees
        FROM leaf_foundation.work_system_sync_runs WHERE tenant_id=$1 AND group_id=$2
        ORDER BY started_at DESC LIMIT 1`,
       [this.tenantId, groupId],
@@ -872,7 +881,8 @@ export class LeafSystemWorkSync {
       run.task_total === tasks.captured &&
       run.order_total === workOrders.captured &&
       run.task_captured === tasks.captured &&
-      run.order_captured === workOrders.captured;
+      run.order_captured === workOrders.captured &&
+      run.order_total === Number(run.stored_orders_with_assignees);
     return {
       scope: 'authorized_group_system_captures',
       sourceCompleteness: complete ? 'complete' : 'not_established',

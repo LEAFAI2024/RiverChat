@@ -20,7 +20,11 @@ function statusFor(code: string): number {
   if (code === 'SESSION_INVALID') return 401;
   if (code === 'WHATSAPP_ACCOUNT_NOT_FOUND') return 404;
   if (code === 'WHATSAPP_CONNECTION_RUNNING') return 409;
-  if (code.endsWith('INVALID') || code === 'WHATSAPP_CONNECTION_CONSENT_REQUIRED') return 400;
+  if (
+    code === 'WHATSAPP_CONNECTION_INPUT_INVALID' ||
+    code === 'WHATSAPP_CONNECTION_CONSENT_REQUIRED'
+  )
+    return 400;
   return 503;
 }
 

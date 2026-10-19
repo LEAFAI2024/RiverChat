@@ -9,10 +9,10 @@ async function initializeStartupData({
 }) {
   try {
     await runAsSystem(seedDatabase);
-  } catch (error) {
+  } catch {
     logger.error(
       '[startup-data] Database seeding failed after the HTTP listener started; seeding may be incomplete and role permission synchronization was skipped. The API listener remains active.',
-      error,
+      { errorCode: 'STARTUP_DATABASE_SEED_FAILED' },
     );
     return false;
   }
@@ -22,10 +22,10 @@ async function initializeStartupData({
       updateInterfacePermissions({ appConfig, getRoleByName, updateAccessPermissions }),
     );
     return true;
-  } catch (error) {
+  } catch {
     logger.error(
       '[role-permissions] Interface permission synchronization failed after the HTTP listener started. The API listener remains active.',
-      error,
+      { errorCode: 'STARTUP_PERMISSION_SYNC_FAILED' },
     );
     return false;
   }

@@ -1,14 +1,5 @@
 import { z } from 'zod';
 import { isAxiosError } from 'axios';
-import {
-  canonicalComposerTarget,
-  composerTargetKey,
-  composerRecordSchema,
-  composerMutationSchema,
-  composerMoveSchema,
-  composerAcknowledgementSchema,
-  composerStateSchema,
-} from '../../../../packages/data-provider/src/leaf-composer';
 import type {
   LeafComposerTarget,
   LeafComposerRecord,
@@ -19,17 +10,20 @@ import type {
 } from '../../../../packages/data-provider/src/leaf-composer';
 import type { CachedLeafContext, LeafCache } from './cache';
 import type { LeafSessionLifetime } from './session';
+import {
+  canonicalComposerTarget,
+  composerTargetKey,
+  composerRecordSchema,
+  composerMutationSchema,
+  composerMoveSchema,
+  composerAcknowledgementSchema,
+  composerStateSchema,
+} from '../../../../packages/data-provider/src/leaf-composer';
 import { captureLeafSession, isLeafSessionCurrent, lockActiveLeafSession } from './session';
 import { validateLocalRoom } from './context';
 
 export type ComposerStatus =
-  | 'loading'
-  | 'pending'
-  | 'local'
-  | 'cloud-confirmed'
-  | 'failed'
-  | 'conflict'
-  | 'locked';
+  'loading' | 'pending' | 'local' | 'cloud-confirmed' | 'failed' | 'conflict' | 'locked';
 export type ComposerLease = {
   session: LeafSessionLifetime;
   target: LeafComposerTarget;

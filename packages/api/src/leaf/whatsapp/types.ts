@@ -12,6 +12,11 @@ export interface WhatsAppBinding extends WhatsAppOwner {
   timeZone: string;
 }
 
+export interface WhatsAppSourceStore {
+  chat(owner: WhatsAppOwner, id: string, chatId: string): Promise<void>;
+  verifySource(owner: WhatsAppOwner, id: string, canonical: string): Promise<void>;
+}
+
 export interface WhatsAppSourceRemoval {
   chatId: string;
   messageId: string;

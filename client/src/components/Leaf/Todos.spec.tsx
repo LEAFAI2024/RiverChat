@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query';
-import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider, useMutation } from '@tanstack/react-query';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import type { TodoInput, TodoEdit } from 'librechat-data-provider';
 import Todos from './Todos';
 jest.mock('~/components/SidePanel/Schedules/SchedulePanel', () => () => (
@@ -347,6 +347,27 @@ it('keeps the editor open when saving fails', async () => {
   fireEvent.click(screen.getByText('com_ui_save'));
   await waitFor(() => expect(create).toHaveBeenCalled());
   expect(screen.getByLabelText('com_ui_todo_name')).toHaveValue('Report');
+});
+it('keeps a revision-conflicted reminder draft open and blocks resubmission', async () => {
+  const state = mockHook();
+  mockHook.mockReturnValue({
+    ...state,
+    update: {
+      ...state.update,
+      isError: true,
+      error: Object.assign(new Error('stale revision'), { status: 409 }),
+    },
+  });
+  render(<Todos />);
+  fireEvent.click(screen.getByText('com_ui_edit'));
+  fireEvent.change(screen.getByLabelText('com_ui_todo_name'), {
+    target: { value: 'Updated report' },
+  });
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_todo_revision_conflict');
+  expect(screen.getByLabelText('com_ui_todo_name')).toHaveValue('Updated report');
+  expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+  fireEvent.submit(screen.getByLabelText('com_ui_todo_name').closest('form')!);
+  expect(update).not.toHaveBeenCalled();
 });
 it('does not send a request when the submitted time is invalid', async () => {
   render(<Todos />);

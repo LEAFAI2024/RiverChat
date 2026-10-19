@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test';
 import mockConfig from './playwright.config.mock';
 
-/** Browser scenarios whose behavior crosses the generation stream-store boundary. */
+/** Scenarios that exercise Redis-backed streams or shared cache invalidation. */
 export default defineConfig({
   ...mockConfig,
   /**
@@ -21,8 +21,11 @@ export default defineConfig({
     /steering\.spec\.ts/,
     /steering-escalation\.spec\.ts/,
     /streaming\.spec\.ts/,
+    /subagent-activity\.spec\.ts/,
     /thread-fold\.spec\.ts/,
     /tool-approvals\.spec\.ts/,
     /usage\.spec\.ts/,
+    /scenarios\/redis-stream\.spec\.ts/,
+    /scenarios\/reset-password\.spec\.ts/,
   ],
 });

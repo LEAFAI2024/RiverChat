@@ -1,12 +1,12 @@
 import { Profiler, StrictMode } from 'react';
-import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   WhatsAppAccountsResponse,
   WhatsAppAccount,
@@ -24,19 +24,50 @@ jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
   default: () => ({ setSidebarOpen: jest.fn() }),
 }));
+jest.mock('../../Nav/Settings/index', () => ({ SettingsDialog: () => null }), {
+  virtual: true,
+});
 jest.mock('~/utils', () => jest.requireActual('../../../../../packages/client/src/utils/utils'));
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
 jest.mock('../../../../../packages/client/src/components/Tooltip.css', () => ({}));
 jest.mock('librechat-data-provider/react-query', () => ({}));
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Alert'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Button'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Input'),
+  ...(() => {
+    const React = jest.requireActual('react');
+    return {
+      Button: React.forwardRef(({ variant: _variant, size: _size, className, ...props }, ref) => (
+        <button ref={ref} className={className} {...props} />
+      )),
+      Input: React.forwardRef(
+        ({ variant: _variant, colorTransition: _colorTransition, className, ...props }, ref) => (
+          <input ref={ref} className={className} {...props} />
+        ),
+      ),
+      Textarea: React.forwardRef(({ variant: _variant, className, ...props }, ref) => (
+        <textarea ref={ref} className={className} {...props} />
+      )),
+    };
+  })(),
   ...jest.requireActual('../../../../../packages/client/src/components/Label'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
   ...jest.requireActual('../../../../../packages/client/src/components/Select'),
   ...jest.requireActual('../../../../../packages/client/src/components/Tooltip'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Dialog'),
+  Dialog: ({ open, defaultOpen, children, ...props }) => {
+    const isOpen = open ?? defaultOpen ?? false;
+    return isOpen ? (
+      <div role="dialog" {...props}>
+        {children}
+      </div>
+    ) : null;
+  },
+  DialogTrigger: ({ children, ...props }) => <button {...props}>{children}</button>,
+  DialogContent: ({ children, ...props }) => <div {...props}>{children}</div>,
+  DialogHeader: ({ children, ...props }) => <div {...props}>{children}</div>,
+  DialogFooter: ({ children, ...props }) => <div {...props}>{children}</div>,
+  DialogTitle: ({ children, ...props }) => <h2 {...props}>{children}</h2>,
+  DialogDescription: ({ children, ...props }) => <p {...props}>{children}</p>,
+  DialogClose: ({ children, ...props }) => <button {...props}>{children}</button>,
+  DialogButton: ({ children, ...props }) => <button {...props}>{children}</button>,
   ...jest.requireActual('../../../../../packages/client/src/svgs'),
 }));
 
@@ -355,6 +386,36 @@ test.each([true, false])(
     ]);
   },
 );
+
+test('an account refresh failure hides stale account choices until retry succeeds', async () => {
+  const get = serveAccounts();
+  const serve = get.getMockImplementation()!;
+  let failed = false;
+  get.mockImplementation(async (url, config) => {
+    if (url === `${base}/accounts` && failed) throw new Error('ACCOUNTS_TEMPORARILY_UNAVAILABLE');
+    return serve(url, config);
+  });
+  const { client } = mount();
+  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
+    personal.label,
+  );
+
+  failed = true;
+  await act(async () => {
+    await client.refetchQueries({ predicate: (query) => query.queryKey.includes('accounts') });
+  });
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByRole('combobox', { name: 'Personal account' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Participation settings' })).not.toBeInTheDocument();
+  expect(screen.queryByText(translation.com_ui_whatsapp_select_account)).not.toBeInTheDocument();
+
+  failed = false;
+  await userEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
+    personal.label,
+  );
+});
 
 test.each([second.id, 'unowned-stale-id'])(
   'server preferred account beats remembered %s on entry, including StrictMode replay',

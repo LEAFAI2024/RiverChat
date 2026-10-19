@@ -1,6 +1,9 @@
 import type * as t from '~/types/session';
+import { createIndexesWithRetry } from '~/utils/retry';
 import { signPayload, hashToken } from '~/crypto';
 import logger from '~/config/winston';
+
+type UpdateExpirationOptions = { expiresIn?: number };
 
 export class SessionError extends Error {
   public code: string;
@@ -24,10 +27,16 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
   SessionError: typeof SessionError;
   deleteSession: (params: t.DeleteSessionParams) => Promise<{ deletedCount?: number }>;
   createSession: (userId: string, options?: t.CreateSessionOptions) => Promise<t.SessionResult>;
+  upsertSession: (
+    userId: string,
+    refreshToken: string,
+    options: t.UpsertSessionOptions,
+  ) => Promise<t.ISession>;
+  ensureSessionIndexes: () => Promise<void>;
   updateExpiration: (
     session: t.ISession | string,
     newExpiration?: Date,
-    options?: t.UpdateExpirationOptions,
+    options?: UpdateExpirationOptions,
   ) => Promise<t.ISession>;
   countActiveSessions: (userId: string) => Promise<number>;
   generateRefreshToken: (session: t.ISession, refreshToken?: string) => Promise<string>;
@@ -36,6 +45,18 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     options?: t.DeleteAllSessionsOptions,
   ) => Promise<{ deletedCount?: number }>;
 } {
+  let sessionIndexesPromise: Promise<void> | null = null;
+
+  function ensureSessionIndexes(): Promise<void> {
+    if (!sessionIndexesPromise) {
+      sessionIndexesPromise = createIndexesWithRetry(mongoose.models.Session).catch((error) => {
+        sessionIndexesPromise = null;
+        throw error;
+      });
+    }
+    return sessionIndexesPromise;
+  }
+
   /**
    * Creates a new session for a user
    */
@@ -50,6 +71,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     const expiresIn = options.expiresIn ?? DEFAULT_REFRESH_TOKEN_EXPIRY;
 
     try {
+      await ensureSessionIndexes();
       const Session = mongoose.models.Session;
       const currentSession = new Session({
         user: userId,
@@ -61,6 +83,43 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     } catch (error) {
       logger.error('[createSession] Error creating session:', error);
       throw new SessionError('Failed to create session', 'CREATE_SESSION_FAILED');
+    }
+  }
+
+  /** Stores an externally issued refresh token so logout and administrative revocation apply. */
+  async function upsertSession(
+    userId: string,
+    refreshToken: string,
+    options: t.UpsertSessionOptions,
+  ): Promise<t.ISession> {
+    if (!userId || !refreshToken || !options.expiration) {
+      throw new SessionError('User, refresh token, and expiration are required', 'INVALID_SESSION');
+    }
+
+    try {
+      await ensureSessionIndexes();
+      const Session = mongoose.models.Session;
+      const refreshTokenHash = await hashToken(refreshToken);
+      const update: Record<string, unknown> = {
+        user: userId,
+        refreshTokenHash,
+        expiration: options.expiration,
+      };
+      if (options.tenantId) {
+        update.tenantId = options.tenantId;
+      }
+      const session = await Session.findOneAndUpdate(
+        { user: userId, refreshTokenHash },
+        { $set: update },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      ).exec();
+      if (!session) {
+        throw new SessionError('Stored session was not returned', 'SESSION_NOT_FOUND');
+      }
+      return session as t.ISession;
+    } catch (error) {
+      logger.error('[upsertSession] Error storing session:', error);
+      throw new SessionError('Failed to store session', 'UPSERT_SESSION_FAILED');
     }
   }
 
@@ -120,28 +179,27 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     }
   }
 
-  /**
-   * Updates session expiration
-   */
+  /** Extends a session's expiry without changing its identity or refresh-token hash. */
   async function updateExpiration(
     session: t.ISession | string,
     newExpiration?: Date,
-    options: t.UpdateExpirationOptions = {},
+    options: UpdateExpirationOptions = {},
   ): Promise<t.ISession> {
     const expiresIn = options.expiresIn ?? DEFAULT_REFRESH_TOKEN_EXPIRY;
 
     try {
       const Session = mongoose.models.Session;
       const sessionDoc = typeof session === 'string' ? await Session.findById(session) : session;
-
       if (!sessionDoc) {
         throw new SessionError('Session not found', 'SESSION_NOT_FOUND');
       }
-
       sessionDoc.expiration = newExpiration || new Date(Date.now() + expiresIn);
       return await sessionDoc.save();
     } catch (error) {
       logger.error('[updateExpiration] Error updating session:', error);
+      if (error instanceof SessionError && error.code === 'SESSION_NOT_FOUND') {
+        throw error;
+      }
       throw new SessionError('Failed to update session expiration', 'UPDATE_EXPIRATION_FAILED');
     }
   }
@@ -263,6 +321,9 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
         payload: {
           id: session.user,
           sessionId: session._id,
+          /** `iat` is whole seconds, too coarse to order this token against a password reset that
+           * lands in the same second. `isTokenRetired` reads this claim to settle that exactly. */
+          issuedAtMs: Date.now(),
         },
         secret: process.env.JWT_REFRESH_SECRET!,
         expirationTime: Math.floor((expiresIn - Date.now()) / 1000),
@@ -278,17 +339,13 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     }
   }
 
-  /**
-   * Counts active sessions for a user
-   */
+  /** Counts unexpired sessions for a user. */
   async function countActiveSessions(userId: string): Promise<number> {
     try {
-      const Session = mongoose.models.Session;
       if (!userId) {
         throw new SessionError('User ID is required', 'INVALID_USER_ID');
       }
-
-      return await Session.countDocuments({
+      return await mongoose.models.Session.countDocuments({
         user: userId,
         expiration: { $gt: new Date() },
       });
@@ -303,6 +360,8 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
     SessionError,
     deleteSession,
     createSession,
+    upsertSession,
+    ensureSessionIndexes,
     updateExpiration,
     countActiveSessions,
     generateRefreshToken,

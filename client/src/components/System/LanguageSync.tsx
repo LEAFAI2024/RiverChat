@@ -5,9 +5,9 @@ import i18n, {
   isLeafEnglishOnlyPolicy,
   normalizeLocale,
 } from '~/locales/i18n';
+import { getLanguageSyncTarget } from '~/locales/englishOnly';
 import { useGetStartupConfig } from '~/data-provider';
 import store from '~/store';
-import { getLanguageSyncTarget } from '~/locales/englishOnly';
 
 export default function LanguageSync() {
   const lang = useRecoilValue(store.lang);
@@ -44,14 +44,15 @@ export default function LanguageSync() {
         console.error('[i18n] Failed to change language', error);
       })
       .finally(() => {
+        if (!isCurrentRequest) {
+          return;
+        }
         if (englishOnly) {
           document.documentElement.lang = 'en';
           document.documentElement.dir = 'ltr';
         }
         document.documentElement.removeAttribute('translate');
-        if (isCurrentRequest) {
-          setLanguageLoading(false);
-        }
+        setLanguageLoading(false);
       });
 
     return () => {

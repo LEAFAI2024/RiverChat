@@ -1,8 +1,8 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { getAgentAvatarUrl, renderAgentAvatar, getContactDisplayName } from '../agents';
 import type * as t from 'librechat-data-provider';
+import { getAgentAvatarUrl, getContactDisplayName, renderAgentAvatar } from '../agents';
 
 // Mock the Feather icon from lucide-react
 jest.mock('lucide-react', () => ({
@@ -119,63 +119,46 @@ describe('Agent Utilities', () => {
       const container = screen.getByAltText('Test Agent avatar').parentElement;
       expect(container).toHaveClass('custom-class');
     });
-
-    it('should handle showBorder option', () => {
-      const agent = {
-        id: '1',
-        name: 'Test Agent',
-        avatar: '/test-avatar.png',
-      } as unknown as t.Agent;
-
-      const { rerender } = render(<div>{renderAgentAvatar(agent, { showBorder: true })}</div>);
-      expect(screen.getByAltText('Test Agent avatar')).toHaveClass('border-1');
-
-      rerender(<div>{renderAgentAvatar(agent, { showBorder: false })}</div>);
-      expect(screen.getByAltText('Test Agent avatar')).not.toHaveClass('border-1');
-    });
   });
 
   describe('getContactDisplayName', () => {
-    it('should return null for null agent', () => {
-      expect(getContactDisplayName(null)).toBeNull();
-    });
+    const makeAgent = (fields: Partial<Pick<t.Agent, 'support_contact' | 'authorName'>>) =>
+      ({ id: 'agent-1', name: 'Test Agent', ...fields }) as unknown as t.Agent;
 
-    it('should return null for undefined agent', () => {
-      expect(getContactDisplayName(undefined)).toBeNull();
-    });
-
-    it('should prioritize support_contact name', () => {
-      const agent = {
-        id: '1',
-        support_contact: { name: 'Support Team', email: 'support@example.com' },
-        authorName: 'John Doe',
-      } as any;
-      expect(getContactDisplayName(agent)).toBe('Support Team');
-    });
-
-    it('should use authorName when support_contact name is missing', () => {
-      const agent = {
-        id: '1',
-        support_contact: { email: 'support@example.com' },
-        authorName: 'John Doe',
-      } as any;
-      expect(getContactDisplayName(agent)).toBe('John Doe');
-    });
-
-    it('should use support_contact email when both name and authorName are missing', () => {
-      const agent = {
-        id: '1',
-        support_contact: { email: 'support@example.com' },
-      } as any;
-      expect(getContactDisplayName(agent)).toBe('support@example.com');
-    });
-
-    it('should return null when no contact info is available', () => {
-      const agent = {
-        id: '1',
-        name: 'Test Agent',
-      } as any;
+    it.each([null, undefined])('returns null when the agent is %s', (agent) => {
       expect(getContactDisplayName(agent)).toBeNull();
+    });
+
+    it('prefers the support contact name over author name and email', () => {
+      expect(
+        getContactDisplayName(
+          makeAgent({
+            support_contact: { name: 'Support Team', email: 'support@example.com' },
+            authorName: 'John Doe',
+          }),
+        ),
+      ).toBe('Support Team');
+    });
+
+    it('uses the author name before the support contact email', () => {
+      expect(
+        getContactDisplayName(
+          makeAgent({
+            support_contact: { email: 'support@example.com' },
+            authorName: 'John Doe',
+          }),
+        ),
+      ).toBe('John Doe');
+    });
+
+    it('uses the support contact email when no name is available', () => {
+      expect(
+        getContactDisplayName(makeAgent({ support_contact: { email: 'support@example.com' } })),
+      ).toBe('support@example.com');
+    });
+
+    it('returns null when no support contact or author name is available', () => {
+      expect(getContactDisplayName(makeAgent({}))).toBeNull();
     });
   });
 

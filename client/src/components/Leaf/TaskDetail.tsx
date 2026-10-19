@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import type { LeafWorkObject, LeafWorkTask, LeafWorkValue } from 'librechat-data-provider';
-import useLocalize from '~/hooks/useLocalize';
 import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
 
 const TASK_OVERVIEW_GROUPS = [
   {
@@ -116,9 +116,9 @@ export function SourceFields({
       {Object.entries(fields)
         .filter(([field]) => canReadWorkOrders || !isWorkOrderReferenceField(field))
         .map(([field, value]) => (
-          <div key={field} className="min-w-0 border-b border-border-light pb-2 last:border-b-0">
-            <dt className="break-all text-xs font-medium text-text-secondary">{field}</dt>
-            <dd className="min-w-0 text-sm text-text-primary">
+          <div key={field} className="border-border-light min-w-0 border-b pb-2 last:border-b-0">
+            <dt className="text-text-secondary break-all text-xs font-medium">{field}</dt>
+            <dd className="text-text-primary min-w-0 text-sm">
               <SourceValue value={value} canReadWorkOrders={canReadWorkOrders} />
             </dd>
           </div>
@@ -174,11 +174,11 @@ function TaskOverview({
   return (
     <section
       aria-label={localize('com_ui_leaf_tasks_source_fields')}
-      className="rounded-lg border border-border-medium px-4 py-3"
+      className="border-border-medium rounded-lg border px-4 py-3"
     >
       <h2 className="mb-1 font-medium">{localize('com_ui_leaf_tasks_source_fields')}</h2>
       {overviewGroups.length === 0 ? (
-        <p className="text-sm text-text-secondary">
+        <p className="text-text-secondary text-sm">
           {localize('com_ui_leaf_tasks_overview_empty')}
         </p>
       ) : (
@@ -187,17 +187,17 @@ function TaskOverview({
             <section
               key={group.id}
               aria-label={localize(group.label)}
-              className="border-b border-border-light py-3 first:pt-2 last:border-b-0 last:pb-0"
+              className="border-border-light border-b py-3 first:pt-2 last:border-b-0 last:pb-0"
             >
               <h3 className="mb-2 text-sm font-medium">{localize(group.label)}</h3>
               <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
                 {group.entries.map(({ path, field, value }) => (
                   <div key={`${path}.${field}`} className="min-w-0">
-                    <dt className="break-all text-xs font-medium text-text-secondary">{field}</dt>
-                    <dd className="min-w-0 break-words text-sm text-text-primary">
+                    <dt className="text-text-secondary break-all text-xs font-medium">{field}</dt>
+                    <dd className="text-text-primary min-w-0 break-words text-sm">
                       <SourceValue value={value} canReadWorkOrders={canReadWorkOrders} />
                     </dd>
-                    <p className="mt-1 break-all text-xs text-text-secondary">
+                    <p className="text-text-secondary mt-1 break-all text-xs">
                       {localize('com_ui_leaf_tasks_source_path', { path: `${path}.${field}` })}
                     </p>
                   </div>
@@ -221,7 +221,7 @@ function WorkOrderReferenceLink({
   const localize = useLocalize();
   return (
     <Link
-      className="font-medium text-text-primary underline underline-offset-4"
+      className="text-text-primary font-medium underline underline-offset-4"
       to={`/tasks/${encodeURIComponent(task.group_id)}/work-orders/${workOrderId}?task=${task.task_id}`}
     >
       {localize('com_ui_leaf_work_order_reference_link', { id: String(workOrderId) })}
@@ -268,24 +268,24 @@ export default function TaskDetail({
       !isValidWorkOrderId(subtask.work_order_id),
   );
   return (
-    <article className="min-w-0 space-y-5 text-text-primary">
+    <article className="text-text-primary min-w-0 space-y-5">
       <header className="space-y-1">
         <h1 className="break-words text-xl font-semibold">
           {localize('com_ui_leaf_work_task_id', { id: String(task.task_id) })}
         </h1>
-        <p className="text-sm text-text-secondary">{localize('com_ui_leaf_work_bounded')}</p>
-        <p className="text-sm text-text-secondary">
+        <p className="text-text-secondary text-sm">{localize('com_ui_leaf_work_bounded')}</p>
+        <p className="text-text-secondary text-sm">
           {localize('com_ui_leaf_work_source', {
             tool: task.source_tool,
             time: formatDisplayDateTime(new Date(task.source_read_at)),
           })}
         </p>
-        <p className="text-sm text-text-secondary">
+        <p className="text-text-secondary text-sm">
           {localize('com_ui_leaf_tasks_captured_at', {
             time: formatDisplayDateTime(new Date(task.captured_at)),
           })}
         </p>
-        <p className="text-sm text-text-secondary">
+        <p className="text-text-secondary text-sm">
           {localize(
             task.completeness === 'legacy_incomplete_source'
               ? 'com_ui_leaf_work_legacy'
@@ -293,7 +293,7 @@ export default function TaskDetail({
           )}
         </p>
         {task.payload_integrity && (
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize(
               task.payload_integrity === 'verified'
                 ? 'com_ui_leaf_work_payload_integrity_verified'
@@ -303,7 +303,7 @@ export default function TaskDetail({
         )}
       </header>
       <TaskOverview task={task} canReadWorkOrders={canReadWorkOrders} />
-      <details className="rounded-lg border border-border-medium p-4">
+      <details className="border-border-medium rounded-lg border p-4">
         <summary className="cursor-pointer font-medium">
           {localize('com_ui_leaf_tasks_full_source')}
         </summary>
@@ -315,7 +315,7 @@ export default function TaskDetail({
           <section aria-label={localize('com_ui_leaf_tasks_source_payload')}>
             <h2 className="mb-2 font-medium">{localize('com_ui_leaf_tasks_source_payload')}</h2>
             {task.source_payload === null ? (
-              <p className="text-sm text-text-secondary">
+              <p className="text-text-secondary text-sm">
                 {localize('com_ui_leaf_tasks_source_payload_unavailable')}
               </p>
             ) : (
@@ -327,26 +327,26 @@ export default function TaskDetail({
       {canReadWorkOrders && (
         <section
           aria-label={localize('com_ui_leaf_tasks_work_orders')}
-          className="rounded-lg border border-border-medium p-4"
+          className="border-border-medium rounded-lg border p-4"
         >
           <h2 className="font-medium">{localize('com_ui_leaf_tasks_work_orders')}</h2>
-          <p className="mt-1 text-sm text-text-secondary">
+          <p className="text-text-secondary mt-1 text-sm">
             {localize('com_ui_leaf_work_order_references_only')}
           </p>
           {task.subtasks_may_be_truncated && (
-            <p className="mt-1 text-sm text-text-secondary">
+            <p className="text-text-secondary mt-1 text-sm">
               {localize('com_ui_leaf_work_order_links_partial')}
             </p>
           )}
           {unresolvedWorkOrderSubtaskIds.length > 0 && (
-            <p className="mt-3 text-sm text-text-secondary">
+            <p className="text-text-secondary mt-3 text-sm">
               {localize('com_ui_leaf_work_order_zero_unresolved', {
                 ids: unresolvedWorkOrderSubtaskIds.join(', '),
               })}
             </p>
           )}
           {invalidWorkOrderSubtasks.length > 0 && (
-            <ul className="mt-3 space-y-1 text-sm text-text-secondary">
+            <ul className="text-text-secondary mt-3 space-y-1 text-sm">
               {invalidWorkOrderSubtasks.map((subtask) => (
                 <li key={subtask.subtask_id}>
                   {localize('com_ui_leaf_work_order_invalid_reference', {
@@ -360,16 +360,16 @@ export default function TaskDetail({
           {workOrderRelationships.length === 0 &&
             unresolvedWorkOrderSubtaskIds.length === 0 &&
             invalidWorkOrderSubtasks.length === 0 && (
-              <p className="mt-3 text-sm text-text-secondary">
+              <p className="text-text-secondary mt-3 text-sm">
                 {localize('com_ui_leaf_work_order_no_references')}
               </p>
             )}
           {workOrderRelationships.length > 0 && (
             <ul className="mt-3 space-y-2">
               {workOrderRelationships.map(({ workOrderId, subtaskIds }) => (
-                <li key={workOrderId} className="rounded-md border border-border-light px-3 py-2">
+                <li key={workOrderId} className="border-border-light rounded-md border px-3 py-2">
                   <WorkOrderReferenceLink task={task} workOrderId={workOrderId} />
-                  <p className="text-sm text-text-secondary">
+                  <p className="text-text-secondary text-sm">
                     {localize('com_ui_leaf_work_order_subtasks', {
                       count: subtaskIds.length,
                       ids: subtaskIds.map((id) => `#${id}`).join(', '),
@@ -384,23 +384,23 @@ export default function TaskDetail({
       <section aria-label={localize('com_ui_leaf_tasks_subtasks')} className="space-y-3">
         <h2 className="font-medium">{localize('com_ui_leaf_tasks_subtasks')}</h2>
         {task.subtasks_may_be_truncated && (
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_leaf_work_subtasks_partial')}
           </p>
         )}
         {task.subtasks.length === 0 && (
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_leaf_tasks_no_captured_subtasks')}
           </p>
         )}
         {task.subtasks.map((subtask) => (
-          <section key={subtask.subtask_id} className="rounded-lg border border-border-medium p-4">
+          <section key={subtask.subtask_id} className="border-border-medium rounded-lg border p-4">
             <h3 className="mb-2 font-medium">
               {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
             </h3>
             <SourceFields fields={subtask.payload} canReadWorkOrders={canReadWorkOrders} />
             {canReadWorkOrders && isValidWorkOrderId(subtask.work_order_id) && (
-              <p className="mt-2 text-sm text-text-secondary">
+              <p className="text-text-secondary mt-2 text-sm">
                 <WorkOrderReferenceLink task={task} workOrderId={subtask.work_order_id} />
               </p>
             )}

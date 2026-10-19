@@ -1,12 +1,12 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { FoundationError } from '../foundation/types';
+import { randomUUID } from 'node:crypto';
+import type { LeafWorkOrderReadPort } from './work-order-reader';
 import type { AuthContext } from '../foundation/types';
 import type { ExactWorkOrderCapture } from './store';
-import type { LeafWorkOrderReadPort } from './work-order-reader';
-import { maxWorkResponseBytes } from './limits';
-import { maxWorkCapturePayloadBytes } from './limits';
 import { preflightWorkJson, validateLosslessJsonNumbers } from './payload';
+import { FoundationError } from '../foundation/types';
+import { maxWorkCapturePayloadBytes } from './limits';
+import { maxWorkResponseBytes } from './limits';
 
 const envelope = z.object({
   jsonrpc: z.literal('2.0'),
@@ -249,8 +249,9 @@ export class LeafWorkOrderMcpReader implements LeafWorkOrderReadPort {
         }
         chunks.push(part.value);
       }
-    } catch {
-      throw new FoundationError('INVALID_WORK_ENVELOPE');
+    } catch (error) {
+      if (error instanceof FoundationError) throw error;
+      throw new FoundationError('WORK_SOURCE_TRANSPORT_FAILED');
     } finally {
       reader.releaseLock();
     }

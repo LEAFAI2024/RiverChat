@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
 import { z } from 'zod';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { PermissionTypes, request } from 'librechat-data-provider';
 import {
   Button,
@@ -10,10 +10,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@librechat/client';
-import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { whatsappBase } from '~/data-provider/Leaf/whatsappConnection';
-import useLocalize from '~/hooks/useLocalize';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
 import ReplySheet from './ReplySheet';
 
 const historyItemSchema = z
@@ -105,14 +105,14 @@ export default function ApprovalHistory({
               <p>{localize('com_ui_leaf_approved_replies_empty')}</p>
             )}
             {items.map((item) => (
-              <div key={item.approvalId} className="space-y-1 border-t border-border-light pt-2">
+              <div key={item.approvalId} className="border-border-light space-y-1 border-t pt-2">
                 <p className="text-text-primary">
                   {formatDisplayDateTime(new Date(item.createdAt))}
                 </p>
-                <p className="break-all text-xs text-text-secondary">
+                <p className="text-text-secondary break-all text-xs">
                   {localize('com_ui_leaf_whatsapp_account', { id: item.accountId })}
                 </p>
-                <p className="break-all text-xs text-text-secondary">
+                <p className="text-text-secondary break-all text-xs">
                   {item.recipients.join(', ')}
                 </p>
                 <Button

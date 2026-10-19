@@ -3,7 +3,7 @@ import { formatDistanceToNow } from 'date-fns';
 import { TooltipAnchor } from '@librechat/client';
 import { Zap, Circle, CheckCircle2 } from 'lucide-react';
 import type { TPrompt, TPromptGroup } from 'librechat-data-provider';
-import { useLocalize } from '~/hooks';
+import { useLocalize, useClockFormat } from '~/hooks';
 import { formatDisplayDateTime } from '~/utils/date';
 import { cn } from '~/utils';
 
@@ -33,7 +33,7 @@ const VersionBadge = ({
         >
           {isProduction ? (
             <>
-              <span className="slow-pulse size-1.5 rounded-full bg-status-success" />
+              <span className="slow-pulse bg-status-success size-1.5 rounded-full" />
               <span>{label}</span>
             </>
           ) : (
@@ -50,7 +50,7 @@ const VersionBadge = ({
 
 const getTimelineConnectorClasses = (isSelected: boolean, isProduction: boolean) => {
   if (isSelected) {
-    return 'border-status-success bg-status-success text-text-inverted';
+    return 'border-status-success-strong bg-status-success-strong text-text-on-status';
   }
   if (isProduction) {
     return 'border-status-success-border bg-transparent text-status-success';
@@ -76,6 +76,7 @@ const VersionCard = ({
   isProduction: boolean;
 }) => {
   const localize = useLocalize();
+  const hour12 = useClockFormat();
   const versionNumber = totalVersions - index;
 
   return (
@@ -84,7 +85,7 @@ const VersionCard = ({
       <div className="relative flex w-6 shrink-0 justify-center">
         {/* Vertical line - extends through mb-2 gap + mt-3 to reach next circle */}
         {index < totalVersions - 1 && (
-          <div className="absolute -bottom-5 top-0 w-0.5 bg-border-light" />
+          <div className="bg-border-light absolute -bottom-5 top-0 w-0.5" />
         )}
         {/* Circle marker - mt-3 aligns with card title (card has p-3) */}
         <div
@@ -108,7 +109,7 @@ const VersionCard = ({
           'group mb-2 ml-2 flex flex-1 flex-col rounded-lg border p-3 text-left',
           isSelected
             ? 'border-status-success-border bg-status-success-subtle'
-            : 'border-border-medium bg-transparent hover:border-border-heavy hover:bg-surface-hover',
+            : 'border-border-medium hover:border-border-heavy hover:bg-surface-hover bg-transparent',
         )}
         onClick={onClick}
         aria-label={localize('com_ui_version_var', { 0: `${versionNumber}` })}
@@ -141,9 +142,9 @@ const VersionCard = ({
         </div>
 
         <time
-          className="mt-1 text-xs text-text-secondary"
+          className="text-text-secondary mt-1 text-xs"
           dateTime={prompt.createdAt}
-          title={formatDisplayDateTime(new Date(prompt.createdAt))}
+          title={formatDisplayDateTime(new Date(prompt.createdAt), { hour12 })}
         >
           {formatDistanceToNow(new Date(prompt.createdAt), { addSuffix: true })}
         </time>

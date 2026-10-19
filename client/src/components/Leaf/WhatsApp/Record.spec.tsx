@@ -208,8 +208,14 @@ test('record then stop previews local bytes; only confirm passes the File and cl
   const view = mount();
   const capture = await preview();
   expect(capture.recorder.stop).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('button', { name: 'Use recording' })).toHaveClass('h-8', 'text-xs');
-  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('h-8', 'text-xs');
+  expect(screen.getByRole('button', { name: 'Use recording' })).toHaveClass(
+    'h-theme-button-xs',
+    'text-xs',
+  );
+  expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass(
+    'h-theme-button-xs',
+    'text-xs',
+  );
   expect(capture.track.stop).toHaveBeenCalled();
   expect(capture.second.stop).toHaveBeenCalled();
   const audio = capture.audio;

@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto';
-import mongoose from 'mongoose';
 import { z } from 'zod';
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import {
   createModels,
   logger,
@@ -9,15 +9,19 @@ import {
   SYSTEM_TENANT_ID,
 } from '@librechat/data-schemas';
 import {
+  notebookCategoriesSchema,
+  notebookDailyResultSchema,
   notebookInputSchema,
   notebookEditSchema,
+  notebookItemResponseSchema,
+  notebookPageSchema,
   notebookStoredCategoryPathSchema,
   notebookDeleteSchema,
 } from 'librechat-data-provider';
-import type { Request, Response, RequestHandler } from 'express';
-import type { Model, FilterQuery } from 'mongoose';
-import type { INotebook } from '@librechat/data-schemas';
 import type { NotebookItem, NotebookInput } from 'librechat-data-provider';
+import type { Request, Response, RequestHandler } from 'express';
+import type { INotebook } from '@librechat/data-schemas';
+import type { Model, FilterQuery } from 'mongoose';
 import type { DailyLogModels } from './daily';
 import { DailyLogError, generateDailyLog, verifyDailyLogRecord } from './daily';
 
@@ -48,18 +52,19 @@ const dailyErrorStatuses = new Map<string, number>([
   ['DAILY_LOG_WRITE_FAILED', 500],
 ]);
 
-export const serializeNotebook = (row: INotebook): NotebookItem => ({
-  id: row.id,
-  revision: row.__v,
-  kind: row.kind,
-  title: row.title,
-  content: row.content,
-  source: row.source,
-  archived: row.archived,
-  ...(row.categoryPath !== undefined ? { categoryPath: [...row.categoryPath] } : {}),
-  createdAt: row.createdAt.toISOString(),
-  updatedAt: row.updatedAt.toISOString(),
-});
+export const serializeNotebook = (row: INotebook): NotebookItem =>
+  notebookItemResponseSchema.parse({
+    id: row.id,
+    revision: row.__v,
+    kind: row.kind,
+    title: row.title,
+    content: row.content,
+    source: { kind: row.source.kind, reference: row.source.reference },
+    archived: row.archived,
+    ...(row.categoryPath !== undefined ? { categoryPath: [...row.categoryPath] } : {}),
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  });
 export function notebookModel(): Model<INotebook> {
   return createModels(mongoose).Notebook;
 }
@@ -179,13 +184,16 @@ export function createNotebookHandlers(
         .sort({ _id: -1 })
         .limit(51)
         .exec();
-      res.json({
-        items: rows.slice(0, 50).map((row) => {
-          if (row.kind === 'daily_log') verifyDailyLogRecord(row);
-          return serializeNotebook(row);
-        }),
-        nextCursor: rows.length > 50 ? rows[49]._id.toString() : undefined,
+      const items = rows.slice(0, 50).map((row) => {
+        if (row.kind === 'daily_log') verifyDailyLogRecord(row);
+        return serializeNotebook(row);
       });
+      res.json(
+        notebookPageSchema.parse({
+          items,
+          ...(rows.length > 50 ? { nextCursor: rows[49]._id.toString() } : {}),
+        }),
+      );
     } catch (error) {
       logger.error('[notebook] read failed', error);
       res
@@ -213,7 +221,7 @@ export function createNotebookHandlers(
           { $sort: { _id: 1 } },
         ])
         .exec();
-      res.json({ paths: paths.map((entry) => entry._id) });
+      res.json(notebookCategoriesSchema.parse({ paths: paths.map((entry) => entry._id) }));
     } catch (error) {
       logger.error('[notebook] categories read failed', error);
       res.status(500).json({ error: 'NOTE_READ_FAILED' });
@@ -343,7 +351,8 @@ export function createNotebookHandlers(
         { ownerId: user, ...input.data },
         { Notebook: model, Message: sourceModels.Message, Conversation: sourceModels.Conversation },
       );
-      res.status(result.status === 'created' ? 201 : 200).json(result);
+      const response = notebookDailyResultSchema.parse(result);
+      res.status(response.status === 'created' ? 201 : 200).json(response);
     } catch (error) {
       const status =
         error instanceof DailyLogError ? dailyErrorStatuses.get(error.code) : undefined;

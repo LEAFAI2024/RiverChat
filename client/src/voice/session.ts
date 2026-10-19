@@ -14,6 +14,36 @@ export type SessionPorts = {
   disposeMedia: () => Promise<void>;
 };
 
+function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number, code: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(code)), timeoutMs);
+  });
+  return Promise.race([Promise.resolve().then(operation), timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+function createSerializedCleanup(operation: () => Promise<void>, timeoutMs: number, code: string) {
+  let inFlight: Promise<void> | undefined;
+  return () => {
+    if (!inFlight) {
+      const pending = Promise.resolve().then(operation);
+      inFlight = pending;
+      void pending.then(
+        () => {
+          if (inFlight === pending) inFlight = undefined;
+        },
+        () => {
+          if (inFlight === pending) inFlight = undefined;
+        },
+      );
+    }
+    const pending = inFlight;
+    return withTimeout(() => pending, timeoutMs, code);
+  };
+}
+
 /** One explicit foreground session. connect must register the SDK before connecting the Room. */
 export function createVoiceSession(
   context: VoiceContext,
@@ -27,35 +57,58 @@ export function createVoiceSession(
   let starting: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   let serverClosing: Promise<void> | undefined;
+  let serverClosed = false;
   let mediaReleased = false;
   const abort = new AbortController();
+  const waitForStarting = (operation: Promise<void>) =>
+    withTimeout(
+      () =>
+        operation.then(
+          () => undefined,
+          () => undefined,
+        ),
+      readyTimeoutMs,
+      'VOICE_START_SETTLE_TIMEOUT',
+    );
+  const stopNative = createSerializedCleanup(
+    () => ports.stopNative(),
+    readyTimeoutMs,
+    'VOICE_NATIVE_CLEANUP_TIMEOUT',
+  );
+  const disposeMedia = createSerializedCleanup(
+    () => ports.disposeMedia(),
+    readyTimeoutMs,
+    'VOICE_MEDIA_CLEANUP_TIMEOUT',
+  );
   const closeServerOnce = () => {
     const sessionId = admission?.sessionId;
-    if (!sessionId) return Promise.resolve();
-    serverClosing ??= Promise.resolve()
-      .then(() => ports.close(sessionId))
-      .catch((error: unknown) => {
-        serverClosing = undefined;
-        throw error;
-      });
-    return serverClosing;
+    if (!sessionId || serverClosed) return Promise.resolve();
+    if (!serverClosing) {
+      const operation = Promise.resolve().then(() => ports.close(sessionId));
+      const tracked = operation.then(
+        () => {
+          serverClosed = true;
+          if (serverClosing === tracked) serverClosing = undefined;
+        },
+        (error: unknown) => {
+          if (serverClosing === tracked) serverClosing = undefined;
+          throw error;
+        },
+      );
+      serverClosing = tracked;
+    }
+    return withTimeout(() => serverClosing!, readyTimeoutMs, 'VOICE_SERVER_CLEANUP_TIMEOUT');
   };
   const binding = createVoiceBinding(context, async () => {
     mediaReleased = false;
-    const [native] = await Promise.allSettled([Promise.resolve().then(ports.stopNative)]);
-    const [media] = await Promise.allSettled([Promise.resolve().then(ports.disposeMedia)]);
+    const [native] = await Promise.allSettled([stopNative()]);
+    const [media] = await Promise.allSettled([disposeMedia()]);
     // A late create/join/connect must settle before final cleanup and server close.
-    if (starting)
-      await starting.then(
-        () => undefined,
-        () => undefined,
-      );
-    const final = await Promise.allSettled([
-      Promise.resolve().then(ports.disposeMedia),
-      closeServerOnce(),
-    ]);
+    const pendingStart = starting;
+    const startup = pendingStart ? await Promise.allSettled([waitForStarting(pendingStart)]) : [];
+    const final = await Promise.allSettled([disposeMedia(), closeServerOnce()]);
     mediaReleased = media.status === 'fulfilled' && final[0].status === 'fulfilled';
-    const failures = [native, media, ...final].flatMap((result) =>
+    const failures = [native, media, ...startup, ...final].flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [],
     );
     if (failures.length) {
@@ -83,6 +136,10 @@ export function createVoiceSession(
     state = 'starting';
     starting = (async () => {
       admission = await ports.create(binding.context, abort.signal);
+      if (state !== 'starting') {
+        await closeServerOnce();
+        throw new Error('VOICE_SESSION_ENDED');
+      }
       assertStarting();
       if (
         !admission.sessionId ||
@@ -123,11 +180,17 @@ export function createVoiceSession(
     })();
     // Cleanup is outside starting to avoid awaiting our own unresolved promise.
     return starting.catch(async (error: Error) => {
+      const cancelled = error.message === 'VOICE_SESSION_ENDED';
       if (!closing) {
-        await close();
+        try {
+          await close();
+        } catch (cleanupError) {
+          state = 'failed';
+          throw new AggregateError([error, cleanupError], 'VOICE_START_CLEANUP_FAILED');
+        }
         // Keep explicit cancellation distinguishable from an unexpected
         // admission/join/connect failure after automatic cleanup completes.
-        state = 'failed';
+        if (!cancelled) state = 'failed';
       }
       throw error;
     });

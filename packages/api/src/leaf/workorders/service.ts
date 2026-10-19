@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
+import { workOrderAssignRequestSchema, workOrderSourceValueSchema } from 'librechat-data-provider';
 import type {
   WorkOrderDetailResponse,
   WorkOrderMutationResponse,
@@ -13,19 +14,18 @@ import type {
   WorkOrderSourceValue,
   WorkOrderAssignee,
 } from 'librechat-data-provider';
-import type { LeafLoginBridge } from '../login/bridge';
-import type { LeafFoundation } from '../foundation/service';
-import type { AuthContext } from '../foundation/types';
 import type { LeafRemoteClient, RemoteInput } from '../mcp/tools';
+import type { LeafFoundation } from '../foundation/service';
+import type { LeafLoginBridge } from '../login/bridge';
+import type { AuthContext } from '../foundation/types';
 import {
   authorizeWorkOrderSubmit,
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from './permissions';
+import { validateLosslessJsonNumbers } from '../work/payload';
 import { FoundationError } from '../foundation/types';
 import { remoteDefinitions } from '../mcp/tools';
-import { validateLosslessJsonNumbers } from '../work/payload';
-import { workOrderAssignRequestSchema, workOrderSourceValueSchema } from 'librechat-data-provider';
 
 export const workOrderIdSchema: z.ZodEffects<z.ZodString, string, string> = z
   .string()
@@ -72,13 +72,13 @@ const filtersSchema = z
   .object({
     status: text.optional(),
     priority: text.optional(),
-    cursor: z.string().nullable().optional(),
+    cursor: z.string().min(1).max(4096).nullable().optional(),
   })
   .strict();
 const resultSchema = z.object({
   sourceTool: z.string(),
   groupId: z.string(),
-  sourceReadAt: z.string().datetime(),
+  observedAt: z.string().datetime(),
   result: z.object({
     isError: z.boolean().optional(),
     content: z.array(z.object({ type: z.literal('text'), text: z.string() })).min(1),
@@ -227,6 +227,9 @@ const sourceOrder = z.object({
   status: text,
   priority: text,
   created_by_name: text,
+  entry_date: text.optional(),
+  date: z.string().nullable().optional(),
+  due_date: z.string().nullable().optional(),
 });
 const sourceFullOrder = sourceOrder.extend({
   content: z.string().nullable(),
@@ -247,6 +250,9 @@ function toRecord(source: z.infer<typeof sourceOrder>, groupId: string): WorkOrd
     status: source.status,
     priority: source.priority,
     createdBy: source.created_by_name,
+    ...(source.entry_date !== undefined ? { entryDate: source.entry_date } : {}),
+    ...(source.date !== undefined ? { date: source.date } : {}),
+    ...(source.due_date !== undefined ? { dueDate: source.due_date } : {}),
   };
 }
 
@@ -331,7 +337,7 @@ export function parseWorkOrderMutation(
   messages: string[],
   expectedId?: number,
 ): WorkOrderMutationResponse {
-  const sourceMessage = messages.join('\n');
+  const sourceMessage = 'Work Order change was confirmed by the source.';
   const success = z
     .object({
       success: z.literal(true),
@@ -347,14 +353,20 @@ export function parseWorkOrderMutation(
     if (messages.length !== 1) throw new Error('multiple results');
     evidence = success.parse(JSON.parse(messages[0]));
   } catch {
-    throw new WorkOrderError('WORK_ORDER_WRITE_OUTCOME_UNKNOWN', sourceMessage);
+    throw new WorkOrderError(
+      'WORK_ORDER_WRITE_OUTCOME_UNKNOWN',
+      'The source response could not be verified.',
+    );
   }
   if (
     expectedId !== undefined &&
     evidence.id_work_order !== undefined &&
     evidence.id_work_order !== expectedId
   )
-    throw new WorkOrderError('WORK_ORDER_WRITE_OUTCOME_UNKNOWN', sourceMessage);
+    throw new WorkOrderError(
+      'WORK_ORDER_WRITE_OUTCOME_UNKNOWN',
+      'The source response could not be verified.',
+    );
   return {
     submitted: true,
     sourceMessage,
@@ -399,7 +411,7 @@ export class WorkOrderService {
     );
     return {
       groupId,
-      sourceReadAt: categories.sourceReadAt,
+      sourceReadAt: categories.observedAt,
       categories: parseWorkOrderCategories(
         categories.result.content.map((part) => part.text),
         groupId,
@@ -420,7 +432,7 @@ export class WorkOrderService {
     );
     return {
       groupId,
-      sourceReadAt: users.sourceReadAt,
+      sourceReadAt: users.observedAt,
       users: parseWorkOrderUsers(users.result.content.map((part) => part.text)),
       completeness: 'source_limited',
       limit: 200,
@@ -447,7 +459,7 @@ export class WorkOrderService {
     return {
       groupId,
       workOrderId: Number(workOrderId),
-      sourceReadAt: result.sourceReadAt,
+      sourceReadAt: result.observedAt,
       assignees: parseWorkOrderAssignees(
         result.result.content.map((part) => part.text),
         groupId,
@@ -481,9 +493,15 @@ export class WorkOrderService {
     if (!this.remote) throw new FoundationError('WORK_ORDER_SOURCE_UNAVAILABLE');
     const definition = remoteDefinitions.find((item) => item.remote === tool && !item.wiki);
     if (!definition) throw new FoundationError('MCP_TOOL_NOT_ALLOWED');
-    const input = definition.schema.safeParse({ groupId, arguments: args });
+    const toolArguments = { ...args };
+    if (toolArguments.id_group !== undefined) {
+      if (String(toolArguments.id_group) !== groupId)
+        throw new FoundationError('GROUP_NOT_AUTHORIZED');
+      delete toolArguments.id_group;
+    }
+    const input = definition.schema.safeParse({ groupId, arguments: toolArguments });
     if (!input.success) throw new FoundationError('WORK_ORDER_INVALID_INPUT');
-    return this.remote.call(definition.name, { groupId, arguments: args }, owner);
+    return this.remote.call(definition.name, { groupId, arguments: toolArguments }, owner);
   }
 
   async list(
@@ -503,10 +521,12 @@ export class WorkOrderService {
       result.result.content.map((part) => part.text),
       groupId,
     );
+    if (page.hasMore && page.nextCursor === parsed.data.cursor)
+      throw new FoundationError('WORK_ORDER_SOURCE_INVALID');
     return {
       groupId,
       orders: page.orders,
-      sourceReadAt: result.sourceReadAt,
+      sourceReadAt: result.observedAt,
       completeness: 'source_limited',
       limit: 5000,
       returnedCount: page.orders.length,

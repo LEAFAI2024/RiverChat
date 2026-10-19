@@ -1,10 +1,184 @@
 import {
+  EModelEndpoint,
   MAX_SUBAGENTS,
   setMaxSubagents,
   MAX_SUBAGENT_GRAPH_NODES,
   MAX_GRAPH_SUBAGENT_MEMBERS,
+  Providers,
 } from 'librechat-data-provider';
-import { agentCreateSchema, agentUpdateSchema, agentSubagentsSchema } from './validation';
+import type { Agent } from 'librechat-data-provider';
+import type { Request, Response } from 'express';
+import {
+  agentCreateSchema,
+  agentUpdateSchema,
+  agentSubagentsSchema,
+  validateAgentModel,
+} from './validation';
+
+const validGroupId = '507f1f77bcf86cd799439011';
+const validPromptId = '507f191e810c19729de860ea';
+
+describe('agent Git identity validation', () => {
+  const base = { provider: 'openAI', model: 'gpt-4o-mini', tools: [] };
+
+  it('accepts and trims a valid commit identity', () => {
+    expect(
+      agentCreateSchema.parse({
+        ...base,
+        git_identity: { name: '  Coding Agent  ', email: '  agent@example.com  ' },
+      }).git_identity,
+    ).toEqual({ name: 'Coding Agent', email: 'agent@example.com' });
+  });
+
+  it('accepts a GitHub App bot noreply address for commit attribution', () => {
+    const git_identity = {
+      name: 'Lia',
+      email: '328778573+lia-by-librechat[bot]@users.noreply.github.com',
+    };
+    expect(agentCreateSchema.parse({ ...base, git_identity }).git_identity).toEqual(git_identity);
+  });
+
+  it.each([
+    { name: '', email: 'agent@example.com' },
+    { name: 'Coding Agent\nInjected', email: 'agent@example.com' },
+    { name: 'Coding Agent', email: 'not-an-email' },
+    { name: 'Coding Agent', email: 'lia-by-librechat[bot]@users.noreply.github.com' },
+    { name: 'Coding Agent', email: '328778573+lia-by-librechat[bot]@example.com' },
+  ])('rejects an unsafe or incomplete identity: %j', (git_identity) => {
+    expect(agentCreateSchema.safeParse({ ...base, git_identity }).success).toBe(false);
+  });
+
+  it('accepts null only when updating to clear a configured identity', () => {
+    expect(agentCreateSchema.safeParse({ ...base, git_identity: null }).success).toBe(false);
+    expect(agentUpdateSchema.parse({ git_identity: null })).toEqual({ git_identity: null });
+  });
+});
+
+describe('agent instructions-prompt link validation', () => {
+  const base = { provider: 'openAI', model: 'gpt-4o-mini', tools: [] };
+
+  it('accepts a production selection on create and update', () => {
+    const instructionsPrompt = {
+      source: 'native' as const,
+      groupId: validGroupId,
+      selection: { type: 'production' as const },
+    };
+    expect(agentCreateSchema.parse({ ...base, instructionsPrompt }).instructionsPrompt).toEqual(
+      instructionsPrompt,
+    );
+    expect(agentUpdateSchema.parse({ instructionsPrompt }).instructionsPrompt).toEqual(
+      instructionsPrompt,
+    );
+  });
+
+  it('accepts an exact selection with a valid promptId', () => {
+    const instructionsPrompt = {
+      source: 'native' as const,
+      groupId: validGroupId,
+      selection: { type: 'exact' as const, promptId: validPromptId },
+    };
+    expect(agentCreateSchema.parse({ ...base, instructionsPrompt }).instructionsPrompt).toEqual(
+      instructionsPrompt,
+    );
+  });
+
+  it('accepts null on create and update to keep or remove the link', () => {
+    expect(
+      agentCreateSchema.parse({ ...base, instructionsPrompt: null }).instructionsPrompt,
+    ).toBeNull();
+    expect(agentUpdateSchema.parse({ instructionsPrompt: null }).instructionsPrompt).toBeNull();
+  });
+
+  it('rejects a malformed groupId', () => {
+    expect(
+      agentCreateSchema.safeParse({
+        ...base,
+        instructionsPrompt: {
+          source: 'native',
+          groupId: 'not-an-object-id',
+          selection: { type: 'production' },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects a malformed promptId on an exact selection', () => {
+    expect(
+      agentCreateSchema.safeParse({
+        ...base,
+        instructionsPrompt: {
+          source: 'native',
+          groupId: validGroupId,
+          selection: { type: 'exact', promptId: 'not-an-object-id' },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects an unknown source', () => {
+    expect(
+      agentCreateSchema.safeParse({
+        ...base,
+        instructionsPrompt: {
+          source: 'langfuse',
+          groupId: validGroupId,
+          selection: { type: 'production' },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects an unknown selection type', () => {
+    expect(
+      agentCreateSchema.safeParse({
+        ...base,
+        instructionsPrompt: {
+          source: 'native',
+          groupId: validGroupId,
+          selection: { type: 'staging' },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('rejects extra keys on the link and on the selection', () => {
+    expect(
+      agentCreateSchema.safeParse({
+        ...base,
+        instructionsPrompt: {
+          source: 'native',
+          groupId: validGroupId,
+          selection: { type: 'production' },
+          extra: true,
+        },
+      }).success,
+    ).toBe(false);
+    expect(
+      agentCreateSchema.safeParse({
+        ...base,
+        instructionsPrompt: {
+          source: 'native',
+          groupId: validGroupId,
+          selection: { type: 'production', extra: true },
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('keeps the field on both create and update schemas instead of stripping it', () => {
+    const instructionsPrompt = {
+      source: 'native' as const,
+      groupId: validGroupId,
+      selection: { type: 'production' as const },
+    };
+    expect(agentCreateSchema.parse({ ...base, instructionsPrompt })).toMatchObject({
+      instructionsPrompt,
+    });
+    expect(agentUpdateSchema.parse({ instructionsPrompt })).toMatchObject({
+      instructionsPrompt,
+    });
+  });
+});
 
 describe('agentSubagentsSchema', () => {
   const graph = {
@@ -226,6 +400,17 @@ describe('agentCreateSchema with subagents', () => {
     expect(result.success).toBe(true);
   });
 
+  it.each([true, false])('preserves the explicit file sharing choice %s', (shareFiles) => {
+    const result = agentCreateSchema.parse({
+      ...base,
+      subagents: { enabled: true, shareFiles },
+    });
+    expect(result.subagents?.shareFiles).toBe(shareFiles);
+    expect(agentUpdateSchema.parse({ subagents: { shareFiles } }).subagents?.shareFiles).toBe(
+      shareFiles,
+    );
+  });
+
   it('accepts the current-agent placeholder in a graph subagent', () => {
     const result = agentCreateSchema.safeParse({
       ...base,
@@ -293,6 +478,27 @@ describe('agentCreateSchema with subagents', () => {
 });
 
 describe('stateful code environments', () => {
+  it('rejects a machine list above the wire safety ceiling before any persistence', () => {
+    expect(
+      agentUpdateSchema.safeParse({
+        code_environment_ids: Array.from({ length: 129 }, (_, i) => `machine-${i}`),
+      }).success,
+    ).toBe(false);
+  });
+  it.each([{ value: ['machine-a', 'machine-b'] }, { value: [] }])(
+    'accepts an explicit machine allowlist of $value',
+    ({ value }) => {
+      expect(agentUpdateSchema.parse({ code_environment_ids: value })).toEqual({
+        code_environment_ids: value,
+      });
+    },
+  );
+  it.each([{ value: true }, { value: ['bad/path'] }, { value: [1] }])(
+    'rejects malformed machine allowlists',
+    ({ value }) => {
+      expect(agentUpdateSchema.safeParse({ code_environment_ids: value }).success).toBe(false);
+    },
+  );
   it.each(['user', 'agent-user', 'conversation'])('accepts %s', (environment) => {
     const result = agentCreateSchema.safeParse({
       provider: 'openAI',
@@ -341,5 +547,58 @@ describe('agentUpdateSchema with subagents', () => {
     expect(result.tool_resources).toEqual({
       execute_code: { file_ids: ['kept'] },
     });
+  });
+});
+
+describe('validateAgentModel', () => {
+  const request = {} as Request<unknown, unknown, unknown>;
+  const response = {} as Response;
+  const logViolation = jest.fn().mockResolvedValue(undefined);
+
+  beforeEach(() => {
+    logViolation.mockClear();
+  });
+
+  it('uses the Google catalog for a Vertex AI agent', async () => {
+    const result = await validateAgentModel({
+      req: request,
+      res: response,
+      agent: { provider: Providers.VERTEXAI, model: 'gemini-3.7-flash' } as Agent,
+      modelsConfig: { [EModelEndpoint.google]: ['gemini-3.7-flash'] },
+      logViolation,
+    });
+
+    expect(result).toEqual({ isValid: true });
+    expect(logViolation).not.toHaveBeenCalled();
+  });
+
+  it('uses an exact Vertex AI catalog when configured', async () => {
+    const result = await validateAgentModel({
+      req: request,
+      res: response,
+      agent: { provider: Providers.VERTEXAI, model: 'custom-vertex-model' } as Agent,
+      modelsConfig: {
+        [EModelEndpoint.google]: ['gemini-3.7-flash'],
+        [Providers.VERTEXAI]: ['custom-vertex-model'],
+      },
+      logViolation,
+    });
+
+    expect(result).toEqual({ isValid: true });
+    expect(logViolation).not.toHaveBeenCalled();
+  });
+
+  it('rejects a model absent from the shared Google catalog', async () => {
+    const result = await validateAgentModel({
+      req: request,
+      res: response,
+      agent: { provider: Providers.VERTEXAI, model: 'gemini-not-available' } as Agent,
+      modelsConfig: { [EModelEndpoint.google]: ['gemini-3.7-flash'] },
+      logViolation,
+    });
+
+    expect(result.isValid).toBe(false);
+    expect(result.error?.message).toContain('illegal_model_request');
+    expect(logViolation).toHaveBeenCalledTimes(1);
   });
 });

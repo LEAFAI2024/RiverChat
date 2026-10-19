@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom';
 import { Button, Input, Label, Textarea } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { TodoItem } from 'librechat-data-provider';
-import { useTodos } from '~/data-provider/Todos';
-import { useAuthContext } from '~/hooks/AuthContext';
-import useHasAccess from '~/hooks/Roles/useHasAccess';
-import useLocalize from '~/hooks/useLocalize';
-import { formatDisplayDateTime } from '~/utils/date';
-import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import SchedulePanel from '~/components/SidePanel/Schedules/SchedulePanel';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { formatDisplayDateTime } from '~/utils/date';
+import { getResponseStatus } from '~/utils/errors';
+import { useTodos } from '~/data-provider/Todos';
+import useLocalize from '~/hooks/useLocalize';
 
 function localDate(value: string): string {
   const date = new Date(value);
@@ -43,6 +44,7 @@ function TodoWorkspace({ userId }: { userId?: string }) {
   const [view, setView] = useState<'once' | 'recurring'>('once');
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   const busy = create.isLoading || update.isLoading;
+  const revisionConflict = getResponseStatus(update.error) === 409;
   const canSave = editing ? canUpdate : canCreate;
   const open = (item?: TodoItem) => {
     if (item ? !canUpdate : !canCreate) return;
@@ -61,13 +63,13 @@ function TodoWorkspace({ userId }: { userId?: string }) {
       : item.status !== 'completed' && item.status !== 'cancelled',
   );
   return (
-    <main className="h-full overflow-y-auto bg-surface-primary p-4 text-text-primary sm:p-6">
+    <main className="bg-surface-primary text-text-primary h-full overflow-y-auto p-4 sm:p-6">
       <div className="mx-auto max-w-4xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <OpenSidebar className="md:hidden" testId="todo-open-sidebar-button" />
           <div>
             <h1 className="text-2xl font-semibold">{localize('com_ui_todo_title')}</h1>
-            <p className="mt-1 text-sm text-text-secondary">{localize('com_ui_todo_scope')}</p>
+            <p className="text-text-secondary mt-1 text-sm">{localize('com_ui_todo_scope')}</p>
           </div>
           {view === 'once' && (
             <Button onClick={() => open()} disabled={!canCreate || busy || formOpen}>
@@ -95,17 +97,17 @@ function TodoWorkspace({ userId }: { userId?: string }) {
         </nav>
         {view === 'recurring' ? (
           <section className="space-y-4">
-            <p className="text-sm text-text-secondary">{localize('com_ui_todo_recurring_scope')}</p>
+            <p className="text-text-secondary text-sm">{localize('com_ui_todo_recurring_scope')}</p>
             <SchedulePanel />
           </section>
         ) : (
           <>
             {formOpen && (
               <form
-                className="space-y-4 border-b border-border-light pb-6"
+                className="border-border-light space-y-4 border-b pb-6"
                 onSubmit={async (event) => {
                   event.preventDefault();
-                  if (!canSave || busy) return;
+                  if (!canSave || busy || (editing != null && revisionConflict)) return;
                   const fields = new FormData(event.currentTarget);
                   const selectedTime = fields.get('time');
                   const date = new Date(typeof selectedTime === 'string' ? selectedTime : '');
@@ -170,7 +172,10 @@ function TodoWorkspace({ userId }: { userId?: string }) {
                 </div>
                 {invalidTime && <p role="alert">{localize('com_ui_todo_invalid_time')}</p>}
                 <div className="flex gap-2">
-                  <Button type="submit" disabled={!canSave || busy}>
+                  <Button
+                    type="submit"
+                    disabled={!canSave || busy || (editing != null && revisionConflict)}
+                  >
                     {localize(busy ? 'com_ui_saving' : 'com_ui_save')}
                   </Button>
                   <Button
@@ -192,7 +197,11 @@ function TodoWorkspace({ userId }: { userId?: string }) {
             )}
             {busy && <p role="status">{localize('com_ui_saving')}</p>}
             {(create.isError || update.isError) && (
-              <p role="alert">{localize('com_ui_todo_save_error')}</p>
+              <p role="alert">
+                {localize(
+                  revisionConflict ? 'com_ui_todo_revision_conflict' : 'com_ui_todo_save_error',
+                )}
+              </p>
             )}
             <nav aria-label={localize('com_ui_todo_filter')} className="flex gap-2">
               <Button
@@ -220,19 +229,19 @@ function TodoWorkspace({ userId }: { userId?: string }) {
               </div>
             )}
             {query.isSuccess && shown.length === 0 && !query.hasNextPage && (
-              <p className="py-8 text-text-secondary">{localize('com_ui_todo_empty')}</p>
+              <p className="text-text-secondary py-8">{localize('com_ui_todo_empty')}</p>
             )}
-            <ul className="divide-y divide-border-light">
+            <ul className="divide-border-light divide-y">
               {shown.map((item) => (
                 <li key={item.id} className="space-y-2 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <h2 className="break-words font-semibold">{item.title}</h2>
-                      <p className="whitespace-pre-wrap break-words text-sm text-text-secondary">
+                      <p className="text-text-secondary whitespace-pre-wrap break-words text-sm">
                         {item.purpose}
                       </p>
                     </div>
-                    <span className="text-sm text-text-secondary">
+                    <span className="text-text-secondary text-sm">
                       {localize(`com_ui_todo_status_${item.status}`)}
                     </span>
                   </div>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
 import { Plus, ArrowLeft } from 'lucide-react';
+import { Link, Navigate, useParams } from 'react-router-dom';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   Button,
   Input,
@@ -20,9 +21,8 @@ import {
   Checkbox,
 } from '@librechat/client';
 import type { WorkOrderRecord } from 'librechat-data-provider';
-import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { WorkOrderFormValues, WorkOrderFilters } from './catalog';
+import type { TranslationKeys } from '~/hooks/useLocalize';
 import {
   useWorkOrderList,
   useWorkOrderDetail,
@@ -32,22 +32,22 @@ import {
   useWorkOrderAssignees,
   useWorkOrderAssign,
 } from '~/data-provider/Leaf/workorders';
-import { useLeafLifecycle } from '~/data-provider/Leaf';
-import { currentContext } from '~/data-provider/Leaf/context';
-import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
-import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
-import { useAuthContext } from '~/hooks/AuthContext';
-import useHasAccess from '~/hooks/Roles/useHasAccess';
-import useLocalize from '~/hooks/useLocalize';
-import { sortLeafGroups } from '../groupSort';
-import TaskLinks from './TaskLinks';
-import WorkDate from '../WorkDate';
 import {
   filterWorkOrders,
   initialWorkOrderValues,
   buildWorkOrderInput,
   workOrderWriteOutcomeUnknown,
 } from './catalog';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
+import { currentContext } from '~/data-provider/Leaf/context';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import { useLeafLifecycle } from '~/data-provider/Leaf';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { useAuthContext } from '~/hooks/AuthContext';
+import useLocalize from '~/hooks/useLocalize';
+import { sortLeafGroups } from '../groupSort';
+import TaskLinks from './TaskLinks';
+import WorkDate from '../WorkDate';
 
 function NamedChoice({
   label,
@@ -181,7 +181,7 @@ function AssigneePanel({
         />
         {options.data && !options.isError && (
           <>
-            <p className="text-sm text-text-secondary">{localize('com_ui_wo_assignee_scope')}</p>
+            <p className="text-text-secondary text-sm">{localize('com_ui_wo_assignee_scope')}</p>
             <div className="max-h-64 overflow-y-auto">
               <Table>
                 <TableHeader>
@@ -194,7 +194,7 @@ function AssigneePanel({
                 <TableBody>
                   {filtered.map((user) => (
                     <TableRow key={user.id}>
-                      <TableCell className="py-2">
+                      <TableCell size="compact">
                         <Checkbox
                           aria-label={`${user.name} (${user.id})`}
                           checked={selected.includes(user.id)}
@@ -209,8 +209,8 @@ function AssigneePanel({
                           }}
                         />
                       </TableCell>
-                      <TableCell className="py-2">{user.id}</TableCell>
-                      <TableCell className="py-2">{user.name}</TableCell>
+                      <TableCell size="compact">{user.id}</TableCell>
+                      <TableCell size="compact">{user.name}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -342,6 +342,10 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
     permissionType: PermissionTypes.LEAF_WORK_ORDERS,
     permission: Permissions.CREATE,
   });
+  const canUpdate = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: Permissions.UPDATE,
+  });
   const result = useWorkOrderList(accountId, groupId);
   const [filters, setFilters] = useState<WorkOrderFilters>({
     query: '',
@@ -412,7 +416,7 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
         </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p role="status" className="text-sm text-text-secondary">
+        <p role="status" className="text-text-secondary text-sm">
           {result.data &&
             !result.isError &&
             localize('com_ui_wo_count', { count: result.data.orders.length, shown: rows.length })}
@@ -443,7 +447,7 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
             role="group"
             aria-label={localize('com_ui_wo_title')}
             tabIndex={0}
-            className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-border-heavy"
+            className="focus-visible:outline-border-heavy overflow-x-auto focus-visible:outline focus-visible:outline-2"
           >
             <Table>
               <TableHeader>
@@ -462,8 +466,8 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
               <TableBody>
                 {visible.map((order) => (
                   <TableRow key={order.id}>
-                    <TableCell className="py-3">{order.id}</TableCell>
-                    <TableCell className="py-3">
+                    <TableCell>{order.id}</TableCell>
+                    <TableCell>
                       <Link
                         className="font-medium underline underline-offset-4"
                         to={`/work-orders/${encodeURIComponent(groupId)}/${order.id}`}
@@ -471,26 +475,28 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
                         {order.title}
                       </Link>
                     </TableCell>
-                    <TableCell className="py-3">
+                    <TableCell>
                       {canReadTasks && (
                         <TaskLinks accountId={accountId} groupId={groupId} workOrderId={order.id} />
                       )}
                     </TableCell>
-                    <TableCell className="py-3">{order.createdBy}</TableCell>
-                    <TableCell className="py-3">
+                    <TableCell>{order.createdBy}</TableCell>
+                    <TableCell>
                       <WorkDate value={order.date} />
                     </TableCell>
-                    <TableCell className="py-3">
+                    <TableCell>
                       <WorkDate value={order.dueDate} />
                     </TableCell>
-                    <TableCell className="py-3">{order.status}</TableCell>
-                    <TableCell className="py-3">{order.priority}</TableCell>
-                    <TableCell className="py-3">
-                      <Button variant="outline" size="sm" asChild>
-                        <Link to={`/work-orders/${encodeURIComponent(groupId)}/${order.id}`}>
-                          {localize('com_ui_edit')}
-                        </Link>
-                      </Button>
+                    <TableCell>{order.status}</TableCell>
+                    <TableCell>{order.priority}</TableCell>
+                    <TableCell>
+                      {canUpdate && (
+                        <Button variant="outline" size="sm" asChild>
+                          <Link to={`/work-orders/${encodeURIComponent(groupId)}/${order.id}`}>
+                            {localize('com_ui_edit')}
+                          </Link>
+                        </Button>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -515,7 +521,7 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
               {localize('com_ui_next')}
             </Button>
           </div>
-          <details className="text-sm text-text-secondary">
+          <details className="text-text-secondary text-sm">
             <summary>{localize('com_ui_wo_source')}</summary>
             <p>{localize('com_ui_wo_source_scope')}</p>
           </details>
@@ -576,18 +582,28 @@ export function WorkOrderForm({
           if (!canWrite) return;
           if (submit.isLoading || assignPending || inFlight.current || unknown || created) return;
           try {
-            const payload = buildWorkOrderInput(values, changed, !order);
+            const submission = order
+              ? {
+                  operation: 'update' as const,
+                  input: buildWorkOrderInput(values, changed, false),
+                }
+              : {
+                  operation: 'create' as const,
+                  input: buildWorkOrderInput(values, changed, true),
+                };
             if (
-              !order &&
-              payload.id_category !== undefined &&
+              submission.operation === 'create' &&
+              submission.input.id_category !== undefined &&
               (!category ||
-                (payload.sub_id_category !== undefined &&
-                  !category.subcategories.some((sub) => sub.id === payload.sub_id_category)))
+                (submission.input.sub_id_category !== undefined &&
+                  !category.subcategories.some(
+                    (sub) => sub.id === submission.input.sub_id_category,
+                  )))
             )
               throw new Error('WORK_ORDER_CATEGORY_INVALID');
             setValidation(false);
             inFlight.current = true;
-            submit.mutate(payload, {
+            submit.mutate(submission, {
               onSuccess: (result) => {
                 inFlight.current = false;
                 setSavedId(order?.id ?? result.workOrderId);
@@ -610,7 +626,7 @@ export function WorkOrderForm({
           className="space-y-5"
         >
           {order && (
-            <p className="text-sm text-text-secondary">
+            <p className="text-text-secondary text-sm">
               {localize('com_ui_wo_requested')}: {order.createdBy} · {localize('com_ui_wo_id')}:{' '}
               {order.id}
             </p>
@@ -700,7 +716,7 @@ export function WorkOrderForm({
                     : values.id_category
                 }
               />
-              <p className="text-sm text-text-secondary">
+              <p className="text-text-secondary text-sm">
                 {localize('com_ui_wo_category_readonly')}
               </p>
             </div>
@@ -776,9 +792,9 @@ export function WorkOrderForm({
             </div>
           )}
           {order && (
-            <p className="text-sm text-text-secondary">{localize('com_ui_wo_missing_details')}</p>
+            <p className="text-text-secondary text-sm">{localize('com_ui_wo_missing_details')}</p>
           )}
-          <details className="text-sm text-text-secondary">
+          <details className="text-text-secondary text-sm">
             <summary>{localize('com_ui_wo_supported')}</summary>
             <p>{localize('com_ui_wo_unsupported')}</p>
           </details>
@@ -903,7 +919,7 @@ function AccountOrders({ accountId }: { accountId: string }) {
   if (context.isError) contextLabel = 'com_ui_leaf_context_failed';
   if (context.locked) contextLabel = 'com_ui_leaf_session_locked';
   return (
-    <main className="h-full min-w-0 flex-1 overflow-y-auto bg-surface-primary px-4 py-5 text-text-primary sm:px-6">
+    <main className="bg-surface-primary text-text-primary h-full min-w-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
       <div className="mx-auto w-full max-w-7xl space-y-5">
         <header className="flex items-center gap-3">
           <OpenSidebar className="md:hidden" testId="work-orders-open-sidebar-button" />

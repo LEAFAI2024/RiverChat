@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, Dialog, DialogContent, DialogTitle } from '@librechat/client';
 import { FileText, Play } from 'lucide-react';
+import { Button, Dialog, DialogContent, DialogTitle } from '@librechat/client';
 import type { WhatsAppMedia } from 'librechat-data-provider';
 import { useWhatsAppMedia } from '~/data-provider/Leaf/whatsappMedia';
 import useLocalize from '~/hooks/useLocalize';
@@ -39,7 +39,7 @@ export default function Media(props: MediaProps) {
     return (
       <div ref={host} className="min-h-5 min-w-0">
         {unsupported && (
-          <p role="alert" className="text-xs text-text-secondary">
+          <p role="alert" className="text-text-secondary text-xs">
             {localize('com_ui_whatsapp_media_preview_unsupported')}
           </p>
         )}
@@ -59,15 +59,15 @@ export default function Media(props: MediaProps) {
       </div>
     );
   return (
-    <div className="min-w-0 space-y-2 rounded-theme-control border border-border-light p-2">
+    <div className="border-border-light min-w-0 space-y-2 rounded-theme-control border p-2">
       <div className="flex min-w-0 items-start gap-2">
-        <FileText aria-hidden="true" className="size-5 shrink-0 text-text-secondary" />
+        <FileText aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
         <div className="min-w-0">
-          <p className="break-all text-sm font-medium text-text-primary">
+          <p className="text-text-primary break-all text-sm font-medium">
             {props.document.filename ?? localize('com_ui_whatsapp_media_document')}
           </p>
           {props.document.mimeType && (
-            <p className="break-all text-xs text-text-secondary">{props.document.mimeType}</p>
+            <p className="text-text-secondary break-all text-xs">{props.document.mimeType}</p>
           )}
         </div>
       </div>
@@ -142,7 +142,7 @@ function Audio({ userId, accountId, chatId, messageId, transcriptionEnabled = fa
   else if (error?.message === 'WHATSAPP_MEDIA_RECEIVER_RUNNING')
     feedback = localize('com_ui_whatsapp_media_receiver_busy');
   return (
-    <div className="min-w-0 space-y-1 text-xs text-text-secondary">
+    <div className="text-text-secondary min-w-0 space-y-1 text-xs">
       {(pending || failed) && <p role={pending ? 'status' : 'alert'}>{feedback}</p>}
       <div className="flex min-w-0 flex-wrap items-start gap-1">
         {ready ? (
@@ -277,7 +277,7 @@ function Attachment({
   else if (playbackFailed) feedback = localize('com_ui_whatsapp_media_playback_failed');
   if (!ready || playbackFailed) {
     return (
-      <div className="space-y-1 text-xs text-text-secondary">
+      <div className="text-text-secondary space-y-1 text-xs">
         {(!missing || pending || media.download.error || playbackFailed) && (
           <p role={error || playbackFailed ? 'alert' : 'status'}>{feedback}</p>
         )}
@@ -322,7 +322,8 @@ function Attachment({
       <>
         <Button
           variant="ghost"
-          className={`block h-auto max-w-full p-0 ${compact ? 'w-full' : ''}`}
+          size="bare"
+          className={`block max-w-full ${compact ? 'w-full' : ''}`}
           aria-label={localize('com_ui_whatsapp_media_open_image')}
           onClick={onOpen ?? (() => setImageOpen(true))}
         >

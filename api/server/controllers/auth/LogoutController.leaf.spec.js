@@ -1,10 +1,18 @@
 jest.mock('~/server/services/AuthService', () => ({ logoutUser: jest.fn() }));
+jest.mock('~/server/services/RefreshTokenBridge', () => ({
+  deleteAllRefreshTokenBridges: jest.fn(),
+}));
+jest.mock('~/server/services/OpenIDRefreshRecovery', () => ({
+  revokeOpenIDRefreshTokenChain: jest.fn(),
+}));
 jest.mock('~/strategies', () => ({ getOpenIdConfig: jest.fn() }));
 const mockPgClient = { query: jest.fn(), release: jest.fn() };
 const mockPgPool = { connect: jest.fn(), end: jest.fn() };
 jest.mock('pg', () => ({ Pool: jest.fn().mockImplementation(() => mockPgPool) }));
 jest.mock('@librechat/api', () => ({
   isEnabled: (value) => value === 'true',
+  math: (_value, fallback) => fallback,
+  clearSessionHintCookie: (res) => res.clearCookie('session_hint'),
   clearCloudFrontCookies: jest.fn(),
 }));
 
@@ -13,7 +21,7 @@ const { logoutController } = require('./LogoutController');
 
 describe('native logout with explicit LEAF revocation failure', () => {
   it('still clears native cookies and reports cloud revocation as failed', async () => {
-    logoutUser.mockResolvedValue({ status: 200, message: 'Logged out' });
+    logoutUser.mockResolvedValue({ status: 200, message: 'Logout successful' });
     const req = { headers: {}, user: { id: 'native-test-id', provider: 'leaf' } };
     const res = {
       locals: {
@@ -30,7 +38,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
     expect(res.status).toHaveBeenCalledWith(503);
     expect(res.json).toHaveBeenCalledWith({
-      message: 'Logged out',
+      message: 'Logout successful',
       success: false,
       error_code: 'LEAF_DATABASE_POOL_FAILED',
       native_logout_completed: true,
@@ -58,7 +66,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
         ? { rows: [{ leaf_user_id: '61' }] }
         : { rows: [] },
     );
-    logoutUser.mockResolvedValue({ status: 200, message: 'Logged out' });
+    logoutUser.mockResolvedValue({ status: 200, message: 'Logout successful' });
     const req = {
       headers: { cookie: `leaf_bridge=${sessionId}` },
       secure: true,
@@ -96,7 +104,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
         'leaf_bridge',
         expect.objectContaining({ httpOnly: true, secure: true, sameSite: 'strict', path: '/' }),
       );
-      expect(res.send).toHaveBeenCalledWith({ message: 'Logged out' });
+      expect(res.send).toHaveBeenCalledWith({ message: 'Logout successful' });
     } finally {
       for (const [key, value] of Object.entries(originalEnv)) {
         if (value === undefined) delete process.env[key];
@@ -129,7 +137,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
     mockPgClient.release.mockImplementation(() => {
       throw new Error('client cleanup failed');
     });
-    logoutUser.mockResolvedValue({ status: 200, message: 'Logged out' });
+    logoutUser.mockResolvedValue({ status: 200, message: 'Logout successful' });
     const req = {
       headers: { cookie: `leaf_bridge=${sessionId}` },
       user: { id: 'native-test-id', provider: 'leaf' },
@@ -148,7 +156,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
       expect(mockPgClient.query).toHaveBeenLastCalledWith('COMMIT');
       expect(mockPgClient.release).toHaveBeenCalledTimes(1);
       expect(mockPgPool.end).toHaveBeenCalledTimes(1);
-      expect(res.send).toHaveBeenCalledWith({ message: 'Logged out' });
+      expect(res.send).toHaveBeenCalledWith({ message: 'Logout successful' });
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).not.toHaveBeenCalledWith(
         expect.objectContaining({ error_code: 'LEAF_SESSION_REVOCATION_FAILED' }),
@@ -175,7 +183,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
     process.env.LEAF_LOGIN_ENABLED = 'false';
     delete process.env.LEAF_DATABASE_URL;
     delete process.env.LEAF_TENANT_ID;
-    logoutUser.mockResolvedValue({ status: 200, message: 'Logged out' });
+    logoutUser.mockResolvedValue({ status: 200, message: 'Logout successful' });
     const req = {
       headers: { cookie: `leaf_bridge=${sessionId}` },
       user: { id: 'native-test-id', provider: 'leaf' },
@@ -192,13 +200,13 @@ describe('native logout with explicit LEAF revocation failure', () => {
       await logoutController(req, res);
 
       expect(logoutUser).toHaveBeenCalledWith(req, undefined);
-      expect(res.clearCookie).toHaveBeenCalledWith(
+      expect(res.clearCookie).not.toHaveBeenCalledWith(
         'leaf_bridge',
         expect.objectContaining({ path: '/' }),
       );
       expect(res.status).toHaveBeenCalledWith(503);
       expect(res.json).toHaveBeenCalledWith({
-        message: 'Logged out',
+        message: 'Logout successful',
         success: false,
         error_code: 'LEAF_SESSION_REVOCATION_UNAVAILABLE',
         native_logout_completed: true,
@@ -224,7 +232,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
     process.env.LEAF_TENANT_ID = 'tenant-test';
     mockPgPool.connect.mockRejectedValue(new Error('database unavailable'));
     mockPgPool.end.mockResolvedValue(undefined);
-    logoutUser.mockResolvedValue({ status: 200, message: 'Logged out' });
+    logoutUser.mockResolvedValue({ status: 200, message: 'Logout successful' });
     const req = {
       headers: { cookie: `leaf_bridge=${sessionId}` },
       user: { id: 'native-test-id', provider: 'leaf' },
@@ -243,13 +251,13 @@ describe('native logout with explicit LEAF revocation failure', () => {
       expect(mockPgPool.connect).toHaveBeenCalledTimes(1);
       expect(mockPgPool.end).toHaveBeenCalledTimes(1);
       expect(mockPgClient.query).not.toHaveBeenCalled();
-      expect(res.clearCookie).toHaveBeenCalledWith(
+      expect(res.clearCookie).not.toHaveBeenCalledWith(
         'leaf_bridge',
         expect.objectContaining({ path: '/' }),
       );
       expect(res.status).toHaveBeenCalledWith(503);
       expect(res.json).toHaveBeenCalledWith({
-        message: 'Logged out',
+        message: 'Logout successful',
         success: false,
         error_code: 'LEAF_SESSION_REVOCATION_FAILED',
         native_logout_completed: true,
@@ -270,7 +278,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
   it('reports successful bridge revocation when later pairing cleanup fails', async () => {
     const previous = process.env.LEAF_LOGIN_ENABLED;
     process.env.LEAF_LOGIN_ENABLED = 'true';
-    logoutUser.mockResolvedValue({ status: 200, message: 'Logged out' });
+    logoutUser.mockResolvedValue({ status: 200, message: 'Logout successful' });
     const req = { headers: {}, user: { id: 'native-test-id', provider: 'leaf' } };
     const res = {
       locals: {
@@ -289,7 +297,7 @@ describe('native logout with explicit LEAF revocation failure', () => {
 
       expect(res.status).toHaveBeenCalledWith(503);
       expect(res.json).toHaveBeenCalledWith({
-        message: 'Logged out',
+        message: 'Logout successful',
         success: false,
         error_code: 'LEAF_LOGOUT_FAILED',
         native_logout_completed: true,

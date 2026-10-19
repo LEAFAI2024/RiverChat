@@ -2,6 +2,8 @@
 
 狀態：準備草稿，未安裝、未接入 RiverChat runtime。內部包版本 `2026-09-29.2`；工作契約另修訂至 `2026-09-29.3`。這些是內部文件版本，不是 LEAF 發布版本。
 
+**時點界線：**本包內容與 `tasks.json`／`sync.json` 描述的是 2026-09-29 的研究及設計狀態，不是目前服務狀態。2026-10-17 原碼另已加入條件式 LEAF Group 工作庫同步（Task/Subtask/Work Order），見 [`packages/api/src/leaf/work/README.md`](../../packages/api/src/leaf/work/README.md)；這不代表任何 Group 已完成部署同步，也不等於本包的 Wiki／角色上下文同步、個人 profile 或 Agent context injection 已接通。
+
 ## 分工
 
 PMS 負責工作流程分析與正式 Tasks／Subtasks／Work Orders；RiverChat 配合使用者的職掌與 Mindset，把可見工作整理為「我的待辦／我要追蹤／我要決定」，提供優先順序建議、提醒與跟進。不重新跑一遍 SOP 分析。
@@ -43,6 +45,6 @@ flowchart TD
 
 ## 接線狀態
 
-正式遠端 MCP 2026-09-29 更新後，已唯讀核對 Group 764 的 7 筆任務與回傳的 16 筆子任務，詳見 [實測紀錄](mcp-task-verification-20260929.md)。完整 Task 欄位、指派與 RUI 已回傳；群組清單／完整分頁契約、工單完整讀取、PostgreSQL 工作保存、同步 worker 及 Agent 注入仍待驗證／實作。不能把單筆完整欄位當成完整群組同步。
+在 2026-09-29 的研究快照中，遠端 MCP 只唯讀核對 Group 764 的 7 筆任務與回傳的 16 筆子任務，詳見 [實測紀錄](mcp-task-verification-20260929.md)。該快照不足以證明完整 Group 同步。其後的 RiverChat 原碼已加入獨立的 PostgreSQL 系統工作庫、Group 分頁擷取及 completeness ledger；是否啟用、特定 Group 是否完成仍須查部署設定與該 Group 的同步紀錄。本上下文包自己的 Wiki 來源同步、角色資料注入與 profile 綁定仍未接入。
 
 本目錄沒有 SKILL.md／自動套用註冊，未修改既有 skill/project-manager，也未啟動服務或排程。

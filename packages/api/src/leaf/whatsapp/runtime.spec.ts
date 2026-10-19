@@ -1,12 +1,24 @@
+import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
-import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import type {
+  WhatsAppCompanyLineDataScope,
+  WhatsAppCompanyLineDataStore,
+} from '../whatsapp-company-lines/line-data';
+import type { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import type { WhatsAppBinding } from './types';
+import type { WhatsAppStore } from './store';
 import {
   authorizeWhatsAppBackground,
   authorizeWhatsAppCompanyLineBackground,
+  captureWhatsAppRuntimeSource,
   createWhatsAppRuntime,
 } from './runtime';
+import { captureWhatsAppSource } from './capture';
+
+jest.mock('./capture', () => ({ captureWhatsAppSource: jest.fn() }));
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
 
@@ -122,6 +134,158 @@ describe('company phone receiving authorization', () => {
       authorizeWhatsAppCompanyLineBackground(client, binding, initialPairing),
     ).rejects.toMatchObject({ code: 'WHATSAPP_COMPANY_LINE_UNVERIFIED' });
     expect(initialPairing).not.toHaveBeenCalled();
+  });
+});
+
+describe('background source routing', () => {
+  const binding: WhatsAppBinding = {
+    tenantId: 'background-tenant',
+    riverUserId: 'personal-owner',
+    accountId: 'provider-account-uuid',
+    label: 'WhatsApp',
+    storePath: 'C:\\synthetic\\wacli',
+    timeZone: 'Asia/Taipei',
+  };
+  const scope: WhatsAppCompanyLineDataScope = {
+    tenantId: binding.tenantId,
+    lineId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    identityGeneration: 1,
+    providerAccountReference: binding.accountId,
+  };
+
+  function setup(
+    companyAccount: boolean,
+    activeScope: WhatsAppCompanyLineDataScope | null = scope,
+  ) {
+    const client = { query: jest.fn(), release: jest.fn() } as unknown as PoolClient;
+    const pool = { connect: jest.fn(async () => client) } as unknown as Pool;
+    const companyLineStore = {
+      isCompanyProviderAccountReference: jest.fn(async () => companyAccount),
+      resolveActiveProviderAccount: jest.fn(async () => activeScope),
+    } as unknown as WhatsAppCompanyLineStore;
+    const companyDataStore = {
+      beginSourceScan: jest.fn(),
+      capture: jest.fn(),
+      finishSourceScan: jest.fn(),
+    } as unknown as WhatsAppCompanyLineDataStore;
+    const store = {} as WhatsAppStore;
+    const authorize = jest.fn(async () => undefined);
+    const assertPersonalSourceWritable = jest.fn(async () => undefined);
+    const captureSource = jest.mocked(captureWhatsAppSource);
+    captureSource.mockReset();
+    captureSource.mockResolvedValue({
+      captured: 0,
+      reconciled: 0,
+      sourceCursor: 0,
+      source: 'local_wacli_store',
+    });
+
+    return {
+      client,
+      pool,
+      companyLineStore,
+      companyDataStore,
+      store,
+      authorize,
+      assertPersonalSourceWritable,
+      captureSource,
+      run: () =>
+        captureWhatsAppRuntimeSource({
+          pool,
+          store,
+          companyLineStore,
+          companyDataStore,
+          binding,
+          authorize,
+          assertPersonalSourceWritable,
+        }),
+    };
+  }
+
+  test('captures a personal account in the existing WhatsApp store', async () => {
+    const state = setup(false);
+
+    await state.run();
+
+    expect(state.authorize).toHaveBeenCalledWith(state.client);
+    expect(state.client.release).toHaveBeenCalledTimes(1);
+    expect(state.assertPersonalSourceWritable).not.toHaveBeenCalled();
+    expect(state.captureSource).toHaveBeenCalledTimes(1);
+    const captureOptions = state.captureSource.mock.calls[0]?.[0];
+    if (!captureOptions) throw new Error('PERSONAL_CAPTURE_OPTIONS_MISSING');
+    expect(captureOptions).toMatchObject({
+      pool: state.pool,
+      store: state.store,
+      binding,
+      sourceScopeKey: JSON.stringify([binding.tenantId, binding.riverUserId, binding.accountId]),
+      skipUnchanged: true,
+    });
+    expect(captureOptions).not.toHaveProperty('captureBatch');
+    expect(state.companyDataStore.beginSourceScan).not.toHaveBeenCalled();
+    await captureOptions.authorize(state.client);
+    expect(state.assertPersonalSourceWritable).toHaveBeenCalledWith(binding, state.client);
+  });
+
+  test('keeps verified company accounts on the identity-generation store', async () => {
+    const state = setup(true);
+
+    await state.run();
+
+    expect(state.companyLineStore.resolveActiveProviderAccount).toHaveBeenCalledWith(
+      binding.tenantId,
+      binding.accountId,
+    );
+    expect(state.captureSource).toHaveBeenCalledTimes(1);
+    const captureOptions = state.captureSource.mock.calls[0]?.[0];
+    expect(captureOptions).toMatchObject({
+      pool: state.pool,
+      binding,
+      sourceScopeKey: JSON.stringify([scope.tenantId, scope.lineId, scope.identityGeneration]),
+      skipUnchanged: true,
+    });
+    expect(captureOptions).not.toHaveProperty('store');
+    expect(captureOptions?.captureBatch).toEqual(expect.any(Function));
+    expect(captureOptions?.beginCaptureScan).toEqual(expect.any(Function));
+    expect(captureOptions?.finishCaptureScan).toEqual(expect.any(Function));
+    expect(state.assertPersonalSourceWritable).not.toHaveBeenCalled();
+  });
+
+  test('stops personal capture if the account becomes company-managed', async () => {
+    const state = setup(false);
+    jest
+      .mocked(state.companyLineStore.isCompanyProviderAccountReference)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    await state.run();
+
+    const captureOptions = state.captureSource.mock.calls[0]?.[0];
+    if (!captureOptions) throw new Error('PERSONAL_CAPTURE_OPTIONS_MISSING');
+    await expect(captureOptions.authorize(state.client)).rejects.toMatchObject({
+      code: 'WHATSAPP_COMPANY_LINE_UNVERIFIED',
+    });
+    expect(state.assertPersonalSourceWritable).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when a company mapping has no active verified identity', async () => {
+    const state = setup(true, null);
+
+    await expect(state.run()).rejects.toMatchObject({
+      code: 'WHATSAPP_COMPANY_LINE_UNVERIFIED',
+    });
+    expect(state.captureSource).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when account classification cannot be read', async () => {
+    const state = setup(false);
+    const failure = new Error('classification unavailable');
+    jest
+      .mocked(state.companyLineStore.isCompanyProviderAccountReference)
+      .mockRejectedValueOnce(failure);
+
+    await expect(state.run()).rejects.toBe(failure);
+    expect(state.captureSource).not.toHaveBeenCalled();
+    expect(state.client.release).toHaveBeenCalledTimes(1);
   });
 });
 

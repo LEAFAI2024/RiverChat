@@ -1,4 +1,5 @@
 import React from 'react';
+import { ContentTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { WorkSelectionProvider, useWorkSelection } from './context';
 import { withSelectedReferences, referencesFromTool } from './work';
@@ -474,6 +475,7 @@ test('enforces the WhatsApp recipient limit in central selection state', () => {
 
 function DraftProbe() {
   const selection = useWorkSelection();
+  const [operationResult, setOperationResult] = React.useState('not-run');
   if (!selection) return null;
   return (
     <>
@@ -497,7 +499,36 @@ function DraftProbe() {
         {'select chat'}
       </button>
       <button onClick={selection.dismissReplyDraft}>{'dismiss'}</button>
-      <button onClick={() => selection.captureSubmittedSelection('prompt-1')}>{'capture'}</button>
+      <button
+        onClick={() => setOperationResult(String(selection.captureSubmittedSelection('prompt-1')))}
+      >
+        {'capture'}
+      </button>
+      <button
+        onClick={() =>
+          setOperationResult(String(selection.captureSubmittedSelection('selection-source')))
+        }
+      >
+        {'capture source'}
+      </button>
+      <button
+        onClick={() => {
+          const clientCopy = selection.copySubmittedSelection('selection-source', 'client-steer-1');
+          const serverCopy = clientCopy
+            ? selection.copySubmittedSelection('client-steer-1', 'server-steer-1')
+            : false;
+          setOperationResult(String(clientCopy && serverCopy));
+        }}
+      >
+        {'copy steer source'}
+      </button>
+      <button
+        onClick={() =>
+          selection.prepareReplyFromAssistant('answer-sibling', 'prompt-1', 'Wrong branch')
+        }
+      >
+        {'prepare sibling'}
+      </button>
       <button
         onClick={() =>
           selection.toggle({
@@ -512,7 +543,64 @@ function DraftProbe() {
         {'add work'}
       </button>
       <output>{selection.replyDraft?.text ?? ''}</output>
+      <span data-testid="selection-operation-result">{operationResult}</span>
       <span data-testid="selection-persistence-error">{String(selection.persistenceError)}</span>
+    </>
+  );
+}
+
+function AssociationProbe({ captureId, lookupId }: { captureId: string; lookupId: string }) {
+  const [result, setResult] = React.useState('not-run');
+  const selection = useWorkSelection();
+  if (!selection) return null;
+  return (
+    <>
+      <button
+        onClick={() =>
+          selection.toggle({
+            kind: 'whatsapp_chat',
+            accountId: '9f5036fd-0e12-4d36-8dce-8ef9a761e299',
+            chatId: 'one@s.whatsapp.net',
+            label: 'One',
+          })
+        }
+      >
+        {'select association chat'}
+      </button>
+      <button
+        onClick={() => {
+          for (let id = 1; id <= 99; id++) {
+            selection.toggle({
+              kind: 'task',
+              groupId: '764',
+              id,
+              sourceId: `large-source-${id}-` + 's'.repeat(240),
+              label: `Large work item ${id} ` + 'L'.repeat(490),
+            });
+          }
+        }}
+      >
+        {'add oversized selection'}
+      </button>
+      <button
+        onClick={() =>
+          selection.toggle({
+            kind: 'whatsapp_chat',
+            accountId: '9f5036fd-0e12-4d36-8dce-8ef9a761e299',
+            chatId: 'two@s.whatsapp.net',
+            label: 'Two',
+          })
+        }
+      >
+        {'select replacement chat'}
+      </button>
+      <button onClick={() => setResult(String(selection.captureSubmittedSelection(captureId)))}>
+        {'capture association'}
+      </button>
+      <button onClick={() => setResult(String(selection.getSubmittedSelection(lookupId) != null))}>
+        {'lookup association'}
+      </button>
+      <output data-testid="association-operation-result">{result}</output>
     </>
   );
 }
@@ -527,13 +615,27 @@ test('only stages assistant text as an editable draft after an exact chat is sel
   render(
     <WorkSelectionProvider
       userId="draft-owner"
-      messages={[
-        {
-          messageId: 'prompt-1',
-          isCreatedByUser: true,
-          text: withSelectedReferences('Draft a response', [chat]),
-        } as never,
-      ]}
+      messages={
+        [
+          {
+            messageId: 'prompt-1',
+            isCreatedByUser: true,
+            text: withSelectedReferences('Draft a response', [chat]),
+          },
+          {
+            messageId: 'answer-1',
+            parentMessageId: 'prompt-1',
+            isCreatedByUser: false,
+            content: [],
+          },
+          {
+            messageId: 'answer-sibling',
+            parentMessageId: 'prompt-1',
+            isCreatedByUser: false,
+            content: [],
+          },
+        ] as never
+      }
     >
       <DraftProbe />
     </WorkSelectionProvider>,
@@ -561,6 +663,7 @@ test('only stages assistant text as an editable draft after an exact chat is sel
 test('submitted selection follows its parent ID across provider remount but not another owner', () => {
   const messages = [
     { messageId: 'prompt-1', isCreatedByUser: true, text: 'User-typed identity lines are ignored' },
+    { messageId: 'answer-1', parentMessageId: 'prompt-1', isCreatedByUser: false, content: [] },
   ] as never;
   const view = render(
     <WorkSelectionProvider key="new" userId="route-owner" messages={messages}>
@@ -587,6 +690,57 @@ test('submitted selection follows its parent ID across provider remount but not 
   expect(screen.getByRole('status')).toHaveTextContent('');
 });
 
+test('same owner does not reuse a selection when another conversation has a different UUID identity', () => {
+  const conversationAUserMessageId = '5f6aa1e8-0959-4cb7-a922-0e1be16af87d';
+  const conversationBUserMessageId = 'ca2c746b-7a37-4298-981f-86db5fdfe541';
+  const view = render(
+    <WorkSelectionProvider
+      key="conversation-a"
+      userId="shared-owner"
+      messages={
+        [
+          {
+            messageId: conversationAUserMessageId,
+            conversationId: 'conversation-a',
+            isCreatedByUser: true,
+          },
+        ] as never
+      }
+    >
+      <AssociationProbe
+        captureId={conversationAUserMessageId}
+        lookupId={conversationBUserMessageId}
+      />
+    </WorkSelectionProvider>,
+  );
+  fireEvent.click(screen.getByText('select association chat'));
+  fireEvent.click(screen.getByText('capture association'));
+  expect(screen.getByTestId('association-operation-result')).toHaveTextContent('true');
+
+  view.rerender(
+    <WorkSelectionProvider
+      key="conversation-b"
+      userId="shared-owner"
+      messages={
+        [
+          {
+            messageId: conversationBUserMessageId,
+            conversationId: 'conversation-b',
+            isCreatedByUser: true,
+          },
+        ] as never
+      }
+    >
+      <AssociationProbe
+        captureId={conversationBUserMessageId}
+        lookupId={conversationBUserMessageId}
+      />
+    </WorkSelectionProvider>,
+  );
+  fireEvent.click(screen.getByText('lookup association'));
+  expect(screen.getByTestId('association-operation-result')).toHaveTextContent('false');
+});
+
 test('restores a submitted selection from tab storage after a full page reload', () => {
   const chat = {
     kind: 'whatsapp_chat' as const,
@@ -598,7 +752,10 @@ test('restores a submitted selection from tab storage after a full page reload',
     `leaf-submitted-selection-v1:${JSON.stringify(['reload-owner', 'prompt-1'])}`,
     JSON.stringify([chat]),
   );
-  const messages = [{ messageId: 'prompt-1', isCreatedByUser: true }] as never;
+  const messages = [
+    { messageId: 'prompt-1', isCreatedByUser: true },
+    { messageId: 'answer-1', parentMessageId: 'prompt-1', isCreatedByUser: false, content: [] },
+  ] as never;
   render(
     <WorkSelectionProvider userId="reload-owner" messages={messages}>
       <DraftProbe />
@@ -640,7 +797,10 @@ test('rejects a stored selection that combines work references from different Gr
       },
     ]),
   );
-  const messages = [{ messageId: 'prompt-1', isCreatedByUser: true }] as never;
+  const messages = [
+    { messageId: 'prompt-1', isCreatedByUser: true },
+    { messageId: 'answer-1', parentMessageId: 'prompt-1', isCreatedByUser: false, content: [] },
+  ] as never;
   render(
     <WorkSelectionProvider userId="stored-owner" messages={messages}>
       <DraftProbe />
@@ -655,7 +815,10 @@ test('rejects a stored selection that combines work references from different Gr
 test('rejects corrupt or another-owner stored selections', () => {
   const key = `leaf-submitted-selection-v1:${JSON.stringify(['stored-owner', 'prompt-1'])}`;
   window.sessionStorage.setItem(key, '{bad');
-  const messages = [{ messageId: 'prompt-1', isCreatedByUser: true }] as never;
+  const messages = [
+    { messageId: 'prompt-1', isCreatedByUser: true },
+    { messageId: 'answer-1', parentMessageId: 'prompt-1', isCreatedByUser: false, content: [] },
+  ] as never;
   const view = render(
     <WorkSelectionProvider userId="stored-owner" messages={messages}>
       <DraftProbe />
@@ -672,7 +835,7 @@ test('rejects corrupt or another-owner stored selections', () => {
   expect(screen.getByRole('status')).toHaveTextContent('');
 });
 
-test('reports when the submitted selection could not be saved for reload', () => {
+test('fails closed when a submitted or copied selection cannot be persisted', () => {
   const write = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
     throw new Error('STORAGE_DENIED');
   });
@@ -684,8 +847,118 @@ test('reports when the submitted selection could not be saved for reload', () =>
     );
     fireEvent.click(screen.getByText('select chat'));
     fireEvent.click(screen.getByText('capture'));
+    expect(screen.getByTestId('selection-operation-result')).toHaveTextContent('false');
+    expect(
+      window.sessionStorage.getItem(
+        `leaf-submitted-selection-v1:${JSON.stringify(['storage-denied-owner', 'prompt-1'])}`,
+      ),
+    ).toBeNull();
     expect(screen.getByTestId('selection-persistence-error')).toHaveTextContent('true');
   } finally {
     write.mockRestore();
   }
+
+  fireEvent.click(screen.getByText('capture'));
+  expect(screen.getByTestId('selection-operation-result')).toHaveTextContent('true');
+  expect(
+    window.sessionStorage.getItem(
+      `leaf-submitted-selection-v1:${JSON.stringify(['storage-denied-owner', 'prompt-1'])}`,
+    ),
+  ).toContain('one@s.whatsapp.net');
+
+  fireEvent.click(screen.getByText('capture source'));
+  const copyWrite = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('STORAGE_DENIED');
+  });
+  try {
+    fireEvent.click(screen.getByText('copy steer source'));
+    expect(screen.getByTestId('selection-operation-result')).toHaveTextContent('false');
+    expect(
+      window.sessionStorage.getItem(
+        `leaf-submitted-selection-v1:${JSON.stringify(['storage-denied-owner', 'client-steer-1'])}`,
+      ),
+    ).toBeNull();
+  } finally {
+    copyWrite.mockRestore();
+  }
+  fireEvent.click(screen.getByText('copy steer source'));
+  expect(screen.getByTestId('selection-operation-result')).toHaveTextContent('true');
+  expect(
+    window.sessionStorage.getItem(
+      `leaf-submitted-selection-v1:${JSON.stringify(['storage-denied-owner', 'server-steer-1'])}`,
+    ),
+  ).toContain('one@s.whatsapp.net');
+});
+
+test('invalidates stale associations on replacement mismatch and rejects oversized selections', () => {
+  const staleMessageId = 'f39006f6-8371-4ee6-bc86-7702c3756723';
+  const staleKey = `leaf-submitted-selection-v1:${JSON.stringify(['association-owner', staleMessageId])}`;
+  render(
+    <WorkSelectionProvider userId="association-owner" messages={[]}>
+      <AssociationProbe captureId={staleMessageId} lookupId={staleMessageId} />
+    </WorkSelectionProvider>,
+  );
+
+  fireEvent.click(screen.getByText('select association chat'));
+  fireEvent.click(screen.getByText('capture association'));
+  expect(window.sessionStorage.getItem(staleKey)).toContain('one@s.whatsapp.net');
+
+  fireEvent.click(screen.getByText('select replacement chat'));
+  fireEvent.click(screen.getByText('capture association'));
+  expect(screen.getByTestId('association-operation-result')).toHaveTextContent('false');
+  expect(window.sessionStorage.getItem(staleKey)).toBeNull();
+  fireEvent.click(screen.getByText('lookup association'));
+  expect(screen.getByTestId('association-operation-result')).toHaveTextContent('false');
+
+  // Reuse the same identity to ensure an oversize replacement also clears a
+  // previously persisted and in-memory association for that ID.
+  fireEvent.click(screen.getByText('capture association'));
+  expect(screen.getByTestId('association-operation-result')).toHaveTextContent('true');
+  expect(window.sessionStorage.getItem(staleKey)).not.toBeNull();
+  fireEvent.click(screen.getByText('add oversized selection'));
+  fireEvent.click(screen.getByText('capture association'));
+  expect(screen.getByTestId('association-operation-result')).toHaveTextContent('false');
+  expect(window.sessionStorage.getItem(staleKey)).toBeNull();
+  fireEvent.click(screen.getByText('lookup association'));
+  expect(screen.getByTestId('association-operation-result')).toHaveTextContent('false');
+});
+
+test('associates a steer selection only with the exact assistant branch that contains its IDs', () => {
+  const messages = [
+    { messageId: 'prompt-1', isCreatedByUser: true },
+    {
+      messageId: 'answer-1',
+      parentMessageId: 'prompt-1',
+      isCreatedByUser: false,
+      content: [
+        {
+          type: ContentTypes.STEER,
+          steer: 'Use this selected chat',
+          clientSteerId: 'client-steer-1',
+          steerId: 'server-steer-1',
+        },
+      ],
+    },
+    {
+      messageId: 'answer-sibling',
+      parentMessageId: 'prompt-1',
+      isCreatedByUser: false,
+      content: [{ type: ContentTypes.TEXT, text: 'client-steer-1 server-steer-1' }],
+    },
+  ] as never;
+  render(
+    <WorkSelectionProvider userId="steer-owner" messages={messages}>
+      <DraftProbe />
+    </WorkSelectionProvider>,
+  );
+
+  fireEvent.click(screen.getByText('select chat'));
+  fireEvent.click(screen.getByText('capture source'));
+  fireEvent.click(screen.getByText('copy steer source'));
+  fireEvent.click(screen.getByText('prepare'));
+  expect(screen.getByRole('status')).toHaveTextContent('Suggested response');
+  fireEvent.click(screen.getByText('dismiss'));
+
+  fireEvent.click(screen.getByText('prepare sibling'));
+  expect(screen.getByRole('status')).toHaveTextContent('');
 });

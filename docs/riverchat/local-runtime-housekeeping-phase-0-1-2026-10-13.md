@@ -1,6 +1,6 @@
 # RiverChat 本機服務 housekeeping 執行紀錄：第 0–2 階段
 
-> **歷史執行紀錄，不是目前操作手冊。** 本文按日期保存當時的檢查與
+> **歷史執行紀錄，不是目前操作手冊。** 開頭的狀態欄是 2026-10-13 快照，當時服務停止；下方 2026-10-15 附記記錄其後正式啟動與健康檢查，但也不是目前服務狀態。本文按日期保存當時的檢查與
 > 變更；較早的狀態、資源門檻及「進行中」描述不代表目前狀態。啟動、
 > 檢查及目前策略以 [`infrastructure/runtime/README.md`](../../infrastructure/runtime/README.md)
 > 和 `scripts/start-native-runtime.ps1` 為準。
@@ -223,14 +223,16 @@ SHA-256：`F4F462548BFC885783360589851D69890CE5929919B9CEC8C4E9CFE0CE05882C`
 
 本次只備份並移除根目錄的生成報告、更新本文件及做唯讀確認；沒有啟動／停止服務、連線 AWS、執行正式測試、執行 `git add`／`git status`，也沒有刪除快取或 socket。AWS 正式環境與測試部署仍需另行確認，不由本次本機清理代替。
 
-## 待辦與範圍界線
+## 待辦與範圍界線（2026-10-13 快照；不可直接視為目前待辦）
+
+以下待辦和排程是該次盤點留下的狀態。後續日期附記可能更新其中個別事項；其餘項目是否仍未完成，需依現行原始碼與另有日期的驗收證據確認，不沿用「進行中」字樣推定。
 
 1. 第 2 階段進行中：查明 `runtime-ownership` 唯讀檢查失敗原因並重跑；完整實際啟停驗證需等使用者明確要求啟動。Docker daemon 重啟驗證另排全機維護時段。
 2. 第 3 階段：取得乾淨語音輪次的端到端時間與容器資源基準。
 3. 第 4 階段：依量測結果逐項制定並套用記憶體上限；CPU 上限另行測試，不直接採用舊候選值。
 4. 請 Code Interpreter 負責窗口核對 `sandbox-runner` 的 `always` 策略與按需啟動方案。
 
-## 本週五階段排程（2026-10-13 至 2026-10-19）
+## 原訂五階段排程（2026-10-13 至 2026-10-19；已過期，不是目前工作排程）
 
 第 0、1 階段已於 10 月 13 日完成。以下按台灣時間日期安排，不假設未確認的窗口工時；啟動實機與負載量測須有人監看。
 
@@ -296,3 +298,7 @@ The user explicitly requested that the necessary local project services be start
 - The guarded startup performed the designated nonrecursive storage owner/permission initialization. The helper reports `recursive_changes:false`; in the API container it changes only the owner of `/app/logs`, and the owner plus mode `0700` of `/app/data/whatsapp-uploads`. It did not delete or rewrite database contents or volumes.
 - A preceding `-CheckOnly` attempt stopped at `STORAGE_POSIX_CHECK_REQUIRES_RUNNING_API` because that mode verifies permissions through an already-running API. The normal guarded startup then completed with `RUNTIME_READY`; this was not bypassed with direct Compose commands.
 - This makes the pinned local runtime available for integration work. Per `CLAUDE.md`, editing source files does not update these running immutable images; source changes still need the project's approved release/build process before they appear in this runtime. No tests or builds were run as part of startup.
+
+### 2026-10-18 update: authorized automatic startup
+
+After the historical checks above, the user approved enabling Docker Desktop and RiverChat login startup. The login task was configured to use the installed PowerShell 7 path. **Cold-boot behavior has not been verified**, so this records the configuration action only, not a guarantee that all services recover after a machine restart. This later setting supersedes the 2026-10-13 manual-only policy; the dated observations above remain historical. This documentation update did not start, stop, or restart services.

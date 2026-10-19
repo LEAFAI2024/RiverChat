@@ -1,17 +1,17 @@
 import { Room, RoomEvent, Track } from 'livekit-client';
 import { VoiceTextBridge } from '@leaf/voice-text-bridge';
-import type { Hooks } from '@leaf/voice-text-bridge';
 import type { RemoteParticipant, TextStreamReader } from 'livekit-client';
-import type { SessionPorts } from './session';
-import { createVoiceMedia } from './media';
-import { createVoiceAudioLevelChannel } from './audioLevel';
-import type { VoiceFailurePhase } from './diagnostics';
-import { voiceFailureDetails } from './diagnostics';
-import { subscribeVoiceTranscriptions } from './transcription';
+import type { Hooks } from '@leaf/voice-text-bridge';
 import type { VoiceCaptionPorts } from './transcription';
-import { persistVoiceEvent } from './journal';
-import { createVoiceRecording } from './recording';
+import type { VoiceFailurePhase } from './diagnostics';
+import type { SessionPorts } from './session';
+import { subscribeVoiceTranscriptions } from './transcription';
+import { createVoiceAudioLevelChannel } from './audioLevel';
 import { createVoicePcmBenchmark } from './benchmark';
+import { voiceFailureDetails } from './diagnostics';
+import { createVoiceRecording } from './recording';
+import { persistVoiceEvent } from './journal';
+import { createVoiceMedia } from './media';
 
 /** One owned Room per explicit foreground session; no work occurs at construction. */
 export function createVoiceRoom(
@@ -41,16 +41,19 @@ export function createVoiceRoom(
   let recordingDestination: MediaStreamAudioDestinationNode | undefined;
   let openingStream:
     { identity: string; reader: TextStreamReader; receive: () => void } | undefined;
+  let disposingMedia: Promise<void> | undefined;
   const participantConnected = (participant: RemoteParticipant) => {
+    if (closed) return;
     if (recordingFile) participantEvent('participant.connected', participant);
-    if (closed || connectionSignal?.aborted) return;
+    if (connectionSignal?.aborted) return;
     if (openingStream?.identity !== participant.identity) return;
     const opening = openingStream;
     openingStream = undefined;
     opening.receive();
   };
-  const participantDisconnected = (participant: RemoteParticipant) =>
-    participantEvent('participant.disconnected', participant);
+  const participantDisconnected = (participant: RemoteParticipant) => {
+    if (!closed && recordingFile) participantEvent('participant.disconnected', participant);
+  };
   const participantEvent = (event: string, participant: RemoteParticipant) => {
     console.info(
       '[NaturalVoice] Participant event',
@@ -75,6 +78,7 @@ export function createVoiceRoom(
     'error',
   ] as const;
   const playbackEvent = (event: Event) => {
+    if (closed) return;
     mark(`playback.${event.type}`);
     if (event.type === 'playing') {
       void benchmark?.resume();
@@ -100,6 +104,7 @@ export function createVoiceRoom(
     persistVoiceEvent(entry);
   };
   const report = (phase: VoiceFailurePhase, error: Error) => {
+    if (closed) return;
     if (phase === 'bridge')
       console.info(
         '[NaturalVoice] Bridge participant metadata',
@@ -133,46 +138,78 @@ export function createVoiceRoom(
       if (signal.aborted) aborted();
       operation.then(() => finish(), finish);
     });
-  const disposeMedia = async () => {
-    mark('room.dispose_start');
-    closed = true;
-    const unsubscribe = unsubscribeTranscriptions;
-    unsubscribeTranscriptions = undefined;
-    const opening = openingStream;
-    openingStream = undefined;
-    if (room && activeSpeakersHandler)
-      room.off(RoomEvent.ActiveSpeakersChanged, activeSpeakersHandler);
-    room?.off(RoomEvent.ParticipantConnected, participantConnected);
-    room?.off(RoomEvent.ParticipantDisconnected, participantDisconnected);
-    audioLevel?.dispose();
-    activeSpeakersHandler = undefined;
-    audioLevel = undefined;
-    const results = await Promise.allSettled([
-      Promise.resolve().then(() => unsubscribe?.()),
-      Promise.resolve().then(() => media?.dispose()),
-      Promise.resolve().then(() => bridge?.dispose()),
-      Promise.resolve().then(() => room?.disconnect(true)),
-      Promise.resolve().then(() => recording?.dispose()),
-      Promise.resolve().then(() => benchmark?.dispose()),
-      Promise.resolve().then(async () => {
-        if (!opening) return;
-        const reason = new DOMException('Voice room closed', 'AbortError');
+  const disposeMedia = () => {
+    if (disposingMedia) return disposingMedia;
+    const operation = (async () => {
+      mark('room.dispose_start');
+      closed = true;
+      const failures: unknown[] = [];
+      const attempt = (cleanup: () => void) => {
         try {
-          await opening.reader.readAll({ signal: AbortSignal.abort(reason) });
+          cleanup();
         } catch (error) {
-          if (error !== reason) throw error;
+          failures.push(error);
         }
-      }),
-    ]);
-    for (const event of playbackEvents) audio.removeEventListener(event, playbackEvent);
-    const failures = results.flatMap((result) =>
-      result.status === 'rejected' ? [result.reason] : [],
+      };
+      const unsubscribe = unsubscribeTranscriptions;
+      const opening = openingStream;
+      openingStream = undefined;
+      const speakersHandler = activeSpeakersHandler;
+      const activeRoom = room;
+      if (activeRoom && speakersHandler)
+        attempt(() => {
+          activeRoom.off(RoomEvent.ActiveSpeakersChanged, speakersHandler);
+          if (activeSpeakersHandler === speakersHandler) activeSpeakersHandler = undefined;
+        });
+      attempt(() => activeRoom?.off(RoomEvent.ParticipantConnected, participantConnected));
+      attempt(() => activeRoom?.off(RoomEvent.ParticipantDisconnected, participantDisconnected));
+      const level = audioLevel;
+      attempt(() => {
+        level?.dispose();
+        if (audioLevel === level) audioLevel = undefined;
+      });
+      const results = await Promise.allSettled([
+        Promise.resolve()
+          .then(() => unsubscribe?.())
+          .then(() => {
+            if (unsubscribeTranscriptions === unsubscribe) unsubscribeTranscriptions = undefined;
+          }),
+        Promise.resolve().then(() => media?.dispose()),
+        Promise.resolve().then(() => bridge?.dispose()),
+        Promise.resolve().then(() => activeRoom?.disconnect(true)),
+        Promise.resolve().then(() => recording?.dispose()),
+        Promise.resolve().then(() => benchmark?.dispose()),
+        Promise.resolve().then(async () => {
+          if (!opening) return;
+          const reason = new DOMException('Voice room closed', 'AbortError');
+          try {
+            await opening.reader.readAll({ signal: AbortSignal.abort(reason) });
+          } catch (error) {
+            if (error !== reason) throw error;
+          }
+        }),
+      ]);
+      for (const event of playbackEvents)
+        attempt(() => audio.removeEventListener(event, playbackEvent));
+      failures.push(
+        ...results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : [])),
+      );
+      if (failures.length) {
+        mark('room.dispose_failed', 'VOICE_ROOM_CLEANUP_FAILED');
+        throw new AggregateError(failures, 'VOICE_ROOM_CLEANUP_FAILED');
+      }
+      mark('room.dispose_complete');
+    })();
+    disposingMedia = operation;
+    void operation.then(
+      () => {
+        if (disposingMedia === operation) disposingMedia = undefined;
+      },
+      () => {
+        if (disposingMedia === operation) disposingMedia = undefined;
+      },
     );
-    if (failures.length) {
-      mark('room.dispose_failed', 'VOICE_ROOM_CLEANUP_FAILED');
-      throw new AggregateError(failures, 'VOICE_ROOM_CLEANUP_FAILED');
-    }
-    mark('room.dispose_complete');
+    return operation;
   };
   const ports: Pick<SessionPorts, 'connect' | 'ready' | 'startMicrophone' | 'disposeMedia'> = {
     async connect(grant, context, signal) {
@@ -194,6 +231,7 @@ export function createVoiceRoom(
       let localSpeaking = false;
       let agentSpeaking = false;
       activeSpeakersHandler = (speakers) => {
+        if (closed) return;
         const local = speakers.find((speaker) => speaker.sid === owned.localParticipant.sid);
         audioLevel?.report(local?.audioLevel ?? 0);
         const agent = owned.remoteParticipants.get(bridge?.getAgentIdentity() ?? '');
@@ -237,15 +275,22 @@ export function createVoiceRoom(
           return callback(reader, sender);
         });
       try {
-        bridge = new VoiceTextBridge(owned, grant.sessionId, context.conversationId, {
-          ...hooks,
-          onError: (error) => report('bridge', error),
-          onReady: () => {
-            mark('bridge.ready');
-            media?.refresh();
-            hooks.onReady();
+        bridge = new VoiceTextBridge(
+          owned,
+          grant.sessionId,
+          context.conversationId,
+          {
+            ...hooks,
+            onError: (error) => report('bridge', error),
+            onReady: () => {
+              if (closed) return;
+              mark('bridge.ready');
+              media?.refresh();
+              hooks.onReady();
+            },
           },
-        });
+          timeoutMs,
+        );
       } finally {
         owned.registerTextStreamHandler = registerTextStream;
       }

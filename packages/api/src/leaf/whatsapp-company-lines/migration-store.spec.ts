@@ -1,10 +1,10 @@
 import type { PostgresClient, PostgresPool, PostgresQueryResult } from './postgres';
-import { buildLegacyWhatsAppMigrationLedger } from './migration';
 import {
   assertLegacyWhatsAppSourceWritable,
   listLegacyWhatsAppMigrationLedgerSnapshots,
   persistLegacyWhatsAppMigrationLedgerSnapshot,
 } from './migration-store';
+import { buildLegacyWhatsAppMigrationLedger } from './migration';
 
 const sourceScope = {
   tenantId: 'tenant-a',
@@ -69,7 +69,7 @@ const [quarantined] = buildLegacyWhatsAppMigrationLedger([
       },
       { source: 'provider_contacts', reason: 'external_store_not_inventoried' },
     ],
-    inventoryCompleteness: 'complete',
+    inventoryCompleteness: 'incomplete',
   },
 ]);
 
@@ -436,7 +436,7 @@ describe('company-line migration ledger persistence', () => {
     });
   });
 
-  it('changes the snapshot digest when any persisted verified identity proof changes', async () => {
+  it('changes the snapshot digest when persisted identity or inventory evidence changes', async () => {
     if (eligible?.disposition !== 'eligible') {
       throw new Error('expected an eligible identity-evidence entry');
     }
@@ -470,7 +470,7 @@ describe('company-line migration ledger persistence', () => {
         },
       },
       {
-        ...eligible,
+        ...verifiedQuarantine!,
         inventoryGaps: [
           { source: 'provider_media', reason: 'external_store_not_inventoried' as const },
         ],

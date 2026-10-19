@@ -3,6 +3,11 @@
   "package_id": "leaf-hillcrest-role-context",
   "package_revision": "2026-09-29.2",
   "package_state": "preparation_draft_not_installed",
+  "evidence_as_of": "2026-09-29",
+  "current_code_status_as_of_2026-10-17": {
+    "separate_system_group_work_inventory": "implemented_in_source_not_verified_active_or_complete_for_any_group",
+    "this_package_wiki_role_context_sync_and_agent_injection": "not_connected"
+  },
   "group_id": 764,
   "group_name": "Hillcrest",
   "capture_date": "2026-09-29",

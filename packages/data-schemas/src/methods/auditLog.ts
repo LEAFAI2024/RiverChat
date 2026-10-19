@@ -14,7 +14,9 @@ import type {
   RecordAuditEntryOptions,
   VerifyAuditChainOptions,
 } from '~/types';
+import type { IndexBuildOptions } from '~/utils/retry';
 import { GENESIS_HASH, PLATFORM_CHAIN_KEY } from '~/schema/auditLog';
+import { createIndexesWithRetry } from '~/utils/retry';
 import { AUDIT_ACTION_CATEGORY } from '~/types/admin';
 import logger from '~/config/winston';
 
@@ -291,7 +293,18 @@ function buildFilter(chainKey: string, filters: AuditLogFilters): FilterQuery<IA
   return query;
 }
 
-export function createAuditLogMethods(mongoose: typeof import('mongoose')): AuditLogMethods {
+/** Longest wait on the request path for a peer's index build before an append fails open. */
+const AUDIT_INDEX_BUILD_DEADLINE_MS = 10_000;
+
+export interface AuditLogMethodOptions {
+  /** Overrides for the append index build; tests shorten its polling and deadline. */
+  indexBuild?: IndexBuildOptions;
+}
+
+export function createAuditLogMethods(
+  mongoose: typeof import('mongoose'),
+  options: AuditLogMethodOptions = {},
+): AuditLogMethods {
   function model(): Model<IAuditLog> {
     return mongoose.models.AuditLog as Model<IAuditLog>;
   }
@@ -302,18 +315,23 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
    * during the startup window before a background build finishes, two writers
    * could insert the same `seq` with no duplicate-key error and silently fork
    * the chain. Build the indexes once before the first append so serialization
-   * never depends on a background build. Memoized; reset on failure so a later
-   * write retries.
+   * never depends on a background build — letting Mongoose's own background
+   * build settle first, so the two never overlap on a single-build engine. The
+   * wait for a peer's build is bounded, because this runs on the request path:
+   * past the deadline the append fails open below instead of holding the
+   * request. Memoized; reset on failure so a later write retries.
    */
   let indexPromise: Promise<unknown> | null = null;
   let indexesReady = false;
   function ensureIndexes(): Promise<unknown> {
     if (!indexPromise) {
-      indexPromise = model()
-        .createIndexes()
-        .then((result) => {
+      indexPromise = createIndexesWithRetry(model(), {
+        peerBuildDeadlineMs: AUDIT_INDEX_BUILD_DEADLINE_MS,
+        ...options.indexBuild,
+      })
+        .then(() => {
           indexesReady = true;
-          return result;
+          return undefined;
         })
         .catch((err) => {
           indexPromise = null;
@@ -428,7 +446,9 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
           actorType: actor.type,
           targetType: target.type,
           targetId: target.id ?? null,
-          err,
+          /** Name and driver code only: the message can echo query text or connection details. */
+          errName: err instanceof Error ? err.name : typeof err,
+          errCode: (err as { code?: unknown } | null)?.code ?? null,
         });
         if (options?.failClosed) {
           throw err instanceof Error ? err : new Error('Failed to record audit entry');
@@ -660,6 +680,13 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
     const AuditLog = model();
     const chainKey = auditChainKey(tenantId);
 
+    /** Index creation must finish before opening a transaction. Besides avoiding
+     * DDL inside the transaction, the unique { chainKey, seq } index serializes
+     * concurrent appenders against the same chain tail. */
+    await ensureIndexes();
+    const session = await mongoose.startSession();
+    let purgeResult: PurgeAuditLogResult | undefined;
+
     /**
      * Translate the date intent into a contiguous `seq` boundary before deleting.
      * `createdAt` is app-generated, so under multi-instance clock skew a later
@@ -670,55 +697,112 @@ export function createAuditLogMethods(mongoose: typeof import('mongoose')): Audi
      * never deletes past a retained entry, so the remaining chain stays
      * contiguous even with skew (it may retain a few old rows, which is safe).
      */
-    const firstRetained = await AuditLog.findOne({ chainKey, createdAt: { $gte: options.before } })
-      .sort({ seq: 1 })
-      .select('seq')
-      .lean<{ seq: number }>();
+    try {
+      await session.withTransaction(async () => {
+        /** withTransaction may retry its callback; never reuse a result from an
+         * attempt that did not commit. */
+        purgeResult = undefined;
 
-    const deleteFilter: FilterQuery<IAuditLog> = firstRetained
-      ? { chainKey, seq: { $lt: firstRetained.seq } }
-      : { chainKey };
+        const firstRetained = await AuditLog.findOne({
+          chainKey,
+          createdAt: { $gte: options.before },
+        })
+          .sort({ seq: 1 })
+          .select('seq')
+          .session(session)
+          .lean<{ seq: number }>();
+        const tail = await AuditLog.findOne({ chainKey })
+          .sort({ seq: -1 })
+          .select('seq')
+          .session(session)
+          .lean<{ seq: number }>();
 
-    /**
-     * Retention purge is the one privileged path that removes audit rows. It
-     * intentionally uses the raw driver to bypass the append-only Mongoose hooks
-     * (the model blocks every delete). Tenant isolation is applied via `chainKey`.
-     */
-    // eslint-disable-next-line no-restricted-syntax -- privileged retention purge; append-only hooks block deleteMany, tenant scoped via chainKey
-    const result = await AuditLog.collection.deleteMany(deleteFilter);
-    const deletedCount = result.deletedCount ?? 0;
+        if (!tail) {
+          purgeResult = { deletedCount: 0 };
+          return;
+        }
 
-    logger.warn('[auditLog] retention purge executed', {
-      chainKey,
-      before: options.before.toISOString(),
-      deletedCount,
-    });
+        /**
+         * Translate date intent into a contiguous seq prefix. Always cap the
+         * delete at the tail observed in this transaction: an append racing the
+         * purge can never be swept up by a chain-wide delete filter.
+         */
+        const deleteFilter: FilterQuery<IAuditLog> = firstRetained
+          ? { chainKey, seq: { $lt: firstRetained.seq, $lte: tail.seq } }
+          : { chainKey, seq: { $lte: tail.seq } };
+        const expectedDeletedCount = await AuditLog.countDocuments(deleteFilter).session(session);
 
-    /**
-     * Only a purge that actually removed rows may mint a trust boundary. A no-op
-     * purge returning a checkpoint for the current first entry would let a caller
-     * legitimize a prefix this purge never authorized (e.g. one an attacker
-     * deleted), so `verifyAuditChain` could be tricked into accepting it.
-     */
-    if (deletedCount === 0) {
-      return { deletedCount: 0 };
+        /** A no-op must not mint a checkpoint or an audit event that could bless
+         * a prefix removed by some earlier, unauthorized operation. */
+        if (expectedDeletedCount === 0) {
+          purgeResult = { deletedCount: 0 };
+          return;
+        }
+
+        const throughSeq = firstRetained ? firstRetained.seq - 1 : tail.seq;
+        const purgeEntry = await recordAuditEntry(
+          {
+            action: 'audit.purged',
+            severity: 'critical',
+            actor: { type: 'system', name: 'audit-retention' },
+            target: { type: 'audit_log' },
+            metadata: {
+              deletedCount: expectedDeletedCount,
+              before: options.before.toISOString(),
+              throughSeq,
+            },
+            tenantId,
+          },
+          { failClosed: true, session },
+        );
+        if (!purgeEntry) {
+          throw new Error('Audit purge event was not persisted.');
+        }
+
+        /**
+         * Retention purge is the one privileged path that removes audit rows.
+         * It uses the raw driver to bypass append-only Mongoose hooks and joins
+         * the transaction so an audit append failure rolls back every deletion.
+         */
+        // eslint-disable-next-line no-restricted-syntax -- privileged retention purge; append-only hooks block deleteMany; transaction and chainKey/seq bound protect scope
+        const result = await AuditLog.collection.deleteMany(deleteFilter, { session });
+        const deletedCount = result.deletedCount ?? 0;
+        if (deletedCount !== expectedDeletedCount) {
+          throw new Error('Audit purge delete count changed within its transaction.');
+        }
+
+        const newFirst = await AuditLog.findOne({ chainKey })
+          .sort({ seq: 1 })
+          .select('seq prevHash')
+          .session(session)
+          .lean<{ seq: number; prevHash: string }>();
+        if (!newFirst) {
+          throw new Error('Audit purge removed its own audit record.');
+        }
+
+        purgeResult = {
+          deletedCount,
+          checkpoint: {
+            throughSeq: newFirst.seq - 1,
+            prevHash: newFirst.prevHash,
+          },
+        };
+      });
+    } finally {
+      await session.endSession();
     }
 
-    const newFirst = await AuditLog.findOne({ chainKey })
-      .sort({ seq: 1 })
-      .select('seq prevHash')
-      .lean<{ seq: number; prevHash: string }>();
-
-    return {
-      deletedCount,
-      /** Boundary for `verifyAuditChain`: the new earliest entry resumes the
-       * chain at `seq`, so the purged prefix ran through `seq - 1` and its last
-       * hash is this entry's `prevHash`. Callers persist this to later prove the
-       * purge was authorized. */
-      checkpoint: newFirst
-        ? { throughSeq: newFirst.seq - 1, prevHash: newFirst.prevHash }
-        : undefined,
-    };
+    if (!purgeResult) {
+      throw new Error('Audit purge transaction completed without a result.');
+    }
+    if (purgeResult.deletedCount > 0) {
+      logger.warn('[auditLog] retention purge executed', {
+        chainKey,
+        before: options.before.toISOString(),
+        deletedCount: purgeResult.deletedCount,
+      });
+    }
+    return purgeResult;
   }
 
   return {

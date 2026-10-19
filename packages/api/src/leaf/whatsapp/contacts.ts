@@ -7,10 +7,9 @@ import type {
   WhatsAppContact,
   WhatsAppContactsPage,
 } from 'librechat-data-provider';
-import type { WhatsAppBinding } from './types';
-import type { WhatsAppStore } from './store';
-import { canonicalWhatsAppSource } from './bindings';
+import type { WhatsAppBinding, WhatsAppSourceStore } from './types';
 import { FoundationError } from '../foundation/types';
+import { canonicalWhatsAppSource } from './bindings';
 
 const namePriority: ContactNameSource[] = [
   'alias',
@@ -350,7 +349,7 @@ export function readWhatsAppContactSource(
 }
 
 export async function readWhatsAppContacts(
-  store: WhatsAppStore,
+  store: WhatsAppSourceStore,
   binding: WhatsAppBinding,
   query?: string,
   cursor?: string,

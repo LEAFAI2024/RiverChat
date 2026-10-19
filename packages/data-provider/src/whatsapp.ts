@@ -1,7 +1,11 @@
-export type WhatsAppMode = 'off' | 'draft' | 'auto';
+/** Stored WhatsApp participation values. `auto` is retained for persisted/read data. */
+export type WhatsAppPersistedMode = 'off' | 'draft' | 'auto';
+
+/** @deprecated Use WhatsAppPersistedMode for stored values. Kept for source compatibility. */
+export type WhatsAppMode = WhatsAppPersistedMode;
 
 export interface WhatsAppSettings {
-  mode: WhatsAppMode;
+  mode: WhatsAppPersistedMode;
   dailySummaryEnabled: boolean;
   voiceTranscriptionEnabled: boolean;
   summaryTime: '22:00';
@@ -19,7 +23,7 @@ export interface WhatsAppChat {
   id: string;
   title?: string;
   lastMessageAt: string;
-  mode: WhatsAppMode | null;
+  mode: WhatsAppPersistedMode | null;
 }
 
 export interface WhatsAppPreferredChat extends WhatsAppChat {
@@ -75,6 +79,7 @@ export interface WhatsAppAccountsResponse {
   /** Owner-scoped, most recently paired managed connection; absent if not established. */
   preferredAccountId?: string;
   capabilities: {
+    /** Runtime execution support; a stored `auto` mode does not enable auto-replies. */
     autoReply: false;
     dailySummary: boolean;
     mediaRetrieval: boolean;

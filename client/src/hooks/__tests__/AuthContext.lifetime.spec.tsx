@@ -1,13 +1,13 @@
 import { webcrypto } from 'node:crypto';
+import { getDefaultStore } from 'jotai';
 import { AxiosError, AxiosHeaders } from 'axios';
-import { act, renderHook, screen, fireEvent } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RecoilRoot, useRecoilValue } from 'recoil';
-import type { ReactNode } from 'react';
-import type { UseQueryOptions } from '@tanstack/react-query';
-import type { TLoginResponse, TLoginUser, TUser } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook, screen, fireEvent } from '@testing-library/react';
 import { QueryKeys, roleDefaults, SystemRoles } from 'librechat-data-provider';
-import { AuthContextProvider, useAuthContext, AuthPending } from '../AuthContext';
+import type { TLoginResponse, TLoginUser, TUser } from 'librechat-data-provider';
+import type { UseQueryOptions } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
 import {
   beginAuthAttempt,
   finishAuthAttempt,
@@ -16,10 +16,12 @@ import {
   lockActiveLeafSession,
   LEAF_LOCK_STORAGE_KEY,
 } from '~/data-provider/Leaf/session';
-import store from '~/store';
+import { AuthContextProvider, useAuthContext, AuthPending } from '../AuthContext';
 import * as leafSession from '~/data-provider/Leaf/session';
 import * as leafStartup from '~/data-provider/Leaf/startup';
+import { favoritesAtom } from '~/store/favorites';
 import { SESSION_KEY } from '~/utils/redirect';
+import store from '~/store';
 
 const mockLogin = jest.fn();
 const mockLogout = jest.fn();
@@ -57,6 +59,8 @@ jest.mock('librechat-data-provider', () => ({
 }));
 jest.mock('~/data-provider', () => ({
   ...jest.requireActual('~/data-provider/Auth/mutations'),
+  endPullRequestSession: jest.fn(),
+  setPullRequestSessionOwner: jest.fn(),
   useGetRole: (...args: Parameters<typeof import('~/data-provider/roles').useGetRole>) =>
     mockUseRealQueries
       ? jest.requireActual('~/data-provider/roles').useGetRole(...args)
@@ -69,6 +73,10 @@ jest.mock('~/data-provider', () => ({
 jest.mock('~/hooks/Config/useClearStates', () => ({ __esModule: true, default: () => jest.fn() }));
 jest.mock('~/utils', () => ({
   ...jest.requireActual('~/utils/redirect'),
+  ...jest.requireActual('~/utils/ttscache'),
+  ...jest.requireActual('~/utils/localStorage'),
+  clearRetainedFileDeletions: jest.fn(),
+  openFileDeletionRetention: jest.fn(),
   clearAllConversationStorage: jest.fn(),
 }));
 jest.mock('~/store', () => {
@@ -189,6 +197,7 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
     mockGetUser.mockReset();
     mockGetRole.mockReset().mockResolvedValue(roleDefaults[SystemRoles.USER]);
     mockUserQuery.mockReturnValue({ data: undefined, isError: false, error: undefined });
+    getDefaultStore().set(favoritesAtom, []);
     sessionStorage.clear();
     // Explicit completed anonymous-auth fixture, not a reset during the tested lifecycle.
     finishAuthAttempt(beginAuthAttempt('login'));
@@ -304,6 +313,57 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       expect(hook.result.current.auth.user).toEqual(repairedUser);
       expect(hook.result.current.auth.roleLoadFailed).toBe(false);
       expect(mockGetRole).toHaveBeenCalledWith('ADMIN');
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
+
+  test('missing role retry with invalid identity clears the authenticated session', async () => {
+    mockUseRealQueries = true;
+    const malformedUser = { ...user, provider: 'local', role: '' };
+    const config = { headers: new AxiosHeaders() };
+    const invalidIdentity = new AxiosError(
+      'Synthetic invalid refresh identity',
+      undefined,
+      config,
+      undefined,
+      {
+        status: 401,
+        statusText: 'Unauthorized',
+        headers: {},
+        config,
+        data: {},
+      },
+    );
+    mockRefresh
+      .mockResolvedValueOnce({ user: malformedUser, token: complete.token })
+      .mockRejectedValueOnce(invalidIdentity);
+    mockGetUser.mockResolvedValueOnce(malformedUser);
+    const { hook, client } = setup(true);
+    try {
+      await act(async () => {
+        await drain();
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(60);
+        await drain();
+      });
+      expect(hook.result.current.auth.isAuthenticated).toBe(true);
+      expect(hook.result.current.auth.roleLoadFailed).toBe(true);
+
+      await act(async () => {
+        hook.result.current.auth.retryRoles();
+        await drain();
+      });
+
+      expect(hook.result.current.auth.isAuthenticated).toBe(false);
+      expect(hook.result.current.auth.token).toBeUndefined();
+      expect(hook.result.current.auth.user).toBeUndefined();
+      expect(hook.result.current.enabled).toBe(false);
+      expect(mockSetTokenHeader).toHaveBeenLastCalledWith(undefined);
+      expect(mockNavigate).toHaveBeenCalledWith(expect.stringContaining('/login'));
+      expect(client.getQueryData([QueryKeys.user])).toBeUndefined();
     } finally {
       hook.unmount();
       client.clear();
@@ -656,6 +716,40 @@ describe('actual AuthContext + auth mutations + registry publication lifetime', 
       expect(hook.result.current.auth.user?.id).toBe('B');
       expect(hook.result.current.auth.token).toBe('synthetic-B-token');
       expect(hook.result.current.enabled).toBe(true);
+    } finally {
+      hook.unmount();
+      client.clear();
+    }
+  });
+  test('switching accounts removes the previous query cache and persisted favorites', async () => {
+    const firstUser = { ...user, provider: 'local' };
+    const secondUser = { ...user, id: 'B', provider: 'local' };
+    mockRefresh
+      .mockResolvedValueOnce({ user: firstUser, token: 'synthetic-A-token' })
+      .mockResolvedValueOnce({ user: secondUser, token: 'synthetic-B-token' });
+    const { hook, client } = setup(true);
+    try {
+      await act(async () => {
+        await drain();
+      });
+      act(() => jest.advanceTimersByTime(60));
+      expect(hook.result.current.auth.user?.id).toBe('A');
+
+      client.setQueryData(['account-sensitive-fixture'], { owner: 'A' });
+      client.setQueryData([QueryKeys.user], firstUser);
+      getDefaultStore().set(favoritesAtom, [{ agentId: 'agent-a' }]);
+
+      window.history.replaceState({}, '', '/c/A');
+      await act(async () => {
+        hook.result.current.auth.retryRecovery();
+        await drain();
+      });
+      act(() => jest.advanceTimersByTime(60));
+
+      expect(hook.result.current.auth.user?.id).toBe('B');
+      expect(client.getQueryData(['account-sensitive-fixture'])).toBeUndefined();
+      expect(client.getQueryData([QueryKeys.user])).toEqual(secondUser);
+      expect(getDefaultStore().get(favoritesAtom)).toEqual([]);
     } finally {
       hook.unmount();
       client.clear();

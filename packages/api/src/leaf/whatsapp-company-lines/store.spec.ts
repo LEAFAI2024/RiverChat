@@ -1,7 +1,7 @@
 import type { Pool } from 'pg';
 import type { PostgresPool, PostgresQueryResult } from './postgres';
-import { WhatsAppCompanyLineStore } from './store';
 import type { VerifiedPhoneIdentityEvidence } from './types';
+import { WhatsAppCompanyLineStore } from './store';
 
 const acceptsApplicationPool: (pool: Pool) => WhatsAppCompanyLineStore = (pool) =>
   new WhatsAppCompanyLineStore(pool);
@@ -176,6 +176,30 @@ describe('WhatsApp company-line PostgreSQL store', () => {
     expect(pool.calls[0].values).toEqual([tenantId, evidence.providerAccountReference]);
     expect(pool.calls[0].sql).toContain("lifecycle='active'");
     expect(pool.calls[0].sql).toContain('LIMIT 2');
+  });
+
+  test('rejects a legacy active identity without verification evidence instead of inferring it', async () => {
+    const pool = new ScriptedPool();
+    pool.handler = (sql) => {
+      if (sql.includes('FROM leaf_whatsapp_company.identity_generations'))
+        return rows([
+          {
+            tenant_id: tenantId,
+            line_id: lineId,
+            ...currentLineRow('active'),
+            identity_observed_at: null,
+            verified_by_user_id: null,
+            verification_reference: null,
+          },
+        ]);
+      return rows([]);
+    };
+    const store = new WhatsAppCompanyLineStore(pool);
+
+    await expect(
+      store.resolveActiveProviderAccount(tenantId, evidence.providerAccountReference),
+    ).rejects.toMatchObject({ code: 'DATABASE_RECORD_INVALID' });
+    expect(pool.calls).toHaveLength(1);
   });
 
   test('does not resolve disconnected, retired, or unverified provider identities', async () => {

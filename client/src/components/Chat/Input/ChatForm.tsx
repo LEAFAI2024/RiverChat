@@ -1,11 +1,38 @@
 import { memo, useRef, useMemo, useEffect, useState, useCallback } from 'react';
+import { useAtom } from 'jotai';
+import { useRecoilValue } from 'recoil';
 import { useWatch } from 'react-hook-form';
-import { TextareaAutosize, useToastContext } from '@librechat/client';
-import { useRecoilState, useRecoilValue, useRecoilCallback } from 'recoil';
-import { Constants, isAssistantsEndpoint, isAgentsEndpoint } from 'librechat-data-provider';
+import { useNavigate } from 'react-router-dom';
+import { showStopButtonByIndex } from '@librechat/chat/react';
+import {
+  Constants,
+  Permissions,
+  PermissionTypes,
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+} from 'librechat-data-provider';
+import {
+  composerSurfaceClasses,
+  composerSurfaceShadow,
+  TextareaAutosize,
+  useToastContext,
+  useRemScale,
+} from '@librechat/client';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
-import type { ExtendedFile, FileSetter, ConvoGenerator } from '~/common';
+import type { SetterOrUpdater } from 'recoil';
+import type { ExtendedFile, FileSetter, ConvoGenerator, TAskFunction } from '~/common';
 import type { QueuedMessageContext } from '~/hooks/Chat/useSteering';
+import {
+  cn,
+  getModelSpec,
+  hasIncompleteFiles,
+  removeFocusRings,
+  getComposerDraftId,
+  getPendingDraftId,
+  clearAllDrafts,
+  getFilesDraftCached,
+  isPastedTextFileMarked,
+} from '~/utils';
 import {
   useTextarea,
   useAutoSave,
@@ -15,62 +42,92 @@ import {
   useQueryParams,
   useSubmitMessage,
   useFocusChatEffect,
+  useCodeWorkspace,
 } from '~/hooks';
 import {
   useChatContext,
   useChatFormContext,
   useAddedChatContext,
   useAssistantsMapContext,
+  useComposerRestoreHost,
+  BadgeRowProvider,
 } from '~/Providers';
-import { cn, getModelSpec, hasIncompleteFiles, removeFocusRings } from '~/utils';
-import PendingManualSkillsChips from './PendingManualSkillsChips';
-import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
-import AskUserQuestionPopover from './AskUserQuestionPopover';
-import InterruptSteerButton from './InterruptSteerButton';
-import DuringRunSendButton from './DuringRunSendButton';
-import ProjectLandingChip from '../ProjectLandingChip';
-import { useGetStartupConfig } from '~/data-provider';
-import { mainTextareaId, BadgeItem } from '~/common';
-import PendingSteerChips from './PendingSteerChips';
-import PendingQuoteChips from './PendingQuoteChips';
-import AttachFileChat from './Files/AttachFileChat';
-import useSteering from '~/hooks/Chat/useSteering';
-import FileFormChat from './Files/FileFormChat';
-import InFlightSteers from './InFlightSteers';
-import TextareaHeader from './TextareaHeader';
-import PromptsCommand from './PromptsCommand';
-import SkillsCommand from './SkillsCommand';
-import AudioRecorder from './AudioRecorder';
-import CollapseChat from './CollapseChat';
-import QuoteButton from './QuoteButton';
-import StreamAudio from './StreamAudio';
-import TokenUsage from './TokenUsage';
-import StopButton from './StopButton';
-import SendButton from './SendButton';
-import EditBadges from './EditBadges';
-import BadgeRow from './BadgeRow';
-import Mention from './Mention';
-import store from '~/store';
+import {
+  PendingToolApprovalButton,
+  PendingToolApprovalPanel,
+} from '~/components/Chat/approval/Review';
 import NaturalVoiceButton, { NaturalVoiceWaveform } from '~/voice/Button';
 import { NaturalVoiceProvider, useNaturalVoice } from '~/voice/Provider';
-import {
-  LeafComposerScopeRecovery,
-  useLeafComposerReady,
-} from '~/data-provider/Leaf/composer-provider';
-import { useWorkSelection } from '../Selection/context';
+import useComposerRestore from '~/hooks/Input/useComposerRestore';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
+import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
+import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
+import AskUserQuestionPopover from './AskUserQuestionPopover';
+import useComposerItems from '~/hooks/Input/useComposerItems';
+import useAttachTarget from '~/hooks/Input/useAttachTarget';
 import { withSelectedReferences } from '../Selection/work';
+import Hints, { composerHintId } from './Composer/Hints';
+import PastedTextDialog from './Files/PastedTextDialog';
+import DuringRunSendButton from './DuringRunSendButton';
+import { useWorkSelection } from '../Selection/context';
+import ProjectLandingChip from '../ProjectLandingChip';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
+import useDictation from '~/hooks/Input/useDictation';
+import { useGetStartupConfig } from '~/data-provider';
+import CodeWorkspaceMenu from './CodeWorkspaceMenu';
+import useSteering from '~/hooks/Chat/useSteering';
+import CodeApprovalMenu from './CodeApprovalMenu';
 import WorkSelectionTray from '../Selection/Tray';
-
-const ANSWER_MODE_CONFLICT_TOAST_COOLDOWN_MS = 3100;
+import TextareaHeader from './TextareaHeader';
+import PromptsCommand from './PromptsCommand';
+import { submitFromComposer } from './submit';
+import SkillsCommand from './SkillsCommand';
+import AutoPlayAudio from './AutoPlayAudio';
+import composerClearance from './clearance';
+import Waveform from './Composer/Waveform';
+import { mainTextareaId } from '~/common';
+import CollapseChat from './CollapseChat';
+import QuoteButton from './QuoteButton';
+import ToolDialogs from './ToolDialogs';
+import StopButton from './StopButton';
+import SendButton from './SendButton';
+import Queue from './Composer/Queue';
+import Tray from './Composer/Tray';
+import Bar from './Composer/Bar';
+import Mention from './Mention';
+import store from '~/store';
 
 interface ChatFormProps {
   index: number;
   placeholder?: string;
   project?: TChatProject;
+  /** The host is reconciling the requested route with its conversation record. */
+  routePending: boolean;
+  /** Owned by ChatView: which layout the composer sits in — the welcome screen
+   *  floats or bottoms it out, a conversation ends the page with it. */
+  isLandingPage: boolean;
+  /** Owned by the host: the persisted preference for whether Enter sends the
+   *  message (vs. queues a newline). The composer only consumes it. */
+  enterToSend: boolean;
+  /** Owned by the host: the Auto Send Text preference dictation consumes. */
+  autoSendText: number;
+  /** Owned by the host: whether the shell has loaded the speech settings yet;
+   *  dictation stays off until it has. */
+  speechSettingsInitialized: boolean;
+  /** Owned by the host: the app-level preference for where the welcome-screen
+   *  composer sits. The chat feature only consumes it. */
+  centerFormOnLanding: boolean;
+  /** Owned by ChatView: whether a footer bar renders under this band. It is an
+   *  absolutely positioned bar in a zero-height wrapper, so the clearance here
+   *  is the only thing keeping it off the composer. True on the welcome screen,
+   *  which always carries one, and in a conversation whose deployment
+   *  configured footer content of its own. */
+  footerBelow: boolean;
   /** From ChatContext: individual values so memo can compare them */
   files: Map<string, ExtendedFile>;
   setFiles: FileSetter;
   conversation: TConversation | null;
+  setConversation: SetterOrUpdater<TConversation | null>;
   isSubmitting: boolean;
   setFilesLoading: React.Dispatch<React.SetStateAction<boolean>>;
   newConversation: ConvoGenerator;
@@ -78,13 +135,40 @@ interface ChatFormProps {
   stopGenerating: () => void;
 }
 
+/** Targets that own focus themselves: form fields and links, popup disclosures
+ * (Ariakit and Radix both emit `aria-haspopup`), and popup content, which React
+ * bubbles through portals. */
+const focusOwningTargetSelector = [
+  'a',
+  'input',
+  'select',
+  'textarea',
+  'label',
+  '[aria-haspopup]:not([aria-haspopup="false"])',
+  '[role="combobox"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+].join(', ');
+/** Matches the composer's one-line height; scaled so it tracks its rem padding. */
+const INITIAL_TEXTAREA_HEIGHT = 44;
+
 const ChatForm = memo(function ChatForm({
   index,
   placeholder,
   project,
+  routePending,
+  isLandingPage,
+  enterToSend,
+  autoSendText,
+  speechSettingsInitialized,
+  footerBelow,
+  centerFormOnLanding,
   files,
   setFiles,
   conversation,
+  setConversation,
   isSubmitting,
   setFilesLoading,
   newConversation,
@@ -93,31 +177,33 @@ const ChatForm = memo(function ChatForm({
 }: ChatFormProps) {
   const submitButtonRef = useRef<HTMLButtonElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
+  /** The palette anchors to the whole composer, not to its own button, so it
+   *  spans the composer width and sits flush above it. */
+  const composerBoxRef = useRef<HTMLDivElement>(null);
   useFocusChatEffect(textAreaRef);
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const answerModeConflictToastAtRef = useRef<number | null>(null);
-  const composerReady = useLeafComposerReady();
   const naturalVoice = useNaturalVoice();
   const workSelection = useWorkSelection();
+  const selectedReferences = workSelection?.references;
+  const remScale = useRemScale();
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [, setIsScrollable] = useState(false);
   const [visualRowCount, setVisualRowCount] = useState(1);
   const [isTextAreaFocused, setIsTextAreaFocused] = useState(false);
-  const [backupBadges, setBackupBadges] = useState<Pick<BadgeItem, 'id'>[]>([]);
+  /** Last measured row count, so an unchanged measurement never schedules a
+   *  render at all rather than relying on a state-equality bailout. */
+  const measuredRowCountRef = useRef(1);
 
   const SpeechToText = useRecoilValue(store.speechToText);
   const TextToSpeech = useRecoilValue(store.textToSpeech);
   const chatDirection = useRecoilValue(store.chatDirection);
   const automaticPlayback = useRecoilValue(store.automaticPlayback);
   const maximizeChatSpace = useRecoilValue(store.maximizeChatSpace);
-  const centerFormOnLanding = useRecoilValue(store.centerFormOnLanding);
-  const isTemporary = useRecoilValue(store.isTemporary);
+  const { isTemporary } = useChatSettings();
 
-  const [badges, setBadges] = useRecoilState(store.chatBadges);
-  const [isEditingBadges, setIsEditingBadges] = useRecoilState(store.isEditingBadges);
-  const [showStopButton, setShowStopButton] = useRecoilState(store.showStopButtonByIndex(index));
+  const [showStopButton, setShowStopButton] = useAtom(showStopButtonByIndex(index));
   const plusPopoverAtom = useMemo(() => store.showPlusPopoverFamily(index), [index]);
   const mentionPopoverAtom = useMemo(() => store.showMentionPopoverFamily(index), [index]);
 
@@ -139,15 +225,26 @@ const ChatForm = memo(function ChatForm({
     () => getModelSpec({ specName: conversation?.spec, startupConfig }),
     [conversation?.spec, startupConfig],
   );
-  const hideBadgeRow = modelSpec?.hideBadgeRow === true;
   const filesLoading = useMemo(() => hasIncompleteFiles(files), [files]);
+  /** Agents and assistants carry their own tool configuration, so the composer's
+   *  ephemeral tool controls only apply elsewhere, and a spec can suppress them
+   *  outright. Same gate the old `showEphemeralBadges` prop applied. */
+  const showTools = useMemo(
+    () =>
+      !!endpoint &&
+      modelSpec?.hideBadgeRow !== true &&
+      !isAgentsEndpoint(endpoint) &&
+      !isAssistantsEndpoint(endpoint),
+    [endpoint, modelSpec?.hideBadgeRow],
+  );
   const conversationId = useMemo(
     () => conversation?.conversationId ?? Constants.NEW_CONVO,
     [conversation?.conversationId],
   );
+  const isNewConversation = conversationId === '' || conversationId === Constants.NEW_CONVO;
   /**
    * The quote feature merges excerpts server-side in `BaseClient.sendMessage`,
-   * which the Assistants endpoints bypass — so hide the UI there rather than
+   * which the Assistants endpoints bypass, so hide the UI there rather than
    * letting users queue quotes the assistant never receives.
    */
   const quotesEnabled = useMemo(() => !isAssistantsEndpoint(endpoint), [endpoint]);
@@ -163,14 +260,42 @@ const ChatForm = memo(function ChatForm({
         !assistantMap?.[endpoint ?? '']?.[conversation?.assistant_id ?? '']),
     [conversation?.assistant_id, endpoint, assistantMap],
   );
+  const disableInputs = useMemo(
+    () => requiresKey || invalidAssistant,
+    [requiresKey, invalidAssistant],
+  );
 
-  const handleContainerClick = useCallback(() => {
-    /** Check if the device is a touchscreen */
+  /** Skipped on touchscreens so a tap does not raise the keyboard. */
+  const focusTextArea = useCallback(() => {
     if (window.matchMedia?.('(pointer: coarse)').matches) {
       return;
     }
     textAreaRef.current?.focus();
   }, []);
+
+  /** The surface returns focus to the textarea after any click (send, stop, badge
+   * toggles), except when the target owns focus itself or opens a popup. Ariakit
+   * records `document.activeElement` at open time as a menu's disclosure, so
+   * refocusing the textarea behind a menu button made the textarea the disclosure
+   * and the menu could never close on textarea interaction (#15624). */
+  const handleContainerClick = useCallback(
+    (event: React.MouseEvent<HTMLDivElement>) => {
+      const owner =
+        event.target instanceof Element ? event.target.closest(focusOwningTargetSelector) : null;
+      if (owner && !owner.contains(event.currentTarget)) {
+        return;
+      }
+      focusTextArea();
+    },
+    [focusTextArea],
+  );
+
+  /** Actions that consume the composer from inside a popup (the during-run
+   * hovercard) sit in exempted popup content, so they restore focus themselves. */
+  const consumeComposer = useCallback(() => {
+    methods.reset();
+    focusTextArea();
+  }, [methods, focusTextArea]);
 
   const handleFocusOrClick = useCallback(() => {
     if (isCollapsed) {
@@ -191,27 +316,12 @@ const ChatForm = memo(function ChatForm({
   const answerPlaceholder = answerMode.batchMode
     ? localize('com_ui_answer_questions_above')
     : (answerMode.otherLabel ?? localize('com_ui_something_else'));
-  const answerModeWhatsAppSelectionConflict =
-    answerMode.composerAnswers &&
-    (workSelection?.references.some((reference) => reference.kind === 'whatsapp_chat') ?? false);
-  const notifyAnswerModeWhatsAppSelectionConflict = useCallback(() => {
-    const now = performance.now();
-    const lastShownAt = answerModeConflictToastAtRef.current;
-    if (lastShownAt !== null && now - lastShownAt < ANSWER_MODE_CONFLICT_TOAST_COOLDOWN_MS) {
-      return;
-    }
-    answerModeConflictToastAtRef.current = now;
-    showToast({
-      message: localize('com_ui_leaf_answer_mode_whatsapp_selection_conflict'),
-      status: 'error',
-    });
-  }, [localize, showToast]);
   /** The composer is not a plain chat composer: it either IS this pause's
    *  answer box, or is locked behind the batch card that owns the answer. A
-   *  collapsed batch is neither — it hands the composer back to the thread. */
+   *  collapsed batch is neither, it hands the composer back to the thread. */
   const composerReserved = answerMode.composerAnswers || answerMode.composerLocked;
 
-  const composerLease = useAutoSave({
+  const { consumeDraft, preserveText, settleText } = useAutoSave({
     index,
     files,
     setFiles,
@@ -223,186 +333,128 @@ const ChatForm = memo(function ChatForm({
     // when the question resolves.
     draftId: answerMode.draftId,
   });
-  const composerUnavailable = !composerReady || composerLease === null;
-  const disableInputs = requiresKey || invalidAssistant || composerUnavailable;
+
+  const {
+    isPreparing: isPreparingFromUrl,
+    settingsError: urlSettingsError,
+    clearSettingsError,
+  } = useQueryParams({
+    textAreaRef,
+    routePending,
+    onBeforePrompt: preserveText,
+    onPromptSettled: settleText,
+  });
+
+  const pastedTextEdit = usePastedTextEdit({ index, files, setFiles, textAreaRef });
+
+  /** Provenance, not the filename, decides which chips are pastes: a user can deliberately
+   * upload a `pasted-text.txt`. Restored provenance comes from the files draft; marks made
+   * this session are read live from the registry, so new pastes need no recompute. */
+  const pastedTextFileIds = useMemo(() => {
+    const draftId = getComposerDraftId(index, conversationId, isSubmitting);
+    const draftIds = getFilesDraftCached(draftId).pastedTextIds ?? [];
+    return new Set<string>(draftIds);
+  }, [index, conversationId, isSubmitting]);
+  const isPastedTextFile = useCallback(
+    (file: ExtendedFile) =>
+      pastedTextFileIds.has(file.file_id) ||
+      (file.temp_file_id != null && pastedTextFileIds.has(file.temp_file_id)) ||
+      isPastedTextFileMarked(file.file_id) ||
+      isPastedTextFileMarked(file.temp_file_id),
+    [pastedTextFileIds],
+  );
+  /** The chip's actions hide while a replacement upload or inline move is in flight, so the
+   * same original cannot be acted on twice. */
+  const { isActionPending } = pastedTextEdit;
+  const isPasteActionPending = useCallback(
+    (file: ExtendedFile) => isActionPending(file.file_id),
+    [isActionPending],
+  );
 
   const { submitMessage, submitPrompt } = useSubmitMessage();
+  const codeWorkspace = useCodeWorkspace(conversation, addedConvo);
 
   /** Queued/steered sends carry their FULL submission context: explicit
    *  (possibly empty) overrides stop `ask` from vacuuming quotes or skill
    *  picks the user has staged in the composer for their NEXT message. */
   const sendNow = useCallback(
     (text: string, overrideFiles?: TMessage['files'], context?: QueuedMessageContext) => {
-      if (composerUnavailable) return;
-      submitMessage({
+      const result = submitMessage({
         text,
         overrideFiles,
         overrideQuotes: context?.quotes ?? [],
         overrideManualSkills: context?.manualSkills ?? [],
+        overrideReasoning: context?.reasoningOverride ?? null,
         overrideClientRequestId: context?.clientRequestId,
         overrideRecoverySteerId: context?.recoverySteerId,
+        overrideSelectionReferenceId: context?.selectionReferenceId,
         overrideExpectedPredecessorCreatedAt: context?.expectedPredecessorCreatedAt,
         overrideQueuedMessageOrigin: context?.queuedMessageOrigin,
       });
+      return result === false ? false : undefined;
     },
-    [submitMessage, composerUnavailable],
+    [submitMessage],
   );
-  /** Chip "Edit message" restore: quote chips + skill picks merge back into
-   *  their compose-time atoms (the chips above the textarea re-render them). */
-  const restoreComposerContext = useRecoilCallback(
-    ({ set }) =>
-      (context?: QueuedMessageContext) => {
-        const { quotes, manualSkills } = context ?? {};
-        if (quotes != null && quotes.length > 0) {
-          set(store.pendingQuotesByConvoId(conversationId), (prev) => [
-            ...new Set([...prev, ...quotes]),
-          ]);
-        }
-        if (manualSkills != null && manualSkills.length > 0) {
-          set(store.pendingManualSkillsByConvoId(conversationId), (prev) => [
-            ...new Set([...prev, ...manualSkills]),
-          ]);
-        }
-      },
-    [conversationId],
+  const navigate = useNavigate();
+  /** A queued message becomes the first message of a fresh chat through the same
+   *  `prompt` + `submit` query contract that deep links already use. */
+  const startQueuedInNewChat = useCallback(
+    (text: string) => navigate(`/c/new?${new URLSearchParams({ prompt: text, submit: 'true' })}`),
+    [navigate],
   );
-  /** Chip "Edit message": the text replaces the composer draft and the chip's
-   *  attachments merge back into the composer file map (already uploaded, so
-   *  they restore as completed entries — same shape as draft recovery). */
-  const editToComposer = useCallback(
-    (text: string, chipFiles?: TMessage['files'], context?: QueuedMessageContext) => {
-      if (composerUnavailable) return;
-      methods.setValue('text', text, { shouldDirty: true });
-      if (chipFiles != null && chipFiles.length > 0) {
-        setFiles((prev) => {
-          const next = new Map(prev);
-          for (const file of chipFiles) {
-            if (!file.file_id) {
-              continue;
-            }
-            next.set(file.file_id, {
-              file_id: file.file_id,
-              filename: file.filename,
-              filepath: file.filepath,
-              type: file.type ?? '',
-              height: file.height,
-              width: file.width,
-              size: file.bytes ?? 0,
-              progress: 1,
-              attached: true,
-            });
-          }
-          return next;
-        });
-      }
-      restoreComposerContext(context);
-      textAreaRef.current?.focus();
-    },
-    [methods, setFiles, restoreComposerContext, composerUnavailable],
-  );
+  const { restoreReclaimedSteer, canRestoreToComposer } = useComposerRestore({
+    index,
+    conversationId,
+    methods,
+    files,
+    setFiles,
+    textAreaRef,
+    answerModeActive: composerReserved,
+  });
+  /* Surfaces outside the composer (a steer cancelled from the thread) re-home
+     their words through the same guarded restore the queue rail gets as a
+     prop. Published while this composer is mounted; a recovery that resolves
+     after it has gone finds nothing and falls back to the queue. */
+  const { publish: publishComposerRestore, publishRewake } = useComposerRestoreHost();
+  useEffect(() => {
+    publishComposerRestore(restoreReclaimedSteer);
+    return () => publishComposerRestore(null);
+  }, [publishComposerRestore, restoreReclaimedSteer]);
   const steering = useSteering({
+    consumeDraft,
+    addedConversation: addedConvo,
     index,
     conversationId,
     conversation,
+    codeEnvironmentMode: codeWorkspace.mode,
     isSubmitting,
     answerModeActive: composerReserved,
+    composerDisabled: isPreparingFromUrl,
     files,
     setFiles,
     filesLoading,
     sendNow,
     stopGenerating,
   });
+  /* A steer retried from the thread can land in the queue after the run it
+     belonged to has ended and spent its one-shot drain signal; the thread
+     reaches the drain through the same host as the restore above. */
+  const { rewakeDrain: steeringRewakeDrain } = steering;
+  useEffect(() => {
+    publishRewake(steeringRewakeDrain);
+    return () => publishRewake(null);
+  }, [publishRewake, steeringRewakeDrain]);
 
-  /** Read at call time, not captured: a reclaim resolves into the callback from
-   *  the render it was clicked in, so the closure's `conversationId` is the OLD
-   *  chat — comparing it against itself would pass while `methods` (one form,
-   *  reused across conversations) writes into the chat now on screen. */
-  const liveConversationIdRef = useRef(conversationId);
-  liveConversationIdRef.current = conversationId;
-  /** Same reason: attachments staged after the click must be seen. */
-  const liveFilesRef = useRef(files);
-  liveFilesRef.current = files;
-  /** Same reason: the run can pause on `ask_user_question` mid-reclaim. */
-  const liveAnswerModeRef = useRef(composerReserved);
-  liveAnswerModeRef.current = composerReserved;
-  /** A reclaim can resolve after this form unmounts (left the route, closed the
-   *  pane). Its refs still hold the origin chat, so the restore would pass its
-   *  checks and write into a dead form — reporting success and making the caller
-   *  drop the steer, losing the text. Track mount so the restore refuses and the
-   *  caller queues it instead. */
-  const composerMountedRef = useRef(true);
-  useEffect(
-    () => () => {
-      composerMountedRef.current = false;
-    },
-    [],
-  );
-
-  /** A draft is anything the user has staged, not just typed: `editToComposer`
-   *  MERGES the steer's attachments into the composer's file map and its quotes
-   *  and skill picks into their atoms, so restoring over staged context would
-   *  glue the two submissions together. */
-  const hasStagedComposerContext = useRecoilCallback(
-    ({ snapshot }) =>
-      (convoId: string) =>
-        snapshot.getLoadable(store.pendingQuotesByConvoId(convoId)).getValue().length > 0 ||
-        snapshot.getLoadable(store.pendingManualSkillsByConvoId(convoId)).getValue().length > 0,
-    [],
-  );
-
-  /**
-   * `editToComposer` for a steer whose reclaim was a round-trip: by the time it
-   * resolves the composer may have moved on. Refuses (returning false, so the
-   * caller re-homes the words instead of dropping them) rather than overwrite a
-   * draft the user has since staged, or drop a steer into whatever chat they
-   * navigated to.
-   */
-  const restoreReclaimedSteer = useCallback(
-    (
-      text: string,
-      steerFiles: TMessage['files'],
-      context: QueuedMessageContext,
-      originConversationId: string,
-    ): boolean => {
-      if (!composerMountedRef.current) {
-        return false;
-      }
-      const liveConversationId = liveConversationIdRef.current;
-      if (originConversationId !== liveConversationId) {
-        return false;
-      }
-      /** Answer mode owns the composer: `onSubmit` hands its text to
-       *  `answerMode.submitText` before any send/steer routing, so restoring
-       *  here would turn the steer into the tool's answer on the next Enter. */
-      if (liveAnswerModeRef.current) {
-        return false;
-      }
-      if (
-        (methods.getValues('text') ?? '').trim().length > 0 ||
-        (liveFilesRef.current?.size ?? 0) > 0 ||
-        hasStagedComposerContext(liveConversationId)
-      ) {
-        return false;
-      }
-      editToComposer(text, steerFiles, context);
-      return true;
-    },
-    [methods, editToComposer, hasStagedComposerContext],
-  );
-
-  /** ⌘/Ctrl+Enter = the non-default during-run action, ⌥/Alt+Enter =
-   *  interrupt & send (discards the answer), ⌘/Ctrl+Shift+Enter = interrupt &
-   *  steer (keeps it) — all counterparts of Enter's `submitDuringRun`. */
+  /** Ctrl/Cmd+Enter selects the alternate; both interrupt chords use the same mode. */
   const handleDuringRunModifier = useCallback(
     (kind: 'other' | 'interrupt' | 'preempt') => {
-      if (composerUnavailable) return;
       const text = methods.getValues('text');
       let consumed = false;
       if (kind === 'interrupt') {
-        consumed = steering.interruptAndSend(text);
+        consumed = steering.interruptSteer(text);
       } else if (kind === 'preempt') {
         consumed = steering.interruptSteer(text);
-      } else if (steering.effectiveAction === 'steer') {
+      } else if (steering.effectiveAction !== 'queue') {
         consumed = steering.queueFromComposer(text);
       } else {
         consumed = steering.steerFromComposer(text);
@@ -411,7 +463,7 @@ const ChatForm = memo(function ChatForm({
         methods.reset();
       }
     },
-    [methods, steering, composerUnavailable],
+    [methods, steering],
   );
 
   const handleKeyUp = useHandleKeyUp({
@@ -428,17 +480,16 @@ const ChatForm = memo(function ChatForm({
     textAreaRef,
     submitButtonRef,
     setIsScrollable,
-    disabled: requiresKey || invalidAssistant,
-    preparing: !composerReady,
+    /* Only picks the missing-key placeholder; preparation and answer holds live on the textarea. */
+    disabled: disableInputs,
     // The composer IS the free-form answer box while a question pause is live.
     placeholder: composerReserved ? answerPlaceholder : placeholder,
     // Enter stays live during a run when it can steer/queue instead of send.
-    allowSubmitWhileGenerating: steering.duringRunActive,
+    allowSubmitWhileGenerating: steering.duringRunActive || answerMode.composerAnswers,
     onDuringRunModifier: steering.duringRunActive ? handleDuringRunModifier : undefined,
     answerModeActive: answerMode.composerAnswers,
+    enterToSend,
   });
-
-  useQueryParams({ textAreaRef, enabled: !composerUnavailable });
 
   /** Attachments stand in for text only on the normal send path. Answer mode
    *  hands the composer text straight to the paused run, which answers with
@@ -457,154 +508,351 @@ const ChatForm = memo(function ChatForm({
 
   const textValue = useWatch({ control: methods.control, name: 'text' });
 
+  /** The composer commits once per keystroke for the row count and the send
+   *  button; a second commit for a row count that did not move (or that no
+   *  layout engine can measure, where `lineHeight` is not a number) doubles the
+   *  cost of the app's busiest surface for nothing. */
   useEffect(() => {
-    if (textAreaRef.current) {
-      const style = window.getComputedStyle(textAreaRef.current);
-      const lineHeight = parseFloat(style.lineHeight);
-      setVisualRowCount(Math.floor(textAreaRef.current.scrollHeight / lineHeight));
+    const textarea = textAreaRef.current;
+    if (!textarea) {
+      return;
     }
-  }, [textValue]);
-
-  useEffect(() => {
-    if (isEditingBadges && backupBadges.length === 0) {
-      setBackupBadges([...badges]);
+    const lineHeight = parseFloat(window.getComputedStyle(textarea).lineHeight);
+    if (!(lineHeight > 0)) {
+      return;
     }
-  }, [isEditingBadges, badges, backupBadges.length]);
-
-  const handleSaveBadges = useCallback(() => {
-    setIsEditingBadges(false);
-    setBackupBadges([]);
-  }, [setIsEditingBadges, setBackupBadges]);
-
-  const handleCancelBadges = useCallback(() => {
-    if (backupBadges.length > 0) {
-      setBadges([...backupBadges]);
+    const nextRowCount = Math.floor(textarea.scrollHeight / lineHeight);
+    if (nextRowCount === measuredRowCountRef.current) {
+      return;
     }
-    setIsEditingBadges(false);
-    setBackupBadges([]);
-  }, [backupBadges, setBadges, setIsEditingBadges]);
+    measuredRowCountRef.current = nextRowCount;
+    setVisualRowCount(nextRowCount);
+  }, [textValue, remScale]);
 
   const isMoreThanThreeRows = visualRowCount > 3;
+
+  const composerItems = useComposerItems(conversationId, quotesEnabled);
+  const attachTarget = useAttachTarget(conversation, disableInputs);
+  const hasPromptsAccess = useHasAccess({
+    permissionType: PermissionTypes.PROMPTS,
+    permission: Permissions.USE,
+  });
+  const slashCommandEnabled = useRecoilValue(store.slashCommand);
+  const atCommandEnabled = useRecoilValue(store.atCommand);
+  const idleActions = useMemo(
+    () => ({
+      prompts: hasPromptsAccess && slashCommandEnabled,
+      mentions: atCommandEnabled,
+      attach: attachTarget.canAttach,
+    }),
+    [hasPromptsAccess, slashCommandEnabled, atCommandEnabled, attachTarget.canAttach],
+  );
+  const { submitText: submitAnswerText } = answerMode;
+  const dictationAnswerModeActive = answerMode.composerAnswers;
+  const speechDisabled =
+    !speechSettingsInitialized ||
+    disableInputs ||
+    isNotAppendable ||
+    answerMode.composerLocked ||
+    isPreparingFromUrl;
+  /** The same gate `onSubmit` applies: while a question pause is live the
+   * composer IS the answer box, so a dictated turn has to answer it rather
+   * than start a turn the paused run would drop. */
+  const dictationAsk = useCallback<TAskFunction>(
+    (props) => {
+      if (dictationAnswerModeActive) {
+        return submitAnswerText(props.text) ? undefined : false;
+      }
+      return submitMessage({ text: props.text }) === false ? false : undefined;
+    },
+    [dictationAnswerModeActive, submitAnswerText, submitMessage],
+  );
+  const dictation = useDictation({
+    ask: dictationAsk,
+    duringRunSubmit: steering.duringRunActive ? steering.submitDuringRun : undefined,
+    methods,
+    /* Answer mode leaves the run submitting while handing the composer over,
+       which is exactly when speech must still reach it: the send button is
+       enabled on the same terms. */
+    isSubmitting: (isSubmitting && !dictationAnswerModeActive) || answerMode.composerLocked,
+    filesLoading,
+    /* A dictated question answer is cleared by answer mode only after the
+       resume succeeds. A transient failure must leave the transcript intact. */
+    deferComposerReset: dictationAnswerModeActive,
+    disabled: speechDisabled,
+    autoSendText,
+    speechToText: SpeechToText,
+    index,
+  });
+  const dictationBusy = dictation.active || dictation.transcribing;
+  const setNativeBusy = naturalVoice?.setNativeBusy;
+  useEffect(() => {
+    setNativeBusy?.(dictationBusy);
+  }, [dictationBusy, setNativeBusy]);
+  useEffect(() => () => setNativeBusy?.(false), [setNativeBusy]);
+  /** The waveform stands in for the placeholder until words arrive, and is
+   *  then the only thing drawn on that line. */
+  const listening = dictation.active && (textValue?.trim() ?? '') === '';
+  const uploadingCount = useMemo(() => {
+    let count = 0;
+    for (const file of files.values()) {
+      if (file.progress < 1) {
+        count++;
+      }
+    }
+    return count;
+  }, [files]);
+
+  /* The abort is generation-scoped and inert until the start POST installs the
+     epoch; assistants abort through their own path and need no epoch. */
+  const canStop = steering.canControlGeneration || isAssistantsEndpoint(endpoint);
 
   /** One button slot while a run is generating: with composer text the send
    *  button takes over (Enter steers/queues; hover reveals all actions);
    *  clearing the text restores Stop. */
-  const duringRunSlot = (() => {
-    if (steering.duringRunActive && (textValue?.trim() ?? '') !== '') {
+  /* Memoized for `memo(Bar)`: an inline element is a new identity every render,
+     and this component re-renders on every keystroke. */
+  const duringRunSlot = useMemo(() => {
+    const sendOwnsSlot = steering.duringRunActive && (textValue?.trim() ?? '') !== '';
+    /* Stays mounted (hidden) behind the during-run send button: the stop
+       shortcut resolves against the focused form, so a half-typed steer would
+       otherwise leave it reaching into another pane or doing nothing. */
+    const stopButton = showStopButton ? (
+      <StopButton
+        stop={handleStopGenerating}
+        setShowStopButton={setShowStopButton}
+        canStop={canStop}
+        hidden={sendOwnsSlot && !isPreparingFromUrl}
+      />
+    ) : null;
+    if (sendOwnsSlot) {
       return (
-        <DuringRunSendButton
-          ref={submitButtonRef}
-          control={methods.control}
-          steering={steering}
-          getText={() => methods.getValues('text')}
-          onConsumed={() => methods.reset()}
-          disabled={filesLoading || composerUnavailable}
-        />
+        <>
+          <DuringRunSendButton
+            ref={submitButtonRef}
+            control={methods.control}
+            steering={steering}
+            isNewConversation={isNewConversation}
+            getText={() => methods.getValues('text')}
+            onConsumed={consumeComposer}
+            disabled={filesLoading || isPreparingFromUrl}
+            enterToSend={enterToSend}
+          />
+          {stopButton}
+        </>
       );
     }
-    if (showStopButton) {
-      return <StopButton stop={handleStopGenerating} setShowStopButton={setShowStopButton} />;
-    }
-    return null;
-  })();
+    return stopButton;
+  }, [
+    consumeComposer,
+    isNewConversation,
+    isPreparingFromUrl,
+    steering,
+    textValue,
+    methods,
+    submitButtonRef,
+    filesLoading,
+    showStopButton,
+    setShowStopButton,
+    handleStopGenerating,
+    canStop,
+    enterToSend,
+  ]);
+
+  /* Memoized for `memo(Bar)`: an inline element is a new identity every render,
+     and this component re-renders on every keystroke. */
+  /* Gated on the slot having something to show rather than on `showStopButton`:
+     that flag only flips once the start POST installs the generation epoch, and
+     until then Enter already queues while this slot still offered the ordinary
+     send button, disabled. The slot decides for itself between the during-run
+     control, Stop, and nothing, so an empty one falls through to send. */
+  const actionSlot = useMemo(() => {
+    const messageAction =
+      isSubmitting && !answerMode.composerAnswers && duringRunSlot != null
+        ? duringRunSlot
+        : endpoint && (
+            <SendButton
+              ref={submitButtonRef}
+              control={methods.control}
+              fileCount={submittableFileCount}
+              disabled={
+                filesLoading ||
+                isPreparingFromUrl ||
+                disableInputs ||
+                !codeWorkspace.canSubmit ||
+                isNotAppendable ||
+                answerMode.composerLocked ||
+                (isSubmitting && !answerMode.composerAnswers)
+              }
+            />
+          );
+
+    return (
+      <>
+        {naturalVoice?.active && (
+          <NaturalVoiceWaveform
+            active={naturalVoice.active}
+            listening={naturalVoice.listening}
+            conversationId={conversationId}
+          />
+        )}
+        <NaturalVoiceButton conversationId={conversationId} />
+        {messageAction}
+      </>
+    );
+  }, [
+    naturalVoice,
+    conversationId,
+    codeWorkspace.canSubmit,
+    isPreparingFromUrl,
+    endpoint,
+    duringRunSlot,
+    filesLoading,
+    disableInputs,
+    isNotAppendable,
+    isSubmitting,
+    answerMode.composerAnswers,
+    answerMode.composerLocked,
+    submittableFileCount,
+    methods.control,
+  ]);
 
   const baseClasses = useMemo(
     () =>
       cn(
-        'm-0 w-full resize-none py-2 placeholder:text-text-tertiary bg-transparent [&:has(textarea:focus)]:shadow-[0_2px_6px_rgba(0,0,0,.05)]',
-        isCollapsed ? 'max-h-[52px]' : 'max-h-[45vh] md:max-h-[55vh]',
-        isMoreThanThreeRows ? 'pl-5' : 'px-5',
+        'composer-text md:py-3.5 m-0 w-full resize-none py-3.25 placeholder:text-text-tertiary bg-transparent [&:has(textarea:focus)]:shadow-[0_2px_6px_rgba(0,0,0,.05)]',
+        isCollapsed ? 'max-h-[3.25rem]' : 'max-h-[45vh] md:max-h-[55vh]',
+        'px-5',
       ),
-    [isCollapsed, isMoreThanThreeRows],
+    [isCollapsed],
   );
 
-  /** Normal typing and speech transcription submit the same staged sources.
-   *  Keep the WhatsApp message binding with the source IDs so replies can
-   *  recover the exact selected chats regardless of input method. */
-  const submitMessageWithReferences = useCallback(
-    (data: { text: string }) => {
-      if (answerModeWhatsAppSelectionConflict) {
-        notifyAnswerModeWhatsAppSelectionConflict();
+  const bottomClearance = composerClearance({
+    isLandingPage,
+    footerBelow,
+    floating: centerFormOnLanding && !isSubmitting,
+  });
+
+  /** Answer mode, then during-run steering or queueing (a run in flight, or a
+   *  queued follow-up about to start), then an ordinary send: the same route
+   *  for typed, dictated, and shortcut-bound submissions. */
+  const submitComposerText = useCallback(
+    (data: { text: string }): false | void => {
+      const hasSelectedWhatsAppChat = (selectedReferences ?? []).some(
+        (reference) => reference.kind === 'whatsapp_chat',
+      );
+      if (answerMode.active && hasSelectedWhatsAppChat) {
+        showToast({
+          message: localize('com_ui_leaf_answer_mode_whatsapp_selection_conflict'),
+          status: 'warning',
+        });
         return false;
       }
-      const selectedReferences = workSelection?.references ?? [];
-      const needsBoundSelection = selectedReferences.some((item) => item.kind === 'whatsapp_chat');
-      if (needsBoundSelection && !globalThis.crypto?.randomUUID) return false;
-      const submittedUserMessageId = needsBoundSelection ? crypto.randomUUID() : undefined;
-      const submitted = submitMessage({
-        ...data,
-        text: withSelectedReferences(data.text, selectedReferences),
-        submittedUserMessageId,
-      });
-      if (typeof submitted === 'string' && submitted === submittedUserMessageId)
-        workSelection?.captureSubmittedSelection(submitted);
-      return submitted;
+
+      const submittedUserMessageId =
+        !answerMode.active && !steering.duringRunActive && hasSelectedWhatsAppChat
+          ? crypto.randomUUID()
+          : undefined;
+      if (
+        submittedUserMessageId &&
+        !workSelection?.captureSubmittedSelection(submittedUserMessageId)
+      ) {
+        return false;
+      }
+      return submitFromComposer(
+        {
+          answerMode,
+          steering,
+          submitMessage: (message) => {
+            const result = submitMessage({
+              ...message,
+              ...(submittedUserMessageId ? { submittedUserMessageId } : {}),
+            });
+            if (result === false) {
+              if (submittedUserMessageId) {
+                workSelection?.discardSubmittedSelection(submittedUserMessageId);
+              }
+              return false;
+            }
+            clearAllDrafts(getPendingDraftId(index));
+          },
+          reset: () => methods.reset(),
+        },
+        { ...data, text: withSelectedReferences(data.text, selectedReferences ?? []) },
+      );
     },
     [
-      answerModeWhatsAppSelectionConflict,
-      notifyAnswerModeWhatsAppSelectionConflict,
+      answerMode,
+      steering,
       submitMessage,
+      methods,
+      index,
+      selectedReferences,
       workSelection,
+      showToast,
+      localize,
     ],
   );
 
   return (
     <form
       onSubmit={methods.handleSubmit((data) => {
-        if (composerUnavailable) return;
-        if (answerModeWhatsAppSelectionConflict) {
-          notifyAnswerModeWhatsAppSelectionConflict();
-          return;
+        if (!isPreparingFromUrl && submitComposerText(data) !== false) {
+          clearSettingsError();
         }
-        // Answer mode: composer text answers the paused run instead of
-        // starting a new turn (submitText resets the composer itself).
-        // Dismissing the popover — or collapsing a batch, which answers in its
-        // own card — restores normal sends.
-        if (
-          answerMode.active &&
-          answerMode.submitText(withSelectedReferences(data.text, workSelection?.references ?? []))
-        ) {
-          return;
-        }
-        // During a run, a submit steers or queues per the effective action
-        // instead of starting a new turn (which would be dropped anyway).
-        if (steering.duringRunActive) {
-          if (
-            steering.submitDuringRun(
-              withSelectedReferences(data.text, workSelection?.references ?? []),
-            )
-          ) {
-            methods.reset();
-          }
-          return;
-        }
-        return submitMessageWithReferences(data);
       })}
       className={cn(
-        'mx-auto flex w-full flex-row gap-3 transition-[max-width] duration-300 sm:px-2',
+        /* `margin-bottom` is animated as well as `max-width`: it is what carries
+           the composer between the landing clearance and the conversation one,
+           and the landing page keeps the same form node when a conversation
+           opens, so the band travels instead of jumping. The centred landing
+           composer overrides both with its own `transition-all`, and a reader who
+           asked for less motion gets the new position outright — this one is a
+           slide across the page rather than decoration. */
+        'mx-auto flex w-full flex-row gap-3 transition-[max-width,margin-bottom] duration-300 motion-reduce:transition-none sm:px-2',
         maximizeChatSpace ? 'max-w-full' : 'md:max-w-3xl xl:max-w-4xl',
-        centerFormOnLanding &&
-          (conversationId == null || conversationId === Constants.NEW_CONVO) &&
-          !isSubmitting &&
-          conversation?.messages?.length === 0
-          ? 'transition-all duration-200 sm:mb-28'
-          : 'sm:mb-10',
+        bottomClearance,
       )}
     >
-      <div className="relative flex h-full flex-1 items-stretch md:flex-col">
+      {/* `min-w-0`: a flex item's automatic minimum size is its content's
+          min-content width, and one long unbroken word in a queued message
+          propagates all the way up here: the composer stretched past the
+          thread and its chips ran off the side. Zeroing it lets the width come
+          from the form, so the chips inside truncate instead. */}
+      <div className="relative flex h-full min-w-0 flex-1 items-stretch md:flex-col">
         {/* Primary composer owns the selection popup so split-view doesn't double it. */}
         {index === 0 && quotesEnabled && <QuoteButton conversationId={conversationId} />}
-        {/* `relative` anchors the in-flight steer overlay, which floats above
-            the composer (`bottom-full`) over the bottom of the thread. */}
         <div className="relative flex w-full flex-col">
-          {/* Run-scoped: `enabled` alone is any primary composer on a steerable
-              endpoint, so a chip that outlives the run would strand a bubble. */}
-          {steering.enabled && isSubmitting && (
-            <InFlightSteers
+          {steering.enabled && (
+            <Queue
               steering={steering}
               conversationId={conversationId}
               onRestoreToComposer={restoreReclaimedSteer}
+              canRestoreToComposer={canRestoreToComposer}
+              onStartNewChat={startQueuedInNewChat}
             />
+          )}
+          {index === 0 && <WorkSelectionTray />}
+          {(project || codeWorkspace.visible) && (
+            <div
+              data-testid="composer-context-rail"
+              className={cn(
+                'mx-4 -mb-3 flex min-w-0 flex-wrap items-center gap-1.5 rounded-t-2xl',
+                'border-border-light bg-surface-secondary border px-2 pb-5 pt-2',
+                isRTL && 'flex-row-reverse',
+              )}
+            >
+              {project ? <ProjectLandingChip project={project} /> : null}
+              {codeWorkspace.visible ? (
+                <div className="min-w-0">
+                  <CodeWorkspaceMenu
+                    setConversation={setConversation}
+                    workspace={codeWorkspace}
+                    disabled={disableInputs || isSubmitting}
+                  />
+                </div>
+              ) : null}
+            </div>
           )}
           <div className={cn('flex w-full items-center', isRTL && 'flex-row-reverse')}>
             <Mention
@@ -622,15 +870,12 @@ const ChatForm = memo(function ChatForm({
               newConversation={newConversation}
               textAreaRef={textAreaRef}
             />
-            <PromptsCommand
-              index={index}
-              textAreaRef={textAreaRef}
-              submitPrompt={(...args) => {
-                if (!composerUnavailable) return submitPrompt(...args);
-              }}
-            />
+            <PromptsCommand index={index} textAreaRef={textAreaRef} submitPrompt={submitPrompt} />
             {index === 0 && (
               <AskUserQuestionPopover conversationId={conversationId} textAreaRef={textAreaRef} />
+            )}
+            {index === 0 && conversationId != null && (
+              <PendingToolApprovalPanel conversationId={conversationId} />
             )}
             <SkillsCommand
               index={index}
@@ -639,124 +884,132 @@ const ChatForm = memo(function ChatForm({
               agentId={conversation?.agent_id}
             />
             <div
+              ref={composerBoxRef}
+              data-testid="composer-surface"
               onClick={handleContainerClick}
               className={cn(
-                'relative flex w-full flex-grow flex-col overflow-hidden rounded-t-3xl border pb-4 text-text-primary transition-all duration-200 sm:rounded-3xl sm:pb-0',
-                isTextAreaFocused ? 'shadow-lg' : 'shadow-md',
-                isTemporary
-                  ? 'border-violet-800/60 bg-violet-950/10'
-                  : 'border-border-light bg-surface-chat',
+                /* The surface runs to the viewport floor below `sm`, where it is
+                   squared off at the bottom (`rounded-t-theme-surface-lg`) and no disclaimer
+                   follows it — so the action row is the last thing in it, with no
+                   band of padding under the buttons. */
+                'relative flex w-full grow flex-col overflow-hidden rounded-t-theme-surface-lg sm:rounded-theme-surface-lg',
+                composerSurfaceClasses(),
+                isTextAreaFocused ? composerSurfaceShadow.focused : composerSurfaceShadow.blurred,
+                /* Temporary-chat accent is a ChatForm-only override, not part of
+                   the shared composer-surface decision. Semantic `series-6`, the
+                   same categorical slot the purple tool badge uses, so the accent
+                   follows the theme instead of the raw `violet-800/60` edge that
+                   composited to 1.48:1 on the high contrast dark canvas.
+                   Held at half alpha in the standard palettes, where series-6 is
+                   a saturated purple in both modes and a full-strength edge reads as
+                   a warning rather than a quiet mode hint. The contrast modes take
+                   it opaque, because that is the only way it clears the 3:1
+                   non-text floor there. */
+                /** The tint layers over the opaque chat surface instead of replacing it, so the
+                 *  context rail tucked under the composer never shows through. */
+                isTemporary &&
+                  'border-series-6/50 from-series-6/10 to-series-6/10 high-contrast:border-series-6 bg-linear-to-b',
               )}
             >
-              {project ? <ProjectLandingChip project={project} /> : null}
-              {index === 0 && <WorkSelectionTray />}
               <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo} />
-              <PendingManualSkillsChips conversationId={conversationId} />
-              {quotesEnabled && <PendingQuoteChips conversationId={conversationId} />}
-              {steering.enabled && (
-                <PendingSteerChips
-                  conversationId={conversationId}
-                  steering={steering}
-                  onEditToComposer={editToComposer}
-                  onRestoreToComposer={restoreReclaimedSteer}
-                />
-              )}
-              {/* WIP */}
-              <EditBadges
-                isEditingChatBadges={isEditingBadges}
-                handleCancelBadges={handleCancelBadges}
-                handleSaveBadges={handleSaveBadges}
-                setBadges={setBadges}
-              />
-              <FileFormChat
+              <Tray
+                items={composerItems}
+                focusComposer={focusTextArea}
                 conversation={conversation}
                 files={files}
                 setFiles={setFiles}
                 setFilesLoading={setFilesLoading}
-              />
-              <LeafComposerScopeRecovery
-                conversationId={conversationId}
+                isRTL={isRTL}
                 index={index}
-                isSubmitting={isSubmitting}
-                draftId={answerMode.draftId}
+                isPastedTextFile={isPastedTextFile}
+                isPasteActionPending={isPasteActionPending}
+                onEditPastedText={pastedTextEdit.openEditor}
+                onMovePastedTextInline={pastedTextEdit.moveInline}
               />
-              <div className="flex flex-col">
-                {endpoint && (
+              <PastedTextDialog
+                edit={pastedTextEdit.editing}
+                onClose={pastedTextEdit.closeEditor}
+                onSave={pastedTextEdit.saveEdit}
+              />
+              {endpoint && (
+                <div className={cn('flex', isRTL ? 'flex-row-reverse' : 'flex-row')}>
                   <div
-                    className={cn('flex min-w-0 flex-1', isRTL ? 'flex-row-reverse' : 'flex-row')}
+                    className={cn(
+                      'relative flex-1',
+                      listening &&
+                        '[&_textarea]:caret-transparent [&_textarea]:placeholder:text-transparent',
+                      /* Locked behind a question: the placeholder is a notice, not text. */
+                      answerMode.composerLocked && '[&_textarea]:select-none',
+                    )}
+                    style={
+                      isCollapsed
+                        ? {
+                            WebkitMaskImage:
+                              'linear-gradient(to bottom, black 60%, transparent 90%)',
+                            maskImage: 'linear-gradient(to bottom, black 60%, transparent 90%)',
+                          }
+                        : undefined
+                    }
                   >
-                    <div
-                      className="relative flex-1"
-                      style={
-                        isCollapsed
-                          ? {
-                              WebkitMaskImage:
-                                'linear-gradient(to bottom, black 60%, transparent 90%)',
-                              maskImage: 'linear-gradient(to bottom, black 60%, transparent 90%)',
-                            }
-                          : undefined
+                    <TextareaAutosize
+                      {...registerProps}
+                      ref={(e) => {
+                        ref(e);
+                        (
+                          textAreaRef as React.MutableRefObject<HTMLTextAreaElement | null>
+                        ).current = e;
+                      }}
+                      disabled={
+                        disableInputs ||
+                        isNotAppendable ||
+                        answerMode.composerLocked ||
+                        isPreparingFromUrl
                       }
-                    >
-                      <TextareaAutosize
-                        {...registerProps}
-                        ref={(e) => {
-                          ref(e);
-                          (
-                            textAreaRef as React.MutableRefObject<HTMLTextAreaElement | null>
-                          ).current = e;
-                        }}
-                        disabled={disableInputs || isNotAppendable || answerMode.composerLocked}
-                        onPaste={handlePaste}
-                        onKeyDown={(e) => {
-                          if (answerModeWhatsAppSelectionConflict) {
-                            const isImeComposition =
-                              e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229;
-                            if (!isImeComposition) {
-                              if (e.key === 'Enter' && !e.shiftKey) {
-                                e.preventDefault();
-                                notifyAnswerModeWhatsAppSelectionConflict();
-                              }
-                              if (e.key !== 'Escape') {
-                                return;
-                              }
-                            }
-                          }
-                          // Answer mode consumes option-navigation keys from the
-                          // empty composer; everything else follows the normal path.
-                          if (answerMode.handleComposerKeyDown(e)) {
-                            return;
-                          }
-                          handleKeyDown(e);
-                        }}
-                        onKeyUp={handleKeyUp}
-                        onCompositionStart={handleCompositionStart}
-                        onCompositionEnd={handleCompositionEnd}
-                        id={mainTextareaId}
-                        tabIndex={0}
-                        data-testid="text-input"
-                        rows={1}
-                        onFocus={handleTextareaFocus}
-                        onBlur={handleTextareaBlur}
-                        aria-label={localize('com_ui_message_input')}
-                        onClick={handleFocusOrClick}
-                        style={{ height: 40, overflowY: 'auto' }}
-                        className={cn(
-                          baseClasses,
-                          removeFocusRings,
-                          'scrollbar-hover transition-[max-height] duration-200 disabled:cursor-not-allowed',
-                        )}
-                      />
-                      {naturalVoice?.active && (
-                        <div className="flex h-5 items-center px-3">
-                          <NaturalVoiceWaveform
-                            active={naturalVoice.active}
-                            listening={naturalVoice.listening}
-                            conversationId={conversationId}
-                          />
-                        </div>
+                      onPaste={handlePaste}
+                      onKeyDown={(e) => {
+                        // Answer mode consumes option-navigation keys from the
+                        // empty composer; everything else follows the normal path.
+                        if (answerMode.handleComposerKeyDown(e)) {
+                          return;
+                        }
+                        handleKeyDown(e);
+                      }}
+                      onKeyUp={handleKeyUp}
+                      onCompositionStart={handleCompositionStart}
+                      onCompositionEnd={handleCompositionEnd}
+                      id={mainTextareaId}
+                      tabIndex={0}
+                      data-testid="text-input"
+                      rows={1}
+                      onFocus={handleTextareaFocus}
+                      onBlur={handleTextareaBlur}
+                      aria-label={localize('com_ui_message_input')}
+                      aria-describedby={cn(
+                        composerHintId(index),
+                        (codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') &&
+                          `code-workspace-hint-${index}`,
                       )}
-                    </div>
-                    <div className="flex flex-col items-start justify-start pr-2.5 pt-1.5">
+                      onClick={handleFocusOrClick}
+                      style={{ height: INITIAL_TEXTAREA_HEIGHT * remScale, overflowY: 'auto' }}
+                      className={cn(
+                        baseClasses,
+                        removeFocusRings,
+                        'scrollbar-hover transition-[max-height] duration-200 disabled:cursor-not-allowed',
+                      )}
+                    />
+                    {listening && (
+                      /* Stands in for the placeholder: same inset, same line, so
+                         it reads as the input listening rather than as a widget
+                         bolted on. Once words arrive the transcript takes over. */
+                      <Waveform
+                        active={dictation.active}
+                        className={cn('pointer-events-none absolute inset-x-5 inset-y-2')}
+                      />
+                    )}
+                    {/* Sits over the fade scrim in the corner of the input
+                        rather than in its own column beside it, so a long draft
+                        does not push an orphaned control off to the side. */}
+                    <div className="absolute bottom-1 right-2 z-10">
                       <CollapseChat
                         isCollapsed={isCollapsed}
                         isScrollable={isMoreThanThreeRows}
@@ -764,94 +1017,99 @@ const ChatForm = memo(function ChatForm({
                       />
                     </div>
                   </div>
-                )}
-                <div
-                  className={cn(
-                    '@container items-between flex shrink-0 gap-2 pb-2 sm:pb-1',
-                    isRTL ? 'flex-row-reverse' : 'flex-row',
-                  )}
-                >
-                  <div className={`${isRTL ? 'mr-2' : 'ml-2'}`}>
-                    <AttachFileChat
-                      conversation={conversation}
-                      disableInputs={disableInputs}
-                      files={files}
-                      setFiles={setFiles}
-                      setFilesLoading={setFilesLoading}
-                    />
-                  </div>
-                  <BadgeRow
-                    showEphemeralBadges={
-                      !!endpoint &&
-                      !hideBadgeRow &&
-                      !isAgentsEndpoint(endpoint) &&
-                      !isAssistantsEndpoint(endpoint)
-                    }
-                    isSubmitting={isSubmitting}
-                    conversationId={conversationId}
-                    specName={conversation?.spec}
-                    onChange={setBadges}
-                    isInChat={
-                      Array.isArray(conversation?.messages) && conversation.messages.length >= 1
-                    }
-                  />
-                  <div className="mx-auto flex" />
-                  <TokenUsage
-                    index={index}
-                    conversation={conversation}
-                    isSubmitting={isSubmitting}
-                  />
-                  <NaturalVoiceButton conversationId={conversationId} />
-                  {SpeechToText && !naturalVoice?.enabled && !naturalVoice?.active && (
-                    <AudioRecorder
-                      methods={methods}
-                      ask={(data) =>
-                        submitMessageWithReferences(data) === false ? false : undefined
-                      }
-                      disabled={disableInputs || isNotAppendable}
-                      isSubmitting={isSubmitting}
-                    />
-                  )}
-                  {steering.duringRunActive &&
-                    steering.canControlGeneration &&
-                    (textValue?.trim() ?? '') !== '' && (
-                      <div className={`${isRTL ? 'ml-2' : 'mr-2'}`}>
-                        <InterruptSteerButton
-                          steering={steering}
-                          getText={() => methods.getValues('text')}
-                          onConsumed={() => methods.reset()}
-                          disabled={filesLoading || composerUnavailable}
-                        />
-                      </div>
-                    )}
-                  <div className={`${isRTL ? 'ml-2' : 'mr-2'}`}>
-                    {isSubmitting &&
-                    (showStopButton || steering.duringRunActive) &&
-                    !answerMode.composerAnswers
-                      ? duringRunSlot
-                      : endpoint && (
-                          <SendButton
-                            ref={submitButtonRef}
-                            control={methods.control}
-                            fileCount={submittableFileCount}
-                            disabled={
-                              filesLoading ||
-                              disableInputs ||
-                              isNotAppendable ||
-                              answerModeWhatsAppSelectionConflict ||
-                              answerMode.composerLocked ||
-                              (isSubmitting && !answerMode.composerAnswers)
-                            }
-                          />
-                        )}
-                  </div>
                 </div>
-              </div>
+              )}
+              {(isPreparingFromUrl || urlSettingsError) && (
+                <p role="status" className="text-text-secondary px-5 pb-2 text-sm">
+                  {localize(urlSettingsError ? 'com_ui_url_settings_failed' : 'com_ui_sending')}
+                </p>
+              )}
+              {(codeWorkspace.state === 'choose' || codeWorkspace.state === 'missing') && (
+                <p
+                  id={`code-workspace-hint-${index}`}
+                  role="status"
+                  className="text-text-secondary px-5 pb-2 text-sm"
+                >
+                  {localize('com_error_code_workspace_required')}
+                </p>
+              )}
+              {/* The composer is what keeps MCP connection and authorization state
+                  current wherever its ephemeral tools apply; the Agent Builder's
+                  tool library reads the same cache, so without this a server it
+                  lists reads as unknown and offers to connect instead of toggling. */}
+              <BadgeRowProvider
+                conversationId={conversationId}
+                specName={conversation?.spec}
+                isSubmitting={isSubmitting}
+                observeToolAuthorization={showTools}
+              >
+                <Bar
+                  index={index}
+                  isRTL={isRTL}
+                  disabled={disableInputs}
+                  agentId={conversation?.agent_id}
+                  /* The RAW endpoint, not the effective type above: the attach
+                     destinations resolve the provider from its name, so a
+                     custom endpoint reduced to `custom` loses the uploads its
+                     provider actually takes (OpenRouter's video and audio).
+                     `endpointType` beside it carries the resolved type. */
+                  endpoint={conversation?.endpoint}
+                  endpointType={attachTarget.endpointType}
+                  endpointFileConfig={attachTarget.endpointFileConfig}
+                  useResponsesApi={attachTarget.useResponsesApi}
+                  conversationId={conversationId}
+                  conversation={conversation}
+                  files={files}
+                  setFiles={setFiles}
+                  setFilesLoading={setFilesLoading}
+                  canAttach={attachTarget.canAttach}
+                  anchorRef={composerBoxRef}
+                  showTools={showTools}
+                  isSubmitting={isSubmitting}
+                  showSpeech={SpeechToText && !naturalVoice?.enabled && !naturalVoice?.active}
+                  speechDisabled={speechDisabled}
+                  dictation={dictation}
+                  approvalSlot={
+                    <div className={cn('flex items-center gap-1.5', isRTL && 'flex-row-reverse')}>
+                      <CodeApprovalMenu
+                        conversation={conversation}
+                        addedConversation={addedConvo}
+                        codeEnvironmentMode={codeWorkspace.mode}
+                        setConversation={setConversation}
+                        disabled={disableInputs}
+                      />
+                      {index === 0 && conversationId != null && (
+                        <PendingToolApprovalButton conversationId={conversationId} />
+                      )}
+                    </div>
+                  }
+                  actionSlot={actionSlot}
+                  hasAddedConversation={addedConvo != null}
+                />
+                <ToolDialogs />
+              </BadgeRowProvider>
               {TextToSpeech && automaticPlayback && !naturalVoice?.active && (
-                <StreamAudio index={index} />
+                <AutoPlayAudio index={index} />
               )}
             </div>
           </div>
+          {/* Sibling of the composer row, not a child: inside that flex-row it
+              would lay out as a narrow column beside the box. */}
+          <Hints
+            index={index}
+            enterToSend={enterToSend}
+            hasText={(textValue?.trim() ?? '') !== ''}
+            isSubmitting={isSubmitting}
+            duringRunActive={steering.duringRunActive}
+            canControlGeneration={steering.canControlGeneration}
+            duringRunAction={steering.effectiveAction}
+            /* A staged reasoning choice forces the message to queue, and the
+               send-now chord then queues too; do not advertise it. */
+            canSteer={steering.canSteer && steering.pendingReasoningOverride == null}
+            answerModeActive={answerMode.active}
+            uploadingCount={uploadingCount}
+            idleActions={idleActions}
+          />
         </div>
       </div>
     </form>
@@ -862,21 +1120,41 @@ ChatForm.displayName = 'ChatForm';
 /**
  * Wrapper that subscribes to ChatContext and passes stable individual values
  * to the memo'd ChatForm. This prevents ChatForm from re-rendering on every
- * streaming chunk — it only re-renders when the specific values it uses change.
+ * streaming chunk: it only re-renders when the specific values it uses change.
  */
 function ChatFormWrapper({
   index = 0,
   placeholder,
   project,
+  routePending = false,
+  isLandingPage,
+  /** Enter sends unless told otherwise, so call sites that predate this prop,
+   *  mainly tests, keep their prior behavior without passing it explicitly.
+   *  ChatView always passes the user's preference, whose default is false. */
+  enterToSend = true,
+  /** Same reason, from `atomWithLocalStorage('autoSendText', -1)`. */
+  autoSendText = -1,
+  /** Same reason, from the `speechSettingsInitialized` atom's `false`. */
+  speechSettingsInitialized = false,
+  footerBelow,
+  centerFormOnLanding,
 }: {
   index?: number;
   placeholder?: string;
   project?: TChatProject;
+  routePending?: boolean;
+  enterToSend?: boolean;
+  autoSendText?: number;
+  speechSettingsInitialized?: boolean;
+  isLandingPage: boolean;
+  footerBelow: boolean;
+  centerFormOnLanding: boolean;
 }) {
   const {
     files,
     setFiles,
     conversation,
+    setConversation,
     isSubmitting,
     setFilesLoading,
     newConversation,
@@ -902,6 +1180,19 @@ function ChatFormWrapper({
       conversation?.useResponsesApi,
       conversation?.model,
       conversation?.maxContextTokens,
+      conversation?.codeApprovalMode,
+      conversation?.codeEnvironmentMode,
+      conversation?.codeWorkspaces,
+      /** The composer's reasoning control reads its configured value off this
+       *  object. Leaving these out held the old level on screen after a
+       *  Parameters-panel edit, while the next send already used the new one. */
+      conversation?.reasoning_effort,
+      conversation?.effort,
+      conversation?.thinkingLevel,
+      conversation?.thinkingBudget,
+      /** The attach picker resolves the upload route from it, and a Responses
+       *  routing policy can send web-search turns to a different route. */
+      conversation?.web_search,
       hasMessages,
     ],
   );
@@ -932,11 +1223,19 @@ function ChatFormWrapper({
     <NaturalVoiceProvider index={index}>
       <ChatForm
         index={index}
+        enterToSend={enterToSend}
+        autoSendText={autoSendText}
+        speechSettingsInitialized={speechSettingsInitialized}
         placeholder={placeholder}
         project={project}
+        routePending={routePending}
+        isLandingPage={isLandingPage}
+        footerBelow={footerBelow}
+        centerFormOnLanding={centerFormOnLanding}
         files={files}
         setFiles={setFiles}
         conversation={stableConversation}
+        setConversation={setConversation}
         isSubmitting={isSubmitting}
         setFilesLoading={setFilesLoading}
         newConversation={stableNewConversation}

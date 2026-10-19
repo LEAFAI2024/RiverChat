@@ -1,6 +1,6 @@
 # RiverChat 系统文档总目录
 
-基础盘点：2026-10-12；Task/Subtask/Work Order、Contacts/WhatsApp 复查：2026-10-17（Asia/Singapore）。来源：当前工作区代码与本地 OpenSpec；包含未提交变更，不代表某个已发布版本。
+基础盘点：2026-10-12；M01–M17模組文件複查：2026-10-17（Asia/Singapore）。来源：当前工作区代码与本地 OpenSpec；包含未提交变更，不代表某个已发布版本。
 
 ## 阅读入口
 
@@ -11,7 +11,7 @@
 | [Module Catalog](module-catalog.md) | 模块、Sub Module、页面、相关文件、AI 互动及缺口 | 已建立第一版 |
 | [Capability Matrix](capability-matrix.md) | 人与 AI 的读取、修改、执行能力及接通条件 | 已建立第一版 |
 | [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) | 详细功能、页面、数据、权限与当前代码接线 | 已补工作模块；实际部署待验收 |
-| `integrations/` | PMS、Wiki/SOP、MCP 契约与工具目录 | 后续补充，尚未建立 |
+| [PMS](modules/pms.md)、[SOP](modules/sop.md)、[MCP](modules/mcp.md) | 整合契約與工具；維持單一模組文件，未另建重複integrations目錄 | 已補；實際接通待驗收 |
 | [Task / Work Order Workflow](workflows/task-work-order.md) | 浏览关联、同步、AI SQL、工单写入与失败状态 | 已补第一批；实际流程待验收 |
 | `governance/` | 文档维护规则与验收证据索引 | 后续补充，尚未建立 |
 
@@ -67,7 +67,7 @@ Task/Subtask 记录里出现准确的 Work Order ID，只表示该来源记录�
 - [WhatsApp](modules/whatsapp.md)：10个子模块、个人/公司AI读取、审批接口、接收与媒体。
 - [Contacts / WhatsApp Workflow](workflows/contacts-whatsapp.md)：W05–W10 的查看、同步、AI读取、发送与摘要流程。
 
-本节只覆盖联络人及 WhatsApp；当前源码包含并发编辑，验收需绑定实际部署版本。
+本节只覆盖联络人及 WhatsApp。2026-10-17 复查时，共享工作区包含并行中的未提交修改；这是当时的工作树快照，不表示目前仍由其他窗口修改。验收仍需绑定实际部署版本。
 
 ## PMS / MCP / SOP 详细文档（2026-10-17）
 
@@ -81,3 +81,16 @@ Task/Subtask 记录里出现准确的 Work Order ID，只表示该来源记录�
 ## Skills / Memory / To-Do / Notebook（2026-10-17）
 
 [Skills](modules/skills.md)、[Memory](modules/memory.md)、[To-Do](modules/todos.md)、[Notebook](modules/notebook.md)、[W15–W18](workflows/knowledge-follow-up.md) 已補原始碼詳情。一次性To-Do通知/喚醒未正式接線，不能由Recurring Schedule推定可用。
+
+## 剩餘六領域詳情（2026-10-17；Runtime 狀態於 2026-10-18 更新）
+
+| 模組 | 文件 | 流程 |
+|---|---|---|
+| M01 AI Chat | [Chat](modules/chat.md) | W19 |
+| M02 對話組織 | [Organization](modules/organization.md) | W20 |
+| M03 登入與Group | [Access](modules/access.md) | W21 |
+| M10 Voice | [Voice](modules/voice.md) | W22 |
+| M16 管理後台 | [Administration](modules/administration.md) | W23 |
+| M17 Runtime | [Runtime](modules/runtime.md) | W24 |
+
+[W19–W24](workflows/chat-access-runtime.md) 已記錄各入口、權限、結果與失敗處理。M01–M17均已有獨立模組文件（Subtask另有子模組專篇）；M18保持預留/未閉合狀態，不宣稱可用。Runtime 的登入自動啟動於 2026-10-18 設定；冷開機仍待驗收。文件覆蓋不等於所有呼叫路徑已完整追蹤或功能驗收完成。

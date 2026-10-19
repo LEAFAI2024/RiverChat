@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
 import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import {
   createModels,
   getTenantId,
@@ -7,25 +7,46 @@ import {
   logger,
   SYSTEM_TENANT_ID,
 } from '@librechat/data-schemas';
-import { todoInputSchema, todoEditSchema } from 'librechat-data-provider';
+import {
+  todoInputSchema,
+  todoEditSchema,
+  todoItemResponseSchema,
+  todoPageSchema,
+} from 'librechat-data-provider';
 import type { Request, RequestHandler, Response } from 'express';
-import type { Model } from 'mongoose';
 import type { ITodoDocument } from '@librechat/data-schemas';
 import type { TodoItem } from 'librechat-data-provider';
+import type { Model } from 'mongoose';
 
 type AuthenticatedRequest = Request & { user?: { id?: string } };
 
-const serialize = (row: ITodoDocument): TodoItem => ({
-  id: row.id,
-  revision: row.__v,
-  title: row.title,
-  purpose: row.purpose,
-  status: row.status,
-  nextWakeAt: row.nextWakeAt?.toISOString(),
-  timezone: row.timezone,
-  source: row.source,
-  work: row.work,
-});
+export const serializeTodo = (row: ITodoDocument): TodoItem =>
+  todoItemResponseSchema.parse({
+    id: row.id,
+    revision: row.__v,
+    title: row.title,
+    purpose: row.purpose,
+    status: row.status,
+    ...(row.nextWakeAt !== undefined && row.nextWakeAt !== null
+      ? { nextWakeAt: row.nextWakeAt.toISOString() }
+      : {}),
+    timezone: row.timezone,
+    source: {
+      kind: row.source.kind,
+      reference: row.source.reference,
+      instruction: row.source.instruction,
+    },
+    ...(row.work != null
+      ? {
+          work: {
+            groupId: row.work.groupId,
+            ...(row.work.taskId !== undefined ? { taskId: row.work.taskId } : {}),
+            ...(row.work.subtaskId !== undefined ? { subtaskId: row.work.subtaskId } : {}),
+            ...(row.work.workOrderId !== undefined ? { workOrderId: row.work.workOrderId } : {}),
+          },
+        }
+      : {}),
+  });
 
 function owner(req: Request, res: Response): string | undefined {
   const id = (req as AuthenticatedRequest).user?.id;
@@ -83,10 +104,11 @@ export function createTodoHandlers(model?: Model<ITodoDocument>): {
         .limit(51)
         .exec();
       const page = rows.slice(0, 50);
-      res.json({
-        items: page.map(serialize),
-        nextCursor: rows.length > 50 ? page[49]._id.toString() : undefined,
-      });
+      const response = {
+        items: page.map(serializeTodo),
+        ...(rows.length > 50 ? { nextCursor: page[49]._id.toString() } : {}),
+      };
+      res.json(todoPageSchema.parse(response));
     } catch (error) {
       logger.error('[todos] list failed', error);
       res.status(500).json({ error: 'TODO_READ_FAILED' });
@@ -115,7 +137,7 @@ export function createTodoHandlers(model?: Model<ITodoDocument>): {
         wakeMode: 'time',
         source: { kind: 'instruction', reference: `todo:${id}`, instruction: parsed.data.purpose },
       });
-      res.status(201).json(serialize(row));
+      res.status(201).json(serializeTodo(row));
     } catch (error) {
       logger.error('[todos] create failed', error);
       res.status(500).json({ error: 'TODO_WRITE_FAILED' });
@@ -155,7 +177,7 @@ export function createTodoHandlers(model?: Model<ITodoDocument>): {
       if (changes.status === 'completed') row.completedAt = new Date();
       else if (changes.status) row.completedAt = undefined;
       await row.save();
-      res.json(serialize(row));
+      res.json(serializeTodo(row));
     } catch (error) {
       if (error instanceof mongoose.Error.VersionError) {
         res.status(409).json({ error: 'TODO_CHANGED' });

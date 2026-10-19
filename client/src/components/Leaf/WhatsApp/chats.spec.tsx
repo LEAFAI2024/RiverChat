@@ -165,7 +165,8 @@ test('pin provider failure is visible and retains unpinned state; explicit retry
   const { select } = setup();
   await screen.findByText('Source first');
   await userEvent.click(screen.getByRole('button', { name: 'Pin chat' }));
-  expect(await screen.findByText('SYNTHETIC_PIN_FAILED')).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('SYNTHETIC_PIN_FAILED')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Pin chat' })).toHaveAttribute('aria-pressed', 'false');
   expect(select).not.toHaveBeenCalled();
   const get = jest.spyOn(axios, 'get').mockResolvedValue({
@@ -177,7 +178,7 @@ test('pin provider failure is visible and retains unpinned state; explicit retry
   await userEvent.click(screen.getByRole('button', { name: 'Pin chat' }));
   await screen.findByRole('button', { name: 'Unpin chat' });
   expect(patch).toHaveBeenCalledTimes(2);
-  expect(screen.queryByText('SYNTHETIC_PIN_FAILED')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(get).toHaveBeenCalled();
 });
 
@@ -187,11 +188,12 @@ test('list failure retires prior rows, shows error/retry and recovers with actua
     .mockRejectedValueOnce(new Error('SYNTHETIC_LIST_FAILED'))
     .mockResolvedValue({ data: { items: [entry('recovered-source')], nextCursor: null } });
   setup();
-  expect(await screen.findByText('SYNTHETIC_LIST_FAILED')).toBeInTheDocument();
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('SYNTHETIC_LIST_FAILED')).not.toBeInTheDocument();
   expect(screen.queryByText('Source first')).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: translation.com_ui_whatsapp_retry }));
   await screen.findByText('Source recovered-source');
-  expect(screen.queryByText('SYNTHETIC_LIST_FAILED')).not.toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(get).toHaveBeenCalledTimes(2);
 });
 

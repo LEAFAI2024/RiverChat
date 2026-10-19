@@ -76,8 +76,9 @@ describe('initializeStartupData', () => {
     expect(updateInterfacePermissions).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining('seeding may be incomplete'),
-      failure,
+      { errorCode: 'STARTUP_DATABASE_SEED_FAILED' },
     );
+    expect(logger.error.mock.calls.flat().join(' ')).not.toContain(failure.message);
   });
 
   it('reports permission synchronization failure without rejecting the listener task', async () => {
@@ -100,8 +101,9 @@ describe('initializeStartupData', () => {
 
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining('Interface permission synchronization failed'),
-      failure,
+      { errorCode: 'STARTUP_PERMISSION_SYNC_FAILED' },
     );
+    expect(logger.error.mock.calls.flat().join(' ')).not.toContain(failure.message);
   });
 });
 
@@ -178,8 +180,9 @@ describe('startup data failure and existing-account login', () => {
     expect(updateInterfacePermissions).not.toHaveBeenCalled();
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining('seeding may be incomplete'),
-      seedFailure,
+      { errorCode: 'STARTUP_DATABASE_SEED_FAILED' },
     );
+    expect(logger.error.mock.calls.flat().join(' ')).not.toContain(seedFailure.message);
 
     const loginAfterFailure = await login();
     expect(loginAfterFailure.status).toBe(200);
@@ -231,8 +234,9 @@ describe('startup data failure and existing-account login', () => {
     await expect(initialization).resolves.toBe(false);
     expect(logger.error).toHaveBeenCalledWith(
       expect.stringContaining('Interface permission synchronization failed'),
-      syncFailure,
+      { errorCode: 'STARTUP_PERMISSION_SYNC_FAILED' },
     );
+    expect(logger.error.mock.calls.flat().join(' ')).not.toContain(syncFailure.message);
 
     const loginAfterFailure = await login();
     expect(loginAfterFailure.status).toBe(200);

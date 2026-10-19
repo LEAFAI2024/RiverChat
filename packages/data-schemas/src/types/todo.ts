@@ -1,5 +1,26 @@
 import type { Document, Types } from 'mongoose';
 
+export interface TodoRecord {
+  id: string;
+  revision: number;
+  title: string;
+  purpose: string;
+  status: 'pending' | 'waiting' | 'running' | 'needs_attention' | 'completed' | 'cancelled';
+  nextWakeAt?: Date;
+  timezone: string;
+  source: {
+    kind: 'work' | 'instruction' | 'memory' | 'meeting' | 'agent';
+    reference: string;
+    instruction: string;
+  };
+  work?: {
+    groupId: string;
+    taskId?: string;
+    subtaskId?: string;
+    workOrderId?: string;
+  };
+}
+
 export interface ITodo {
   id: string;
   user: Types.ObjectId;

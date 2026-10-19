@@ -1,10 +1,10 @@
 import { createContext, useContext } from 'react';
-import type { ReactNode } from 'react';
 import { Button } from '@librechat/client';
+import type { ReactNode } from 'react';
+import { LeafComposerProvider, NativeComposerBoundary } from './composer-provider';
+import { useLeafContext, useLeafRefresh } from './hooks';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
-import { useLeafContext, useLeafRefresh } from './hooks';
-import { LeafComposerProvider, NativeComposerBoundary } from './composer-provider';
 
 type Lifecycle = {
   accountId: string;
@@ -22,7 +22,7 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
   let content: ReactNode;
   if (context.locked) {
     content = (
-      <div role="alert" className="p-2 text-sm text-text-primary">
+      <div role="alert" className="text-text-primary p-2 text-sm">
         {localize('com_ui_leaf_session_locked')}
         <Button variant="outline" onClick={() => logout()}>
           {localize('com_nav_log_out')}
@@ -31,7 +31,7 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
     );
   } else if (!context.data) {
     content = (
-      <div role="status" className="p-2 text-sm text-text-secondary">
+      <div role="status" className="text-text-secondary p-2 text-sm">
         {localize(context.isError ? 'com_ui_leaf_context_failed' : 'com_ui_loading')}
         {context.isError && (
           <Button variant="outline" onClick={() => void context.refetch()}>

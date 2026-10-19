@@ -1,17 +1,28 @@
-import mongoose, { FilterQuery } from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import mongoose, { FilterQuery } from 'mongoose';
 import {
+  AUTH_USER_DOC_CACHE_TTL_MS,
   AUTH_USER_DOC_BY_ID_PREFIX,
   AUTH_USER_DOC_CACHE_GENERATION_KEY,
   CacheKeys,
   SystemRoles,
-  type RefillIntervalUnit,
-  type StatefulCodeEnvironment,
+  BalanceRefillMode,
 } from 'librechat-data-provider';
-import type { IUser, BalanceConfig, CreateUserRequest, UserDeleteResult } from '~/types';
+import type { RefillIntervalUnit, StatefulCodeEnvironment } from 'librechat-data-provider';
+import type {
+  IUser,
+  BalanceConfig,
+  CreateUserRequest,
+  UserRecord,
+  NewUserData,
+  UserDeleteResult,
+  CreateUserIfAbsentResult,
+} from '~/types';
+import type { TwoFactorEnrollmentGuard, TwoFactorEnrollmentUpdate } from '~/types';
 import type { CacheStore } from '~/types';
-import { escapeRegExp } from '~/utils/string';
+import { scoreSearchMatch, buildUserSearchFilter } from '~/utils/search';
 import { signPayload } from '~/crypto';
+import logger from '~/config/winston';
 
 /** Default JWT session expiry: 15 minutes in milliseconds */
 export const DEFAULT_SESSION_EXPIRY: number = 1000 * 60 * 15;
@@ -20,9 +31,24 @@ export const USER_DELETION_FENCE_STALE_MS: number = 15 * 60_000;
 /** Bounds concurrent bulk deletions held for one owner at any moment. */
 const MAX_SUBAGENT_ADMISSION_FENCES = 32;
 
+/** Providers whose credentials LibreChat owns, and therefore the only ones it can enroll in 2FA. */
+const TWO_FACTOR_ENROLLMENT_PROVIDERS = [null, 'local', 'ldap'];
+const TWO_FACTOR_ENROLLMENT_PROJECTION =
+  '+totpSecret +backupCodes +pendingTotpSecret +pendingBackupCodes +twoFactorAcknowledgementNonceHash +twoFactorFinalizationNonceHash';
+
 interface UserMethodDeps {
   getCache?: (key: string) => CacheStore | undefined;
+  /** Resolves after the given milliseconds; tests pass one that need not wait out the cache TTL. */
+  delay?: (ms: number) => Promise<void>;
 }
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Timers can fire a millisecond early, so the wait outlasts the cache TTL by this much. */
+const AUTH_USER_DOC_EXPIRY_MARGIN_MS = 100;
+
+/** Cached auth documents evicted at once when a reset touches every user. */
+const TERMS_RESET_EVICTION_BATCH = 100;
 
 function isAuthUserDocCacheEnabled(): boolean {
   return process.env.AUTH_USER_CACHE_MODE === 'on';
@@ -35,19 +61,19 @@ function isAuthUserDocCacheEnabled(): boolean {
  */
 export class AuthUserDocCacheInvalidationError extends Error {
   readonly code = 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED';
-  readonly userId: string;
+  readonly userId: string | undefined;
   readonly userDocumentMutationCommitted: boolean;
   readonly userDocumentMutationMayHaveCommitted: boolean;
   readonly invalidationCause: unknown;
 
   constructor(
-    userId: string,
+    userId: string | undefined,
     userDocumentMutationCommitted: boolean,
     cause: unknown,
     userDocumentMutationMayHaveCommitted: boolean = userDocumentMutationCommitted,
   ) {
     super(
-      `Auth user document cache invalidation failed for user ${userId}; ` +
+      `Auth user document cache invalidation failed for ${userId ? `user ${userId}` : 'a bulk user mutation'}; ` +
         `database mutation ${userDocumentMutationCommitted ? 'was committed' : 'was not confirmed'}.`,
     );
     this.name = 'AuthUserDocCacheInvalidationError';
@@ -76,11 +102,29 @@ export class UserDeletionStateUncertainError extends Error {
   readonly code = 'USER_DELETE_STATE_UNCERTAIN';
   readonly mutationMayHaveCommitted = true;
   readonly userId: string;
+  readonly cause: unknown;
 
   constructor(userId: string, cause: unknown) {
-    super(`The deletion outcome for user ${userId} is uncertain.`, { cause });
+    super(`The deletion outcome for user ${userId} is uncertain.`);
     this.name = 'UserDeletionStateUncertainError';
     this.userId = userId;
+    this.cause = cause;
+  }
+}
+
+export class UserMutationStateUncertainError extends Error {
+  readonly code = 'USER_MUTATION_STATE_UNCERTAIN';
+  readonly mutationMayHaveCommitted = true;
+  readonly userId: string | undefined;
+  readonly cause: unknown;
+  readonly cacheInvalidationCause: unknown;
+
+  constructor(userId: string | undefined, cause: unknown, cacheInvalidationCause?: unknown) {
+    super('The user document mutation outcome is uncertain.');
+    this.name = 'UserMutationStateUncertainError';
+    this.userId = userId;
+    this.cause = cause;
+    this.cacheInvalidationCause = cacheInvalidationCause;
   }
 }
 
@@ -102,6 +146,9 @@ export function createUserMethods(
     fieldsToSelect?: string | string[] | null,
     options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
   ) => Promise<IUser[]>;
+  findOwnerContactUsers: (
+    ownerIds: string[],
+  ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
   countUsers: (filter?: FilterQuery<IUser>) => Promise<number>;
   createUser: (
     data: CreateUserRequest,
@@ -109,8 +156,30 @@ export function createUserMethods(
     disableTTL?: boolean,
     returnUser?: boolean,
   ) => Promise<mongoose.Types.ObjectId | Partial<IUser>>;
-  updateUser: (userId: string, updateData: Partial<IUser>) => Promise<IUser | null>;
+  createUserIfAbsent: (
+    data: NewUserData,
+    balanceConfig?: BalanceConfig,
+  ) => Promise<CreateUserIfAbsentResult>;
+  updateUser: (
+    userId: string,
+    updateData: Partial<IUser>,
+    expectedState?: FilterQuery<IUser>,
+    options?: { preserveExpiresAt?: boolean },
+  ) => Promise<IUser | null>;
+  awaitAuthUserDocEviction: (userId: string) => Promise<void>;
+  consumeBackupCode: (userId: string, codeHash: string) => Promise<boolean>;
+  claimSamlIdentity: (
+    userId: string,
+    samlId: string,
+    profileData: Pick<Partial<IUser>, 'username' | 'name'>,
+  ) => Promise<IUser | null>;
+  updateTwoFactorEnrollment: (
+    userId: string,
+    guard: TwoFactorEnrollmentGuard,
+    updateData: TwoFactorEnrollmentUpdate,
+  ) => Promise<IUser | null>;
   acceptTerms: (userId: string) => Promise<IUser | null>;
+  resetTermsAcceptance: () => Promise<{ modifiedCount: number }>;
   searchUsers: ({
     searchPattern,
     limit,
@@ -154,6 +223,8 @@ export function createUserMethods(
         used: boolean;
         usedAt?: Date | null;
       }>;
+      twoFactorAcknowledgementNonceHash?: string | null;
+      twoFactorFinalizationNonceHash?: string | null;
       refreshToken?: Array<{
         refreshToken: string;
       }>;
@@ -270,6 +341,19 @@ export function createUserMethods(
     }
     return await query.lean<IUser[]>();
   }
+  async function findOwnerContactUsers(
+    ownerIds: string[],
+  ): Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>> {
+    if (ownerIds.length === 0) {
+      return [];
+    }
+
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const objectIds = ownerIds.map((ownerId) => new mongoose.Types.ObjectId(ownerId));
+    return await User.find({ _id: { $in: objectIds } })
+      .select('_id name username')
+      .lean<Array<Pick<IUser, '_id' | 'name' | 'username'>>>();
+  }
 
   /**
    * Count the number of user documents in the collection based on the provided filter.
@@ -277,6 +361,48 @@ export function createUserMethods(
   async function countUsers(filter: FilterQuery<IUser> = {}): Promise<number> {
     const User = mongoose.models.User;
     return await User.countDocuments(filter);
+  }
+
+  /**
+   * Initializes a new user's start balance, with auto-refill settings when complete. The write is
+   * insert-only, so it never replaces a balance that already exists or the activity recorded on it.
+   */
+  async function creditStartBalance(
+    userId: mongoose.Types.ObjectId,
+    balanceConfig?: BalanceConfig,
+  ): Promise<void> {
+    if (!balanceConfig?.enabled || !balanceConfig?.startBalance) {
+      return;
+    }
+
+    const Balance = mongoose.models.Balance;
+    const initial: {
+      tokenCredits: number;
+      autoRefillEnabled?: boolean;
+      refillIntervalValue?: number;
+      refillIntervalUnit?: RefillIntervalUnit;
+      refillAmount?: number;
+      refillMode?: BalanceRefillMode;
+    } = { tokenCredits: balanceConfig.startBalance };
+
+    if (
+      balanceConfig.autoRefillEnabled &&
+      balanceConfig.refillIntervalValue != null &&
+      balanceConfig.refillIntervalUnit != null &&
+      balanceConfig.refillAmount != null
+    ) {
+      initial.autoRefillEnabled = true;
+      initial.refillIntervalValue = balanceConfig.refillIntervalValue;
+      initial.refillIntervalUnit = balanceConfig.refillIntervalUnit;
+      initial.refillAmount = balanceConfig.refillAmount;
+      initial.refillMode = balanceConfig.refillMode ?? 'add';
+    }
+
+    await Balance.findOneAndUpdate(
+      { _id: userId },
+      { $setOnInsert: { ...initial, user: userId } },
+      { upsert: true, new: true },
+    ).lean();
   }
 
   /**
@@ -289,7 +415,6 @@ export function createUserMethods(
     returnUser: boolean = false,
   ): Promise<mongoose.Types.ObjectId | Partial<IUser>> {
     const User = mongoose.models.User;
-    const Balance = mongoose.models.Balance;
 
     const userData: Partial<IUser> = {
       ...data,
@@ -301,40 +426,7 @@ export function createUserMethods(
     }
 
     const user = await User.create(userData);
-
-    // If balance is enabled, create or update a balance record for the user
-    if (balanceConfig?.enabled && balanceConfig?.startBalance) {
-      const update: {
-        $inc: { tokenCredits: number };
-        $set?: {
-          autoRefillEnabled: boolean;
-          refillIntervalValue: number;
-          refillIntervalUnit: RefillIntervalUnit;
-          refillAmount: number;
-        };
-      } = {
-        $inc: { tokenCredits: balanceConfig.startBalance },
-      };
-
-      if (
-        balanceConfig.autoRefillEnabled &&
-        balanceConfig.refillIntervalValue != null &&
-        balanceConfig.refillIntervalUnit != null &&
-        balanceConfig.refillAmount != null
-      ) {
-        update.$set = {
-          autoRefillEnabled: true,
-          refillIntervalValue: balanceConfig.refillIntervalValue,
-          refillIntervalUnit: balanceConfig.refillIntervalUnit,
-          refillAmount: balanceConfig.refillAmount,
-        };
-      }
-
-      await Balance.findOneAndUpdate({ user: user._id }, update, {
-        upsert: true,
-        new: true,
-      }).lean();
-    }
+    await creditStartBalance(user._id, balanceConfig);
 
     if (returnUser) {
       return user.toObject() as Partial<IUser>;
@@ -343,31 +435,193 @@ export function createUserMethods(
   }
 
   /**
+   * Creates a user without a TTL, or reports `user_exists` when a unique email or provider
+   * identity index already holds the account, as when concurrent first logins race to insert it.
+   * The start balance is initialized under the new user's id before the user is inserted, so
+   * the account is never visible without it and login balance sync never initializes it first.
    * Auth strategies may pass full, stale user snapshots; role mutations belong to protected role methods.
+   * A balance write that fails, or an insert a unique index rejects, removes the balance under
+   * the id that never became a user; any other insert failure keeps it, since an unacknowledged
+   * insert may still have committed.
    */
-  async function updateUser(userId: string, updateData: Partial<IUser>): Promise<IUser | null> {
+  async function createUserIfAbsent(
+    data: NewUserData,
+    balanceConfig?: BalanceConfig,
+  ): Promise<CreateUserIfAbsentResult> {
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const userData: Partial<IUser> = { ...data };
+    delete userData.expiresAt;
+
+    const user = new User(userData);
+    await user.validate();
+    try {
+      await creditStartBalance(user._id, balanceConfig);
+    } catch (error) {
+      await discardStartBalance(user._id, balanceConfig);
+      throw error;
+    }
+
+    try {
+      await user.save({ validateBeforeSave: false });
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) {
+        throw error;
+      }
+      await discardStartBalance(user._id, balanceConfig);
+      return { ok: false, error: { code: 'user_exists' } };
+    }
+
+    return { ok: true, value: user.toObject() as UserRecord };
+  }
+
+  /** Removes, best effort, the start balance initialized for an id that never became a user. */
+  async function discardStartBalance(
+    userId: mongoose.Types.ObjectId,
+    balanceConfig?: BalanceConfig,
+  ): Promise<void> {
+    if (!balanceConfig?.enabled || !balanceConfig?.startBalance) {
+      return;
+    }
+    try {
+      await mongoose.models.Balance.deleteOne({ _id: userId });
+    } catch {
+      logger.warn(
+        '[createUserIfAbsent] Could not remove the start balance of a user never created',
+        {
+          userId: userId.toString(),
+        },
+      );
+    }
+  }
+
+  /**
+   * Update a user with new data without overwriting existing properties.
+   * Removes pending-account expiry unless preserveExpiresAt is requested.
+   */
+  async function updateUser(
+    userId: string,
+    updateData: Partial<IUser>,
+    expectedState: FilterQuery<IUser> = {},
+    options: { preserveExpiresAt?: boolean } = {},
+  ): Promise<IUser | null> {
     const User = mongoose.models.User;
     const safeUpdateData = { ...updateData };
     delete safeUpdateData.role;
     const updateOperation = {
       $set: safeUpdateData,
-      $unset: { expiresAt: '' }, // Remove the expiresAt field to prevent TTL
+      ...(options.preserveExpiresAt ? {} : { $unset: { expiresAt: '' } }),
     };
-    const updated = await User.findByIdAndUpdate(userId, updateOperation, {
-      new: true,
-      runValidators: true,
-    }).lean<IUser>();
+    const updated = await attemptUserMutation(userId, () =>
+      User.findOneAndUpdate({ ...expectedState, _id: userId }, updateOperation, {
+        new: true,
+        runValidators: true,
+      }).lean<IUser>(),
+    );
     await invalidateAuthUserDocCache(userId, updated !== null);
     return updated;
   }
 
-  async function invalidateAuthUserDocCache(
+  /**
+   * Waits until old auth snapshots cannot be served if strict cache invalidation fails.
+   * Callers revoke credentials and sessions before using this recovery barrier.
+   */
+  async function awaitAuthUserDocEviction(userId: string): Promise<void> {
+    try {
+      if (await invalidateAuthUserDocCache(userId, true)) {
+        return;
+      }
+    } catch {
+      logger.warn('[awaitAuthUserDocEviction] Auth cache generation could not be advanced', {
+        userId,
+      });
+    }
+    logger.warn(
+      '[awaitAuthUserDocEviction] Auth cache entries remain; waiting for the configured cache TTL',
+      {
+        userId,
+        waitMs: AUTH_USER_DOC_CACHE_TTL_MS + AUTH_USER_DOC_EXPIRY_MARGIN_MS,
+      },
+    );
+    await (deps.delay ?? wait)(AUTH_USER_DOC_CACHE_TTL_MS + AUTH_USER_DOC_EXPIRY_MARGIN_MS);
+  }
+
+  /** Only the request that atomically consumes an unused recovery code may authenticate. */
+  async function consumeBackupCode(userId: string, codeHash: string): Promise<boolean> {
+    const result = await attemptUserMutation(userId, () =>
+      mongoose.models.User.updateOne(
+        { _id: userId, backupCodes: { $elemMatch: { codeHash, used: false } } },
+        { $set: { 'backupCodes.$.used': true, 'backupCodes.$.usedAt': new Date() } },
+      ),
+    );
+    if (result.modifiedCount !== 1) {
+      return false;
+    }
+    await invalidateAuthUserDocCache(userId, true);
+    return true;
+  }
+
+  /** Atomically updates a SAML user only when the incoming identity can claim the document. */
+  async function claimSamlIdentity(
     userId: string,
-    userDocumentMutationCommitted: boolean,
+    samlId: string,
+    profileData: Pick<Partial<IUser>, 'username' | 'name'>,
+  ): Promise<IUser | null> {
+    const User = mongoose.models.User;
+    const updated = await attemptUserMutation(userId, () =>
+      User.findOneAndUpdate(
+        {
+          _id: userId,
+          provider: 'saml',
+          $or: [{ samlId }, { samlId: { $exists: false } }, { samlId: null }, { samlId: '' }],
+        },
+        { $set: { ...profileData, samlId }, $unset: { expiresAt: '' } },
+        { new: true, runValidators: true },
+      ).lean<IUser>(),
+    );
+    if (updated) {
+      await invalidateAuthUserDocCache(userId, true);
+    }
+    return updated;
+  }
+
+  /**
+   * Compare-and-swap for every step of required two-factor enrollment.
+   * A moved predicate returns null rather than writing.
+   */
+  async function updateTwoFactorEnrollment(
+    userId: string,
+    guard: TwoFactorEnrollmentGuard,
+    updateData: TwoFactorEnrollmentUpdate,
+  ): Promise<IUser | null> {
+    const User = mongoose.models.User;
+    const updated = await attemptUserMutation(userId, () =>
+      User.findOneAndUpdate(
+        {
+          _id: userId,
+          twoFactorEnabled: { $ne: true },
+          provider: { $in: TWO_FACTOR_ENROLLMENT_PROVIDERS },
+          ...guard,
+        },
+        { $set: updateData, $unset: { expiresAt: '' } },
+        { new: true, runValidators: true },
+      )
+        .select(TWO_FACTOR_ENROLLMENT_PROJECTION)
+        .lean<IUser>(),
+    );
+    if (updated) {
+      await invalidateAuthUserDocCache(userId, true);
+    }
+    return updated;
+  }
+
+  async function invalidateAuthUserDocCache(
+    userId: string | undefined,
+    userDocumentMutationCommitted = true,
     userDocumentMutationMayHaveCommitted = userDocumentMutationCommitted,
-  ): Promise<void> {
+    throwOnCleanupFailure = false,
+  ): Promise<boolean> {
     if (!isAuthUserDocCacheEnabled()) {
-      return;
+      return true;
     }
     let cache: CacheStore | undefined;
     let generationAdvanced = false;
@@ -396,16 +650,6 @@ export function createUserMethods(
         throw new Error('Auth user document cache generation could not be advanced.');
       }
       generationAdvanced = true;
-
-      const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
-      const cachedKeys = await authCache.get(indexKey);
-      if (cachedKeys !== undefined && !isStringArray(cachedKeys)) {
-        throw new Error('Auth user document cache reverse index has an invalid value.');
-      }
-      if (isStringArray(cachedKeys)) {
-        await Promise.all(cachedKeys.map((key) => deleteAuthUserDocCacheKey(authCache, key)));
-      }
-      await deleteAuthUserDocCacheKey(authCache, indexKey);
     } catch (error) {
       let invalidationCause: unknown = error;
       if (!generationAdvanced) {
@@ -436,6 +680,54 @@ export function createUserMethods(
         userDocumentMutationMayHaveCommitted,
       );
     }
+
+    if (userId !== undefined) {
+      const authCache = cache as CacheStore;
+      const indexKey = `${AUTH_USER_DOC_BY_ID_PREFIX}:${userId}`;
+      let cachedKeys: unknown;
+      try {
+        cachedKeys = await authCache.get(indexKey);
+        if (cachedKeys !== undefined && !isStringArray(cachedKeys)) {
+          throw new Error('Auth user document cache reverse index has an invalid value.');
+        }
+        if (isStringArray(cachedKeys)) {
+          await Promise.all(cachedKeys.map((key) => deleteAuthUserDocCacheKey(authCache, key)));
+        }
+      } catch (error) {
+        if (throwOnCleanupFailure) {
+          throw new AuthUserDocCacheInvalidationError(
+            userId,
+            userDocumentMutationCommitted,
+            error,
+            userDocumentMutationMayHaveCommitted,
+          );
+        }
+        /** Generation already changed, so stale snapshots cannot be served; let the
+         * credential barrier retry cleanup or wait for the cache TTL. */
+        logger.warn('[invalidateAuthUserDocCache] Could not evict indexed auth cache entries', {
+          userId,
+        });
+        return false;
+      }
+
+      try {
+        await deleteAuthUserDocCacheKey(authCache, indexKey);
+      } catch (error) {
+        if (throwOnCleanupFailure) {
+          throw new AuthUserDocCacheInvalidationError(
+            userId,
+            userDocumentMutationCommitted,
+            error,
+            userDocumentMutationMayHaveCommitted,
+          );
+        }
+        /** The reverse index is cleanup metadata; all named auth snapshots are gone. */
+        logger.warn('[invalidateAuthUserDocCache] Could not remove auth cache reverse index', {
+          userId,
+        });
+      }
+    }
+    return true;
   }
 
   async function deleteAuthUserDocCacheKey(cache: CacheStore, key: string): Promise<void> {
@@ -447,6 +739,23 @@ export function createUserMethods(
     /** A missing key is harmless; a false/void result with a remaining value is not. */
     if ((await cache.get(key)) !== undefined) {
       throw new Error(`Auth user document cache entry could not be removed: ${key}`);
+    }
+  }
+
+  async function attemptUserMutation<T>(
+    userId: string | undefined,
+    mutation: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await mutation();
+    } catch (cause) {
+      let cacheInvalidationCause: unknown;
+      try {
+        await invalidateAuthUserDocCache(userId, false, true, true);
+      } catch (error) {
+        cacheInvalidationCause = error;
+      }
+      throw new UserMutationStateUncertainError(userId, cause, cacheInvalidationCause);
     }
   }
 
@@ -463,24 +772,67 @@ export function createUserMethods(
    * updates are used instead of an aggregation pipeline with $$NOW, which
    * Amazon DocumentDB rejects.
    */
+  /** Withdraws every user's acceptance and evicts their cached auth documents, so a reset takes effect at once. */
+  async function resetTermsAcceptance(): Promise<{ modifiedCount: number }> {
+    const User = mongoose.models.User;
+    const result = await attemptUserMutation(undefined, () =>
+      User.updateMany(
+        {},
+        {
+          $set: { termsAccepted: false, termsAcceptedAt: null },
+          $unset: { termsAcceptedSource: 1 },
+        },
+      ),
+    );
+    /** Every user, not only those read as accepted beforehand: an acceptance racing the update may be cached. */
+    const cursor = User.find({}).select('_id').lean().cursor();
+    let batch: string[] = [];
+    for await (const user of cursor) {
+      batch.push(String(user._id));
+      if (batch.length === TERMS_RESET_EVICTION_BATCH) {
+        await Promise.all(batch.map((userId) => invalidateAuthUserDocCache(userId)));
+        batch = [];
+      }
+    }
+    await Promise.all(batch.map((userId) => invalidateAuthUserDocCache(userId)));
+    if (isAuthUserDocCacheEnabled()) {
+      /**
+       * A request that read the old document before the update can still fill the cache after
+       * the eviction above, so no eviction result proves the reset took effect. Only expiry does.
+       */
+      logger.info('[resetTermsAcceptance] Waiting for cached auth documents to expire', {
+        waitMs: AUTH_USER_DOC_CACHE_TTL_MS + AUTH_USER_DOC_EXPIRY_MARGIN_MS,
+      });
+      await (deps.delay ?? wait)(AUTH_USER_DOC_CACHE_TTL_MS + AUTH_USER_DOC_EXPIRY_MARGIN_MS);
+    }
+    return { modifiedCount: result.modifiedCount };
+  }
+
   async function acceptTerms(userId: string): Promise<IUser | null> {
     const User = mongoose.models.User;
     const maxAttempts = 3;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const firstAcceptance = await User.findOneAndUpdate(
-        { _id: userId, termsAcceptedAt: null },
-        { $set: { termsAccepted: true, termsAcceptedAt: new Date() } },
-        { new: true, runValidators: true },
-      ).lean<IUser>();
+      const firstAcceptance = await attemptUserMutation(userId, () =>
+        User.findOneAndUpdate(
+          { _id: userId, termsAcceptedAt: null },
+          {
+            $set: { termsAccepted: true, termsAcceptedAt: new Date() },
+            $unset: { termsAcceptedSource: 1 },
+          },
+          { new: true, runValidators: true },
+        ).lean<IUser>(),
+      );
       if (firstAcceptance) {
         await invalidateAuthUserDocCache(userId, true);
         return firstAcceptance;
       }
-      const reacceptance = await User.findOneAndUpdate(
-        { _id: userId, termsAcceptedAt: { $ne: null } },
-        { $set: { termsAccepted: true } },
-        { new: true, runValidators: true },
-      ).lean<IUser>();
+      const reacceptance = await attemptUserMutation(userId, () =>
+        User.findOneAndUpdate(
+          { _id: userId, termsAcceptedAt: { $ne: null } },
+          { $set: { termsAccepted: true } },
+          { new: true, runValidators: true },
+        ).lean<IUser>(),
+      );
       if (reacceptance) {
         await invalidateAuthUserDocCache(userId, true);
         return reacceptance;
@@ -513,6 +865,15 @@ export function createUserMethods(
    */
   async function deleteUserById(userId: string): Promise<UserDeleteResult> {
     const User = mongoose.models.User;
+    const adminStillExists = await User.exists({ _id: userId, role: SystemRoles.ADMIN });
+    if (adminStillExists) {
+      throw new AdminUserDeletionBlockedError(userId);
+    }
+
+    // Remove personal grants before committing the account deletion. If grant cleanup
+    // fails, the account remains intact and the caller can safely retry the operation.
+    await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
+
     let result: Awaited<ReturnType<typeof User.deleteOne>>;
     try {
       // The role predicate is part of the delete command itself: a concurrent role
@@ -522,7 +883,7 @@ export function createUserMethods(
       try {
         // A transport/server error can happen after Mongo committed the delete. Clear
         // auth cache before surfacing uncertainty; preserve both facts if that fails.
-        await invalidateAuthUserDocCache(userId, false, true);
+        await invalidateAuthUserDocCache(userId, false, true, true);
       } catch (cacheError) {
         if (cacheError instanceof AuthUserDocCacheInvalidationError) {
           throw cacheError;
@@ -540,7 +901,7 @@ export function createUserMethods(
       return { deletedCount: 0, message: 'No user found with that ID.' };
     }
 
-    await invalidateAuthUserDocCache(userId, true);
+    await invalidateAuthUserDocCache(userId, true, true, true);
     return { deletedCount: result.deletedCount, message: 'User was deleted successfully.' };
   }
 
@@ -553,13 +914,15 @@ export function createUserMethods(
       throw new TypeError('startedAt must be a valid Date');
     }
     const User = mongoose.models.User;
-    const result = await User.updateOne(
-      {
-        _id: userId,
-        role: { $ne: SystemRoles.ADMIN },
-        agentTriggerDeletionStartedAt: { $exists: false },
-      },
-      { $set: { agentTriggerDeletionStartedAt: startedAt } },
+    const result = await attemptUserMutation(userId, () =>
+      User.updateOne(
+        {
+          _id: userId,
+          role: { $ne: SystemRoles.ADMIN },
+          agentTriggerDeletionStartedAt: { $exists: false },
+        },
+        { $set: { agentTriggerDeletionStartedAt: startedAt } },
+      ),
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId, true);
@@ -586,13 +949,15 @@ export function createUserMethods(
     }
     const User = mongoose.models.User;
     const staleBefore = new Date(recoveredAt.getTime() - USER_DELETION_FENCE_STALE_MS);
-    const result = await User.updateOne(
-      {
-        _id: userId,
-        role: { $ne: SystemRoles.ADMIN },
-        agentTriggerDeletionStartedAt: { $lte: staleBefore },
-      },
-      { $set: { agentTriggerDeletionStartedAt: recoveredAt } },
+    const result = await attemptUserMutation(userId, () =>
+      User.updateOne(
+        {
+          _id: userId,
+          role: { $ne: SystemRoles.ADMIN },
+          agentTriggerDeletionStartedAt: { $lte: staleBefore },
+        },
+        { $set: { agentTriggerDeletionStartedAt: recoveredAt } },
+      ),
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId, true);
@@ -611,9 +976,11 @@ export function createUserMethods(
   /** Releases only the account-deletion attempt that owns this exact fence. */
   async function cancelAgentTriggerUserDeletion(userId: string, startedAt: Date): Promise<boolean> {
     const User = mongoose.models.User;
-    const result = await User.updateOne(
-      { _id: userId, agentTriggerDeletionStartedAt: startedAt },
-      { $unset: { agentTriggerDeletionStartedAt: 1 } },
+    const result = await attemptUserMutation(userId, () =>
+      User.updateOne(
+        { _id: userId, agentTriggerDeletionStartedAt: startedAt },
+        { $unset: { agentTriggerDeletionStartedAt: 1 } },
+      ),
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId, true);
@@ -652,23 +1019,29 @@ export function createUserMethods(
     const User = mongoose.models.User;
     /** Plain update operators only: DocumentDB rejects pipeline-form updates, and
      * this runs before any deletion, so using one would fail the whole endpoint. */
-    const pruned = await User.updateOne(
-      { _id: userId },
-      { $pull: { subagentAdmissionFences: { expiresAt: { $lte: new Date() } } } },
-      { timestamps: false },
+    const pruned = await attemptUserMutation(userId, () =>
+      User.updateOne(
+        { _id: userId },
+        { $pull: { subagentAdmissionFences: { expiresAt: { $lte: new Date() } } } },
+        { timestamps: false },
+      ),
     );
     let userDocumentMutationCommitted = pruned.modifiedCount === 1;
     try {
       /** Admitted only while the owner is under the concurrent-deletion cap. Dropping
        * an active fence to make room would reopen admission for a deletion that is
        * still running, so an excess deletion is refused instead. */
-      const fenced = await User.updateOne(
-        {
-          _id: userId,
-          [`subagentAdmissionFences.${MAX_SUBAGENT_ADMISSION_FENCES - 1}`]: { $exists: false },
-        },
-        { $push: { subagentAdmissionFences: { token, expiresAt: fencedUntil } } },
-        { timestamps: false },
+      const fenced = await attemptUserMutation(userId, () =>
+        User.updateOne(
+          {
+            _id: userId,
+            [`subagentAdmissionFences.${MAX_SUBAGENT_ADMISSION_FENCES - 1}`]: {
+              $exists: false,
+            },
+          },
+          { $push: { subagentAdmissionFences: { token, expiresAt: fencedUntil } } },
+          { timestamps: false },
+        ),
       );
       userDocumentMutationCommitted ||= fenced.modifiedCount === 1;
       if (fenced.matchedCount !== 1) {
@@ -693,10 +1066,12 @@ export function createUserMethods(
       throw new TypeError('fencedUntil must be a valid Date');
     }
     const User = mongoose.models.User;
-    const result = await User.updateOne(
-      { _id: userId, 'subagentAdmissionFences.token': token },
-      { $set: { 'subagentAdmissionFences.$.expiresAt': fencedUntil } },
-      { timestamps: false },
+    const result = await attemptUserMutation(userId, () =>
+      User.updateOne(
+        { _id: userId, 'subagentAdmissionFences.token': token },
+        { $set: { 'subagentAdmissionFences.$.expiresAt': fencedUntil } },
+        { timestamps: false },
+      ),
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId, true);
@@ -707,10 +1082,12 @@ export function createUserMethods(
   /** Lifts only this deletion's fence, so an overlapping one keeps admission closed. */
   async function releaseSubagentAdmission(userId: string, token: string): Promise<void> {
     const User = mongoose.models.User;
-    const result = await User.updateOne(
-      { _id: userId },
-      { $pull: { subagentAdmissionFences: { token } } },
-      { timestamps: false },
+    const result = await attemptUserMutation(userId, () =>
+      User.updateOne(
+        { _id: userId },
+        { $pull: { subagentAdmissionFences: { token } } },
+        { timestamps: false },
+      ),
     );
     if (result.modifiedCount === 1) {
       await invalidateAuthUserDocCache(userId, true);
@@ -747,6 +1124,9 @@ export function createUserMethods(
         username: user.username,
         provider: user.provider,
         email: user.email,
+        /** `iat` is whole seconds, too coarse to order this token against a password reset that
+         * lands in the same second. `isTokenRetired` reads this claim to settle that exactly. */
+        issuedAtMs: Date.now(),
       },
       secret: process.env.JWT_SECRET,
       expirationTime: expires / 1000,
@@ -776,10 +1156,12 @@ export function createUserMethods(
       },
     };
 
-    const updated = await User.findByIdAndUpdate(userId, updateOperation, {
-      new: true,
-      runValidators: true,
-    }).lean<IUser>();
+    const updated = await attemptUserMutation(userId, () =>
+      User.findByIdAndUpdate(userId, updateOperation, {
+        new: true,
+        runValidators: true,
+      }).lean<IUser>(),
+    );
     if (updated) {
       await invalidateAuthUserDocCache(userId, true);
     }
@@ -791,11 +1173,13 @@ export function createUserMethods(
     environment: StatefulCodeEnvironment,
   ): Promise<IUser | null> {
     const User = mongoose.models.User;
-    const updated = await User.findByIdAndUpdate(
-      userId,
-      { $set: { 'personalization.statefulCodeEnvironment': environment } },
-      { new: true, runValidators: true },
-    ).lean<IUser>();
+    const updated = await attemptUserMutation(userId, () =>
+      User.findByIdAndUpdate(
+        userId,
+        { $set: { 'personalization.statefulCodeEnvironment': environment } },
+        { new: true, runValidators: true },
+      ).lean<IUser>(),
+    );
     if (updated) {
       await invalidateAuthUserDocCache(userId, true);
     }
@@ -803,7 +1187,7 @@ export function createUserMethods(
   }
 
   /**
-   * Search for users by pattern matching on name, email, or username (case-insensitive)
+   * Search for users by word prefix of name, email, or username (see `buildUserSearchFilter`)
    * @param searchPattern - The pattern to search for
    * @param limit - Maximum number of results to return
    * @param fieldsToSelect - The fields to include or exclude in the returned documents
@@ -852,6 +1236,8 @@ export function createUserMethods(
         used: boolean;
         usedAt?: Date | null;
       }>;
+      twoFactorAcknowledgementNonceHash?: string | null;
+      twoFactorFinalizationNonceHash?: string | null;
       refreshToken?: Array<{
         refreshToken: string;
       }>;
@@ -885,12 +1271,13 @@ export function createUserMethods(
     }
 
     const trimmedPattern = searchPattern.trim();
-    const regex = new RegExp(escapeRegExp(trimmedPattern), 'i');
+    const filter = buildUserSearchFilter(trimmedPattern);
+    if (!filter) {
+      return [];
+    }
     const User = mongoose.models.User;
 
-    const query = User.find({
-      $or: [{ email: regex }, { name: regex }, { username: regex }],
-    }).limit(limit * 2); // Get more results to allow for relevance sorting
+    const query = User.find(filter).limit(limit * 2); // Get more results to allow for relevance sorting
 
     if (fieldsToSelect) {
       query.select(fieldsToSelect);
@@ -898,41 +1285,10 @@ export function createUserMethods(
 
     const users = await query.lean<IUser[]>();
 
-    // Score results by relevance
-    const startsWithPattern = trimmedPattern.toLowerCase();
-
-    const scoredUsers = users.map((user) => {
-      const searchableFields = [user.name, user.email, user.username].filter(
-        (field): field is string => typeof field === 'string' && field.length > 0,
-      );
-      let maxScore = 0;
-
-      for (const field of searchableFields) {
-        const fieldLower = field.toLowerCase();
-        let score = 0;
-
-        // Exact match gets highest score
-        if (fieldLower === startsWithPattern) {
-          score = 100;
-        }
-        // Starts with query gets high score
-        else if (fieldLower.startsWith(startsWithPattern)) {
-          score = 80;
-        }
-        // Contains query gets medium score
-        else if (fieldLower.includes(startsWithPattern)) {
-          score = 50;
-        }
-        // Default score for database match
-        else {
-          score = 10;
-        }
-
-        maxScore = Math.max(maxScore, score);
-      }
-
-      return { ...user, _searchScore: maxScore };
-    });
+    const scoredUsers = users.map((user) => ({
+      ...user,
+      _searchScore: scoreSearchMatch([user.name, user.email, user.username], trimmedPattern),
+    }));
 
     /** Top results sorted by relevance */
     return scoredUsers
@@ -973,10 +1329,17 @@ export function createUserMethods(
   return {
     findUser,
     findUsers,
+    findOwnerContactUsers,
     countUsers,
     createUser,
+    createUserIfAbsent,
     updateUser,
+    awaitAuthUserDocEviction,
+    consumeBackupCode,
+    claimSamlIdentity,
+    updateTwoFactorEnrollment,
     acceptTerms,
+    resetTermsAcceptance,
     searchUsers,
     getUserById,
     generateToken,

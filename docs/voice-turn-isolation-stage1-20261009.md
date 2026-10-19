@@ -3,6 +3,8 @@
 日期：2026-10-09。範圍只有「單輪拒絕／取消不能誤關整場」。
 這是第一階段離線測試與實際部署紀錄，不是完整修復或真人語音驗收證明。
 
+> **歷史快照（2026-10-09）：** 本文記錄的 vendor 內容、SDK 版本、映像雜湊、容器／服務狀態、連接埠回應及部署結果，只代表當日觀察，不代表目前工作樹或目前部署。2026-10-18 的工作樹檢查顯示目前依賴版本為 0.1.9；目前正式部署版本尚未核實。
+
 ## 施工順序與通過標準
 
 1. 本階段：SDK、Provider、requests/native/turn 的輪次生命週期配套。
@@ -115,9 +117,9 @@ SDK TypeScript 編譯及最終 client `tsc --noEmit` 均通過，退出碼 0。
 
 ## 最終 artifact
 
-- `vendor/voice/leaf-voice-text-bridge-0.1.6.tgz`
+- Historical artifact path (the 0.1.6 archive is no longer present in the current worktree): `vendor/voice/leaf-voice-text-bridge-0.1.6.tgz`
 - SHA256：`D780AA39E5D2A31BF646A56BC13EC1A20EC89BAB873936E26816B1AA4CB11389`
-- `client/package.json` 與 `package-lock.json` 已改指向 0.1.6。
+- At the time of this 2026-10-09 receipt, `client/package.json` and its then-current lockfile pointed to 0.1.6. The current workspace instead pins 0.1.9 in the root `package-lock.json`; this does not establish the deployed version.
 - archive SHA512 與 package-lock integrity 一致。
 - SDK build dist 與 node_modules 安裝 dist 的 SHA256 一致：
   `9F22482C3C7A3B9DC964421F03835B0796B376A7C208124A3210A9D083AB9365`。

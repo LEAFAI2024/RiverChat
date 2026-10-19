@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Alert, Button, Input } from '@librechat/client';
-import { useCommunityContacts } from '~/data-provider/Leaf/communityContacts';
 import { useCommunityResidents } from '~/data-provider/Leaf/communityResidents';
+import { useCommunityContacts } from '~/data-provider/Leaf/communityContacts';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -32,7 +32,7 @@ export default function Community({ userId, groupId }: { userId: string; groupId
     contacts.readable && !contacts.isFetching && (!contacts.error || contacts.missing);
   return (
     <section
-      className="min-w-0 space-y-4 p-4 text-text-primary sm:p-6"
+      className="text-text-primary min-w-0 space-y-4 p-4 sm:p-6"
       aria-busy={contacts.isFetching || contacts.isSyncing || residents.isSearching}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -86,10 +86,10 @@ export default function Community({ userId, groupId }: { userId: string; groupId
       )}
       {communityScopeVerified && contacts.data && (
         <>
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {communityText('com_ui_contacts_community_bounded')} {contacts.data.sourceLimit}
           </p>
-          <p className="text-xs text-text-secondary">
+          <p className="text-text-secondary text-xs">
             {localize('com_ui_contacts_read_at')}{' '}
             <time dateTime={contacts.data.sourceReadAt}>
               {formatDisplayDateTime(new Date(contacts.data.sourceReadAt))}
@@ -117,7 +117,8 @@ export default function Community({ userId, groupId }: { userId: string; groupId
               <li key={item.leafUserId}>
                 <Button
                   variant={item.leafUserId === selectedId ? 'secondary' : 'row-action'}
-                  className="h-auto w-full justify-start whitespace-normal p-3 text-left"
+                  size="row"
+                  className="w-full justify-start whitespace-normal text-left"
                   aria-pressed={item.leafUserId === selectedId}
                   aria-controls={detailId}
                   onClick={() => {
@@ -130,17 +131,17 @@ export default function Community({ userId, groupId }: { userId: string; groupId
                       {item.legalName ?? localize('com_ui_contacts_name_unavailable')}
                     </span>
                     {item.email && (
-                      <span className="block text-sm font-normal text-text-secondary">
+                      <span className="text-text-secondary block text-sm font-normal">
                         {item.email}
                       </span>
                     )}
                     {item.phone && (
-                      <span className="block text-sm font-normal text-text-secondary">
+                      <span className="text-text-secondary block text-sm font-normal">
                         {item.phone}
                       </span>
                     )}
                     {item.roles.length > 0 && (
-                      <span className="block text-sm font-normal text-text-secondary">
+                      <span className="text-text-secondary block text-sm font-normal">
                         {item.roles.map((role) => role.name).join(', ')}
                       </span>
                     )}
@@ -149,7 +150,7 @@ export default function Community({ userId, groupId }: { userId: string; groupId
               </li>
             ))}
           </ul>
-          <div id={detailId} className="space-y-3 border-t border-border-light pt-4">
+          <div id={detailId} className="border-border-light space-y-3 border-t pt-4">
             {selected ? (
               <>
                 <Button variant="ghost" onClick={() => setView({ ...view, selectedId: '' })}>
@@ -181,7 +182,7 @@ export default function Community({ userId, groupId }: { userId: string; groupId
                 </dl>
               </>
             ) : (
-              <p className="text-sm text-text-secondary">
+              <p className="text-text-secondary text-sm">
                 {localize('com_ui_contacts_select_contact')}
               </p>
             )}
@@ -189,9 +190,9 @@ export default function Community({ userId, groupId }: { userId: string; groupId
         </>
       )}
       {communityScopeVerified && groupId.trim() && (
-        <section className="space-y-3 border-t border-border-light pt-4">
+        <section className="border-border-light space-y-3 border-t pt-4">
           <h3 className="font-semibold">{communityText('com_ui_contacts_residents_title')}</h3>
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {communityText('com_ui_contacts_residents_help')}
           </p>
           <form
@@ -224,7 +225,7 @@ export default function Community({ userId, groupId }: { userId: string; groupId
           )}
           {residents.data && residents.data.unitId === unit.trim() && (
             <>
-              <p role="status" className="text-sm text-text-secondary">
+              <p role="status" className="text-text-secondary text-sm">
                 {communityText('com_ui_contacts_residents_bounded')} {residents.data.sourceLimit}
               </p>
               {residents.data.items.length === 0 && (
@@ -232,14 +233,14 @@ export default function Community({ userId, groupId }: { userId: string; groupId
               )}
               <ul className="space-y-2">
                 {residents.data.items.map((item) => (
-                  <li key={item.memberId} className="border-b border-border-light pb-2">
+                  <li key={item.memberId} className="border-border-light border-b pb-2">
                     <span className="block">
                       {item.name ?? communityText('com_ui_contacts_community_not_provided')}
                     </span>
                     {item.phone && (
-                      <span className="block text-sm text-text-secondary">{item.phone}</span>
+                      <span className="text-text-secondary block text-sm">{item.phone}</span>
                     )}
-                    <span className="block text-sm text-text-secondary">
+                    <span className="text-text-secondary block text-sm">
                       {[
                         item.isOwner && communityText('com_ui_contacts_residents_owner'),
                         item.isTenant && communityText('com_ui_contacts_residents_tenant'),

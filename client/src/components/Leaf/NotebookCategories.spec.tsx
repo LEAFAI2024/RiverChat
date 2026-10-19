@@ -1,11 +1,18 @@
-import { render, screen, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { render, screen, fireEvent } from '@testing-library/react';
+import type { ComponentProps } from 'react';
 import NotebookCategories, { categoryTree } from './NotebookCategories';
 
-jest.mock('~/utils', () => jest.requireActual('../../../../packages/client/src/utils/utils'));
-jest.mock('@librechat/client', () =>
-  jest.requireActual('../../../../packages/client/src/components/Button'),
-);
+jest.mock('@librechat/client', () => ({
+  Button: ({
+    variant: _variant,
+    size: _size,
+    type = 'button',
+    ...props
+  }: ComponentProps<'button'> & { variant?: string; size?: string }) => (
+    <button type={type} {...props} />
+  ),
+}));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
 
 it('merges shared ancestors without losing distinct child paths', () => {

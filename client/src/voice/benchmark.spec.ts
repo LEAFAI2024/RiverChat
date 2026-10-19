@@ -95,6 +95,94 @@ describe('Off disposal ownership', () => {
   });
 });
 
+it('stops sampling while AudioContext is suspended and resumes sampling when it recovers', async () => {
+  const originalContext = window.AudioContext;
+  const originalStream = window.MediaStream;
+  const originalFrame = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  let state: AudioContextState = 'suspended';
+  let nextFrame: FrameRequestCallback | undefined;
+  let frameId = 0;
+  const source = { connect: jest.fn(), disconnect: jest.fn() };
+  const analyser = {
+    fftSize: 512,
+    connect: jest.fn(),
+    disconnect: jest.fn(),
+    getFloatTimeDomainData: jest.fn((buffer: Float32Array) => buffer.fill(0)),
+  };
+  const output = { gain: { value: 0 }, connect: jest.fn(), disconnect: jest.fn() };
+  const context = {
+    get state() {
+      return state;
+    },
+    destination: {},
+    onstatechange: null as (() => void) | null,
+    createGain: jest.fn(() => output),
+    createMediaStreamSource: jest.fn(() => source),
+    createAnalyser: jest.fn(() => analyser),
+    resume: jest
+      .fn<Promise<void>, []>()
+      .mockRejectedValueOnce(new Error('resume blocked'))
+      .mockImplementation(async () => {
+        state = 'running';
+        context.onstatechange?.();
+      }),
+    close: jest.fn().mockResolvedValue(undefined),
+  };
+  Object.defineProperty(window, 'AudioContext', {
+    configurable: true,
+    value: jest.fn(() => context),
+  });
+  Object.defineProperty(window, 'MediaStream', { configurable: true, value: jest.fn() });
+  window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
+    nextFrame = callback;
+    frameId += 1;
+    return frameId;
+  });
+  window.cancelAnimationFrame = jest.fn();
+
+  try {
+    const mark = jest.fn();
+    const benchmark = createVoicePcmBenchmark(mark);
+    benchmark.attach('remote', { readyState: 'live' } as MediaStreamTrack);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(context.resume).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith(
+      'benchmark.context_unavailable',
+      undefined,
+      'VOICE_BENCHMARK_CONTEXT_RESUME_FAILED',
+    );
+    expect(window.requestAnimationFrame).not.toHaveBeenCalled();
+
+    await benchmark.resume();
+    expect(window.requestAnimationFrame).toHaveBeenCalledTimes(1);
+    expect(nextFrame).toEqual(expect.any(Function));
+
+    nextFrame!(16);
+    expect(window.requestAnimationFrame).toHaveBeenCalledTimes(2);
+    state = 'suspended';
+    context.onstatechange?.();
+    expect(window.cancelAnimationFrame).toHaveBeenCalledWith(2);
+
+    await benchmark.resume();
+    expect(window.requestAnimationFrame).toHaveBeenCalledTimes(3);
+    await benchmark.dispose();
+  } finally {
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: originalContext,
+    });
+    Object.defineProperty(window, 'MediaStream', {
+      configurable: true,
+      value: originalStream,
+    });
+    window.requestAnimationFrame = originalFrame;
+    window.cancelAnimationFrame = originalCancel;
+  }
+});
+
 it('records remote PCM edges without routing assistant audio into the speaker', async () => {
   const originalContext = window.AudioContext;
   const originalStream = window.MediaStream;

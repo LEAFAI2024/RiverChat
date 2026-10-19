@@ -1,6 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import type { QueryClient } from '@tanstack/react-query';
 import {
   QueryKeys,
   MutationKeys,
@@ -14,12 +13,18 @@ import {
   workOrderAssignRequestSchema,
 } from 'librechat-data-provider';
 import type {
-  WorkOrderInput,
+  WorkOrderCreateRequest,
   WorkOrderMutationResponse,
+  WorkOrderUpdateRequest,
   WorkOrderAssignRequest,
   LeafContext,
 } from 'librechat-data-provider';
+import type { QueryClient } from '@tanstack/react-query';
 import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from './session';
+
+type WorkOrderSubmitInput =
+  | { operation: 'create'; input: WorkOrderCreateRequest }
+  | { operation: 'update'; input: WorkOrderUpdateRequest };
 
 function requireSession(accountId: string, groupId: string) {
   const session = captureLeafSession(accountId);
@@ -186,21 +191,24 @@ export function useWorkOrderDetail(accountId: string, groupId: string, id: numbe
 
 export function useWorkOrderSubmit(accountId: string, groupId: string, id?: number) {
   const client = useQueryClient();
-  return useMutation<WorkOrderMutationResponse, Error, WorkOrderInput>(
-    async (input) => {
+  return useMutation<WorkOrderMutationResponse, Error, WorkOrderSubmitInput>(
+    async ({ operation, input }) => {
       const session = requireSession(accountId, groupId);
-      if (id !== undefined && (!Number.isSafeInteger(id) || id <= 0))
-        throw new Error('WORK_ORDER_ID_INVALID');
-      const result =
-        id === undefined
-          ? await dataService.createWorkOrder(groupId, input)
-          : await dataService.updateWorkOrder(groupId, id, input);
+      let result: WorkOrderMutationResponse;
+      if (operation === 'create') {
+        if (id !== undefined) throw new Error('WORK_ORDER_OPERATION_MISMATCH');
+        result = await dataService.createWorkOrder(groupId, input);
+      } else {
+        if (id === undefined || !Number.isSafeInteger(id) || id <= 0)
+          throw new Error('WORK_ORDER_ID_INVALID');
+        result = await dataService.updateWorkOrder(groupId, id, input);
+      }
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       const parsed = workOrderMutationResponseSchema.safeParse(result);
       if (
         !parsed.success ||
         !parsed.data.sourceMessage.trim() ||
-        (id !== undefined &&
+        (operation === 'update' &&
           parsed.data.workOrderId !== undefined &&
           parsed.data.workOrderId !== id)
       ) {

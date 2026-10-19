@@ -147,9 +147,24 @@ function Assert-ReleaseContainer($Container, [string]$Service) {
     $Container.State.Status -cne 'running') { throw 'RELEASE_CONTAINER_IDENTITY_MISMATCH' }
   $labels = $Container.Config.Labels
   if ($labels.'com.docker.compose.project' -cne 'riverchat' -or
-    $labels.'com.docker.compose.service' -cne $Service -or
-    [IO.Path]::GetFullPath($labels.'com.docker.compose.project.config_files') -ine
-      [IO.Path]::GetFullPath((Join-Path $repoRoot 'infrastructure/runtime/compose.yaml'))) { throw 'RELEASE_CONTAINER_OWNERSHIP_MISMATCH' }
+    $labels.'com.docker.compose.service' -cne $Service) { throw 'RELEASE_CONTAINER_OWNERSHIP_MISMATCH' }
+  Assert-ReleaseComposeFiles $labels.'com.docker.compose.project.config_files'
+}
+
+function Assert-ReleaseComposeFiles([object]$Value) {
+  if ($Value -isnot [string] -or [string]::IsNullOrWhiteSpace($Value)) { throw 'RELEASE_CONTAINER_OWNERSHIP_MISMATCH' }
+  $actual = @($Value.Split([char]',') | ForEach-Object {
+    $file = $_.Trim()
+    if ([string]::IsNullOrWhiteSpace($file) -or -not [IO.Path]::IsPathFullyQualified($file)) {
+      throw 'RELEASE_CONTAINER_OWNERSHIP_MISMATCH'
+    }
+    [IO.Path]::GetFullPath($file)
+  })
+  $base = [IO.Path]::GetFullPath((Join-Path $repoRoot 'infrastructure/runtime/compose.yaml'))
+  $voice = [IO.Path]::GetFullPath((Join-Path $repoRoot 'infrastructure/runtime/voice-compose.yaml'))
+  $baseOnly = $actual.Count -eq 1 -and $actual[0] -ieq $base
+  $baseWithVoice = $actual.Count -eq 2 -and $actual[0] -ieq $base -and $actual[1] -ieq $voice
+  if (-not $baseOnly -and -not $baseWithVoice) { throw 'RELEASE_CONTAINER_OWNERSHIP_MISMATCH' }
 }
 
 function ConvertTo-ReleaseLiteral($Values) {

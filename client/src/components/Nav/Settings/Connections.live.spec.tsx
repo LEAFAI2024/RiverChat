@@ -1,18 +1,18 @@
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
 import { RecoilRoot } from 'recoil';
+import { webcrypto } from 'node:crypto';
 import { MemoryRouter } from 'react-router-dom';
-import userEvent from '@testing-library/user-event';
 import { I18nextProvider } from 'react-i18next';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
-import { AuthContext } from '~/hooks/AuthContext';
 import translation from '~/locales/en/translation.json';
+import { AuthContext } from '~/hooks/AuthContext';
 import Connections from './Connections';
-import { SettingsDialog } from './index';
+import SettingsDialog from './Dialog';
 
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
 jest.mock('@librechat/client', () => ({
@@ -43,7 +43,9 @@ const auth: NonNullable<ComponentProps<typeof AuthContext.Provider>['value']> = 
   },
   token: undefined,
   isAuthenticated: true,
+  isAuthReady: true,
   isLoginPending: false,
+  completeAuthentication: jest.fn(),
   recoveryFailed: false,
   retryRecovery: jest.fn(),
   roleLoadFailed: false,

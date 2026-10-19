@@ -13,7 +13,9 @@ jest.mock('~/hooks/AuthContext', () => ({
 }));
 
 jest.mock('recoil', () => ({
+  atomFamily: () => () => ({}),
   useRecoilValue: () => false,
+  useRecoilCallback: () => () => undefined,
 }));
 
 jest.mock('react-hook-form', () => ({
@@ -34,6 +36,8 @@ jest.mock('~/hooks', () => ({
   useResumeOnLoad: jest.fn(),
   useAdaptiveSSE: jest.fn(),
   useQueueDrain: jest.fn(),
+  useQueuedTurnReveal: jest.fn(),
+  useScrollbarGutterSeed: jest.fn(),
   useLocalize: () => (key: string) => key,
   useChatHelpers: () => ({
     conversation: mockConversation,
@@ -49,11 +53,15 @@ jest.mock('~/Providers', () => {
     ChatContext: Context,
     AddedChatContext: Context,
     ChatFormProvider: Passthrough,
+    ComposerRestoreProvider: Passthrough,
     useFileMapContext: () => new Map(),
   };
 });
 
 jest.mock('~/components/Leaf', () => ({ GroupSwitch: () => null, WorkPanel: () => null }));
+jest.mock('~/data-provider', () => ({
+  useProjectQuery: () => ({ data: undefined }),
+}));
 
 jest.mock('../Input/ConversationStarters', () => () => null);
 jest.mock('../Messages/MessagesView', () => () => <div data-testid="messages" />);
@@ -62,7 +70,16 @@ jest.mock('../Presentation', () => ({ children }: { children: React.ReactNode })
 ));
 jest.mock('../Input/ChatForm', () => () => <div data-testid="chat-form" />);
 jest.mock('../Landing', () => () => <div data-testid="landing" />);
-jest.mock('../Footer', () => () => <div data-testid="footer" />);
+jest.mock('~/components/Lia', () => () => null);
+jest.mock('../Trace', () => ({
+  TraceSurface: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+jest.mock('../Footer', () => ({
+  __esModule: true,
+  default: () => <div data-testid="footer" />,
+  useConfiguredFooter: () => false,
+  useLandingFooter: () => true,
+}));
 jest.mock('../Header', () => ({ readOnly }: { readOnly?: boolean }) => (
   <div data-read-only={String(readOnly)} data-testid="header" />
 ));
@@ -74,8 +91,6 @@ jest.mock('~/utils', () => ({
 jest.mock('~/store', () => ({
   __esModule: true,
   default: {
-    submissionByIndex: jest.fn(),
-    isSubmittingFamily: jest.fn(),
     centerFormOnLanding: {},
   },
 }));

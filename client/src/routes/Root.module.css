@@ -1,0 +1,4 @@
+.mobilePane {
+  transform: var(--mobile-pane-transform, none);
+  transition: var(--mobile-pane-transition, none);
+}

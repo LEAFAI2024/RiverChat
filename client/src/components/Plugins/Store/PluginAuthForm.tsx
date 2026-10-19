@@ -156,7 +156,7 @@ function PluginAuthForm({
           };
           return (
             <div key={`${authField}-${i}`} className="flex w-full flex-col gap-1.5">
-              <Label htmlFor={authField} className="text-sm font-medium text-text-secondary">
+              <Label htmlFor={authField} variant="secondary" className="text-sm font-medium">
                 {config.label}
               </Label>
               <HoverCard openDelay={300}>
@@ -183,11 +183,7 @@ function PluginAuthForm({
                     </span>
                   )}
                   {showHint && (
-                    <span
-                      id={`${authField}-hint`}
-                      aria-live="polite"
-                      className="text-amber-600 dark:text-amber-500"
-                    >
+                    <span id={`${authField}-hint`} aria-live="polite" className="text-text-warning">
                       {localize('com_ui_auth_format_hint', { 0: expectedPrefix })}
                     </span>
                   )}

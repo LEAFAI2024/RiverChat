@@ -7,8 +7,26 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const repo = path.resolve(__dirname, '../..');
-const externalRoot = path.resolve('D:/LIN_RD/_tmp/LibreChat');
-const gitExecutable = 'C:/Program Files/Git/mingw64/bin/git.exe';
+const configuredExternalRoot = process.env.RIVERCHAT_FRONTEND_RELEASE_ROOT;
+if (!configuredExternalRoot && process.platform !== 'win32') {
+  throw Error('FRONTEND_RELEASE_ROOT_REQUIRED');
+}
+const externalRoot = path.resolve(configuredExternalRoot || 'D:/LIN_RD/_tmp/LibreChat');
+const gitExecutable = 'git';
+
+function isWithin(parent, candidate) {
+  const relative = path.relative(path.resolve(parent), path.resolve(candidate));
+  return (
+    relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith('..' + path.sep) &&
+      !path.isAbsolute(relative))
+  );
+}
+
+function isSamePath(left, right) {
+  return path.relative(path.resolve(left), path.resolve(right)) === '';
+}
 
 function validateReleaseId(value) {
   assert.match(value ?? '', /^[a-z][a-z0-9-]{5,63}$/, 'INVALID_RELEASE_ID');
@@ -61,7 +79,7 @@ function plan(releaseId, baseImage) {
   const releaseRoot = path.join(externalRoot, releaseId);
   const bundle = path.join(releaseRoot, 'frontend-dist');
   assert.equal(path.dirname(releaseRoot), externalRoot, 'OUTPUT_OUTSIDE_EXTERNAL_ROOT');
-  assert.equal(bundle.startsWith(repo + path.sep), false, 'OUTPUT_INSIDE_REPOSITORY');
+  assert.equal(isWithin(repo, bundle), false, 'OUTPUT_INSIDE_REPOSITORY');
   return { releaseId, baseImage, releaseRoot, bundle };
 }
 
@@ -125,10 +143,6 @@ function build(releaseId, baseImage) {
   assert.equal(fs.existsSync(robots), true, 'ROBOTS_MISSING');
   reserve(target);
   run(process.execPath, [vite, 'build', '--outDir', target.bundle], path.join(repo, 'client'));
-  // The main post-build.cjs ignores argv and writes client/dist. Reproduce its
-  // two copy operations against the reserved external bundle instead.
-  fs.cpSync(assets, path.join(target.bundle, 'assets'), { recursive: true });
-  fs.copyFileSync(robots, path.join(target.bundle, 'robots.txt'));
   assert.equal(sourceCommit(), commit, 'SOURCE_CHANGED_DURING_BUILD');
   return writeManifest(target, commit);
 }
@@ -140,4 +154,14 @@ if (require.main === module) {
   process.stdout.write(JSON.stringify({ manifest: path.join(externalRoot, manifest.releaseId, 'manifest.json'), files: manifest.files.length }) + '\n');
 }
 
-module.exports = { externalRoot, plan, reserve, inventory, writeManifest, validateReleaseId, validateBaseReference };
+module.exports = {
+  externalRoot,
+  isSamePath,
+  isWithin,
+  plan,
+  reserve,
+  inventory,
+  writeManifest,
+  validateReleaseId,
+  validateBaseReference,
+};

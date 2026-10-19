@@ -2,7 +2,7 @@
   {
     "name": "get_ai_tasks",
     "title": "Get Ai Tasks",
-    "description": "Retrieve a list of ai tasks filtered by status.",
+    "description": "Not exposed to the assistant by this bridge: the source query has no Group filter, so registering it could disclose tasks across Groups.",
     "inputSchema": {
       "properties": {
         "status": {
@@ -18,7 +18,7 @@
   {
     "name": "get_ai_task_details",
     "title": "Get Ai Task Details",
-    "description": "Get all database fields for a single AI task and its recent subtasks, including assigned users and the assigned admin identity.",
+    "description": "Read the source response for one AI task and, when requested, its recent subtasks. The bridge verifies that the task belongs to the current authorized Group; returned fields are determined by the source API.",
     "inputSchema": {
       "properties": {
         "ai_tasks_id": {
@@ -46,11 +46,11 @@
   {
     "name": "get_users_by_group",
     "title": "Get Users By Group",
-    "description": "Retrieve users assigned to roles in a group, optionally filtered by role_name.",
+    "description": "Retrieve users assigned to roles in the current authorized Group, optionally filtered by role_name. The bridge supplies the Group; do not provide or infer a Group ID.",
     "inputSchema": {
       "properties": {
         "id_group": {
-          "description": "Group id from role_type.id_group.",
+          "description": "Source API Group field; the bridge injects the current authorized Group.",
           "minimum": 1,
           "type": "integer"
         },
@@ -80,16 +80,16 @@
   {
     "name": "get_main_category",
     "title": "Get Main Category",
-    "description": "Get main_category records with related sub_category records for the provided id_group.",
+    "description": "Get main-category records and related subcategories for the current authorized Group. The bridge supplies the Group. Set include_global to include categories whose source Group is 0.",
     "inputSchema": {
       "properties": {
         "id_group": {
-          "description": "Group id from main_category.id_group. Use 0 for global categories only.",
+          "description": "Source API Group field; the bridge injects the current authorized Group. Global categories are selected with include_global, not by supplying Group 0.",
           "minimum": 0,
           "type": "integer"
         },
         "include_global": {
-          "description": "When true and id_group > 0, include global categories where id_group = 0.",
+          "description": "When true, also include global categories where the source id_group is 0.",
           "default": true,
           "type": "boolean"
         },
@@ -107,11 +107,11 @@
   {
     "name": "get_feedback_category",
     "title": "Get Feedback Category",
-    "description": "Get feedback categories grouped with their subcategories for the provided id_group.",
+    "description": "Get feedback categories and subcategories for the current authorized Group. The bridge supplies the Group; do not provide or infer a Group ID.",
     "inputSchema": {
       "properties": {
         "id_group": {
-          "description": "Group id from feedback_category.id_group.",
+          "description": "Source API Group field; the bridge injects the current authorized Group.",
           "minimum": 1,
           "type": "integer"
         }
@@ -124,12 +124,26 @@
   {
     "name": "create_category",
     "title": "Create Category",
-    "description": "Create a main category. Required in category payload: category_name, id_group.",
+    "description": "Create a main category in the current authorized Group. category_name is required; the bridge injects id_group from the authenticated Group. Do not provide a Group ID.",
     "inputSchema": {
       "properties": {
         "category": {
-          "description": "Main category payload. Required keys: category_name, id_group. Optional keys include category_code, baseline_rui, standard_completion_duration, critical_override_condition, default_responsible_team, is_obsolete, entry_date, and revision_number.",
-          "type": "object"
+          "description": "Main category payload. category_name is required. Optional source fields include category_code, baseline_rui, standard_completion_duration, critical_override_condition, default_responsible_team, is_obsolete, entry_date, and revision_number. Do not include id_group; the bridge supplies it.",
+          "type": "object",
+          "properties": {
+            "category_name": { "type": "string", "minLength": 1 },
+            "id_group": { "type": "integer", "minimum": 1 },
+            "category_code": {},
+            "baseline_rui": {},
+            "standard_completion_duration": {},
+            "critical_override_condition": {},
+            "default_responsible_team": {},
+            "is_obsolete": {},
+            "entry_date": {},
+            "revision_number": {}
+          },
+          "additionalProperties": false,
+          "required": ["category_name", "id_group"]
         }
       },
       "type": "object",
@@ -140,7 +154,7 @@
   {
     "name": "update_category",
     "title": "Update Category",
-    "description": "Update a main category by id_category/id_main_category.",
+    "description": "Update a main category by id_category/id_main_category after verifying it belongs to the current authorized Group. Do not include id_group in the update payload.",
     "inputSchema": {
       "properties": {
         "id_category": {
@@ -149,8 +163,21 @@
           "type": "integer"
         },
         "category": {
-          "description": "Fields to update. Supported keys: category_name, id_group, category_code, baseline_rui, standard_completion_duration, critical_override_condition, default_responsible_team, is_obsolete, entry_date, revision_number.",
-          "type": "object"
+          "description": "Fields to update. Supported keys: category_name, category_code, baseline_rui, standard_completion_duration, critical_override_condition, default_responsible_team, is_obsolete, entry_date, revision_number. Do not include id_group; Group ownership is server-controlled.",
+          "type": "object",
+          "properties": {
+            "category_name": { "type": "string", "minLength": 1 },
+            "id_group": { "type": "integer", "minimum": 1 },
+            "category_code": {},
+            "baseline_rui": {},
+            "standard_completion_duration": {},
+            "critical_override_condition": {},
+            "default_responsible_team": {},
+            "is_obsolete": {},
+            "entry_date": {},
+            "revision_number": {}
+          },
+          "additionalProperties": false
         }
       },
       "type": "object",
@@ -161,11 +188,11 @@
   {
     "name": "get_vendors_by_group",
     "title": "Get Vendors By Group",
-    "description": "Return vendor id and vendor name by id_group.",
+    "description": "Return vendor IDs and names for the current authorized Group. The bridge supplies the Group; do not provide or infer a Group ID.",
     "inputSchema": {
       "properties": {
         "id_group": {
-          "description": "Group id from vendor.id_group.",
+          "description": "Source API Group field; the bridge injects the current authorized Group.",
           "minimum": 1,
           "type": "integer"
         },
@@ -219,7 +246,7 @@
   {
     "name": "get_work_orders",
     "title": "Get Work Orders",
-    "description": "Retrieve work orders by work_order_id or id_group, optionally filtered by status and priority.",
+    "description": "Retrieve work orders within the current authorized Group, optionally narrowed by work_order_id, status, priority, or pagination cursor. The bridge supplies the Group and verifies exact Work Order ownership.",
     "inputSchema": {
       "properties": {
         "work_order_id": {
@@ -228,7 +255,7 @@
           "type": "integer"
         },
         "id_group": {
-          "description": "Optional group ID to filter work orders.",
+          "description": "Source API Group field; the bridge injects the current authorized Group.",
           "minimum": 1,
           "type": "integer"
         },
@@ -248,6 +275,12 @@
           "minimum": 1,
           "maximum": 5000,
           "type": "integer"
+        },
+        "cursor": {
+          "description": "Optional opaque pagination cursor returned by the source API. Pass it back unchanged; empty cursors are invalid.",
+          "maxLength": 4096,
+          "minLength": 1,
+          "type": ["string", "null"]
         }
       },
       "type": "object"
@@ -257,11 +290,11 @@
   {
     "name": "create_work_order",
     "title": "Create Work Order",
-    "description": "Create a new work order (fields: title, content, status, priority, date, due_date, optional photo attachment). \n                Workflow: \n                1. Call `create_work_order`.\n                2. Read the created work order ID from the success text.\n                3. Call `assign_work_order_assignees` with that `id_work_order`.\n                4. Optionally call `get_work_order_assignees` to verify active assignments.\n                5. Optionally relate this work order to AI subtasks.",
+    "description": "Create a work order in the current authorized Group (title, content, status, priority, date, due date, and optional photo metadata). The bridge supplies Group identity. After success, use the returned source response to obtain the Work Order ID before assigning users. This bridge does not support linking an AI Subtask to a Work Order.",
     "inputSchema": {
       "properties": {
         "id_group": {
-          "description": "Group id for the work order (work_order.id_group).",
+          "description": "Source API Group field; the bridge injects the current authorized Group.",
           "type": "integer"
         },
         "id_category": {
@@ -303,7 +336,7 @@
           "type": ["string", "null"]
         },
         "ai_subtasks_id": {
-          "description": "Optional AI subtask id to relate this work order to ai_subtasks.ai_subtasks_id.",
+          "description": "Not accepted by this bridge until Subtask ownership can be verified; do not supply this field.",
           "type": ["integer", "null"]
         },
         "photo_url": {
@@ -392,7 +425,7 @@
   {
     "name": "assign_work_order_assignees",
     "title": "Assign Work Order Assignees",
-    "description": "Assign multiple user IDs to a work order. Can replace existing assignees or append new ones.\n                Workflows:\n                1. Call `assign_work_order_assignees` with `mode = replace` and the new full user list.\n                2. Removed active assignees will be marked as reassigned/deleted.\n                3. Optionally call `get_work_order_assignees` with `include_deleted = true` to inspect history.",
+    "description": "Assign one or more users verified as eligible in the current authorized Group to a verified Work Order. `replace` marks omitted active assignees as reassigned/deleted; `append` adds without replacing. The bridge records the authenticated caller as the assignment actor; do not supply an actor ID.",
     "inputSchema": {
       "properties": {
         "id_work_order": {
@@ -415,8 +448,7 @@
           "type": "string"
         },
         "by_id_user": {
-          "description": "Which user performed this assignment. Use 0 for system/agent initiated assignments.",
-          "default": 0,
+          "description": "Source API actor field, injected from the authenticated LEAF account by the bridge. Do not supply a user ID; there is no system/agent identity default.",
           "type": "integer"
         },
         "parent_id_feedback_assignee": {
@@ -433,7 +465,7 @@
   {
     "name": "create_facility_booking",
     "title": "Create Facility Booking",
-    "description": "Create a new facility booking record in eqp_booking, then sync it to the Leaf facility booking API.",
+    "description": "Create a facility booking after verifying the facility item belongs to the current authorized Group. The bridge supplies id_user from the authenticated LEAF account; the source API then creates/synchronizes the booking.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -441,7 +473,7 @@
           "type": ["string", "null"]
         },
         "id_user": {
-          "description": "User id for the booking.",
+          "description": "Source API actor field, injected from the authenticated LEAF account by the bridge. Do not supply or guess a user ID.",
           "type": "integer"
         },
         "id_house": {
@@ -504,7 +536,7 @@
   {
     "name": "update_facility_booking",
     "title": "Update Facility Booking",
-    "description": "Update an existing facility booking record in eqp_booking.",
+    "description": "Update a booking only after verifying that the booking belongs to the current authorized Group and the required date window. Do not include Group or user identity fields in the update payload.",
     "inputSchema": {
       "properties": {
         "id_booking": {
@@ -512,7 +544,7 @@
           "type": "string"
         },
         "booking": {
-          "description": "Fields to update (keys are filtered to eqp_booking fillable columns).",
+          "description": "Fields to update (source filters these to eqp_booking fillable columns). Group and user identity fields are rejected by the bridge.",
           "type": "object"
         }
       },

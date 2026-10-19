@@ -1,19 +1,16 @@
 import { z } from 'zod';
-import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { Writable } from 'node:stream';
-import { mkdir, open, lstat, realpath } from 'node:fs/promises';
-import { join, relative, isAbsolute, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { join, relative, isAbsolute, sep } from 'node:path';
+import { mkdir, open, lstat, realpath, rmdir } from 'node:fs/promises';
+import type { WhatsAppUploadResult } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
 import type { Pool, PoolClient } from 'pg';
-import type { WhatsAppUploadResult } from 'librechat-data-provider';
-import type { WhatsAppSendAuthorize } from './send';
-import type { WhatsAppBinding } from './types';
 import type { WhatsAppUploadEvidence, WhatsAppUploadTypeDetector } from './uploadSecurity';
-import type { WhatsAppVoiceArtifact } from './voice';
-import { FoundationError } from '../foundation/types';
-import { WhatsAppStore } from './store';
+import type { WhatsAppResolvedUpload, WhatsAppSendAuthorize } from './contracts';
+import type { WhatsAppBinding } from './types';
 import {
   inspectWhatsAppUpload,
   removeWhatsAppUpload,
@@ -22,15 +19,10 @@ import {
   whatsappUploadFilename,
   WHATSAPP_UPLOAD_MAX_BYTES,
 } from './uploadSecurity';
+import { FoundationError } from '../foundation/types';
+import { WhatsAppStore } from './store';
 
-export interface WhatsAppResolvedUpload extends WhatsAppUploadEvidence {
-  uploadId: string;
-  filename: string;
-  stagingRoot: string;
-  detectFileType: WhatsAppUploadTypeDetector;
-  voice?: true;
-  derivedVoice?: WhatsAppVoiceArtifact;
-}
+export type { WhatsAppResolvedUpload } from './contracts';
 
 export const WHATSAPP_VOICE_MIME = 'audio/ogg; codecs=opus';
 
@@ -282,6 +274,41 @@ const values = (binding: WhatsAppBinding) => [
 const owned = `tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND upload_id=$4
   AND source_account_ref=$5 AND staging_root=$6`;
 
+function isMissingPath(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+async function removeWhatsAppUploadIfPresent(root: string, id: string): Promise<void> {
+  await whatsappUploadRoot(root);
+  let directory: string;
+  try {
+    directory = await whatsappUploadDirectory(root, id);
+  } catch (error) {
+    if (isMissingPath(error)) return;
+    throw error;
+  }
+
+  try {
+    await removeWhatsAppUpload(root, id);
+  } catch (error) {
+    if (!isMissingPath(error)) throw error;
+    try {
+      await lstat(directory);
+    } catch (directoryError) {
+      if (isMissingPath(directoryError)) return;
+      throw directoryError;
+    }
+    try {
+      await lstat(join(directory, 'payload'));
+    } catch (payloadError) {
+      if (!isMissingPath(payloadError)) throw payloadError;
+      await rmdir(directory);
+      return;
+    }
+    throw error;
+  }
+}
+
 export class WhatsAppUploads {
   constructor(
     private readonly pool: Pool,
@@ -530,13 +557,52 @@ export class WhatsAppUploads {
       if (row.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_NOT_FOUND');
       if (row.rows[0].state === 'bound' || (receivingOnly && row.rows[0].state !== 'receiving'))
         throw new FoundationError('WHATSAPP_UPLOAD_BOUND');
-      await removeWhatsAppUpload(root, id);
-      await client.query(`DELETE FROM leaf_whatsapp.uploads WHERE ${owned}`, [
-        ...values(binding),
-        id,
-        binding.storePath,
-        root,
-      ]);
+      const marked = await client.query(
+        `UPDATE leaf_whatsapp.uploads SET state='deleting',client_request_id=NULL,
+          expires_at=clock_timestamp()
+        WHERE ${owned} RETURNING upload_id`,
+        [...values(binding), id, binding.storePath, root],
+      );
+      if (marked.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_NOT_FOUND');
+    });
+    await this.removeDeletingUpload(binding, id, root, authorize);
+  }
+
+  /** Keep the deleting ledger marker until its file is removed, so interrupted cleanup can retry. */
+  private async removeDeletingUpload(
+    binding: WhatsAppBinding,
+    id: string,
+    root: string,
+    authorize: WhatsAppSendAuthorize,
+  ): Promise<boolean> {
+    const pending = await this.transaction(async (client) => {
+      await authorize(client);
+      const rows = await client.query<{ upload_id: string }>(
+        `SELECT upload_id FROM leaf_whatsapp.uploads WHERE ${owned}
+          AND state='deleting' AND client_request_id IS NULL FOR UPDATE`,
+        [...values(binding), id, binding.storePath, root],
+      );
+      return rows.rowCount === 1;
+    });
+    if (!pending) return false;
+
+    await removeWhatsAppUploadIfPresent(root, id);
+
+    return this.transaction(async (client) => {
+      await authorize(client);
+      const rows = await client.query<{ upload_id: string }>(
+        `SELECT upload_id FROM leaf_whatsapp.uploads WHERE ${owned}
+          AND state='deleting' AND client_request_id IS NULL FOR UPDATE`,
+        [...values(binding), id, binding.storePath, root],
+      );
+      if (rows.rowCount !== 1) return false;
+      const removed = await client.query(
+        `DELETE FROM leaf_whatsapp.uploads WHERE ${owned}
+          AND state='deleting' AND client_request_id IS NULL RETURNING upload_id`,
+        [...values(binding), id, binding.storePath, root],
+      );
+      if (removed.rowCount !== 1) throw new FoundationError('WHATSAPP_UPLOAD_LEDGER_FAILED');
+      return true;
     });
   }
 
@@ -546,25 +612,53 @@ export class WhatsAppUploads {
     authorize: WhatsAppSendAuthorize,
   ): Promise<number> {
     const root = await whatsappUploadRoot(this.stagingRoot);
-    return this.transaction(async (client) => {
+    const pendingIds = await this.transaction(async (client) => {
       await authorize(client);
+      const sendLedger = await client.query<{ available: boolean }>(
+        "SELECT to_regclass('leaf_whatsapp.manual_sends') IS NOT NULL AS available",
+      );
+      const terminalBoundUploads =
+        sendLedger.rows[0]?.available === true
+          ? `OR (
+            u.state='bound' AND u.client_request_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM leaf_whatsapp.manual_sends s
+              WHERE s.tenant_id=u.tenant_id AND s.river_user_id=u.river_user_id
+                AND s.account_id=u.account_id AND s.source_account_ref=u.source_account_ref
+                AND s.client_request_id=u.client_request_id
+                AND s.state IN ('sent','rejected','uncertain')
+            )
+          )`
+          : '';
       const rows = await client.query<{ upload_id: string }>(
-        `SELECT upload_id FROM leaf_whatsapp.uploads
-        WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND source_account_ref=$4 AND staging_root=$5
-          AND state<>'bound' AND client_request_id IS NULL AND expires_at<=clock_timestamp()
-        ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED`,
+        `SELECT u.upload_id FROM leaf_whatsapp.uploads u
+        WHERE u.tenant_id=$1 AND u.river_user_id=$2 AND u.account_id=$3
+          AND u.source_account_ref=$4 AND u.staging_root=$5
+          AND u.expires_at<=clock_timestamp()
+          AND (
+            (u.state<>'bound' AND u.client_request_id IS NULL)
+            ${terminalBoundUploads}
+          )
+        ORDER BY u.expires_at LIMIT 100 FOR UPDATE OF u SKIP LOCKED`,
         [...values(binding), binding.storePath, root],
       );
-      for (const row of rows.rows) {
-        await removeWhatsAppUpload(root, row.upload_id);
-        await client.query(`DELETE FROM leaf_whatsapp.uploads WHERE ${owned}`, [
-          ...values(binding),
-          row.upload_id,
-          binding.storePath,
-          root,
-        ]);
+      const uploadIds = rows.rows.map(({ upload_id }) => upload_id);
+      if (uploadIds.length > 0) {
+        const marked = await client.query(
+          `UPDATE leaf_whatsapp.uploads SET state='deleting',client_request_id=NULL
+           WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
+             AND source_account_ref=$4 AND staging_root=$5 AND upload_id=ANY($6::uuid[])`,
+          [...values(binding), binding.storePath, root, uploadIds],
+        );
+        if (marked.rowCount !== uploadIds.length)
+          throw new FoundationError('WHATSAPP_UPLOAD_LEDGER_FAILED');
       }
-      return rows.rows.length;
+      return uploadIds;
     });
+    let cleaned = 0;
+    for (const id of pendingIds) {
+      if (await this.removeDeletingUpload(binding, id, root, authorize)) cleaned++;
+    }
+    return cleaned;
   }
 }

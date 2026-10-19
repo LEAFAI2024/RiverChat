@@ -1,15 +1,14 @@
 import { Router } from 'express';
 import type { Request, RequestHandler } from 'express';
-import type { AuthContext } from '../foundation/types';
 import type { CommunityInput } from '../work/community-tools';
-import { FoundationError } from '../foundation/types';
+import type { AuthContext } from '../foundation/types';
 import { lookupCommunityResidents } from './residents';
+import { FoundationError } from '../foundation/types';
 
 function statusFor(code: string): number {
   if (code === 'SESSION_INVALID') return 401;
   if (['GROUP_NOT_AUTHORIZED', 'ACCESS_DENIED', 'PERMISSION_DENIED'].includes(code)) return 403;
   if (['CONTACTS_UNIT_INVALID', 'CONTACTS_GROUP_INVALID'].includes(code)) return 400;
-  if (code === 'CONTACTS_HOUSE_NOT_FOUND') return 404;
   if (code === 'CONTACTS_HOUSE_NOT_UNIQUE') return 409;
   return 503;
 }

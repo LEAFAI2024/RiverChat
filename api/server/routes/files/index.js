@@ -19,6 +19,16 @@ const avatar = require('./avatar');
 const speech = require('./speech');
 const { speechToText } = require('~/server/services/Files/Audio');
 
+const transcriptionAuthorizationErrors = new Map([
+  ['SESSION_INVALID', 401],
+  ['LEAF_FEATURE_DENIED', 403],
+  ['WHATSAPP_TRANSCRIPTION_DISABLED', 403],
+  ['WHATSAPP_ACCOUNT_NOT_FOUND', 404],
+  ['LEAF_ROLE_LOOKUP_UNAVAILABLE', 503],
+  ['WHATSAPP_BINDING_CONFLICT', 503],
+  ['WHATSAPP_TRANSCRIPTION_UNAVAILABLE', 503],
+]);
+
 const initialize = async () => {
   const router = express.Router();
   router.use(requireJwtAuth);
@@ -52,13 +62,12 @@ const initialize = async () => {
         next();
       } catch (error) {
         const code =
-          typeof error?.code === 'string' ? error.code : 'WHATSAPP_TRANSCRIPTION_UNAVAILABLE';
-        let status = 503;
-        if (code === 'SESSION_INVALID') status = 401;
-        else if (code === 'LEAF_FEATURE_DENIED') status = 403;
-        else if (code === 'WHATSAPP_TRANSCRIPTION_DISABLED') status = 403;
-        else if (code === 'WHATSAPP_ACCOUNT_NOT_FOUND') status = 404;
-        res.status(status).json({ success: false, error_code: code });
+          typeof error?.code === 'string' && transcriptionAuthorizationErrors.has(error.code)
+            ? error.code
+            : 'WHATSAPP_TRANSCRIPTION_UNAVAILABLE';
+        res
+          .status(transcriptionAuthorizationErrors.get(code) ?? 503)
+          .json({ success: false, error_code: code });
       }
     },
     upload.single('audio'),

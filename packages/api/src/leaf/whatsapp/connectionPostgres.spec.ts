@@ -73,6 +73,52 @@ describe('managed allocation before external PostgreSQL writes', () => {
       await Promise.all([pool.end(), receiverPool.end()]);
     }
   });
+
+  test('enable fails closed when an account conflict has a different owner', async () => {
+    const pool = new Pool();
+    const receiverPool = new Pool();
+    const client = Object.assign(new Client(), { release: jest.fn() });
+    jest.spyOn(pool, 'connect').mockImplementation(async () => client);
+    const query = jest.spyOn(client, 'query').mockImplementation(async () => ({
+      command: 'INSERT',
+      rowCount: 0,
+      oid: 0,
+      fields: [],
+      rows: [],
+    }));
+    const authorize = jest.fn(async (_client: PoolClient) => {});
+    const root = tmpdir();
+    const binding: WhatsAppBinding = {
+      tenantId: 'synthetic-conflict-tenant',
+      riverUserId: 'different-owner',
+      accountId: 'a712083f-03b4-46fd-b98e-8c0bdd468a91',
+      label: 'Personal',
+      storePath: join(root, 'a712083f-03b4-46fd-b98e-8c0bdd468a91'),
+      timeZone: 'Asia/Singapore',
+    };
+
+    try {
+      const registry = new WhatsAppConnectionRegistry(pool, root, receiverPool);
+      await expect(registry.enable(binding, authorize)).rejects.toMatchObject({
+        code: 'WHATSAPP_BINDING_CONFLICT',
+      });
+
+      const upsert = query.mock.calls.find(
+        ([statement]) =>
+          typeof statement === 'string' && statement.includes('ON CONFLICT(account_id)'),
+      );
+      expect(upsert?.[0]).toEqual(
+        expect.stringMatching(
+          /WHERE connections\.tenant_id=EXCLUDED\.tenant_id\s+AND connections\.river_user_id=EXCLUDED\.river_user_id\s+AND connections\.store_path=EXCLUDED\.store_path/,
+        ),
+      );
+      expect(query).toHaveBeenCalledWith('ROLLBACK');
+      expect(client.release).toHaveBeenCalledWith(false);
+    } finally {
+      jest.restoreAllMocks();
+      await Promise.all([pool.end(), receiverPool.end()]);
+    }
+  });
 });
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;

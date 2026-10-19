@@ -2,20 +2,20 @@ import express from 'express';
 import request from 'supertest';
 import type { Request } from 'express';
 import type {
-  PendingWhatsAppCompanyLine,
-  StaffProfile,
-  VerifiedPhoneIdentityEvidence,
-} from './types';
-import { verifyWhatsAppCompanyLineIdentity } from './domain';
-import { WhatsAppCompanyLineError } from './types';
-import type {
   WhatsAppCompanyLineAdminOptions,
   WhatsAppCompanyLineAdminAuditIntent,
   WhatsAppCompanyLineAdminContext,
   WhatsAppCompanyLineAdminPermission,
   WhatsAppCompanyLineIdentityConfirmationInput,
 } from './admin';
+import type {
+  PendingWhatsAppCompanyLine,
+  StaffProfile,
+  VerifiedPhoneIdentityEvidence,
+} from './types';
 import { createWhatsAppCompanyLineAdminRouter } from './admin';
+import { verifyWhatsAppCompanyLineIdentity } from './domain';
+import { WhatsAppCompanyLineError } from './types';
 
 const tenantId = 'tenant-trusted';
 const actorUserId = 'admin-trusted';
@@ -38,11 +38,11 @@ const identityEvidence: VerifiedPhoneIdentityEvidence = {
   tenantId,
   lineId,
   identityGeneration: 1,
-  providerAccountReference: 'provider-account-ref',
+  providerAccountReference: providerAccountId,
   observedPhoneNumber: '+60164154938',
   observedAt: occurredAt,
   sourceKind: 'wacli_auth_status_v0.20.0',
-  sourceReference: 'wacli_auth_status_v0.20.0:provider-account-ref:2026-10-12T01:02:03.000Z',
+  sourceReference: `wacli_auth_status_v0.20.0:${providerAccountId}:2026-10-12T01:02:03.000Z`,
   verifiedAt: occurredAt,
   verifiedByUserId: actorUserId,
   verificationReference: 'admin-confirmation-ref',
@@ -750,6 +750,22 @@ it('rejects identity evidence attributed to another actor before persisting it',
 
   expect(result.status).toBe(400);
   expect(result.body.error_code).toBe('IDENTITY_EVIDENCE_INVALID');
+  expect(state.store.verifyIdentity).not.toHaveBeenCalled();
+});
+
+it('rejects identity evidence for a different provider account before persisting it', async () => {
+  const state = setup();
+  state.resolveIdentityConfirmation.mockResolvedValue({
+    ...identityEvidence,
+    providerAccountReference: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  });
+
+  const result = await request(state.app)
+    .post(`/admin/whatsapp-company-lines/lines/${lineId}/identity/confirm`)
+    .send({ providerAccountId, confirmedPhoneNumber: '+60164154938', reason });
+
+  expect(result.status).toBe(409);
+  expect(result.body.error_code).toBe('IDENTITY_EVIDENCE_SCOPE_MISMATCH');
   expect(state.store.verifyIdentity).not.toHaveBeenCalled();
 });
 

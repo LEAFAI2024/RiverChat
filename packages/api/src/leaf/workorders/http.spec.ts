@@ -1,22 +1,22 @@
-import express from 'express';
 import { z } from 'zod';
 import { Pool } from 'pg';
+import express from 'express';
 import cookieParser from 'cookie-parser';
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import {
   workOrderListResponseSchema,
   workOrderMutationResponseSchema,
   workOrderCategoriesResponseSchema,
   workOrderUsersResponseSchema,
 } from 'librechat-data-provider';
-import { FoundationError } from '../foundation/types';
+import type { AddressInfo } from 'node:net';
+import type { Server } from 'node:http';
+import { LeafConversationStore } from '../login/conversations';
 import { LeafFoundation } from '../foundation/service';
+import { FoundationError } from '../foundation/types';
 import { LeafLoginBridge } from '../login/bridge';
 import { LeafLoginClient } from '../login/client';
 import { LeafDraftStore } from '../login/drafts';
-import { LeafConversationStore } from '../login/conversations';
 import { createLeafRouter } from '../login/http';
 import { LeafRemoteClient } from '../mcp/tools';
 import { WorkOrderService } from './service';
@@ -225,6 +225,7 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
     const listBody = workOrderListResponseSchema.parse(await list.json());
     expect(listBody.orders).toHaveLength(1);
     expect(listBody.completeness).toBe('source_limited');
+    expect(listBody.sourceReadAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     expect(listBody).toMatchObject({ total: 1, hasMore: false, nextCursor: null });
     const detail = await call('/1016');
     expect(detail.status).toBe(200);
@@ -256,7 +257,7 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
     expect(sent).toEqual(['get_work_orders']);
   });
 
-  test('POST remains supported; PATCH is blocked when exact preflight data is invalid', async () => {
+  test('POST accepts observedAt write envelopes; PATCH is blocked when exact preflight data is invalid', async () => {
     responseTexts = ['{"success":true,"id_work_order":1165}', '{}'];
     const create = await call('', 'POST', { title: 'Fixture' });
     expect(create.status).toBe(200);
@@ -308,7 +309,7 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
       write_allowed: false,
       writeOutcome: 'unknown',
       retryAllowed: false,
-      sourceMessage: 'Unverified upstream success wording',
+      sourceMessage: 'The source response could not be verified.',
     });
     expect(sent).toEqual(['create_work_order']);
   });

@@ -4,8 +4,8 @@
 
 - 文件類型：產品需求與業務需求清單
 - 文件範圍：LEAF AI Assistant 的產品定位、角色、責任、資料、同步、人力與人才庫
-- 不包含：River Chat 原始碼應如何修改；該部分另見 [River Chat × LEAF Technical Integration Architecture](D:/LIN_RD/LEAF/LibreChat/docs/riverchat-leaf-technical-integration-architecture.md)
-- 狀態：需求整理，尚未進入正式實作
+- 不包含：River Chat 原始碼應如何修改；該部分另見 [River Chat × LEAF Technical Integration Architecture](riverchat-leaf-technical-integration-architecture.md)
+- 狀態：需求整理；本文件描述的整體個人助理、能力檔案與人才庫需求仍屬產品需求，不能據目前 repository 的局部原碼認定已完整交付。原碼已有部分 LEAF 登入／Group 權限基礎及 Task／Work Order 系統同步元件（見 [LEAF foundation](../packages/api/src/leaf/foundation/README.md) 與 [工作同步說明](../packages/api/src/leaf/work/README.md)）；這些元件不代表部署已啟用或通過驗收。
 
 ---
 
@@ -478,4 +478,3 @@ person_group_role_access
 8. 人員加入人才池與接受工作邀請的同意方式。
 9. 專業技能價格的來源與更新頻率。
 10. 哪些分析結果可以進入培訓、招聘、升遷或薪資流程。
-

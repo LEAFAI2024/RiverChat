@@ -98,6 +98,55 @@ test('native source rejects foreign Compose ownership, stopped sources and unexp
   `,
   );
 });
+
+test('release accepts only the exact ordered base Compose file set, with or without the voice overlay', () => {
+  evaluate(`
+    $base=Join-Path $repoRoot 'infrastructure/runtime/compose.yaml'
+    $voice=Join-Path $repoRoot 'infrastructure/runtime/voice-compose.yaml'
+    function New-OwnedContainer([string]$Files) {
+      [pscustomobject]@{
+        Name='/riverchat-admin-panel-1'; Id=('d'*64); Image=('sha256:'+('e'*64)); State=@{Status='running'}
+        Config=@{Labels=@{
+          'com.docker.compose.project'='riverchat'
+          'com.docker.compose.service'='admin-panel'
+          'com.docker.compose.project.config_files'=$Files
+        }}
+      }
+    }
+    Assert-ReleaseContainer (New-OwnedContainer $base) 'admin-panel'
+    Assert-ReleaseContainer (New-OwnedContainer ($base+','+$voice)) 'admin-panel'
+  `);
+});
+
+test('release rejects foreign, unknown, duplicate and incorrectly ordered Compose files', () => {
+  evaluate(`
+    $base=Join-Path $repoRoot 'infrastructure/runtime/compose.yaml'
+    $voice=Join-Path $repoRoot 'infrastructure/runtime/voice-compose.yaml'
+    function New-OwnedContainer([string]$Files) {
+      [pscustomobject]@{
+        Name='/riverchat-admin-panel-1'; Id=('d'*64); Image=('sha256:'+('e'*64)); State=@{Status='running'}
+        Config=@{Labels=@{
+          'com.docker.compose.project'='riverchat'
+          'com.docker.compose.service'='admin-panel'
+          'com.docker.compose.project.config_files'=$Files
+        }}
+      }
+    }
+    $invalid=@(
+      'D:\\foreign\\compose.yaml',
+      ($base+',D:\\foreign\\compose.yaml'),
+      ($voice+','+$base),
+      ($base+','+$voice+','+$base),
+      ($base+','+$base)
+    )
+    foreach($files in $invalid) {
+      $failed=$false
+      try { Assert-ReleaseContainer (New-OwnedContainer $files) 'admin-panel' } catch { $failed=$true }
+      if(-not $failed) { throw 'UNAPPROVED_COMPOSE_FILE_SET_ACCEPTED' }
+    }
+  `);
+});
+
 test('release schema rejects drift, missing fields, extra fields, unsafe secrets and mutable images', () => {
   evaluate(
     fixture +

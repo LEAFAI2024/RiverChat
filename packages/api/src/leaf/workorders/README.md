@@ -15,6 +15,10 @@ Shared exports are in `packages/data-provider/src/workorders.ts` and its index:
   This is not a deployed or user-accepted RiverChat release.
 - `WorkOrderListResponse`: `{groupId,orders,sourceReadAt,completeness:'source_limited',limit}`,
   plus returned count and source `total`, `hasMore`, `nextCursor`, `snapshotAt`.
+  For compatibility, WorkOrder `sourceReadAt` response fields are app-side
+  observation timestamps: ordinary MCP calls use the envelope's `observedAt`,
+  and exact-detail reads record the time RiverChat received the response. PMS
+  does not supply these timestamps; they are not source-record read/update times.
 - `WorkOrderDetailResponse` is the validated route response contract. Captured
   exact-detail reads are a separate path and do not by themselves confirm that
   this route is deployed or available to users.
@@ -301,16 +305,18 @@ All handled errors return `{success:false,error_code,write_allowed:false}`.
 Category preflight failures preserve `WORK_CATEGORY_PARENT_REQUIRED`,
 `WORK_CATEGORY_SCOPE_NOT_VERIFIED`, `WORK_SUBCATEGORY_SCOPE_NOT_VERIFIED`.
 Write uncertainty additionally includes `writeOutcome:'unknown'`,
-`retryAllowed:false`, and available `sourceMessage` / `sourceErrorCode`. A
-transport/semantic failure may occur after upstream persistence; the client must
+`retryAllowed:false`, and a generic safe `sourceMessage` / stable
+`sourceErrorCode` when available. The response never includes raw upstream text
+or payloads. A transport/semantic failure may occur after upstream persistence; the client must
 retain the draft and reconcile source state before a human initiates any new
 submission.
 
 The current mutation parser requires explicit JSON
 `{"success":true,"id_work_order":<optional positive number>}` and accepts
-nonessential `message` and metadata fields. It preserves the entire source text
-as `sourceMessage`. Explicit error/negative flags and mismatched IDs remain
-uncertain rather than success.
+nonessential `message` and metadata fields. The client receives only a fixed
+confirmation message on success or a generic verification message when the
+outcome is unknown; source response text is not returned. Explicit
+error/negative flags and mismatched IDs remain uncertain rather than success.
 This JSON shape is covered by synthetic unit fixtures, not claimed as a live
 PMS response. The official catalog describes a success **text** for creation but
 does not publish its exact format. No live mutation was performed to invent or

@@ -28,7 +28,7 @@ export default function WorkDate({ value }: { value: LeafWorkValue | undefined }
     <div className="whitespace-nowrap">
       <time dateTime={value.replace(' ', 'T')}>{value.replace('T', ' ')}</time>
       {match[4] === undefined && (
-        <p className="text-xs text-text-secondary">{localize('com_ui_work_time_missing')}</p>
+        <p className="text-text-secondary text-xs">{localize('com_ui_work_time_missing')}</p>
       )}
     </div>
   );

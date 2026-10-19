@@ -1,3 +1,5 @@
+import type { TranslationKeys } from '~/hooks/useLocalize';
+
 export type WorkReference = {
   kind: 'task' | 'subtask' | 'work_order' | 'unit' | 'resident' | 'group_user';
   groupId: string;
@@ -224,13 +226,17 @@ export function referenceKey(reference: SelectedReference): string {
     : `${reference.kind}:${reference.groupId}:${reference.taskId ?? ''}:${reference.houseId ?? ''}:${reference.id}`;
 }
 
-export function workTypeLabel(reference: WorkReference): string {
-  if (reference.kind === 'unit') return 'Unit';
-  if (reference.kind === 'resident') return 'Resident';
-  if (reference.kind === 'group_user') return 'Group user';
-  if (reference.kind === 'work_order') return 'Work Order';
-  if (reference.kind === 'subtask') return 'Subtask';
-  return 'Task';
+const workTypeLabelKeys: Record<WorkReference['kind'], TranslationKeys> = {
+  task: 'com_ui_leaf_work_type_task',
+  subtask: 'com_ui_leaf_work_type_subtask',
+  work_order: 'com_ui_leaf_work_type_work_order',
+  unit: 'com_ui_leaf_work_type_unit',
+  resident: 'com_ui_leaf_work_type_resident',
+  group_user: 'com_ui_leaf_work_type_group_user',
+};
+
+export function workTypeLabel(reference: WorkReference): TranslationKeys {
+  return workTypeLabelKeys[reference.kind];
 }
 
 /** Only typed, source-captured results become selectable; arbitrary model prose does not. */

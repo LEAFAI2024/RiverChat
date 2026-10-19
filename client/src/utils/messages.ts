@@ -1,24 +1,31 @@
+import { QueryKeys, Constants, buildTree, ContentTypes } from 'librechat-data-provider';
 import {
-  QueryKeys,
-  Constants,
-  buildTree,
-  ContentTypes,
-  isEphemeralAgentId,
-  getEphemeralSender,
-  appendAgentIdSuffix,
-  encodeEphemeralAgentId,
-} from 'librechat-data-provider';
-import type {
-  TMessage,
-  TConversation,
-  TEndpointsConfig,
-  TMessageContentParts,
-} from 'librechat-data-provider';
+  hasStreamStartFailed,
+  stripStreamedIndexStamps,
+  createDualMessageContent,
+  STREAM_START_FAILED_METADATA_KEY,
+} from '@librechat/chat';
+import type { Agents, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
 import type { LocalizeFunction, TMessageProps } from '~/common';
 
+export {
+  hasStreamStartFailed,
+  stripStreamedIndexStamps,
+  createDualMessageContent,
+  STREAM_START_FAILED_METADATA_KEY,
+};
 export const TEXT_KEY_DIVIDER = '|||';
-export const STREAM_START_FAILED_METADATA_KEY = 'streamStartFailed';
+
+/** A locally submitted user row is not canonical until the server acknowledges it. */
+export function isUnacknowledgedUserMessage(message: TMessage): boolean {
+  return (
+    message.isCreatedByUser === true &&
+    message.clientTimestamp != null &&
+    message.createdAt == null &&
+    !message.privacyRevision
+  );
+}
 
 type SiblingIndexLookup = (parentMessageId: string | null | undefined) => number;
 
@@ -192,6 +199,178 @@ export const getAllContentText = (message?: TMessage | null): string => {
   return '';
 };
 
+const getPartTextValue = (value?: string | { value?: string }): string =>
+  (typeof value === 'string' ? value : value?.value) ?? '';
+
+const getPartToolCall = (part: TMessageContentParts): Agents.ToolCall | undefined =>
+  part.type === ContentTypes.TOOL_CALL
+    ? (part[ContentTypes.TOOL_CALL] as Agents.ToolCall | undefined)
+    : undefined;
+
+/** Slots the persistence compaction leaves nothing behind for: the
+ * dual-message `type: ''` placeholders, text/think parts that never received a
+ * delta, and tool calls missing their `tool_call` payload. */
+export const isEmptyContentPart = (part: TMessageContentParts): boolean => {
+  if (!part.type) {
+    return true;
+  }
+  if (part.type === ContentTypes.TEXT) {
+    return getPartTextValue(part.text).length === 0;
+  }
+  if (part.type === ContentTypes.THINK) {
+    return getPartTextValue(part.think).length === 0;
+  }
+  if (part.type === ContentTypes.TOOL_CALL) {
+    return getPartToolCall(part) == null;
+  }
+  return false;
+};
+
+/** One side extending the other is the same part observed at two moments —
+ * a flushed tail or a server-side trim — while divergent content is a
+ * different part that merely shares the type. */
+const isMutualPrefix = (streamed: string, final: string): boolean =>
+  final.startsWith(streamed) || streamed.startsWith(final);
+
+/** Identity match, not equality: the persisted part may carry richer content
+ * (flushed text, tool output) than its streamed counterpart, and updating a
+ * kept identity in place is exactly the point. Content still has to agree as
+ * an extension of what streamed: a filtered run (`hide_sequential_outputs`)
+ * omits intermediate parts from the final array, and a type-only match would
+ * hand the retained output an omitted intermediate's identity. */
+const isSameStreamedPart = (
+  streamed: TMessageContentParts,
+  final: TMessageContentParts,
+): boolean => {
+  if (streamed.type !== final.type) {
+    return false;
+  }
+  if (streamed.type === ContentTypes.TOOL_CALL) {
+    const streamedCall = getPartToolCall(streamed);
+    const finalCall = getPartToolCall(final);
+    if (streamedCall?.id != null && finalCall?.id != null) {
+      return streamedCall.id === finalCall.id;
+    }
+    if (streamedCall?.name != null && finalCall?.name != null) {
+      return streamedCall.name === finalCall.name;
+    }
+    return true;
+  }
+  if (streamed.type === ContentTypes.TEXT && final.type === ContentTypes.TEXT) {
+    if ((streamed.phase ?? null) !== (final.phase ?? null)) {
+      return false;
+    }
+    return isMutualPrefix(getPartTextValue(streamed.text), getPartTextValue(final.text));
+  }
+  if (streamed.type === ContentTypes.THINK && final.type === ContentTypes.THINK) {
+    return isMutualPrefix(getPartTextValue(streamed.think), getPartTextValue(final.think));
+  }
+  if (streamed.type === ContentTypes.ACTIVITY_LABEL && final.type === ContentTypes.ACTIVITY_LABEL) {
+    if ((streamed.activity_label_type ?? null) !== (final.activity_label_type ?? null)) {
+      return false;
+    }
+    return isMutualPrefix(
+      getPartTextValue(streamed.activity_label),
+      getPartTextValue(final.activity_label),
+    );
+  }
+  return true;
+};
+
+/**
+ * Stamps each part of a final (persisted, compacted) content array with the
+ * index it occupied while it streamed, pairing the two arrays in order.
+ *
+ * The aggregator writes parts at provider-source indexes, so the streamed
+ * array is sparse wherever a step produced nothing; persistence compacts the
+ * holes away and every later part shifts down. Adopting the compacted array
+ * verbatim re-keys every index-derived React identity at the final event —
+ * the settled message remounts wholesale, entrance animations replay, and the
+ * thread visibly jumps. The stamp (`streamedIndex`) lets renderers keep the
+ * streamed key while all coordinate logic uses the compacted positions the
+ * server persisted.
+ *
+ * Pairing is all-or-nothing: a partially stamped array could collide a
+ * streamed key with a compacted fallback key. When any final part has no
+ * streamed counterpart (server-enriched content), or any substantial streamed
+ * part has no final counterpart (a filtered run that dropped intermediate
+ * outputs — where in-order pairing could hand a retained part an omitted
+ * part's identity), the final array is returned untouched and the message
+ * re-keys as before.
+ */
+export const preserveStreamedContentIdentity = (
+  streamedContent: Array<TMessageContentParts | undefined> | undefined,
+  finalContent: TMessage['content'],
+): TMessage['content'] => {
+  if (!streamedContent?.length || !finalContent?.length) {
+    return finalContent;
+  }
+
+  let cursor = 0;
+  let stamped: TMessageContentParts[] | null = null;
+  for (let index = 0; index < finalContent.length; index++) {
+    const finalPart = finalContent[index] as TMessageContentParts | undefined;
+    if (finalPart == null) {
+      return finalContent;
+    }
+    let matchedIndex = -1;
+    let matchedPart: TMessageContentParts | null = null;
+    while (cursor < streamedContent.length) {
+      const streamedPart = streamedContent[cursor];
+      if (streamedPart == null) {
+        cursor += 1;
+        continue;
+      }
+      /** An empty streamed slot facing a filled final part was dropped by the
+       *  compaction — never let it steal the match from the filled streamed
+       *  part behind it (an empty THINK ahead of the real one, say). */
+      if (isEmptyContentPart(streamedPart) && !isEmptyContentPart(finalPart)) {
+        cursor += 1;
+        continue;
+      }
+      if (isSameStreamedPart(streamedPart, finalPart)) {
+        matchedIndex = cursor;
+        matchedPart = streamedPart;
+        cursor += 1;
+      }
+      break;
+    }
+    if (matchedIndex === -1 || matchedPart == null) {
+      return finalContent;
+    }
+    /** A settled message can be re-delivered by a LATER final event (e.g. an
+     *  Assistants run resyncing prior turns): both sides arrive compact, but
+     *  the current parts already carry stamps from their own settle. Carrying
+     *  them forward keeps their keys stable forever, instead of silently
+     *  reverting the identity this stamp exists to preserve. */
+    const stampIndex = matchedPart.streamedIndex ?? matchedIndex;
+    if (stampIndex !== index && stamped == null) {
+      stamped = [...finalContent];
+    }
+    if (stamped != null && stampIndex !== index) {
+      stamped[index] = { ...finalPart, streamedIndex: stampIndex };
+    }
+  }
+  /** Leftover substantial streamed parts mean the server REMOVED content
+   *  (`hide_sequential_outputs`), so every pairing above is suspect — an
+   *  omitted intermediate that happens to prefix the retained output would
+   *  have claimed its identity. Only holes and empty slots may remain. */
+  for (let rest = cursor; rest < streamedContent.length; rest++) {
+    const leftover = streamedContent[rest];
+    if (leftover != null && !isEmptyContentPart(leftover)) {
+      return finalContent;
+    }
+  }
+  return stamped ?? finalContent;
+};
+
+/** Render-identity index for content-part keys: the streamed position stamped
+ * by the final handler survives the sparse→compact swap; everything else keys
+ * by the live index. Coordinate logic (edit indexes, phase bounds, cursor)
+ * must keep using the live index. */
+export const getPartKeyIndex = (part: TMessageContentParts | undefined, idx: number): number =>
+  part?.streamedIndex ?? idx;
+
 /**
  * Whether a draft message has enough content to submit: non-whitespace
  * text, or at least one attached file. Lets users send a file without
@@ -200,95 +379,12 @@ export const getAllContentText = (message?: TMessage | null): string => {
 export const isSubmittableMessage = (text?: string | null, fileCount = 0): boolean =>
   (text ?? '').trim() !== '' || fileCount > 0;
 
-export const hasStreamStartFailed = (message?: Pick<TMessage, 'metadata'> | null): boolean =>
-  message?.metadata?.[STREAM_START_FAILED_METADATA_KEY] === true;
-
 export const markStreamStartFailedMetadata = (
   metadata?: TMessage['metadata'],
 ): TMessage['metadata'] => ({
   ...(metadata ?? {}),
   [STREAM_START_FAILED_METADATA_KEY]: true,
 });
-
-const getLatestContentForKey = (message: TMessage): string => {
-  const formatText = (str: string, index: number): string => {
-    if (str.length === 0) {
-      return '0';
-    }
-    const length = str.length;
-    const lastChars = str.slice(-16);
-    return `${length}${TEXT_KEY_DIVIDER}${lastChars}${TEXT_KEY_DIVIDER}${index}`;
-  };
-
-  if (message.text) {
-    return formatText(message.text, -1);
-  }
-
-  if (!message.content || message.content.length === 0) {
-    return '';
-  }
-
-  for (let i = message.content.length - 1; i >= 0; i--) {
-    const part = message.content[i] as TMessageContentParts | undefined;
-    if (!part?.type) {
-      continue;
-    }
-
-    const type = part.type;
-    let text = '';
-
-    // Handle THINK type - extract think content
-    if (type === ContentTypes.THINK && 'think' in part) {
-      text = typeof part.think === 'string' ? part.think : (part.think?.value ?? '');
-    }
-    // Handle TEXT type
-    else if (type === ContentTypes.TEXT && 'text' in part) {
-      text = typeof part.text === 'string' ? part.text : (part.text?.value ?? '');
-    }
-    // Handle ERROR type
-    else if (type === ContentTypes.ERROR && 'error' in part) {
-      text = String(part.error || 'err').slice(0, 30);
-    }
-    // Handle TOOL_CALL - use simple marker with type
-    else if (type === ContentTypes.TOOL_CALL && 'tool_call' in part) {
-      const tcType = part.tool_call?.type || 'x';
-      const tcName = String(part.tool_call?.['name'] || 'unknown').slice(0, 20);
-      const tcArgs = String(part.tool_call?.['args'] || 'none').slice(0, 20);
-      const tcOutput = String(part.tool_call?.['output'] || 'none').slice(0, 20);
-      text = `tc_${tcType}_${tcName}_${tcArgs}_${tcOutput}`;
-    }
-    // Handle IMAGE_FILE - use simple marker with file_id suffix
-    else if (type === ContentTypes.IMAGE_FILE && 'image_file' in part) {
-      const fileId = part.image_file?.file_id || 'x';
-      text = `if_${fileId.slice(-8)}`;
-    }
-    // Handle IMAGE_URL - use simple marker
-    else if (type === ContentTypes.IMAGE_URL) {
-      text = 'iu';
-    }
-    // Handle AGENT_UPDATE - use simple marker with agentId suffix
-    else if (type === ContentTypes.AGENT_UPDATE && 'agent_update' in part) {
-      const agentId = String(part.agent_update?.agentId || 'x').slice(0, 30);
-      text = `au_${agentId}`;
-    } else {
-      text = type;
-    }
-
-    if (text.length > 0) {
-      return formatText(text, i);
-    }
-  }
-
-  return '';
-};
-
-export const getTextKey = (message?: TMessage | null, convoId?: string | null) => {
-  if (!message) {
-    return '';
-  }
-  const contentKey = getLatestContentForKey(message);
-  return `${(message.messageId as string | null) ?? ''}${TEXT_KEY_DIVIDER}${contentKey}${TEXT_KEY_DIVIDER}${message.conversationId ?? convoId}`;
-};
 
 export const scrollToEnd = (callback?: () => void) => {
   const messagesEndElement = document.getElementById('messages-end');
@@ -440,21 +536,59 @@ const RELATIVE_TIME_DIVISIONS: { amount: number; unit: Intl.RelativeTimeFormatUn
   { amount: Number.POSITIVE_INFINITY, unit: 'year' },
 ];
 
+/**
+ * Intl formatters are expensive to construct and every message row formats its
+ * timestamp on each render, so they are built once per locale (and clock format).
+ */
+const resolvedLocales = new Map<string, string | undefined>();
+const relativeFormatters = new Map<string, Intl.RelativeTimeFormat>();
+const absoluteFormatters = new Map<string, Intl.DateTimeFormat>();
+
 /** Returns the locale only when it is a syntactically valid BCP-47 tag, else undefined. */
 const resolveLocale = (locale?: string): string | undefined => {
   if (!locale) {
     return undefined;
   }
+  if (resolvedLocales.has(locale)) {
+    return resolvedLocales.get(locale);
+  }
+  let resolved: string | undefined;
   try {
     Intl.DateTimeFormat.supportedLocalesOf(locale);
-    return locale;
+    resolved = locale;
   } catch {
-    return undefined;
+    resolved = undefined;
   }
+  resolvedLocales.set(locale, resolved);
+  return resolved;
+};
+
+const getRelativeFormatter = (locale?: string): Intl.RelativeTimeFormat => {
+  const key = locale ?? '';
+  let formatter = relativeFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+    relativeFormatters.set(key, formatter);
+  }
+  return formatter;
+};
+
+const getAbsoluteFormatter = (locale?: string, hour12?: boolean): Intl.DateTimeFormat => {
+  const key = `${locale ?? ''}|${String(hour12)}`;
+  let formatter = absoluteFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      hour12,
+    });
+    absoluteFormatters.set(key, formatter);
+  }
+  return formatter;
 };
 
 const formatRelativeTime = (from: Date, to: Date, locale?: string): string => {
-  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const formatter = getRelativeFormatter(locale);
   let duration = (from.getTime() - to.getTime()) / 1000;
   for (const division of RELATIVE_TIME_DIVISIONS) {
     if (Math.abs(duration) < division.amount) {
@@ -473,6 +607,7 @@ const formatRelativeTime = (from: Date, to: Date, locale?: string): string => {
 export const getMessageTimestamp = (
   value?: string | null,
   locale?: string,
+  hour12?: boolean,
 ): MessageTimestamp | null => {
   if (!isValidTimestamp(value)) {
     return null;
@@ -485,108 +620,9 @@ export const getMessageTimestamp = (
   return {
     iso: date.toISOString(),
     relative: formatRelativeTime(date, now, safeLocale),
-    absolute: new Intl.DateTimeFormat(safeLocale, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    }).format(date),
+    absolute: getAbsoluteFormatter(safeLocale, hour12).format(date),
     isRecent: Math.abs(now.getTime() - date.getTime()) < RECENT_THRESHOLD_MS,
   };
-};
-
-/**
- * Creates initial content parts for dual message display with agent-based grouping.
- * Sets up primary and added agent content parts with agentId for column rendering.
- *
- * @param primaryConvo - The primary conversation configuration
- * @param addedConvo - The added conversation configuration
- * @param endpointsConfig - Endpoints configuration for getting model display labels
- * @param modelSpecs - Model specs list for getting spec labels
- * @returns Array of content parts with agentId for side-by-side rendering
- */
-export const createDualMessageContent = (
-  primaryConvo: TConversation,
-  addedConvo: TConversation,
-  endpointsConfig?: TEndpointsConfig,
-  modelSpecs?: { name: string; label?: string }[],
-): TMessageContentParts[] => {
-  // For real agents (agent_id starts with "agent_"), use agent_id directly
-  // Otherwise create ephemeral ID from endpoint/model
-  let primaryAgentId: string;
-  if (primaryConvo.agent_id && !isEphemeralAgentId(primaryConvo.agent_id)) {
-    primaryAgentId = primaryConvo.agent_id;
-  } else {
-    const primaryEndpoint = primaryConvo.endpoint;
-    const primaryModel = primaryConvo.model ?? '';
-    // Look up model spec for label fallback
-    const primarySpec =
-      primaryConvo.spec != null && primaryConvo.spec !== ''
-        ? modelSpecs?.find((s) => s.name === primaryConvo.spec)
-        : undefined;
-    const primarySender = getEphemeralSender({
-      modelLabel: primaryConvo.modelLabel,
-      specLabel: primarySpec?.label,
-      modelDisplayLabel: primaryEndpoint
-        ? endpointsConfig?.[primaryEndpoint]?.modelDisplayLabel
-        : undefined,
-    });
-    primaryAgentId = encodeEphemeralAgentId({
-      endpoint: primaryEndpoint ?? '',
-      model: primaryModel,
-      sender: primarySender,
-    });
-  }
-
-  // Both agents run in parallel, so they share the same groupId
-  const parallelGroupId = 1;
-
-  // Use empty type - these are just placeholders to establish agentId/groupId
-  // The actual type will be set when real content arrives from the server
-  const primaryContent = {
-    type: '' as const,
-    agentId: primaryAgentId,
-    groupId: parallelGroupId,
-  };
-
-  // For added agent, use agent_id if it's a real agent (starts with "agent_")
-  // Otherwise create ephemeral ID with index suffix
-  // Always append index suffix for added agent to distinguish from primary (even if same agent_id)
-  let addedAgentId: string;
-  if (addedConvo.agent_id && !isEphemeralAgentId(addedConvo.agent_id)) {
-    // Append suffix to distinguish from primary agent (matches ephemeral format)
-    addedAgentId = appendAgentIdSuffix(addedConvo.agent_id, 1);
-  } else {
-    const addedEndpoint = addedConvo.endpoint;
-    const addedModel = addedConvo.model ?? '';
-    // Look up model spec for label fallback
-    const addedSpec =
-      addedConvo.spec != null && addedConvo.spec !== ''
-        ? modelSpecs?.find((s) => s.name === addedConvo.spec)
-        : undefined;
-    const addedSender = getEphemeralSender({
-      modelLabel: addedConvo.modelLabel,
-      specLabel: addedSpec?.label,
-      modelDisplayLabel: addedEndpoint
-        ? endpointsConfig?.[addedEndpoint]?.modelDisplayLabel
-        : undefined,
-    });
-    addedAgentId = encodeEphemeralAgentId({
-      endpoint: addedEndpoint ?? '',
-      model: addedModel,
-      sender: addedSender,
-      index: 1,
-    });
-  }
-
-  // Use empty type - placeholder to establish agentId/groupId
-  const addedContent = {
-    type: '' as const,
-    agentId: addedAgentId,
-    groupId: parallelGroupId,
-  };
-
-  // Cast through unknown since these are placeholder objects with empty type
-  // that will be replaced by real content with proper types from the server
-  return [primaryContent, addedContent] as unknown as TMessageContentParts[];
 };
 
 export function areMessageFilesEqual(prevFiles?: TMessage['files'], nextFiles?: TMessage['files']) {
@@ -623,11 +659,16 @@ export function areMessageFieldsEqual(
   return (
     prevMsg.messageId === nextMsg.messageId &&
     prevMsg.text === nextMsg.text &&
+    prevMsg.privacyRevision === nextMsg.privacyRevision &&
     prevMsg.error === nextMsg.error &&
     prevMsg.unfinished === nextMsg.unfinished &&
+    /** Read by the row: `useGenerationsByLatest` gates the Continue button on it and
+     *  `ContentRender` renders the tool-call-limit notice from it. */
+    prevMsg.finish_reason === nextMsg.finish_reason &&
     prevMsg.createdAt === nextMsg.createdAt &&
     prevMsg.depth === nextMsg.depth &&
     prevMsg.isCreatedByUser === nextMsg.isCreatedByUser &&
+    prevMsg.isUserSubmitted === nextMsg.isUserSubmitted &&
     (prevMsg.children?.length ?? 0) === (nextMsg.children?.length ?? 0) &&
     prevMsg.content === nextMsg.content &&
     prevMsg.model === nextMsg.model &&
@@ -639,6 +680,28 @@ export function areMessageFieldsEqual(
     (prevMsg.manualSkills?.length ?? 0) === (nextMsg.manualSkills?.length ?? 0) &&
     (prevMsg.alwaysAppliedSkills?.length ?? 0) === (nextMsg.alwaysAppliedSkills?.length ?? 0) &&
     (prevMsg.quotes?.length ?? 0) === (nextMsg.quotes?.length ?? 0)
+  );
+}
+
+type TailRelationProps = {
+  message?: TMessage | null;
+  latestMessageId?: string;
+  latestMessageDepth?: number;
+};
+
+/**
+ * True when moving the thread's tail leaves a row's rendering unchanged. Rows read
+ * `latestMessageId` and `latestMessageDepth` only by comparing them to their own id
+ * and depth, and for whether a tail is known at all, so a submission or a server id
+ * hydration re-renders just the rows entering or leaving the tail.
+ */
+export function isSameTailRelation(prev: TailRelationProps, next: TailRelationProps): boolean {
+  return (
+    (prev.latestMessageId == null) === (next.latestMessageId == null) &&
+    (prev.latestMessageId === prev.message?.messageId) ===
+      (next.latestMessageId === next.message?.messageId) &&
+    (prev.latestMessageDepth === prev.message?.depth) ===
+      (next.latestMessageDepth === next.message?.depth)
   );
 }
 

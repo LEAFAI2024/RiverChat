@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle } from '@librechat/client';
 import type { WhatsAppMessage } from 'librechat-data-provider';
-import useLocalize from '~/hooks/useLocalize';
 import { useWhatsAppOwnerScope } from '~/data-provider/Leaf/whatsappConnection';
+import useLocalize from '~/hooks/useLocalize';
 import Media from './Media';
 import Text from './Text';
 
@@ -68,8 +68,9 @@ export default function PhotoAlbum({ messages, userId, accountId }: PhotoAlbumPr
             />
             {index === 3 && messages.length > 4 && (
               <Button
-                variant="secondary"
-                className="absolute inset-0 h-full w-full bg-surface-primary/90 text-text-primary"
+                variant="floating"
+                size="bare"
+                className="absolute inset-0 h-full w-full"
                 aria-label={localize('com_ui_whatsapp_album_open', { count: messages.length })}
                 onClick={() => open(message)}
               >
@@ -122,7 +123,7 @@ export default function PhotoAlbum({ messages, userId, accountId }: PhotoAlbumPr
             <time
               dateTime={selected.timestamp}
               title={selected.timestamp}
-              className="block text-xs text-text-secondary"
+              className="text-text-secondary block text-xs"
             >
               {new Date(selected.timestamp).toLocaleString()}
             </time>
@@ -135,7 +136,7 @@ export default function PhotoAlbum({ messages, userId, accountId }: PhotoAlbumPr
               >
                 {localize('com_ui_whatsapp_media_previous')}
               </Button>
-              <span aria-live="polite" className="text-sm text-text-secondary">
+              <span aria-live="polite" className="text-text-secondary text-sm">
                 {selectedIndex + 1} / {messages.length}
               </span>
               <Button

@@ -25,7 +25,11 @@ Neither response included `date`, `due_date`, or a creation timestamp. Record ti
 
 The live catalog advertises `date` and `due_date` on `create_work_order` and `update_work_order`, with YYYY-MM-DD semantics. Thus those existing fields can be written, but the current read summary does not expose them. We did not create or modify a Work Order during this investigation.
 
-## Requested change
+## Source follow-up (2026-10-18)
+
+The current workspace source now parses and returns source `date` and `due_date` for both Work Order list records and exact full-detail records, and the Work Orders page renders those fields when present. See [the current Work Orders module](../riverchat/modules/work-orders.md), [the reader service](../../packages/api/src/leaf/workorders/service.ts), and [the page](../../client/src/components/Leaf/WorkOrders/index.tsx). This is source-level evidence only: it does not prove that the live PMS response contains the fields or that a deployed UI/API pair has passed acceptance. The 2026-10-08 observation below remains unchanged and historical.
+
+## Requested change (original request, 2026-10-08)
 
 Please include the actual source `date` and `due_date` in both Group-list and exact-ID `get_work_orders` responses, preferably as explicitly named structured fields. Preserve the exact Work Order ID and Group ID in each record and existing authorization behavior.
 
@@ -37,9 +41,9 @@ Please document the response format so the RiverChat reader can map it without g
 
 ## Why needed
 
-RiverChat currently maps the observed six-field summary and deliberately leaves unreturned date fields absent. Frontend columns are implemented, but cannot show real Work Order dates until the authorized read response includes them. We will not substitute synchronization time, Task/Subtask dates, ID ordering, current time or another record's date.
+At the time of the 2026-10-08 observation, RiverChat mapped the observed six-field summary and deliberately left unreturned date fields absent. The 2026-10-18 source follow-up above records the later reader and page changes; neither source code nor this note proves that the live PMS currently returns dates or that the deployed UI/API pair has passed acceptance. We will not substitute synchronization time, Task/Subtask dates, ID ordering, current time or another record's date.
 
-## Acceptance evidence
+## Acceptance criteria (not evidence of completion)
 
 - Authorized Group list returns actual dates for records with dates and explicit nulls for known blank dates.
 - Exact-ID read returns the same dates and exact Group/Work Order identity.

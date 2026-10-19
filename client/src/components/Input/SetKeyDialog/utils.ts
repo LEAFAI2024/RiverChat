@@ -4,8 +4,8 @@ import { formatDisplayDateTime } from '~/utils/date';
 
 type Localize = (phraseKey: TranslationKeys, options?: TOptions) => string;
 
-export function formatKeyExpiryLabel(localize: Localize, expiry: string): string {
-  const formattedExpiry = formatDisplayDateTime(new Date(expiry));
+export function formatKeyExpiryLabel(localize: Localize, expiry: string, hour12?: boolean): string {
+  const formattedExpiry = formatDisplayDateTime(new Date(expiry), { hour12 });
   const localizedLabel = localize('com_endpoint_config_key_encryption', {
     0: formattedExpiry,
   });

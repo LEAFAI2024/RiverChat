@@ -1,6 +1,7 @@
+import { dataService } from 'librechat-data-provider';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { dataService } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import {
   useWorkOrderList,
   useWorkOrderDetail,
@@ -10,7 +11,6 @@ import {
   useWorkOrderAssignees,
   useWorkOrderAssign,
 } from '~/data-provider/Leaf/workorders';
-import type { ReactNode } from 'react';
 
 let mockCurrent = true;
 jest.mock('~/data-provider/Leaf/session', () => ({
@@ -109,9 +109,9 @@ it('rejects unconfirmed writes without retrying or invalidating successful-read 
   const invalidate = jest.spyOn(options.client, 'invalidateQueries');
   const { result } = renderHook(() => useWorkOrderSubmit('owner', '764', 1164), options);
   await act(async () => {
-    await expect(result.current.mutateAsync({ title: 'New' })).rejects.toThrow(
-      'WORK_ORDER_SUBMISSION_UNCONFIRMED',
-    );
+    await expect(
+      result.current.mutateAsync({ operation: 'update', input: { title: 'New' } }),
+    ).rejects.toThrow('WORK_ORDER_SUBMISSION_UNCONFIRMED');
   });
   expect(submit).toHaveBeenCalledTimes(1);
   expect(invalidate).not.toHaveBeenCalled();
@@ -122,7 +122,7 @@ it('invalidates linked Task and Work Order data only after a confirmed write', a
   const invalidate = jest.spyOn(options.client, 'invalidateQueries');
   const { result } = renderHook(() => useWorkOrderSubmit('owner', '764', 1164), options);
   await act(async () => {
-    await result.current.mutateAsync({ title: 'New' });
+    await result.current.mutateAsync({ operation: 'update', input: { title: 'New' } });
   });
   expect(invalidate).toHaveBeenCalledWith(['workOrders', 'owner', '764']);
   expect(invalidate).toHaveBeenCalledWith(['leafWorkOrder', 'owner', '764']);

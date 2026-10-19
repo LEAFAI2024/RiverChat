@@ -1,19 +1,77 @@
 import { Types } from 'mongoose';
 import { AsyncLocalStorage } from 'async_hooks';
-import { CacheKeys, PrincipalType } from 'librechat-data-provider';
+import { CacheKeys, PrincipalType, SystemRoles } from 'librechat-data-provider';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
 import type { Model, ClientSession, FilterQuery } from 'mongoose';
 import type { CacheStore, IGroup, IRole, IUser } from '~/types';
+import { buildUserSearchFilter, scoreSearchMatch, buildGroupSearchFilter } from '~/utils/search';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { scopedCacheKey } from '~/config/tenantContext';
 import { escapeRegExp } from '~/utils/string';
+import logger from '~/config/winston';
 
 export interface UserGroupDeps {
   /** Returns the USER_PRINCIPALS cache store when principal caching is enabled. From getLogStores. */
   getCache?: (key: string) => CacheStore | undefined;
+  /**
+   * Notified after membership caches are invalidated so access caches derived from
+   * memberships (e.g. prompt group access IDs) drop their stale entries too.
+   */
+  onMemberGroupsInvalidated?: () => void | Promise<void>;
 }
 
 type PendingGroupLookup = { promise: Promise<Types.ObjectId[]>; markStale: () => void };
+
+class GroupMembershipCacheInvalidationError extends Error {
+  readonly causes: unknown[];
+
+  constructor(message: string, causes: unknown[]) {
+    super(message);
+    this.name = 'GroupMembershipCacheInvalidationError';
+    this.causes = causes;
+  }
+}
+
+export type GroupMutationWriteState = 'committed' | 'unknown';
+
+/**
+ * A group write must not be repeated just because its membership cache could not be
+ * invalidated. `writeState` distinguishes a confirmed write from an ambiguous write;
+ * callers may reconcile an unknown write, but must not blindly retry either one.
+ */
+export class GroupMutationCacheInvalidationError extends Error {
+  readonly code = 'GROUP_MUTATION_CACHE_INVALIDATION_FAILED';
+  readonly writeRetrySafe = false;
+  readonly causes: unknown[];
+
+  constructor(
+    readonly writeState: GroupMutationWriteState,
+    causes: unknown[],
+    private readonly commitError?: unknown,
+  ) {
+    super(
+      writeState === 'committed'
+        ? 'Group mutation committed, but membership cache invalidation failed'
+        : 'Group mutation outcome is unknown and membership cache invalidation failed',
+    );
+    this.name = 'GroupMutationCacheInvalidationError';
+    this.causes = causes;
+  }
+
+  /** MongoDB withTransaction checks this method before retrying a commit. */
+  hasErrorLabel(label: string): boolean {
+    const commitError = this.commitError;
+    if (
+      commitError == null ||
+      typeof commitError !== 'object' ||
+      !('hasErrorLabel' in commitError) ||
+      typeof commitError.hasErrorLabel !== 'function'
+    ) {
+      return false;
+    }
+    return commitError.hasErrorLabel.call(commitError, label);
+  }
+}
 
 /** Same-process dedup of concurrent cache builds, keyed by scoped member cache key. */
 const pendingGroupLookups = new Map<string, PendingGroupLookup>();
@@ -32,17 +90,209 @@ type DeferredInvalidation = {
   invalidate: () => Promise<void>;
 };
 
-/** One queue (and one `ended` listener) per session, so many mutations in one transaction
- * cannot trip the emitter's max-listeners warning. Weak keys drop abandoned sessions. */
+/** One queue and one set of lifecycle hooks per session, so many mutations in one
+ * transaction cannot trip the emitter's max-listeners warning. */
 const sessionInvalidations = new WeakMap<ClientSession, DeferredInvalidation[]>();
+const hookedSessions = new WeakSet<ClientSession>();
+
+async function drainSessionInvalidations(
+  session: ClientSession,
+  { clearQueue = true }: { clearQueue?: boolean } = {},
+): Promise<void> {
+  const queue = sessionInvalidations.get(session);
+  if (!queue) {
+    return;
+  }
+
+  while (sessionInvalidations.get(session) === queue) {
+    const attempted = [...queue];
+    if (attempted.length === 0) {
+      sessionInvalidations.delete(session);
+      return;
+    }
+
+    const results = await Promise.allSettled(attempted.map((entry) => entry.run(entry.invalidate)));
+    const failedEntries = attempted.filter((_, index) => results[index].status === 'rejected');
+    const failures = results.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    );
+
+    if (!clearQueue) {
+      if (failures.length > 0) {
+        throw new GroupMembershipCacheInvalidationError(
+          'Group membership cache invalidation failed after transaction',
+          failures,
+        );
+      }
+      return;
+    }
+
+    if (sessionInvalidations.get(session) !== queue) {
+      if (failures.length > 0) {
+        throw new GroupMembershipCacheInvalidationError(
+          'Group membership cache invalidation failed after transaction',
+          failures,
+        );
+      }
+      return;
+    }
+
+    /** Keep failed work and entries queued during the async drain; successful work is complete. */
+    const appended = queue.slice(attempted.length);
+    queue.splice(0, queue.length, ...failedEntries, ...appended);
+    if (failures.length > 0) {
+      throw new GroupMembershipCacheInvalidationError(
+        'Group membership cache invalidation failed after transaction',
+        failures,
+      );
+    }
+  }
+}
+
+/** Retry only cache invalidation after a confirmed commit; never replay the write or callback. */
+async function drainCommittedSessionInvalidations(session: ClientSession): Promise<void> {
+  let firstFailure: unknown;
+  try {
+    await drainSessionInvalidations(session);
+    return;
+  } catch (error) {
+    firstFailure = error;
+  }
+
+  try {
+    await drainSessionInvalidations(session);
+  } catch (retryFailure) {
+    /** The bounded retry is exhausted; surface the committed write and both failures. */
+    sessionInvalidations.delete(session);
+    throw new GroupMutationCacheInvalidationError('committed', [firstFailure, retryFailure]);
+  }
+}
+
+function retainCacheInvalidationFailure(commitError: unknown, invalidationError: unknown): unknown {
+  if (!(commitError instanceof Error) || !Object.isExtensible(commitError)) {
+    return new GroupMutationCacheInvalidationError(
+      'unknown',
+      [commitError, invalidationError],
+      commitError,
+    );
+  }
+
+  try {
+    const error = commitError as Error & {
+      cacheInvalidationErrors?: unknown[];
+      writeState?: GroupMutationWriteState;
+      writeRetrySafe?: boolean;
+    };
+    const failures = error.cacheInvalidationErrors ?? [];
+    failures.push(invalidationError);
+    Object.defineProperties(commitError, {
+      cacheInvalidationErrors: {
+        configurable: true,
+        enumerable: false,
+        value: failures,
+        writable: true,
+      },
+      writeState: {
+        configurable: true,
+        enumerable: false,
+        value: 'unknown' satisfies GroupMutationWriteState,
+        writable: false,
+      },
+      writeRetrySafe: {
+        configurable: true,
+        enumerable: false,
+        value: false,
+        writable: false,
+      },
+    });
+    return commitError;
+  } catch {
+    return new GroupMutationCacheInvalidationError(
+      'unknown',
+      [commitError, invalidationError],
+      commitError,
+    );
+  }
+}
+
+function hookSessionLifecycle(session: ClientSession): void {
+  if (hookedSessions.has(session)) {
+    return;
+  }
+  hookedSessions.add(session);
+
+  const commitTransaction = session.commitTransaction.bind(session);
+  session.commitTransaction = async (
+    ...args: Parameters<ClientSession['commitTransaction']>
+  ): Promise<void> => {
+    let commitFailed = false;
+    let commitError: unknown;
+    try {
+      await commitTransaction(...args);
+    } catch (error) {
+      commitFailed = true;
+      commitError = error;
+    }
+
+    if (commitFailed) {
+      const retryingTransaction =
+        typeof commitError === 'object' &&
+        commitError !== null &&
+        'hasErrorLabel' in commitError &&
+        typeof commitError.hasErrorLabel === 'function' &&
+        commitError.hasErrorLabel.call(commitError, 'TransientTransactionError') &&
+        !commitError.hasErrorLabel.call(commitError, 'UnknownTransactionCommitResult');
+      if (retryingTransaction) {
+        try {
+          /**
+           * Invalidate now, but retain the queue until the transaction retry commits or aborts.
+           * This is safe to repeat and prevents a transient commit failure from losing cache
+           * cleanup if the retry later succeeds.
+           */
+          await drainSessionInvalidations(session, { clearQueue: false });
+        } catch (invalidationError) {
+          /** Preserve Mongo's transient label so withTransaction can retry the callback. */
+          commitError = retainCacheInvalidationFailure(commitError, invalidationError);
+        }
+        throw commitError;
+      }
+
+      try {
+        /** Retain entries so withTransaction can retry a failed commit and its invalidation. */
+        await drainSessionInvalidations(session, { clearQueue: false });
+      } catch (invalidationError) {
+        /** Keep the driver's original error object and labels so withTransaction can retry it. */
+        commitError = retainCacheInvalidationFailure(commitError, invalidationError);
+      }
+      throw commitError;
+    }
+
+    await drainCommittedSessionInvalidations(session);
+  };
+
+  const abortTransaction = session.abortTransaction.bind(session);
+  session.abortTransaction = async (
+    ...args: Parameters<ClientSession['abortTransaction']>
+  ): Promise<void> => {
+    try {
+      await abortTransaction(...args);
+    } finally {
+      sessionInvalidations.delete(session);
+    }
+  };
+
+  session.once('ended', () => {
+    sessionInvalidations.delete(session);
+  });
+}
 
 /**
- * Runs cache invalidation immediately, or defers it to session end for transactional
+ * Runs cache invalidation immediately, or defers it to commit for transactional
  * writes. Mid-transaction invalidation would let concurrent readers re-cache pre-commit
  * state with no later correction; deferring keeps the existing entry serving the
- * still-committed old memberships until the transaction commits or aborts.
+ * still-committed old memberships until the transaction commits. Aborts discard the queue.
  */
-function runAfterTransaction(
+export function runAfterTransaction(
   session: ClientSession | undefined,
   invalidate: () => Promise<void>,
 ): Promise<void> {
@@ -57,13 +307,32 @@ function runAfterTransaction(
   }
   const newQueue: DeferredInvalidation[] = [deferred];
   sessionInvalidations.set(session, newQueue);
-  session.once('ended', () => {
-    sessionInvalidations.delete(session);
-    for (const entry of newQueue) {
-      entry.run(entry.invalidate).catch(() => undefined);
-    }
-  });
+  hookSessionLifecycle(session);
   return Promise.resolve();
+}
+
+async function runAfterGroupMutation(
+  session: ClientSession | undefined,
+  invalidate: () => Promise<void>,
+): Promise<void> {
+  try {
+    await runAfterTransaction(session, invalidate);
+  } catch (invalidationError) {
+    throw new GroupMutationCacheInvalidationError('committed', [invalidationError]);
+  }
+}
+
+async function rethrowAfterGroupCacheInvalidation(
+  session: ClientSession | undefined,
+  invalidate: () => Promise<void>,
+  cause: unknown,
+): Promise<never> {
+  try {
+    await runAfterTransaction(session, invalidate);
+  } catch (invalidationError) {
+    throw new GroupMutationCacheInvalidationError('unknown', [cause, invalidationError]);
+  }
+  throw cause;
 }
 
 /** Extracts member ids referenced by a group update; indeterminate when they cannot be enumerated. */
@@ -102,20 +371,37 @@ function collectMemberIdsFromGroupUpdate(update: Record<string, unknown>): {
   };
 
   let indeterminate = false;
+  const isMemberPath = (path: string) => path === 'memberIds' || path.startsWith('memberIds.');
   for (const [operator, operand] of Object.entries(update)) {
-    const touchesMembers =
-      operator === 'memberIds' ||
-      (operand !== null &&
-        typeof operand === 'object' &&
-        'memberIds' in (operand as Record<string, unknown>));
+    let memberValue: unknown = undefined;
+    let touchesMembers = false;
+    let usesDottedMemberPath = false;
+
+    if (isMemberPath(operator)) {
+      touchesMembers = true;
+      usesDottedMemberPath = operator !== 'memberIds';
+      memberValue = operand;
+    } else if (operand !== null && typeof operand === 'object') {
+      for (const [path, value] of Object.entries(operand as Record<string, unknown>)) {
+        if (isMemberPath(path)) {
+          touchesMembers = true;
+          usesDottedMemberPath ||= path !== 'memberIds';
+          memberValue = value;
+        }
+      }
+    }
+
     if (!touchesMembers) {
       continue;
     }
-    if (operator === '$addToSet' || operator === '$push' || operator === '$pull') {
-      indeterminate = !collect((operand as Record<string, unknown>).memberIds) || indeterminate;
+    if (usesDottedMemberPath) {
+      /** Positional/dotted edits can change membership without exposing old and new ids. */
+      indeterminate = true;
+    } else if (operator === '$addToSet' || operator === '$push' || operator === '$pull') {
+      indeterminate = !collect(memberValue) || indeterminate;
     } else if (operator === '$pullAll') {
-      const values = (operand as Record<string, unknown>).memberIds;
-      indeterminate = !Array.isArray(values) || !values.every(collect) || indeterminate;
+      indeterminate =
+        !Array.isArray(memberValue) || !memberValue.every(collect) || indeterminate;
     } else {
       /** Wholesale replacement ($set, $unset, direct assignment): affected members are unknown. */
       indeterminate = true;
@@ -151,10 +437,6 @@ export function createUserGroupMethods(
     limit?: number,
     session?: ClientSession,
   ) => Promise<IGroup[]>;
-  findGroupsByMemberId: (
-    userId: string | Types.ObjectId,
-    session?: ClientSession,
-  ) => Promise<IGroup[]>;
   createGroup: (groupData: Partial<IGroup>, session?: ClientSession) => Promise<IGroup>;
   upsertGroupByExternalId: (
     idOnTheSource: string,
@@ -166,17 +448,22 @@ export function createUserGroupMethods(
     userId: string | Types.ObjectId,
     groupId: string | Types.ObjectId,
     session?: ClientSession,
-  ) => Promise<{ user: IUser; group: IGroup | null }>;
+  ) => Promise<{ user: IUser; group: IGroup | null; changed: boolean }>;
   removeUserFromGroup: (
     userId: string | Types.ObjectId,
     groupId: string | Types.ObjectId,
     session?: ClientSession,
-  ) => Promise<{ user: IUser; group: IGroup | null }>;
+  ) => Promise<{ user: IUser; group: IGroup | null; changed: boolean }>;
   removeUserFromAllGroups: (userId: string | Types.ObjectId) => Promise<void>;
   findGroupByQuery: (
     filter: Record<string, unknown>,
     session?: ClientSession,
   ) => Promise<IGroup | null>;
+  /** Sets scalar fields and reports atomically whether any value actually changed. */
+  updateGroupFieldsTracked: (
+    groupId: string | Types.ObjectId,
+    data: Partial<Pick<IGroup, 'name' | 'description' | 'email' | 'avatar'>>,
+  ) => Promise<{ group: IGroup; changed: boolean; changedFields: string[] } | null>;
   updateGroupById: (
     groupId: string | Types.ObjectId,
     data: Record<string, unknown>,
@@ -187,7 +474,6 @@ export function createUserGroupMethods(
     update: Record<string, unknown>,
     options?: { session?: ClientSession },
   ) => Promise<import('mongoose').UpdateWriteOpResult>;
-  getUserGroups: (userId: string | Types.ObjectId, session?: ClientSession) => Promise<IGroup[]>;
   getUserPrincipals: (
     params: {
       userId: string | Types.ObjectId;
@@ -196,15 +482,6 @@ export function createUserGroupMethods(
     },
     session?: ClientSession,
   ) => Promise<Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>>;
-  syncUserEntraGroups: (
-    userId: string | Types.ObjectId,
-    entraGroups: Array<{ id: string; name: string; description?: string; email?: string }>,
-    session?: ClientSession,
-  ) => Promise<{
-    user: IUser;
-    addedGroups: IGroup[];
-    removedGroups: IGroup[];
-  }>;
   searchPrincipals: (
     searchPattern: string,
     limitPerType?: number,
@@ -239,6 +516,11 @@ export function createUserGroupMethods(
     memberId: string,
     session?: ClientSession,
   ) => Promise<IGroup | null>;
+  removeMemberByIdTracked: (
+    groupId: string | Types.ObjectId,
+    memberId: string,
+    session?: ClientSession,
+  ) => Promise<{ group: IGroup | null; changed: boolean }>;
 } {
   const getPrincipalsCache = (): CacheStore | undefined =>
     deps.getCache?.(CacheKeys.USER_PRINCIPALS);
@@ -405,10 +687,23 @@ export function createUserGroupMethods(
         pendingGroupLookups.delete(cacheKey);
       }
     }
-    try {
-      await Promise.all([...cacheKeys].map((cacheKey) => cache.delete?.(cacheKey)));
-    } catch {
-      /** Cache failures must not block membership updates. */
+    if (typeof cache.delete !== 'function') {
+      throw new GroupMembershipCacheInvalidationError(
+        'Group membership cache does not support key invalidation',
+        [],
+      );
+    }
+    const results = await Promise.allSettled(
+      [...cacheKeys].map((cacheKey) => cache.delete!(cacheKey)),
+    );
+    const failures = results.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    );
+    if (failures.length > 0) {
+      throw new GroupMembershipCacheInvalidationError(
+        'One or more group membership cache keys could not be invalidated',
+        failures,
+      );
     }
   }
 
@@ -424,7 +719,9 @@ export function createUserGroupMethods(
     }
     const graceMs = Math.max(cache.staleEvictionDelayMs ?? DEFAULT_STALE_EVICTION_DELAY_MS, 0);
     const timer = setTimeout(() => {
-      secondPass().catch(() => undefined);
+      void secondPass().catch((error: unknown) => {
+        logger.error('Delayed group membership cache invalidation failed', error);
+      });
     }, graceMs);
     timer.unref?.();
   }
@@ -433,16 +730,39 @@ export function createUserGroupMethods(
    * Drops cached group memberships for the given member keys (both base and
    * tenant-scoped variants) after a membership mutation. In-flight builds are
    * marked stale (skipping their cache write) and unregistered so later reads
-   * start a fresh build instead of joining a pre-mutation one. Failures are
-   * non-fatal; the cache TTL bounds any residual staleness (e.g. mutations
-   * running under a different tenant context than the member's reads).
+   * start a fresh build instead of joining a pre-mutation one. Invalidation
+   * failures propagate because stale membership data can affect authorization.
    */
+  /**
+   * Notifies dependent access caches after memberships have been evicted, never
+   * before: a dependent rebuild that runs first would read the stale membership
+   * and cache its derived IDs under the freshly bumped generation, surviving
+   * the membership eviction that should have prevented them.
+   */
+  const notifyMemberGroupsInvalidated = async (): Promise<void> => {
+    try {
+      await deps.onMemberGroupsInvalidated?.();
+    } catch (error) {
+      throw new GroupMembershipCacheInvalidationError(
+        'Dependent access cache invalidation failed after group membership changed',
+        [error],
+      );
+    }
+  };
+
   async function invalidateMemberGroupsCache(
     memberIds: Array<string | Types.ObjectId | undefined | null>,
   ): Promise<void> {
     const cache = getPrincipalsCache();
-    if (!cache?.delete) {
+    if (!cache) {
+      await notifyMemberGroupsInvalidated();
       return;
+    }
+    if (typeof cache.delete !== 'function') {
+      throw new GroupMembershipCacheInvalidationError(
+        'Group membership cache does not support key invalidation',
+        [],
+      );
     }
     const cacheKeys = new Set<string>();
     for (const memberId of memberIds) {
@@ -459,26 +779,42 @@ export function createUserGroupMethods(
     if (cacheKeys.size > INVALIDATION_CLEAR_THRESHOLD && cache.clear) {
       return clearMemberGroupsCache();
     }
-    await dropMemberKeys(cache, cacheKeys);
-    scheduleSecondInvalidation(cache, () => dropMemberKeys(cache, cacheKeys));
+    const evict = async (): Promise<void> => {
+      await dropMemberKeys(cache, cacheKeys);
+      await notifyMemberGroupsInvalidated();
+    };
+    await evict();
+    scheduleSecondInvalidation(cache, evict);
   }
 
   /** Clears the whole membership cache when affected members cannot be enumerated. */
   async function clearMemberGroupsCache(): Promise<void> {
     const cache = getPrincipalsCache();
-    if (!cache?.clear) {
+    if (!cache) {
+      await notifyMemberGroupsInvalidated();
       return;
     }
+    if (typeof cache.clear !== 'function') {
+      throw new GroupMembershipCacheInvalidationError(
+        'Group membership cache does not support full invalidation',
+        [],
+      );
+    }
+    const clearCache = cache.clear;
     const clearAll = async (): Promise<void> => {
       for (const pending of pendingGroupLookups.values()) {
         pending.markStale();
       }
       pendingGroupLookups.clear();
       try {
-        await cache.clear?.();
-      } catch {
-        /** Cache failures must not block membership updates. */
+        await clearCache.call(cache);
+      } catch (error) {
+        throw new GroupMembershipCacheInvalidationError(
+          'Group membership cache could not be cleared',
+          [error],
+        );
       }
+      await notifyMemberGroupsInvalidated();
     };
     await clearAll();
     scheduleSecondInvalidation(cache, clearAll);
@@ -550,7 +886,7 @@ export function createUserGroupMethods(
   }
 
   /**
-   * Find groups by name pattern (case-insensitive partial match)
+   * Find groups by word prefix of name or email (see `buildGroupSearchFilter`)
    * @param namePattern - The name pattern to search for
    * @param source - Optional source filter ('entra', 'local', or null for all)
    * @param limit - Maximum number of results to return
@@ -564,10 +900,11 @@ export function createUserGroupMethods(
     session?: ClientSession,
   ): Promise<IGroup[]> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const regex = new RegExp(escapeRegExp(namePattern), 'i');
-    const query: Record<string, unknown> = {
-      $or: [{ name: regex }, { email: regex }, { description: regex }],
-    };
+    const filter = buildGroupSearchFilter(namePattern);
+    if (!filter) {
+      return [];
+    }
+    const query: Record<string, unknown> = { ...filter };
 
     if (source) {
       query.source = source;
@@ -581,38 +918,6 @@ export function createUserGroupMethods(
   }
 
   /**
-   * Find all groups a user is a member of by their ID or idOnTheSource
-   * @param userId - The user ID
-   * @param session - Optional MongoDB session for transactions
-   * @returns Array of groups the user is a member of
-   */
-  async function findGroupsByMemberId(
-    userId: string | Types.ObjectId,
-    session?: ClientSession,
-  ): Promise<IGroup[]> {
-    const User = mongoose.models.User as Model<IUser>;
-    const Group = mongoose.models.Group as Model<IGroup>;
-
-    const userQuery = User.findById(userId, 'idOnTheSource');
-    if (session) {
-      userQuery.session(session);
-    }
-    const user = await userQuery.lean<{ idOnTheSource?: string }>();
-
-    if (!user) {
-      return [];
-    }
-
-    const userIdOnTheSource = user.idOnTheSource || userId.toString();
-
-    const query = Group.find({ memberIds: userIdOnTheSource });
-    if (session) {
-      query.session(session);
-    }
-    return await query.lean<IGroup[]>();
-  }
-
-  /**
    * Create a new group
    * @param groupData - Group data including name, source, and optional idOnTheSource
    * @param session - Optional MongoDB session for transactions
@@ -621,8 +926,17 @@ export function createUserGroupMethods(
   async function createGroup(groupData: Partial<IGroup>, session?: ClientSession): Promise<IGroup> {
     const Group = mongoose.models.Group as Model<IGroup>;
     const options = session ? { session } : {};
-    const group = await Group.create([groupData], options).then((groups) => groups[0]);
-    await runAfterTransaction(session, () =>
+    let group: IGroup;
+    try {
+      group = await Group.create([groupData], options).then((groups) => groups[0]);
+    } catch (error) {
+      return rethrowAfterGroupCacheInvalidation(
+        session,
+        () => invalidateMemberGroupsCache(groupData.memberIds ?? []),
+        error,
+      );
+    }
+    await runAfterGroupMutation(session, () =>
       invalidateMemberGroupsCache(groupData.memberIds ?? []),
     );
     return group;
@@ -653,12 +967,17 @@ export function createUserGroupMethods(
       return await Group.findOneAndUpdate({ idOnTheSource, source }, { $set: updateData }, options);
     }
     /** Atomic pre-image (`new: false`) so members added concurrently before the $set are invalidated too. */
-    const previous = await Group.findOneAndUpdate(
-      { idOnTheSource, source },
-      { $set: updateData },
-      { ...options, new: false },
-    ).lean<IGroup>();
-    await runAfterTransaction(session, () =>
+    let previous: IGroup | null;
+    try {
+      previous = await Group.findOneAndUpdate(
+        { idOnTheSource, source },
+        { $set: updateData },
+        { ...options, new: false },
+      ).lean<IGroup>();
+    } catch (error) {
+      return rethrowAfterGroupCacheInvalidation(session, () => clearMemberGroupsCache(), error);
+    }
+    await runAfterGroupMutation(session, () =>
       invalidateMemberGroupsCache([
         ...(previous?.memberIds ?? []),
         ...(updateData.memberIds ?? []),
@@ -681,7 +1000,7 @@ export function createUserGroupMethods(
     userId: string | Types.ObjectId,
     groupId: string | Types.ObjectId,
     session?: ClientSession,
-  ): Promise<{ user: IUser; group: IGroup | null }> {
+  ): Promise<{ user: IUser; group: IGroup | null; changed: boolean }> {
     const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
 
@@ -696,14 +1015,30 @@ export function createUserGroupMethods(
     }
 
     const userIdOnTheSource = user.idOnTheSource || userId.toString();
-    const updatedGroup = await Group.findByIdAndUpdate(
-      groupId,
-      { $addToSet: { memberIds: userIdOnTheSource } },
-      options,
-    ).lean<IGroup>();
-    await runAfterTransaction(session, () => invalidateMemberGroupsCache([userIdOnTheSource]));
+    /** The filter makes the update match only when the member is absent, so a match
+     * is exactly one real change even when identical requests overlap. */
+    let changedGroup: IGroup | null;
+    try {
+      changedGroup = await Group.findOneAndUpdate(
+        { _id: groupId, memberIds: { $ne: userIdOnTheSource } },
+        { $addToSet: { memberIds: userIdOnTheSource } },
+        options,
+      ).lean<IGroup>();
+    } catch (error) {
+      return rethrowAfterGroupCacheInvalidation(
+        session,
+        () => invalidateMemberGroupsCache([userIdOnTheSource]),
+        error,
+      );
+    }
+    const updatedGroup =
+      changedGroup ??
+      (await Group.findById(groupId, null, session ? { session } : {}).lean<IGroup>());
+    if (changedGroup) {
+      await runAfterGroupMutation(session, () => invalidateMemberGroupsCache([userIdOnTheSource]));
+    }
 
-    return { user: user as IUser, group: updatedGroup };
+    return { user: user as IUser, group: updatedGroup, changed: changedGroup != null };
   }
 
   /**
@@ -720,7 +1055,7 @@ export function createUserGroupMethods(
     userId: string | Types.ObjectId,
     groupId: string | Types.ObjectId,
     session?: ClientSession,
-  ): Promise<{ user: IUser; group: IGroup | null }> {
+  ): Promise<{ user: IUser; group: IGroup | null; changed: boolean }> {
     const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
 
@@ -735,27 +1070,28 @@ export function createUserGroupMethods(
     }
 
     const userIdOnTheSource = user.idOnTheSource || userId.toString();
-    const updatedGroup = await Group.findByIdAndUpdate(
-      groupId,
-      { $pullAll: { memberIds: [userIdOnTheSource] } },
-      options,
-    ).lean<IGroup>();
-    await runAfterTransaction(session, () => invalidateMemberGroupsCache([userIdOnTheSource]));
+    let changedGroup: IGroup | null;
+    try {
+      changedGroup = await Group.findOneAndUpdate(
+        { _id: groupId, memberIds: userIdOnTheSource },
+        { $pullAll: { memberIds: [userIdOnTheSource] } },
+        options,
+      ).lean<IGroup>();
+    } catch (error) {
+      return rethrowAfterGroupCacheInvalidation(
+        session,
+        () => invalidateMemberGroupsCache([userIdOnTheSource]),
+        error,
+      );
+    }
+    const updatedGroup =
+      changedGroup ??
+      (await Group.findById(groupId, null, session ? { session } : {}).lean<IGroup>());
+    if (changedGroup) {
+      await runAfterGroupMutation(session, () => invalidateMemberGroupsCache([userIdOnTheSource]));
+    }
 
-    return { user: user as IUser, group: updatedGroup };
-  }
-
-  /**
-   * Get all groups a user is a member of
-   * @param userId - The user ID
-   * @param session - Optional MongoDB session for transactions
-   * @returns Array of group documents
-   */
-  async function getUserGroups(
-    userId: string | Types.ObjectId,
-    session?: ClientSession,
-  ): Promise<IGroup[]> {
-    return await findGroupsByMemberId(userId, session);
+    return { user: user as IUser, group: updatedGroup, changed: changedGroup != null };
   }
 
   /**
@@ -843,148 +1179,18 @@ export function createUserGroupMethods(
   }
 
   /**
-   * Sync a user's Entra ID group memberships
-   * @param userId - The user ID
-   * @param entraGroups - Array of Entra groups with id and name
-   * @param session - Optional MongoDB session for transactions
-   * @returns The updated user with new group memberships
-   */
-  async function syncUserEntraGroups(
-    userId: string | Types.ObjectId,
-    entraGroups: Array<{ id: string; name: string; description?: string; email?: string }>,
-    session?: ClientSession,
-  ): Promise<{
-    user: IUser;
-    addedGroups: IGroup[];
-    removedGroups: IGroup[];
-  }> {
-    const User = mongoose.models.User as Model<IUser>;
-    const Group = mongoose.models.Group as Model<IGroup>;
-
-    const query = User.findById(userId, { idOnTheSource: 1 });
-    if (session) {
-      query.session(session);
-    }
-    const user = await query.lean<{ idOnTheSource?: string; _id: Types.ObjectId }>();
-
-    if (!user) {
-      throw new Error(`User not found: ${userId}`);
-    }
-
-    /** Get user's idOnTheSource for storing in group.memberIds */
-    const userIdOnTheSource = user.idOnTheSource || userId.toString();
-
-    const entraIdMap = new Map<string, boolean>();
-    const addedGroups: IGroup[] = [];
-    const removedGroups: IGroup[] = [];
-
-    for (const entraGroup of entraGroups) {
-      entraIdMap.set(entraGroup.id, true);
-
-      let group = await findGroupByExternalId(entraGroup.id, 'entra', {}, session);
-
-      if (!group) {
-        group = await createGroup(
-          {
-            name: entraGroup.name,
-            description: entraGroup.description,
-            email: entraGroup.email,
-            idOnTheSource: entraGroup.id,
-            source: 'entra',
-            memberIds: [userIdOnTheSource],
-          },
-          session,
-        );
-
-        addedGroups.push(group);
-      } else if (!group.memberIds?.includes(userIdOnTheSource)) {
-        const { group: updatedGroup } = await addUserToGroup(userId, group._id, session);
-        if (updatedGroup) {
-          addedGroups.push(updatedGroup);
-        }
-      }
-    }
-
-    const groupsQuery = Group.find(
-      { source: 'entra', memberIds: userIdOnTheSource },
-      { _id: 1, idOnTheSource: 1 },
-    );
-    if (session) {
-      groupsQuery.session(session);
-    }
-    const existingGroups = await groupsQuery.lean<
-      Array<{
-        _id: Types.ObjectId;
-        idOnTheSource?: string;
-      }>
-    >();
-
-    for (const group of existingGroups) {
-      if (group.idOnTheSource && !entraIdMap.has(group.idOnTheSource)) {
-        const { group: removedGroup } = await removeUserFromGroup(userId, group._id, session);
-        if (removedGroup) {
-          removedGroups.push(removedGroup);
-        }
-      }
-    }
-
-    const userQuery = User.findById(userId);
-    if (session) {
-      userQuery.session(session);
-    }
-    const updatedUser = await userQuery.lean<IUser>();
-
-    if (!updatedUser) {
-      throw new Error(`User not found after update: ${userId}`);
-    }
-
-    return {
-      user: updatedUser,
-      addedGroups,
-      removedGroups,
-    };
-  }
-
-  /**
    * Calculate relevance score for a search result
    * @param item - The search result item
    * @param searchPattern - The search pattern
    * @returns Relevance score (0-100)
    */
   function calculateRelevanceScore(item: TPrincipalSearchResult, searchPattern: string): number {
-    const normalizedPattern = searchPattern.toLowerCase();
-
-    /** Get searchable text based on type */
-    const searchableFields =
+    /** The fields each search matches on; a group's description is not one of them */
+    const values =
       item.type === PrincipalType.USER
-        ? [item.name, item.email, item.username].filter(Boolean)
-        : [item.name, item.email, item.description].filter(Boolean);
-
-    let maxScore = 0;
-
-    for (const field of searchableFields) {
-      if (!field) continue;
-      const fieldLower = field.toLowerCase();
-      let score = 0;
-
-      /** Exact match gets highest score */
-      if (fieldLower === normalizedPattern) {
-        score = 100;
-      } else if (fieldLower.startsWith(normalizedPattern)) {
-        /** Starts with query gets high score */
-        score = 80;
-      } else if (fieldLower.includes(normalizedPattern)) {
-        /** Contains query gets medium score */
-        score = 50;
-      } else {
-        /** Default score for database match */
-        score = 10;
-      }
-
-      maxScore = Math.max(maxScore, score);
-    }
-
-    return maxScore;
+        ? [item.name, item.email, item.username]
+        : [item.name, item.email];
+    return scoreSearchMatch(values, searchPattern);
   }
 
   /**
@@ -1016,7 +1222,7 @@ export function createUserGroupMethods(
   function transformUserToTPrincipalSearchResult(
     user: Pick<
       IUser,
-      'id' | 'name' | 'email' | 'username' | 'avatar' | 'provider' | 'idOnTheSource'
+      'id' | 'name' | 'email' | 'username' | 'avatar' | 'provider' | 'idOnTheSource' | 'role'
     >,
   ): TPrincipalSearchResult {
     return {
@@ -1029,6 +1235,7 @@ export function createUserGroupMethods(
       provider: user.provider,
       source: 'local',
       idOnTheSource: user.idOnTheSource || user.id,
+      isAdmin: user.role === SystemRoles.ADMIN,
     };
   }
 
@@ -1052,7 +1259,8 @@ export function createUserGroupMethods(
   }
 
   /**
-   * Search for principals (users and groups) by pattern matching on name/email
+   * Search for principals: users and groups by word prefix (see `buildSearchTokenFilter`),
+   * roles by name
    * Returns combined results in TPrincipalSearchResult format without sorting
    * @param searchPattern - The pattern to search for
    * @param limitPerType - Maximum number of results to return
@@ -1074,17 +1282,11 @@ export function createUserGroupMethods(
     const escapedPattern = escapeRegExp(trimmedPattern);
     const promises: Promise<TPrincipalSearchResult[]>[] = [];
 
-    if (!typeFilter || typeFilter.includes(PrincipalType.USER)) {
-      /** Note: searchUsers is imported from ~/models and needs to be passed in or implemented */
-      const userFields = 'name email username avatar provider idOnTheSource';
-      /** For now, we'll use a direct query instead of searchUsers */
+    const userFilter = buildUserSearchFilter(trimmedPattern);
+    if (userFilter && (!typeFilter || typeFilter.includes(PrincipalType.USER))) {
+      const userFields = 'name email username avatar provider idOnTheSource role';
       const User = mongoose.models.User as Model<IUser>;
-      const regex = new RegExp(escapedPattern, 'i');
-      const userQuery = User.find({
-        $or: [{ name: regex }, { email: regex }, { username: regex }],
-      })
-        .select(userFields)
-        .limit(limitPerType);
+      const userQuery = User.find(userFilter).select(userFields).limit(limitPerType);
 
       if (session) {
         userQuery.session(session);
@@ -1101,6 +1303,7 @@ export function createUserGroupMethods(
               avatar: user.avatar,
               provider: user.provider,
               idOnTheSource: user.idOnTheSource,
+              role: user.role,
             }),
           ),
         ),
@@ -1138,6 +1341,7 @@ export function createUserGroupMethods(
               name: role.name,
               source: 'local' as const,
               idOnTheSource: role.name,
+              isAdmin: role.name === SystemRoles.ADMIN,
             })),
           ),
         );
@@ -1156,9 +1360,29 @@ export function createUserGroupMethods(
    * @param userId - The user ID (or ObjectId) of the member to remove
    */
   async function removeUserFromAllGroups(userId: string | Types.ObjectId): Promise<void> {
+    const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
-    await Group.updateMany({ memberIds: userId }, { $pullAll: { memberIds: [userId] } });
-    await invalidateMemberGroupsCache([userId]);
+    const user = await User.findById(userId, 'idOnTheSource').lean<{
+      idOnTheSource?: string;
+    }>();
+    const memberIds = new Set([userId.toString()]);
+    if (user?.idOnTheSource) {
+      memberIds.add(user.idOnTheSource);
+    }
+    const identities = [...memberIds];
+    try {
+      await Group.updateMany(
+        { memberIds: { $in: identities } },
+        { $pullAll: { memberIds: identities } },
+      );
+    } catch (error) {
+      return rethrowAfterGroupCacheInvalidation(
+        undefined,
+        () => invalidateMemberGroupsCache(identities),
+        error,
+      );
+    }
+    await runAfterGroupMutation(undefined, () => invalidateMemberGroupsCache(identities));
   }
 
   /**
@@ -1182,6 +1406,36 @@ export function createUserGroupMethods(
    * @param groupId - The group's ObjectId
    * @param data - Fields to set via $set
    */
+  async function updateGroupFieldsTracked(
+    groupId: string | Types.ObjectId,
+    data: Partial<Pick<IGroup, 'name' | 'description' | 'email' | 'avatar'>>,
+  ): Promise<{ group: IGroup; changed: boolean; changedFields: string[] } | null> {
+    const Group = mongoose.models.Group as Model<IGroup>;
+    const entries = Object.entries(data);
+    const unchanged = async () => {
+      const current = await Group.findById(groupId).lean<IGroup>();
+      return current ? { group: current, changed: false, changedFields: [] as string[] } : null;
+    };
+    if (entries.length === 0) {
+      return unchanged();
+    }
+    /** The filter matches only a group that differs, and the pre-image names exactly the fields
+     * this write changed, so overlapping identical requests record one change. */
+    const previous = await Group.findOneAndUpdate(
+      { _id: groupId, $or: entries.map(([key, value]) => ({ [key]: { $ne: value } })) },
+      { $set: data },
+      { new: false },
+    ).lean<IGroup>();
+    if (!previous) {
+      return unchanged();
+    }
+    const changedFields = entries
+      .filter(([key, value]) => (previous as unknown as Record<string, unknown>)[key] !== value)
+      .map(([key]) => key);
+    const group = (await Group.findById(groupId).lean<IGroup>()) ?? previous;
+    return { group, changed: true, changedFields };
+  }
+
   async function updateGroupById(
     groupId: string | Types.ObjectId,
     data: Record<string, unknown>,
@@ -1193,24 +1447,32 @@ export function createUserGroupMethods(
       return Group.findByIdAndUpdate(groupId, { $set: data }, options).lean<IGroup>();
     }
     /** Atomic pre-image (`new: false`) so members added concurrently before the $set are invalidated too. */
-    const previous = await Group.findByIdAndUpdate(
-      groupId,
-      { $set: data },
-      {
-        ...options,
-        new: false,
-      },
-    ).lean<IGroup>();
+    let previous: IGroup | null;
+    try {
+      previous = await Group.findByIdAndUpdate(
+        groupId,
+        { $set: data },
+        {
+          ...options,
+          new: false,
+        },
+      ).lean<IGroup>();
+    } catch (error) {
+      return rethrowAfterGroupCacheInvalidation(session, () => clearMemberGroupsCache(), error);
+    }
+    if (!previous) {
+      return null;
+    }
     const nextMemberIds = Array.isArray(data.memberIds)
       ? data.memberIds.filter(
           (memberId): memberId is string | Types.ObjectId =>
             typeof memberId === 'string' || memberId instanceof Types.ObjectId,
         )
       : [];
-    await runAfterTransaction(session, () =>
+    await runAfterGroupMutation(session, () =>
       invalidateMemberGroupsCache([...(previous?.memberIds ?? []), ...nextMemberIds]),
     );
-    return previous ? await findGroupById(groupId, {}, session) : null;
+    return await findGroupById(groupId, {}, session);
   }
 
   /**
@@ -1225,15 +1487,25 @@ export function createUserGroupMethods(
     options?: { session?: ClientSession },
   ): Promise<import('mongoose').UpdateWriteOpResult> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const result = await Group.updateMany(filter, update, options || {});
+    const affected = collectMemberIdsFromGroupUpdate(update);
+    let result: import('mongoose').UpdateWriteOpResult;
+    try {
+      result = await Group.updateMany(filter, update, options || {});
+    } catch (error) {
+      const invalidate = affected.indeterminate
+        ? () => clearMemberGroupsCache()
+        : () => invalidateMemberGroupsCache(affected.memberIds);
+      return rethrowAfterGroupCacheInvalidation(options?.session, invalidate, error);
+    }
     if (result.modifiedCount === 0 && result.upsertedCount === 0) {
       return result;
     }
-    const { memberIds, indeterminate } = collectMemberIdsFromGroupUpdate(update);
-    if (indeterminate) {
-      await runAfterTransaction(options?.session, () => clearMemberGroupsCache());
-    } else if (memberIds.length > 0) {
-      await runAfterTransaction(options?.session, () => invalidateMemberGroupsCache(memberIds));
+    if (affected.indeterminate) {
+      await runAfterGroupMutation(options?.session, () => clearMemberGroupsCache());
+    } else if (affected.memberIds.length > 0) {
+      await runAfterGroupMutation(options?.session, () =>
+        invalidateMemberGroupsCache(affected.memberIds),
+      );
     }
     return result;
   }
@@ -1305,8 +1577,13 @@ export function createUserGroupMethods(
   ): Promise<IGroup | null> {
     const Group = mongoose.models.Group as Model<IGroup>;
     const options = session ? { session } : {};
-    const group = await Group.findByIdAndDelete(groupId, options).lean<IGroup>();
-    await runAfterTransaction(session, () => invalidateMemberGroupsCache(group?.memberIds ?? []));
+    let group: IGroup | null;
+    try {
+      group = await Group.findByIdAndDelete(groupId, options).lean<IGroup>();
+    } catch (error) {
+      return rethrowAfterGroupCacheInvalidation(session, () => clearMemberGroupsCache(), error);
+    }
+    await runAfterGroupMutation(session, () => invalidateMemberGroupsCache(group?.memberIds ?? []));
     return group;
   }
 
@@ -1317,20 +1594,40 @@ export function createUserGroupMethods(
    * @param memberId - The raw memberId string to remove (ObjectId or idOnTheSource)
    * @param session - Optional MongoDB session for transactions
    */
+  async function removeMemberByIdTracked(
+    groupId: string | Types.ObjectId,
+    memberId: string,
+    session?: ClientSession,
+  ): Promise<{ group: IGroup | null; changed: boolean }> {
+    const Group = mongoose.models.Group as Model<IGroup>;
+    const options = { new: true, ...(session ? { session } : {}) };
+    let changedGroup: IGroup | null;
+    try {
+      changedGroup = await Group.findOneAndUpdate(
+        { _id: groupId, memberIds: memberId },
+        { $pull: { memberIds: memberId } },
+        options,
+      ).lean<IGroup>();
+    } catch (error) {
+      return rethrowAfterGroupCacheInvalidation(
+        session,
+        () => invalidateMemberGroupsCache([memberId]),
+        error,
+      );
+    }
+    const group =
+      changedGroup ??
+      (await Group.findById(groupId, null, session ? { session } : {}).lean<IGroup>());
+    await runAfterGroupMutation(session, () => invalidateMemberGroupsCache([memberId]));
+    return { group, changed: changedGroup != null };
+  }
+
   async function removeMemberById(
     groupId: string | Types.ObjectId,
     memberId: string,
     session?: ClientSession,
   ): Promise<IGroup | null> {
-    const Group = mongoose.models.Group as Model<IGroup>;
-    const options = { new: true, ...(session ? { session } : {}) };
-    const group = await Group.findByIdAndUpdate(
-      groupId,
-      { $pull: { memberIds: memberId } },
-      options,
-    ).lean<IGroup>();
-    await runAfterTransaction(session, () => invalidateMemberGroupsCache([memberId]));
-    return group;
+    return (await removeMemberByIdTracked(groupId, memberId, session)).group;
   }
 
   return {
@@ -1338,7 +1635,6 @@ export function createUserGroupMethods(
     findGroupByExternalId,
     findGroupsByExternalIds,
     findGroupsByNamePattern,
-    findGroupsByMemberId,
     createGroup,
     upsertGroupByExternalId,
     addUserToGroup,
@@ -1346,10 +1642,9 @@ export function createUserGroupMethods(
     removeUserFromAllGroups,
     findGroupByQuery,
     updateGroupById,
+    updateGroupFieldsTracked,
     bulkUpdateGroups,
-    getUserGroups,
     getUserPrincipals,
-    syncUserEntraGroups,
     searchPrincipals,
     calculateRelevanceScore,
     sortPrincipalsByRelevance,
@@ -1357,6 +1652,7 @@ export function createUserGroupMethods(
     countGroups,
     deleteGroup,
     removeMemberById,
+    removeMemberByIdTracked,
   };
 }
 

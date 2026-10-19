@@ -5,7 +5,6 @@ import { Brain, Globe, ScrollText, Settings, Settings2, TerminalSquareIcon } fro
 import {
   AuthType,
   Permissions,
-  ArtifactModes,
   PermissionTypes,
   defaultAgentCapabilities,
 } from 'librechat-data-provider';
@@ -17,11 +16,8 @@ import {
   useHasMemoryAccess,
   useAgentCapabilities,
 } from '~/hooks';
-import ArtifactsSubMenu from '~/components/Chat/Input/ArtifactsSubMenu';
-import MCPSubMenu from '~/components/Chat/Input/MCPSubMenu';
-import NaturalVoiceOption from '~/voice/Option';
-import { useGetStartupConfig } from '~/data-provider';
 import { useBadgeRowContext } from '~/Providers';
+import NaturalVoiceOption from '~/voice/Option';
 import { cn } from '~/utils';
 
 interface ToolsDropdownProps {
@@ -37,16 +33,9 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const context = useBadgeRowContext();
-  const { data: startupConfig } = useGetStartupConfig();
 
-  const {
-    codeEnabled,
-    memoryEnabled,
-    webSearchEnabled,
-    artifactsEnabled,
-    fileSearchEnabled,
-    skillsEnabled,
-  } = useAgentCapabilities(context?.agentsConfig?.capabilities ?? defaultAgentCapabilities);
+  const { codeEnabled, memoryEnabled, webSearchEnabled, fileSearchEnabled, skillsEnabled } =
+    useAgentCapabilities(context?.agentsConfig?.capabilities ?? defaultAgentCapabilities);
 
   const canUseWebSearch = useHasAccess({
     permissionType: PermissionTypes.WEB_SEARCH,
@@ -63,11 +52,6 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
     permission: Permissions.USE,
   });
 
-  const canUseMcp = useHasAccess({
-    permissionType: PermissionTypes.MCP_SERVERS,
-    permission: Permissions.USE,
-  });
-
   const canUseSkills = useHasAccess({
     permissionType: PermissionTypes.SKILLS,
     permission: Permissions.USE,
@@ -78,16 +62,8 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
 
   const [isPopoverActive, setIsPopoverActive] = useState(false);
   const isDisabled = disabled ?? false;
-  const {
-    skills,
-    memory,
-    webSearch,
-    artifacts,
-    fileSearch,
-    mcpServerManager,
-    codeInterpreter,
-    searchApiKeyForm,
-  } = context ?? {};
+  const { skills, memory, webSearch, fileSearch, codeInterpreter, searchApiKeyForm } =
+    context ?? {};
 
   const { setIsDialogOpen: setIsSearchDialogOpen, menuTriggerRef: searchMenuTriggerRef } =
     searchApiKeyForm ?? {};
@@ -98,7 +74,6 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
   } = webSearch ?? {};
   const { isPinned: isCodePinned, setIsPinned: setIsCodePinned } = codeInterpreter ?? {};
   const { isPinned: isFileSearchPinned, setIsPinned: setIsFileSearchPinned } = fileSearch ?? {};
-  const { isPinned: isArtifactsPinned, setIsPinned: setIsArtifactsPinned } = artifacts ?? {};
   const { isPinned: isSkillsPinned, setIsPinned: setIsSkillsPinned } = skills ?? {};
   const { isPinned: isMemoryPinned, setIsPinned: setIsMemoryPinned } = memory ?? {};
 
@@ -123,33 +98,6 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
     fileSearch?.debouncedChange({ value: newValue });
   }, [fileSearch]);
 
-  const handleArtifactsToggle = useCallback(() => {
-    const currentState = artifacts?.toggleState;
-    if (!currentState || currentState === '') {
-      artifacts?.debouncedChange({ value: ArtifactModes.DEFAULT });
-    } else {
-      artifacts?.debouncedChange({ value: '' });
-    }
-  }, [artifacts]);
-
-  const handleShadcnToggle = useCallback(() => {
-    const currentState = artifacts?.toggleState;
-    if (currentState === ArtifactModes.SHADCNUI) {
-      artifacts?.debouncedChange({ value: ArtifactModes.DEFAULT });
-    } else {
-      artifacts?.debouncedChange({ value: ArtifactModes.SHADCNUI });
-    }
-  }, [artifacts]);
-
-  const handleCustomToggle = useCallback(() => {
-    const currentState = artifacts?.toggleState;
-    if (currentState === ArtifactModes.CUSTOM) {
-      artifacts?.debouncedChange({ value: ArtifactModes.DEFAULT });
-    } else {
-      artifacts?.debouncedChange({ value: ArtifactModes.CUSTOM });
-    }
-  }, [artifacts]);
-
   const handleSkillsToggle = useCallback(() => {
     const newValue = !skills?.toggleState;
     skills?.debouncedChange({ value: newValue });
@@ -159,8 +107,6 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
     const newValue = !memory?.toggleState;
     memory?.debouncedChange({ value: newValue });
   }, [memory]);
-
-  const mcpPlaceholder = startupConfig?.interface?.mcpServers?.placeholder;
 
   const dropdownItems: MenuItemProps[] = [];
 
@@ -185,7 +131,7 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
               'hover:bg-surface-secondary hover:shadow-sm',
               !isFileSearchPinned && 'text-text-secondary hover:text-text-primary',
             )}
-            aria-label={isFileSearchPinned ? 'Unpin' : 'Pin'}
+            aria-label={localize(isFileSearchPinned ? 'com_ui_unpin' : 'com_ui_pin')}
           >
             <div className="h-4 w-4">
               <PinIcon unpin={isFileSearchPinned} />
@@ -219,7 +165,7 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
                   'hover:bg-surface-secondary hover:shadow-sm',
                   'text-text-secondary hover:text-text-primary',
                 )}
-                aria-label="Configure web search"
+                aria-label={localize('com_ui_configure')}
                 ref={searchMenuTriggerRef}
               >
                 <div className="h-4 w-4">
@@ -238,7 +184,7 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
                 'hover:bg-surface-secondary hover:shadow-sm',
                 !isSearchPinned && 'text-text-secondary hover:text-text-primary',
               )}
-              aria-label={isSearchPinned ? 'Unpin' : 'Pin'}
+              aria-label={localize(isSearchPinned ? 'com_ui_unpin' : 'com_ui_pin')}
             >
               <div className="h-4 w-4">
                 <PinIcon unpin={isSearchPinned} />
@@ -336,7 +282,7 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
                 'hover:bg-surface-secondary hover:shadow-sm',
                 !isCodePinned && 'text-text-primary hover:text-text-primary',
               )}
-              aria-label={isCodePinned ? 'Unpin' : 'Pin'}
+              aria-label={localize(isCodePinned ? 'com_ui_unpin' : 'com_ui_pin')}
             >
               <div className="h-4 w-4">
                 <PinIcon unpin={isCodePinned} />
@@ -345,31 +291,6 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
           </div>
         </div>
       ),
-    });
-  }
-
-  if (artifactsEnabled && setIsArtifactsPinned != null) {
-    dropdownItems.push({
-      hideOnClick: false,
-      render: (props) => (
-        <ArtifactsSubMenu
-          {...props}
-          isArtifactsPinned={isArtifactsPinned ?? false}
-          setIsArtifactsPinned={setIsArtifactsPinned}
-          artifactsMode={artifacts?.toggleState as string}
-          handleArtifactsToggle={handleArtifactsToggle}
-          handleShadcnToggle={handleShadcnToggle}
-          handleCustomToggle={handleCustomToggle}
-        />
-      ),
-    });
-  }
-
-  const { availableMCPServers } = mcpServerManager ?? {};
-  if (canUseMcp && availableMCPServers && availableMCPServers.length > 0) {
-    dropdownItems.push({
-      hideOnClick: false,
-      render: (props) => <MCPSubMenu {...props} placeholder={mcpPlaceholder} />,
     });
   }
 
@@ -386,9 +307,9 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
         <Ariakit.MenuButton
           disabled={isDisabled}
           id="tools-dropdown-button"
-          aria-label="Tools Options"
+          aria-label={localize('com_ui_tools')}
           className={cn(
-            'flex size-theme-control items-center justify-center rounded-theme-control-round p-1 transition-colors duration-theme-fast hover:bg-surface-composer-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary focus-visible:ring-opacity-50',
+            'hover:bg-surface-composer-hover focus-visible:ring-text-primary flex size-theme-control items-center justify-center rounded-theme-control-round p-1 transition-colors duration-theme-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-opacity-50',
             isPopoverActive && 'bg-surface-composer-hover',
           )}
         >
@@ -405,7 +326,7 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
 
   return (
     <DropdownPopup
-      itemClassName="flex w-full cursor-pointer rounded-lg items-center justify-between hover:bg-surface-hover gap-5"
+      itemClassName="flex w-full cursor-pointer items-center justify-between"
       menuId="tools-dropdown-menu"
       isOpen={isPopoverActive}
       setIsOpen={setIsPopoverActive}

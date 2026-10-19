@@ -65,6 +65,27 @@ test('public deployment commands delegate to the guarded root wrapper', () => {
   assert.doesNotMatch(read('docker-compose.yml'), /^  api:/m);
 });
 
+test('upstream Compose override example cannot be mistaken for RiverChat startup', () => {
+  const example = read('docker-compose.override.yml.example');
+  assert.match(example, /retained for reference only/);
+  assert.match(example, /Formal RiverChat startup is start-leaf-chat\.ps1/);
+  assert.doesNotMatch(
+    example,
+    /use the 'docker compose build' & 'docker compose up -d' commands as you would normally do/i,
+  );
+});
+
+test('Voice Engine outage does not block formal RiverChat text startup', () => {
+  const runtime = read('infrastructure/runtime/README.md');
+  const startup = read('scripts/start-native-runtime.ps1');
+  assert.match(runtime, /Voice Engine is a separate, optional service/);
+  assert.match(runtime, /continues with the text-chat/);
+  assert.match(runtime, /RUNTIME_READY.*does not/);
+  assert.match(runtime, /start-leaf-chat\.ps1 -CheckOnly/);
+  assert.doesNotMatch(startup, /RUNTIME_VOICE_PROXY_REQUIRES_REVIEW|voice-proxy-reachability/);
+  assert.doesNotMatch(startup, /function (?:Start-VoiceProxy|Assert-VoiceProxyReachable)\b/);
+});
+
 test('runtime contract tests and ignore-file changes are wired into CI', () => {
   const scripts = JSON.parse(read('package.json')).scripts;
   const workflow = read('.github/workflows/static-checks.yml');
@@ -72,7 +93,7 @@ test('runtime contract tests and ignore-file changes are wired into CI', () => {
   assert.match(scripts['test:runtime:contracts'], /config\/unified-runtime\.spec\.cjs/);
   assert.equal((workflow.match(/^\s+- '\.gitignore'$/gm) ?? []).length, 2);
   assert.match(workflow, /^\s+- 'config\/\*\.cjs'$/m);
-  for (const path of ['Dockerfile', 'start-leaf-chat.ps1']) {
+  for (const path of ['Dockerfile*', 'start-leaf-chat.ps1']) {
     assert.equal(
       workflow.split(/\r?\n/).filter((line) => line.trim() === `- '${path}'`).length,
       2,

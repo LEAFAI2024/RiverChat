@@ -180,3 +180,28 @@ it('blocks empty titles, invalid date ranges and unchanged updates', () => {
     'WORK_ORDER_DATE_INVALID',
   );
 });
+
+it.each([
+  ['date', '2026-02-31'],
+  ['due_date', '2026-02-31'],
+  ['date', '2026-02-29'],
+  ['due_date', '2026-04-31'],
+] as const)('rejects a non-calendar %s value (%s)', (field, value) => {
+  expect(() =>
+    buildWorkOrderInput(
+      { ...initialWorkOrderValues(orders[0]), [field]: value },
+      new Set([field]),
+      false,
+    ),
+  ).toThrow('WORK_ORDER_DATE_INVALID');
+});
+
+it('accepts leap-day dates only in leap years', () => {
+  expect(
+    buildWorkOrderInput(
+      { ...initialWorkOrderValues(orders[0]), date: '2024-02-29' },
+      new Set(['date']),
+      false,
+    ),
+  ).toEqual({ date: '2024-02-29' });
+});

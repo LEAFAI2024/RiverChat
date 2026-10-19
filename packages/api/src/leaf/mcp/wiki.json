@@ -1,13 +1,13 @@
 [
   {
     "name": "sop_list_tree",
-    "description": "Lists the SOP directory tree for a group (nested, recursive). ALWAYS call this tool FIRST to discover the correct file path for a topic before calling sop_read_file, sop_write_file, or sop_delete_file. Returns the canonical path strings — never guess paths from the user's wording.",
+    "description": "Lists the SOP directory tree (nested, recursive) for the current authorized Group. ALWAYS call this tool FIRST to discover the correct file path for a topic before calling sop_read_file, sop_write_file, or sop_delete_file. Returns the canonical path strings — never guess paths from the user's wording. The bridge supplies the Group; do not provide or infer a Group ID.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "path": {
           "type": "string",
@@ -19,13 +19,13 @@
   },
   {
     "name": "sop_read_file",
-    "description": "Reads the content of an SOP file. Requires an EXACT path that was returned by sop_list_tree — do NOT guess or invent the file path from the user's topic. If you do not yet know the path, call sop_list_tree first. YAML files are parsed into structured data; other files are returned as raw text.",
+    "description": "Reads the content of an SOP file in the current authorized Group. Requires an EXACT path that was returned by sop_list_tree — do NOT guess or invent the file path from the user's topic. If you do not yet know the path, call sop_list_tree first. YAML files are parsed into structured data; other files are returned as raw text. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "path": {
           "type": "string",
@@ -37,13 +37,13 @@
   },
   {
     "name": "sop_write_file",
-    "description": "Overwrites an existing SOP file with new content (the previous version is auto-archived). Requires an EXACT path from sop_list_tree — call sop_list_tree first to confirm the file exists and to get the correct path. To create a brand-new file, use sop_create_file instead. Do not guess paths.",
+    "description": "Overwrites an existing SOP file in the current authorized Group with new content (the previous version is auto-archived). Requires an EXACT path from sop_list_tree — call sop_list_tree first to confirm the file exists and to get the correct path. To create a brand-new file, use sop_create_file instead. Do not guess paths. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "path": {
           "type": "string",
@@ -62,13 +62,13 @@
   },
   {
     "name": "sop_create_file",
-    "description": "Creates a new empty file in a group. Errors if the file already exists — call sop_list_tree first to verify the path is free, and to confirm the parent folder you want already exists (use sop_create_folder if not). After creating, populate it with sop_write_file.",
+    "description": "Creates a new empty file in the current authorized Group. Errors if the file already exists — call sop_list_tree first to verify the path is free, and to confirm the parent folder you want already exists (use sop_create_folder if not). After creating, populate it with sop_write_file. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "path": {
           "type": "string",
@@ -80,13 +80,13 @@
   },
   {
     "name": "sop_create_folder",
-    "description": "Creates a directory in a group. Call sop_list_tree first to confirm the folder does not already exist and to choose a sensible parent location. Use this before sop_create_file when the target parent folder is missing.",
+    "description": "Creates a directory in the current authorized Group. Call sop_list_tree first to confirm the folder does not already exist and to choose a sensible parent location. Use this before sop_create_file when the target parent folder is missing. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "dir": {
           "type": "string",
@@ -98,13 +98,13 @@
   },
   {
     "name": "sop_delete_file",
-    "description": "Soft-deletes a file (moves it to .trash; recoverable). Requires an EXACT path from sop_list_tree — call sop_list_tree first to confirm the file exists. Master files (master.*.yaml) are protected and cannot be deleted via this tool. Do not guess paths.",
+    "description": "Soft-deletes a file in the current authorized Group (moves it to .trash; recoverable). Requires an EXACT path from sop_list_tree — call sop_list_tree first to confirm the file exists. Master files (master.*.yaml) are protected and cannot be deleted via this tool. Do not guess paths. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "path": {
           "type": "string",
@@ -116,13 +116,13 @@
   },
   {
     "name": "sop_list_masters",
-    "description": "Lists all master files (canonical reference YAMLs at the group root, named master.<type>.yaml) for a group. Use this to discover the available master types BEFORE calling sop_create_master (to avoid duplicates) or sop_read_file on a master.",
+    "description": "Lists all master files (canonical reference YAMLs at the group root, named master.<type>.yaml) for the current authorized Group. Use this to discover the available master types BEFORE calling sop_create_master (to avoid duplicates) or sop_read_file on a master. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         }
       },
       "required": ["group_id"]
@@ -130,13 +130,13 @@
   },
   {
     "name": "sop_create_master",
-    "description": "Creates a new master file type at the group root (master.<type>.yaml). Call sop_list_masters first to confirm the type does not already exist — re-creating an existing master will error. Choose a short, lowercase, descriptive type slug.",
+    "description": "Creates a new master file type at the current authorized Group root (master.<type>.yaml). Call sop_list_masters first to confirm the type does not already exist — re-creating an existing master will error. Choose a short, lowercase, descriptive type slug. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "type": {
           "type": "string",
@@ -152,7 +152,7 @@
   },
   {
     "name": "sop_list_errors",
-    "description": "Lists captured server-side exceptions (the System Error Log). Use this to discover open bugs by section before attempting a repair. Returns lightweight summaries (id, section, exception class, message, file:line) — call sop_get_error with the id to fetch the full stack trace.",
+    "description": "Unavailable through this LibreChat bridge: the source requires global administrator scope, which this Group-scoped tool registration does not provide.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -186,7 +186,7 @@
   },
   {
     "name": "sop_get_error",
-    "description": "Fetches the full record for a single error — including the full stack trace and request context. Requires an EXACT error id from sop_list_errors. Do not guess error ids. Pair with sop_read_file (to inspect the offending file) before proposing a fix.",
+    "description": "Unavailable through this LibreChat bridge: the source requires global administrator scope, which this Group-scoped tool registration does not provide.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -200,13 +200,13 @@
   },
   {
     "name": "sop_get_manifest",
-    "description": "Returns the full file inventory for a group (path + sha1 + size + mtime, plus the current change-log seq). Use this to bootstrap an external index, or to reconcile after a long disconnection. After ingesting, save the returned `last_seq` and poll sop_changes_since with that checkpoint to keep up incrementally.",
+    "description": "Returns the file inventory (path + sha1 + size + mtime, plus the current change-log seq) for the current authorized Group. Use this to bootstrap an external index, or to reconcile after a long disconnection. After ingesting, save the returned `last_seq` and poll sop_changes_since with that checkpoint to keep up incrementally. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "include_archive": {
           "type": "boolean",
@@ -218,13 +218,13 @@
   },
   {
     "name": "sop_changes_since",
-    "description": "Replays SOP file change events for a group strictly after a checkpoint. Pair with sop_get_manifest: take the manifest first, save its last_seq, then call this tool with since=<that seq> on every poll. The response includes a fresh last_seq for the next call. If `manifest_hint` suggests a re-sync, fall back to sop_get_manifest.",
+    "description": "Replays SOP file change events for the current authorized Group strictly after a checkpoint. Pair with sop_get_manifest: take the manifest first, save its last_seq, then call this tool with since=<that seq> on every poll. The response includes a fresh last_seq for the next call. If `manifest_hint` suggests a re-sync, fall back to sop_get_manifest. The bridge supplies the Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "integer",
-          "description": "Target Leaf group id. Obtain this from the user or from a prior tool result. Do not guess the group id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "since": {
           "type": "string",
@@ -240,7 +240,7 @@
   },
   {
     "name": "sop_resolve_error",
-    "description": "Updates the status of a captured error (e.g. mark as resolved after repairing the bug). Use this AFTER you have verified the fix works. Requires an EXACT error id from sop_list_errors. The note is appended to the audit trail and visible in the Feedback pane.",
+    "description": "Unavailable through this LibreChat bridge: the source requires global administrator scope, which this Group-scoped tool registration does not provide.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -263,7 +263,7 @@
   },
   {
     "name": "sop_smartio_crop_to_form",
-    "description": "Generates a brand-new digital HTML form (fillable, mobile-friendly, with signature + A4 preview) that visually mirrors a cropped section of a property / SOP form. Input is the cropped PNG as base64. The form is rendered server-side and returned inline, plus persisted under a TEST-BENCH thread so it can be re-opened in the workspace. Uses the production crop-mode pipeline + gpt-5 — typical latency 60–180s. Prefer a tight crop of a single form section; multi-section crops also work but yield longer forms.",
+    "description": "Unavailable through this LibreChat bridge: the current source contract does not accept a verifiable Group and exact form target, so registering this could create resources outside the authorized Group.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -289,13 +289,13 @@
   },
   {
     "name": "sop_smartio_list_forms",
-    "description": "Lists generated digital forms across all threads. ALWAYS call this FIRST to discover the thread_id + form_id pair needed by sop_smartio_get_form / sop_smartio_submit_form. Each row includes group_id (the Leaf group the form belongs to). Pass group_id to list only ONE group's forms (\"all forms in this group\"); pass with_counts to include submission_count per form. Sorted newest-first; pass limit to cap.",
+    "description": "Lists generated forms only within the current authorized Group. ALWAYS call this FIRST to discover the thread_id + form_id pair needed by sop_smartio_get_form / sop_smartio_submit_form. The bridge supplies and verifies the Group; it does not list all Groups. Pass with_counts to include submission_count per form. Sorted newest-first; pass limit to cap.",
     "inputSchema": {
       "type": "object",
       "properties": {
         "group_id": {
           "type": "string",
-          "description": "Optional: only forms belonging to this Leaf group. Omit for every group."
+          "description": "Source API Group field; the bridge injects the current authorized Group. It cannot be omitted to request all Groups."
         },
         "with_counts": {
           "type": "boolean",
@@ -328,7 +328,7 @@
   },
   {
     "name": "sop_smartio_submit_form",
-    "description": "Submits filled-in data against a generated form. Pair the field values to the form's field_key values (call sop_smartio_get_form first to learn them). Persists the submission with full 3rd-party attribution (user_id, user_email, platform, group_id) so the same record can be retrieved later by tenant/user/channel. Returns submission_id + attribution; pair with sop_smartio_get_submission to read it back.",
+    "description": "Submits data only against a form owned by the current authorized Group after verifying its live schema. Call sop_smartio_get_form first to learn field keys and required values. The bridge binds user_id to the authenticated LEAF user and group_id to the authorized Group; caller-supplied user or Group attribution is not accepted. Only source/platform tags are forwarded as optional fields. The source response is returned as received.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -342,7 +342,7 @@
         },
         "data": {
           "type": "object",
-          "description": "Map of {field_key: value}. Keys MUST match the schema returned by sop_smartio_get_form. Unknown keys are stored verbatim; missing required fields are accepted but flagged in the response."
+          "description": "Map of {field_key: value}. Must validate against the exact schema returned by sop_smartio_get_form. Missing required values or invalid field types are rejected before submission; do not assume unknown keys are accepted."
         },
         "source": {
           "type": "string",
@@ -350,31 +350,31 @@
         },
         "platform": {
           "type": "string",
-          "description": "Originating channel/app (web, mobile-app, telegram, partner-crm, ...). Stored as a first-class column and filterable via sop_smartio_list_submissions { platform }. Falls back to source when omitted."
+          "description": "Optional originating channel/app tag forwarded to the source API. Do not use this field to assert caller identity."
         },
         "user_id": {
           "type": "string",
-          "description": "Third-party USER identifier (e.g. CRM user id) the submission is attributed to. Use the SAME id when querying back via sop_smartio_list_submissions { user_id } to round-trip a user's data."
+          "description": "Source API attribution field; the bridge binds this to the authenticated LEAF user and does not accept a caller-supplied ID."
         },
         "user_email": {
           "type": "string",
-          "description": "Optional contact email for the submitter. `email` is accepted as an alias."
+          "description": "Not accepted by this bridge; submitter identity comes only from the authenticated LEAF account."
         },
         "email": {
           "type": "string",
-          "description": "Alias for user_email."
+          "description": "Not accepted by this bridge; submitter identity comes only from the authenticated LEAF account."
         },
         "group_id": {
           "type": "string",
-          "description": "Leaf group / tenant id this submission belongs to. Filter by it on list_submissions to scope reads per-tenant."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "sub_group_id": {
           "type": "string",
-          "description": "Optional subgroup stored separately from group_id and filterable by sub_group_id."
+          "description": "Not accepted by this bridge because subgroup ownership is not verified."
         },
         "artifact_id": {
           "type": "string",
-          "description": "Optional artifact provenance id when the submission came through a shared artifact."
+          "description": "Not accepted by this bridge because artifact ownership is not verified."
         }
       },
       "required": ["thread_id", "form_id", "data"]
@@ -382,7 +382,7 @@
   },
   {
     "name": "sop_smartio_list_submissions",
-    "description": "Lists submissions, newest-first. Pass thread_id + form_id for one form, or omit both to aggregate across all forms. In both modes group_id filters the submission user group, and sub_group_id independently filters its subgroup. Combine filters to require both matches. Aggregate rows carry thread_id/form_id/form_label/form_group_id; form_group_id describes form ownership only. Also filter by user_id, user_email, platform, since; include_data=true embeds full answers.",
+    "description": "Lists submissions newest-first only within the current authorized Group. Pass thread_id + form_id for one verified form, or omit both to aggregate within that Group. The bridge supplies the Group and verifies returned form ownership; it does not allow cross-Group reads. Optional source filters include sub_group_id, user_id, user_email, platform, since; include_data=true embeds full answers.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -396,7 +396,7 @@
         },
         "group_id": {
           "type": "string",
-          "description": "Filter by the submission user group in both modes, matching the returned group_id."
+          "description": "Source API Group field; the bridge injects the current authorized Group. Do not provide or infer a Group ID."
         },
         "sub_group_id": {
           "type": "string",

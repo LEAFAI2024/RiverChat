@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { RefreshCcw } from 'lucide-react';
 import { useSetRecoilState } from 'recoil';
+import { REGEXP_ONLY_DIGITS } from 'input-otp';
 import { motion, AnimatePresence } from 'framer-motion';
-import { REGEXP_ONLY_DIGITS, REGEXP_ONLY_DIGITS_AND_CHARS } from 'input-otp';
 import {
   InputOTPSeparator,
   InputOTPGroup,
@@ -24,15 +24,18 @@ import type {
   TBackupCode,
   TUser,
 } from 'librechat-data-provider';
+import BackupCodeInput, { isBackupCode } from '~/components/Auth/BackupCodeInput';
 import { useRegenerateBackupCodesMutation } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { formatDisplayDate } from '~/utils/date';
+import { useTwoFactorError } from './errors';
 import store from '~/store';
 
 const BackupCodesItem: React.FC = () => {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const { showToast } = useToastContext();
+  const showError = useTwoFactorError();
   const setUser = useSetRecoilState(store.user);
   const [isDialogOpen, setDialogOpen] = useState<boolean>(false);
   const [otpToken, setOtpToken] = useState('');
@@ -70,11 +73,7 @@ const BackupCodesItem: React.FC = () => {
           URL.revokeObjectURL(url);
         }
       },
-      onError: () =>
-        showToast({
-          message: localize('com_ui_backup_codes_regenerate_error'),
-          status: 'error',
-        }),
+      onError: (error) => showError(error, 'com_ui_backup_codes_regenerate_error'),
     });
   };
 
@@ -82,7 +81,7 @@ const BackupCodesItem: React.FC = () => {
     fetchBackupCodes(false);
   };
 
-  const otpReady = !needs2FA || otpToken.length === (useBackup ? 8 : 6);
+  const otpReady = !needs2FA || (useBackup ? isBackupCode(otpToken) : otpToken.length === 6);
 
   return (
     <OGDialog open={isDialogOpen} onOpenChange={setDialogOpen}>
@@ -111,8 +110,8 @@ const BackupCodesItem: React.FC = () => {
           >
             {Array.isArray(user?.backupCodes) && user?.backupCodes.length > 0 ? (
               <>
-                <div className="mb-6 rounded-lg border border-status-warning-border bg-status-warning-subtle p-4">
-                  <p className="text-sm text-text-secondary">
+                <div className="border-status-warning-border bg-status-warning-subtle mb-6 rounded-lg border p-4">
+                  <p className="text-text-secondary text-sm">
                     {localize('com_ui_backup_codes_security_info')}
                   </p>
                 </div>
@@ -145,14 +144,14 @@ const BackupCodesItem: React.FC = () => {
                           });
                           document.dispatchEvent(announcement);
                         }}
-                        className={`flex flex-col rounded-xl border p-4 backdrop-blur-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary ${
+                        className={`focus-visible:ring-text-primary backdrop-blur-xs focus-visible:outline-hidden flex flex-col rounded-xl border p-4 transition-colors focus-visible:ring-2 ${
                           isUsed
                             ? 'border-status-error-border bg-status-error-subtle'
                             : 'border-status-success-border bg-status-success-subtle'
                         } `}
                       >
                         <div className="flex items-center justify-between" aria-hidden="true">
-                          <span className="text-sm font-medium text-text-secondary">
+                          <span className="text-text-secondary text-sm font-medium">
                             {localize('com_ui_backup_code_number', { number: index + 1 })}
                           </span>
                           <TooltipAnchor
@@ -184,7 +183,7 @@ const BackupCodesItem: React.FC = () => {
                     onClick={handleRegenerate}
                     disabled={isLoading || !otpReady}
                     variant="default"
-                    className="px-8 py-3 transition-all disabled:opacity-50"
+                    size="wide"
                   >
                     {isLoading ? (
                       <Spinner className="mr-2" />
@@ -203,7 +202,7 @@ const BackupCodesItem: React.FC = () => {
                   onClick={handleRegenerate}
                   disabled={isLoading || !otpReady}
                   variant="default"
-                  className="px-8 py-3 transition-all disabled:opacity-50"
+                  size="wide"
                 >
                   {isLoading && <Spinner className="mr-2" />}
                   {localize('com_ui_regenerate_backup')}
@@ -216,25 +215,15 @@ const BackupCodesItem: React.FC = () => {
                   {localize('com_ui_2fa_verification_required')}
                 </Label>
                 <div className="flex justify-center">
-                  <InputOTP
-                    value={otpToken}
-                    onChange={setOtpToken}
-                    maxLength={useBackup ? 8 : 6}
-                    pattern={useBackup ? REGEXP_ONLY_DIGITS_AND_CHARS : REGEXP_ONLY_DIGITS}
-                    className="gap-2"
-                  >
-                    {useBackup ? (
-                      <InputOTPGroup>
-                        <InputOTPSlot index={0} />
-                        <InputOTPSlot index={1} />
-                        <InputOTPSlot index={2} />
-                        <InputOTPSlot index={3} />
-                        <InputOTPSlot index={4} />
-                        <InputOTPSlot index={5} />
-                        <InputOTPSlot index={6} />
-                        <InputOTPSlot index={7} />
-                      </InputOTPGroup>
-                    ) : (
+                  {useBackup ? (
+                    <BackupCodeInput value={otpToken} onChange={setOtpToken} />
+                  ) : (
+                    <InputOTP
+                      value={otpToken}
+                      onChange={setOtpToken}
+                      maxLength={6}
+                      pattern={REGEXP_ONLY_DIGITS}
+                    >
                       <>
                         <InputOTPGroup>
                           <InputOTPSlot index={0} />
@@ -248,8 +237,8 @@ const BackupCodesItem: React.FC = () => {
                           <InputOTPSlot index={5} />
                         </InputOTPGroup>
                       </>
-                    )}
-                  </InputOTP>
+                    </InputOTP>
+                  )}
                 </div>
                 <Button
                   type="button"
@@ -258,7 +247,7 @@ const BackupCodesItem: React.FC = () => {
                     setUseBackup(!useBackup);
                     setOtpToken('');
                   }}
-                  className="h-auto p-0 text-sm text-text-primary hover:underline"
+                  size="bare"
                 >
                   {useBackup ? localize('com_ui_use_2fa_code') : localize('com_ui_use_backup_code')}
                 </Button>

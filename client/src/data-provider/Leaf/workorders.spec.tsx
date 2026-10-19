@@ -1,20 +1,20 @@
 import { webcrypto } from 'node:crypto';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import type {
   WorkOrderListResponse,
   WorkOrderCategoriesResponse,
 } from '../../../../packages/data-provider/src/workorders';
 import type { LeafContext } from '../../../../packages/data-provider/src/leaf';
-import type { ReactNode } from 'react';
-import * as session from './session';
 import {
   useWorkOrderAssign,
   useWorkOrderList,
   useWorkOrderCategories,
   useWorkOrderSubmit,
 } from './workorders';
+import * as session from './session';
 
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('../../../../packages/data-provider/src/workorders'),
@@ -23,6 +23,7 @@ jest.mock('librechat-data-provider', () => ({
   dataService: {
     getWorkOrders: jest.fn(),
     getWorkOrderCategories: jest.fn(),
+    createWorkOrder: jest.fn(),
     updateWorkOrder: jest.fn(),
     assignWorkOrderAssignees: jest.fn(),
   },
@@ -37,6 +38,7 @@ const groupA = '764';
 const groupB = '765';
 const list = jest.mocked(dataService.getWorkOrders);
 const categories = jest.mocked(dataService.getWorkOrderCategories);
+const create = jest.mocked(dataService.createWorkOrder);
 const update = jest.mocked(dataService.updateWorkOrder);
 const assign = jest.mocked(dataService.assignWorkOrderAssignees);
 const clients = new Set<QueryClient>();
@@ -351,6 +353,24 @@ test('source-limited list may omit optional completeness counts without claiming
   expect(hook.result.current.data?.completeness).toBe('source_limited');
 });
 
+test('create submissions use the required-title create contract', async () => {
+  const options = setup();
+  create.mockResolvedValueOnce({
+    submitted: true,
+    sourceMessage: 'Created',
+    workOrderId: 1165,
+  });
+  const hook = renderHook(() => useWorkOrderSubmit(accountA, groupA), options);
+  await expect(
+    hook.result.current.mutateAsync({
+      operation: 'create',
+      input: { title: 'New inspection' },
+    }),
+  ).resolves.toMatchObject({ submitted: true, workOrderId: 1165 });
+  expect(create).toHaveBeenCalledWith(groupA, { title: 'New inspection' });
+  expect(update).not.toHaveBeenCalled();
+});
+
 test('update and assignment reject explicit success responses for a different Work Order ID', async () => {
   const options = setup();
   update.mockResolvedValueOnce({
@@ -359,9 +379,12 @@ test('update and assignment reject explicit success responses for a different Wo
     workOrderId: 9999,
   });
   const updateHook = renderHook(() => useWorkOrderSubmit(accountA, groupA, 1164), options);
-  await expect(updateHook.result.current.mutateAsync({ title: 'Updated fixture' })).rejects.toThrow(
-    'WORK_ORDER_SUBMISSION_UNCONFIRMED',
-  );
+  await expect(
+    updateHook.result.current.mutateAsync({
+      operation: 'update',
+      input: { title: 'Updated fixture' },
+    }),
+  ).rejects.toThrow('WORK_ORDER_SUBMISSION_UNCONFIRMED');
   expect(update).toHaveBeenCalledWith(groupA, 1164, { title: 'Updated fixture' });
 
   assign.mockResolvedValueOnce({
@@ -380,7 +403,10 @@ test('update accepts an omitted Work Order ID only under the current optional so
   const options = setup();
   const hook = renderHook(() => useWorkOrderSubmit(accountA, groupA, 1164), options);
   await expect(
-    hook.result.current.mutateAsync({ title: 'Updated fixture' }),
+    hook.result.current.mutateAsync({
+      operation: 'update',
+      input: { title: 'Updated fixture' },
+    }),
   ).resolves.toMatchObject({
     submitted: true,
   });

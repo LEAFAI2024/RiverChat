@@ -265,6 +265,34 @@ describe('community read-only tools', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  test('does not expose the raw source count that includes other Groups', async () => {
+    const rawRows = [
+      house,
+      ...Array.from({ length: 49 }, (_, index) =>
+        house.replace('ID: 123', `ID: ${index + 124}`).replace('id_group: 764', 'id_group: 765'),
+      ),
+    ];
+    const fetcher = source('[]');
+    fetcher.mockImplementationOnce(source(rawRows));
+    const client = new LeafCommunityReadClient(endpoint, fetcher);
+
+    await expect(
+      client.call('leaf_find_houses', { groupId: '764', unitId: 'A-1', limit: 50 }),
+    ).resolves.toMatchObject({ content: [house], rawResultCount: 50 });
+    expect(JSON.parse(fetcher.mock.calls[0][1].body as string).params.arguments.limit).toBe(50);
+
+    const assistantTool = createLeafCommunityTools((name, input) => client.call(name, input)).find(
+      (candidate) => candidate.name === 'leaf_find_houses',
+    );
+    fetcher.mockImplementationOnce(source(rawRows));
+    const visibleResult = JSON.parse(
+      await assistantTool!.invoke({ groupId: '764', unitId: 'A-1', limit: 50 }),
+    );
+    expect(visibleResult.data.content).toEqual([house]);
+    expect(visibleResult.data).not.toHaveProperty('rawResultCount');
+    expect(JSON.stringify(visibleResult)).not.toContain('rawResultCount');
+  });
+
   test('preserves source rows across text blocks and CRLF without classifying row values as errors', async () => {
     const row = house.replace('Address: Test', 'Address: Error: Road');
     const client = new LeafCommunityReadClient(endpoint, source([`${row}\r\n`, house]));

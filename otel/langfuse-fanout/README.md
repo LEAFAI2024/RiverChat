@@ -81,24 +81,19 @@ rest. The keys are not defined in this gateway config.
   tenant base URL is configured at LibreChat/gateway startup. Runtime tenant
   config selects from those known destinations; it does not inject arbitrary
   export URLs into the gateway.
-- The provided Compose gateway config is a three-region Langfuse Cloud preset
-  (`eu`, `us`, `jp`). Compose's static collector config routes only those keys;
-  the gateway fails startup when `LANGFUSE_FANOUT_TENANT_DESTINATIONS` contains
-  a key outside `LANGFUSE_FANOUT_TRACE_DESTINATION_KEYS`. For self-hosted or
-  additional destination keys, update the collector config too or use Helm.
+- The Helm chart derives collector routes and destination URLs from
+  `langfuseFanout.tenant.destinations`; configured keys must pass chart
+  validation and match the keys emitted by LibreChat.
 - Helm binds the internal collector receiver to `127.0.0.1:4319` because the
-  collector is a sidecar. Compose binds it to `0.0.0.0:4319` on the private
-  `langfuse-fanout` network. Do not publish the internal collector receiver
+  collector is a sidecar. Do not publish the internal collector receiver
   outside the fanout deployment; tenant routing validation happens in the
   gateway before traces reach the collector.
 - The gateway stores short-lived one-time media upload plans in Redis. This lets
   media create and byte-upload requests land on different gateway replicas.
-  Compose includes a private Redis container; Helm can derive the URI from the
-  bundled Redis chart or use an explicit `langfuseFanout.redis.uri`.
+  Helm can derive the URI from the bundled Redis chart or use an explicit
+  `langfuseFanout.redis.uri`.
 - The gateway requires an explicit public/internal base URL for one-time upload
-  URLs. Compose sets `LANGFUSE_FANOUT_PUBLIC_URL` to its private gateway
-  service URL. Helm derives the fanout Service DNS name unless `publicUrl` is
-  set.
+  URLs. Helm derives the fanout Service DNS name unless `publicUrl` is set.
 - Media fanout is not transactional across central and tenant projects. If one
   destination accepts `POST /api/public/media` and another fails, LibreChat sees
   a gateway error and will not upload bytes, but the successful destination may
@@ -111,70 +106,19 @@ rest. The keys are not defined in this gateway config.
   `METRICS_SECRET` in the gateway environment. When neither is set, `/metrics`
   returns 401.
 
-## Docker Compose
+## Formal RiverChat runtime
 
-Set the central Langfuse destination in `.env`:
-
-```dotenv
-# Used by LibreChat for central feedback scores. Set this to the same non-EU
-# region as LANGFUSE_FANOUT_CENTRAL_BASE_URL when applicable.
-LANGFUSE_BASE_URL=https://cloud.langfuse.com
-
-# Used by the gateway for central trace and media export.
-LANGFUSE_FANOUT_CENTRAL_BASE_URL=https://cloud.langfuse.com
-LANGFUSE_FANOUT_CENTRAL_AUTH_HEADER=Basic <base64-public-key-colon-secret-key>
-LANGFUSE_FANOUT_CENTRAL_MEDIA_EXPORT_DISABLED=false
-# Compose's included gateway config supports these three destination keys.
-LANGFUSE_FANOUT_TENANT_DESTINATIONS=eu=https://cloud.langfuse.com,us=https://us.cloud.langfuse.com,jp=https://jp.cloud.langfuse.com
-LANGFUSE_FANOUT_TRACE_DESTINATION_KEYS=eu,us,jp
-LANGFUSE_FANOUT_TENANT_EU_BASE_URL=https://cloud.langfuse.com
-LANGFUSE_FANOUT_TENANT_US_BASE_URL=https://us.cloud.langfuse.com
-LANGFUSE_FANOUT_TENANT_JP_BASE_URL=https://jp.cloud.langfuse.com
-LANGFUSE_FANOUT_TENANT_EXPORT_DISABLED=false
-LANGFUSE_FANOUT_LISTEN_ADDR=:4318
-LANGFUSE_FANOUT_UPSTREAM_TIMEOUT=30s
-LANGFUSE_FANOUT_PUBLIC_URL=http://langfuse-fanout-collector:4318
-LANGFUSE_FANOUT_REDIS_URI=redis://langfuse-fanout-redis:6379
-LANGFUSE_FANOUT_REDIS_USERNAME=
-LANGFUSE_FANOUT_REDIS_PASSWORD=
-LANGFUSE_FANOUT_REDIS_KEY_PREFIX=langfuse-fanout
-LANGFUSE_FANOUT_OTEL_RECEIVER_ENDPOINT=0.0.0.0:4319
-LANGFUSE_FANOUT_METRICS_SECRET=<metrics-bearer-token>
-LANGFUSE_FANOUT_MEMORY_LIMIT_MIB=256
-LANGFUSE_FANOUT_MEMORY_SPIKE_LIMIT_MIB=64
-LANGFUSE_FANOUT_BATCH_TIMEOUT=1s
-LANGFUSE_FANOUT_BATCH_SEND_SIZE=128
-LANGFUSE_FANOUT_METADATA_CARDINALITY_LIMIT=1000
-```
-
-Langfuse Cloud base URL options:
-
-| Region | Base URL                        |
-| ------ | ------------------------------- |
-| EU     | `https://cloud.langfuse.com`    |
-| US     | `https://us.cloud.langfuse.com` |
-| JP     | `https://jp.cloud.langfuse.com` |
-
-Then start LibreChat with the fanout override:
-
-```sh
-docker compose -f docker-compose.yml -f docker-compose.langfuse-fanout.yml up -d
-```
-
-This Compose overlay is for the repository's development stack only. The formal
-RiverChat runtime is managed through `npm run start:deployed` and
-`infrastructure/runtime/compose.yaml`; this overlay is not currently included
-in that runtime.
-
-The overlay builds the fanout gateway image, sets `LANGFUSE_FANOUT_ENABLED=true`, and points LibreChat at
-`http://langfuse-fanout-collector:4318`. It also starts an internal
-`langfuse-fanout-otel` service on the private fanout network for trace export.
+The formal RiverChat runtime is managed through `npm run start:deployed` and
+`infrastructure/runtime/compose.yaml`. It does not include or start the Langfuse
+fanout gateway, collector, or Redis service. Do not enable
+`LANGFUSE_FANOUT_ENABLED` in this runtime expecting those services to be deployed.
+The Helm fanout deployment instructions below remain supported.
 
 ## Helm
 
-The Compose overrides build the gateway image locally. For Kubernetes, build
-the same image from the repository root, push it to a registry available to
-the cluster, and set `langfuseFanout.image.repository` and `.tag` to match:
+The Helm chart remains the supported fanout deployment path. Build the gateway
+image from the repository root, push it to a registry available to the cluster,
+and set `langfuseFanout.image.repository` and `.tag` to match:
 
 ```sh
 docker build \
@@ -259,13 +203,27 @@ Useful gateway metrics include:
 
 - `langfuse_fanout_http_requests_total`
 - `langfuse_fanout_upstream_requests_total`
-- `langfuse_fanout_trace_exports_total`
+- `langfuse_fanout_trace_exports_total` (`destination`, `result`, and `tenant_id` labels)
 - `langfuse_fanout_media_upload_plans_created_total`
 - `langfuse_fanout_media_upload_plans_completed_total`
 - `langfuse_fanout_media_upload_plan_misses_total`
 - `langfuse_fanout_media_upload_plan_store_errors_total`
 - `langfuse_fanout_media_upload_bytes`
 - `langfuse_fanout_media_divergence_total`
+
+LibreChat stamps `librechat.tenant.id`, `librechat.langfuse.export_plan`, and
+`librechat.langfuse.export_reason` on Langfuse run spans. The gateway reads the
+tenant ID from each OTLP batch for the trace export counter. Batches without a
+tenant ID use `<unknown>`; batches containing more than one tenant use `<multiple>`.
+Invalid tenant IDs use `<invalid>`. The gateway retains up to 1,000 valid tenant
+labels and aggregates additional IDs under `<overflow>`, bounding the trace
+counter's cardinality. Angle brackets keep these synthetic values outside
+LibreChat's accepted tenant-ID grammar.
+
+Successful admin connection updates emit the structured log event
+`librechat.langfuse.connection.changed`. It includes the tenant, configuration
+state, destination, verification result, a primary `change`, and all `changes`.
+It does not include the Langfuse public or secret key.
 
 `langfuse_fanout_media_divergence_total{kind="media_id"}` is the correctness
 signal for trace/media token fanout. `kind="upload_url_presence"` records that

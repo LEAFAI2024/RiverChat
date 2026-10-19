@@ -1,9 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
-import { WhatsAppCompanyLineStore } from './store';
-import { WhatsAppCompanyLineDataStore } from './line-data';
+import { randomUUID } from 'node:crypto';
 import { WhatsAppCompanyLineAnalysisStore } from './analysis-store';
+import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
+import { WhatsAppCompanyLineDataStore } from './line-data';
+import { WhatsAppCompanyLineStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
 
@@ -571,6 +571,207 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
       sourceKind: 'message',
     });
 
+    const contactScanId = randomUUID();
+    const contactScanClient = await pool.connect();
+    let contactScanLockHeld = false;
+    try {
+      await contactScanClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      contactScanLockHeld = true;
+      await data.beginSourceScan(scope, contactScanId, undefined, contactScanClient);
+    } finally {
+      try {
+        if (contactScanLockHeld)
+          await contactScanClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            sourceLockKey,
+          ]);
+      } finally {
+        contactScanClient.release();
+      }
+    }
+    const groupChatId = '12025550123-67890@g.us';
+    const newestContactMessage = {
+      ...lateMessage,
+      id: 'newest-contact-observation',
+      chatId: groupChatId,
+      chatTitle: 'Facilities group',
+      senderId: '12025550123@s.whatsapp.net',
+      senderName: 'Current contact name',
+      timestamp: '2026-10-12T10:00:00.000Z',
+    };
+    await data.capture(
+      scope,
+      { messages: [newestContactMessage], removals: [], sourceCursor: 5 },
+      contactScanId,
+    );
+    await data.capture(
+      scope,
+      {
+        messages: [
+          {
+            ...newestContactMessage,
+            id: 'older-contact-observation',
+            senderName: 'Older contact name',
+            timestamp: '2026-10-11T10:00:00.000Z',
+          },
+        ],
+        removals: [],
+        sourceCursor: 6,
+      },
+      contactScanId,
+    );
+    await data.capture(
+      scope,
+      {
+        messages: [
+          {
+            ...newestContactMessage,
+            id: 'newer-contact-message-without-name',
+            senderName: undefined,
+            timestamp: '2026-10-12T10:30:00.000Z',
+          },
+          {
+            ...newestContactMessage,
+            id: 'older-contact-name-in-same-batch',
+            senderName: 'Stale same-batch contact name',
+            timestamp: '2026-10-12T09:30:00.000Z',
+          },
+        ],
+        removals: [],
+        sourceCursor: 7,
+      },
+      contactScanId,
+    );
+    const lateNameContact = {
+      ...newestContactMessage,
+      id: 'nameless-contact-observed-first',
+      senderId: '12025550999@s.whatsapp.net',
+      senderName: undefined,
+      timestamp: '2026-10-12T10:30:00.000Z',
+    };
+    await data.capture(
+      scope,
+      { messages: [lateNameContact], removals: [], sourceCursor: 8 },
+      contactScanId,
+    );
+    await data.capture(
+      scope,
+      {
+        messages: [
+          {
+            ...lateNameContact,
+            id: 'older-contact-name-arrived-later',
+            senderName: 'Late source contact name',
+            timestamp: '2026-10-12T09:30:00.000Z',
+          },
+        ],
+        removals: [],
+        sourceCursor: 9,
+      },
+      contactScanId,
+    );
+    await pool.query(
+      `UPDATE leaf_whatsapp_company.contacts
+       SET observed_name_at=NULL,observed_name_message_id=NULL
+       WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1
+         AND chat_id=$3 AND contact_id=$4`,
+      [tenantId, lineId, groupChatId, newestContactMessage.senderId],
+    );
+    await bootstrapWhatsAppCompanyLineSchema(pool);
+    await data.capture(
+      scope,
+      {
+        messages: [
+          {
+            ...newestContactMessage,
+            id: 'newer-name-before-latest-nameless-message',
+            senderName: 'Middle contact name',
+            timestamp: '2026-10-12T10:15:00.000Z',
+          },
+        ],
+        removals: [],
+        sourceCursor: 10,
+      },
+      contactScanId,
+    );
+    await expect(
+      data.listContacts(scope, companyAdminAccess, { chatId: groupChatId }),
+    ).resolves.toMatchObject({
+      items: expect.arrayContaining([
+        { contactId: newestContactMessage.senderId, observedName: 'Middle contact name' },
+        { contactId: lateNameContact.senderId, observedName: 'Late source contact name' },
+      ]),
+    });
+    const finishContactScanClient = await pool.connect();
+    let finishContactScanLockHeld = false;
+    try {
+      await finishContactScanClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      finishContactScanLockHeld = true;
+      await data.finishSourceScan(scope, contactScanId, undefined, finishContactScanClient);
+    } finally {
+      try {
+        if (finishContactScanLockHeld)
+          await finishContactScanClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            sourceLockKey,
+          ]);
+      } finally {
+        finishContactScanClient.release();
+      }
+    }
+
+    const redactionScanId = randomUUID();
+    const redactionScanClient = await pool.connect();
+    let redactionScanLockHeld = false;
+    try {
+      await redactionScanClient.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [
+        sourceLockKey,
+      ]);
+      redactionScanLockHeld = true;
+      await data.beginSourceScan(scope, redactionScanId, undefined, redactionScanClient);
+    } finally {
+      try {
+        if (redactionScanLockHeld)
+          await redactionScanClient.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [
+            sourceLockKey,
+          ]);
+      } finally {
+        redactionScanClient.release();
+      }
+    }
+    await data.capture(
+      scope,
+      {
+        messages: [],
+        removals: [
+          { chatId: groupChatId, messageId: lateNameContact.id },
+          { chatId: groupChatId, messageId: 'older-contact-name-arrived-later' },
+        ],
+        sourceCursor: 11,
+      },
+      redactionScanId,
+    );
+    const contactsAfterSourceRedaction = await data.listContacts(scope, companyAdminAccess, {
+      chatId: groupChatId,
+    });
+    expect(contactsAfterSourceRedaction.items.map(({ contactId }) => contactId)).toEqual([
+      newestContactMessage.senderId,
+    ]);
+    const remainingGroupContacts = await pool.query<{
+      contact_id: string;
+      observed_name: string | null;
+    }>(
+      `SELECT contact_id,observed_name FROM leaf_whatsapp_company.contacts
+       WHERE tenant_id=$1 AND line_id=$2 AND identity_generation=1 AND chat_id=$3
+       ORDER BY contact_id`,
+      [tenantId, lineId, groupChatId],
+    );
+    expect(remainingGroupContacts.rows).toEqual([
+      { contact_id: newestContactMessage.senderId, observed_name: 'Middle contact name' },
+    ]);
+
     const rolledOver = await lines.rollOverIdentity(
       { tenantId, lineId },
       {
@@ -595,6 +796,6 @@ integration('WhatsApp company-line data PostgreSQL integration', () => {
        GROUP BY identity_generation ORDER BY identity_generation`,
       [tenantId, lineId],
     );
-    expect(retainedHistory.rows).toEqual([{ identity_generation: 1, count: 3 }]);
+    expect(retainedHistory.rows).toEqual([{ identity_generation: 1, count: 10 }]);
   });
 });

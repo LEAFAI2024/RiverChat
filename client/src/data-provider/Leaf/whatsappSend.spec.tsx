@@ -1,12 +1,12 @@
 import { webcrypto } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { WhatsAppSendRequest } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import type { WhatsAppSendDecision } from './whatsappSend';
 import { beginLeafSession, captureLeafSession, lockActiveLeafSession } from './session';
 import { useWhatsAppSend } from './whatsappSend';
-import type { WhatsAppSendDecision } from './whatsappSend';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 const owner = { userId: 'send-hook-owner', accountId: 'personal/a', chatId: 'chat/a@chat' };
@@ -14,6 +14,7 @@ const clients: QueryClient[] = [];
 
 beforeEach(() => {
   jest.restoreAllMocks();
+  localStorage.clear();
   beginLeafSession(owner.userId);
   jest.spyOn(axios, 'post').mockRejectedValue(new Error('UNKNOWN_NETWORK_RESULT'));
   jest.spyOn(axios, 'get').mockRejectedValue(new Error('STATUS_NETWORK_FAILURE'));
@@ -23,6 +24,7 @@ afterEach(() => {
   lockActiveLeafSession();
   clients.forEach((client) => client.clear());
   clients.length = 0;
+  localStorage.clear();
   jest.restoreAllMocks();
 });
 
@@ -91,6 +93,36 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function storedSendLedgerEntries() {
+  return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+    .filter((key): key is string => key?.startsWith('leaf:whatsapp:send-ledger:v1:') ?? false)
+    .map((key) => ({ key, raw: localStorage.getItem(key) }));
+}
+
+function storedSendLedgerRequestIds() {
+  const requestIds = new Set<string>();
+  for (const { key, raw } of storedSendLedgerEntries()) {
+    const requestMarker = key.lastIndexOf(':request:');
+    if (requestMarker >= 0) {
+      const requestId = key.slice(requestMarker + ':request:'.length);
+      if (raw === 'pending') requestIds.add(requestId);
+      else if (raw === 'resolved') requestIds.delete(requestId);
+      continue;
+    }
+    if (raw === null) continue;
+    const parsed = JSON.parse(raw) as { version?: number; requestIds?: string[] };
+    if (parsed.version === 1 && Array.isArray(parsed.requestIds))
+      parsed.requestIds.forEach((requestId) => requestIds.add(requestId));
+  }
+  return [...requestIds];
+}
+
+function legacySendLedgerKey() {
+  return `leaf:whatsapp:send-ledger:v1:${[owner.userId, owner.accountId, owner.chatId]
+    .map(encodeURIComponent)
+    .join(':')}`;
+}
+
 test('send returns the accepted request ID and explicitly refuses a second in-flight dispatch', async () => {
   const hook = mount();
   let accepted!: WhatsAppSendDecision;
@@ -103,6 +135,290 @@ test('send returns the accepted request ID and explicitly refuses a second in-fl
   expect(refused).toEqual({ accepted: false, reason: 'WHATSAPP_SEND_REFUSED' });
   await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(hook.result.current.isError).toBe(true));
+});
+
+test('reload restores only request IDs and blocks a new send until the prior status is conclusive', async () => {
+  const first = mount();
+  const original = await first.start();
+  const savedLedger = storedSendLedgerEntries();
+  expect(storedSendLedgerRequestIds()).toEqual([original.clientRequestId]);
+  expect(savedLedger).toHaveLength(1);
+  expect(savedLedger[0].raw).toBe('pending');
+  expect(savedLedger[0].raw).not.toContain(original.text);
+
+  first.unmount();
+  lockActiveLeafSession();
+  beginLeafSession(owner.userId);
+
+  const restored = mount();
+  expect(restored.result.current.unresolved).toBe(true);
+  expect(restored.result.current.unresolvedRequestId).toBe(original.clientRequestId);
+  let refused!: WhatsAppSendDecision;
+  act(() => {
+    refused = restored.result.current.send('OK\n');
+  });
+  expect(refused).toEqual({ accepted: false, reason: 'WHATSAPP_SEND_REFUSED' });
+  expect(axios.post).toHaveBeenCalledTimes(1);
+
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: original.clientRequestId,
+        status: 'uncertain',
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: original.clientRequestId,
+        status: 'sent',
+        providerMessageId: 'provider-message-1',
+        acknowledgedAt: '2026-10-17T00:00:00.000Z',
+        providerHistory: 'stored',
+      },
+    });
+
+  act(() => restored.result.current.recover());
+  await waitFor(() => expect(restored.result.current.data?.status).toBe('uncertain'));
+  expect(restored.result.current.unresolved).toBe(true);
+  expect(storedSendLedgerRequestIds()).toContain(original.clientRequestId);
+  act(() => {
+    refused = restored.result.current.send('OK\n');
+  });
+  expect(refused).toEqual({ accepted: false, reason: 'WHATSAPP_SEND_REFUSED' });
+  expect(axios.post).toHaveBeenCalledTimes(1);
+
+  act(() => restored.result.current.recover());
+  await waitFor(() => expect(restored.result.current.data?.status).toBe('sent'));
+  expect(restored.result.current.unresolved).toBe(false);
+  expect(storedSendLedgerRequestIds()).toEqual([]);
+  expect(storedSendLedgerEntries()).toEqual([]);
+  expect(axios.get).toHaveBeenCalledTimes(2);
+  expect(axios.get).toHaveBeenNthCalledWith(
+    1,
+    `/api/auth/leaf/whatsapp/accounts/personal%2Fa/sends/${original.clientRequestId}`,
+    expect.any(Object),
+  );
+});
+
+test('reload retains every uncertain-history ID and recovery advances across the ledger', async () => {
+  const first = mount();
+  const original = await first.start();
+  await first.prove();
+  act(() => first.result.current.sendNew('Second uncertain message'));
+  await waitFor(() => expect(first.result.current.isError).toBe(true));
+  const second = first.pending();
+  const savedLedger = storedSendLedgerEntries();
+  expect(new Set(storedSendLedgerRequestIds())).toEqual(
+    new Set([original.clientRequestId, second.clientRequestId]),
+  );
+  expect(savedLedger).toHaveLength(2);
+  expect(savedLedger.every(({ raw }) => raw === 'pending')).toBe(true);
+  expect(savedLedger.every(({ raw }) => !raw?.includes(original.text))).toBe(true);
+  expect(savedLedger.every(({ raw }) => !raw?.includes(second.text))).toBe(true);
+
+  first.unmount();
+  lockActiveLeafSession();
+  beginLeafSession(owner.userId);
+  const restored = mount();
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: original.clientRequestId,
+        status: 'sent',
+        providerMessageId: 'provider-message-1',
+        acknowledgedAt: '2026-10-17T00:00:00.000Z',
+        providerHistory: 'failed',
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: second.clientRequestId,
+        status: 'uncertain',
+      },
+    });
+
+  act(() => restored.result.current.recover());
+  await waitFor(() =>
+    expect(restored.result.current.data?.clientRequestId).toBe(original.clientRequestId),
+  );
+  expect(restored.result.current.data?.status).toBe('sent');
+  expect(storedSendLedgerRequestIds()).toContain(second.clientRequestId);
+  expect(restored.result.current.unresolvedRequestId).toBe(second.clientRequestId);
+
+  act(() => restored.result.current.recover());
+  await waitFor(() =>
+    expect(restored.result.current.data?.clientRequestId).toBe(second.clientRequestId),
+  );
+  expect(restored.result.current.data?.status).toBe('uncertain');
+  expect(restored.result.current.unresolved).toBe(true);
+  expect(axios.get).toHaveBeenCalledTimes(3);
+  expect(axios.post).toHaveBeenCalledTimes(2);
+});
+
+test('recovering an earlier request keeps the current draft and its cached attempt intact', async () => {
+  const hook = mount();
+  const original = await hook.start();
+  await hook.prove();
+
+  act(() => hook.result.current.sendNew('Second uncertain message'));
+  await waitFor(() => expect(hook.result.current.isError).toBe(true));
+  const second = await hook.prove();
+
+  act(() => hook.result.current.sendNew('Third current message'));
+  await waitFor(() => expect(hook.result.current.isError).toBe(true));
+  const current = hook.pending();
+  expect(current.clientRequestId).not.toBe(second.clientRequestId);
+  await hook.prove();
+
+  jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: original.clientRequestId,
+        status: 'sent',
+        providerMessageId: 'provider-message-original',
+        acknowledgedAt: '2026-10-17T00:00:00.000Z',
+        providerHistory: 'failed',
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: second.clientRequestId,
+        status: 'uncertain',
+      },
+    })
+    .mockResolvedValueOnce({
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: current.clientRequestId,
+        status: 'uncertain',
+      },
+    });
+
+  act(() => hook.result.current.recover());
+  await waitFor(() =>
+    expect(hook.result.current.data?.clientRequestId).toBe(original.clientRequestId),
+  );
+  expect(hook.result.current.data?.status).toBe('sent');
+  expect(hook.result.current.acknowledgedInput?.clientRequestId).toBe(original.clientRequestId);
+  expect(hook.client.getQueryData(hook.attemptKey)).toEqual(current);
+
+  act(() => hook.result.current.recover());
+  await waitFor(() =>
+    expect(hook.result.current.data?.clientRequestId).toBe(second.clientRequestId),
+  );
+  act(() => hook.result.current.recover());
+  await waitFor(() =>
+    expect(hook.result.current.data?.clientRequestId).toBe(current.clientRequestId),
+  );
+  expect(hook.result.current.data?.status).toBe('uncertain');
+  expect(hook.result.current.canSendNew('Fourth different message')).toBe(true);
+});
+
+test('refuses to dispatch when the request ID cannot be persisted', () => {
+  const hook = mount();
+  const originalStorage = window.localStorage;
+  const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: originalStorage.getItem.bind(originalStorage),
+      removeItem: originalStorage.removeItem.bind(originalStorage),
+      setItem: () => {
+        throw new Error('STORAGE_UNAVAILABLE');
+      },
+    },
+  });
+
+  let decision!: WhatsAppSendDecision;
+  try {
+    act(() => {
+      decision = hook.result.current.send('Do not send without recovery ID');
+    });
+
+    expect(decision).toEqual({ accepted: false, reason: 'WHATSAPP_SEND_REFUSED' });
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(hook.client.getQueryData(hook.attemptKey)).toBeUndefined();
+  } finally {
+    if (originalDescriptor) Object.defineProperty(window, 'localStorage', originalDescriptor);
+  }
+});
+
+test('concurrent tab writes keep independently stored request IDs when writes overlap', async () => {
+  const legacyRequestId = '00000000-0000-4000-8000-000000000001';
+  const concurrentRequestId = '00000000-0000-4000-8000-000000000002';
+  const ledgerKey = legacySendLedgerKey();
+  const originalSetItem = Storage.prototype.setItem;
+  let injected = false;
+  jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if (!injected && key.startsWith(ledgerKey)) {
+      injected = true;
+      originalSetItem.call(
+        this,
+        ledgerKey,
+        JSON.stringify({ version: 1, requestIds: [legacyRequestId] }),
+      );
+      originalSetItem.call(this, `${ledgerKey}:request:${concurrentRequestId}`, 'pending');
+    }
+    originalSetItem.call(this, key, value);
+  });
+
+  const hook = mount();
+  const ownRequest = await hook.start();
+
+  expect(injected).toBe(true);
+  expect(new Set(storedSendLedgerRequestIds())).toEqual(
+    new Set([legacyRequestId, concurrentRequestId, ownRequest.clientRequestId]),
+  );
+  expect(storedSendLedgerEntries().every(({ raw }) => !raw?.includes(ownRequest.text))).toBe(true);
+});
+
+test('existing v1 request-ID arrays remain recoverable and terminal results suppress legacy entries', async () => {
+  const legacyRequestId = '00000000-0000-4000-8000-000000000003';
+  const ledgerKey = legacySendLedgerKey();
+  const legacyValue = JSON.stringify({ version: 1, requestIds: [legacyRequestId] });
+  localStorage.setItem(ledgerKey, legacyValue);
+
+  const hook = mount();
+  expect(hook.result.current.unresolved).toBe(true);
+  expect(hook.result.current.unresolvedRequestId).toBe(legacyRequestId);
+  jest.spyOn(axios, 'get').mockResolvedValueOnce({
+    data: {
+      accountId: owner.accountId,
+      chatId: owner.chatId,
+      clientRequestId: legacyRequestId,
+      status: 'sent',
+      providerMessageId: 'provider-message-legacy',
+      acknowledgedAt: '2026-10-17T00:00:00.000Z',
+      providerHistory: 'stored',
+    },
+  });
+
+  act(() => hook.result.current.recover());
+  await waitFor(() => expect(hook.result.current.data?.status).toBe('sent'));
+
+  expect(storedSendLedgerRequestIds()).toEqual([]);
+  expect(localStorage.getItem(ledgerKey)).toBe(legacyValue);
+  expect(localStorage.getItem(`${ledgerKey}:request:${legacyRequestId}`)).toBe('resolved');
 });
 
 test('exact GET uncertain proof permits one explicit different-text POST with a fresh UUID and preserves the original', async () => {

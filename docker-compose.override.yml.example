@@ -1,10 +1,15 @@
-# Please consult our docs for more info: https://www.librechat.ai/docs/configuration/docker_override
+# Upstream LibreChat override template, retained for reference only.
+# Do not copy this file to launch or override the LEAF/RiverChat runtime.
+# Formal RiverChat startup is start-leaf-chat.ps1, which selects infrastructure/runtime/compose.yaml.
+# The root docker-compose.yml is only the separately approved legacy-rag profile.
+# Please consult upstream docs only when intentionally working on a separate LibreChat deployment:
+# https://www.librechat.ai/docs/configuration/docker_override
 
-# TO USE THIS FILE, FIRST UNCOMMENT THE LINE ('services:')
+# This file is not a RiverChat startup procedure. Do not use it with docker compose up.
+# For a separate upstream LibreChat deployment, first uncomment the line ('services:')
 
 # THEN UNCOMMENT ONLY THE SECTION OR SECTIONS CONTAINING THE CHANGES YOU WANT TO APPLY
-# SAVE THIS FILE AS 'docker-compose.override.yaml'
-# AND USE THE 'docker compose build' & 'docker compose up -d' COMMANDS AS YOU WOULD NORMALLY DO
+# SAVE THIS FILE AS 'docker-compose.override.yaml' in that separate deployment only.
 
 # WARNING: YOU CAN ONLY SPECIFY EVERY SERVICE NAME ONCE (api, mongodb, meilisearch, ...)
 # IF YOU WANT TO OVERRIDE MULTIPLE SETTINGS IN ONE SERVICE YOU WILL HAVE TO EDIT ACCORDINGLY
@@ -17,7 +22,7 @@
 #     - type: bind
 #       source: ./librechat.yaml
 #       target: /app/librechat.yaml
-#     image: registry.librechat.ai/danny-avila/librechat:latest
+#     image: registry.librechat.ai/librechat-ai/librechat:latest
 
 # ---------------------------------------------------
 
@@ -39,19 +44,19 @@
 
 # # BUILD FROM LATEST IMAGE
 #   api:
-#     image: registry.librechat.ai/danny-avila/librechat-dev:latest
+#     image: registry.librechat.ai/librechat-ai/librechat-dev:latest
 
 # # BUILD FROM LATEST IMAGE (NUMBERED RELEASE)
 #   api:
-#     image: registry.librechat.ai/danny-avila/librechat:latest
+#     image: registry.librechat.ai/librechat-ai/librechat:latest
 
 # # BUILD FROM LATEST API IMAGE
 #   api:
-#     image: registry.librechat.ai/danny-avila/librechat-dev-api:latest
+#     image: registry.librechat.ai/librechat-ai/librechat-dev-api:latest
 
 # # BUILD FROM LATEST API IMAGE (NUMBERED RELEASE)
 #   api:
-#     image: registry.librechat.ai/danny-avila/librechat-api:latest
+#     image: registry.librechat.ai/librechat-ai/librechat-api:latest
 
 # # ADD SAML CERT FILE
 #   api:
@@ -104,7 +109,7 @@
 
 # # USE RAG API IMAGE WITH LOCAL EMBEDDINGS SUPPORT
 #  rag_api:
-#    image: registry.librechat.ai/danny-avila/librechat-rag-api-dev:latest
+#    image: registry.librechat.ai/librechat-ai/librechat-rag-api-dev:latest
 # # For Linux user:
 #    extra_hosts:
 #      - "host.docker.internal:host-gateway"

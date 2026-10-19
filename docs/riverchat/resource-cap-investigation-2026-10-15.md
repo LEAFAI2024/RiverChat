@@ -3,6 +3,8 @@
 Date: 2026-10-15 (Asia/Singapore)
 Scope: verify MongoDB WiredTiger cache sizing and API Node old-space setting; trace the source of the startup resource gate; check for approved per-service allocations. No service was stopped, restarted, or recreated for this investigation.
 
+> Historical point-in-time receipt. References below to the “current” image, memory, or system state mean the environment observed on 2026-10-15 (with any explicitly dated addendum), not the present runtime. The measurements do not establish today's service health or memory use.
+
 ## MongoDB read-only query
 
 The command ran inside the existing `riverchat-mongodb-1` container. It executed only MongoDB `serverStatus` and `hostInfo` admin commands and printed only the requested numbers. No database contents or credentials were read or printed, and no authentication configuration was changed.

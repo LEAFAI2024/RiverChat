@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState, useEffect } from 'react';
 import { z } from 'zod';
-import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { request } from 'librechat-data-provider';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   Button,
   Checkbox,
@@ -13,16 +13,16 @@ import {
   Textarea,
 } from '@librechat/client';
 import type { WhatsAppChatReference, WorkReference } from './work';
-import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import {
   useWhatsAppConnection,
   useWhatsAppFeatures,
 } from '~/data-provider/Leaf/whatsappConnection';
-import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
-import { whatsappAccountUrl } from '~/data-provider/Leaf/whatsappConnection';
-import useLocalize from '~/hooks/useLocalize';
-import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey, workTypeLabel } from './work';
+import { whatsappAccountUrl } from '~/data-provider/Leaf/whatsappConnection';
+import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
+import useLocalize from '~/hooks/useLocalize';
 
 export type ReplySheetProps = {
   userId: string;
@@ -328,7 +328,7 @@ function RecipientPreflight({
 
   if (!send.unresolved) return null;
   return (
-    <div role="status" className="space-y-1 text-xs text-text-secondary">
+    <div role="status" className="text-text-secondary space-y-1 text-xs">
       <p>{localize('com_ui_leaf_reply_prior_send_pending', { name: chat.label })}</p>
       {send.unresolvedRequestId && <code className="break-all">{send.unresolvedRequestId}</code>}
       <Button
@@ -446,15 +446,15 @@ function RecipientStatus({
   else if (blocked || !send.active) status = localize('com_ui_whatsapp_send_unavailable');
 
   return (
-    <li className="space-y-1 border-t border-border-light pt-2 text-sm">
-      <p className="break-words text-text-primary">{chat.label}</p>
-      <p className="break-all text-xs text-text-secondary">
+    <li className="border-border-light space-y-1 border-t pt-2 text-sm">
+      <p className="text-text-primary break-words">{chat.label}</p>
+      <p className="text-text-secondary break-all text-xs">
         {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
         {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
       </p>
       <p role={blocked || uncertain || rejected ? 'alert' : 'status'}>{status}</p>
       {(requestId || send.unresolvedRequestId) && (
-        <code className="break-all text-xs text-text-secondary">
+        <code className="text-text-secondary break-all text-xs">
           {requestId || send.unresolvedRequestId}
         </code>
       )}
@@ -470,10 +470,9 @@ function RecipientStatus({
         </Button>
       )}
       {send.errorCode && (
-        <details className="text-xs">
-          <summary>{localize('com_ui_whatsapp_error_details')}</summary>
-          <p className="break-all">{send.errorCode}</p>
-        </details>
+        <p role="alert" className="text-xs">
+          {localize('com_ui_whatsapp_error')}
+        </p>
       )}
     </li>
   );
@@ -583,9 +582,7 @@ export default function ReplySheet(props: ReplySheetProps) {
           props.recoveredFromStorage
         ) {
           setStorageBlocked(true);
-          setApprovalError(
-            error instanceof Error ? error.message : 'WHATSAPP_APPROVAL_CHECK_FAILED',
-          );
+          setApprovalError('WHATSAPP_APPROVAL_CHECK_FAILED');
         }
       } finally {
         if (!controller.signal.aborted) setApprovalChecked(true);
@@ -666,13 +663,11 @@ export default function ReplySheet(props: ReplySheetProps) {
         requestId: outcome.requestId,
         status: storedStatus,
       });
-    } catch (error) {
+    } catch {
       // A failed status read never authorizes a retry or changes the stored outcome.
       if (!controller.signal.aborted) {
         setStatusCheckFailed(true);
-        setStatusCheckError(
-          error instanceof Error ? error.message : 'WHATSAPP_SEND_STATUS_UNKNOWN',
-        );
+        setStatusCheckError('WHATSAPP_SEND_STATUS_UNKNOWN');
       }
     } finally {
       if (!controller.signal.aborted) setChecking(null);
@@ -718,11 +713,9 @@ export default function ReplySheet(props: ReplySheetProps) {
         server.sends.length !== 0
       )
         throw new Error('WHATSAPP_APPROVAL_RESPONSE_INVALID');
-    } catch (error) {
+    } catch {
       setStorageBlocked(true);
-      setApprovalError(
-        error instanceof Error ? error.message : 'WHATSAPP_APPROVAL_REGISTER_FAILED',
-      );
+      setApprovalError('WHATSAPP_APPROVAL_REGISTER_FAILED');
       setRegistering(false);
       return;
     }
@@ -782,13 +775,13 @@ export default function ReplySheet(props: ReplySheetProps) {
           />
           {displayReferences.length > 0 && (
             <div>
-              <p className="text-xs font-medium text-text-secondary">
+              <p className="text-text-secondary text-xs font-medium">
                 {localize('com_ui_leaf_selected_work_references')}
               </p>
               <ul className="space-y-1">
                 {displayReferences.map((reference) => (
-                  <li key={referenceKey(reference)} className="break-words text-text-primary">
-                    {workTypeLabel(reference)} #{reference.id}: {reference.label} ·{' '}
+                  <li key={referenceKey(reference)} className="text-text-primary break-words">
+                    {localize(workTypeLabel(reference))} #{reference.id}: {reference.label} ·{' '}
                     {localize('com_ui_leaf_group_id', { id: reference.groupId })}
                   </li>
                 ))}
@@ -796,13 +789,13 @@ export default function ReplySheet(props: ReplySheetProps) {
             </div>
           )}
           <fieldset disabled={!!approval || !valid} className="space-y-2">
-            <legend className="text-xs font-medium text-text-secondary">
+            <legend className="text-text-secondary text-xs font-medium">
               {localize('com_ui_leaf_reply_recipients')}
             </legend>
             {displayChats.map((chat) => {
               const key = referenceKey(chat);
               return (
-                <label key={key} className="flex items-start gap-2 text-text-primary">
+                <label key={key} className="text-text-primary flex items-start gap-2">
                   <Checkbox
                     checked={historical || selected.has(key)}
                     disabled={!!approval || !valid}
@@ -823,7 +816,7 @@ export default function ReplySheet(props: ReplySheetProps) {
                   />
                   <span className="min-w-0 break-words">
                     {chat.label}
-                    <span className="block break-all text-xs text-text-secondary">
+                    <span className="text-text-secondary block break-all text-xs">
                       {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
                       {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
                     </span>
@@ -850,10 +843,10 @@ export default function ReplySheet(props: ReplySheetProps) {
               .map((chat) => (
                 <div
                   key={referenceKey(chat)}
-                  className="rounded-lg border border-border-light p-3 text-text-primary"
+                  className="border-border-light text-text-primary rounded-lg border p-3"
                 >
                   <p>{localize('com_ui_whatsapp_forward_to', { name: chat.label })}</p>
-                  <p className="break-all text-xs text-text-secondary">
+                  <p className="text-text-secondary break-all text-xs">
                     {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
                     {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
                   </p>
@@ -861,19 +854,9 @@ export default function ReplySheet(props: ReplySheetProps) {
               ))}
           {!valid && <p role="alert">{localize('com_ui_whatsapp_send_unavailable')}</p>}
           {storageBlocked && <p role="alert">{localize('com_ui_whatsapp_send_unavailable')}</p>}
-          {approvalError && (
-            <details className="text-xs">
-              <summary>{localize('com_ui_whatsapp_error_details')}</summary>
-              <p className="break-all">{approvalError}</p>
-            </details>
-          )}
+          {approvalError && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
           {statusCheckFailed && <p role="alert">{localize('com_ui_whatsapp_send_error')}</p>}
-          {statusCheckError && (
-            <details className="text-xs">
-              <summary>{localize('com_ui_whatsapp_error_details')}</summary>
-              <p>{statusCheckError}</p>
-            </details>
-          )}
+          {statusCheckError && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
           {valid && (!access || !canCreate) && (
             <p role="alert">{localize('com_ui_leaf_feature_denied')}</p>
           )}
@@ -908,16 +891,16 @@ export default function ReplySheet(props: ReplySheetProps) {
                 return (
                   <li
                     key={referenceKey(chat)}
-                    className="space-y-1 border-t border-border-light pt-2 text-sm"
+                    className="border-border-light space-y-1 border-t pt-2 text-sm"
                   >
-                    <p className="break-words text-text-primary">{chat.label}</p>
-                    <p className="break-all text-xs text-text-secondary">
+                    <p className="text-text-primary break-words">{chat.label}</p>
+                    <p className="text-text-secondary break-all text-xs">
                       {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
                       {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
                     </p>
                     <p role="status">{localize(historicalStatusKey(outcome.status))}</p>
                     {outcome.requestId && (
-                      <code className="break-all text-xs text-text-secondary">
+                      <code className="text-text-secondary break-all text-xs">
                         {outcome.requestId}
                       </code>
                     )}

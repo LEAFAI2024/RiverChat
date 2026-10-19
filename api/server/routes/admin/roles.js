@@ -21,6 +21,7 @@ const handlers = createAdminRolesHandlers({
   updateAccessPermissions: db.updateAccessPermissions,
   deleteRoleByName: db.deleteRoleByName,
   findUser: db.findUser,
+  findUserIdsByRole: db.findUserIdsByRole,
   updateUsersRoleByIds: db.updateUsersRoleByIds,
   listUsersByRole: db.listUsersByRole,
   countUsersByRole: db.countUsersByRole,
@@ -29,6 +30,8 @@ const handlers = createAdminRolesHandlers({
   deleteGrantsForPrincipal: db.deleteGrantsForPrincipal,
   prepareAuditLogIndexes: db.prepareAuditLogIndexes,
   recordAuditEntry: db.recordAuditEntry,
+  auditFailClosed: process.env.AUDIT_LOG_FAIL_CLOSED === 'true',
+  invalidatePromptGroupAccessContext: db.invalidatePromptGroupAccessContext,
 });
 
 router.use(requireJwtAuth, requireAdminAccess);

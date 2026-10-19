@@ -103,8 +103,6 @@ export const COMPANY_LINE_SCHEMA_BOOTSTRAP = [
         ) NOT VALID;
     END IF;
   END $$`,
-  `ALTER TABLE leaf_whatsapp_company.identity_generations
-    VALIDATE CONSTRAINT company_line_identity_confirmation_required`,
   `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.identity_generation_events (
     tenant_id text NOT NULL,
     line_id uuid NOT NULL,
@@ -324,6 +322,8 @@ export const COMPANY_LINE_SCHEMA_BOOTSTRAP = [
     chat_id text COLLATE "C" NOT NULL,
     contact_id text COLLATE "C" NOT NULL CHECK (length(btrim(contact_id)) > 0),
     observed_name text CHECK (observed_name IS NULL OR length(btrim(observed_name)) > 0),
+    observed_name_at timestamptz,
+    observed_name_message_id text COLLATE "C",
     first_seen_at timestamptz NOT NULL,
     last_seen_at timestamptz NOT NULL,
     last_source_message_id text COLLATE "C" NOT NULL,
@@ -332,6 +332,10 @@ export const COMPANY_LINE_SCHEMA_BOOTSTRAP = [
       REFERENCES leaf_whatsapp_company.chats
         (tenant_id, line_id, identity_generation, chat_id) ON DELETE RESTRICT
   )`,
+  `ALTER TABLE leaf_whatsapp_company.contacts
+    ADD COLUMN IF NOT EXISTS observed_name_at timestamptz`,
+  `ALTER TABLE leaf_whatsapp_company.contacts
+    ADD COLUMN IF NOT EXISTS observed_name_message_id text COLLATE "C"`,
   `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.chat_preferences (
     tenant_id text NOT NULL,
     line_id uuid NOT NULL,

@@ -1,18 +1,18 @@
 import { useState } from 'react';
 import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { request } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { WhatsAppChatReference, WorkReference } from './work';
-import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
-import useHasAccess from '~/hooks/Roles/useHasAccess';
 import {
   useWhatsAppConnection,
   useWhatsAppFeatures,
 } from '~/data-provider/Leaf/whatsappConnection';
 import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
-import translation from '~/locales/en/translation.json';
+import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import ReplySheet, { parseStoredApproval } from './ReplySheet';
+import translation from '~/locales/en/translation.json';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 
 jest.unmock('react-i18next');
 jest.mock('~/components/Leaf/FeatureAccess', () => ({ useFeatureAccess: jest.fn() }));
@@ -270,7 +270,11 @@ test('restores approval and request ID from the server after browser storage is 
 
 test('a stored selection cannot create a new approval without an existing server record', async () => {
   renderSheet([first], 'answer-1', 'owner-1', true);
-  await waitFor(() => expect(screen.getByText('WHATSAPP_APPROVAL_NOT_FOUND')).toBeInTheDocument());
+  await waitFor(() =>
+    expect(screen.getByText(translation.com_ui_whatsapp_error)).toBeInTheDocument(),
+  );
+  expect(screen.queryByText('WHATSAPP_APPROVAL_CHECK_FAILED')).not.toBeInTheDocument();
+  expect(screen.queryByText('WHATSAPP_APPROVAL_NOT_FOUND')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Agree and send' })).toBeDisabled();
   expect(request.post).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
@@ -279,7 +283,11 @@ test('a stored selection cannot create a new approval without an existing server
 test('blocks approval when the server approval lookup fails', async () => {
   jest.spyOn(request, 'get').mockRejectedValueOnce(new Error('APPROVAL_LOOKUP_DOWN'));
   renderSheet([first]);
-  await waitFor(() => expect(screen.getByText('APPROVAL_LOOKUP_DOWN')).toBeInTheDocument());
+  await waitFor(() =>
+    expect(screen.getByText(translation.com_ui_whatsapp_error)).toBeInTheDocument(),
+  );
+  expect(screen.queryByText('WHATSAPP_APPROVAL_CHECK_FAILED')).not.toBeInTheDocument();
+  expect(screen.queryByText('APPROVAL_LOOKUP_DOWN')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Agree and send' })).toBeDisabled();
   expect(send).not.toHaveBeenCalled();
 });
@@ -300,7 +308,8 @@ test('does not send when server approval changes the selected recipient', async 
   fireEvent.click(button);
   await waitFor(() => expect(button).toBeDisabled());
   expect(send).not.toHaveBeenCalled();
-  expect(screen.getByText('WHATSAPP_APPROVAL_RESPONSE_INVALID')).toBeInTheDocument();
+  expect(screen.getByText(translation.com_ui_whatsapp_error)).toBeInTheDocument();
+  expect(screen.queryByText('WHATSAPP_APPROVAL_REGISTER_FAILED')).not.toBeInTheDocument();
 });
 
 test('blocks a reply sheet when selected work references cross Group boundaries', async () => {
@@ -351,7 +360,8 @@ test('does not send when the server approval changes selected work', async () =>
   fireEvent.click(button);
   await waitFor(() => expect(button).toBeDisabled());
   expect(send).not.toHaveBeenCalled();
-  expect(screen.getByText('WHATSAPP_APPROVAL_RESPONSE_INVALID')).toBeInTheDocument();
+  expect(screen.getByText(translation.com_ui_whatsapp_error)).toBeInTheDocument();
+  expect(screen.queryByText('WHATSAPP_APPROVAL_REGISTER_FAILED')).not.toBeInTheDocument();
 });
 
 test('a closed in-flight sheet can check its stored request without resending', async () => {

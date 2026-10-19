@@ -8,33 +8,27 @@ import {
   createContext,
 } from 'react';
 import { debounce } from 'lodash';
+import { getDefaultStore } from 'jotai';
+import { useNavigate } from 'react-router-dom';
 import { Button, Spinner } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilState, useSetRecoilState } from 'recoil';
-import { useNavigate } from 'react-router-dom';
 import {
   apiBaseUrl,
+  ErrorTypes,
   SystemRoles,
   setTokenHeader,
   isSystemRoleName,
   buildLoginRedirectUrl,
   isTransientAuthError,
   QueryKeys,
+  clearTwoFactorSetupToken,
+  persistTwoFactorSetupToken,
+  TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE,
 } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import {
-  useGetRole,
-  useGetUserQuery,
-  useLoginUserMutation,
-  useLogoutUserMutation,
-  useRefreshTokenMutation,
-} from '~/data-provider';
-import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
-import { isSafeRedirect, getPostLoginRedirect } from '~/utils';
-import useTimeout from './useTimeout';
-import useLocalize from './useLocalize';
-import store from '~/store';
+import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
 import {
   canRefreshAuthContext,
   captureAuthAttempt,
@@ -47,9 +41,36 @@ import {
   canInitializeLeafSession,
   beginAuthAttempt,
 } from '~/data-provider/Leaf/session';
+import {
+  clearTTSCache,
+  isSafeRedirect,
+  setTTSCacheOwner,
+  getPostLoginRedirect,
+  clearPostLoginRedirect,
+  persistRedirectToSession,
+  clearComposerDraftStorage,
+  clearRetainedFileDeletions,
+  openFileDeletionRetention,
+  isRequiredTwoFactorSetupRoute,
+} from '~/utils';
+import {
+  useGetRole,
+  useGetUserQuery,
+  endPullRequestSession,
+  useLoginUserMutation,
+  setPullRequestSessionOwner,
+  useLogoutUserMutation,
+  useRefreshTokenMutation,
+} from '~/data-provider';
+import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
+import { TAuthConfig, TUserContext, TAuthContext, TResError } from '~/common';
+import { resetFacetsAtom } from '~/components/Conversations/facets';
 import { restoreLeafStartup } from '~/data-provider/Leaf/startup';
 import { leafContextKey } from '~/data-provider/Leaf/hooks';
-import type { LeafSessionLifetime } from '~/data-provider/Leaf/session';
+import { favoritesAtom } from '~/store/favorites';
+import useLocalize from './useLocalize';
+import useTimeout from './useTimeout';
+import store from '~/store';
 
 type AuthContextValue = TAuthContext & {
   recoveryFailed: boolean;
@@ -76,6 +97,34 @@ function isLoginRoute(): boolean {
   return path === '/login' || path.startsWith('/login/');
 }
 
+/** Client state belonging to the session that is ending. Drafts go out with the retained
+ * deletions rather than being left to the next sign-in: a social sign-in returns through the
+ * silent refresh and never passes the login mutation that clears them, and the browser tab keeps
+ * its identity across an in-app account switch, so the account on the way out is the only place
+ * that reliably sees the transition. Both are cleared together so neither can be added to an exit
+ * path the other was wired into. */
+const endSessionClientState = (): void => {
+  getDefaultStore().set(resetChatFilterSessionAtom);
+  getDefaultStore().set(resetFacetsAtom);
+  getDefaultStore().set(favoritesAtom, []);
+  clearRetainedFileDeletions();
+  clearComposerDraftStorage();
+  endPullRequestSession();
+  void clearTTSCache();
+};
+/** `document.prerendering` is not yet part of TypeScript's DOM types. */
+const isPrerendering = (): boolean =>
+  (document as Document & { prerendering?: boolean }).prerendering === true;
+/**
+ * Only recognized codes override the HTTP status used by the login error translation.
+ */
+const getLoginErrorText = (error: TResError): string | undefined => {
+  const code = error?.response?.data?.code;
+  return code === ErrorTypes.AUTH_CROSS_ORIGIN || code === TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE
+    ? code
+    : error?.message;
+};
+
 const AuthContextProvider = ({
   authConfig,
   children,
@@ -84,15 +133,19 @@ const AuthContextProvider = ({
   children: ReactNode;
 }) => {
   const isExternalRedirectRef = useRef(false);
+  const handledUserErrorRef = useRef<unknown>(undefined);
   const localize = useLocalize();
   const [recoveryFailed, setRecoveryFailed] = useState(false);
   const recoveryPaused = useRef(false);
   const queryClient = useQueryClient();
+  const prerenderRefreshDeferredRef = useRef(false);
   const [user, setUser] = useRecoilState(store.user);
+  const sessionOwnerRef = useRef<string | undefined>(user?.id);
   const logoutRedirectRef = useRef<string | undefined>(undefined);
   const [token, setToken] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isAuthReady, setIsAuthReady] = useState<boolean>(authConfig?.test === true);
   const setQueriesEnabled = useSetRecoilState<boolean>(store.queriesEnabled);
 
   const userRoleName = user?.role ?? '';
@@ -140,12 +193,45 @@ const AuthContextProvider = ({
           )
             return;
           const { token, isAuthenticated, user, redirect } = userContext;
+          const nextSessionOwner = isAuthenticated ? user?.id : undefined;
+          const sessionChanged = sessionOwnerRef.current !== nextSessionOwner;
+          if (sessionChanged) {
+            handledUserErrorRef.current = undefined;
+            /** Query keys and persisted favorites are shared across accounts; retire them before
+             * the new authorization header can be used by any follow-up request. Keep only the
+             * exact user query that established this identity; nested user caches still retire. */
+            queryClient.removeQueries({
+              predicate: (query) =>
+                !(
+                  isAuthenticated &&
+                  user != null &&
+                  query.queryKey.length === 1 &&
+                  query.queryKey[0] === QueryKeys.user
+                ),
+            });
+            const cachedUser = queryClient.getQueryData<t.TUser>([QueryKeys.user]);
+            if (isAuthenticated && user != null && cachedUser && cachedUser.id !== user.id) {
+              queryClient.setQueryData([QueryKeys.user], user);
+            }
+            endSessionClientState();
+            sessionOwnerRef.current = nextSessionOwner;
+          }
           setUser(user);
           setToken(token);
           setTokenHeader(token);
           setIsAuthenticated(isAuthenticated);
+          setIsAuthReady(true);
           if (isAuthenticated) {
             setQueriesEnabled(true);
+            /** A different account signing in without a logout must not inherit cached audio. */
+            setTTSCacheOwner(user?.id);
+            setPullRequestSessionOwner(user?.id);
+            /** A full-auth response supersedes any setup credential staged in this tab. */
+            clearTwoFactorSetupToken();
+            /** Reopen per-session cleanup retention only after the new identity is established. */
+            openFileDeletionRetention();
+          } else if (!sessionChanged) {
+            endSessionClientState();
           }
 
           // Refresh publishes credentials, not route ownership; a newer navigation wins.
@@ -172,7 +258,7 @@ const AuthContextProvider = ({
         },
         50,
       ),
-    [navigate, setUser, setQueriesEnabled],
+    [navigate, queryClient, setUser, setQueriesEnabled],
   );
   const setUserContext = useCallback(
     (
@@ -223,9 +309,24 @@ const AuthContextProvider = ({
     scheduleErrorRef.current(error);
   }, []);
 
-  const loginUser = useLoginUserMutation({
+  const { mutate: loginMutate, isLoading: loginIsLoading } = useLoginUserMutation({
     onSuccess: (data: t.TLoginResponse) => {
-      const { user, token, twoFAPending, tempToken } = data;
+      const { user, token, twoFAPending, twoFASetupRequired, tempToken } = data;
+      /**
+       * A sign-in supersedes whatever enrollment the tab was holding. An abandoned setup token
+       * outlives the screen that staged it, so leaving it here would let the next visitor to the
+       * setup route finish the previous user's enrollment and take the tab as them.
+       */
+      clearTwoFactorSetupToken();
+      if (twoFASetupRequired) {
+        const redirectTo = new URLSearchParams(window.location.search).get('redirect_to');
+        if (redirectTo) {
+          persistRedirectToSession(redirectTo);
+        }
+        persistTwoFactorSetupToken(tempToken ?? '');
+        navigate('/login/2fa/setup', { replace: true });
+        return;
+      }
       if (twoFAPending) {
         navigate(`/login/2fa?tempToken=${tempToken}`, { replace: true });
         return;
@@ -233,14 +334,17 @@ const AuthContextProvider = ({
       setError(undefined);
       recoveryPaused.current = false;
       setRecoveryFailed(false);
-      setUserContext({ token, isAuthenticated: true, user, redirect: '/c/new' });
+      const redirect =
+        getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
+      setUserContext({ token, isAuthenticated: true, user, redirect });
     },
     onError: (error: TResError | unknown) => {
+      clearTwoFactorSetupToken();
       const resError = error as TResError;
       const errorCode = resError.response?.data?.error_code;
-      doSetError(typeof errorCode === 'string' ? errorCode : resError.message);
+      doSetError(typeof errorCode === 'string' ? errorCode : getLoginErrorText(resError));
       // Preserve a valid redirect_to across login failures so the deep link survives retries.
-      // Cannot use buildLoginRedirectUrl() here — it reads the current pathname (already /login)
+      // Cannot use buildLoginRedirectUrl() here: it reads the current pathname (already /login)
       // and would return plain /login, dropping the redirect_to destination.
       const redirectTo = new URLSearchParams(window.location.search).get('redirect_to');
       const loginPath =
@@ -250,18 +354,20 @@ const AuthContextProvider = ({
       navigate(loginPath, { replace: true });
     },
   });
-  const logoutUser = useLogoutUserMutation({
+  const { mutate: logoutMutate } = useLogoutUserMutation({
     onSuccess: (data) => {
       if (data.redirect) {
-        /** data.redirect is the IdP's end_session_endpoint URL — an absolute URL generated
+        /** data.redirect is the IdP's end_session_endpoint URL: an absolute URL generated
          * server-side from trusted IdP metadata (not user input), so isSafeRedirect is bypassed.
          * setUserContext is debounced (50ms) and won't fire before page unload, so clear the
-         * axios Authorization header synchronously to prevent in-flight requests. */
+         * axios Authorization header and deletion state synchronously to prevent in-flight requests. */
         isExternalRedirectRef.current = true;
         setTokenHeader(undefined);
+        endSessionClientState();
         window.location.replace(data.redirect);
         return;
       }
+      endSessionClientState();
       setUserContext({
         token: undefined,
         isAuthenticated: false,
@@ -270,6 +376,7 @@ const AuthContextProvider = ({
       });
     },
     onError: (error) => {
+      endSessionClientState();
       doSetError((error as Error).message);
       setUserContext({
         token: undefined,
@@ -286,22 +393,58 @@ const AuthContextProvider = ({
 
   const logout = useCallback(
     (redirect?: string) => {
+      clearPostLoginRedirect();
+      clearTwoFactorSetupToken();
       if (redirect) {
         logoutRedirectRef.current = redirect;
       }
-      logoutUser.mutate(undefined);
+      logoutMutate(undefined);
     },
-    [logoutUser],
+    [logoutMutate],
   );
+
+  const completeAuthentication = useCallback(
+    (authenticatedToken: string, authenticatedUser: t.TUser) => {
+      const redirect =
+        getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
+      /** The enrollment credential has done its job; do not leave it live in the tab. */
+      clearTwoFactorSetupToken();
+      setUser(authenticatedUser);
+      setToken(authenticatedToken);
+      setTokenHeader(authenticatedToken);
+      setIsAuthenticated(true);
+      setIsAuthReady(true);
+      setQueriesEnabled(true);
+      openFileDeletionRetention();
+      setTTSCacheOwner(authenticatedUser.id);
+      setPullRequestSessionOwner(authenticatedUser.id);
+      navigate(redirect, { replace: true });
+    },
+    [navigate, setQueriesEnabled, setUser],
+  );
+
+  /**
+   * The enrollment hand-off normally replaces the document, which discards the session it is
+   * redirecting away from. Where session storage is blocked it has to keep the document instead,
+   * so this provider stays mounted and that session survives: the user query stays enabled and
+   * navigates to the login page the moment it fails, taking the user off the very screen the
+   * server is demanding they complete. Land on the state a replaced document would have left, and
+   * leave the setup token alone, since the in-memory mirror is then its only copy.
+   */
+  const clearAuthenticationForRedirect = useCallback(() => {
+    endSessionClientState();
+    setUser(undefined);
+    setToken(undefined);
+    setIsAuthenticated(false);
+  }, [setUser]);
 
   const userQuery = useGetUserQuery({ enabled: !!(token ?? '') });
 
-  const login = useCallback((data: t.TLoginUser) => loginUser.mutate(data), [loginUser]);
+  const login = useCallback((data: t.TLoginUser) => loginMutate(data), [loginMutate]);
 
   const silentRefresh = useCallback((recoverRole = false) => {
     if (recoveryPaused.current) return;
     if (authConfig?.test === true) {
-      console.log('Test mode. Skipping silent refresh.');
       return;
     }
     if (isExternalRedirectRef.current || !canRefreshAuthContext()) {
@@ -311,6 +454,15 @@ const AuthContextProvider = ({
     const initialization = captureLeafInitialization();
     if (recoverRole) void queryClient.cancelQueries([QueryKeys.user], { exact: true });
     setRecoveryFailed(false);
+    /** A prerendered page can be discarded without ever being shown. Refreshing from it rotates
+     * the session for a page the user never sees, and the browser aborts the request mid-flight. */
+    if (isPrerendering()) {
+      if (!prerenderRefreshDeferredRef.current) {
+        prerenderRefreshDeferredRef.current = true;
+        document.addEventListener('prerenderingchange', () => silentRefresh(), { once: true });
+      }
+      return;
+    }
     refreshToken.mutate(undefined, {
       onSuccess: async (data: t.TRefreshTokenResponse | undefined) => {
         if (
@@ -320,7 +472,28 @@ const AuthContextProvider = ({
         ) {
           return;
         }
-        const { user, token = '' } = data ?? {};
+        const { user, token = '', twoFASetupRequired, tempToken } = data ?? {};
+        if (twoFASetupRequired && tempToken) {
+          persistTwoFactorSetupToken(tempToken);
+          /**
+           * Already on the setup route, reached by an enforcement redirect that parked the
+           * destination in the query. Replacing the route again would drop that query, and the
+           * route itself is not a safe redirect to bank, so enrollment would end at `/c/new`.
+           */
+          if (isRequiredTwoFactorSetupRoute()) {
+            return;
+          }
+          const baseUrl = apiBaseUrl();
+          const rawPath = window.location.pathname;
+          const strippedPath =
+            baseUrl && (rawPath === baseUrl || rawPath.startsWith(baseUrl + '/'))
+              ? rawPath.slice(baseUrl.length) || '/'
+              : rawPath;
+          const currentUrl = `${strippedPath}${window.location.search}${window.location.hash}`;
+          persistRedirectToSession(currentUrl);
+          navigate('/login/2fa/setup', { replace: true });
+          return;
+        }
         if (token) {
           const leafNeedsStartup =
             user?.provider === 'leaf' && getLeafSessionState() === 'uninitialized';
@@ -333,8 +506,9 @@ const AuthContextProvider = ({
             return;
           }
           if (recoverRole && user) queryClient.setQueryData([QueryKeys.user], user);
+          const redirect = isLoginRoute() ? '/c/new' : undefined;
           setUserContext(
-            { user, token, isAuthenticated: true },
+            { user, token, isAuthenticated: true, redirect },
             attempt,
             window.location.href,
             leafNeedsStartup,
@@ -355,10 +529,17 @@ const AuthContextProvider = ({
           return;
         }
         console.log('Token is not present. User is not authenticated.');
+        endSessionClientState();
+        setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
         }
-        navigate(buildLoginRedirectUrl());
+        if (isRequiredTwoFactorSetupRoute()) {
+          return;
+        }
+        if (authConfig?.optional !== true) {
+          navigate(buildLoginRedirectUrl());
+        }
       },
       onError: (error) => {
         if (
@@ -370,6 +551,7 @@ const AuthContextProvider = ({
         }
         console.log('refreshToken mutation error:', error);
         if (authConfig?.test === true) {
+          setIsAuthReady(true);
           return;
         }
         if (isTransientAuthError(error)) {
@@ -378,7 +560,23 @@ const AuthContextProvider = ({
           setRecoveryFailed(true);
           return;
         }
-        navigate(buildLoginRedirectUrl());
+        beginAuthAttempt('logout');
+        recoveryPaused.current = true;
+        publishUserContext.cancel();
+        endSessionClientState();
+        setTokenHeader(undefined);
+        setToken(undefined);
+        setIsAuthenticated(false);
+        setUser(undefined);
+        setQueriesEnabled(false);
+        queryClient.removeQueries();
+        setIsAuthReady(true);
+        if (isRequiredTwoFactorSetupRoute()) {
+          return;
+        }
+        if (authConfig?.optional !== true) {
+          navigate(buildLoginRedirectUrl());
+        }
       },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- deps are stable at mount; adding refreshToken causes infinite re-fire
@@ -403,10 +601,15 @@ const AuthContextProvider = ({
       return;
     }
     if (userQuery.isError && token && !isTransientAuthError(userQuery.error)) {
+      if (handledUserErrorRef.current === userQuery.error) {
+        return;
+      }
+      handledUserErrorRef.current = userQuery.error;
       const destination = buildLoginRedirectUrl();
       beginAuthAttempt('logout');
       recoveryPaused.current = true;
       publishUserContext.cancel();
+      endSessionClientState();
       setTokenHeader(undefined);
       setToken(undefined);
       setIsAuthenticated(false);
@@ -418,9 +621,21 @@ const AuthContextProvider = ({
       return;
     }
     if (userQuery.data && token && !userQuery.isError) {
+      handledUserErrorRef.current = undefined;
       setUser(userQuery.data);
-    } else if (userQuery.isError && token) {
+    } else if (userQuery.isError && token && isTransientAuthError(userQuery.error)) {
       doSetError((userQuery.error as Error).message);
+    } else if (userQuery.isError) {
+      if (handledUserErrorRef.current === userQuery.error) {
+        return;
+      }
+      handledUserErrorRef.current = userQuery.error;
+      endSessionClientState();
+      doSetError((userQuery.error as Error).message);
+      setIsAuthReady(true);
+      if (authConfig?.optional !== true) {
+        navigate(buildLoginRedirectUrl(), { replace: true });
+      }
     }
     if (error != null && error && isAuthenticated) {
       doSetError(undefined);
@@ -428,6 +643,9 @@ const AuthContextProvider = ({
     if (token == null || !token || !isAuthenticated) {
       silentRefresh();
     }
+    /** `doSetError` is `useTimeout`'s inner closure, rebuilt every render, and this effect calls
+     * `silentRefresh`: depending on it would re-fire the refresh mutation on every render. */
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     token,
     isAuthenticated,
@@ -465,14 +683,30 @@ const AuthContextProvider = ({
     };
   }, [setUserContext, user]);
 
+  useEffect(() => {
+    const handleAuthRedirect = (event: CustomEvent<{ inDocument?: boolean }>) => {
+      if (event.detail?.inDocument !== true) {
+        return;
+      }
+      clearAuthenticationForRedirect();
+    };
+
+    window.addEventListener('authRedirectStarted', handleAuthRedirect as EventListener);
+
+    return () => {
+      window.removeEventListener('authRedirectStarted', handleAuthRedirect as EventListener);
+    };
+  }, [clearAuthenticationForRedirect]);
+
   const memoedValue = useMemo(
     () => ({
       user,
       token,
       error,
-      isLoginPending: loginUser.isLoading,
+      isLoginPending: loginIsLoading,
       login,
       logout,
+      completeAuthentication,
       setError,
       roles: {
         [SystemRoles.USER]: userRole,
@@ -484,14 +718,16 @@ const AuthContextProvider = ({
       retryRecovery,
       roleLoadFailed,
       retryRoles,
+      isAuthReady,
     }),
 
     [
       user,
       error,
       isAuthenticated,
+      isAuthReady,
       token,
-      loginUser.isLoading,
+      loginIsLoading,
       userRole,
       adminRole,
       isCustomRole,
@@ -503,6 +739,7 @@ const AuthContextProvider = ({
       retryRecovery,
       roleLoadFailed,
       retryRoles,
+      completeAuthentication,
     ],
   );
 
@@ -513,8 +750,8 @@ const AuthContextProvider = ({
         role="alert"
         className={
           isAuthenticated
-            ? 'fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-md border border-border-medium bg-surface-primary p-3 text-text-primary shadow-lg'
-            : 'p-4 text-text-primary'
+            ? 'border-border-medium bg-surface-primary text-text-primary fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-md border p-3 shadow-lg'
+            : 'text-text-primary p-4'
         }
       >
         <p>{localize('com_ui_leaf_context_failed')}</p>
@@ -555,7 +792,7 @@ function AuthPending() {
   const localize = useLocalize();
   return (
     <div
-      className="flex min-h-screen flex-col items-center justify-center gap-3 p-4 text-text-primary"
+      className="text-text-primary flex min-h-screen flex-col items-center justify-center gap-3 p-4"
       role={recoveryFailed ? 'alert' : 'status'}
       aria-live="polite"
     >

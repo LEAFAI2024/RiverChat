@@ -1,6 +1,6 @@
+import { QueryKeys } from 'librechat-data-provider';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
 import type {
   LeafWorkAttemptsResponse,
   LeafRoom,
@@ -11,8 +11,7 @@ import type {
   LeafWorkTasksResponse,
   LeafTaskConversationsResponse,
 } from 'librechat-data-provider';
-import { QueryKeys } from 'librechat-data-provider';
-import { leafWorkAttempts as leafWorkAttemptsEndpoint } from '../../../../packages/data-provider/src/api-endpoints';
+import type { ReactNode } from 'react';
 import {
   useLeafRelatedWork,
   useCaptureLeafWork,
@@ -24,6 +23,7 @@ import {
   useLeafWorkTasks,
   useLeafWorkAttempts,
 } from './work';
+import { leafWorkAttempts as leafWorkAttemptsEndpoint } from '../../../../packages/data-provider/src/api-endpoints';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 
 const mockList = jest.fn();
@@ -612,7 +612,7 @@ test('linked Task chats fail closed on identity or payload mismatches', async ()
   expect(second.result.current.error?.message).toBe('LEAF_WORK_TASK_CONVERSATION_SCOPE_MISMATCH');
 });
 
-test('capture refresh sends only the exact Task and refreshes its Task, Group list, and saved chat queries', async () => {
+test('capture refresh sends only the exact Task and refreshes linked Task, Work Order, and saved chat queries', async () => {
   mockCapture.mockResolvedValue(captureResponse);
   const { client, wrapper } = setup();
   const invalidate = jest.spyOn(client, 'invalidateQueries').mockResolvedValue();
@@ -627,6 +627,8 @@ test('capture refresh sends only the exact Task and refreshes its Task, Group li
   expect(mockCapture).toHaveBeenCalledWith({ groupId: '764', taskIds: [2061] });
   expect(invalidate).toHaveBeenCalledWith([QueryKeys.leafWorkTask, 'A', '764', 2061]);
   expect(invalidate).toHaveBeenCalledWith([QueryKeys.leafWorkTasks, 'A', '764']);
+  expect(invalidate).toHaveBeenCalledWith([QueryKeys.leafWorkOrder, 'A', '764']);
+  expect(invalidate).toHaveBeenCalledWith([QueryKeys.leafWorkOrderReferences, 'A', '764']);
   expect(invalidate).toHaveBeenCalledWith([QueryKeys.leafRelatedWork, 'A', 'chat-1']);
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
 });
@@ -641,7 +643,9 @@ test('capture refresh without a saved chat does not invalidate Related work', as
     await result.current.mutateAsync();
   });
 
-  expect(invalidate).toHaveBeenCalledTimes(2);
+  expect(invalidate).toHaveBeenCalledTimes(4);
+  expect(invalidate).toHaveBeenCalledWith([QueryKeys.leafWorkOrder, 'A', '764']);
+  expect(invalidate).toHaveBeenCalledWith([QueryKeys.leafWorkOrderReferences, 'A', '764']);
   expect(invalidate).not.toHaveBeenCalledWith([QueryKeys.leafRelatedWork, 'A']);
 });
 

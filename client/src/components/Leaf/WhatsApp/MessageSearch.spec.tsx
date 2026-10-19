@@ -1,9 +1,9 @@
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import MessageSearch from './MessageSearch';
@@ -174,6 +174,24 @@ test('genuine source error remains an error and closing performs no search', asy
   expect(screen.queryByText('No matching messages.')).not.toBeInTheDocument();
   act(() => lockActiveLeafSession());
   expect(screen.queryByRole('searchbox')).not.toBeInTheDocument();
+});
+
+test('invalid dates replace a previous source error and disable its stale retry action', async () => {
+  const get = jest.spyOn(axios, 'get').mockRejectedValue(new Error('WHATSAPP_SOURCE_UNAVAILABLE'));
+  mount();
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('WHATSAPP_SOURCE_UNAVAILABLE')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+
+  fireEvent.change(screen.getByLabelText('After'), { target: { value: '2026-10-08T00:00' } });
+  fireEvent.change(screen.getByLabelText('Before'), { target: { value: '2026-10-06T00:00' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Choose valid dates');
+  expect(screen.getByRole('alert')).not.toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('WHATSAPP_SOURCE_UNAVAILABLE')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(get).toHaveBeenCalledTimes(1);
 });
 
 test('sender and local date boundaries apply together only after explicit Search', async () => {

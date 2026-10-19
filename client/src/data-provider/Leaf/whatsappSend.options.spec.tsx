@@ -1,10 +1,10 @@
 import { createHash, webcrypto } from 'node:crypto';
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { WhatsAppSendRequest } from '../../../../packages/data-provider/src/whatsappSend';
-import { beginLeafSession, captureLeafSession, lockActiveLeafSession } from './session';
-import { openWhatsAppHttp } from './whatsappUpload.fixture';
-import { useWhatsAppForwardPreview, useWhatsAppSend } from './whatsappSend';
 import type { WhatsAppSendDecision } from './whatsappSend';
+import { beginLeafSession, captureLeafSession, lockActiveLeafSession } from './session';
+import { useWhatsAppForwardPreview, useWhatsAppSend } from './whatsappSend';
+import { openWhatsAppHttp } from './whatsappUpload.fixture';
 import { useWhatsAppUpload } from './whatsappUpload';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -28,7 +28,18 @@ const forwardMessage = {
   text: 'Authoritative forward version A',
 };
 let forwardFingerprint = 'a'.repeat(64);
+
+function storedSendLedgerRequestIds() {
+  const keyPrefix = `leaf:whatsapp:send-ledger:v1:${[owner.userId, owner.accountId, owner.chatId]
+    .map(encodeURIComponent)
+    .join(':')}:request:`;
+  return Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
+    .filter((key): key is string => key?.startsWith(keyPrefix) ?? false)
+    .map((key) => key.slice(keyPrefix.length));
+}
+
 beforeEach(() => {
+  localStorage.clear();
   beginLeafSession(owner.userId);
   inputs.length = 0;
   rejectCode = undefined;
@@ -41,6 +52,7 @@ afterEach(async () => {
   cleanup();
   lockActiveLeafSession();
   await fixture?.close();
+  localStorage.clear();
 });
 async function mount(cached?: WhatsAppSendRequest) {
   fixture = await openWhatsAppHttp((call, response) => {
@@ -378,7 +390,11 @@ test('predispatch rejection of a new draft cannot reopen an older uncertain body
   rejectCode = 'WHATSAPP_REPLY_NOT_FOUND';
   act(() => hook.result.current.sendNew('new quote draft', { replyTo: { messageId: 'missing' } }));
   await waitFor(() => expect(inputs).toHaveLength(2));
-  await waitFor(() => expect(hook.result.current.unresolved).toBe(false));
+  await waitFor(() => expect(hook.result.current.unresolved).toBe(true));
+  expect(hook.result.current.unresolvedRequestId).toBe(inputs[0].clientRequestId);
+  const storedRequestIds = storedSendLedgerRequestIds();
+  expect(storedRequestIds).toContain(inputs[0].clientRequestId);
+  expect(storedRequestIds).not.toContain(inputs[1].clientRequestId);
   act(() => hook.result.current.send('older uncertain body', options));
   expect(inputs).toHaveLength(2);
   rejectCode = undefined;

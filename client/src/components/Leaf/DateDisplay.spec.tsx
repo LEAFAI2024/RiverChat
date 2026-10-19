@@ -45,6 +45,9 @@ jest.mock('react-router-dom', () => ({
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { id: 'synthetic-A', provider: 'leaf' } }),
 }));
+jest.mock('~/components/Leaf/FeatureAccess', () => ({
+  useFeatureAccess: () => true,
+}));
 jest.mock('~/data-provider/Leaf/composer-provider', () => ({ LeafComposerStatus: () => null }));
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
 jest.mock('~/hooks/useLocalize', () => {
@@ -79,15 +82,72 @@ jest.mock('~/data-provider/Leaf', () => ({
     upload: { mutateAsync: jest.fn() },
   }),
 }));
+jest.mock('@ariakit/react', () => {
+  const React: typeof import('react') = jest.requireActual('react');
+  return {
+    MenuButton: ({
+      children,
+      render,
+      onClick,
+      ...props
+    }: React.ComponentProps<'button'> & { render: React.ReactElement }) =>
+      React.cloneElement(render, {
+        ...props,
+        children,
+        onClick,
+        onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            event.currentTarget.click();
+          }
+        },
+      }),
+  };
+});
 jest.mock('@librechat/client', () => {
   const React: typeof import('react') = jest.requireActual('react');
-  const menu = jest.requireActual('@radix-ui/react-dropdown-menu');
   const dialog = jest.requireActual('@radix-ui/react-dialog');
   return {
-    DropdownMenu: menu.Root,
-    DropdownMenuTrigger: menu.Trigger,
-    DropdownMenuContent: menu.Content,
-    DropdownMenuItem: menu.Item,
+    DropdownPopup: ({
+      trigger,
+      items,
+      isOpen,
+      setIsOpen,
+    }: {
+      trigger: React.ReactElement;
+      items: Array<{
+        id: string;
+        label?: string;
+        show?: boolean;
+        disabled?: boolean;
+        onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+      }>;
+      isOpen: boolean;
+      setIsOpen: (open: boolean) => void;
+    }) => (
+      <>
+        {React.cloneElement(trigger, { onClick: () => setIsOpen(!isOpen) })}
+        {isOpen && (
+          <div role="menu">
+            {items
+              .filter((item) => item.show !== false)
+              .map((item) => (
+                <button
+                  key={item.id}
+                  role="menuitem"
+                  disabled={item.disabled}
+                  onClick={(event) => {
+                    item.onClick?.(event);
+                    setIsOpen(false);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+          </div>
+        )}
+      </>
+    ),
     Dialog: dialog.Root,
     DialogContent: dialog.Content,
     DialogTitle: dialog.Title,

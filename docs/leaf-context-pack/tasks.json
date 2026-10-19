@@ -1,6 +1,11 @@
 {
   "contract_revision": "2026-09-29.3",
+  "evidence_as_of": "2026-09-29",
   "state": "bounded_live_samples_verified_full_sync_not_connected",
+  "current_code_status_as_of_2026_10_17": {
+    "system_group_work_inventory": "implemented_separately_in_packages_api_leaf_work_not_verified_active_or_complete_for_any_group",
+    "this_role_context_pack_runtime_and_agent_injection": "not_connected"
+  },
   "business_rows": "7_verified_group764_tasks_16_returned_subtasks_2_requested_ids_not_found",
   "live_sample_evidence": "mcp-task-verification-20260929.md",
   "operating_model": "consume_pms_analyzed_tasks_do_not_reanalyze_all_sop",
@@ -155,7 +160,7 @@
     "unresolved_inclusion": "independent_of_creation_date",
     "date_window_gate": "requires_verified_scheduled_or_due_field",
     "incremental_mode": "requires_verified_source_update_cursor_otherwise_scoped_complete_rescan",
-    "canonical_store": "PostgreSQL_planned_not_created",
+    "canonical_store": "PostgreSQL_planned_for_this_role_context_pack_as_of_2026_09_29_not_created",
     "llm_ranking": "advice_only_separate_from_source_priority",
     "snapshot_activation": "complete_validated_scope_then_atomic_activation",
     "source_delete": "do_not_infer_from_filtered_or_incomplete_page_absence"

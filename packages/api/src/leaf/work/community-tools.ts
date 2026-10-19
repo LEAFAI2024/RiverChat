@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
 import { tool } from '@librechat/agents/langchain/tools';
 import { FoundationError } from '../foundation/types';
 
@@ -147,7 +147,15 @@ export function createLeafCommunityTools(invoke: CommunityToolPort) {
     tool(
       async (input) => {
         try {
-          return JSON.stringify({ success: true, data: await invoke(name, input) });
+          const data = await invoke(name, input);
+          const assistantData =
+            name === 'leaf_find_houses' &&
+            data !== null &&
+            typeof data === 'object' &&
+            !Array.isArray(data)
+              ? Object.fromEntries(Object.entries(data).filter(([key]) => key !== 'rawResultCount'))
+              : data;
+          return JSON.stringify({ success: true, data: assistantData });
         } catch (error) {
           return JSON.stringify({
             success: false,
@@ -261,11 +269,14 @@ export class LeafCommunityReadClient {
     )
       throw new FoundationError('INVALID_COMMUNITY_RESPONSE');
     let texts: string[] = envelope.result.content.map((item: { text: string }) => item.text);
+    let rawResultCount: number | undefined;
     for (const text of texts) assertSourceText(text);
     if (name === 'leaf_find_houses') {
       const owned = new Set(this.houses.get(input.groupId));
       const scopedRows: string[] = [];
-      for (const row of houseRows(texts)) {
+      const rawRows = houseRows(texts);
+      rawResultCount = rawRows.length;
+      for (const row of rawRows) {
         const match =
           /^ID: ([1-9]\d*) \| Unit: .* \| Address: .* \| Status: .* \| id_group: ([1-9]\d*)$/.exec(
             row,
@@ -307,6 +318,7 @@ export class LeafCommunityReadClient {
         ? { houseId: input.houseId }
         : {}),
       ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      ...(rawResultCount !== undefined ? { rawResultCount } : {}),
       content: texts,
     };
   }

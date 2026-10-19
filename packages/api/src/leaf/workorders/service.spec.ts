@@ -1,12 +1,8 @@
-import { LeafRemoteClient } from '../mcp/tools';
 import { z } from 'zod';
-import type { GroupState } from '../foundation/service';
-import type { AccessPayload } from '../foundation/permissions';
-import type { AuthContext, ScopeRequest } from '../foundation/types';
-import { FoundationError } from '../foundation/types';
-import { hasPermission } from '../foundation/permissions';
-import { authorizeWorkOrderSubmit } from './permissions';
 import { workOrderUsersResponseSchema } from 'librechat-data-provider';
+import type { AuthContext, ScopeRequest } from '../foundation/types';
+import type { AccessPayload } from '../foundation/permissions';
+import type { GroupState } from '../foundation/service';
 import {
   WorkOrderService,
   parseWorkOrderList,
@@ -16,6 +12,10 @@ import {
   parseWorkOrderUsers,
   parseWorkOrderAssignees,
 } from './service';
+import { hasPermission } from '../foundation/permissions';
+import { authorizeWorkOrderSubmit } from './permissions';
+import { FoundationError } from '../foundation/types';
+import { LeafRemoteClient } from '../mcp/tools';
 
 const owner: AuthContext = {
   tenantId: 'test',
@@ -170,12 +170,28 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
     expect(result.orders[0]).not.toHaveProperty('content');
     expect(result.orders[0]).not.toHaveProperty('categoryId');
     expect(result).toMatchObject({ total: 2, hasMore: false, nextCursor: null });
+    expect(result.sourceReadAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
     expect(requests).toEqual([
       {
         name: 'get_work_orders',
         arguments: { id_group: 764, limit: 5000, status: 'pending', priority: 'normal' },
       },
     ]);
+  });
+
+  test('preserves source entry, start, and due date-time fields in Work Order list records', () => {
+    const datedOrder = {
+      ...orderFixture,
+      entry_date: '2026-10-07 09:30:00',
+      date: '2026-10-08 10:15:00',
+      due_date: '2026-10-09 16:45:00',
+    };
+
+    expect(parseWorkOrderList([listPage([datedOrder])], '764').orders[0]).toMatchObject({
+      entryDate: datedOrder.entry_date,
+      date: datedOrder.date,
+      dueDate: datedOrder.due_date,
+    });
   });
 
   test('passes the exact source cursor to the next list request', async () => {
@@ -196,6 +212,14 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
         arguments: { id_group: 764, limit: 5000, cursor: 'opaque-source-cursor' },
       },
     ]);
+  });
+
+  test('rejects a continuation cursor that does not advance the current page', async () => {
+    const { service, requests } = harness([listPage([orderFixture], 2, 'same-cursor')]);
+    await expect(service.list(owner, '764', { cursor: 'same-cursor' })).rejects.toThrow(
+      'WORK_ORDER_SOURCE_INVALID',
+    );
+    expect(requests).toHaveLength(1);
   });
 
   test('preserves an explicit null cursor exactly as published', async () => {
@@ -304,6 +328,8 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
   test.each([
     { offset: '1' },
     { limit: '50' },
+    { cursor: '' },
+    { cursor: 'x'.repeat(4097) },
     { cursor: 1 },
     { cursor: true },
     { status: ['pending'] },
@@ -332,7 +358,7 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
     const { service, requests, refresh } = harness(['{"success":true,"id_work_order":1165}']);
     expect(await service.submit(owner, '764', { title: 'User entered title' })).toEqual({
       submitted: true,
-      sourceMessage: '{"success":true,"id_work_order":1165}',
+      sourceMessage: 'Work Order change was confirmed by the source.',
       workOrderId: 1165,
     });
     expect(refresh).toHaveBeenCalledWith(owner, 'high-risk', expect.any(String));
@@ -342,6 +368,16 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
     expect(
       hasPermission(sourceAccess(), { moduleCode: 'MODULE__PMS', capability: 'execute' }),
     ).toBe(false);
+  });
+
+  test('accepts the observedAt envelope for a successful write response', async () => {
+    const { service, requests } = harness(['{"success":true,"id_work_order":1165}']);
+    await expect(service.submit(owner, '764', { title: 'User entered title' })).resolves.toEqual({
+      submitted: true,
+      sourceMessage: 'Work Order change was confirmed by the source.',
+      workOrderId: 1165,
+    });
+    expect(requests).toHaveLength(1);
   });
 
   test.each([undefined, '1016'])(
@@ -472,16 +508,33 @@ describe('WorkOrders source parser and real remote client with external HTTP fix
     );
   });
 
-  test('preserves trusted explicit JSON success with nonessential metadata', async () => {
+  test('does not return source response content after explicit JSON success', async () => {
     const source =
-      '{"success":true,"message":"Fixture saved","id_work_order":1165,"metadata":{"revision":2}}';
+      '{"success":true,"message":"private source detail","id_work_order":1165,"metadata":{"revision":2}}';
     const { service, requests } = harness([source]);
-    expect(await service.submit(owner, '764', { title: 'Fixture' })).toEqual({
+    const result = await service.submit(owner, '764', { title: 'Fixture' });
+    expect(result).toEqual({
       submitted: true,
-      sourceMessage: source,
+      sourceMessage: 'Work Order change was confirmed by the source.',
       workOrderId: 1165,
     });
+    expect(JSON.stringify(result)).not.toContain('private source detail');
     expect(requests).toHaveLength(1);
+  });
+
+  test('does not expose an unverified source response in the mutation error', () => {
+    const source = '{"success":false,"message":"private source detail"}';
+
+    try {
+      parseWorkOrderMutation([source]);
+      throw new Error('Expected source response to remain unverified');
+    } catch (error) {
+      expect(error).toMatchObject({
+        code: 'WORK_ORDER_WRITE_OUTCOME_UNKNOWN',
+        sourceMessage: 'The source response could not be verified.',
+      });
+      expect(JSON.stringify(error)).not.toContain('private source detail');
+    }
   });
 
   test.each([

@@ -1,8 +1,7 @@
 import { z } from 'zod';
-import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Pool, PoolClient } from 'pg';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
   WhatsAppSendRequest,
   WhatsAppSendResult,
@@ -10,21 +9,23 @@ import type {
   WhatsAppForwardSource,
   WhatsAppForwardPreview,
 } from 'librechat-data-provider';
+import type { Pool } from 'pg';
 import type { WhatsAppSendProvider, WhatsAppSendAcknowledgement } from './sendProvider';
+import type { WhatsAppResolvedUpload, WhatsAppSendAuthorize } from './contracts';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
-import type { WhatsAppResolvedUpload, WhatsAppUploads } from './uploads';
 import type { WhatsAppForwardEvidence } from './forward';
+import type { WhatsAppUploads } from './uploads';
+import { whatsappApprovalInputSchema, whatsappSendInputSchema } from './sendProvider';
+import { validateWhatsAppForward, readWhatsAppForwardPreview } from './forward';
+import { verifyWhatsAppAssistantSource } from './approvalSource';
+import { whatsappVoiceNeedsConversion } from './uploads';
+import { FoundationError } from '../foundation/types';
+import { verifyWhatsAppVoiceArtifact } from './voice';
 import { canonicalWhatsAppSource } from './bindings';
 import { readWhatsAppGroupSource } from './groups';
-import { whatsappApprovalInputSchema, whatsappSendInputSchema } from './sendProvider';
-import { verifyWhatsAppAssistantSource } from './approvalSource';
-import { FoundationError } from '../foundation/types';
 import { WhatsAppStore } from './store';
-import { validateWhatsAppForward, readWhatsAppForwardPreview } from './forward';
-import { verifyWhatsAppVoiceArtifact } from './voice';
-import { whatsappVoiceNeedsConversion } from './uploads';
 
-export type WhatsAppSendAuthorize = (client: PoolClient) => Promise<void>;
+export type { WhatsAppSendAuthorize } from './contracts';
 
 /** Only thrown where control flow proves this request has not been accepted for dispatch. */
 export class WhatsAppSendNotDispatchedError extends FoundationError {

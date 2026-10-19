@@ -4,7 +4,6 @@ export function createAnswerForwarder(send: (text: string) => Promise<void>) {
   let closed = false;
   let tail: Promise<void> = Promise.resolve();
   let sending = false;
-  let deliveredChunks = 0;
   let submitted = '';
   const encoder = new TextEncoder();
   const append = (cumulative: string): Promise<void> => {
@@ -31,11 +30,9 @@ export function createAnswerForwarder(send: (text: string) => Promise<void>) {
           const flush = async () => {
             if (!chunk) return;
             if (closed) throw new Error('VOICE_ANSWER_CLOSED');
-            if (deliveredChunks >= 1024) throw new Error('VOICE_ANSWER_LIMIT');
             await send(chunk);
             if (closed) throw new Error('VOICE_ANSWER_CLOSED');
             forwarded += chunk;
-            deliveredChunks++;
             chunk = '';
             bytes = 0;
           };
@@ -62,6 +59,6 @@ export function createAnswerForwarder(send: (text: string) => Promise<void>) {
     closed = true;
   };
   const drain = () => tail;
-  const hasDelivered = () => deliveredChunks > 0;
+  const hasDelivered = () => forwarded.length > 0;
   return { append, close, drain, hasDelivered };
 }

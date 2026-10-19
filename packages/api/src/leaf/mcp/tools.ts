@@ -29,6 +29,92 @@ const groupId = z
   .refine((id) => Number.isSafeInteger(Number(id)));
 const argumentsSchema: z.ZodRecord<z.ZodString, z.ZodUnknown> = z.record(z.string(), z.unknown());
 const wikiFormLookupLimit = 500;
+const unavailableWikiTools = new Set([
+  'sop_list_errors',
+  'sop_get_error',
+  'sop_resolve_error',
+  'sop_smartio_crop_to_form',
+]);
+
+const hiddenAssistantArgumentPaths: Readonly<Record<string, readonly (readonly string[])[]>> = {
+  create_category: [['category', 'id_group']],
+  update_category: [['category', 'id_group']],
+  assign_work_order_assignees: [['by_id_user']],
+  create_facility_booking: [['id_user']],
+  create_work_order: [['ai_subtasks_id']],
+  sop_smartio_submit_form: [
+    ['user_id'],
+    ['user_email'],
+    ['email'],
+    ['sub_group_id'],
+    ['artifact_id'],
+  ],
+};
+
+interface MutableJsonSchema {
+  properties?: Record<string, MutableJsonSchema>;
+  required?: string[];
+  [key: string]: unknown;
+}
+
+function withoutAssistantFields(
+  remote: string,
+  inputSchema: unknown,
+): JsonSchemaType & Record<string, unknown> {
+  const schema = structuredClone(inputSchema) as MutableJsonSchema;
+  const paths = [
+    [remote.startsWith('sop_') ? 'group_id' : 'id_group'],
+    ...(hiddenAssistantArgumentPaths[remote] ?? []),
+  ];
+
+  for (const path of paths) {
+    let parent = schema;
+    for (const segment of path.slice(0, -1)) {
+      const child = parent.properties?.[segment];
+      if (!child) break;
+      parent = child;
+    }
+    const field = path[path.length - 1];
+    if (!field || !parent.properties || !(field in parent.properties)) continue;
+    delete parent.properties[field];
+    if (parent.required) {
+      parent.required = parent.required.filter((required) => required !== field);
+      if (parent.required.length === 0) delete parent.required;
+    }
+  }
+
+  return schema as JsonSchemaType & Record<string, unknown>;
+}
+
+function makeAssistantArgumentsStrict(remote: string, schema: z.ZodType): z.ZodType {
+  if (!(schema instanceof z.ZodObject)) return schema;
+
+  let strictSchema = schema.strict();
+  for (const path of hiddenAssistantArgumentPaths[remote] ?? []) {
+    if (path.length !== 2) continue;
+    const [parentName, fieldName] = path;
+    const wrappers: Array<'optional' | 'nullable'> = [];
+    let parent: z.ZodType = strictSchema.shape[parentName];
+    while (parent instanceof z.ZodOptional || parent instanceof z.ZodNullable) {
+      if (parent instanceof z.ZodOptional) {
+        wrappers.push('optional');
+        parent = parent.unwrap();
+      } else {
+        wrappers.push('nullable');
+        parent = parent.unwrap();
+      }
+    }
+    if (!(parent instanceof z.ZodObject)) continue;
+    const withoutServerField =
+      fieldName in parent.shape ? parent.omit({ [fieldName]: true }) : parent;
+    let nested: z.ZodType = withoutServerField.strict();
+    for (const wrapper of wrappers.reverse()) {
+      nested = wrapper === 'optional' ? nested.optional() : nested.nullable();
+    }
+    strictSchema = strictSchema.extend({ [parentName]: nested });
+  }
+  return strictSchema;
+}
 
 function sourceGroupId(value: unknown): string | undefined {
   if (typeof value === 'number') {
@@ -38,6 +124,34 @@ function sourceGroupId(value: unknown): string | undefined {
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return undefined;
   if (!Number.isSafeInteger(Number(value))) return undefined;
   return value;
+}
+
+function authenticatedPmsUserId(value: string): number {
+  if (!/^\d+$/.test(value)) throw new FoundationError('MCP_AUTHENTICATED_USER_INVALID');
+  const userId = Number(value);
+  if (!Number.isSafeInteger(userId) || userId <= 0)
+    throw new FoundationError('MCP_AUTHENTICATED_USER_INVALID');
+  return userId;
+}
+
+function rejectAssistantOwnedFields(remote: string, value: unknown): void {
+  const parsed = argumentsSchema.safeParse(value);
+  if (!parsed.success) return;
+  const args = parsed.data;
+  const hasField = (value: unknown, field: string): boolean =>
+    value != null &&
+    typeof value === 'object' &&
+    Object.prototype.hasOwnProperty.call(value, field);
+
+  if (
+    (remote === 'create_category' || remote === 'update_category') &&
+    hasField(args.category, 'id_group')
+  )
+    throw new FoundationError('GROUP_NOT_AUTHORIZED');
+  if (remote === 'update_facility_booking') {
+    if (hasField(args.booking, 'id_group')) throw new FoundationError('GROUP_NOT_AUTHORIZED');
+    if (hasField(args.booking, 'id_user')) throw new FoundationError('MCP_ACTOR_MISMATCH');
+  }
 }
 
 function sourceGroupScopeId(value: unknown): string | undefined {
@@ -140,16 +254,18 @@ export interface RemoteDefinition {
 }
 export const remoteDefinitions: RemoteDefinition[] = [
   ...pmsCatalog.filter((entry) => entry.name !== 'get_ai_tasks'),
-  ...wikiCatalog,
+  ...wikiCatalog.filter((entry) => !unavailableWikiTools.has(entry.name)),
 ].map((entry) => {
   const wiki = entry.name.startsWith('sop_');
   const wikiAction = wiki ? wikiToolActions[entry.name] : undefined;
-  const schema = convertJsonSchemaToZod(entry.inputSchema as unknown as JsonSchemaType);
+  const schema = convertJsonSchemaToZod(withoutAssistantFields(entry.name, entry.inputSchema));
   if (!schema) throw new FoundationError('MCP_SCHEMA_INVALID');
-  const argumentsValidator =
-    entry.name === 'get_work_orders' && schema instanceof z.ZodObject
-      ? schema.extend({ cursor: z.string().nullable().optional() })
-      : schema;
+  let argumentsValidator = makeAssistantArgumentsStrict(entry.name, schema);
+  if (entry.name === 'get_work_orders' && argumentsValidator instanceof z.ZodObject) {
+    argumentsValidator = argumentsValidator.extend({
+      cursor: z.string().min(1).max(4096).nullable().optional(),
+    });
+  }
   return {
     name: wiki ? `leaf_${entry.name}` : `leaf_pms_${entry.name}`,
     remote: entry.name,
@@ -204,10 +320,11 @@ export function createLeafRemoteTools(
               data: await invoke(definition.name, input),
             });
           } catch (error) {
+            const code = error instanceof FoundationError ? error.code : 'MCP_TOOL_FAILED';
             return JSON.stringify({
               success: false,
-              write_allowed: false,
-              code: error instanceof FoundationError ? error.code : 'MCP_TOOL_FAILED',
+              ...(code === 'MCP_WRITE_OUTCOME_UNKNOWN' ? { write_outcome: 'unknown' } : {}),
+              code,
             });
           }
         },
@@ -470,11 +587,22 @@ export class LeafRemoteClient {
   async call(name: string, input: RemoteInput, owner: AuthContext): Promise<unknown> {
     const definition = remoteDefinitions.find((item) => item.name === name);
     if (!definition) throw new FoundationError('MCP_TOOL_NOT_ALLOWED');
-    const parsed = definition.schema.parse(input) as RemoteInput;
+    rejectAssistantOwnedFields(definition.remote, input?.arguments);
+    let parsed: RemoteInput;
+    try {
+      parsed = definition.schema.parse(input) as RemoteInput;
+    } catch {
+      throw new FoundationError('MCP_ARGUMENTS_INVALID');
+    }
     const args = { ...parsed.arguments };
     const group = parsed.groupId;
     const leafUserId = owner.leafUserId;
     const remote = definition.remote;
+    const authenticatedActorId =
+      remote === 'create_facility_booking' || remote === 'assign_work_order_assignees'
+        ? authenticatedPmsUserId(leafUserId)
+        : undefined;
+    if (remote === 'create_facility_booking') args.id_user = authenticatedActorId;
     let wikiTaskFormPairs: Map<string, { threadId: string; formId: string }> | undefined;
     if (definition.wiki) {
       if (!this.wikiToken()) throw new FoundationError('WIKI_MCP_TOKEN_NOT_CONFIGURED');
@@ -547,7 +675,7 @@ export class LeafRemoteClient {
           return {
             sourceTool: remote,
             groupId: group,
-            sourceReadAt: new Date().toISOString(),
+            observedAt: new Date().toISOString(),
             result: verified,
           };
       } else if (remote === 'sop_smartio_list_tasks') {
@@ -652,7 +780,7 @@ export class LeafRemoteClient {
         return {
           sourceTool: remote,
           groupId: group,
-          sourceReadAt: new Date().toISOString(),
+          observedAt: new Date().toISOString(),
           sourceCompleteness: 'unknown',
           result: {
             ...(result.isError === undefined ? {} : { isError: result.isError }),
@@ -719,7 +847,7 @@ export class LeafRemoteClient {
           }
         }
       }
-      return { sourceTool: remote, groupId: group, sourceReadAt: new Date().toISOString(), result };
+      return { sourceTool: remote, groupId: group, observedAt: new Date().toISOString(), result };
     }
 
     if (args.id_group !== undefined && sourceGroupId(args.id_group) !== group)
@@ -779,7 +907,7 @@ export class LeafRemoteClient {
         !assertGroupFields(detailRows[0], group)
       )
         throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
-      return { sourceTool: remote, groupId: group, sourceReadAt: new Date().toISOString(), result };
+      return { sourceTool: remote, groupId: group, observedAt: new Date().toISOString(), result };
     }
     if (remote === 'get_work_orders' && args.work_order_id !== undefined) {
       const reader = new LeafWorkOrderMcpReader(this.pmsEndpoint, this.fetchImpl);
@@ -813,7 +941,7 @@ export class LeafRemoteClient {
           throw new FoundationError('ASSIGNMENT_PARENT_SCOPE_NOT_VERIFIED');
         if (args.by_id_user !== undefined && String(args.by_id_user) !== leafUserId)
           throw new FoundationError('MCP_ACTOR_MISMATCH');
-        args.by_id_user = Number(leafUserId);
+        args.by_id_user = authenticatedActorId;
         const users = rows(
           await this.rpc(false, 'get_users_by_group', {
             id_group: Number(group),
@@ -861,7 +989,6 @@ export class LeafRemoteClient {
       );
       if (!items.some((row) => String(row.id_item) === String(args.id_item)))
         throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
-      if (String(args.id_user) !== leafUserId) throw new FoundationError('MCP_ACTOR_MISMATCH');
       if (args.id_house !== undefined && args.id_house !== null)
         throw new FoundationError('HOUSE_SCOPE_NOT_VERIFIED');
     }
@@ -900,6 +1027,6 @@ export class LeafRemoteClient {
     )
       throw new FoundationError('SUBTASK_SCOPE_VERIFICATION_REQUIRED');
     const result = await this.rpc(false, remote, args);
-    return { sourceTool: remote, groupId: group, sourceReadAt: new Date().toISOString(), result };
+    return { sourceTool: remote, groupId: group, observedAt: new Date().toISOString(), result };
   }
 }

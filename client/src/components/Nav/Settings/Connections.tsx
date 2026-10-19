@@ -11,7 +11,6 @@ import {
   Input,
   Switch,
 } from '@librechat/client';
-import { useWhatsAppAccounts, useWhatsAppSession } from '~/data-provider/Leaf/whatsapp';
 import {
   useWhatsAppFeatures,
   useWhatsAppConnection,
@@ -21,10 +20,39 @@ import {
   useWhatsAppSummarySettings,
   useWhatsAppSummaries,
 } from '~/data-provider/Leaf/whatsappSummary';
+import { useWhatsAppAccounts, useWhatsAppSession } from '~/data-provider/Leaf/whatsapp';
 import ParticipationSettings from '~/components/Leaf/WhatsApp/Settings';
-import Status from '~/components/Leaf/WhatsApp/Status';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
+
+function RequestStatus({
+  loading,
+  error,
+  retry,
+}: {
+  loading: boolean;
+  error?: Error | null;
+  retry?: () => void;
+}) {
+  const localize = useLocalize();
+  if (error) {
+    return (
+      <div role="alert" className="space-y-2 p-4">
+        <p>{localize('com_ui_whatsapp_error')}</p>
+        {retry && (
+          <Button variant="outline" size="sm" onClick={retry} disabled={loading}>
+            {localize('com_ui_whatsapp_retry')}
+          </Button>
+        )}
+      </div>
+    );
+  }
+  return loading ? (
+    <p role="status" className="p-4">
+      {localize('com_ui_loading')}
+    </p>
+  ) : null;
+}
 
 function RegisterAccount({ userId }: { userId: string }) {
   const localize = useLocalize();
@@ -77,7 +105,7 @@ function RegisterAccount({ userId }: { userId: string }) {
       )}
       {action.error && (
         <p role="alert" className="break-words text-sm">
-          {localize('com_ui_whatsapp_error')} {action.error.message}
+          {localize('com_ui_whatsapp_error')}
         </p>
       )}
     </form>
@@ -116,7 +144,7 @@ function PhoneConnection({ userId, accountId }: { userId: string; accountId: str
   } as const;
   return (
     <div className="min-w-0 space-y-3">
-      <Status
+      <RequestStatus
         loading={connection.isLoading}
         error={connection.error}
         retry={() => void connection.refetch()}
@@ -127,11 +155,11 @@ function PhoneConnection({ userId, accountId }: { userId: string; accountId: str
             {localize(phaseKeys[state.phase])}
           </p>
           {!state.verifiedConnected && (
-            <p className="text-sm text-text-secondary">
+            <p className="text-text-secondary text-sm">
               {localize('com_ui_whatsapp_phone_unverified')}
             </p>
           )}
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_whatsapp_receive_consent')}
           </p>
           <div className="flex flex-wrap gap-2">
@@ -157,7 +185,7 @@ function PhoneConnection({ userId, accountId }: { userId: string; accountId: str
             Date.parse(expires) > now && (
               <div className="w-fit max-w-full space-y-2">
                 <p className="text-sm">{localize('com_ui_whatsapp_scan_qr')}</p>
-                <div className="rounded-theme-control bg-surface-qr p-3">
+                <div className="bg-surface-qr rounded-theme-control p-3">
                   <QRCodeSVG
                     value={state.qrCode}
                     size={192}
@@ -170,7 +198,7 @@ function PhoneConnection({ userId, accountId }: { userId: string; accountId: str
             )}
           {state.errorCode && (
             <p role="alert" className="break-words text-sm">
-              {state.errorCode}
+              {localize('com_ui_whatsapp_error')}
             </p>
           )}
         </>
@@ -183,7 +211,6 @@ function PhoneConnection({ userId, accountId }: { userId: string; accountId: str
       {action.error && (
         <div role="alert" className="text-sm">
           <p>{localize('com_ui_whatsapp_error')}</p>
-          <p className="break-words">{action.error.message}</p>
           <Button variant="outline" size="sm" onClick={() => void connection.refetch()}>
             {localize('com_ui_whatsapp_reload_connection')}
           </Button>
@@ -204,7 +231,7 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
       <h4 id={`${id}-title`} className="font-semibold">
         {localize('com_ui_whatsapp_daily_summary')}
       </h4>
-      <Status
+      <RequestStatus
         loading={preferences.isLoading}
         error={preferences.error}
         retry={() => void preferences.refetch()}
@@ -226,25 +253,27 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
               }}
             />
           </div>
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_whatsapp_daily_summary_schedule', {
               time: preferences.data.time,
               timeZone: preferences.data.timeZone,
             })}
           </p>
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_whatsapp_summary_contact_scope')}
           </p>
           {preferences.data.lastError && (
             <p role="alert" className="break-words text-sm">
-              {preferences.data.lastError}
+              {localize('com_ui_whatsapp_error')}
             </p>
           )}
         </>
       )}
       {preferences.save.error && (
         <p role="alert" className="break-words text-sm">
-          {preferences.save.error.message}
+          {preferences.save.error.message === 'WHATSAPP_REVISION_CONFLICT'
+            ? localize('com_ui_whatsapp_revision_error')
+            : localize('com_ui_whatsapp_error')}
         </p>
       )}
       <Label htmlFor={`${id}-date`}>{localize('com_ui_whatsapp_summary_date')}</Label>
@@ -272,7 +301,7 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
       )}
       {summaries.generate.error && (
         <p role="alert" className="break-words text-sm">
-          {summaries.generate.error.message}
+          {localize('com_ui_whatsapp_error')}
         </p>
       )}
       {summaries.generate.data?.outcome === 'empty' && (
@@ -280,8 +309,8 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
           {localize('com_ui_whatsapp_summary_empty')}
         </p>
       )}
-      <p className="text-sm text-text-secondary">{localize('com_ui_whatsapp_summary_scope')}</p>
-      <Status
+      <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_summary_scope')}</p>
+      <RequestStatus
         loading={summaries.isLoading}
         error={summaries.error}
         retry={() => void summaries.refetch()}
@@ -289,7 +318,7 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
       {summaries.data?.pages
         .flatMap((page) => page.items)
         .map((item) => (
-          <article key={item.date} className="space-y-2 border-t border-border-light py-3 text-sm">
+          <article key={item.date} className="border-border-light space-y-2 border-t py-3 text-sm">
             <h5 className="font-semibold">{item.date}</h5>
             {item.state === 'stale' && (
               <p role="alert">{localize('com_ui_whatsapp_summary_stale')}</p>
@@ -321,31 +350,31 @@ function AccountConnections({ userId }: { userId: string }) {
   const [accountId, setAccountId] = useState('');
   const selected = accounts.data?.accounts.find((account) => account.id === accountId);
   return (
-    <section aria-labelledby={`${id}-title`} className="min-w-0 space-y-4 text-text-primary">
+    <section aria-labelledby={`${id}-title`} className="text-text-primary min-w-0 space-y-4">
       <h3 id={`${id}-title`} className="font-semibold">
         {localize('com_ui_whatsapp_title')}
       </h3>
-      <p className="text-sm text-text-secondary">
+      <p className="text-text-secondary text-sm">
         {localize('com_ui_whatsapp_connections_archive')}
       </p>
       {features.data?.connections === false && (
-        <p className="text-sm text-text-secondary">{localize('com_ui_whatsapp_qr_unavailable')}</p>
+        <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_qr_unavailable')}</p>
       )}
-      <Status
+      <RequestStatus
         loading={features.isLoading}
         error={features.error}
         retry={() => void features.refetch()}
       />
       {!accounts.active && <p role="alert">{localize('com_ui_leaf_session_locked')}</p>}
       {accounts.active && (
-        <Status
+        <RequestStatus
           loading={accounts.isFetching}
           error={accounts.error}
           retry={() => void accounts.refetch()}
         />
       )}
       {accounts.data?.accounts.length === 0 && !accounts.isError && (
-        <p role="status" className="text-sm text-text-secondary">
+        <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_whatsapp_no_account')}
         </p>
       )}
@@ -356,7 +385,7 @@ function AccountConnections({ userId }: { userId: string }) {
         <div className="w-full min-w-0 max-w-sm space-y-2">
           <Label htmlFor={`${id}-account`}>{localize('com_ui_whatsapp_account')}</Label>
           <Select value={accountId} onValueChange={setAccountId}>
-            <SelectTrigger id={`${id}-account`} className="h-10 min-w-0 [&>span]:truncate">
+            <SelectTrigger id={`${id}-account`} className="h-10 min-w-0">
               <SelectValue placeholder={localize('com_ui_whatsapp_select_account')} />
             </SelectTrigger>
             <SelectContent>
@@ -379,7 +408,7 @@ function AccountConnections({ userId }: { userId: string }) {
             />
           )}
           {features.data?.connections !== true && (
-            <p className="text-sm text-text-secondary">
+            <p className="text-text-secondary text-sm">
               {localize('com_ui_whatsapp_phone_unverified')}
             </p>
           )}

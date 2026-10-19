@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import { Menu, RefreshCw, Settings2, X } from 'lucide-react';
+import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
   Button,
@@ -19,11 +19,11 @@ import {
   useWhatsAppSession,
   useWhatsAppSync,
 } from '~/data-provider/Leaf/whatsapp';
-import { useAuthContext } from '~/hooks/AuthContext';
-import { useWhatsAppConnection } from '~/data-provider/Leaf/whatsappConnection';
 import { parseContactChatLink, useContactChat } from '~/data-provider/Leaf/contactChat';
-import useLocalize from '~/hooks/useLocalize';
+import { useWhatsAppConnection } from '~/data-provider/Leaf/whatsappConnection';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import { useAuthContext } from '~/hooks/AuthContext';
+import useLocalize from '~/hooks/useLocalize';
 import Conversation from './Conversation';
 import Settings from './Settings';
 import Status from './Status';
@@ -99,26 +99,30 @@ function AccountActions({
           <Alert
             variant={sync.error ? 'error' : 'success'}
             role={sync.error ? 'presentation' : 'status'}
-            className="pr-12 shadow-md"
+            elevation="raised"
           >
-            <Button
-              variant="ghost"
-              size="icon"
-              className="absolute right-1 top-1"
-              aria-label={localize('com_ui_close')}
-              onClick={() => setFeedbackDismissed(true)}
-            >
-              <X aria-hidden="true" className="size-4" />
-            </Button>
-            {sync.error ? (
-              <Status error={sync.error} retry={startSync} />
-            ) : (
-              sync.data &&
-              localize('com_ui_whatsapp_sync_result', {
-                captured: sync.data.captured,
-                reconciled: sync.data.reconciled,
-              })
-            )}
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                {sync.error ? (
+                  <Status error={sync.error} retry={startSync} />
+                ) : (
+                  sync.data &&
+                  localize('com_ui_whatsapp_sync_result', {
+                    captured: sync.data.captured,
+                    reconciled: sync.data.reconciled,
+                  })
+                )}
+              </div>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="shrink-0"
+                aria-label={localize('com_ui_close')}
+                onClick={() => setFeedbackDismissed(true)}
+              >
+                <X aria-hidden="true" className="size-4" />
+              </Button>
+            </div>
           </Alert>
         </div>
       )}
@@ -170,7 +174,7 @@ function Inbox({
     <>
       <div className="contents">
         <div
-          className={`${chat || requestedChatId ? 'hidden md:flex' : 'flex'} min-h-0 min-w-0 flex-col overflow-hidden md:col-start-1 md:row-span-2 md:row-start-1 md:border-r md:border-border-light`}
+          className={`${chat || requestedChatId ? 'hidden md:flex' : 'flex'} md:border-border-light min-h-0 min-w-0 flex-col overflow-hidden md:col-start-1 md:row-span-2 md:row-start-1 md:border-r`}
         >
           <h1 className="hidden shrink-0 px-3 py-2 text-sm font-semibold md:block">
             {localize('com_ui_whatsapp_title')}
@@ -228,7 +232,7 @@ function Inbox({
             </div>
           )}
           {!chat && !requestedChatId && (
-            <p className="p-6 text-sm text-text-secondary">
+            <p className="text-text-secondary p-6 text-sm">
               {localize('com_ui_whatsapp_select_chat')}
             </p>
           )}
@@ -282,10 +286,10 @@ function AccountWorkspace({ userId }: { userId: string }) {
       : undefined;
   return (
     <main
-      className={`h-full min-w-0 flex-1 overflow-hidden bg-surface-primary text-text-primary ${selected && !showSettings ? 'grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]' : 'flex flex-col'}`}
+      className={`bg-surface-primary text-text-primary h-full min-w-0 flex-1 overflow-hidden ${selected && !showSettings ? 'grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]' : 'flex flex-col'}`}
     >
       <header
-        className={`relative flex min-w-0 shrink-0 items-center gap-2 border-b border-border-light px-3 py-1 ${selected && !showSettings ? 'md:col-start-2' : ''}`}
+        className={`border-border-light relative flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-1 ${selected && !showSettings ? 'md:col-start-2' : ''}`}
       >
         <Button
           variant="ghost"
@@ -304,7 +308,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
             {localize('com_ui_whatsapp_title')}
           </span>
         )}
-        {accounts.data && accounts.data.accounts.length > 0 && (
+        {accounts.data && !accounts.isError && accounts.data.accounts.length > 0 && (
           <div className="ml-auto flex min-w-0 items-center gap-1">
             <Label htmlFor="whatsapp-account" className="sr-only">
               {localize('com_ui_whatsapp_account')}
@@ -323,10 +327,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
                 }
               }}
             >
-              <SelectTrigger
-                id="whatsapp-account"
-                className="h-8 w-44 min-w-0 sm:w-48 [&>span]:truncate"
-              >
+              <SelectTrigger id="whatsapp-account" className="h-8 w-44 min-w-0 sm:w-48">
                 <SelectValue placeholder={localize('com_ui_whatsapp_select_account')} />
               </SelectTrigger>
               <SelectContent>
@@ -363,12 +364,12 @@ function AccountWorkspace({ userId }: { userId: string }) {
         />
       )}
       {accounts.data?.accounts.length === 0 && !accounts.isError && (
-        <p role="status" className="p-6 text-text-secondary">
+        <p role="status" className="text-text-secondary p-6">
           {localize('com_ui_whatsapp_no_account')}
         </p>
       )}
-      {accounts.data && accounts.data.accounts.length > 0 && !selected && (
-        <p className="p-6 text-text-secondary">{localize('com_ui_whatsapp_select_account')}</p>
+      {accounts.data && !accounts.isError && accounts.data.accounts.length > 0 && !selected && (
+        <p className="text-text-secondary p-6">{localize('com_ui_whatsapp_select_account')}</p>
       )}
       {selected && showSettings && (
         <div className="min-h-0 flex-1 overflow-y-auto">

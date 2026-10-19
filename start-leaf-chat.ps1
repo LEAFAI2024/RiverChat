@@ -3,7 +3,8 @@ param(
   [switch]$InstallStartupTask,
   [switch]$FromStartupTask,
   [switch]$CheckOnly,
-  [switch]$Stop
+  [switch]$Stop,
+  [string[]]$StopServices
 )
 
 $ErrorActionPreference = 'Stop'

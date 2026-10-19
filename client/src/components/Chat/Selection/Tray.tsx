@@ -1,7 +1,7 @@
 import { Button } from '@librechat/client';
+import { referenceKey, workTypeLabel } from './work';
 import useLocalize from '~/hooks/useLocalize';
 import { useWorkSelection } from './context';
-import { referenceKey, workTypeLabel } from './work';
 
 export default function WorkSelectionTray() {
   const localize = useLocalize();
@@ -29,7 +29,7 @@ export default function WorkSelectionTray() {
           <span className="truncate">
             {reference.kind === 'whatsapp_chat'
               ? `${reference.label} · ${reference.accountId}`
-              : `${workTypeLabel(reference)} #${reference.id}`}
+              : `${localize(workTypeLabel(reference))} #${reference.id}`}
           </span>
           <span aria-hidden="true">×</span>
         </Button>

@@ -23,36 +23,36 @@ import {
   Textarea,
 } from '@librechat/client';
 import type { WhatsAppChat } from 'librechat-data-provider';
-import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import type { WhatsAppUploadResult } from '../../../../../packages/data-provider/src/whatsappSend';
-import { useWhatsAppMessages } from '~/data-provider/Leaf/whatsapp';
-import { useWhatsAppGroupInfo, useWhatsAppQuotedMessage } from '~/data-provider/Leaf/whatsappGroup';
+import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import {
   useWhatsAppConnection,
   useWhatsAppFeatures,
   useWhatsAppOwnerScope,
 } from '~/data-provider/Leaf/whatsappConnection';
-import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
-import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
-import { SettingsDialog } from '~/components/Nav/Settings/index';
-import useLocalize from '~/hooks/useLocalize';
-import Status from './Status';
-import Text, { hasSourceURL } from './Text';
-import Media from './Media';
-import Record from './Record';
-import ForwardDialog from './Forward';
-import ReadPosition from './ReadPosition';
-import PhotoAlbum from './PhotoAlbum';
-import { groupPhotoMessages } from './photoGroups';
-import GroupInfo from './GroupInfo';
-import MessageSearch from './MessageSearch';
-import { FilePicker, FileStrip, MemberSelector, ReplyStrip } from './ComposerControls';
 import {
   editMentionText,
   emptyMentionDraft,
   hasVisibleMention,
   selectMentionMembers,
 } from './composerMentions';
+import { useWhatsAppGroupInfo, useWhatsAppQuotedMessage } from '~/data-provider/Leaf/whatsappGroup';
+import { FilePicker, FileStrip, MemberSelector, ReplyStrip } from './ComposerControls';
+import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
+import { useWhatsAppMessages } from '~/data-provider/Leaf/whatsapp';
+import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
+import SettingsDialog from '~/components/Nav/Settings/Dialog';
+import { groupPhotoMessages } from './photoGroups';
+import useLocalize from '~/hooks/useLocalize';
+import Text, { hasSourceURL } from './Text';
+import MessageSearch from './MessageSearch';
+import ReadPosition from './ReadPosition';
+import ForwardDialog from './Forward';
+import PhotoAlbum from './PhotoAlbum';
+import GroupInfo from './GroupInfo';
+import Status from './Status';
+import Record from './Record';
+import Media from './Media';
 
 export function Composer({
   userId,
@@ -326,8 +326,8 @@ export function Composer({
             <Button
               key={memberId}
               variant="ghost"
-              size="sm"
-              className="h-auto max-w-full py-1 text-xs"
+              size="xs"
+              className="max-w-full"
               disabled={!send.active || pending}
               aria-label={localize('com_ui_whatsapp_mention_remove', { member: memberId })}
               onClick={() =>
@@ -339,7 +339,7 @@ export function Composer({
                 )
               }
             >
-              <span className="truncate">@{memberId}</span>
+              <span className="min-w-0 truncate">@{memberId}</span>
               <X aria-hidden="true" className="size-3" />
             </Button>
           ))}
@@ -348,7 +348,7 @@ export function Composer({
       <Label htmlFor={`${id}-message`} className="sr-only">
         {localize('com_ui_whatsapp_message')}
       </Label>
-      <div className="flex items-end gap-2 rounded-theme-surface border border-border-medium bg-surface-primary p-1">
+      <div className="border-border-medium bg-surface-primary flex items-end gap-2 rounded-theme-surface border p-1">
         <FilePicker select={selectFile} disabled={!ready || !!file} />
         <Record
           ownerKey={operationIdentity}
@@ -386,7 +386,7 @@ export function Composer({
           id={`${id}-message`}
           ref={input}
           rows={1}
-          className="max-h-32 min-h-10 min-w-0 flex-1 overflow-y-auto py-2"
+          className="max-h-32 min-h-10 min-w-0 flex-1 overflow-y-auto"
           onKeyDown={(event) => {
             if (
               event.key !== 'Enter' ||
@@ -428,12 +428,12 @@ export function Composer({
         </Button>
       </div>
       {feedback && (
-        <div className="flex flex-wrap items-center gap-x-2 text-xs leading-4 text-text-secondary">
+        <div className="text-text-secondary flex flex-wrap items-center gap-x-2 text-xs leading-4">
           <p role={alert ? 'alert' : 'status'} className="min-w-0 [overflow-wrap:anywhere]">
             {feedback}
           </p>
           {action && (
-            <Button variant="link" size="sm" className="h-auto p-0 text-xs" onClick={action}>
+            <Button variant="text-action" size="bare" onClick={action}>
               {actionLabel}
             </Button>
           )}
@@ -458,7 +458,7 @@ export function Composer({
         </Button>
       )}
       {(canSendNew || send.uncertainHistory.length > 0) && (
-        <p role="alert" className="text-xs leading-4 text-text-secondary">
+        <p role="alert" className="text-text-secondary text-xs leading-4">
           {localize('com_ui_whatsapp_send_previous_uncertain')}
         </p>
       )}
@@ -517,7 +517,7 @@ export function Message({
       <time
         dateTime={message.timestamp}
         title={timestamp.toLocaleString('en')}
-        className="block text-right text-xs leading-4 text-text-secondary"
+        className="text-text-secondary block text-right text-xs leading-4"
       >
         {timestamp.toLocaleTimeString('en', { hour: '2-digit', minute: '2-digit' })}
       </time>
@@ -528,7 +528,7 @@ export function Message({
       <Ariakit.PopoverDisclosure
         store={actionsStore}
         aria-label={localize('com_ui_whatsapp_message_actions')}
-        className="absolute -right-2 -top-2 flex size-6 items-center justify-center rounded-theme-control bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
+        className="bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:ring-text-primary absolute -right-2 -top-2 flex size-6 items-center justify-center rounded-theme-control focus-visible:outline-none focus-visible:ring-2 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
       >
         <Ellipsis className="size-4" aria-hidden="true" />
       </Ariakit.PopoverDisclosure>
@@ -537,7 +537,7 @@ export function Message({
         portal
         unmountOnHide
         gutter={4}
-        className="z-50 flex flex-col rounded-theme-surface border border-border-medium bg-surface-primary p-1 shadow-lg"
+        className="border-border-medium bg-surface-primary z-50 flex flex-col rounded-theme-surface border p-1 shadow-lg"
       >
         {onForward &&
           (message.media
@@ -547,7 +547,7 @@ export function Message({
               variant="ghost"
               size="sm"
               aria-label={localize('com_ui_whatsapp_forward')}
-              className="justify-start gap-2"
+              className="justify-start"
               onClick={() => {
                 actionsStore.hide();
                 onForward(message);
@@ -562,7 +562,7 @@ export function Message({
             variant="ghost"
             size="sm"
             aria-label={localize('com_ui_whatsapp_reply')}
-            className="justify-start gap-2"
+            className="justify-start"
             onClick={() => {
               actionsStore.hide();
               onReply(message);
@@ -580,17 +580,17 @@ export function Message({
       aria-label={localize(
         message.fromMe ? 'com_ui_whatsapp_outgoing' : 'com_ui_whatsapp_incoming',
       )}
-      className={`group relative w-fit min-w-0 max-w-[90%] space-y-1 rounded-theme-surface px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'ml-auto rounded-br-theme-control bg-accent-primary/15' : 'mr-auto rounded-bl-theme-control bg-surface-primary'}`}
+      className={`group relative w-fit min-w-0 max-w-[90%] space-y-1 rounded-theme-surface px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'bg-accent-primary/15 ml-auto rounded-br-theme-control' : 'bg-surface-primary mr-auto rounded-bl-theme-control'}`}
     >
       {actions}
       {showSender && (
-        <header className="flex items-center gap-2 text-xs font-semibold text-text-secondary">
+        <header className="text-text-secondary flex items-center gap-2 text-xs font-semibold">
           <UserRound aria-hidden="true" className="size-4 shrink-0" />
           <span className="break-all">{sender ?? localize('com_ui_whatsapp_sender_missing')}</span>
         </header>
       )}
       {message.forwarded === true && (
-        <p className="flex items-center gap-1 text-xs text-text-secondary">
+        <p className="text-text-secondary flex items-center gap-1 text-xs">
           <Forward aria-hidden="true" className="size-3" />
           {localize('com_ui_whatsapp_forwarded')}
         </p>
@@ -598,19 +598,24 @@ export function Message({
       {message.replyTo && (
         <Button
           variant="ghost"
-          className="h-auto w-full flex-col items-start whitespace-normal border-l-2 border-border-medium px-2 py-1 text-left"
+          size="bare"
+          className="w-full flex-col items-start whitespace-normal text-left"
           aria-label={localize('com_ui_whatsapp_quote_open')}
           disabled={!onQuote}
           onClick={() => onQuote?.(message.replyTo!.messageId)}
         >
-          <span className="break-all text-xs text-text-secondary">
-            {quotedMessage?.senderName ||
-              (quotedMessage?.senderId !== message.chatId ? quotedMessage?.senderId : undefined) ||
-              message.replyTo.messageId}
-          </span>
-          <span className="line-clamp-2 break-words text-xs">
-            {quotedMessage?.text ?? localize('com_ui_whatsapp_quote_open')}
-          </span>
+          <div className="border-border-medium w-full border-l-2 px-2 py-1">
+            <span className="text-text-secondary break-all text-xs">
+              {quotedMessage?.senderName ||
+                (quotedMessage?.senderId !== message.chatId
+                  ? quotedMessage?.senderId
+                  : undefined) ||
+                message.replyTo.messageId}
+            </span>
+            <span className="line-clamp-2 break-words text-xs">
+              {quotedMessage?.text ?? localize('com_ui_whatsapp_quote_open')}
+            </span>
+          </div>
         </Button>
       )}
       {bodyText !== undefined && <Text text={bodyText} preview />}
@@ -618,8 +623,8 @@ export function Message({
         <div
           className={
             compactAudio
-              ? 'flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-text-secondary'
-              : 'space-y-1 text-sm text-text-secondary'
+              ? 'text-text-secondary flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm'
+              : 'text-text-secondary space-y-1 text-sm'
           }
         >
           {!retrievable && (
@@ -663,7 +668,7 @@ export function Message({
         </div>
       )}
       {message.text === undefined && message.media === undefined && (
-        <p className="text-sm text-text-secondary">{localize('com_ui_whatsapp_no_content')}</p>
+        <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_no_content')}</p>
       )}
       {!compactAudio && footer}
     </article>
@@ -786,9 +791,10 @@ export default function Conversation({
     [items, chat.id],
   );
   const openQuote = (id: string) => {
-    const target = messageById.has(id)
+    const anchor = messageById.has(id)
       ? document.getElementById(`${listId}-${encodeURIComponent(id)}`)
       : null;
+    const target = anchor?.closest('li[data-message-id]') ?? anchor;
     if (target) {
       nearBottom.current = false;
       target.scrollIntoView({ block: 'center' });
@@ -867,7 +873,7 @@ export default function Conversation({
       className="flex h-full min-w-0 flex-col"
       aria-label={localize('com_ui_whatsapp_conversation')}
     >
-      <header className="flex items-center gap-3 border-b border-border-light px-4 py-2">
+      <header className="border-border-light flex items-center gap-3 border-b px-4 py-2">
         <Button
           variant="ghost"
           size="icon"
@@ -884,12 +890,12 @@ export default function Conversation({
             aria-label={localize('com_ui_whatsapp_group_info')}
             onClick={() => setShowGroup(true)}
           >
-            <UsersRound aria-hidden="true" className="size-6 shrink-0 text-text-secondary" />
+            <UsersRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
             <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
           </Button>
         ) : (
           <>
-            <UserRound aria-hidden="true" className="size-6 shrink-0 text-text-secondary" />
+            <UserRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
             <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
           </>
         )}
@@ -949,8 +955,7 @@ export default function Conversation({
       <div
         ref={viewport}
         onScroll={rememberPosition}
-        style={{ overflowAnchor: 'none' }}
-        className="min-h-0 flex-1 overflow-y-auto bg-surface-primary-alt px-3 sm:px-5"
+        className="bg-surface-primary-alt min-h-0 flex-1 overflow-y-auto px-3 [overflow-anchor:none] sm:px-5"
       >
         <Status
           loading={messages.isLoading && messages.isFetching}
@@ -968,7 +973,7 @@ export default function Conversation({
           </Button>
         )}
         {items?.length === 0 && !messages.isError && (
-          <p role="status" className="py-4 text-sm text-text-secondary">
+          <p role="status" className="text-text-secondary py-4 text-sm">
             {localize('com_ui_whatsapp_no_messages')}
           </p>
         )}
@@ -1000,7 +1005,7 @@ export default function Conversation({
                   <div className="flex justify-center py-2">
                     <time
                       dateTime={message.timestamp}
-                      className="rounded-theme-control bg-surface-primary px-3 py-1 text-xs text-text-secondary shadow-sm"
+                      className="bg-surface-primary text-text-secondary rounded-theme-control px-3 py-1 text-xs shadow-sm"
                     >
                       {date.toLocaleDateString('en-GB', {
                         day: 'numeric',
@@ -1029,7 +1034,7 @@ export default function Conversation({
         </ol>
       </div>
       {showLatest && (
-        <div className="flex justify-center bg-surface-secondary">
+        <div className="bg-surface-secondary flex justify-center">
           <Button variant="outline" size="sm" onClick={jumpToLatest}>
             <ArrowDown aria-hidden="true" className="mr-1 size-4" />
             {localize(newMessages ? 'com_ui_whatsapp_new_messages' : 'com_ui_scroll_to_bottom')}

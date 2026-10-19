@@ -29,4 +29,4 @@ save/search工具要求有效用戶ID及已保存conversation；執行時require
 - [shared contract](../../../packages/data-provider/src/notebook.ts)、[model](../../../packages/data-schemas/src/models/notebook.ts)。
 - [foundation](../../../openspec/changes/leaf-notebook-foundation)、[organization](../../../openspec/changes/leaf-notebook-organization)：意圖/歷史記錄，以當前程式為準。
 
-待驗收：跨用戶/tenant拒絕、舊revision衝突、分類/搜尋分頁、歸檔/刪除、AI工具裝配、日期時區、超限來源、日誌來源hash、舊部署失敗。Notebook UI目前另有窗口修改，部署驗收前需重核同一構建。本輪不改該UI。
+待驗收：跨用戶/tenant拒絕、舊revision衝突、分類/搜尋分頁、歸檔/刪除、AI工具裝配、日期時區、超限來源、日誌來源hash、舊部署失敗。2026-10-17 工作樹快照包含並行中的 Notebook UI 未提交修改；部署驗收前需重核同一構建，這不是目前窗口分工狀態。本輪不改該UI。

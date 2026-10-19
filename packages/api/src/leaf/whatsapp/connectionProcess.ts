@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, win32 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { spawn, execFile } from 'node:child_process';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { FoundationError } from '../foundation/types';
 
@@ -170,50 +170,85 @@ export function spawnWhatsAppReceiver(
   const env: NodeJS.ProcessEnv = {};
   for (const key of ['SystemRoot', 'WINDIR', 'PATH', 'TEMP', 'TMP'])
     if (process.env[key] !== undefined) env[key] = process.env[key];
-  return spawn(config.executablePath, connectionArguments(storePath, pair), {
+  const child = spawn(config.executablePath, connectionArguments(storePath, pair), {
     shell: false,
     windowsHide: true,
     stdio: 'pipe',
     env,
   });
+  ownedReceiverProcesses.add(child);
+  return child;
 }
 
-/** Terminate only the server-owned CLI process tree; never uses a shell or process-name kill. */
+const receiverStopWaitMs = 5000;
+const ownedReceiverProcesses = new WeakSet<ChildProcessWithoutNullStreams>();
+
+function terminateWindowsReceiverTree(pid: number): Promise<void> {
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot || !win32.isAbsolute(systemRoot))
+    return Promise.reject(new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED'));
+
+  return new Promise((resolve, reject) => {
+    execFile(
+      win32.join(systemRoot, 'System32', 'taskkill.exe'),
+      ['/PID', String(pid), '/T', '/F'],
+      {
+        shell: false,
+        windowsHide: true,
+        encoding: 'utf8',
+        maxBuffer: 65536,
+        timeout: receiverStopWaitMs,
+      },
+      (error) => {
+        if (error) {
+          reject(new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED'));
+          return;
+        }
+        resolve();
+      },
+    );
+  });
+}
+
+/** Stop only a receiver spawned and retained by this service. */
 export async function stopWhatsAppReceiver(child: ChildProcessWithoutNullStreams): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
-  if (!child.pid) throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
-  const exited = new Promise<void>((resolve) => child.once('close', () => resolve()));
-  if (process.platform === 'win32') {
-    const systemRoot = process.env.SystemRoot;
-    if (!systemRoot || !isAbsolute(systemRoot))
-      throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
-    await new Promise<void>((resolve, reject) => {
-      execFile(
-        join(systemRoot, 'System32', 'taskkill.exe'),
-        ['/PID', String(child.pid), '/T', '/F'],
-        { windowsHide: true, timeout: 5000 },
-        (error) => {
-          if (error && child.exitCode === null && child.signalCode === null)
-            reject(new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED'));
-          else resolve();
-        },
-      );
-    });
-  } else if (!child.kill('SIGTERM')) {
+  const receiverPid = child.pid;
+  if (!receiverPid || !ownedReceiverProcesses.has(child))
     throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([
-      exited,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED')),
-          5000,
-        );
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+  let closed = false;
+  const closedPromise = new Promise<void>((resolve) =>
+    child.once('close', () => {
+      closed = true;
+      resolve();
+    }),
+  );
+  const waitForClose = async (timeoutMs: number): Promise<boolean> => {
+    if (closed) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        closedPromise.then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  if (process.platform === 'win32') {
+    try {
+      await terminateWindowsReceiverTree(receiverPid);
+    } catch (error) {
+      // taskkill may report that the PID is gone when the owned receiver exits
+      // naturally during the request. Accept that race only after observing
+      // this exact ChildProcess close; otherwise keep the stop fail-closed.
+      if (!closed && !(await waitForClose(receiverStopWaitMs))) throw error;
+    }
+  } else if (!child.kill('SIGTERM') && child.exitCode === null && child.signalCode === null)
+    throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
+  if (!(await waitForClose(receiverStopWaitMs)))
+    throw new FoundationError('WHATSAPP_CONNECTION_STOP_FAILED');
 }

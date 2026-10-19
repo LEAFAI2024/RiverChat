@@ -77,6 +77,7 @@ export function useCommunityResidents(userId: string, groupId: string) {
     )
       throw new Error('COMMUNITY_RESIDENT_SESSION_INVALID');
   };
+  type SearchAttempt = { lifetime: typeof lifetime; unitId: string };
   useEffect(() => {
     lifetime.retired = false;
     const retire = () => {
@@ -91,9 +92,10 @@ export function useCommunityResidents(userId: string, groupId: string) {
       unsubscribe();
     };
   }, [client, key, lifetime]);
-  const mutation = useMutation<CommunityResidentLookup, Error, string>(
-    async (unitId) => {
+  const mutation = useMutation<CommunityResidentLookup, Error, SearchAttempt>(
+    async ({ lifetime: attemptLifetime, unitId }) => {
       assertCurrent();
+      if (attemptLifetime !== lifetime) throw new Error('COMMUNITY_RESIDENT_SESSION_INVALID');
       const exactUnit = unitId.trim();
       if (!exactUnit || exactUnit.length > 100 || lifetime.controller)
         throw new Error('CONTACTS_UNIT_INVALID');
@@ -127,16 +129,14 @@ export function useCommunityResidents(userId: string, groupId: string) {
       window.clearInterval(timer);
     };
   }, [lifetime, resetMutation]);
+  const mutationCurrent =
+    mutation.variables?.lifetime === lifetime &&
+    current.current === lifetime &&
+    isLeafSessionCurrent(session);
   return {
-    search: (unitId: string) => mutation.mutate(unitId),
-    isSearching: mutation.isLoading,
-    data:
-      !mutation.isLoading &&
-      !mutation.isError &&
-      isLeafSessionCurrent(session) &&
-      current.current === lifetime
-        ? mutation.data
-        : undefined,
-    error: mutation.error,
+    search: (unitId: string) => mutation.mutate({ lifetime, unitId }),
+    isSearching: mutationCurrent && mutation.isLoading,
+    data: mutationCurrent && !mutation.isLoading && !mutation.isError ? mutation.data : undefined,
+    error: mutationCurrent ? mutation.error : null,
   };
 }

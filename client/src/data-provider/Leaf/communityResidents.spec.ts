@@ -1,4 +1,29 @@
-import { validateCommunityResidentLookup } from './communityResidents';
+import { createElement } from 'react';
+import axios from 'axios';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { useCommunityResidents, validateCommunityResidentLookup } from './communityResidents';
+import { beginLeafSession, lockActiveLeafSession } from './session';
+
+const clients = new Set<QueryClient>();
+function setup() {
+  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  clients.add(client);
+  return {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  };
+}
+
+beforeEach(() => beginLeafSession('user-A'));
+afterEach(() => {
+  cleanup();
+  lockActiveLeafSession();
+  for (const client of clients) client.clear();
+  clients.clear();
+  jest.restoreAllMocks();
+});
 
 const snapshot = {
   groupId: '764',
@@ -35,4 +60,21 @@ describe('resident response validation', () => {
   test('rejects a different requested unit even when the source result looks valid', () => {
     expect(() => validateCommunityResidentLookup(snapshot, '764', 'A-2')).toThrow();
   });
+});
+
+test('does not expose resident mutation results after switching Groups', async () => {
+  jest.spyOn(axios, 'get').mockResolvedValue({ data: snapshot });
+  const { wrapper } = setup();
+  const { result, rerender } = renderHook(
+    ({ groupId }: { groupId: string }) => useCommunityResidents('user-A', groupId),
+    { initialProps: { groupId: '764' }, wrapper },
+  );
+
+  act(() => result.current.search('A-1'));
+  await waitFor(() => expect(result.current.data).toEqual(snapshot));
+
+  rerender({ groupId: '765' });
+  expect(result.current.data).toBeUndefined();
+  expect(result.current.error).toBeNull();
+  expect(result.current.isSearching).toBe(false);
 });

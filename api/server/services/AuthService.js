@@ -7,10 +7,16 @@ const {
   DEFAULT_SESSION_EXPIRY,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
 } = require('@librechat/data-schemas');
-const { ErrorTypes, SystemRoles, errorsToString } = require('librechat-data-provider');
+const {
+  ErrorTypes,
+  SystemRoles,
+  errorsToString,
+  SESSION_HINT_COOKIE,
+} = require('librechat-data-provider');
 const {
   math,
   isEnabled,
+  storeOpenIdSession,
   checkEmailConfig,
   setCloudFrontCookies,
   getCloudFrontConfig,
@@ -18,7 +24,15 @@ const {
   CLOUDFRONT_SCOPE_COOKIE,
   isEmailDomainAllowed,
   shouldUseSecureCookie,
+  setRefreshTokenCookie,
+  setOpenIDMarkerCookies,
+  setLocalSessionCookies,
+  clearCloudFrontCookies,
+  normalizeExpiresIn,
+  createOpenIDSessionIdentity,
   resolveAppConfigForUser,
+  commitPasswordReset,
+  getSafeErrorMetadata,
 } = require('@librechat/api');
 const {
   findUser,
@@ -32,6 +46,7 @@ const {
   deleteTokens,
   deleteSession,
   createSession,
+  upsertSession,
   generateToken,
   deleteUserById,
   generateRefreshToken,
@@ -152,6 +167,21 @@ const getPasswordResetTokenDeleteQuery = (passwordResetToken) => {
   };
 };
 
+const isExpiredOpenIDIdToken = (idToken) => {
+  if (!idToken) {
+    return false;
+  }
+
+  const decoded = jwt.decode(idToken);
+  if (!decoded || typeof decoded !== 'object' || typeof decoded.exp !== 'number') {
+    return false;
+  }
+
+  return (
+    decoded.exp <= Math.floor(Date.now() / 1000) + OPENID_SESSION_ID_TOKEN_EXPIRY_BUFFER_SECONDS
+  );
+};
+
 const getUnexpiredOpenIDSessionIdToken = (idToken) => {
   if (!idToken) {
     return;
@@ -166,6 +196,28 @@ const getUnexpiredOpenIDSessionIdToken = (idToken) => {
   ) {
     return idToken;
   }
+};
+
+const getOpenIDAppAuthToken = (tokenset, sessionIdToken) =>
+  (isExpiredOpenIDIdToken(tokenset?.id_token) ? undefined : tokenset?.id_token) ||
+  getUnexpiredOpenIDSessionIdToken(sessionIdToken) ||
+  tokenset?.access_token;
+
+const clearOpenIDAuthTokens = (req, res, userId, tenantId) => {
+  if (req.session?.openidTokens) {
+    delete req.session.openidTokens;
+  }
+  for (const name of [
+    'refreshToken',
+    'openid_access_token',
+    'openid_id_token',
+    'openid_user_id',
+    'token_provider',
+    SESSION_HINT_COOKIE,
+  ]) {
+    res.clearCookie?.(name);
+  }
+  clearCloudFrontCookies(res, { userId, tenantId });
 };
 
 /**
@@ -244,7 +296,7 @@ const sendVerificationEmail = async (user) => {
     expiresIn: 900,
   });
 
-  logger.info(`[sendVerificationEmail] Verification link issued. [Email: ${email}]`);
+  logger.info(`[sendVerificationEmail] Verification link issued. [User ID: ${user._id}]`);
 };
 
 /**
@@ -263,35 +315,33 @@ const verifyEmail = async (req) => {
   try {
     decodedEmail = decodeURIComponent(email);
   } catch {
-    logger.warn(`[verifyEmail] [Invalid email encoding] [Email: ${email}]`);
+    logger.warn('[verifyEmail] [Invalid email encoding]');
     return new Error(invalidEmailVerificationMessage);
   }
 
   const user = await findUser({ email: decodedEmail }, 'email _id emailVerified');
 
   if (!user) {
-    logger.warn(`[verifyEmail] [User not found] [Email: ${decodedEmail}]`);
+    logger.warn('[verifyEmail] [User not found]');
     return new Error(invalidEmailVerificationMessage);
   }
 
   const emailVerificationData = await findEmailVerificationToken(user);
 
   if (!emailVerificationData) {
-    logger.warn(`[verifyEmail] [No email verification data found] [Email: ${decodedEmail}]`);
+    logger.warn(`[verifyEmail] [No email verification data found] [User ID: ${user._id}]`);
     return new Error(invalidEmailVerificationMessage);
   }
 
   if (!emailVerificationData.token) {
-    logger.warn(
-      `[verifyEmail] [Email verification token data is invalid] [Email: ${decodedEmail}]`,
-    );
+    logger.warn(`[verifyEmail] [Email verification token data is invalid] [User ID: ${user._id}]`);
     return new Error(invalidEmailVerificationMessage);
   }
 
   const tokenUserId = emailVerificationData.userId?.toString();
   const userId = user._id?.toString();
   if (!tokenUserId || tokenUserId !== userId) {
-    logger.warn(`[verifyEmail] [Email verification token user mismatch] [Email: ${decodedEmail}]`);
+    logger.warn(`[verifyEmail] [Email verification token user mismatch] [User ID: ${user._id}]`);
     return new Error(invalidEmailVerificationMessage);
   }
 
@@ -299,26 +349,26 @@ const verifyEmail = async (req) => {
 
   if (!isValid) {
     logger.warn(
-      `[verifyEmail] [Invalid or expired email verification token] [Email: ${decodedEmail}]`,
+      `[verifyEmail] [Invalid or expired email verification token] [User ID: ${user._id}]`,
     );
     return new Error(invalidEmailVerificationMessage);
   }
 
   if (user.emailVerified) {
     await deleteTokens(getEmailVerificationTokenDeleteQuery(emailVerificationData));
-    logger.info(`[verifyEmail] Email already verified [Email: ${decodedEmail}]`);
+    logger.info(`[verifyEmail] Email already verified [User ID: ${user._id}]`);
     return { message: 'Email verification was successful', status: 'success' };
   }
 
   const updatedUser = await updateUser(emailVerificationData.userId, { emailVerified: true });
 
   if (!updatedUser) {
-    logger.warn(`[verifyEmail] [User update failed] [Email: ${decodedEmail}]`);
+    logger.warn(`[verifyEmail] [User update failed] [User ID: ${user._id}]`);
     return new Error(invalidEmailVerificationMessage);
   }
 
   await deleteTokens(getEmailVerificationTokenDeleteQuery(emailVerificationData));
-  logger.info(`[verifyEmail] Email verification successful [Email: ${decodedEmail}]`);
+  logger.info(`[verifyEmail] Email verification successful [User ID: ${user._id}]`);
   return { message: 'Email verification was successful', status: 'success' };
 };
 
@@ -332,11 +382,10 @@ const registerUser = async (user, additionalData = {}) => {
   const result = registerSchema.safeParse(user);
   if (!result.success) {
     const errorMessage = errorsToString(result.error.errors);
-    logger.info(
-      'Route: register - Validation Error',
-      { name: 'Request params:', value: user },
-      { name: 'Validation error:', value: errorMessage },
-    );
+    logger.info('Route: register - Validation Error', {
+      name: 'Validation error:',
+      value: errorMessage,
+    });
 
     return { status: 404, message: errorMessage };
   }
@@ -351,18 +400,14 @@ const registerUser = async (user, additionalData = {}) => {
     if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
       const errorMessage =
         'The email address provided cannot be used. Please use a different email address.';
-      logger.error(`[registerUser] [Registration not allowed] [Email: ${user.email}]`);
+      logger.error('[registerUser] [Registration not allowed]');
       return { status: 403, message: errorMessage };
     }
 
     const existingUser = await findUser({ email }, 'email _id');
 
     if (existingUser) {
-      logger.info(
-        'Register User - Email in use',
-        { name: 'Request params:', value: user },
-        { name: 'Existing user:', value: existingUser },
-      );
+      logger.info(`[registerUser] Email in use [User ID: ${existingUser._id}]`);
 
       // Sleep for 1 second
       await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -400,14 +445,24 @@ const registerUser = async (user, additionalData = {}) => {
       await updateUser(newUserId, { emailVerified: true });
     }
 
-    return { status: 200, message: genericVerificationMessage };
+    /** `userCreated` separates this from the identical 200 returned when the email is
+     * already in use, so a caller can act on an account having actually been created
+     * without the response body revealing which of the two happened. */
+    return { status: 200, message: genericVerificationMessage, userCreated: true };
   } catch (err) {
-    logger.error('[registerUser] Error in registering user:', err);
+    logger.error('[registerUser] Error in registering user:', getSafeErrorMetadata(err));
     if (newUserId) {
-      const result = await deleteUserById(newUserId);
-      logger.warn(
-        `[registerUser] [Email: ${email}] [Temporary User deleted: ${JSON.stringify(result)}]`,
-      );
+      try {
+        const result = await deleteUserById(newUserId);
+        logger.warn(
+          `[registerUser] [User ID: ${newUserId}] [Temporary User deleted: ${JSON.stringify(result)}]`,
+        );
+      } catch (cleanupError) {
+        logger.error(
+          `[registerUser] [User ID: ${newUserId}] Failed to delete temporary user`,
+          getSafeErrorMetadata(cleanupError),
+        );
+      }
     }
     return { status: 500, message: 'Something went wrong' };
   }
@@ -433,9 +488,7 @@ const requestPasswordReset = async (req) => {
 
   const baseConfig = await getAppConfig({ baseOnly: true });
   if (!isEmailDomainAllowed(email, baseConfig?.registration?.allowedDomains)) {
-    logger.warn(
-      `[requestPasswordReset] Blocked - email domain not allowed [Email: ${email}] [IP: ${req.ip}]`,
-    );
+    logger.warn('[requestPasswordReset] Blocked - email domain not allowed');
     const error = new Error(ErrorTypes.AUTH_FAILED);
     error.code = ErrorTypes.AUTH_FAILED;
     error.message = 'Email domain not allowed';
@@ -448,24 +501,25 @@ const requestPasswordReset = async (req) => {
     try {
       appConfig = await resolveAppConfigForUser(getAppConfig, user);
     } catch (err) {
-      logger.error('[requestPasswordReset] Failed to resolve tenant config, using base:', err);
+      logger.error(
+        '[requestPasswordReset] Failed to resolve tenant config, using base:',
+        getSafeErrorMetadata(err),
+      );
     }
   }
 
   if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
-    logger.warn(
-      `[requestPasswordReset] Tenant config blocked domain [Email: ${email}] [IP: ${req.ip}]`,
-    );
+    logger.warn('[requestPasswordReset] Tenant config blocked domain');
     return {
       message: 'If an account with that email exists, a password reset link has been sent to it.',
     };
   }
   const emailEnabled = checkEmailConfig();
 
-  logger.warn(`[requestPasswordReset] [Password reset request initiated] [Email: ${email}]`);
+  logger.warn('[requestPasswordReset] [Password reset request initiated]');
 
   if (!user) {
-    logger.warn(`[requestPasswordReset] [No user found] [Email: ${email}] [IP: ${req.ip}]`);
+    logger.warn('[requestPasswordReset] [No user found]');
     return {
       message: 'If an account with that email exists, a password reset link has been sent to it.',
     };
@@ -480,6 +534,7 @@ const requestPasswordReset = async (req) => {
 
   await createToken({
     userId: user._id,
+    email: user.email.toLowerCase(),
     type: AuthTokenTypes.PASSWORD_RESET,
     token: hash,
     createdAt: Date.now(),
@@ -500,13 +555,9 @@ const requestPasswordReset = async (req) => {
       },
       template: 'requestPasswordReset.handlebars',
     });
-    logger.info(
-      `[requestPasswordReset] Link emailed. [Email: ${email}] [ID: ${user._id}] [IP: ${req.ip}]`,
-    );
+    logger.info(`[requestPasswordReset] Link emailed. [User ID: ${user._id}]`);
   } else {
-    logger.info(
-      `[requestPasswordReset] Link issued. [Email: ${email}] [ID: ${user._id}] [IP: ${req.ip}]`,
-    );
+    logger.info(`[requestPasswordReset] Link issued. [User ID: ${user._id}]`);
     return { link };
   }
 
@@ -524,20 +575,23 @@ const requestPasswordReset = async (req) => {
  * @returns
  */
 const resetPassword = async (userId, token, password) => {
-  const passwordResetToken = await findPasswordResetToken(userId);
+  const outcome = await commitPasswordReset(
+    {
+      findResetToken: findPasswordResetToken,
+      getUserById,
+      updateUser,
+      deleteTokens,
+      compareToken: (candidate, storedHash) => bcrypt.compareSync(candidate, storedHash),
+      hashPassword: (plain) => bcrypt.hashSync(plain, 10),
+    },
+    { userId, token, password },
+  );
 
-  if (!passwordResetToken) {
+  if (!outcome.ok) {
     return new Error('Invalid or expired password reset token');
   }
 
-  const isValid = bcrypt.compareSync(token, passwordResetToken.token);
-
-  if (!isValid) {
-    return new Error('Invalid or expired password reset token');
-  }
-
-  const hash = bcrypt.hashSync(password, 10);
-  const user = await updateUser(userId, { password: hash });
+  const { user, resetToken: passwordResetToken } = outcome;
 
   if (checkEmailConfig()) {
     await sendEmail({
@@ -553,7 +607,7 @@ const resetPassword = async (userId, token, password) => {
   }
 
   await deleteTokens(getPasswordResetTokenDeleteQuery(passwordResetToken));
-  logger.info(`[resetPassword] Password reset successful. [Email: ${user.email}]`);
+  logger.info(`[resetPassword] Password reset successful. [User ID: ${userId}]`);
   return { message: 'Password reset was successful' };
 };
 
@@ -679,17 +733,11 @@ const setAuthTokens = async (
     const sessionExpiry = math(process.env.SESSION_EXPIRY, DEFAULT_SESSION_EXPIRY);
     const token = await generateToken(user, sessionExpiry);
 
-    res.cookie('refreshToken', refreshToken, {
+    setLocalSessionCookies(res, {
+      refreshToken,
       expires: new Date(refreshTokenExpires),
-      httpOnly: true,
-      secure: shouldUseSecureCookie(),
-      sameSite: 'strict',
-    });
-    res.cookie('token_provider', 'librechat', {
-      expires: new Date(refreshTokenExpires),
-      httpOnly: true,
-      secure: shouldUseSecureCookie(),
-      sameSite: 'strict',
+      userId: user?._id ?? userId,
+      tenantId: user?.tenantId,
     });
 
     setCloudFrontAuthCookies(req, res, user, { userId: user?._id ?? userId });
@@ -706,7 +754,9 @@ const resolveOpenIDAuthTokenOptions = (optionsOrUserId, existingRefreshToken, te
     if (
       'userId' in optionsOrUserId ||
       'existingRefreshToken' in optionsOrUserId ||
-      'tenantId' in optionsOrUserId
+      'tenantId' in optionsOrUserId ||
+      'openidSubject' in optionsOrUserId ||
+      'openidIssuer' in optionsOrUserId
     ) {
       return optionsOrUserId;
     }
@@ -714,6 +764,44 @@ const resolveOpenIDAuthTokenOptions = (optionsOrUserId, existingRefreshToken, te
   }
 
   return { userId: optionsOrUserId, existingRefreshToken, tenantId };
+};
+
+const getOpenIDTokenClaims = (tokenset) => {
+  if (typeof tokenset?.claims === 'function') {
+    try {
+      const claims = tokenset.claims();
+      return claims && typeof claims === 'object' ? claims : {};
+    } catch (error) {
+      logger.debug('[setOpenIDAuthTokens] Unable to read tokenset claims', error?.message);
+    }
+  }
+
+  if (typeof tokenset?.id_token !== 'string') {
+    return {};
+  }
+
+  const decoded = jwt.decode(tokenset.id_token);
+  return decoded && typeof decoded === 'object' ? decoded : {};
+};
+
+const getStringClaim = (claims, claim) => {
+  const value = claims?.[claim];
+  return typeof value === 'string' && value ? value : undefined;
+};
+
+const applyOpenIDSessionIdentity = (sessionOpenidTokens, identity) => {
+  if (identity.appUserId) {
+    sessionOpenidTokens.appUserId = identity.appUserId;
+  }
+  if (identity.openidSubject) {
+    sessionOpenidTokens.openidSubject = identity.openidSubject;
+  }
+  if (identity.tenantId) {
+    sessionOpenidTokens.tenantId = identity.tenantId;
+  }
+  if (identity.openidIssuer) {
+    sessionOpenidTokens.openidIssuer = identity.openidIssuer;
+  }
 };
 
 /**
@@ -730,6 +818,8 @@ const resolveOpenIDAuthTokenOptions = (optionsOrUserId, existingRefreshToken, te
  * @param {string} [options.userId] - Optional MongoDB user ID for image path validation
  * @param {string} [options.existingRefreshToken] - Optional existing refresh token to preserve
  * @param {string} [options.tenantId] - Optional tenant identifier for CloudFront cookie scoping
+ * @param {string} [options.openidSubject] - Optional OpenID subject bound to the session tokens
+ * @param {string} [options.openidIssuer] - Optional OpenID issuer bound to the session tokens
  * @returns {String} - id_token (preferred) or access_token as the app auth token
  */
 const setOpenIDAuthTokens = (
@@ -741,11 +831,8 @@ const setOpenIDAuthTokens = (
   tenantIdArg,
 ) => {
   try {
-    const { userId, existingRefreshToken, tenantId } = resolveOpenIDAuthTokenOptions(
-      optionsOrUserId,
-      existingRefreshTokenArg,
-      tenantIdArg,
-    );
+    const { userId, existingRefreshToken, tenantId, openidSubject, openidIssuer } =
+      resolveOpenIDAuthTokenOptions(optionsOrUserId, existingRefreshTokenArg, tenantIdArg);
 
     if (!tokenset) {
       logger.error('[setOpenIDAuthTokens] No tokenset found in request');
@@ -776,11 +863,22 @@ const setOpenIDAuthTokens = (
      * Falls back to access_token for providers where id_token is not available.
      */
     const sessionIdToken = req.session?.openidTokens?.idToken;
-    const appAuthToken =
-      tokenset.id_token ||
-      getUnexpiredOpenIDSessionIdToken(sessionIdToken) ||
-      tokenset.access_token;
+    /**
+     * An inline refresh carries the previous id_token forward when the IdP omits one on
+     * rotation, so `tokenset.id_token` is not necessarily freshly issued. Skip it only when it
+     * is provably expired; an id_token whose expiry cannot be read stays preferred, since
+     * access_token may be opaque or scoped to another audience and fail JWKS validation.
+     */
+    const appAuthToken = getOpenIDAppAuthToken(tokenset, sessionIdToken);
     const logoutIdToken = tokenset.id_token || sessionIdToken;
+    const claims = getOpenIDTokenClaims(tokenset);
+    const sessionIdentity = createOpenIDSessionIdentity({
+      user: req?.user,
+      userId,
+      openidSubject: openidSubject ?? getStringClaim(claims, 'sub'),
+      tenantId,
+      openidIssuer: openidIssuer ?? getStringClaim(claims, 'iss'),
+    });
 
     /**
      * Always set refresh token cookie so it survives express session expiry.
@@ -791,22 +889,34 @@ const setOpenIDAuthTokens = (
      * The refresh token is small (opaque string) so it doesn't hit the HTTP/2 header
      * size limits that motivated session storage for the larger access_token/id_token.
      */
-    res.cookie('refreshToken', refreshToken, {
-      expires: expirationDate,
-      httpOnly: true,
-      secure: shouldUseSecureCookie(),
-      sameSite: 'strict',
-    });
+    setRefreshTokenCookie(res, refreshToken, expirationDate);
 
     /** Store tokens server-side in session to avoid large cookies */
     if (req.session) {
-      req.session.openidTokens = {
+      const sessionOpenidTokens = {
         accessToken: tokenset.access_token,
         idToken: logoutIdToken,
         refreshToken: refreshToken,
+        browserRefreshToken: refreshToken,
         expiresAt: expirationDate.getTime(),
         lastRefreshedAt: Date.now(),
       };
+      applyOpenIDSessionIdentity(sessionOpenidTokens, sessionIdentity);
+      /**
+       * Capture the access-token's own expiry (unix seconds) when the IdP
+       * advertises one. Lets downstream consumers — notably the OBO inline-
+       * refresh path in `OpenIDSessionRefresh.js` — reuse opaque (non-JWT)
+       * access tokens without burning an IdP refresh on the first tool call.
+       * Without this, the very first OBO call after login or SPA refresh would
+       * always trigger a redundant inline refresh whenever the IdP issues
+       * opaque access tokens (e.g. Microsoft Graph audiences).
+       */
+      const accessTokenExpiresIn = normalizeExpiresIn(tokenset.expires_in);
+      if (accessTokenExpiresIn != null) {
+        sessionOpenidTokens.accessTokenExpiresAt =
+          Math.floor(Date.now() / 1000) + accessTokenExpiresIn;
+      }
+      req.session.openidTokens = sessionOpenidTokens;
     } else {
       logger.warn('[setOpenIDAuthTokens] No session available, falling back to cookies');
       res.cookie('openid_access_token', tokenset.access_token, {
@@ -825,25 +935,13 @@ const setOpenIDAuthTokens = (
       }
     }
 
-    /** Small cookie to indicate token provider (required for auth middleware) */
-    res.cookie('token_provider', 'openid', {
+    setOpenIDMarkerCookies(res, {
+      userId,
+      tenantId,
       expires: expirationDate,
-      httpOnly: true,
-      secure: shouldUseSecureCookie(),
-      sameSite: 'strict',
+      refreshExpiryMs: expiryInMilliseconds,
+      refreshToken,
     });
-    if (userId && isEnabled(process.env.OPENID_REUSE_TOKENS)) {
-      /** JWT-signed user ID cookie for image path validation when OPENID_REUSE_TOKENS is enabled */
-      const signedUserId = jwt.sign({ id: userId }, process.env.JWT_REFRESH_SECRET, {
-        expiresIn: expiryInMilliseconds / 1000,
-      });
-      res.cookie('openid_user_id', signedUserId, {
-        expires: expirationDate,
-        httpOnly: true,
-        secure: shouldUseSecureCookie(),
-        sameSite: 'strict',
-      });
-    }
 
     setCloudFrontAuthCookies(req, res, req.user, { userId, tenantId });
 
@@ -852,6 +950,14 @@ const setOpenIDAuthTokens = (
     logger.error('[setOpenIDAuthTokens] Error in setting authentication tokens:', error);
     throw error;
   }
+};
+
+/** Stores OpenID refresh-token state independently of the shorter Express session. */
+const storeOpenIDSession = async (userId, refreshToken, tenantId, previousRefreshToken) => {
+  return storeOpenIdSession(
+    { userId, refreshToken, tenantId, previousRefreshToken },
+    { upsertSession, deleteSession },
+  );
 };
 
 /**
@@ -867,7 +973,7 @@ const resendVerificationEmail = async (req) => {
     const user = await findUser({ email }, 'email _id name');
 
     if (!user) {
-      logger.warn(`[resendVerificationEmail] [No user found] [Email: ${email}]`);
+      logger.warn('[resendVerificationEmail] [No user found]');
       return { status: 200, message: genericVerificationMessage };
     }
 
@@ -900,17 +1006,20 @@ const resendVerificationEmail = async (req) => {
       expiresIn: 900,
     });
 
-    logger.info(`[resendVerificationEmail] Verification link issued. [Email: ${user.email}]`);
+    logger.info(`[resendVerificationEmail] Verification link issued. [User ID: ${user._id}]`);
 
     return {
       status: 200,
       message: genericVerificationMessage,
     };
   } catch (error) {
-    logger.error(`[resendVerificationEmail] Error resending verification email: ${error.message}`);
+    logger.error(
+      '[resendVerificationEmail] Error resending verification email:',
+      getSafeErrorMetadata(error),
+    );
     return {
-      status: 500,
-      message: 'Something went wrong.',
+      status: 200,
+      message: genericVerificationMessage,
     };
   }
 };
@@ -921,7 +1030,10 @@ module.exports = {
   registerUser,
   setAuthTokens,
   resetPassword,
+  clearOpenIDAuthTokens,
+  getOpenIDAppAuthToken,
   setOpenIDAuthTokens,
+  storeOpenIDSession,
   setCloudFrontAuthCookies,
   requestPasswordReset,
   resendVerificationEmail,

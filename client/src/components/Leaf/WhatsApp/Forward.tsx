@@ -12,13 +12,13 @@ import type {
   WhatsAppChat,
   WhatsAppMessage,
 } from '../../../../../packages/data-provider/src/whatsapp';
-import { useWhatsAppChats } from '~/data-provider/Leaf/whatsapp';
-import { useWhatsAppForwardPreview, useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
 import {
   useWhatsAppConnection,
   useWhatsAppFeatures,
   useWhatsAppOwnerScope,
 } from '~/data-provider/Leaf/whatsappConnection';
+import { useWhatsAppForwardPreview, useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
+import { useWhatsAppChats } from '~/data-provider/Leaf/whatsapp';
 import useLocalize from '~/hooks/useLocalize';
 import Status from './Status';
 
@@ -68,8 +68,9 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
   const frozen = send.isLoading || send.unresolved || accepted;
   const rejection =
     send.errorCode === 'WHATSAPP_FORWARD_SOURCE_CHANGED' &&
-    send.variables?.input.clientRequestId !== retiredRejection
-      ? send.variables?.input.forward?.previewFingerprint
+    send.variables?.kind === 'send' &&
+    send.variables.input.clientRequestId !== retiredRejection
+      ? send.variables.input.forward?.previewFingerprint
       : undefined;
   const { block: blockPreview } = preview;
   useEffect(() => {
@@ -124,8 +125,8 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
             </Button>
           )}
           {message && (
-            <div className="min-w-0 space-y-1 border-l-2 border-border-medium pl-2">
-              <p className="break-all text-xs text-text-secondary">
+            <div className="border-border-medium min-w-0 space-y-1 border-l-2 pl-2">
+              <p className="text-text-secondary break-all text-xs">
                 {message.senderName ?? message.senderId ?? message.chatId} ·{' '}
                 <time dateTime={message.timestamp}>
                   {new Date(message.timestamp).toLocaleString()}
@@ -160,7 +161,7 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
                 !chats.isFetching &&
                 !chats.hasNextPage &&
                 !chats.error && (
-                  <p role="status" className="py-3 text-sm text-text-secondary">
+                  <p role="status" className="text-text-secondary py-3 text-sm">
                     {localize(
                       search.trim()
                         ? 'com_ui_whatsapp_no_filtered_chats'
@@ -172,8 +173,9 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
                 {recipients?.map((chat) => (
                   <li key={chat.id}>
                     <Button
-                      variant="ghost"
-                      className="h-auto w-full justify-start py-2 text-left"
+                      variant="row-action"
+                      size="row"
+                      className="w-full justify-start whitespace-normal text-left"
                       onClick={() => setTarget(chat)}
                     >
                       <span className="truncate">{chat.title ?? chat.id}</span>

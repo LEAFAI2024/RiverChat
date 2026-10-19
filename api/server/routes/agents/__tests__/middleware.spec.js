@@ -1,10 +1,13 @@
 const mockRemoteAgentAuth = jest.fn();
+const mockAgentManagementAuth = jest.fn();
 
 jest.mock('@librechat/api', () => ({
   generateCheckAccess: jest.fn(() => jest.fn()),
   preAuthTenantMiddleware: jest.fn(),
   createRequireApiKeyAuth: jest.fn(() => jest.fn()),
   createRemoteAgentAuth: jest.fn(() => mockRemoteAgentAuth),
+  createAgentManagementAuth: jest.fn(() => mockAgentManagementAuth),
+  createCheckAgentTriggerAccess: jest.fn(() => jest.fn()),
   createCheckRemoteAgentAccess: jest.fn(() => jest.fn()),
 }));
 

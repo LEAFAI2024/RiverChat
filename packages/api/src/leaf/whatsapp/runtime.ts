@@ -1,32 +1,32 @@
-import { Router } from 'express';
 import { Pool } from 'pg';
+import { Router } from 'express';
 import type { PoolClient } from 'pg';
+import type { WhatsAppCompanyLineDataScope } from '../whatsapp-company-lines/line-data';
+import type { WhatsAppUploadTypeDetector } from './uploadSecurity';
 import type { WhatsAppOwner, WhatsAppBinding } from './types';
 import type { WhatsAppHttpOptions } from './http';
-import { WhatsAppConnections } from './connection';
+import { parseWacliPhoneIdentityObservation } from '../whatsapp-company-lines/providerIdentity';
+import { assertLegacyWhatsAppSourceWritable } from '../whatsapp-company-lines/migration-store';
+import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
+import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-data';
+import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
 import { createWhatsAppConnectionRouter } from './connectionHttp';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
-import { createWhatsAppSendRouter } from './sendHttp';
-import { createWhatsAppUploadRouter } from './uploadHttp';
-import { WhatsAppUploads } from './uploads';
-import type { WhatsAppUploadTypeDetector } from './uploadSecurity';
-import { createWhatsAppMediaRouter } from './mediaHttp';
 import { createWhatsAppSendProvider } from './sendProvider';
-import { WhatsAppSummaryWorker } from './summaryWorker';
+import { createWhatsAppUploadRouter } from './uploadHttp';
 import { createOpenAISummaryModel } from './summaryModel';
-import { WhatsAppSummaryStore } from './summary';
-import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
-import { createWhatsAppRouter } from './http';
-import { captureWhatsAppSource } from './capture';
+import { createWhatsAppMediaRouter } from './mediaHttp';
+import { WhatsAppSummaryWorker } from './summaryWorker';
+import { createWhatsAppSendRouter } from './sendHttp';
 import { closeWhatsAppSourceReaders } from './source';
-import { WhatsAppStore } from './store';
 import { FoundationError } from '../foundation/types';
-import { parseWacliPhoneIdentityObservation } from '../whatsapp-company-lines/providerIdentity';
-import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
-import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-data';
-import type { WhatsAppCompanyLineDataScope } from '../whatsapp-company-lines/line-data';
-import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
-import { assertLegacyWhatsAppSourceWritable } from '../whatsapp-company-lines/migration-store';
+import { WhatsAppConnections } from './connection';
+import { captureWhatsAppSource } from './capture';
+import { WhatsAppSummaryStore } from './summary';
+import { createWhatsAppRouter } from './http';
+import { WhatsAppUploads } from './uploads';
+import { WhatsAppStore } from './store';
 
 interface WhatsAppRuntimeOptions extends Omit<WhatsAppHttpOptions, 'bindings'> {
   env: NodeJS.ProcessEnv;
@@ -95,6 +95,87 @@ export async function authorizeWhatsAppCompanyLineBackground(
     !current[0].verification_reference
   )
     throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
+}
+
+export async function captureWhatsAppRuntimeSource({
+  pool,
+  store,
+  companyLineStore,
+  companyDataStore,
+  binding,
+  authorize,
+  assertPersonalSourceWritable,
+}: {
+  pool: Pool;
+  store: WhatsAppStore;
+  companyLineStore: Pick<
+    WhatsAppCompanyLineStore,
+    'isCompanyProviderAccountReference' | 'resolveActiveProviderAccount'
+  >;
+  companyDataStore: Pick<
+    WhatsAppCompanyLineDataStore,
+    'beginSourceScan' | 'capture' | 'finishSourceScan'
+  >;
+  binding: WhatsAppBinding;
+  authorize: (client: PoolClient) => Promise<void>;
+  assertPersonalSourceWritable: (binding: WhatsAppBinding, client: PoolClient) => Promise<void>;
+}): Promise<void> {
+  const client = await pool.connect();
+  let companyAccount: boolean;
+  try {
+    await authorize(client);
+    companyAccount = await companyLineStore.isCompanyProviderAccountReference(
+      binding.tenantId,
+      binding.accountId,
+      client,
+    );
+  } finally {
+    client.release();
+  }
+
+  if (!companyAccount) {
+    const authorizePersonal = async (captureClient: PoolClient) => {
+      await authorize(captureClient);
+      if (
+        await companyLineStore.isCompanyProviderAccountReference(
+          binding.tenantId,
+          binding.accountId,
+          captureClient,
+        )
+      ) {
+        throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
+      }
+      await assertPersonalSourceWritable(binding, captureClient);
+    };
+    await captureWhatsAppSource({
+      pool,
+      store,
+      binding,
+      authorize: authorizePersonal,
+      sourceScopeKey: JSON.stringify([binding.tenantId, binding.riverUserId, binding.accountId]),
+      skipUnchanged: true,
+    });
+    return;
+  }
+
+  const scope = await companyLineStore.resolveActiveProviderAccount(
+    binding.tenantId,
+    binding.accountId,
+  );
+  if (!scope) throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
+  await captureWhatsAppSource({
+    pool,
+    binding,
+    authorize,
+    sourceScopeKey: JSON.stringify([scope.tenantId, scope.lineId, scope.identityGeneration]),
+    beginCaptureScan: (sourceScanId, captureClient) =>
+      companyDataStore.beginSourceScan(scope, sourceScanId, authorize, captureClient),
+    captureBatch: (batch, captureClient, sourceScanId) =>
+      companyDataStore.capture(scope, batch, sourceScanId, authorize, captureClient),
+    finishCaptureScan: (sourceScanId, captureClient) =>
+      companyDataStore.finishSourceScan(scope, sourceScanId, authorize, captureClient),
+    skipUnchanged: true,
+  });
 }
 
 export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
@@ -204,27 +285,22 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         resolveBinding,
         authorizeBackground,
         capture: async (binding, authorize) => {
-          const scope = await companyLineStore.resolveActiveProviderAccount(
-            binding.tenantId,
-            binding.accountId,
-          );
-          if (!scope) throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
-          await captureWhatsAppSource({
+          await captureWhatsAppRuntimeSource({
             pool: options.pool,
+            store,
+            companyLineStore,
+            companyDataStore,
             binding,
             authorize,
-            sourceScopeKey: JSON.stringify([
-              scope.tenantId,
-              scope.lineId,
-              scope.identityGeneration,
-            ]),
-            beginCaptureScan: (sourceScanId, client) =>
-              companyDataStore.beginSourceScan(scope, sourceScanId, authorize, client),
-            captureBatch: (batch, client, sourceScanId) =>
-              companyDataStore.capture(scope, batch, sourceScanId, authorize, client),
-            finishCaptureScan: (sourceScanId, client) =>
-              companyDataStore.finishSourceScan(scope, sourceScanId, authorize, client),
-            skipUnchanged: true,
+            assertPersonalSourceWritable: async (personalBinding, client) => {
+              if (options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED === 'true') {
+                await assertLegacyWhatsAppSourceWritable(client, {
+                  tenantId: personalBinding.tenantId,
+                  riverUserId: personalBinding.riverUserId,
+                  accountId: personalBinding.accountId,
+                });
+              }
+            },
           });
         },
         reportFailure: options.reportFailure,

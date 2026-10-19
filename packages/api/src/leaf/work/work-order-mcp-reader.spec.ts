@@ -1,5 +1,5 @@
-import { LeafWorkOrderMcpReader } from './work-order-mcp-reader';
 import type { AuthContext } from '../foundation/types';
+import { LeafWorkOrderMcpReader } from './work-order-mcp-reader';
 
 const endpoint = 'https://kpidashboard.leaf.com.my/pms/mcp/ai-tools';
 const context = {} as AuthContext;
@@ -133,6 +133,26 @@ describe('LeafWorkOrderMcpReader', () => {
     const fetchMock = responseFor('{}', (request) => ({ ...payload, id: request.id }));
     const reader = new LeafWorkOrderMcpReader(endpoint, fetchMock);
     await expect(reader.readExact(context, '764', 1016)).rejects.toThrow('INVALID_WORK_ENVELOPE');
+  });
+
+  test('classifies a response body stream interruption as a transport failure', async () => {
+    const fetchMock = jest.fn(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0"'));
+              controller.error(new Error('synthetic stream interruption'));
+            },
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const reader = new LeafWorkOrderMcpReader(endpoint, fetchMock);
+
+    await expect(reader.readExact(context, '764', 1016)).rejects.toThrow(
+      'WORK_SOURCE_TRANSPORT_FAILED',
+    );
   });
 
   test('reads a Group-scoped Work Order page with every source result field verified', async () => {

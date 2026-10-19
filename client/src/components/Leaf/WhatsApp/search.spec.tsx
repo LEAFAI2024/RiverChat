@@ -172,7 +172,8 @@ test('pending search is loading, failed search shows the real error and explicit
   await act(async () => {
     rejectSearch(new Error('SEARCH_HTTP_FAILED'));
   });
-  expect(await screen.findByRole('alert')).toHaveTextContent('SEARCH_HTTP_FAILED');
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('SEARCH_HTTP_FAILED')).not.toBeInTheDocument();
   expect(screen.queryByText('No captured chats match your search.')).not.toBeInTheDocument();
   get.mockResolvedValue({ data: page([chat('found', 'Recovered server result')]) });
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -224,7 +225,7 @@ test('a preferred response without required preferences fails instead of fabrica
   const { preferences: _preferences, ...baseChat } = chat('base-only', 'Missing preferences');
   jest.spyOn(axios, 'get').mockResolvedValue({ data: { items: [baseChat], nextCursor: null } });
   mount();
-  expect(await screen.findByRole('alert')).toHaveTextContent('preferences');
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
   expect(screen.queryByRole('button', { name: /Missing preferences/ })).not.toBeInTheDocument();
   expect(
     screen.queryByText('No chats have been captured for this account.'),

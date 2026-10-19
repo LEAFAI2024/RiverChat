@@ -1,13 +1,15 @@
 import { useContext, useMemo, useState } from 'react';
-import { ChevronUp, TriangleAlert, X } from 'lucide-react';
-import { Button, TextareaAutosize } from '@librechat/client';
+import { Button, TextareaAutosize, TooltipAnchor } from '@librechat/client';
+import { ChevronDown, MessageCircleQuestion, TriangleAlert } from 'lucide-react';
 import type { Agents } from 'librechat-data-provider';
 import { useApprovalContext, useAskSubmitStatus, useResumeSubmit } from './ApprovalContext';
+import { splitOtherOption, ASK_USER_DECLINED_ANSWER } from '~/utils/approval';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
+import AskOptions from '~/components/Chat/ask/options';
 import { ChatContext } from '~/Providers/ChatContext';
-import { splitOtherOption } from '~/utils/approval';
 import AskUserQuestions from './AskUserQuestions';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 /**
  * Renders an `ask_user_question` pause: the prompt, optional description, any
@@ -31,20 +33,78 @@ export default function AskUserQuestion({
   const answerMode = useAskAnswerMode(conversationId);
   const isLivePause = answerMode.liveAsk?.actionId === actionId;
   if (questions != null && questions.length > 0) {
-    if (answerMode.popoverVisible && isLivePause) {
-      return null;
-    }
-    return (
+    /** Same footprint reservation as a single question: while the popover owns
+     *  the batch, a hidden copy of the card holds its place in the thread, so
+     *  moving it between the composer and the chat reflows nothing. */
+    const reserved = answerMode.popoverVisible && isLivePause;
+    const card = (
+      <AskUserQuestionsCard
+        actionId={actionId}
+        questions={questions}
+        live={isLivePause && !reserved}
+        reserved={reserved}
+        onExpand={answerMode.collapsed && isLivePause ? answerMode.expand : undefined}
+      />
+    );
+    return reserved ? <AskingPlaceholder>{card}</AskingPlaceholder> : card;
+  }
+  return <AskUserQuestionSingle actionId={actionId} question={question} answerMode={answerMode} />;
+}
+
+/** The batch's chat card. Shares the popover's view-transition-name while it is
+ *  the live pause's surface, so moving the batch between the composer and the
+ *  chat morphs one surface into the other, like a single question does. */
+function AskUserQuestionsCard({
+  actionId,
+  questions,
+  live,
+  reserved,
+  onExpand,
+}: {
+  actionId: string;
+  questions: Agents.AskUserQuestionBatchItem[];
+  live: boolean;
+  reserved: boolean;
+  onExpand?: () => void;
+}) {
+  const localize = useLocalize();
+  return (
+    <div
+      className={cn(
+        'border-border-light bg-surface-secondary my-2 flex w-full flex-col rounded-2xl border',
+        live && '[view-transition-name:ask-question]',
+        reserved && 'invisible',
+      )}
+      aria-hidden={reserved || undefined}
+      inert={reserved ? '' : undefined}
+    >
       <AskUserQuestions
         actionId={actionId}
         questions={questions}
-        className="my-2 max-h-[70vh] w-full rounded-lg border border-border-light bg-surface-secondary"
-        onExpand={answerMode.collapsed && isLivePause ? answerMode.expand : undefined}
-        onDismiss={answerMode.collapsed && isLivePause ? answerMode.dismiss : undefined}
+        headerAction={
+          onExpand != null && (
+            <TooltipAnchor
+              description={localize('com_ui_ask_move_to_composer')}
+              side="top"
+              render={
+                <Button
+                  variant="row-action"
+                  size="icon-xs"
+                  aria-label={localize('com_ui_ask_move_to_composer')}
+                  onClick={onExpand}
+                >
+                  <ChevronDown
+                    className="size-4 rotate-180 [view-transition-name:ask-question-chevron]"
+                    aria-hidden="true"
+                  />
+                </Button>
+              }
+            />
+          )
+        }
       />
-    );
-  }
-  return <AskUserQuestionSingle actionId={actionId} question={question} answerMode={answerMode} />;
+    </div>
+  );
 }
 
 function AskUserQuestionSingle({
@@ -65,11 +125,11 @@ function AskUserQuestionSingle({
   /**
    * The composer popover is the primary answer surface — while it's VISIBLE
    * for this pause, rendering the card too duplicates the question. The card
-   * takes over when the popover is collapsed (answer mode stays live; the
-   * chevron re-expands it) or dismissed (and in contexts without a
-   * ChatContext, where the popover can't exist).
+   * takes over once the question is moved to the chat (the popover's chevron,
+   * which also releases the composer; this card's chevron moves it back), and
+   * in contexts without a ChatContext, where the popover can't exist.
    */
-  const { popoverVisible, collapsed, expand, dismiss, liveAsk } = answerMode;
+  const { popoverVisible, collapsed, expand, liveAsk } = answerMode;
   const isLivePause = liveAsk?.actionId === actionId;
 
   /** Same fold as the popover: a model-supplied catch-all "Other" option
@@ -80,10 +140,8 @@ function AskUserQuestionSingle({
   );
 
   const status = getAskStatus(actionId);
-  if (popoverVisible && isLivePause) {
-    return null;
-  }
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
+  const showPlaceholder = popoverVisible && isLivePause;
 
   if (status === 'submitted') {
     return null;
@@ -93,6 +151,14 @@ function AskUserQuestionSingle({
   /** Live pause: share the hook's checked set so the composer's Enter and
    *  this card submit exactly what the card displays. */
   const checkedIndices = isLivePause ? answerMode.checked : localChecked;
+  const answerValue = isLivePause ? answerMode.answerText : answer;
+  const setAnswerValue = (value: string) => {
+    if (isLivePause) {
+      answerMode.setAnswerText(value);
+      return;
+    }
+    setAnswer(value);
+  };
   const toggleIndex = (index: number) => {
     if (isLivePause) {
       answerMode.toggleChecked(index);
@@ -103,7 +169,7 @@ function AskUserQuestionSingle({
     );
   };
 
-  const trimmed = answer.trim();
+  const trimmed = answerValue.trim();
   const canSubmit = multiSelect
     ? checkedIndices.length > 0 || trimmed.length > 0
     : trimmed.length > 0;
@@ -117,6 +183,18 @@ function AskUserQuestionSingle({
     if (value != null) {
       submitAskAnswer(actionId, value);
     }
+  };
+
+  /** `answerMode.skip()` is gated on answer mode being ACTIVE, which a
+   *  question moved to the chat is not. That is precisely when this card
+   *  is the only surface left. Decline through the answer path instead,
+   *  which is gated on the live pause rather than on answer mode. */
+  const handleSkip = () => {
+    if (isLivePause) {
+      answerMode.submitAnswer([ASK_USER_DECLINED_ANSWER]);
+      return;
+    }
+    submitAskAnswer(actionId, ASK_USER_DECLINED_ANSWER);
   };
 
   const submitCombined = () => {
@@ -138,90 +216,124 @@ function AskUserQuestionSingle({
     submitAskAnswer(actionId, values.join(', '));
   };
 
-  return (
-    <div className="my-2 flex w-full flex-col gap-2 rounded-lg border border-border-light bg-surface-secondary p-3">
-      <div className="flex items-start justify-between gap-2">
-        <p className="min-w-0 text-sm font-medium text-text-primary [overflow-wrap:anywhere]">
-          {question.question}
-        </p>
+  /**
+   * The live card shares its view-transition-name with the popover panel, so
+   * collapse/expand morphs one surface into the other. The placeholder copy
+   * is `visibility: hidden` (out of the tab order and the a11y tree) and
+   * carries NO transition name because duplicate names would void the morph, but
+   * it still occupies the card's exact footprint, so the thread reserves the
+   * space while the question lives in the composer and nothing reflows when
+   * it moves back.
+   */
+  const card = (
+    <div
+      className={cn(
+        'border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2.5 rounded-2xl border p-3',
+        showPlaceholder && 'invisible',
+        isLivePause && !showPlaceholder && '[view-transition-name:ask-question]',
+      )}
+      aria-hidden={showPlaceholder || undefined}
+    >
+      <div className="text-text-secondary flex items-start justify-between gap-2">
+        <div className="min-w-0 pt-1">
+          <p className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
+            {question.question}
+          </p>
+          {question.description != null && question.description.length > 0 && (
+            <p className="text-text-secondary mt-0.5 text-xs [overflow-wrap:anywhere]">
+              {question.description}
+            </p>
+          )}
+        </div>
         {collapsed && isLivePause && (
-          <div className="flex shrink-0 items-center">
-            <button
-              type="button"
-              aria-label={localize('com_ui_expand')}
-              className="rounded p-1 text-text-secondary hover:bg-surface-hover"
-              onClick={expand}
-            >
-              <ChevronUp className="h-4 w-4" aria-hidden="true" />
-            </button>
-            {/** Mirrors the popover's ×: the collapsed card is the only chrome
-             *   left, so the way out of answer mode has to live here too. */}
-            <button
-              type="button"
-              aria-label={localize('com_ui_close')}
-              className="rounded p-1 text-text-secondary hover:bg-surface-hover"
-              onClick={dismiss}
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
+          <TooltipAnchor
+            description={localize('com_ui_ask_move_to_composer')}
+            side="top"
+            render={
+              <Button
+                variant="row-action"
+                size="icon-xs"
+                aria-label={localize('com_ui_ask_move_to_composer')}
+                onClick={expand}
+              >
+                <ChevronDown
+                  className="size-4 rotate-180 [view-transition-name:ask-question-chevron]"
+                  aria-hidden="true"
+                />
+              </Button>
+            }
+          />
         )}
       </div>
-      {question.description != null && question.description.length > 0 && (
-        <p className="text-sm text-text-secondary [overflow-wrap:anywhere]">
-          {question.description}
-        </p>
-      )}
 
       {choices.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {choices.map((option, index) => (
-            <Button
-              key={option.value}
-              size="sm"
-              variant={multiSelect && checkedIndices.includes(index) ? 'submit' : 'choice'}
-              role={multiSelect ? 'checkbox' : undefined}
-              aria-checked={multiSelect ? checkedIndices.includes(index) : undefined}
-              disabled={locked}
-              className="h-auto min-h-9 max-w-full whitespace-normal py-1.5 text-left [overflow-wrap:anywhere]"
-              onClick={() => (multiSelect ? toggleIndex(index) : submitSingle(index))}
-            >
-              {option.label}
-            </Button>
-          ))}
-        </div>
+        <AskOptions
+          options={choices}
+          multiSelect={multiSelect}
+          checked={checkedIndices}
+          locked={locked}
+          onActivate={(index) => (multiSelect ? toggleIndex(index) : submitSingle(index))}
+        />
       )}
 
       <TextareaAutosize
-        value={answer}
+        focusOutline="hidden"
+        value={answerValue}
         disabled={locked}
         onChange={(e) => {
-          setAnswer(e.target.value);
+          setAnswerValue(e.target.value);
           setAskAnswerDraft(actionId, e.target.value);
         }}
         minRows={2}
         maxRows={12}
         placeholder={otherLabel ?? localize('com_ui_your_answer')}
-        className="w-full resize-none rounded-md border border-border-xheavy bg-surface-primary p-2 text-sm text-text-primary"
+        className="border-border-light bg-surface-chat text-text-primary placeholder:text-text-secondary focus-visible:ring-text-primary w-full resize-none rounded-lg border px-3 py-2 text-sm focus-visible:ring-2"
         aria-label={localize('com_ui_your_answer')}
       />
 
       <div className="flex items-center gap-3">
-        <Button size="sm" variant="submit" disabled={!canSubmit || locked} onClick={submitCombined}>
+        <Button size="sm" variant="outline" disabled={locked} onClick={handleSkip}>
+          {localize('com_ui_skip')}
+        </Button>
+        {(status === 'expired' || status === 'error') && (
+          <span className="text-text-warning flex min-w-0 items-center text-xs">
+            <TriangleAlert className="mr-1.5 size-4 shrink-0" aria-hidden="true" />
+            {localize(status === 'expired' ? 'com_ui_approval_expired' : 'com_ui_approval_error')}
+          </span>
+        )}
+        <Button
+          size="sm"
+          variant="submit"
+          className="ml-auto"
+          disabled={!canSubmit || locked}
+          onClick={submitCombined}
+        >
           {status === 'submitting' ? localize('com_ui_submitting') : localize('com_ui_submit')}
         </Button>
-        {status === 'expired' && (
-          <span className="flex items-center text-xs text-text-warning">
-            <TriangleAlert className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            {localize('com_ui_approval_expired')}
-          </span>
-        )}
-        {status === 'error' && (
-          <span className="flex items-center text-xs text-text-warning">
-            <TriangleAlert className="mr-1.5 h-4 w-4" aria-hidden="true" />
-            {localize('com_ui_approval_error')}
-          </span>
-        )}
+      </div>
+    </div>
+  );
+
+  if (!showPlaceholder) {
+    return card;
+  }
+
+  return <AskingPlaceholder>{card}</AskingPlaceholder>;
+}
+
+/** Popover has the question: the reserved card sits hidden underneath the
+ *  same compact in-progress row the other tools use, so the turn still
+ *  shows the call is running. */
+function AskingPlaceholder({ children }: { children: React.ReactNode }) {
+  const localize = useLocalize();
+  return (
+    <div className="relative">
+      {children}
+      <div className="absolute inset-x-0 top-0 my-1 flex h-5 items-center gap-2.5">
+        <MessageCircleQuestion className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+        <span className="tool-status-text shimmer text-text-secondary font-medium">
+          {localize('com_ui_asking')}
+        </span>
       </div>
     </div>
   );

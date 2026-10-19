@@ -83,7 +83,8 @@ it('keeps the second cleanup pass for resources arriving after Off', async () =>
   for (let i = 0; i < 8; i++) await Promise.resolve();
   const closing = session.close();
   expect(session.close()).toBe(closing);
-  for (let i = 0; i < 8; i++) await Promise.resolve();
+  for (let i = 0; i < 32 && jest.mocked(ports.disposeMedia).mock.calls.length === 0; i++)
+    await Promise.resolve();
   expect(ports.disposeMedia).toHaveBeenCalledTimes(1);
   finishConnect();
   await closing;
@@ -125,6 +126,41 @@ it('closes a late admission when End occurs during create, without joining or op
   expect(ports.startMicrophone).not.toHaveBeenCalled();
   expect(ports.close).toHaveBeenCalledWith('late');
 });
+it('bounds End during a stalled create and closes an admission that arrives after cleanup timed out', async () => {
+  const { session, ports } = setup();
+  let resolve!: (value: Awaited<ReturnType<SessionPorts['create']>>) => void;
+  ports.create = () => new Promise((done) => (resolve = done));
+  jest.useFakeTimers();
+  try {
+    const start = session.start().then(
+      () => 'unexpected success',
+      (error: Error) => error.message,
+    );
+    const closing = session.close();
+    const closeResult = closing.then(
+      () => undefined,
+      (error: AggregateError) => error,
+    );
+
+    await jest.advanceTimersByTimeAsync(1000);
+    await expect(closeResult).resolves.toMatchObject({
+      message: 'VOICE_SESSION_CLEANUP_FAILED',
+      errors: expect.arrayContaining([
+        expect.objectContaining({ message: 'VOICE_START_SETTLE_TIMEOUT' }),
+      ]),
+    });
+    expect(ports.join).not.toHaveBeenCalled();
+    expect(ports.close).not.toHaveBeenCalled();
+
+    resolve({ sessionId: 'late', contextRef: 'conversation', expiresAt: Date.now() + 60000 });
+    await expect(start).resolves.toBe('VOICE_SESSION_ENDED');
+    expect(ports.close).toHaveBeenCalledTimes(1);
+    expect(ports.close).toHaveBeenCalledWith('late');
+    expect(session.getState()).toBe('closed');
+  } finally {
+    jest.useRealTimers();
+  }
+});
 it('waits for SDK ready before capture and closes when chat context changes', async () => {
   const { session, ports } = setup();
   let ready!: () => void;
@@ -150,6 +186,26 @@ it('rejects a mismatched grant and closes its exact admission without capture', 
   expect(ports.startMicrophone).not.toHaveBeenCalled();
   expect(ports.close).toHaveBeenCalledWith('sid');
 });
+it('preserves the start failure when automatic cleanup also fails', async () => {
+  const { session, ports } = setup();
+  const startError = new Error('join failed');
+  const cleanupError = new Error('server close failed');
+  ports.join = jest.fn().mockRejectedValue(startError);
+  ports.close = jest.fn().mockRejectedValue(cleanupError);
+
+  await expect(session.start()).rejects.toMatchObject({
+    message: 'VOICE_START_CLEANUP_FAILED',
+    errors: [
+      startError,
+      expect.objectContaining({
+        message: 'VOICE_SESSION_CLEANUP_FAILED',
+        errors: [cleanupError],
+      }),
+    ],
+  });
+  expect(session.getState()).toBe('failed');
+  expect(ports.startMicrophone).not.toHaveBeenCalled();
+});
 it('attempts server close even when media disposal fails and reports cleanup failure', async () => {
   const { session, ports } = setup();
   await session.start();
@@ -158,6 +214,131 @@ it('attempts server close even when media disposal fails and reports cleanup fai
   expect(ports.close).toHaveBeenCalledWith('sid');
   expect(session.getState()).toBe('failed');
   expect(session.isMediaReleased()).toBe(false);
+});
+
+it('bounds native shutdown and reports a cleanup failure instead of staying in closing forever', async () => {
+  const { session, ports } = setup();
+  await session.start();
+  ports.stopNative = jest.fn(() => new Promise<void>(() => {}));
+  jest.useFakeTimers();
+  try {
+    const closing = session.close();
+    const settled = closing.then(
+      () => undefined,
+      (error: AggregateError) => error,
+    );
+    for (let index = 0; index < 8; index++) await Promise.resolve();
+    expect(ports.stopNative).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    await expect(settled).resolves.toMatchObject({
+      message: 'VOICE_SESSION_CLEANUP_FAILED',
+      errors: [expect.objectContaining({ message: 'VOICE_NATIVE_CLEANUP_TIMEOUT' })],
+    });
+    expect(ports.disposeMedia).toHaveBeenCalledTimes(2);
+    expect(ports.close).toHaveBeenCalledWith('sid');
+    expect(session.getState()).toBe('failed');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('bounds a room cleanup that never settles and keeps the session failed', async () => {
+  const { session, ports } = setup();
+  await session.start();
+  ports.disposeMedia = jest.fn(() => new Promise<void>(() => {}));
+  jest.useFakeTimers();
+  try {
+    const closing = session.close();
+    const settled = closing.then(
+      () => undefined,
+      (error: AggregateError) => error,
+    );
+    await jest.advanceTimersByTimeAsync(2000);
+    await expect(settled).resolves.toMatchObject({
+      message: 'VOICE_SESSION_CLEANUP_FAILED',
+      errors: expect.arrayContaining([
+        expect.objectContaining({ message: 'VOICE_MEDIA_CLEANUP_TIMEOUT' }),
+      ]),
+    });
+    expect(ports.disposeMedia).toHaveBeenCalledTimes(1);
+    expect(ports.close).toHaveBeenCalledWith('sid');
+    expect(session.isMediaReleased()).toBe(false);
+    expect(session.getState()).toBe('failed');
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('does not overlap unresolved native, media, or server cleanup across retries', async () => {
+  const { session, ports } = setup();
+  await session.start();
+  const active = { native: 0, media: 0, server: 0 };
+  const maxActive = { native: 0, media: 0, server: 0 };
+  const release: Partial<Record<keyof typeof active, () => void>> = {};
+  const trackedCleanup = (kind: keyof typeof active) => {
+    let calls = 0;
+    return jest.fn(() => {
+      calls += 1;
+      active[kind] += 1;
+      maxActive[kind] = Math.max(maxActive[kind], active[kind]);
+      if (calls === 1) {
+        return new Promise<void>((resolve) => {
+          release[kind] = () => {
+            active[kind] -= 1;
+            resolve();
+          };
+        });
+      }
+      active[kind] -= 1;
+      return Promise.resolve();
+    });
+  };
+  ports.stopNative = trackedCleanup('native');
+  ports.disposeMedia = trackedCleanup('media');
+  ports.close = trackedCleanup('server');
+  jest.useFakeTimers();
+  try {
+    const firstClose = session.close().then(
+      () => undefined,
+      (error: AggregateError) => error,
+    );
+    await jest.advanceTimersByTimeAsync(3500);
+    await expect(firstClose).resolves.toMatchObject({
+      message: 'VOICE_SESSION_CLEANUP_FAILED',
+    });
+    expect(ports.stopNative).toHaveBeenCalledTimes(1);
+    expect(ports.disposeMedia).toHaveBeenCalledTimes(1);
+    expect(ports.close).toHaveBeenCalledTimes(1);
+    expect(session.getState()).toBe('failed');
+
+    const retryWhilePending = session.close().then(
+      () => undefined,
+      (error: AggregateError) => error,
+    );
+    await jest.advanceTimersByTimeAsync(3500);
+    await expect(retryWhilePending).resolves.toMatchObject({
+      message: 'VOICE_SESSION_CLEANUP_FAILED',
+    });
+    expect(ports.stopNative).toHaveBeenCalledTimes(1);
+    expect(ports.disposeMedia).toHaveBeenCalledTimes(1);
+    expect(ports.close).toHaveBeenCalledTimes(1);
+    expect(maxActive).toEqual({ native: 1, media: 1, server: 1 });
+
+    release.native?.();
+    release.media?.();
+    release.server?.();
+    for (let index = 0; index < 8; index++) await Promise.resolve();
+
+    await session.close();
+
+    expect(ports.stopNative).toHaveBeenCalledTimes(2);
+    expect(ports.disposeMedia).toHaveBeenCalledTimes(3);
+    expect(ports.close).toHaveBeenCalledTimes(1);
+    expect(session.getState()).toBe('closed');
+    expect(maxActive).toEqual({ native: 1, media: 1, server: 1 });
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it('retries local media cleanup on a later close without repeating server close', async () => {

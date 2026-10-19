@@ -17,9 +17,24 @@ export function createVoiceMedia(
 ) {
   let active = true;
   let attached: RemoteTrack | undefined;
+  const pendingDetach = new Set<RemoteTrack>();
   let trackLossTimer: number | undefined;
   const changed = new Set<() => void>();
   const notify = () => changed.forEach((listener) => listener());
+  const releaseAudioElement = () => {
+    const failures: unknown[] = [];
+    try {
+      audio.pause();
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      audio.srcObject = null;
+    } catch (error) {
+      failures.push(error);
+    }
+    return failures;
+  };
   const clearTrackLossTimer = () => {
     if (trackLossTimer !== undefined) {
       window.clearTimeout(trackLossTimer);
@@ -61,16 +76,41 @@ export function createVoiceMedia(
     try {
       track.attach(audio);
       attached = track;
-      onEvent?.('media.track_attached', track.mediaStreamTrack);
-      notify();
-    } catch {
-      onFailure(new Error('VOICE_AUDIO_ATTACH_FAILED'));
+    } catch (cause) {
+      pendingDetach.add(track);
+      const cleanupFailures = releaseAudioElement();
+      const failure = new Error('VOICE_AUDIO_ATTACH_FAILED');
+      failure.cause = cause;
+      onFailure(
+        cleanupFailures.length
+          ? new AggregateError([failure, ...cleanupFailures], 'VOICE_AUDIO_ATTACH_FAILED')
+          : failure,
+      );
+      return;
     }
+    onEvent?.('media.track_attached', track.mediaStreamTrack);
+    notify();
   };
   const unsubscribe = (track: RemoteTrack) => {
     if (attached !== track) return;
-    track.detach(audio);
     attached = undefined;
+    try {
+      track.detach(audio);
+      pendingDetach.delete(track);
+    } catch (cause) {
+      pendingDetach.add(track);
+      clearTrackLossTimer();
+      const cleanupFailures = releaseAudioElement();
+      const failure = new Error('VOICE_AUDIO_DETACH_FAILED');
+      failure.cause = cause;
+      onFailure(
+        cleanupFailures.length
+          ? new AggregateError([failure, ...cleanupFailures], 'VOICE_AUDIO_DETACH_FAILED')
+          : failure,
+      );
+      notify();
+      return;
+    }
     onEvent?.('media.track_detached', track.mediaStreamTrack);
     notify();
     waitForReplacement();
@@ -156,27 +196,46 @@ export function createVoiceMedia(
       check();
     });
   const dispose = () => {
-    if (!active) return;
     active = false;
     clearTrackLossTimer();
-    room.off(RoomEvent.TrackSubscribed, attach);
-    room.off(RoomEvent.TrackUnsubscribed, unsubscribe);
-    room.off(RoomEvent.ParticipantDisconnected, participantLeft);
-    room.off(RoomEvent.Reconnecting, reconnecting);
-    room.off(RoomEvent.Reconnected, reconnected);
-    room.off(RoomEvent.Disconnected, disconnected);
-    room.off(RoomEvent.AudioPlaybackStatusChanged, notify);
-    room.off(RoomEvent.ConnectionStateChanged, notify);
-    try {
-      if (attached) {
-        attached.detach(audio);
-        onEvent?.('media.track_detached', attached.mediaStreamTrack);
+    const failures: unknown[] = [];
+    const attempt = (operation: () => void) => {
+      try {
+        operation();
+      } catch (error) {
+        failures.push(error);
       }
-    } finally {
-      attached = undefined;
-      notify();
-      changed.clear();
+    };
+    for (const [event, handler] of [
+      [RoomEvent.TrackSubscribed, attach],
+      [RoomEvent.TrackUnsubscribed, unsubscribe],
+      [RoomEvent.ParticipantDisconnected, participantLeft],
+      [RoomEvent.Reconnecting, reconnecting],
+      [RoomEvent.Reconnected, reconnected],
+      [RoomEvent.Disconnected, disconnected],
+      [RoomEvent.AudioPlaybackStatusChanged, notify],
+      [RoomEvent.ConnectionStateChanged, notify],
+    ] as const) {
+      attempt(() => room.off(event, handler));
     }
+    const tracks = new Set(pendingDetach);
+    if (attached) tracks.add(attached);
+    for (const track of tracks) {
+      try {
+        track.detach(audio);
+        pendingDetach.delete(track);
+        if (attached === track) attached = undefined;
+        attempt(() => onEvent?.('media.track_detached', track.mediaStreamTrack));
+      } catch (error) {
+        pendingDetach.add(track);
+        failures.push(error);
+      }
+    }
+    failures.push(...releaseAudioElement());
+    attempt(() => notify());
+    changed.clear();
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, 'VOICE_MEDIA_CLEANUP_FAILED');
   };
   return { refresh, wait, dispose, isReady: ready };
 }

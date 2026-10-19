@@ -1,3 +1,6 @@
+const { AsyncLocalStorage } = require('async_hooks');
+
+const mockTenantStorage = new AsyncLocalStorage();
 const mockModelRegistry = {};
 const mockModelFor = (name) => {
   if (!mockModelRegistry[name]) {
@@ -18,6 +21,7 @@ const mockMethods = {
   restoreUserSchedulesFromDeletion: jest.fn(),
   countActiveAgentTriggerDeliveriesByUser: jest.fn(),
   deleteSchedulesByUser: jest.fn(),
+  deleteUserCodeEnvironments: jest.fn(),
   deleteUserById: jest.fn(),
   deleteAgentTriggerDeliveriesByUser: jest.fn(),
   cancelAgentTriggerUserPurge: jest.fn(),
@@ -29,6 +33,14 @@ const mockDestroy = jest.fn();
 const mockSilentExit = jest.fn();
 const mockAskQuestion = jest.fn();
 const mockCompanyLineOffboard = jest.fn();
+const mockGetAppConfig = jest.fn();
+const mockRevokeUserCodeEnvironmentWorkers = jest.fn();
+const mockEraseUserData = jest.fn();
+const mockProcessDeleteRequest = jest.fn();
+const mockInvalidateCachedTools = jest.fn();
+const mockInitializeFileStorage = jest.fn();
+const mockOpenCheckpointDeletion = jest.fn();
+const mockDeleteAllSharedLinksWithCleanup = jest.fn();
 
 jest.mock('../connect', () => jest.fn(async () => undefined));
 jest.mock('../company-line-user-offboarding', () => ({
@@ -39,6 +51,7 @@ jest.mock('@librechat/data-schemas', () => ({
   createModels: () => new Proxy({}, { get: (_target, prop) => mockModelFor(prop) }),
   createMethods: () => mockMethods,
   runAsSystem: (operation) => operation(),
+  tenantStorage: mockTenantStorage,
 }));
 jest.mock('@librechat/api', () => ({
   getAuthUserDocCacheMode: jest.fn(() => 'off'),
@@ -51,8 +64,22 @@ jest.mock('@librechat/api', () => ({
     abortJob: (...args) => mockAbortJob(...args),
     destroy: (...args) => mockDestroy(...args),
   },
+  revokeUserCodeEnvironmentWorkers: (...args) => mockRevokeUserCodeEnvironmentWorkers(...args),
+  eraseUserData: (...args) => mockEraseUserData(...args),
+  initializeFileStorage: (...args) => mockInitializeFileStorage(...args),
+  openCheckpointDeletion: mockOpenCheckpointDeletion,
+  deleteAllSharedLinksWithCleanup: mockDeleteAllSharedLinksWithCleanup,
 }));
 jest.mock('~/cache/getLogStores', () => jest.fn());
+jest.mock('~/server/services/Config', () => ({
+  getAppConfig: (...args) => mockGetAppConfig(...args),
+}));
+jest.mock('~/server/services/Files/process', () => ({
+  processDeleteRequest: (...args) => mockProcessDeleteRequest(...args),
+}));
+jest.mock('~/server/services/Config/getCachedTools', () => ({
+  invalidateCachedTools: (...args) => mockInvalidateCachedTools(...args),
+}));
 jest.mock('../helpers', () => ({
   ...jest.requireActual('../helpers'),
   askQuestion: mockAskQuestion,
@@ -95,6 +122,7 @@ describe('Delete user CLI', () => {
     mockModelFor('User').findOne.mockResolvedValue({
       _id: { toString: () => USER_ID },
       email: 'deleted@example.com',
+      role: 'USER',
       tenantId: 'tenant-1',
     });
     mockMethods.beginAgentTriggerUserDeletion.mockReset().mockResolvedValue('acquired');
@@ -104,6 +132,7 @@ describe('Delete user CLI', () => {
     mockMethods.restoreUserSchedulesFromDeletion.mockReset().mockResolvedValue(undefined);
     mockMethods.countActiveAgentTriggerDeliveriesByUser.mockReset().mockResolvedValue(0);
     mockMethods.deleteSchedulesByUser.mockReset().mockResolvedValue(undefined);
+    mockMethods.deleteUserCodeEnvironments.mockReset().mockResolvedValue(0);
     mockMethods.deleteUserById.mockReset().mockResolvedValue({ deletedCount: 1 });
     mockMethods.deleteAgentTriggerDeliveriesByUser.mockReset().mockResolvedValue(undefined);
     mockMethods.cancelAgentTriggerUserPurge.mockReset().mockResolvedValue(true);
@@ -111,6 +140,12 @@ describe('Delete user CLI', () => {
     mockGetCleanupBlockingJobIdsForUser.mockReset().mockResolvedValue([]);
     mockAbortJob.mockReset().mockResolvedValue({ success: true });
     mockDestroy.mockReset().mockResolvedValue(undefined);
+    mockGetAppConfig.mockReset().mockResolvedValue({});
+    mockRevokeUserCodeEnvironmentWorkers.mockReset().mockResolvedValue(0);
+    mockEraseUserData.mockReset().mockResolvedValue(undefined);
+    mockProcessDeleteRequest.mockReset().mockResolvedValue({ deletedFileIds: [] });
+    mockInvalidateCachedTools.mockReset().mockResolvedValue(undefined);
+    mockInitializeFileStorage.mockReset();
     mockAskQuestion.mockReset().mockResolvedValueOnce('y').mockResolvedValueOnce('n');
     mockCompanyLineOffboard.mockReset().mockResolvedValue(undefined);
   });
@@ -164,10 +199,9 @@ describe('Delete user CLI', () => {
     expect(mockGetCleanupBlockingJobIdsForUser).toHaveBeenCalledWith(USER_ID, 'tenant-1');
     expect(mockAbortJob).toHaveBeenCalledWith('stream-1', { awaitProviderDrain: true });
     expect(mockAbortJob.mock.invocationCallOrder[0]).toBeLessThan(
-      mockModelFor('Message').deleteMany.mock.invocationCallOrder[0],
+      mockEraseUserData.mock.invocationCallOrder[0],
     );
-    expect(mockMethods.deleteSchedulesByUser).toHaveBeenCalledWith(USER_ID);
-    expect(mockMethods.deleteSchedulesByUser.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mockEraseUserData.mock.invocationCallOrder[0]).toBeLessThan(
       mockMethods.deleteUserById.mock.invocationCallOrder[0],
     );
   });
@@ -182,7 +216,7 @@ describe('Delete user CLI', () => {
       USER_ID,
     );
     expect(mockCompanyLineOffboard.mock.invocationCallOrder[0]).toBeLessThan(
-      mockModelFor('Message').deleteMany.mock.invocationCallOrder[0],
+      mockEraseUserData.mock.invocationCallOrder[0],
     );
   });
 
@@ -192,7 +226,7 @@ describe('Delete user CLI', () => {
 
     expect(await runCli()).toBe(1);
 
-    expect(mockModelFor('Message').deleteMany).not.toHaveBeenCalled();
+    expect(mockEraseUserData).not.toHaveBeenCalled();
     expect(mockMethods.deleteUserById).not.toHaveBeenCalled();
     expect(mockMethods.cancelAgentTriggerUserDeletion).toHaveBeenCalled();
   });
@@ -204,7 +238,7 @@ describe('Delete user CLI', () => {
 
     expect(await runCli()).toBe(1);
 
-    expect(mockModelFor('Message').deleteMany).not.toHaveBeenCalled();
+    expect(mockEraseUserData).not.toHaveBeenCalled();
     expect(mockMethods.deleteSchedulesByUser).not.toHaveBeenCalled();
     expect(mockMethods.deleteUserById).not.toHaveBeenCalled();
     const deletionFence = mockMethods.beginAgentTriggerUserDeletion.mock.calls[0][1];
@@ -235,7 +269,7 @@ describe('Delete user CLI', () => {
   it('never restores schedules after a committed deletion', async () => {
     expect(await runCli()).toBe(0);
 
-    expect(mockMethods.deleteSchedulesByUser).toHaveBeenCalledWith(USER_ID);
+    expect(mockEraseUserData).toHaveBeenCalled();
     expect(mockMethods.restoreUserSchedulesFromDeletion).not.toHaveBeenCalled();
   });
 
@@ -248,13 +282,168 @@ describe('Delete user CLI', () => {
     expect(mockMethods.cancelAgentTriggerUserPurge).not.toHaveBeenCalled();
   });
 
+  it('commits the account before revoking workers and removing environment records', async () => {
+    expect(await runCli()).toBe(0);
+
+    expect(mockGetAppConfig).toHaveBeenCalledWith({ baseOnly: true });
+    expect(mockRevokeUserCodeEnvironmentWorkers).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER_ID }),
+    );
+    expect(mockMethods.deleteUserCodeEnvironments).toHaveBeenCalledWith(USER_ID);
+    expect(mockMethods.deleteUserById.mock.invocationCallOrder[0]).toBeLessThan(
+      mockRevokeUserCodeEnvironmentWorkers.mock.invocationCallOrder[0],
+    );
+    expect(mockRevokeUserCodeEnvironmentWorkers.mock.invocationCallOrder[0]).toBeLessThan(
+      mockMethods.deleteUserCodeEnvironments.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('preserves code environment records when revocation marking fails', async () => {
+    mockRevokeUserCodeEnvironmentWorkers.mockRejectedValueOnce(new Error('mongo unavailable'));
+
+    expect(await runCli()).toBe(0);
+
+    expect(mockMethods.deleteUserCodeEnvironments).not.toHaveBeenCalled();
+  });
+
+  it('erases account data through the shared cascade before committing the user', async () => {
+    const userConfig = { endpoints: { agents: { checkpointer: { ttl: 60 } } } };
+    mockGetAppConfig.mockImplementation(async (options) => (options?.baseOnly ? {} : userConfig));
+
+    expect(await runCli()).toBe(0);
+
+    expect(mockGetAppConfig).toHaveBeenCalledWith({
+      role: 'USER',
+      userId: USER_ID,
+      tenantId: 'tenant-1',
+    });
+    expect(mockInitializeFileStorage).toHaveBeenCalledWith(userConfig);
+    expect(mockEraseUserData).toHaveBeenCalledTimes(1);
+    const [params, deps] = mockEraseUserData.mock.calls[0];
+    expect(params).toEqual({
+      userId: USER_ID,
+      tenantId: 'tenant-1',
+      checkpointer: { ttl: 60 },
+      keepTransactions: true,
+    });
+    expect(deps).toEqual(
+      expect.objectContaining({
+        ...mockMethods,
+        openCheckpointDeletion: mockOpenCheckpointDeletion,
+        deleteSharedLinks: expect.any(Function),
+      }),
+    );
+    await deps.deleteSharedLinks(USER_ID);
+    expect(mockDeleteAllSharedLinksWithCleanup).toHaveBeenCalledWith(USER_ID, {
+      awaitCleanup: true,
+    });
+
+    const files = [{ file_id: 'file-1' }];
+    await deps.deleteStoredFiles(files);
+    expect(mockProcessDeleteRequest).toHaveBeenCalledWith({
+      req: expect.objectContaining({
+        user: expect.objectContaining({ id: USER_ID, tenantId: 'tenant-1' }),
+        body: {},
+        config: userConfig,
+      }),
+      files,
+    });
+    await deps.invalidateMCPServerTools('server-1');
+    expect(mockInvalidateCachedTools).toHaveBeenCalledWith({
+      userId: USER_ID,
+      serverName: 'server-1',
+    });
+
+    expect(mockEraseUserData.mock.invocationCallOrder[0]).toBeLessThan(
+      mockMethods.deleteUserById.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('keeps file and MCP id-keyed cleanup in the deleted user tenant scope', async () => {
+    const scopes = {};
+    mockMethods.findMCPServerOAuthTokenUserIds = jest.fn(async () => {
+      scopes.tokens = mockTenantStorage.getStore();
+      return [];
+    });
+    mockProcessDeleteRequest.mockImplementation(async () => {
+      scopes.files = mockTenantStorage.getStore();
+    });
+    mockEraseUserData.mockImplementation(async (_params, deps) => {
+      scopes.cascade = mockTenantStorage.getStore();
+      await deps.findMCPServerOAuthTokenUserIds('server-1', 'tenant-1');
+      await deps.deleteStoredFiles([{ file_id: 'file-1' }]);
+    });
+
+    expect(await runCli()).toBe(0);
+
+    expect(scopes.cascade).toBeUndefined();
+    expect(scopes.files).toEqual({ tenantId: 'tenant-1', userId: USER_ID });
+    expect(scopes.tokens).toEqual({ tenantId: 'tenant-1', userId: USER_ID });
+    expect(mockMethods.findMCPServerOAuthTokenUserIds).toHaveBeenCalledWith('server-1', 'tenant-1');
+  });
+
+  it('supplies shared-user MCP OAuth cleanup to the cascade', async () => {
+    expect(await runCli()).toBe(0);
+
+    const [, deps] = mockEraseUserData.mock.calls[0];
+    expect(deps.mcpOAuth).toEqual({
+      getServerConfig: expect.any(Function),
+      getUserPrincipals: expect.any(Function),
+      resolveAllowlists: expect.any(Function),
+      invalidateUserTools: expect.any(Function),
+      uninstallOAuthMCP: expect.any(Function),
+    });
+    mockMethods.findMCPServerByObjectId = jest.fn(async () => ({ config: { type: 'sse' } }));
+    expect(await deps.mcpOAuth.getServerConfig('server-1', 'server-id-1')).toEqual({ type: 'sse' });
+    expect(mockMethods.findMCPServerByObjectId).toHaveBeenCalledWith('server-id-1');
+    mockMethods.getUserById = jest.fn(async () => ({ role: 'VIEWER' }));
+    mockGetAppConfig.mockImplementation(async (options) =>
+      options?.userId === 'viewer-1' ? { mcpSettings: { allowedDomains: ['viewer.example'] } } : {},
+    );
+    expect(await deps.mcpOAuth.resolveAllowlists('viewer-1')).toEqual({
+      allowedDomains: ['viewer.example'],
+      allowedAddresses: undefined,
+    });
+    expect(mockGetAppConfig).toHaveBeenCalledWith({
+      role: 'VIEWER',
+      userId: 'viewer-1',
+      tenantId: 'tenant-1',
+    });
+    await deps.mcpOAuth.invalidateUserTools('viewer-1', 'server-1');
+    expect(mockInvalidateCachedTools).toHaveBeenCalledWith({
+      userId: 'viewer-1',
+      serverName: 'server-1',
+    });
+  });
+
+  it('erases the transaction ledger when the operator confirms it', async () => {
+    mockAskQuestion.mockReset().mockResolvedValueOnce('y').mockResolvedValueOnce('y');
+
+    expect(await runCli()).toBe(0);
+
+    expect(mockEraseUserData.mock.calls[0][0]).toEqual(
+      expect.objectContaining({ keepTransactions: false }),
+    );
+  });
+
+  it('keeps the user and releases both fences when the cascade fails', async () => {
+    mockEraseUserData.mockRejectedValueOnce(new Error('storage unavailable'));
+
+    expect(await runCli()).toBe(1);
+
+    expect(mockMethods.deleteUserById).not.toHaveBeenCalled();
+    const deletionFence = mockMethods.beginAgentTriggerUserDeletion.mock.calls[0][1];
+    expect(mockMethods.restoreUserSchedulesFromDeletion).toHaveBeenCalled();
+    expect(mockMethods.cancelAgentTriggerUserDeletion).toHaveBeenCalledWith(USER_ID, deletionFence);
+  });
+
   it('deletes nothing and releases both fences when provider drain fails', async () => {
     mockGetCleanupBlockingJobIdsForUser.mockResolvedValueOnce(['stream-1']);
     mockAbortJob.mockRejectedValueOnce(new Error('provider drain failed'));
 
     expect(await runCli()).toBe(1);
 
-    expect(mockModelFor('Message').deleteMany).not.toHaveBeenCalled();
+    expect(mockEraseUserData).not.toHaveBeenCalled();
     expect(mockMethods.deleteSchedulesByUser).not.toHaveBeenCalled();
     expect(mockMethods.deleteUserById).not.toHaveBeenCalled();
     const deletionFence = mockMethods.beginAgentTriggerUserDeletion.mock.calls[0][1];

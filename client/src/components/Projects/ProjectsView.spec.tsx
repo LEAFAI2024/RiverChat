@@ -1,11 +1,12 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { useProjectsInfiniteQuery } from '~/data-provider';
 import ProjectsView from './ProjectsView';
 
 jest.mock('~/data-provider', () => ({ useProjectsInfiniteQuery: jest.fn() }));
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/utils', () => ({ cn: (...values: string[]) => values.filter(Boolean).join(' ') }));
 jest.mock('@librechat/client', () => ({
   Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
   Button: ({
@@ -16,6 +17,7 @@ jest.mock('@librechat/client', () => ({
   }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => (
     <button {...props}>{children}</button>
   ),
+  buttonVariants: () => '',
   Skeleton: () => <span data-testid="loading" />,
   DropdownPopup: () => null,
 }));
@@ -44,6 +46,53 @@ describe('Project list read failure', () => {
     expect(screen.queryByText('com_ui_no_projects')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeatedly request a failed next page while its sentinel stays visible', () => {
+    const fetchNextPage = jest.fn();
+    const originalObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
+    class TriggeringObserver implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '';
+      readonly thresholds: ReadonlyArray<number> = [];
+
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+
+      observe(target: Element) {
+        this.callback([{ isIntersecting: true, target } as IntersectionObserverEntry], this);
+      }
+
+      disconnect() {}
+      unobserve() {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    }
+
+    Object.defineProperty(globalThis, 'IntersectionObserver', {
+      configurable: true,
+      value: TriggeringObserver,
+    });
+    try {
+      (useProjectsInfiniteQuery as jest.Mock).mockReturnValue({
+        isError: true,
+        isLoading: false,
+        isFetching: false,
+        isFetchingNextPage: false,
+        hasNextPage: true,
+        fetchNextPage,
+        data: { pages: [{ projects: [], nextCursor: 'next' }] },
+        refetch: jest.fn(),
+      });
+      mount();
+      expect(fetchNextPage).not.toHaveBeenCalled();
+    } finally {
+      if (originalObserver) {
+        Object.defineProperty(globalThis, 'IntersectionObserver', originalObserver);
+      } else {
+        Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+      }
+    }
   });
 
   it('preserves already-read projects during a failed background refresh', () => {

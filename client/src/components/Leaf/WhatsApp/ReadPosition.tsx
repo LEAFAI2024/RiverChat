@@ -119,14 +119,9 @@ export default function ReadPosition({
   }, [messages]);
   if (!failure) return null;
   return (
-    <div className="flex items-center gap-2 text-xs text-text-secondary">
+    <div className="text-text-secondary flex items-center gap-2 text-xs">
       <p role="alert">{localize('com_ui_whatsapp_read_position_failed')}</p>
-      <Button
-        variant="link"
-        size="sm"
-        className="h-auto p-0 text-xs"
-        onClick={() => retryRef.current?.()}
-      >
+      <Button variant="text-action" size="bare" onClick={() => retryRef.current?.()}>
         {localize('com_ui_retry')}
       </Button>
     </div>

@@ -66,11 +66,10 @@ diff --git a/src/server/whatsappCompanyLines.ts b/src/server/whatsappCompanyLine
 diff --git a/src/components/whatsapp/WhatsAppPage.tsx b/src/components/whatsapp/WhatsAppPage.tsx
 --- a/src/components/whatsapp/WhatsAppPage.tsx
 +++ b/src/components/whatsapp/WhatsAppPage.tsx
-@@ -17,3 +17,4 @@
+@@ -17,2 +17,3 @@
  import { cn } from '@/utils';
  import { StaffProfileDialog } from './StaffProfileDialog';
 +import { MigrationLedgerSection } from './MigrationLedgerSection';
- 
 diff --git a/src/components/whatsapp/WhatsAppPage.tsx b/src/components/whatsapp/WhatsAppPage.tsx
 --- a/src/components/whatsapp/WhatsAppPage.tsx
 +++ b/src/components/whatsapp/WhatsAppPage.tsx

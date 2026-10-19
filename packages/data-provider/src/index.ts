@@ -3,11 +3,22 @@ export * from './azure';
 export * from './bedrock';
 export * from './balance';
 export * from './config';
+export * from './footer';
+export * from './theme';
+export * from './langchain';
+export * from './filters';
 export * from './file-config';
+export * from './resolve-llm-delivery-path';
 /* messages  */
 export * from './messages';
+export * from './previews';
+export * from './errors';
 /* run steps */
 export * from './runSteps';
+/* ui parts */
+export * from './parts';
+export * from './reasoning';
+export * from './toolTiming';
 /* artifacts  */
 export * from './artifacts';
 /* schema helpers  */
@@ -15,8 +26,11 @@ export * from './parsers';
 /* custom/dynamic configurations  */
 export * from './generate';
 export * from './models';
+export * from './families';
 /* mcp */
 export * from './mcp';
+export * from './mcp/appMime';
+export * from './mcp/csp';
 /* RBAC */
 export * from './permissions';
 export * from './roles';
@@ -24,16 +38,35 @@ export * from './roles';
 export * from './types';
 export * from './types/agents';
 export * from './types/assistants';
+export * from './types/content';
+export * from './types/tools';
 export * from './types/files';
 export * from './types/mcpServers';
 export * from './types/mutations';
 export * from './types/queries';
 export * from './types/schedules';
+export * from './cadence';
 export * from './types/skills';
 export * from './types/runs';
 export * from './types/web';
 export * from './types/graph';
 export * from './types/insights';
+export * from './types/traces';
+export * from './types/transport';
+export type {
+  OutputTextProtectionPolicy,
+  OutputProtectionConfig,
+  OutputProtectionTarget,
+  OutputProtectionDestination,
+  OutputProtectionErrorCode,
+  OutputProtectionCategoryCount,
+  OutputProtectionResult,
+  OutputProtectionAudit,
+} from './types/protection';
+export * from './types/subagents';
+export * from './types/background';
+export * from './types/pullRequest';
+export * from './types/queuedTurns';
 /* access permissions */
 export * from './accessPermissions';
 /* query/mutation keys */
@@ -53,9 +86,14 @@ export * from './todo';
 export * from './notebook';
 export { dataService };
 import * as dataService from './data-service';
+/* provider identity */
+export * from './providers';
+/* icon sanitization policy */
+export * from './svg';
 /* general helpers */
 export * from './utils';
 export * from './actions';
+export * from './twoFactor';
 export { default as createPayload } from './createPayload';
 // /* react query hooks */
 // export * from './react-query/react-query-service';
@@ -63,6 +101,7 @@ export { default as createPayload } from './createPayload';
 export * from './feedback';
 export * from './parameterSettings';
 export * from './agentToolOptions';
+export * from './backgroundResults';
 /* code-execution sandbox */
 export * from './codeEnvRef';
 export * from './leaf';
@@ -76,3 +115,10 @@ export * from './whatsappSend';
 export * from './workorders';
 export * from './contacts';
 export * from './communitycontacts';
+export * from './code/worker';
+export * from './code/approval';
+export * from './code/workspace';
+
+export * from './types/scheduleConsent';
+
+export * from './approval';

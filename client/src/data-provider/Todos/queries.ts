@@ -1,7 +1,8 @@
 import { useEffect, useRef } from 'react';
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import type { TodoInput, TodoEdit } from 'librechat-data-provider';
+import { getResponseStatus } from '~/utils/errors';
 
 export function useTodos(userId: string | undefined) {
   const owner = useRef(userId);
@@ -39,6 +40,7 @@ export function useTodos(userId: string | undefined) {
     {
       mutationKey: [MutationKeys.updateTodo, userId],
       onSuccess: refresh,
+      onError: (error) => (getResponseStatus(error) === 409 ? refresh() : undefined),
     },
   );
   return { query, create, update };

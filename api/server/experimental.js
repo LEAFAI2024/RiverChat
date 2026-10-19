@@ -1,12 +1,20 @@
 require('../config/credentials');
+/**
+ * The primary kills every worker and then force-exits the whole cluster this long after its own
+ * shutdown signal, regardless of what the workers are still doing.
+ */
+const CLUSTER_FORCE_EXIT_MS = 10_000;
+/** Absolute time the primary will force-exit the cluster, propagated to this worker over IPC. */
+let clusterShutdownDeadlineAt = null;
+
 const fs = require('fs');
 const path = require('path');
 require('module-alias')({ base: path.resolve(__dirname, '..') });
 const cluster = require('cluster');
-const Redis = require('ioredis');
 const cors = require('cors');
 const axios = require('axios');
 const express = require('express');
+const mongoose = require('mongoose');
 const passport = require('passport');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
@@ -14,22 +22,42 @@ const { logger, runAsSystem } = require('@librechat/data-schemas');
 const mongoSanitize = require('express-mongo-sanitize');
 const {
   isEnabled,
+  issueCsp,
   apiNotFound,
+  applyCspNonce,
+  createCspPolicy,
+  shellCacheHeaders,
+  escapeHtmlAttribute,
   ErrorController,
   QUERY_DEVTOOLS_HEADER,
+  createSecurityHeaders,
   performStartupChecks,
   handleJsonParseError,
+  excludeRumBodyParser,
   initializeFileStorage,
   loadToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
+  injectConfiguredFooterBootstrap,
+  injectColorModeHandoff,
+  readBundledThemeBoot,
+  createDeploymentThemeShell,
   preAuthTenantMiddleware,
   requestContextMiddleware,
   configureServerTimeouts,
   setupGracefulShutdown,
+  registerShutdownTask,
+  getClusterShutdownBudgetMs,
+  registerBackgroundTaskShutdown,
   configureMessageFilterRegexValidator,
   configureFileConfigRegexEngine,
+  configureAgentEventRuntime,
   GenerationJobManager,
+  createAgentEventTerminalHandler,
+  startCodeEnvironmentLifecycleReconciler,
   waitForKeyvRedisClient,
+  createCodeApiUploadRegistry,
+  cacheConfig,
+  createClusteredFileSweep,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -38,7 +66,9 @@ const { capabilityContextMiddleware } = require('./middleware/roles/capabilities
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
+const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const { initializeAgentTriggerService } = require('./services/Agents/triggers');
+const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
 const {
   recordExpiredScheduleApproval,
   initializeScheduleErasureSweep,
@@ -50,6 +80,7 @@ const {
   getRoleByName,
   updateAccessPermissions,
   seedDatabase,
+  recordAuditEntry,
   sweepOrphanedPreviews,
 } = require('~/models');
 const { checkMigrations } = require('./services/start/migration');
@@ -60,7 +91,7 @@ const { getAppConfig } = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const noIndex = require('./middleware/noIndex');
-const routes = require('./routes');
+const agentEventMethods = require('~/models');
 
 /** Route admin file-config MIME patterns through a linear-time engine (ReDoS-safe) on upload. */
 configureFileConfigRegexEngine();
@@ -86,78 +117,66 @@ const wrapLogMessage = (msg) => {
   return `\n${'='.repeat(50)}\n${msg}\n${'='.repeat(50)}`;
 };
 
+const STARTUP_RESTART_LIMIT = 5;
+const STARTUP_RESTART_BASE_DELAY_MS = 1_000;
+const STARTUP_RESTART_MAX_DELAY_MS = 8_000;
+
 /**
- * Flushes the Redis cache on startup
- * This ensures a clean state for testing multi-pod MCP connection issues
+ * Bound retries for workers that exit before reporting completed startup. The counter is reset
+ * only by markReady(), which is called after the worker completes its existing readiness transition.
  */
-const flushRedisCache = async () => {
-  /** Skip cache flush if Redis is not enabled */
-  if (!isEnabled(process.env.USE_REDIS)) {
-    logger.info('Redis is not enabled, skipping cache flush');
-    return;
-  }
+const createStartupRestartPolicy = ({
+  limit = STARTUP_RESTART_LIMIT,
+  baseDelayMs = STARTUP_RESTART_BASE_DELAY_MS,
+  maxDelayMs = STARTUP_RESTART_MAX_DELAY_MS,
+} = {}) => {
+  let consecutiveStartupFailures = 0;
 
-  const redisConfig = {
-    host: process.env.REDIS_HOST || 'localhost',
-    port: process.env.REDIS_PORT || 6379,
+  return {
+    markReady() {
+      consecutiveStartupFailures = 0;
+    },
+    onExit(wasReady) {
+      if (wasReady) {
+        return { shouldRestart: true, delayMs: 0, consecutiveStartupFailures };
+      }
+
+      consecutiveStartupFailures += 1;
+      if (consecutiveStartupFailures >= limit) {
+        return { shouldRestart: false, delayMs: null, consecutiveStartupFailures };
+      }
+
+      const delayMs = Math.min(baseDelayMs * 2 ** (consecutiveStartupFailures - 1), maxDelayMs);
+      return { shouldRestart: true, delayMs, consecutiveStartupFailures };
+    },
   };
+};
 
-  if (process.env.REDIS_PASSWORD) {
-    redisConfig.password = process.env.REDIS_PASSWORD;
+const createReadinessHandler = (isReady) => (_req, res) => {
+  if (!isReady()) {
+    res.set('Retry-After', '1');
+    return res.status(503).send('NOT_READY');
+  }
+  return res.status(200).send('READY');
+};
+
+/**
+ * Mounted at /api/agents/chat. While startup is incomplete, keep new turns and steer writes
+ * closed, but allow the exact controls needed to stop or withdraw already-running work.
+ * Express exposes req.path relative to this mount (for example, /abort).
+ */
+const createChatReadinessGate = (isReady) => (req, res, next) => {
+  const isAllowedControlRequest =
+    req.method === 'POST' && ['/abort', '/steer/cancel'].includes(req.path);
+  if (isReady() || req.method !== 'POST' || isAllowedControlRequest) {
+    return next();
   }
 
-  /** Handle Redis Cluster configuration */
-  if (isEnabled(process.env.USE_REDIS_CLUSTER) || process.env.REDIS_URI?.includes(',')) {
-    logger.info('Detected Redis Cluster configuration');
-    const uris = process.env.REDIS_URI?.split(',').map((uri) => {
-      const url = new URL(uri.trim());
-      return {
-        host: url.hostname,
-        port: parseInt(url.port || '6379', 10),
-      };
-    });
-    const redis = new Redis.Cluster(uris, {
-      redisOptions: {
-        password: process.env.REDIS_PASSWORD,
-      },
-    });
-
-    try {
-      logger.info('Attempting to connect to Redis Cluster...');
-      await redis.ping();
-      logger.info('Connected to Redis Cluster. Executing flushall...');
-      const result = await Promise.race([
-        redis.flushall(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Flush timeout')), 10000)),
-      ]);
-      logger.info('Redis Cluster cache flushed successfully', { result });
-    } catch (err) {
-      logger.error('Error while flushing Redis Cluster cache:', err);
-      throw err;
-    } finally {
-      redis.disconnect();
-    }
-    return;
-  }
-
-  /** Handle single Redis instance */
-  const redis = new Redis(redisConfig);
-
-  try {
-    logger.info('Attempting to connect to Redis...');
-    await redis.ping();
-    logger.info('Connected to Redis. Executing flushall...');
-    const result = await Promise.race([
-      redis.flushall(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('Flush timeout')), 5000)),
-    ]);
-    logger.info('Redis cache flushed successfully', { result });
-  } catch (err) {
-    logger.error('Error while flushing Redis cache:', err);
-    throw err;
-  } finally {
-    redis.disconnect();
-  }
+  res.set('Retry-After', '1');
+  return res.status(503).json({
+    code: 'SERVER_NOT_READY',
+    error: 'Server is still starting. Please retry shortly.',
+  });
 };
 
 /**
@@ -174,8 +193,16 @@ if (cluster.isMaster) {
   const startTime = Date.now();
   let shuttingDown = false;
   let remainingShutdownWorkers = 0;
+  let primaryExitCode = 0;
+  const startupRestartPolicy = createStartupRestartPolicy();
+  const readyWorkerIds = new Set();
+  const pendingRestartTimers = new Set();
 
   const assignRetentionSweepWorker = () => {
+    if (shuttingDown) {
+      return;
+    }
+
     if (retentionSweepWorkerId && cluster.workers[retentionSweepWorkerId]) {
       return;
     }
@@ -197,21 +224,30 @@ if (cluster.isMaster) {
     retentionSweepWorker.send({ type: 'file-retention-sweep-worker' });
   };
 
-  /** Flush Redis cache before starting workers */
-  flushRedisCache()
-    .then(() => {
-      logger.info('Cache flushed, forking workers...');
-      for (let i = 0; i < workers; i++) {
-        cluster.fork();
-      }
-    })
-    .catch((err) => {
-      logger.error('Unable to flush Redis cache, not forking workers:', err);
-      process.exit(1);
-    });
+  // Redis is shared runtime state; experimental startup must never clear it.
+  for (let i = 0; i < workers; i++) {
+    cluster.fork();
+  }
 
   /** Track worker lifecycle */
   cluster.on('online', (worker) => {
+    worker.on('message', (message) => {
+      if (message?.type === 'cluster-server-ready') {
+        readyWorkerIds.add(worker.id);
+        startupRestartPolicy.markReady();
+        logger.info(`Worker ${worker.process.pid} completed startup and is ready.`);
+        return;
+      }
+
+      if (message?.type !== 'cluster-server-startup-failed') {
+        return;
+      }
+
+      primaryExitCode = 1;
+      logger.error('A worker could not bind the experimental API port; stopping the cluster.');
+      shutdown();
+    });
+
     activeWorkers++;
     const uptime = ((Date.now() - startTime) / 1000).toFixed(2);
     logger.info(
@@ -237,6 +273,7 @@ if (cluster.isMaster) {
   cluster.on('exit', (worker, code, signal) => {
     activeWorkers--;
     listeningWorkers.delete(worker.id);
+    const wasReady = readyWorkerIds.delete(worker.id);
     if (worker.id === retentionSweepWorkerId) {
       retentionSweepWorkerId = null;
       assignRetentionSweepWorker();
@@ -247,13 +284,88 @@ if (cluster.isMaster) {
     if (shuttingDown) {
       remainingShutdownWorkers = Math.max(0, remainingShutdownWorkers - 1);
       if (remainingShutdownWorkers === 0) {
-        process.exit(0);
+        process.exit(primaryExitCode);
       }
       return;
     }
-    logger.info('Starting a new worker to replace it...');
-    cluster.fork();
+    const retry = startupRestartPolicy.onExit(wasReady);
+    if (!retry.shouldRestart) {
+      primaryExitCode = 1;
+      logger.error(
+        `Worker startup failed ${retry.consecutiveStartupFailures} consecutive times; ` +
+          `stopping the cluster instead of continuing to restart workers.`,
+      );
+      shutdown();
+      return;
+    }
+
+    if (retry.delayMs === 0) {
+      logger.info('Replacing a worker that exited after becoming ready...');
+      cluster.fork();
+      return;
+    }
+
+    logger.warn(
+      `Starting a new worker to replace it after startup retry ${retry.consecutiveStartupFailures}/` +
+        `${STARTUP_RESTART_LIMIT} in ${retry.delayMs}ms.`,
+    );
+    const restartTimer = setTimeout(() => {
+      pendingRestartTimers.delete(restartTimer);
+      if (!shuttingDown) {
+        cluster.fork();
+      }
+    }, retry.delayMs);
+    pendingRestartTimers.add(restartTimer);
   });
+
+  /**
+   * Deliver the absolute deadline, then SIGTERM only once the worker has acknowledged it.
+   * IPC is asynchronous and worker.kill() is immediate, so without the acknowledgement a
+   * busy worker can enter its shutdown handler before the deadline arrives and fall back to
+   * a worker-local estimate the primary will not honor. Bounded so a stalled worker cannot
+   * hold the others.
+   */
+  const signalWorkerAfterDeadlineAck = (worker, deadlineAt) => {
+    let signaled = false;
+    const onMessage = (msg) => {
+      if (msg != null && msg.type === 'cluster-shutdown-ack') {
+        signal();
+      }
+    };
+    /** A closed IPC channel is reported asynchronously, not thrown from send(); without a
+     *  listener it reaches the global uncaughtException handler and exits the primary,
+     *  killing every other worker before it can record its drain. */
+    const onError = (err) => {
+      logger.warn('Worker IPC error during the shutdown handoff; treating it as gone:', err);
+      signal();
+    };
+    const signal = () => {
+      if (signaled) {
+        return;
+      }
+      signaled = true;
+      worker.off('message', onMessage);
+      worker.off('error', onError);
+      try {
+        worker.kill();
+      } catch (err) {
+        logger.debug('Worker already gone before SIGTERM:', err);
+      }
+    };
+    worker.on('message', onMessage);
+    worker.on('error', onError);
+    /** Deliberately no separate timeout. SIGTERM is sent only after the worker has recorded
+     *  the deadline; a worker that never acknowledges is ended by the primary's own
+     *  force-exit, the one deadline it can honor. Signaling sooner would let a stalled
+     *  worker's SIGTERM handler run before the queued deadline message and fall back to a
+     *  local budget the primary will not honor, the exact case this handoff exists for.
+     *  Handshakes are per worker, so a stalled one holds no other. */
+    worker.send({ type: 'cluster-shutdown', deadlineAt }, (err) => {
+      if (err) {
+        onError(err);
+      }
+    });
+  };
 
   /** Graceful shutdown on SIGTERM/SIGINT */
   const shutdown = () => {
@@ -261,20 +373,27 @@ if (cluster.isMaster) {
       return;
     }
     shuttingDown = true;
+    for (const restartTimer of pendingRestartTimers) {
+      clearTimeout(restartTimer);
+    }
+    pendingRestartTimers.clear();
     logger.info('Master received shutdown signal, terminating workers...');
     const liveWorkers = Object.values(cluster.workers).filter(Boolean);
     remainingShutdownWorkers = liveWorkers.length;
     if (remainingShutdownWorkers === 0) {
-      process.exit(0);
+      process.exit(primaryExitCode);
       return;
     }
+    /** Workers derive their settlement budget from THIS deadline — not from their own
+     *  coordinator, and not from whenever their signal handler happened to run. */
+    const deadlineAt = Date.now() + CLUSTER_FORCE_EXIT_MS;
     for (const worker of liveWorkers) {
-      worker.kill();
+      signalWorkerAfterDeadlineAck(worker, deadlineAt);
     }
     setTimeout(() => {
       logger.info('Forcing shutdown after timeout');
-      process.exit(0);
-    }, 10000);
+      process.exit(primaryExitCode);
+    }, CLUSTER_FORCE_EXIT_MS);
   };
 
   process.on('SIGTERM', shutdown);
@@ -285,19 +404,53 @@ if (cluster.isMaster) {
    * Each worker runs a full Express server instance
    */
   const app = express();
+  app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
+  let serverReady = false;
+  const rejectChatStartsUntilReady = createChatReadinessGate(() => serverReady);
+
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
+  GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
+  GenerationJobManager.setTerminalHostActionHandler(
+    createAgentEventTerminalHandler(agentEventMethods, {
+      resumeDetachedAction: resumeAgentEventDetachedAction,
+    }),
+  );
   GenerationJobManager.initialize();
-  /**
-   * The master may assign the sweep worker before or after this worker has
-   * loaded app config. These flags join the IPC assignment with config
-   * availability and ensure the background sweep starts only once.
-   */
-  let shouldStartExpiredFileSweep = false;
-  let expiredFileSweepOptions = null;
-  let expiredFileSweepStarted = false;
+  // Stop active generations and close their SSE streams while the HTTP server drains.
+  registerShutdownTask(
+    'generation job manager prepare',
+    () => GenerationJobManager.prepareForShutdown(),
+    {
+      phase: 'pre-drain',
+      priority: 100,
+    },
+  );
+  /** Spend the shutdown budget that is actually left waiting for open provider executions to
+   *  record their own drains — but the budget this worker actually has is the primary's, not
+   *  its own 60s coordinator: the primary force-exits the whole cluster CLUSTER_FORCE_EXIT_MS
+   *  after signalling. Measure against that, and hold back a reserve for the tasks after this
+   *  one. Abandoning an unrecorded drain fences the next generation permanently. */
+  const CLUSTER_TEARDOWN_RESERVE_MS = 3_000;
+  const clusterShutdownBudgetMs = () =>
+    getClusterShutdownBudgetMs({
+      deadlineAt: clusterShutdownDeadlineAt,
+      forceExitMs: CLUSTER_FORCE_EXIT_MS,
+    });
+  const destroyGenerationJobManager = () => {
+    const budgetMs = clusterShutdownBudgetMs();
+    if (budgetMs == null) {
+      return GenerationJobManager.destroy();
+    }
+    return GenerationJobManager.destroy({
+      settlementBudgetMs: Math.max(0, budgetMs - CLUSTER_TEARDOWN_RESERVE_MS),
+    });
+  };
+  // Tear down stream resources before shared caches and telemetry exporters shut down.
+  registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
+  const expiredFileSweep = createClusteredFileSweep(cacheConfig.USE_REDIS, startExpiredFileSweep);
   const SCHEDULE_ENGINE_OPTIONAL_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'DELETE']);
 
   const rejectScheduleWritesUntilReady = (req, res, next) => {
@@ -310,29 +463,31 @@ if (cluster.isMaster) {
     });
   };
 
-  const startExpiredFileSweepOnce = () => {
-    if (!shouldStartExpiredFileSweep || expiredFileSweepStarted || !expiredFileSweepOptions) {
-      return;
-    }
-
-    expiredFileSweepStarted = true;
-    startExpiredFileSweep(expiredFileSweepOptions);
-  };
-
   /** Handle inter-process messages from master */
   process.on('message', (msg) => {
-    if (msg.type === 'file-retention-sweep-worker') {
-      shouldStartExpiredFileSweep = true;
-      logger.info(wrapLogMessage(`Worker ${process.pid} is assigned file-retention sweep`));
-      startExpiredFileSweepOnce();
+    if (msg != null && msg.type === 'cluster-shutdown' && Number.isFinite(msg.deadlineAt)) {
+      clusterShutdownDeadlineAt = msg.deadlineAt;
+      /** The primary holds SIGTERM until this arrives, so the deadline is in place before
+       *  the shutdown handler can run. */
+      if (typeof process.send === 'function') {
+        try {
+          process.send({ type: 'cluster-shutdown-ack' });
+        } catch (err) {
+          logger.debug('Could not acknowledge the shutdown deadline to the primary:', err);
+        }
+      }
     }
   });
-
+  process.on('message', (msg) => {
+    if (msg.type === 'file-retention-sweep-worker') {
+      logger.info(wrapLogMessage(`Worker ${process.pid} is assigned file-retention sweep`));
+      expiredFileSweep.assign();
+    }
+  });
   const startServer = async () => {
     logger.info(`Worker ${process.pid} initializing...`);
 
     await waitForKeyvRedisClient();
-    await configureSubagentTaskRouting();
 
     if (typeof Bun !== 'undefined') {
       axios.defaults.headers.common['Accept-Encoding'] = 'gzip';
@@ -341,6 +496,7 @@ if (cluster.isMaster) {
     /** Connect to MongoDB */
     await connectDb();
     logger.info(`Worker ${process.pid}: Connected to MongoDB`);
+    startCodeEnvironmentLifecycleReconciler({ mongoose });
 
     /** Background index sync (non-blocking) */
     indexSync().catch((err) => {
@@ -356,6 +512,12 @@ if (cluster.isMaster) {
 
     app.disable('x-powered-by');
     app.set('trust proxy', trusted_proxy);
+
+    /* Registered ahead of every route so health checks carry the headers too. */
+    const securityHeaders = createSecurityHeaders();
+    if (securityHeaders) {
+      app.use(securityHeaders);
+    }
 
     if (isEnabled(process.env.TRUST_TENANT_HEADER)) {
       logger.warn(
@@ -378,21 +540,31 @@ if (cluster.isMaster) {
     const appConfig = await getAppConfig();
     initializeFileStorage(appConfig);
     initializeGitHubSkillSync(appConfig);
+    startSkillDeletionSweep(appConfig.skillDeletion);
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
     // Honors the `enabled` kill switch; hooks are base-config-only, registered process-wide.
     // Read from the BASE config specifically — `appConfig` above (getAppConfig() with no
     // principal) still merges DB `__base__` overrides, which must not drive which hook
     // modules load in every worker (matches api/server/index.js's baseOnly usage).
     const baseAppConfig = await getAppConfig({ baseOnly: true });
+    await configureSubagentTaskRouting(baseAppConfig?.endpoints?.agents?.subagentActivity);
+    registerBackgroundTaskShutdown({
+      interruptGraceMs: baseAppConfig?.endpoints?.agents?.backgroundTasks?.shutdownInterruptGraceMs,
+      getBudgetMs: clusterShutdownBudgetMs,
+    });
+    configureAgentEventRuntime(baseAppConfig?.endpoints?.agents?.eventDriven);
     const toolApproval = baseAppConfig?.endpoints?.agents?.toolApproval;
     await loadToolApprovalHooks(toolApproval?.enabled ? toolApproval.hooks : undefined, {
       basePath: path.resolve(__dirname, '../..'),
     });
-    expiredFileSweepOptions = { appConfig, loadAppConfig: getAppConfig };
-    startExpiredFileSweepOnce();
+    expiredFileSweep.configure({ appConfig, loadAppConfig: getAppConfig });
     await runAsSystem(async () => {
       await performStartupChecks(appConfig);
     });
+
+    /* Route modules build their rate limiters as they load, so they load only after the
+     * startup checks have applied `rateLimits` from librechat.yaml. */
+    const routes = require('./routes');
 
     /** Load index.html for SPA serving */
     const indexPath = path.join(appConfig.paths.dist, 'index.html');
@@ -410,31 +582,61 @@ if (cluster.isMaster) {
       }
     }
 
+    /* The composer lays out against whether a footer bar sits beneath it, and
+       `/api/config` answers that only after it has painted. One shell serves
+       every request, before there is a caller whose overrides could be resolved,
+       so the answer is the deployment's base configuration, like index.js. */
+    indexHTML = injectConfiguredFooterBootstrap(indexHTML, {
+      customFooter: process.env.CUSTOM_FOOTER,
+      landingFooter: baseAppConfig?.interfaceConfig?.landingFooter,
+    });
+
+    indexHTML = injectColorModeHandoff(indexHTML, baseAppConfig?.interfaceConfig?.colorModeFromUrl);
+    const indexShell = createDeploymentThemeShell(
+      indexHTML,
+      baseAppConfig?.interfaceConfig?.theme,
+      readBundledThemeBoot(appConfig.paths.dist),
+    );
+
+    const cspPolicy = createCspPolicy();
+    const shellCache = shellCacheHeaders(cspPolicy != null);
+
     const sendIndexHtml = (req, res) => {
-      res.set({
-        'Cache-Control': process.env.INDEX_CACHE_CONTROL || 'no-cache, no-store, must-revalidate',
-        Pragma: process.env.INDEX_PRAGMA || 'no-cache',
-        Expires: process.env.INDEX_EXPIRES || '0',
-      });
+      res.set(shellCache);
       res.vary(QUERY_DEVTOOLS_HEADER);
 
       const lang = req.cookies.lang || req.headers['accept-language']?.split(',')[0] || 'en-US';
-      const saneLang = lang.replace(/"/g, '&quot;');
-      let updatedIndexHtml = indexHTML.replace(/lang="en-US"/g, `lang="${saneLang}"`);
+      const saneLang = escapeHtmlAttribute(lang);
+      let updatedIndexHtml = indexShell(req, res).replace(
+        /lang="en-US"/g,
+        () => `lang="${saneLang}"`,
+      );
       updatedIndexHtml = maybeInjectQueryDevtoolsBootstrap(updatedIndexHtml, req);
+
+      /* Nonce last: every injected script above must be stamped too. */
+      if (cspPolicy) {
+        const csp = issueCsp(cspPolicy);
+        res.set(csp.headerName, csp.headerValue);
+        updatedIndexHtml = applyCspNonce(updatedIndexHtml, csp.nonce);
+      }
 
       res.type('html');
       res.send(updatedIndexHtml);
     };
 
-    /** Health check endpoint */
+    /** Liveness endpoint: process is serving HTTP, independent of startup readiness. */
     app.get('/health', (_req, res) => res.status(200).send('OK'));
+    /** Readiness endpoint: becomes ready only after the existing startup transition completes. */
+    app.get(
+      '/readyz',
+      createReadinessHandler(() => serverReady),
+    );
 
     /** Middleware */
     app.use(requestContextMiddleware);
     app.use(noIndex);
-    app.use(express.json({ limit: '3mb' }));
-    app.use(express.urlencoded({ extended: true, limit: '3mb' }));
+    app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
+    app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));
 
     app.use(handleJsonParseError);
 
@@ -481,7 +683,7 @@ if (cluster.isMaster) {
     }
 
     if (isEnabled(ALLOW_SOCIAL_LOGIN)) {
-      await configureSocialLogins(app);
+      await configureSocialLogins(app, appConfig);
     }
 
     app.use(capabilityContextMiddleware);
@@ -489,9 +691,20 @@ if (cluster.isMaster) {
     /** Routes */
     app.use('/oauth', preAuthTenantMiddleware, routes.oauth);
     app.use('/api/auth', preAuthTenantMiddleware, routes.auth);
-    app.use('/api/admin/insights', routes.insights);
+    app.use('/api/insights', routes.insights);
     app.use('/api/admin', routes.adminAuth);
+    app.use('/api/admin/config', routes.adminConfig);
+    app.use('/api/admin/voice', routes.adminVoice);
+    app.use('/api/admin/whatsapp-company-lines', routes.adminWhatsAppCompanyLines);
+    app.use('/api/admin/code-environments', routes.adminCodeEnvironments);
+    app.use('/api/code-environments', routes.codeEnvironments);
+    app.use('/api/admin/langfuse', routes.adminLangfuse);
+    app.use('/api/admin/grants', routes.adminGrants);
+    app.use('/api/admin/groups', routes.adminGroups);
+    app.use('/api/admin/roles', routes.adminRoles);
     app.use('/api/admin/skills', routes.adminSkills);
+    app.use('/api/admin/users', routes.adminUsers);
+    app.use('/api/admin/audit-log', routes.adminAuditLog);
     app.use('/api/actions', routes.actions);
     app.use('/api/keys', routes.keys);
     app.use('/api/api-keys', routes.apiKeys);
@@ -499,8 +712,12 @@ if (cluster.isMaster) {
     app.use('/api/search', routes.search);
     app.use('/api/messages', routes.messages);
     app.use('/api/convos', routes.convos);
+    app.use('/api/pull-requests', preAuthTenantMiddleware, routes.pullRequests);
+    app.use('/api/traces', routes.traces);
     app.use('/api/presets', routes.presets);
     app.use('/api/projects', routes.projects);
+    app.use('/api/todos', routes.todos);
+    app.use('/api/notebook', routes.notebook);
     app.use('/api/prompts', routes.prompts);
     app.use('/api/skills', routes.skills);
     app.use('/api/categories', routes.categories);
@@ -510,9 +727,16 @@ if (cluster.isMaster) {
     app.use('/api/config', preAuthTenantMiddleware, optionalJwtAuth, routes.config);
     app.use('/api/assistants', routes.assistants);
     app.use('/api/files', await routes.files.initialize());
-    app.use('/images/', createValidateImageRequest(appConfig.secureImageLinks), routes.staticRoute);
+    app.use(
+      '/images/',
+      createValidateImageRequest({
+        secureImageLinks: appConfig.secureImageLinks,
+      }),
+      routes.staticRoute,
+    );
     app.use('/api/share', preAuthTenantMiddleware, routes.share);
     app.use('/api/roles', routes.roles);
+    app.use('/api/agents/chat', rejectChatStartsUntilReady);
     app.use('/api/agents', routes.agents);
     app.use('/api/banner', routes.banner);
     app.use('/api/memories', routes.memories);
@@ -520,6 +744,9 @@ if (cluster.isMaster) {
     app.use('/api/permissions', routes.accessPermissions);
     app.use('/api/tags', routes.tags);
     app.use('/api/mcp', routes.mcp);
+    app.use('/api/rum', routes.rum);
+
+    app.use('/api', routes.openapi);
 
     /** 404 for unmatched API routes */
     app.use('/api', apiNotFound);
@@ -543,26 +770,6 @@ if (cluster.isMaster) {
         }:${port}`,
       );
 
-      const startupDataMigrations = initializeStartupData({
-        runAsSystem,
-        seedDatabase,
-        updateInterfacePermissions: updateInterfacePerms,
-        appConfig,
-        getRoleByName,
-        updateAccessPermissions,
-        logger,
-      }).then(async (initialized) => {
-        if (!initialized) {
-          logger.warn(
-            `[Worker ${process.pid}] Core API startup is continuing with existing persisted data; some seeded or synchronized settings may be stale.`,
-          );
-        }
-        await checkMigrations();
-      });
-      void startupDataMigrations.catch((error) => {
-        logger.error(`[Worker ${process.pid}] Background startup migration chain failed:`, error);
-      });
-
       /**
        * The listen callback is async, so any rejection from these awaits
        * would otherwise be detached from `startServer().catch(...)`. Without
@@ -574,11 +781,69 @@ if (cluster.isMaster) {
         /** Initialize MCP servers and OAuth reconnection for this worker */
         await initializeMCPs();
         await initializeOAuthReconnectManager();
-        await initializeAgentTriggerService({ address: server.address() });
+        await checkMigrations();
+
+        const startupDataInitialization = initializeStartupData({
+          runAsSystem,
+          seedDatabase,
+          updateInterfacePermissions: (options) =>
+            updateInterfacePerms({ ...options, recordAuditEntry }),
+          appConfig,
+          getRoleByName,
+          updateAccessPermissions,
+          logger,
+        }).then((initialized) => {
+          if (!initialized) {
+            logger.warn(
+              `[Worker ${process.pid}] Core API startup is continuing with existing persisted data; some seeded or synchronized settings may be stale.`,
+            );
+          }
+        });
+        void startupDataInitialization.catch((error) => {
+          logger.error(
+            `[Worker ${process.pid}] Background startup data initialization failed:`,
+            error,
+          );
+        });
+
+        await initializeAgentTriggerService({
+          address: server.address(),
+          completionResultBatchSize:
+            baseAppConfig?.endpoints?.agents?.backgroundTasks?.completionResultBatchSize,
+          completionReceiptBatching:
+            baseAppConfig?.endpoints?.agents?.backgroundTasks?.completionReceiptBatching,
+          deadLetterRetentionDays:
+            baseAppConfig?.endpoints?.agents?.eventDriven?.deadLetterRetentionDays,
+          idlePolling: baseAppConfig?.endpoints?.agents?.eventDriven?.idlePolling,
+        });
+        serverReady = true;
+        if (typeof process.send === 'function') {
+          process.send({ type: 'cluster-server-ready' });
+        }
+        logger.info(`[Worker ${process.pid}] Server readiness checks passing.`);
       } catch (initErr) {
         logger.error(`Worker ${process.pid} post-listen initialization failed:`, initErr);
         process.exit(1);
       }
+    });
+
+    server.on('error', (error) => {
+      logger.error(`Worker ${process.pid} failed to bind the experimental API port:`, error);
+      if (server.listening) {
+        return;
+      }
+
+      if (typeof process.send === 'function') {
+        process.send({ type: 'cluster-server-startup-failed' }, (sendError) => {
+          if (sendError) {
+            logger.error('Could not notify the primary about the listener failure:', sendError);
+          }
+          process.exit(1);
+        });
+        return;
+      }
+
+      process.exit(1);
     });
 
     configureServerTimeouts(server);

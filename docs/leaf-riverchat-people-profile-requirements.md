@@ -1,14 +1,14 @@
 # River Chat × LEAF 整合與人員能力檔案需求
 
 > **舊版合併草稿。** 本文件將產品需求與 River Chat 技術整合放在一起，現已拆分為兩份正式文件：
-> [LEAF AI Assistant Product Requirements](D:/LIN_RD/LEAF/LibreChat/docs/leaf-ai-assistant-product-requirements.md) 與
-> [River Chat × LEAF Technical Integration Architecture](D:/LIN_RD/LEAF/LibreChat/docs/riverchat-leaf-technical-integration-architecture.md)。
+> [LEAF AI Assistant Product Requirements](leaf-ai-assistant-product-requirements.md) 與
+> [River Chat × LEAF Technical Integration Architecture](riverchat-leaf-technical-integration-architecture.md)。
 > 後續以兩份新文件為準，本檔僅保留作為拆分前的歷史草稿。
 
 ## 文件狀態
 
 - 文件類型：需求與架構整理
-- 目前狀態：提案，尚未進入程式實作
+- 目前狀態：歷史提案草稿；本文件已拆分，且不代表整體功能已實作或驗收
 - 目標：在不改動 River Chat 核心登入與主要流程的前提下，讓 River Chat 成為 LEAF 的 AI 工作助理入口
 - 重要原則：LEAF 是業務資料、身分、群組與權限的來源；River Chat 是對話、協調、報告與 AI 助理工作入口
 

@@ -1,6 +1,6 @@
 # M09 Contact List
 
-复查：2026-10-17（Asia/Singapore）。范围为当前工作区源码，含其他窗口正在修改的文件；不代表发布版本。本轮未连接 PMS、读取私人联系人或操作浏览器。流程见 [Contacts / WhatsApp Workflow](../workflows/contacts-whatsapp.md)。
+复查：2026-10-17（Asia/Singapore）。范围为当日共享工作区源码快照，包含并行中的未提交文件；不代表发布版本或其他窗口目前仍在修改。本轮未连接 PMS、读取私人联系人或操作浏览器。流程见 [Contacts / WhatsApp Workflow](../workflows/contacts-whatsapp.md)。
 
 ## Sub Module、呈现与状态
 

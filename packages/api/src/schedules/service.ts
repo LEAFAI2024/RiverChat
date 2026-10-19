@@ -1,34 +1,62 @@
+import { isBalanceRefillDue, Permissions, PermissionTypes } from 'librechat-data-provider';
 import { logger, runAsSystem, tenantStorage, isRuntimeDisabled } from '@librechat/data-schemas';
-import { getRefillEligibilityDate, Permissions, PermissionTypes } from 'librechat-data-provider';
-import type { ScheduleMethods, AppConfig, IBalance } from '@librechat/data-schemas';
+import {
+  DEFAULT_SCHEDULE_MCP_CONSENT_LIFETIME_HOURS,
+  isScheduleMCPAuthorizationFailure,
+  readScheduleMCPOutcomes,
+  getScheduleMCPDisabledReason,
+  projectScheduleMCPReceipt,
+  readScheduleMCPReceipts,
+  mergeScheduleMCPReceipts,
+} from 'librechat-data-provider';
+import type { ScheduleMethods, AppConfig, IBalance, IChatProject } from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
+import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type {
   ScheduleEngineDeps,
   ScheduleDeleteResult,
+  ScheduleMCPPreflight,
   ScheduleLimits,
   ScheduleUserContext,
   FireableSchedule,
   FireResult,
   JobIdentity,
+  JobState,
+  ScheduleMCPFailureInput,
+  ScheduleMCPSettlementBoundary,
 } from './types';
-import type { SerializableJobData } from '../stream/interfaces/IJobStore';
+import type { SerializableJobData, ScheduleProviderOwner } from '../stream/interfaces/IJobStore';
+import type { AgentCheckpointGeneration } from '../agents/checkpointer';
+import type { ScheduleMCPExecution } from './authorization/execution';
 import type { BalanceUpdateFields } from '../types/balance';
 import type { GetAppConfigOptions } from '../app/service';
 import {
+  resolveScheduleProjectId,
   DEFAULT_SCHEDULE_LIMITS,
   scheduleFileHold,
   hasResumeHandoffInFlight,
+  retainedOutcome,
   hasAbortInFlight,
 } from './types';
-import { deleteAgentCheckpoint, captureAgentCheckpointGeneration } from '../agents/checkpointer';
+import {
+  deleteAgentCheckpoint,
+  captureAgentCheckpointGeneration,
+  checkpointStorageConfigs,
+} from '../agents/checkpointer';
+import { isStopConfirmed, PROVIDER_DRAIN_TIMEOUT_MS } from '../stream/interfaces/IJobStore';
+import { isShutdownInProgress, getShutdownSignal } from '../app/shutdown';
+import { scheduleMCPFailurePriority } from '~/stream/scheduleFailure';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
 import { GenerationJobManager } from '../stream/GenerationJobManager';
+import { ScheduledMCPPolicyError } from './authorization/policy';
 import { buildBalanceUpdateFields } from '../middleware/balance';
 import { getAppConfigOptionsFromUser } from '../app/service';
-import { isShutdownInProgress } from '../app/shutdown';
+import { OboTokenResolutionError } from '../mcp/oauth/obo';
+import { ScheduledMCPBearerError } from '../mcp/errors';
 import { startScheduleErasureSweep } from './erasure';
 import { getBalanceConfig } from '../app/config';
+import { waitUntilDeadline } from '~/mcp/utils';
 import { startScheduleEngine } from './engine';
 import { withCapacitySlot } from './capacity';
 import { isEnabled } from '../utils/common';
@@ -73,10 +101,14 @@ function isTopologySafeToArm(): boolean {
 
 /** Whether a persisted job still carries a given scheduled occurrence's identity. */
 function jobMatchesIdentity(
-  job: Pick<SerializableJobData, 'scheduleId' | 'scheduledFor'>,
+  job: Pick<SerializableJobData, 'scheduleId' | 'scheduledFor'> & { createdAt?: number },
   identity: JobIdentity,
 ): boolean {
-  if (job.scheduleId !== identity.scheduleId || job.scheduledFor == null) {
+  if (
+    job.scheduleId !== identity.scheduleId ||
+    job.scheduledFor == null ||
+    (identity.createdAt != null && identity.createdAt !== job.createdAt)
+  ) {
     return false;
   }
   return new Date(job.scheduledFor).getTime() === new Date(identity.scheduledFor).getTime();
@@ -90,6 +122,7 @@ export interface RecordScheduleOutcomeInput {
   jobCreatedAt?: number;
   status: ScheduleRunOutcomeStatus;
   conversationId?: string;
+  checkpointNamespace?: string;
   /** Erase the row's reserved conversationId (pre-start abort: no conversation exists). */
   clearConversationId?: boolean;
   error?: string;
@@ -106,6 +139,7 @@ export type ScheduleResumeClaimResult =
  * directly.
  */
 export interface SchedulesServiceDeps {
+  preflightMCP: ScheduleMCPPreflight;
   methods: ScheduleMethods & {
     getRoleByName: (
       role?: string,
@@ -134,7 +168,8 @@ export interface SchedulesServiceDeps {
   findUserById: (
     userId: string | Types.ObjectId,
   ) => Promise<{ _id: Types.ObjectId; tenantId?: string; role?: string } | null>;
-  findBalance: (userId: string) => Promise<IBalance | null>;
+  /** Reads the balance record together with the credits unexpired in-flight reservations hold. */
+  findBalance: (userId: string, options?: { applyReset?: boolean }) => Promise<IBalance | null>;
   /**
    * Upserts a balance record. `setOnInsert` carries fields that must ONLY apply to a
    * document this call creates — chiefly the starting credit — so a record created by a
@@ -160,6 +195,15 @@ export interface SchedulesServiceDeps {
     agentId: string,
     user: ScheduleUserContext,
   ) => Promise<'ok' | 'missing' | 'forbidden'>;
+  /** Loads a chat project scoped to its owner, or null when it does not exist for
+   *  them. Chat projects are user-owned, so this is both the existence check and the
+   *  authorization check. */
+  getChatProject: (userId: string, projectId: string) => Promise<IChatProject | null>;
+  /** Positive process-termination proof for this exact provider segment, never a heartbeat timeout.
+   * Hosts without proof retain the obligation. This hook must return null for alive/unknown owners. */
+  confirmScheduleProviderOwnerLoss?: (
+    owner: ScheduleProviderOwner,
+  ) => Promise<ScheduleProviderOwner | null>;
   /** Whether this user's account deletion has begun. Fail-closed (unknown == true). */
   isUserDeleting: (userId: string) => Promise<boolean>;
   /** Shared durable trigger admission from the merged agent-trigger service. */
@@ -175,8 +219,14 @@ export interface SchedulesService {
   fireScheduleNow: (
     schedule: FireableSchedule,
     limits: ScheduleLimits,
+    options?: { signal?: AbortSignal },
   ) => Promise<FireResult | null>;
   recordScheduleOutcome: (input: RecordScheduleOutcomeInput) => Promise<boolean>;
+  recordMCPToolAuthFailure: (input: ScheduleMCPFailureInput) => Promise<boolean>;
+  getMCPReceiptRetryPolicy: (
+    input: ScheduleMCPFailureInput,
+  ) => Promise<ScheduleMCPReceiptRetryPolicy | undefined>;
+  registerMCPSettlement: (boundary: ScheduleMCPSettlementBoundary) => void;
   /**
    * Stamps a scheduled run's interactive Stop BEFORE the abort is signalled, so the owner
    * settlement barrier, reconciliation, and schedule/account deletion hold off settling or
@@ -233,7 +283,7 @@ export interface SchedulesService {
   isScheduleLive: (
     scheduleId: string,
     expectedConfigRevision?: number,
-    options?: { automatic?: boolean; policy?: boolean },
+    options?: { automatic?: boolean; policy?: boolean; scheduledFor?: string | Date },
   ) => Promise<boolean>;
   /** Soft-deletes an owner's schedule: stop claims, abort active runs, drain, erase. */
   deleteScheduleForOwner: (scheduleId: string, userId: string) => Promise<ScheduleDeleteResult>;
@@ -257,12 +307,174 @@ export interface SchedulesService {
    *  the topology cannot be shown safe (process-local job store with no single-process
    *  assertion) — see isTopologySafeToArm. */
   initializeScheduleEngine: () => Promise<ReturnType<typeof startScheduleEngine> | undefined>;
-  /** Starts erasure-ONLY maintenance for an entrypoint that never arms the engine (the
+  /** Starts bounded maintenance for an entrypoint that never arms the engine (the
    *  clustered worker). Idempotent per process and a no-op once the full engine is armed.
-   *  Arms nothing else — no claims, firing, cadence advancement, or absence-based
-   *  reconciliation — and refuses to infer owner death from a process-local missing job
-   *  (isTopologySafeToArm gates that). See startScheduleErasureSweep. */
+   *  Replays terminal permanent-MCP bookkeeping but never claims, fires, advances, or
+   *  infers owner death from a process-local missing job. See startScheduleErasureSweep. */
   initializeScheduleErasureSweep: () => void;
+  reconcileRetainedJobs: () => Promise<void>;
+}
+
+/** A replaced/foreign generation cannot receive an old denial or model-visible result. */
+export class ScheduledMCPReceiptFencedError extends Error {
+  constructor() {
+    super('Scheduled generation is no longer current.');
+    this.name = 'AbortError';
+  }
+}
+
+export interface ScheduleMCPReceiptRetryPolicy {
+  baseMs?: number;
+  maxMs?: number;
+}
+const receiptFlights = new WeakMap<
+  SchedulesService['recordMCPToolAuthFailure'],
+  Map<string, Promise<boolean>>
+>();
+
+/** Scheduled authorization failures cannot become model errors before durable admission. */
+export function recordScheduledMCPToolAuthFailure(
+  input: ScheduleMCPFailureInput,
+  getRecorder: () => SchedulesService['recordMCPToolAuthFailure'],
+  getRetryPolicy?: () => Promise<ScheduleMCPReceiptRetryPolicy | undefined>,
+): Promise<boolean> {
+  const bearer =
+    input.error instanceof ScheduledMCPBearerError ||
+    input.error instanceof ScheduledMCPPolicyError;
+  const cause = input.error instanceof Error ? input.error.cause : undefined;
+  const missing = input.error instanceof OboTokenResolutionError ? input.error : cause;
+  if (
+    (!bearer &&
+      (!(missing instanceof OboTokenResolutionError) ||
+        missing.reason !== 'missing_upstream_provider')) ||
+    !input.streamId ||
+    input.jobCreatedAt == null ||
+    !input.userId ||
+    (input.error instanceof ScheduledMCPBearerError && !input.identity)
+  ) {
+    return bearer ? Promise.reject(new ScheduledMCPReceiptFencedError()) : Promise.resolve(false);
+  }
+  if (isShutdownInProgress()) return Promise.reject(new ScheduledMCPReceiptFencedError());
+  let record: SchedulesService['recordMCPToolAuthFailure'];
+  try {
+    record = getRecorder();
+  } catch (error) {
+    return Promise.reject(error);
+  }
+  const key = JSON.stringify([
+    input.streamId,
+    input.jobCreatedAt,
+    input.userId,
+    input.identity,
+    input.serverName,
+    input.error instanceof ScheduledMCPBearerError || input.error instanceof ScheduledMCPPolicyError
+      ? input.error.outcomes
+      : 'missing_upstream_provider',
+  ]);
+  let flights = receiptFlights.get(record);
+  if (!flights) {
+    flights = new Map();
+    receiptFlights.set(record, flights);
+  }
+  const current = flights.get(key);
+  if (current) return current;
+  const flight = (async () => {
+    let interval = 250;
+    let cap = 30_000;
+    let configured = false;
+    const signal = getShutdownSignal();
+    for (;;) {
+      if (signal.aborted || isShutdownInProgress()) throw new ScheduledMCPReceiptFencedError();
+      try {
+        const result = await waitUntilDeadline(record(input), undefined, signal);
+        if (!result.settled) throw new ScheduledMCPReceiptFencedError();
+        if (result.value) return true;
+      } catch (error) {
+        if (error instanceof ScheduledMCPReceiptFencedError) throw error;
+        if (!bearer) {
+          logger.warn('[schedules] could not persist MCP authorization failure receipt:', error);
+          return false;
+        }
+      }
+      if (!bearer) return false;
+      if (!configured) {
+        const loaded = await waitUntilDeadline(
+          getRetryPolicy?.().catch(() => undefined) ?? Promise.resolve(undefined),
+          undefined,
+          signal,
+        );
+        if (!loaded.settled) throw new ScheduledMCPReceiptFencedError();
+        const policy = loaded.value;
+        const { baseMs, maxMs } = policy ?? {};
+        if (
+          typeof baseMs === 'number' &&
+          Number.isSafeInteger(baseMs) &&
+          baseMs >= 100 &&
+          baseMs <= 60_000
+        )
+          interval = baseMs;
+        if (
+          typeof maxMs === 'number' &&
+          Number.isSafeInteger(maxMs) &&
+          maxMs >= 100 &&
+          maxMs <= 600_000
+        )
+          cap = maxMs;
+        cap = Math.max(interval, cap);
+        configured = true;
+      }
+      // Equal jitter; no caller cancellation may turn an unrecorded denial into model continuation.
+      try {
+        await new Promise<void>((resolve, reject) => {
+          if (signal.aborted) {
+            reject(new ScheduledMCPReceiptFencedError());
+            return;
+          }
+          const finish = () => {
+            signal.removeEventListener('abort', abort);
+            resolve();
+          };
+          const timer = setTimeout(finish, Math.ceil(interval * (0.5 + Math.random() * 0.5)));
+          const abort = () => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', abort);
+            reject(new ScheduledMCPReceiptFencedError());
+          };
+          signal.addEventListener('abort', abort, { once: true });
+        });
+      } catch {
+        throw new ScheduledMCPReceiptFencedError();
+      }
+      interval = Math.min(cap, interval * 2);
+    }
+  })().finally(() => {
+    flights!.delete(key);
+  });
+  flights.set(key, flight);
+  return flight;
+}
+
+/** Captures host scope, never model arguments or mutable runnable config. */
+export function createScheduledMCPPolicyRecorder(
+  execution: ScheduleMCPExecution | undefined,
+  job: { streamId?: string | null; jobCreatedAt?: number; userId?: string; tenantId?: string },
+  record: SchedulesService['recordMCPToolAuthFailure'],
+): ((error: ScheduledMCPPolicyError) => Promise<boolean>) | undefined {
+  if (!execution) return;
+  const identity = Object.freeze({ ...execution.identity });
+  const scope = Object.freeze({ ...job });
+  return (error) => {
+    if (scope.userId !== identity.ownerId || (scope.tenantId ?? null) !== identity.tenantId)
+      return Promise.reject(new ScheduledMCPReceiptFencedError());
+    return record({
+      error,
+      identity,
+      streamId: scope.streamId ?? undefined,
+      jobCreatedAt: scope.jobCreatedAt,
+      userId: identity.ownerId,
+      serverName: error.outcomes[0].server,
+    });
+  };
 }
 
 /** Test-only overrides for the service's bounded waits (drains, barriers). */
@@ -278,39 +490,14 @@ export interface ScheduleServiceTimings {
  * own engine singleton and job-store-shared flag, so state never leaks between
  * instances.
  */
-export function createSchedulesService(
-  deps: SchedulesServiceDeps,
-  timings?: ScheduleServiceTimings,
-): SchedulesService {
-  const { methods } = deps;
-
-  // Fail LOUDLY at construction, not per-fire. The JS adapter (api/server/services/
-  // Schedules) is not typechecked against SchedulesServiceDeps, so a missing dep would
-  // otherwise surface only as a `deps.X is not a function` deep inside a live fire —
-  // which is exactly how the deletion-barrier probe shipped unwired twice.
-  const REQUIRED_DEPS: Array<keyof SchedulesServiceDeps> = [
-    'methods',
-    'getAppConfig',
-    'findUserById',
-    'findBalance',
-    'upsertBalance',
-    'initializeNullBalance',
-    'resolveAgentFireAccess',
-    'isUserDeleting',
-    'enqueueAgentTrigger',
-    'getTriggerDelivery',
-  ];
-  for (const key of REQUIRED_DEPS) {
-    if (deps[key] == null) {
-      throw new Error(`createSchedulesService: missing required dependency "${key}"`);
-    }
-  }
-
+export function createScheduleLimitsResolver(
+  getAppConfig: SchedulesServiceDeps['getAppConfig'],
+): SchedulesService['getLimits'] {
   /**
    * Resolves schedule limits, honoring per-principal (role/user) config overrides
    * when a user is supplied (routes pass req.user, the fire path passes the owner).
    */
-  async function getLimits(user?: ScheduleUserContext): Promise<ScheduleLimits> {
+  return async function getLimits(user?: ScheduleUserContext): Promise<ScheduleLimits> {
     // The BASE `interface.schedules: false` is a global stop and must win over any
     // principal override. Without this a tenant/role/user override resolving to
     // enabled would let the sidebar and CRUD handlers admit schedules that
@@ -323,7 +510,7 @@ export function createSchedulesService(
     // the engine gate (isGloballyDisabled) already uses.
     if (
       user != null &&
-      isRuntimeDisabled((await deps.getAppConfig({ baseOnly: true }))?.interfaceConfig?.schedules)
+      isRuntimeDisabled((await getAppConfig({ baseOnly: true }))?.interfaceConfig?.schedules)
     ) {
       return { ...DEFAULT_SCHEDULE_LIMITS, enabled: false };
     }
@@ -335,8 +522,8 @@ export function createSchedulesService(
     // override as if it were the deployment-wide value, which is exactly what the
     // global cap exists to prevent an override from widening.
     const appConfig = user
-      ? await deps.getAppConfig(getAppConfigOptionsFromUser(user))
-      : await deps.getAppConfig({ baseOnly: true });
+      ? await getAppConfig(getAppConfigOptionsFromUser(user))
+      : await getAppConfig({ baseOnly: true });
     // The env kill switch is a GLOBAL stop and must be visible everywhere limits are
     // consulted (write handlers, fire path), not only at the engine tick.
     if (isEnabled(process.env.SCHEDULES_DISABLED)) {
@@ -353,16 +540,122 @@ export function createSchedulesService(
     if (config === true) {
       return DEFAULT_SCHEDULE_LIMITS;
     }
+    // A pinned project is itself a requirement: leaving `requireProject` to be set
+    // separately would let `projectId` alone resolve to "optional destination that
+    // happens to be forced", and a schedule created before the pin would keep firing
+    // with no project at all rather than being stopped for review.
+    const projectId = config.projectId?.trim() || undefined;
     return {
       enabled: config.use !== false,
+      ...(config.mcpConsent && {
+        mcpConsent: {
+          enabled: config.mcpConsent.enabled === true,
+          maxLifetimeHours:
+            config.mcpConsent.maxLifetimeHours ?? DEFAULT_SCHEDULE_MCP_CONSENT_LIFETIME_HOURS,
+        },
+      }),
       maxPerUser: config.maxPerUser ?? DEFAULT_SCHEDULE_LIMITS.maxPerUser,
       minIntervalMinutes: config.minIntervalMinutes ?? DEFAULT_SCHEDULE_LIMITS.minIntervalMinutes,
       autoDisableAfterFailures:
         config.autoDisableAfterFailures ?? DEFAULT_SCHEDULE_LIMITS.autoDisableAfterFailures,
+      admissionConcurrency:
+        config.admissionConcurrency ?? DEFAULT_SCHEDULE_LIMITS.admissionConcurrency,
       fireConcurrency: config.fireConcurrency ?? DEFAULT_SCHEDULE_LIMITS.fireConcurrency,
+      mcpPreflightConcurrency:
+        config.mcpPreflightConcurrency ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightConcurrency,
+      mcpPreflightTimeoutMs:
+        config.mcpPreflightTimeoutMs ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightTimeoutMs,
+      requireProject: config.requireProject === true || projectId != null,
+      ...(projectId != null && { projectId }),
     };
+  };
+}
+
+export function createSchedulesService(
+  deps: SchedulesServiceDeps,
+  timings?: ScheduleServiceTimings,
+): SchedulesService {
+  const { methods } = deps;
+
+  // Recovery evidence only: no authorization or bearer is cached here.
+  const pendingBearerFailures = new Map<
+    string,
+    Parameters<SchedulesService['recordMCPToolAuthFailure']>[0] & {
+      admitted: boolean;
+      outcomes: ScheduleMCPOutcome[];
+    }
+  >();
+  const mcpBoundaries = new Map<
+    string,
+    { scheduleId: string; quiesce: () => Promise<void>; flight?: Promise<void> }
+  >();
+  function registerMCPSettlement(boundary: ScheduleMCPSettlementBoundary): void {
+    const key = receiptKey(boundary.streamId, boundary.jobCreatedAt);
+    if (mcpBoundaries.get(key)?.flight) throw new ScheduledMCPReceiptFencedError();
+    mcpBoundaries.set(key, { scheduleId: boundary.identity.scheduleId, quiesce: boundary.quiesce });
+  }
+  async function hasScheduleCleanupObligation(scope: {
+    scheduleId?: string;
+    userId?: string;
+  }): Promise<boolean> {
+    const store = GenerationJobManager.getJobStore();
+    if (!store) return false;
+    return !store.hasScheduleCleanupObligation || (await store.hasScheduleCleanupObligation(scope));
+  }
+  async function eraseSettledSchedule(scheduleId: string): Promise<boolean> {
+    for (const pending of pendingBearerFailures.values()) {
+      if (pending.identity?.scheduleId === scheduleId) return false;
+    }
+    if (await hasScheduleCleanupObligation({ scheduleId })) return false;
+    return methods.eraseScheduleIfDrained(scheduleId);
   }
 
+  const receiptKey = (stream: string, epoch: number): string => JSON.stringify([stream, epoch]);
+  const outcomeKey = (outcome: ScheduleMCPOutcome): string =>
+    JSON.stringify([
+      outcome.server,
+      outcome.agentId,
+      outcome.status,
+      outcome.reason,
+      outcome.recovery,
+      outcome.detail,
+      outcome.automaticReplay,
+    ]);
+  const mergeReceipts = mergeScheduleMCPReceipts;
+  const preferFailure = (
+    previous: ScheduleMCPOutcome | undefined,
+    next: ScheduleMCPOutcome,
+  ): ScheduleMCPOutcome =>
+    scheduleMCPFailurePriority(next) > scheduleMCPFailurePriority(previous)
+      ? next
+      : (previous ?? next);
+  const encodeReceipts = (outcomes: ScheduleMCPOutcome[]): string =>
+    `${getScheduleMCPDisabledReason(outcomes) ?? 'mcp_unavailable'}: ${JSON.stringify(outcomes)}`;
+
+  // Fail LOUDLY at construction, not per-fire. The JS adapter (api/server/services/
+  // Schedules) is not typechecked against SchedulesServiceDeps, so a missing dep would
+  // otherwise surface only as a `deps.X is not a function` deep inside a live fire —
+  // which is exactly how the deletion-barrier probe shipped unwired twice.
+  const REQUIRED_DEPS: Array<keyof SchedulesServiceDeps> = [
+    'methods',
+    'getAppConfig',
+    'findUserById',
+    'findBalance',
+    'upsertBalance',
+    'initializeNullBalance',
+    'resolveAgentFireAccess',
+    'getChatProject',
+    'isUserDeleting',
+    'enqueueAgentTrigger',
+    'getTriggerDelivery',
+  ];
+  for (const key of REQUIRED_DEPS) {
+    if (deps[key] == null) {
+      throw new Error(`createSchedulesService: missing required dependency "${key}"`);
+    }
+  }
+
+  const getLimits = createScheduleLimitsResolver(deps.getAppConfig);
   const MANUAL_RUN_LEASE_MS = 5 * 60 * 1000;
   // Bounded wait for aborted scheduled runs to settle during account-deletion quiesce,
   // before the message/conversation cascade runs. Long enough to cover a generation that
@@ -383,30 +676,13 @@ export function createSchedulesService(
    * mirroring the chat balance check's auto-refill eligibility (record-based).
    */
   function isRefillEligible(record: IBalance | null | undefined): boolean {
-    if (record?.autoRefillEnabled !== true) {
-      return false;
-    }
-    if (!(typeof record.refillAmount === 'number' && record.refillAmount > 0)) {
-      return false;
-    }
-    const lastRefillDate = new Date(record.lastRefill ?? 0);
-    if (Number.isNaN(lastRefillDate.getTime())) {
-      return true;
-    }
-    // Mirror checkBalanceRecord's fallbacks exactly (interval 0 / 'days' when a
-    // partially-synced record is missing them) so we never pre-skip a record the
-    // interactive chat balance check would have refilled.
-    return (
-      new Date() >=
-      getRefillEligibilityDate(
-        lastRefillDate,
-        record.refillIntervalValue ?? 0,
-        record.refillIntervalUnit ?? 'days',
-      )
-    );
+    return record != null && isBalanceRefillDue(record, new Date());
   }
 
   const engineDeps: ScheduleEngineDeps = {
+    reconcileRetainedJobs,
+    eraseSettledSchedule,
+    preflightMCP: deps.preflightMCP,
     methods,
     getLimits,
     // On the BASE deps, not only the engine's per-pass wrapper: fireScheduleNow
@@ -430,7 +706,11 @@ export function createSchedulesService(
       if (balanceConfig?.enabled !== true) {
         return false;
       }
-      let record = await deps.findBalance(user.id);
+      let record = await deps.findBalance(user.id, { applyReset: false });
+      // Credits in-flight requests hold are unavailable to this fire as well: the chat
+      // balance check admits against the unreserved amount. Taken from this read because
+      // the initialization/sync writes below return the record without the total.
+      let reservedCredits = record?.reservedCredits ?? 0;
       // Initialize/sync the record exactly as the chat's balance middleware would,
       // so a new user's startBalance is applied before we read it (avoids skipping
       // a schedule that an interactive chat would have allowed).
@@ -463,7 +743,8 @@ export function createSchedulesService(
               tokenCredits,
               sync: syncFields,
             });
-            record = initialized ?? (await deps.findBalance(user.id)) ?? record;
+            record =
+              initialized ?? (await deps.findBalance(user.id, { applyReset: false })) ?? record;
           } else if (Object.keys(syncFields).length > 0) {
             // EXISTING record with a real credit: only refill-config sync remains, which
             // never touches `tokenCredits` and is safe to `$set` directly.
@@ -471,7 +752,15 @@ export function createSchedulesService(
           }
         }
       }
-      const credits = record?.tokenCredits ?? 0;
+      if (
+        balanceConfig.autoRefillEnabled === true &&
+        record?.refillMode === 'reset' &&
+        isBalanceRefillDue(record, new Date())
+      ) {
+        record = await deps.findBalance(user.id, { applyReset: true });
+        reservedCredits = record?.reservedCredits ?? 0;
+      }
+      const credits = (record?.tokenCredits ?? 0) - reservedCredits;
       if (credits > 0) {
         return false;
       }
@@ -490,6 +779,11 @@ export function createSchedulesService(
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.
     agentAccess: (agentId, user) => deps.resolveAgentFireAccess(agentId, user),
+    // Ownership IS existence for a chat project, so one lookup answers both. Failing
+    // closed here would auto-disable a schedule on a transient Mongo blip, so a read
+    // error propagates instead: the fire fails and is retried like any other error.
+    projectAccess: async (projectId, user) =>
+      (await deps.getChatProject(user.id, projectId)) == null ? 'missing' : 'ok',
     resolveFiles: async (fileIds, user, cadence) => {
       // Renew the bounded upload hold at every fire preflight, BEST-EFFORT: the hold
       // only has to bridge upload -> first consumption (a real send clears the TTL
@@ -525,17 +819,30 @@ export function createSchedulesService(
       if (job == null) {
         return null;
       }
+      const pending = pendingBearerFailures.get(receiptKey(conversationId, job.createdAt));
+      const retained =
+        pending?.identity &&
+        job.scheduleId === pending.identity.scheduleId &&
+        job.userId === pending.identity.ownerId &&
+        (job.tenantId ?? null) === pending.identity.tenantId
+          ? pending.outcomes.reduce(preferFailure, job.scheduleMCPFailure ?? pending.outcomes[0])
+          : job.scheduleMCPFailure;
       return {
         status: job.status,
         createdAt: job.createdAt,
+        checkpointNamespace: job.checkpointNamespace,
         scheduleId: job.scheduleId,
         scheduledFor: job.scheduledFor,
         createdEventEmitted: job.createdEventEmitted === true,
+        providerDrained: job.providerDrained,
+        terminalPersistencePending: job.terminalPersistencePending,
+        terminalHostActionPending: job.terminalHostActionPending,
         preserveForScheduleReconcile: job.preserveForScheduleReconcile === true,
         ...(job.scheduleOutcome != null && { scheduleOutcome: job.scheduleOutcome }),
         ...(job.scheduleOutcomeError != null && {
           scheduleOutcomeError: job.scheduleOutcomeError,
         }),
+        ...(retained && { scheduleMCPFailure: retained }),
       };
     },
     abortScheduledJob: async (conversationId, identity, options) => {
@@ -550,13 +857,17 @@ export function createSchedulesService(
       if (job == null || !jobMatchesIdentity(job, identity)) {
         return false;
       }
-      if (options?.preserve !== false) {
+      {
+        const retained = projectScheduleMCPReceipt(
+          { status: 'interrupted', error: 'Schedule deleted' },
+          readScheduleMCPReceipts(job.scheduleOutcomeError),
+        );
         await GenerationJobManager.updateMetadata(
           conversationId,
           {
             preserveForScheduleReconcile: true,
-            scheduleOutcome: 'interrupted',
-            scheduleOutcomeError: 'Schedule deleted',
+            scheduleOutcome: retained.status,
+            scheduleOutcomeError: retained.error,
           },
           job.createdAt,
         );
@@ -571,15 +882,41 @@ export function createSchedulesService(
         expectedCreatedAt: job.createdAt,
         awaitProviderDrain: true,
       });
-      if (
-        aborted.failureReason === 'generation_replaced' ||
-        aborted.failureReason === 'job_still_active'
-      ) {
+      // Terminal-and-drained counts as delivered (see above); a replacement, a still-live
+      // run, or a job that vanished before the transition does not.
+      if (!isStopConfirmed(aborted)) {
         return false;
       }
-      if (options?.preserve === false) {
-        await store.deleteJob(conversationId, job.createdAt);
+      // Read again after the exact provider/pause drain; evidence may have arrived during it.
+      const current = await store.getJob(conversationId);
+      if (
+        current?.createdAt !== job.createdAt ||
+        !jobMatchesIdentity(current, identity) ||
+        current.providerDrained === false ||
+        current.terminalPersistencePending === true ||
+        current.terminalHostActionPending === true
+      )
+        return false;
+      if (
+        readScheduleMCPReceipts(current.scheduleOutcomeError).length > 0 ||
+        pendingBearerFailures.has(receiptKey(conversationId, job.createdAt))
+      ) {
+        const settled = await recordScheduleOutcome({
+          scheduleId: job.scheduleId!,
+          scheduledFor: job.scheduledFor!,
+          streamId: conversationId,
+          jobCreatedAt: job.createdAt,
+          conversationId: job.conversationId,
+          status: 'interrupted',
+          error: 'Schedule deleted while the run was active',
+        });
+        if (!settled) return false;
       }
+      if (options?.preserve === false)
+        await engineDeps.clearReconciledJob(conversationId, {
+          ...identity,
+          createdAt: job.createdAt,
+        });
       return true;
     },
     clearReconciledJob: async (conversationId, identity) => {
@@ -593,6 +930,20 @@ export function createSchedulesService(
       if (job == null || !jobMatchesIdentity(job, identity)) {
         return;
       }
+      if (
+        job.providerDrained === false ||
+        job.terminalPersistencePending === true ||
+        job.terminalHostActionPending === true ||
+        job.status === 'running' ||
+        job.status === 'requires_action'
+      )
+        return;
+      if (job.preserveForScheduleReconcile === true)
+        await GenerationJobManager.updateMetadata(
+          conversationId,
+          { preserveForScheduleReconcile: false },
+          job.createdAt,
+        );
       // CAS, not read-then-delete: the identity check above is a READ, and a replacement
       // generation can land between it and the delete. Passing the observed createdAt
       // makes the delete conditional on the job still being that exact generation, so
@@ -653,6 +1004,9 @@ export function createSchedulesService(
       // evidence (kept without `completedAt`, and therefore invisible to the store's
       // finished-job sweep) cannot outlive the run it belonged to.
       clearReconciledJob: engineDeps.clearReconciledJob,
+      abortScheduledJob: engineDeps.abortScheduledJob,
+      reconcileRetainedJobs,
+      eraseSettledSchedule,
       // If topology itself prevented arming, this process's missing job says
       // nothing about peer liveness. If only index creation failed, the topology
       // proof still holds and the existing owner-death backstop remains valid.
@@ -715,12 +1069,10 @@ export function createSchedulesService(
   }
 
   /**
-   * The clustered entrypoint's ONLY schedule maintenance. Exposes the same erasure sweep
-   * the standard entrypoint falls back to, so a soft-deleted row whose delete/terminal
-   * erase-on-settle attempts missed still drains instead of retaining the owner's prompt
-   * forever. It shares startErasureFallback's idempotent startup guard, the sweep's own
-   * shutdown registration, and the topology-fenced owner-death policy — and arms nothing
-   * else, so running it in every clustered replica changes nothing about v1 scheduling.
+   * The clustered entrypoint's ONLY schedule maintenance. The fallback erases soft-deleted
+   * rows and converges terminal evidence, including permanent MCP bookkeeping interrupted
+   * between the run-row transition and card projection. It shares startErasureFallback's
+   * idempotent startup guard and topology-fenced owner-death policy, and never fires work.
    */
   function initializeScheduleErasureSweep(): void {
     startErasureFallback();
@@ -735,6 +1087,7 @@ export function createSchedulesService(
   async function fireScheduleNow(
     schedule: FireableSchedule,
     limits: ScheduleLimits,
+    options?: { signal?: AbortSignal },
   ): Promise<FireResult | null> {
     // The global stop means STOP: a manual run dispatches the same billed generation as
     // an automatic one, so gating only the engine tick would leave Run Now wide open.
@@ -754,7 +1107,10 @@ export function createSchedulesService(
       // Fire the FRESH leased row (post-image with the new claim token), not the
       // snapshot the route read before the lease — an edit that committed in the
       // window in between is reflected, so a stale prompt/agent is never dispatched.
-      return await fireSchedule(engineDeps, leased, limits, new Date(), { manual: true });
+      return await fireSchedule(engineDeps, leased, limits, new Date(), {
+        manual: true,
+        signal: options?.signal,
+      });
     } catch (err) {
       const released =
         claimToken != null
@@ -767,6 +1123,254 @@ export function createSchedulesService(
         await methods.releaseLeaseByHolder(schedule.id, leased.leaseBy).catch(() => undefined);
       }
       throw err;
+    }
+  }
+
+  async function recordMCPToolAuthFailure(
+    input: Parameters<SchedulesService['recordMCPToolAuthFailure']>[0],
+  ): Promise<boolean> {
+    const { error, streamId, jobCreatedAt, userId, serverName, identity } = input;
+    const cause = error instanceof Error ? error.cause : undefined;
+    const missing = error instanceof OboTokenResolutionError ? error : cause;
+    const bearer =
+      error instanceof ScheduledMCPBearerError || error instanceof ScheduledMCPPolicyError;
+    if (
+      (!bearer &&
+        (!(missing instanceof OboTokenResolutionError) ||
+          missing.reason !== 'missing_upstream_provider')) ||
+      !streamId ||
+      jobCreatedAt == null ||
+      !userId
+    )
+      return false;
+    const key = receiptKey(streamId, jobCreatedAt);
+    if (bearer && identity && identity.ownerId === userId) {
+      const previous = pendingBearerFailures.get(key);
+      const priority = (value: unknown): number =>
+        value instanceof ScheduledMCPBearerError || value instanceof ScheduledMCPPolicyError
+          ? {
+              mcp_unavailable: 1,
+              mcp_reauth_required: 2,
+              mcp_configuration_missing: 3,
+              mcp_permission_denied: 4,
+            }[value.code]
+          : 0;
+      const incoming = error.outcomes;
+      const outcomes = mergeReceipts(previous?.outcomes ?? [], incoming);
+      const admitted = previous?.admitted === true && outcomes.length === previous.outcomes.length;
+      const retained = previous && priority(previous.error) > priority(error) ? previous : input;
+      pendingBearerFailures.set(key, {
+        ...retained,
+        identity: Object.freeze({ ...identity }),
+        admitted,
+        outcomes,
+      });
+    }
+    const store = GenerationJobManager.getJobStore();
+    const job = await store?.getJob(streamId);
+    if (
+      job?.createdAt !== jobCreatedAt ||
+      job.userId !== userId ||
+      !job.scheduleId ||
+      !job.scheduledFor ||
+      !job.conversationId ||
+      (error instanceof ScheduledMCPBearerError && !identity) ||
+      (identity != null &&
+        (identity.ownerId !== job.userId ||
+          identity.scheduleId !== job.scheduleId ||
+          identity.tenantId !== (job.tenantId ?? null) ||
+          ((error instanceof ScheduledMCPBearerError || job.agent_id != null) &&
+            identity.agentId !== job.agent_id)))
+    ) {
+      pendingBearerFailures.delete(key);
+      if (bearer) throw new ScheduledMCPReceiptFencedError();
+      return false;
+    }
+    if (error instanceof ScheduledMCPPolicyError && !pendingBearerFailures.has(key)) {
+      pendingBearerFailures.set(key, {
+        ...input,
+        identity: identity ?? {
+          scheduleId: job.scheduleId,
+          ownerId: job.userId,
+          tenantId: job.tenantId ?? null,
+          agentId: job.agent_id ?? '',
+          invocationMode: 'delegated',
+        },
+        admitted: false,
+        outcomes: error.outcomes,
+      });
+    }
+    const payload = {
+      scheduleId: job.scheduleId,
+      scheduledFor: new Date(job.scheduledFor),
+      conversationId: job.conversationId,
+      ...(job.tenantId && { tenantId: job.tenantId }),
+      server: serverName,
+    };
+    if (!bearer) return methods.recordMCPToolAuthFailure(payload);
+    const pendingReceipt = pendingBearerFailures.get(key);
+    if (pendingReceipt?.admitted) return true;
+    const pendingError = pendingReceipt?.error;
+    const receiptError =
+      pendingError instanceof ScheduledMCPBearerError ||
+      pendingError instanceof ScheduledMCPPolicyError
+        ? pendingError
+        : error;
+    const admittedOutcomes = mergeReceipts(
+      pendingReceipt?.outcomes ?? receiptError.outcomes,
+      error.outcomes,
+    );
+    const outcomes = mergeReceipts(
+      readScheduleMCPOutcomes(job.scheduleOutcomeError),
+      admittedOutcomes,
+    );
+    const encoded = encodeReceipts(outcomes);
+    const writes = await Promise.allSettled([
+      methods.recordMCPToolAuthFailure({
+        ...payload,
+        outcomes: admittedOutcomes,
+        ...(error instanceof ScheduledMCPPolicyError && { outcome: receiptError.outcomes[0] }),
+      }),
+      GenerationJobManager.updateMetadata(
+        streamId,
+        {
+          preserveForScheduleReconcile: true,
+          scheduleOutcome: 'error',
+          scheduleOutcomeError: encoded,
+          scheduleMCPFailure: admittedOutcomes.reduce(
+            (previous, next) =>
+              scheduleMCPFailurePriority(next) > scheduleMCPFailurePriority(previous)
+                ? next
+                : previous,
+            job.scheduleMCPFailure ?? admittedOutcomes[0],
+          ),
+        },
+        jobCreatedAt,
+      ),
+    ]);
+    const latest = await store?.getJob(streamId).catch(() => null);
+    const retained =
+      latest?.createdAt === jobCreatedAt &&
+      latest.scheduleId === job.scheduleId &&
+      latest.userId === userId &&
+      latest.scheduledFor === job.scheduledFor &&
+      readScheduleMCPOutcomes(latest.scheduleOutcomeError).some(
+        (item) => outcomeKey(item) === outcomeKey(receiptError.outcomes[0]),
+      );
+    if (
+      (writes[0].status === 'fulfilled' && writes[0].value) ||
+      (store?.durableScheduleReceipts === true && writes[1].status === 'fulfilled' && retained)
+    ) {
+      const current = pendingBearerFailures.get(key);
+      if (current)
+        current.admitted =
+          mergeReceipts(admittedOutcomes, current.outcomes).length === admittedOutcomes.length;
+      return true;
+    }
+    return false;
+  }
+
+  async function getMCPReceiptRetryPolicy(
+    input: ScheduleMCPFailureInput,
+  ): Promise<ScheduleMCPReceiptRetryPolicy | undefined> {
+    if (!input.identity || input.userId !== input.identity.ownerId) return;
+    const owner = await engineDeps.getUserContext(input.identity.ownerId);
+    if (!owner || (owner.tenantId ?? null) !== input.identity.tenantId) return;
+    return engineDeps.runInTenantContext(owner, async () => {
+      const config = await deps.getAppConfig(getAppConfigOptionsFromUser(owner));
+      const schedules = config?.interfaceConfig?.schedules;
+      return typeof schedules === 'object' ? schedules.mcpReceiptRetry : undefined;
+    });
+  }
+
+  /** The job outbox survives both owner death and a crash after Mongo bookkeeping. */
+  async function reconcileRetainedJobs(): Promise<void> {
+    const store = GenerationJobManager.getJobStore();
+    if (!store?.getScheduleReconcileJobs) return;
+    for (const held of await store.getScheduleReconcileJobs(100)) {
+      let job = held;
+      if (job.terminalPersistencePending === true) {
+        try {
+          // The manager owns the bounded, epoch-fenced stale final-write recovery.
+          await GenerationJobManager.getCleanupJob(job.streamId);
+          const current = await store.getJob(job.streamId);
+          if (current?.createdAt !== held.createdAt) continue;
+          job = current;
+        } catch (error) {
+          logger.warn('[schedules] retained terminal recovery deferred:', error);
+          continue;
+        }
+      }
+      if (
+        job.status === 'error' &&
+        job.error === 'Scheduled generation owner became unavailable' &&
+        job.providerDrained === false &&
+        job.providerExecutionId &&
+        job.scheduleId &&
+        job.scheduledFor &&
+        deps.confirmScheduleProviderOwnerLoss &&
+        store.recoverScheduleProviderOwnerLoss
+      ) {
+        const owner: ScheduleProviderOwner = {
+          streamId: job.streamId,
+          createdAt: job.createdAt,
+          providerExecutionId: job.providerExecutionId,
+          scheduleId: job.scheduleId,
+          scheduledFor: job.scheduledFor,
+          userId: job.userId,
+          tenantId: job.tenantId ?? null,
+          lastActiveAt: job.lastActiveAt ?? job.createdAt,
+        };
+        try {
+          const observed = await waitUntilDeadline(
+            deps.confirmScheduleProviderOwnerLoss(Object.freeze(owner)),
+            Date.now() + PROVIDER_DRAIN_TIMEOUT_MS,
+          );
+          const proof = observed.settled ? observed.value : null;
+          if (
+            proof &&
+            Object.keys(owner).every(
+              (key) =>
+                owner[key as keyof ScheduleProviderOwner] ===
+                proof[key as keyof ScheduleProviderOwner],
+            ) &&
+            (await store.recoverScheduleProviderOwnerLoss(owner))
+          ) {
+            const current = await store.getJob(job.streamId);
+            if (!current || current.createdAt !== owner.createdAt) continue;
+            job = current;
+          }
+        } catch {
+          continue;
+        }
+      }
+      if (
+        !job.scheduleId ||
+        !job.scheduledFor ||
+        job.status === 'running' ||
+        job.status === 'requires_action' ||
+        job.providerDrained === false ||
+        job.terminalPersistencePending === true ||
+        job.terminalHostActionPending === true
+      )
+        continue;
+      const intended =
+        job.status === 'aborted'
+          ? { status: 'interrupted' as const, error: undefined }
+          : retainedOutcome(job, job.status === 'complete' ? 'success' : 'error');
+      try {
+        await recordScheduleOutcome({
+          scheduleId: job.scheduleId,
+          scheduledFor: job.scheduledFor,
+          streamId: job.streamId,
+          jobCreatedAt: job.createdAt,
+          conversationId: job.conversationId,
+          status: intended.status,
+          error: intended.error,
+        });
+      } catch (error) {
+        logger.warn('[schedules] retained outcome recovery deferred:', error);
+      }
     }
   }
 
@@ -788,10 +1392,19 @@ export function createSchedulesService(
    * marker, a non-stop source, or a stamp gone stale (its route presumed dead) proceeds
    * immediately, so the stale-owner timeout remains the bounded recovery path.
    */
-  async function waitForStopPersistence(scheduleId: string, scheduledFor: Date): Promise<boolean> {
+  async function waitForStopPersistence(
+    scheduleId: string,
+    scheduledFor: Date,
+    initialState?: Awaited<ReturnType<ScheduleMethods['getScheduleRunAbortState']>>,
+  ): Promise<ScheduleMCPOutcome[] | null> {
+    let observed = initialState;
     const deadline = Date.now() + STOP_BARRIER_TIMEOUT_MS;
     for (;;) {
-      const state = await methods.getScheduleRunAbortState(scheduleId, scheduledFor);
+      const state =
+        observed !== undefined
+          ? observed
+          : await methods.getScheduleRunAbortState(scheduleId, scheduledFor);
+      observed = undefined;
       if (
         state == null ||
         state.abortSource !== 'stop' ||
@@ -800,7 +1413,7 @@ export function createSchedulesService(
       ) {
         // Cleared to settle: no Stop owns the run, it acknowledged, or its owner is past
         // the stale cutoff and is presumed dead (the bounded recovery path).
-        return true;
+        return state?.mcp?.filter(isScheduleMCPAuthorizationFailure) ?? [];
       }
       if (Date.now() >= deadline) {
         // Still an UNACKNOWLEDGED, FRESH Stop. The poll budget expiring proves nothing about
@@ -809,7 +1422,7 @@ export function createSchedulesService(
         // its deletion/erasure barriers) while beforePublish may still be writing. DEFER
         // instead: the acknowledgement settles it, or the stale-owner cutoff authorizes a
         // later attempt.
-        return false;
+        return null;
       }
       await new Promise((resolve) => setTimeout(resolve, STOP_BARRIER_POLL_MS));
     }
@@ -822,44 +1435,167 @@ export function createSchedulesService(
     jobCreatedAt,
     status,
     conversationId,
+    checkpointNamespace,
     clearConversationId,
     error,
   }: RecordScheduleOutcomeInput): Promise<boolean> {
     if (!scheduleId || !scheduledFor) {
       return true;
     }
-    const terminal = status !== 'requires_action';
-    if (terminal) {
+    const boundaryKey =
+      streamId && jobCreatedAt != null ? receiptKey(streamId, jobCreatedAt) : undefined;
+    const boundary = boundaryKey && mcpBoundaries.get(boundaryKey);
+    if (boundary && boundary.scheduleId === scheduleId) {
+      try {
+        boundary.flight ??= boundary.quiesce();
+        await boundary.flight;
+        if (mcpBoundaries.get(boundaryKey!) === boundary) mcpBoundaries.delete(boundaryKey!);
+      } catch {
+        return false;
+      }
+    }
+    let terminal = status !== 'requires_action';
+    let mcp: ScheduleMCPOutcome[] = [];
+    const receipt =
+      streamId && jobCreatedAt != null ? receiptKey(streamId, jobCreatedAt) : undefined;
+    const pending = receipt && pendingBearerFailures.get(receipt);
+    let retiredPolicyGeneration = false;
+    if (pending && pending.identity?.scheduleId === scheduleId) {
+      if (!pending.admitted) {
+        try {
+          const current = await GenerationJobManager.getJobStore()?.getJob(streamId!);
+          retiredPolicyGeneration =
+            pending.error instanceof ScheduledMCPPolicyError &&
+            terminal &&
+            current != null &&
+            current.createdAt > jobCreatedAt! &&
+            current.userId === pending.identity.ownerId &&
+            (current.tenantId ?? null) === pending.identity.tenantId;
+          if (retiredPolicyGeneration) {
+            // A trusted denial may outlive its worker epoch; persist it only to the
+            // old occurrence, never to the successor's generation metadata.
+            if (
+              !(await methods.recordMCPToolAuthFailure({
+                scheduleId,
+                scheduledFor: new Date(scheduledFor),
+                conversationId: streamId!,
+                ...(pending.identity.tenantId && { tenantId: pending.identity.tenantId }),
+                server: pending.serverName,
+                outcomes: pending.outcomes,
+              }))
+            )
+              return false;
+            pending.admitted = true;
+          } else if (!(await recordMCPToolAuthFailure(pending))) return false;
+        } catch {
+          return false;
+        }
+      }
+      const acknowledged = receipt ? pendingBearerFailures.get(receipt) : undefined;
+      if (!acknowledged?.admitted) return false;
+      mcp = mergeReceipts(mcp, acknowledged.outcomes);
+    }
+    if (streamId && jobCreatedAt != null) {
+      try {
+        const job = await GenerationJobManager.getJobStore()?.getJob(streamId);
+        if (
+          job?.createdAt === jobCreatedAt &&
+          job.scheduleId === scheduleId &&
+          new Date(job.scheduledFor ?? '').getTime() === new Date(scheduledFor).getTime()
+        ) {
+          mcp = mergeReceipts(
+            mcp,
+            readScheduleMCPReceipts(job.scheduleOutcomeError),
+            job.scheduleMCPFailure ? [job.scheduleMCPFailure] : [],
+          );
+        }
+      } catch {
+        return false;
+      }
+    }
+
+    let pauseState: Awaited<ReturnType<ScheduleMethods['getScheduleRunAbortState']>> | undefined;
+    if (!terminal && !pending && mcp.length === 0) {
+      try {
+        // A peer can own the only denial. Ordinary pauses still do not wait on Stop.
+        pauseState = await methods.getScheduleRunAbortState(scheduleId, new Date(scheduledFor));
+        mcp = mergeReceipts(
+          mcp,
+          pauseState?.mcp?.filter((item) => isScheduleMCPAuthorizationFailure(item)) ?? [],
+        );
+      } catch {
+        return false;
+      }
+    }
+    if (terminal || pending || mcp.length > 0) {
       // Honor an in-flight interactive Stop's persistence before terminalizing. A deferral
       // is NOT a failure to record — the run is deliberately left active/preserved — but it
       // must report "not settled" so callers with durable retry (the approval-expiry host
       // action, reconciliation) re-drive it rather than assuming the outcome landed.
-      if (!(await waitForStopPersistence(scheduleId, new Date(scheduledFor)))) {
+      const observed = await waitForStopPersistence(scheduleId, new Date(scheduledFor), pauseState);
+      if (observed == null) {
         logger.info(
           `[schedules] deferring terminal settlement for ${scheduleId}: interactive Stop persistence is still unacknowledged`,
         );
         return false;
       }
+      mcp = mergeReceipts(mcp, observed);
     }
-    if (terminal && streamId && jobCreatedAt != null) {
+    const retained = mcp.length > 0 ? mcp.reduce(preferFailure, mcp[0]) : undefined;
+    const missingAuth = mcp.length > 0;
+    if (missingAuth) terminal = true;
+    const effectiveStatus = missingAuth ? 'error' : status;
+    let effectiveError = error;
+    if (missingAuth)
+      effectiveError = mcp.some((item) => item.reason)
+        ? encodeReceipts(mcp)
+        : 'MCP unattended authorization unavailable';
+    if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
       try {
         await GenerationJobManager.updateMetadata(
           streamId,
           {
             preserveForScheduleReconcile: true,
+            ...(retained && { scheduleMCPFailure: retained }),
             scheduleOutcome:
-              status === 'success' ||
-              status === 'error' ||
-              status === 'interrupted' ||
-              status === 'skipped_balance'
-                ? status
+              effectiveStatus === 'success' ||
+              effectiveStatus === 'error' ||
+              effectiveStatus === 'interrupted' ||
+              effectiveStatus === 'skipped_balance'
+                ? effectiveStatus
                 : 'error',
-            ...(error ? { scheduleOutcomeError: error } : {}),
+            ...(effectiveError ? { scheduleOutcomeError: effectiveError } : {}),
           },
           jobCreatedAt,
         );
       } catch (err) {
         logger.error('[schedules] failed to retain terminal outcome evidence:', err);
+        return false;
+      }
+    }
+    if (missingAuth && status === 'requires_action' && (!streamId || jobCreatedAt == null))
+      return false;
+    if (missingAuth && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
+      try {
+        const live = await GenerationJobManager.getJobStore()?.getJob(streamId);
+        if (
+          live?.createdAt !== jobCreatedAt ||
+          live.scheduleId !== scheduleId ||
+          new Date(live.scheduledFor ?? '').getTime() !== new Date(scheduledFor).getTime() ||
+          live.providerDrained === false ||
+          live.terminalPersistencePending === true
+        )
+          return false;
+        if (live.status === 'requires_action') {
+          // The abort owner parks accepted steers and re-enters settlement only after drain.
+          return await engineDeps.abortScheduledJob(
+            streamId,
+            { scheduleId, scheduledFor, createdAt: jobCreatedAt },
+            { preserve: true },
+          );
+        }
+      } catch (error) {
+        logger.warn('[schedules] denied generation drain deferred:', error);
         return false;
       }
     }
@@ -873,32 +1609,44 @@ export function createSchedulesService(
         await methods.recordRunOutcome({
           scheduleId,
           scheduledFor: new Date(scheduledFor),
-          status,
+          status: effectiveStatus,
           clearConversationId,
           conversationId,
-          error,
+          ...(status === 'requires_action' && checkpointNamespace != null
+            ? { checkpointNamespace }
+            : {}),
+          error: effectiveError,
+          ...(mcp.length > 0 ? { mcp } : {}),
           autoDisableAfterFailures: limits.autoDisableAfterFailures,
           balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
         });
-        // ERASE-ON-SETTLE: whichever process records a run's terminal outcome also
-        // attempts the deferred erase of a deleting schedule. This is what makes a
-        // delete's `draining` state converge in EVERY topology — the clustered
-        // entrypoint runs no reconciler, so without this the hidden schedule (and its
-        // prompt, which has no TTL) survived its last run indefinitely there. A cheap
-        // guarded no-op for live schedules (the erase filters on `deleting: true`).
-        if (status !== 'requires_action') {
-          await methods.eraseScheduleIfDrained(scheduleId).catch((err) => {
-            logger.warn(`[schedules] erase-on-settle failed for ${scheduleId}:`, err);
-          });
-        }
-        if (terminal && streamId && jobCreatedAt != null) {
-          await GenerationJobManager.updateMetadata(
-            streamId,
-            { preserveForScheduleReconcile: false },
-            jobCreatedAt,
-          ).catch((err) => {
-            logger.warn('[schedules] failed to release terminal outcome evidence:', err);
-          });
+        if (terminal && streamId && jobCreatedAt != null && !retiredPolicyGeneration) {
+          try {
+            const current = await GenerationJobManager.getJobStore()?.getJob(streamId);
+            if (
+              current?.createdAt === jobCreatedAt &&
+              (current.providerDrained === false ||
+                current.terminalPersistencePending === true ||
+                current.terminalHostActionPending === true)
+            ) {
+              // Its host callback may settle Mongo while independently retained cleanup stays pending.
+              return true;
+            }
+            const latest = receipt && pendingBearerFailures.get(receipt);
+            if (
+              latest &&
+              (!latest.admitted || mergeReceipts(mcp, latest.outcomes).length !== mcp.length)
+            )
+              return false;
+            await GenerationJobManager.updateMetadata(
+              streamId,
+              { preserveForScheduleReconcile: false },
+              jobCreatedAt,
+            );
+          } catch (error) {
+            logger.warn('[schedules] failed to release terminal outcome evidence:', error);
+            return false;
+          }
 
           // A paused occurrence can be aborted while its provider is already drained.
           // In that case the manager's normal drain-time cleanup has already passed;
@@ -909,6 +1657,7 @@ export function createSchedulesService(
             job?.createdAt === jobCreatedAt &&
             job.providerDrained !== false &&
             job.terminalPersistencePending !== true &&
+            job.terminalHostActionPending !== true &&
             job.status !== 'running' &&
             job.status !== 'requires_action' &&
             job.preserveForScheduleReconcile !== true
@@ -917,6 +1666,18 @@ export function createSchedulesService(
               logger.warn('[schedules] failed to clear settled generation evidence:', err);
             });
           }
+        }
+        if (terminal && receipt) pendingBearerFailures.delete(receipt);
+        // ERASE-ON-SETTLE: whichever process records a run's terminal outcome also
+        // attempts the deferred erase of a deleting schedule. This is what makes a
+        // delete's `draining` state converge in EVERY topology — the clustered
+        // entrypoint runs no reconciler, so without this the hidden schedule (and its
+        // prompt, which has no TTL) survived its last run indefinitely there. A cheap
+        // guarded no-op for live schedules (the erase filters on `deleting: true`).
+        if (terminal) {
+          await eraseSettledSchedule(scheduleId).catch((err) => {
+            logger.warn(`[schedules] erase-on-settle failed for ${scheduleId}:`, err);
+          });
         }
         return true;
       } catch (err) {
@@ -977,7 +1738,7 @@ export function createSchedulesService(
   async function isScheduleLive(
     scheduleId: string,
     expectedConfigRevision?: number,
-    options?: { automatic?: boolean; policy?: boolean },
+    options?: { automatic?: boolean; policy?: boolean; scheduledFor?: string | Date },
   ): Promise<boolean> {
     if (!scheduleId) {
       return false;
@@ -1030,6 +1791,47 @@ export function createSchedulesService(
       if (!(await engineDeps.hasScheduleAccess(owner))) {
         return false;
       }
+      // Project policy belongs HERE rather than in the resume claim: this branch's
+      // refusal is already routed through abort-and-settle by both callers, so a
+      // policy stop settles the occurrence instead of leaving it at `requires_action`
+      // answering 409 to every approval attempt until it expires.
+      //
+      // Deliberately NARROW. It refuses only where there is no valid destination left:
+      // the requirement is on with nothing to satisfy it, or the schedule's own project
+      // is gone (which also unset it on the conversation). It does NOT refuse merely
+      // because an operator's pin moved to a different project — the paused
+      // conversation cannot be rebound (`chatProjectId` is excluded from the resume
+      // context, and the continuation reuses the same conversationId), so refusing
+      // would strand a pending approval over a pin that only governs where the NEXT
+      // run lands, which the fire path already redirects.
+      // Prefer the destination THIS OCCURRENCE recorded over the schedule-level value.
+      // A paused run does not block later occurrences (the single-active index covers
+      // `started` only), so after a pin moves, a subsequent fire rewrites the schedule
+      // row while the paused conversation stays where it was — validating the row would
+      // then check a project that conversation was never filed under.
+      //
+      // An ABSENT record falls back to the schedule: a pre-scope occurrence, or one
+      // whose row is gone, must never be read as evidence to stop a run.
+      const occurrence =
+        options?.scheduledFor != null
+          ? await methods.getScheduleRunProject(scheduleId, options.scheduledFor)
+          : null;
+      // `recorded`, not the id: an occurrence that deliberately ran unscoped recorded a
+      // null, and validating the schedule's CURRENT value for it would admit a
+      // conversation that satisfies no present requirement. Only an unknown record — a
+      // row from before the field, or none at all — falls back.
+      const effectiveProject = occurrence?.recorded
+        ? occurrence.chatProjectId
+        : resolveScheduleProjectId(limits, schedule.chatProjectId);
+      if (limits.requireProject && effectiveProject == null) {
+        return false;
+      }
+      if (
+        effectiveProject != null &&
+        (await engineDeps.projectAccess(effectiveProject, owner)) !== 'ok'
+      ) {
+        return false;
+      }
     }
     return true;
   }
@@ -1067,6 +1869,10 @@ export function createSchedulesService(
       if (!ownerLimits.enabled || globallyDisabled || !hasAccess) {
         return { conflict: 'inactive' };
       }
+      // Project policy is NOT re-checked here. It lives in isScheduleLive's `policy`
+      // branch, which both entry points consult first and whose refusal aborts and
+      // settles the occurrence; a second copy here would answer a bare 409 and strand
+      // the run at `requires_action` instead.
       // FINAL schedule-side admission fence. Everything above is asynchronous and an
       // owner edit/disable can land while it runs. Claim the schedule document under
       // the expected config generation now, carry this lease through the approval CAS,
@@ -1187,10 +1993,12 @@ export function createSchedulesService(
         return false;
       }
     }
+    const before = await engineDeps.getJobStatus(run.conversationId).catch(() => null);
+    const generation = before && jobMatchesIdentity(before, run) ? before.createdAt : undefined;
     const stopped = await engineDeps
       .abortScheduledJob(
         run.conversationId,
-        { scheduleId: run.scheduleId, scheduledFor: run.scheduledFor },
+        { scheduleId: run.scheduleId, scheduledFor: run.scheduledFor, createdAt: generation },
         { preserve },
       )
       .catch((err) => {
@@ -1208,6 +2016,8 @@ export function createSchedulesService(
       scheduleId: run.scheduleId,
       scheduledFor: run.scheduledFor,
       status: 'interrupted',
+      streamId: run.conversationId,
+      jobCreatedAt: generation,
       conversationId: run.conversationId,
       error: 'Schedule deleted while the run was active',
     });
@@ -1236,6 +2046,30 @@ export function createSchedulesService(
       deps.getAppConfig(getAppConfigOptionsFromUser(owner)),
     );
     return appConfig?.endpoints?.agents?.checkpointer;
+  }
+
+  function deletionSettlementBlocked(job: JobState | null | undefined): boolean {
+    return (
+      job != null &&
+      (job.status === 'running' ||
+        job.providerDrained === false ||
+        job.terminalPersistencePending === true ||
+        job.terminalHostActionPending === true)
+    );
+  }
+
+  async function cleanupStillPending(
+    runs: Array<{ scheduleId: string; scheduledFor: Date; conversationId?: string }>,
+  ): Promise<boolean> {
+    for (const run of runs) {
+      try {
+        const job = run.conversationId ? await engineDeps.getJobStatus(run.conversationId) : null;
+        if (job && jobMatchesIdentity(job, run) && deletionSettlementBlocked(job)) return true;
+      } catch {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -1271,7 +2105,17 @@ export function createSchedulesService(
           return undefined;
         })
       : undefined;
+    const stores = hasPausedRun
+      ? await checkpointStorageConfigs(userId, schedule.tenantId, checkpointer).catch((err) => {
+          logger.warn(
+            `[schedules] checkpoint storage lookup failed for delete ${scheduleId}:`,
+            err,
+          );
+          return [checkpointer];
+        })
+      : [];
     let unconfirmed = 0;
+    const cleanupPending: typeof active = [];
     for (const run of active) {
       // UNKNOWN is not ABSENT — the same distinction the quiesce path draws. A lookup
       // that succeeded and returned null is positive evidence no generation holds this
@@ -1291,10 +2135,29 @@ export function createSchedulesService(
       // Capture the paused run's checkpoint ids BEFORE any terminal transition below:
       // the prune afterwards is scoped to exactly this set, so checkpoints a
       // replacement turn writes after this point can never be swept up by it.
-      const checkpointGeneration =
-        run.status === 'requires_action' && run.conversationId
-          ? await captureAgentCheckpointGeneration(run.conversationId, checkpointer)
+      const checkpointNamespace =
+        isThisGeneration || live.job == null
+          ? (live.job?.checkpointNamespace ?? run.checkpointNamespace)
           : undefined;
+      const captured: Array<{
+        storage: TCheckpointerConfig | undefined;
+        generation: AgentCheckpointGeneration;
+      }> = [];
+      if (
+        run.status === 'requires_action' &&
+        run.conversationId &&
+        live.known &&
+        (live.job == null || isThisGeneration)
+      ) {
+        for (const storage of stores) {
+          const generation = await captureAgentCheckpointGeneration(
+            run.conversationId,
+            storage,
+            checkpointNamespace == null ? {} : { checkpointNamespace },
+          );
+          if (generation != null) captured.push({ storage, generation });
+        }
+      }
       // Same abort-in-flight deferral as quiesce: post-abort job state (status `aborted`,
       // or absence once the abort deleted the job) appears before the owner has persisted
       // and settled, so it is not evidence that the generation is done.
@@ -1315,7 +2178,7 @@ export function createSchedulesService(
         live.known &&
         !hasAbortInFlight(run, Date.now()) &&
         !pauseHandoffInFlight &&
-        !(isThisGeneration && live.job?.status === 'running');
+        !(isThisGeneration && deletionSettlementBlocked(live.job));
       if (settleable) {
         // Positive evidence nothing is generating: settle the row HERE so the erase
         // below can proceed without any reconciler — the clustered entrypoint has
@@ -1330,9 +2193,15 @@ export function createSchedulesService(
           .recordRunOutcome({
             scheduleId: run.scheduleId,
             scheduledFor: run.scheduledFor,
-            status: settledStatus,
+            ...projectScheduleMCPReceipt(
+              {
+                status: settledStatus,
+                mcp: run.mcp,
+                error: settledStatus === 'interrupted' ? 'Schedule deleted' : undefined,
+              },
+              isThisGeneration ? readScheduleMCPReceipts(live.job?.scheduleOutcomeError) : [],
+            ),
             conversationId: run.conversationId,
-            ...(settledStatus === 'interrupted' ? { error: 'Schedule deleted' } : {}),
             autoDisableAfterFailures: DEFAULT_SCHEDULE_LIMITS.autoDisableAfterFailures,
           })
           .then(
@@ -1347,10 +2216,11 @@ export function createSchedulesService(
           // signalled, so the stamp is NOT renewed — re-arming the owner-death fence
           // on every delete retry would keep a dead owner's row from ever aging into
           // the reconciler's recovery.
-          await abortActiveRun(run, false, {
+          const cleaned = await abortActiveRun(run, false, {
             stampRenewal: false,
             settleAfterAbort: false,
           });
+          if (!cleaned && isThisGeneration) cleanupPending.push(run);
         } else {
           unconfirmed += 1;
         }
@@ -1377,8 +2247,7 @@ export function createSchedulesService(
       if (
         run.status === 'requires_action' &&
         run.conversationId &&
-        checkpointGeneration != null &&
-        checkpointGeneration.checkpointIds.length > 0
+        captured.some(({ generation }) => generation.checkpointIds.length > 0)
       ) {
         const fresh = await engineDeps.getJobStatus(run.conversationId).then(
           (job) => ({ known: true, job }),
@@ -1392,9 +2261,11 @@ export function createSchedulesService(
           });
         const ownsConversation = fresh.known && (fresh.job == null || freshIsThisGeneration);
         if (ownsConversation) {
-          await deleteAgentCheckpoint(run.conversationId, checkpointer, checkpointGeneration).catch(
-            () => undefined,
-          );
+          for (const { storage, generation } of captured) {
+            await deleteAgentCheckpoint(run.conversationId, storage, generation).catch(
+              () => undefined,
+            );
+          }
         }
       }
     }
@@ -1417,7 +2288,8 @@ export function createSchedulesService(
         return 'unconfirmed';
       }
     }
-    const erased = await methods.eraseScheduleIfDrained(scheduleId).catch((err) => {
+    if (await cleanupStillPending(cleanupPending)) return 'unconfirmed';
+    const erased = await eraseSettledSchedule(scheduleId).catch((err) => {
       logger.warn(`[schedules] erase failed for ${scheduleId}:`, err);
       return false;
     });
@@ -1442,6 +2314,7 @@ export function createSchedulesService(
     await methods.suspendUserSchedulesForDeletion(userId, token);
     const active = await methods.getActiveRunsForUser(userId);
     const unconfirmed: string[] = [];
+    const cleanupPending: typeof active = [];
     for (const run of active) {
       // Current resumes promote the row back to `started` with a capacity slot, but a
       // rolling deploy or crash-era row may still be `requires_action` while its job is
@@ -1486,7 +2359,7 @@ export function createSchedulesService(
         live.known &&
         !abortInFlight &&
         !pauseHandoffInFlight &&
-        !(isThisGeneration && live.job?.status === 'running');
+        !(isThisGeneration && deletionSettlementBlocked(live.job));
       // Aborts here never preserve for reconcile: account deletion hard-deletes these
       // run rows, so no reconcile pass would ever finalize or clear a retained job.
       const retainedOutcome = isThisGeneration
@@ -1515,9 +2388,11 @@ export function createSchedulesService(
           .recordRunOutcome({
             scheduleId: run.scheduleId,
             scheduledFor: run.scheduledFor,
-            status: settledStatus,
+            ...projectScheduleMCPReceipt(
+              { status: settledStatus, mcp: run.mcp, error: settledError },
+              isThisGeneration ? readScheduleMCPReceipts(live.job?.scheduleOutcomeError) : [],
+            ),
             conversationId: run.conversationId,
-            ...(settledError ? { error: settledError } : {}),
             autoDisableAfterFailures: DEFAULT_SCHEDULE_LIMITS.autoDisableAfterFailures,
           })
           .then(() => true)
@@ -1531,10 +2406,11 @@ export function createSchedulesService(
         // or every quiesce retry would re-arm the owner-death fence and a dead owner's
         // row could never age into recovery.
         if (settled) {
-          await abortActiveRun(run, false, {
+          const cleaned = await abortActiveRun(run, false, {
             stampRenewal: false,
             settleAfterAbort: false,
           });
+          if (!cleaned && isThisGeneration) cleanupPending.push(run);
         }
         continue;
       }
@@ -1564,7 +2440,10 @@ export function createSchedulesService(
     // finishes and records a terminal outcome during the drain poll. The run is genuinely
     // settled at that point, so keeping its id in `unconfirmed` would defer account
     // deletion forever. The DRAIN is the authority; delivery is only a hint.
-    const confirmed = remaining === 0;
+    const confirmed =
+      remaining === 0 &&
+      !(await cleanupStillPending(cleanupPending)) &&
+      !(await hasScheduleCleanupObligation({ userId }));
     if (confirmed && unconfirmed.length > 0) {
       logger.info(
         `[schedules] ${unconfirmed.length} abort(s) were not confirmed delivered but their ` +
@@ -1573,7 +2452,7 @@ export function createSchedulesService(
     }
     if (!confirmed) {
       logger.warn(
-        `[schedules] account-deletion quiesce did not confirm ${Math.max(remaining, unconfirmed.length)} ` +
+        `[schedules] account-deletion quiesce did not confirm ${Math.max(remaining, unconfirmed.length, cleanupPending.length)} ` +
           `in-flight scheduled run(s) settled${unconfirmed.length ? ` [${unconfirmed.join(', ')}]` : ''} ` +
           '— a peer worker generation may still persist data. Guaranteed quiescing requires a ' +
           'shared stream store (USE_REDIS_STREAMS).',
@@ -1597,6 +2476,9 @@ export function createSchedulesService(
     engineDeps,
     fireScheduleNow,
     recordScheduleOutcome,
+    recordMCPToolAuthFailure,
+    getMCPReceiptRetryPolicy,
+    registerMCPSettlement,
     beginScheduledStop,
     acknowledgeScheduledStopPersistence,
     claimScheduleResume,
@@ -1609,5 +2491,6 @@ export function createSchedulesService(
     restoreUserSchedulesFromDeletion,
     initializeScheduleEngine,
     initializeScheduleErasureSweep,
+    reconcileRetainedJobs,
   };
 }

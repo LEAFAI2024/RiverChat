@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
+import { createHash } from 'node:crypto';
 import type {
   WhatsAppAccount,
   WhatsAppChat,
@@ -8,19 +8,23 @@ import type {
   WhatsAppPage,
   WhatsAppSettings,
 } from 'librechat-data-provider';
-import type { WhatsAppMessageQuery } from 'librechat-data-provider';
-import type { WhatsAppChatFilter, WhatsAppChatSort } from 'librechat-data-provider';
-import type { Pool, PoolClient, QueryResult } from 'pg';
-import type { WhatsAppSourceBatch, WhatsAppBinding, WhatsAppOwner } from './types';
-import { FoundationError } from '../foundation/types';
-import { whatsappGroupJidPattern, whatsappDirectJidPattern } from './groups';
-import { canonicalWhatsAppSource } from './bindings';
 import type {
   WhatsAppChatPreferences,
   WhatsAppPreferenceInput,
   WhatsAppPreferredChat,
 } from 'librechat-data-provider';
+import type { WhatsAppChatFilter, WhatsAppChatSort } from 'librechat-data-provider';
+import type { WhatsAppMessageQuery } from 'librechat-data-provider';
+import type { Pool, PoolClient, QueryResult } from 'pg';
+import type { WhatsAppSourceBatch, WhatsAppBinding, WhatsAppOwner } from './types';
 import type { PreferenceRow } from './preferences';
+import {
+  readWhatsAppContactNames,
+  readWhatsAppContactSource,
+  withWhatsAppContactsSource,
+  withWhatsAppContactsSnapshot,
+  whatsappContactId,
+} from './contacts';
 import {
   preferenceTable,
   preferenceJoins,
@@ -29,13 +33,9 @@ import {
   preferenceInputSchema,
   writePreference,
 } from './preferences';
-import {
-  readWhatsAppContactNames,
-  readWhatsAppContactSource,
-  withWhatsAppContactsSource,
-  withWhatsAppContactsSnapshot,
-  whatsappContactId,
-} from './contacts';
+import { whatsappGroupJidPattern, whatsappDirectJidPattern } from './identifiers';
+import { FoundationError } from '../foundation/types';
+import { canonicalWhatsAppSource } from './bindings';
 
 const idSchema = z
   .string()

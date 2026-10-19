@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Menu, Search, UserRound, X } from 'lucide-react';
 import {
@@ -12,6 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@librechat/client';
+import type { LeafGroup } from 'librechat-data-provider';
 import type { WhatsAppContact } from '../../../../../packages/data-provider/src/contacts';
 import {
   contactHumanName,
@@ -19,13 +20,14 @@ import {
   whatsappContactPath,
 } from '~/data-provider/Leaf/contacts';
 import { useWhatsAppAccounts, useWhatsAppSession } from '~/data-provider/Leaf/whatsapp';
-import { useAuthContext } from '~/hooks/AuthContext';
+import { currentContext } from '~/data-provider/Leaf/context';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
-import useLocalize from '~/hooks/useLocalize';
-import { formatDisplayDateTime } from '~/utils/date';
-import Detail from './Detail';
-import Community from './Community';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
+import Community from './Community';
+import Detail from './Detail';
 
 function ReadStatus({
   loading,
@@ -39,7 +41,7 @@ function ReadStatus({
   const localize = useLocalize();
   if (loading)
     return (
-      <p role="status" className="p-4 text-sm text-text-secondary">
+      <p role="status" className="text-text-secondary p-4 text-sm">
         {localize('com_ui_contacts_loading')}
       </p>
     );
@@ -80,13 +82,10 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
     <div className="grid min-h-0 flex-1 grid-cols-1 overflow-hidden md:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)]">
       <section
         aria-label={localize('com_ui_contacts_list')}
-        className={`${selected ? 'hidden md:flex' : 'flex'} min-h-0 min-w-0 flex-col md:border-r md:border-border-light`}
+        className={`${selected ? 'hidden md:flex' : 'flex'} md:border-border-light min-h-0 min-w-0 flex-col md:border-r`}
       >
-        <div className="relative m-3 shrink-0">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-secondary"
-          />
+        <div className="m-3 flex min-w-0 shrink-0 items-center gap-2">
+          <Search aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
           <Input
             ref={input}
             role="searchbox"
@@ -94,14 +93,13 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
             disabled={!accountId}
             aria-label={localize('com_ui_contacts_search')}
             placeholder={localize('com_ui_contacts_search')}
-            className="pl-9 pr-9"
+            className="min-w-0 flex-1"
             onChange={(event) => setView({ accountId, search: event.target.value, selectedId: '' })}
           />
           {search.length > 0 && (
             <Button
               variant="section-action"
               size="icon-xs"
-              className="absolute right-1 top-1/2 -translate-y-1/2"
               aria-label={localize('com_ui_contacts_clear_search')}
               onClick={() => {
                 setView({ accountId, search: '', selectedId: '' });
@@ -117,7 +115,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
           aria-busy={searching || contacts.isFetching}
         >
           {searching && (
-            <p role="status" className="p-4 text-sm text-text-secondary">
+            <p role="status" className="text-text-secondary p-4 text-sm">
               {localize('com_ui_contacts_searching')}
             </p>
           )}
@@ -129,7 +127,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
             />
           )}
           {items?.length === 0 && !searching && !loading && !contacts.isError && (
-            <p role="status" className="p-4 text-sm text-text-secondary">
+            <p role="status" className="text-text-secondary p-4 text-sm">
               {localize(search.trim() ? 'com_ui_contacts_no_results' : 'com_ui_contacts_empty')}
             </p>
           )}
@@ -142,23 +140,24 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
                     else rows.current.delete(contact.id);
                   }}
                   variant={selected?.id === contact.id ? 'secondary' : 'row-action'}
+                  size="row"
                   aria-pressed={selected?.id === contact.id}
                   aria-controls="contacts-detail"
-                  className="h-auto w-full justify-start whitespace-normal p-3 text-left"
+                  className="w-full justify-start whitespace-normal text-left"
                   onClick={() => {
                     contacts.assertCurrent();
                     setView({ ...view, selectedId: contact.id });
                   }}
                 >
-                  <UserRound aria-hidden="true" className="size-5 shrink-0 text-text-secondary" />
+                  <UserRound aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block break-words">{title(contact)}</span>
                     {contact.displayName && contact.phone && (
-                      <span className="block break-words text-xs font-normal text-text-secondary">
+                      <span className="text-text-secondary block break-words text-xs font-normal">
                         {contact.phone}
                       </span>
                     )}
-                    <span className="block text-xs font-normal text-text-secondary">
+                    <span className="text-text-secondary block text-xs font-normal">
                       {localize('com_ui_contacts_source_whatsapp')}
                     </span>
                   </span>
@@ -180,7 +179,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
             </div>
           )}
           {contacts.data && (
-            <p className="p-4 text-xs text-text-secondary">
+            <p className="text-text-secondary p-4 text-xs">
               {localize('com_ui_contacts_read_at')}{' '}
               <time dateTime={contacts.data.pages[0].sourceReadAt}>
                 {formatDisplayDateTime(new Date(contacts.data.pages[0].sourceReadAt))}
@@ -208,7 +207,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
             }}
           />
         ) : (
-          <p className="p-6 text-sm text-text-secondary">
+          <p className="text-text-secondary p-6 text-sm">
             {localize('com_ui_contacts_select_contact')}
           </p>
         )}
@@ -229,8 +228,8 @@ function AccountContacts({ userId }: { userId: string }) {
       ? accounts.data?.accounts.find((account) => account.id === candidate)
       : undefined;
   return (
-    <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-surface-primary text-text-primary">
-      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border-light p-3">
+    <main className="bg-surface-primary text-text-primary flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+      <header className="border-border-light flex shrink-0 flex-wrap items-center gap-3 border-b p-3">
         {accounts.active &&
           !accounts.isError &&
           accounts.data &&
@@ -238,7 +237,7 @@ function AccountContacts({ userId }: { userId: string }) {
             <div className="flex min-w-0 items-center gap-2 sm:ml-auto">
               <Label htmlFor="contacts-account">{localize('com_ui_contacts_account')}</Label>
               <Select value={selected?.id ?? ''} onValueChange={setChosenId}>
-                <SelectTrigger id="contacts-account" className="w-48 min-w-0 [&>span]:truncate">
+                <SelectTrigger id="contacts-account" className="w-48 min-w-0">
                   <SelectValue placeholder={localize('com_ui_contacts_select_account')} />
                 </SelectTrigger>
                 <SelectContent>
@@ -265,7 +264,7 @@ function AccountContacts({ userId }: { userId: string }) {
         />
       )}
       {accounts.active && !accounts.isError && accounts.data?.accounts.length === 0 && (
-        <p role="status" className="p-6 text-text-secondary">
+        <p role="status" className="text-text-secondary p-6">
           {localize('com_ui_contacts_no_account')}
         </p>
       )}
@@ -274,7 +273,7 @@ function AccountContacts({ userId }: { userId: string }) {
         accounts.data &&
         accounts.data.accounts.length > 0 &&
         !selected && (
-          <p role="status" className="p-6 text-text-secondary">
+          <p role="status" className="text-text-secondary p-6">
             {localize('com_ui_contacts_select_account')}
           </p>
         )}
@@ -292,11 +291,23 @@ function CommunityGroups({ userId }: { userId: string }) {
   const localize = useLocalize();
   const context = useLeafContext(userId);
   const [chosen, setChosen] = useState('');
-  const groups = context.locked || context.isError ? [] : (context.data?.groups ?? []);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const view = context.data?.accountId === userId ? currentContext(context.data, now) : undefined;
+  const groups =
+    context.locked || context.isError
+      ? []
+      : (view?.groups.filter(
+          (group: LeafGroup) =>
+            !!group.snapshot && (group.state === 'FRESH' || group.state === 'CACHED'),
+        ) ?? []);
   const selected = groups.find((item) => item.groupId === chosen);
   return (
     <section className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border-light p-3">
+      <div className="border-border-light flex flex-wrap items-center gap-2 border-b p-3">
         <Label htmlFor="contacts-group">{localize('com_ui_leaf_group')}</Label>
         <Select value={selected?.groupId ?? ''} onValueChange={setChosen}>
           <SelectTrigger id="contacts-group" className="w-64">
@@ -342,7 +353,7 @@ function ContactsWorkspace({ userId }: { userId: string }) {
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <nav
         aria-label={localize('com_ui_contacts_scope')}
-        className="flex shrink-0 gap-2 border-b border-border-light p-3"
+        className="border-border-light flex shrink-0 gap-2 border-b p-3"
       >
         <Button
           variant="header-action"

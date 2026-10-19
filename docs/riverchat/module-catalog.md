@@ -12,8 +12,8 @@
 | M02 | 对话组织：S01 Projects；S02 Prompts；S03 Bookmarks；S04 分享 | Project、提示词、书签、分享组件 | 为聊天组织资料与指令；不自动关联 PMS 工作 | 已实现；各功能权限与部署待验收 |
 | M03 | LEAF Access：S01 登录；S02 Group；S03 对话范围；S04 缓存/草稿；S05 权限刷新 | 登录、GroupSwitch、Drafts；`/api/auth/leaf` | 服务器绑定身份与当前对话 Group，约束所有 LEAF 工具 | 已实现；授权源与当前部署待验收；缓存不授权业务写入 |
 | M04 | Tasks：S01 捕获/搜索；S02 TaskDetail；S03 Subtasks；S04 工单引用；S05 聊天关联 | `/tasks`、`/tasks/:groupId/:taskId`、Related work | `LEAF_TASKS READ` 下由 `leaf_query_local_work_sql` 读取系统 Group 库存；Task/Subtask 中的 Work Order ID 仅为关联编号 | 页面/API/只读 SQL 与两种同步已实现；账号 UI 快照和系统库存分开，完整性须逐次核实；关联编号不授予工单明细权限 |
-| M05 | Work Orders：S01 列表/筛选；S02 摘要；S03 创建/更新；S04 分类；S05 指派；S06 TaskLinks | `/work-orders` 与准确 ID 详情 | `LEAF_WORK_ORDERS READ` 下读系统工单来源或 PMS 准确 full detail；跨表关系还需 Task 来源 | 专用读写 API 已实现；列表保留分页元数据，准确详情返回 full；指派另需 `ASSIGN_USER`；UI全量遍历及写入待验收 |
-| M06 | To-Do：S01 个人待办；S02 完成/取消；S03 Recurring；S04 执行记录 | `/todos`；一次性/重复视图，复用 SchedulePanel | 指定 Agent 与指令，排程唤起并留下执行记录 | 一次性儲存/編輯已實現，通知wake缺正式接線；Recurring獨立走Schedule，實際執行待驗收 |
+| M05 | Work Orders：S01 列表/筛选；S02 詳情；S03 创建/更新；S04 分类；S05 指派；S06 TaskLinks | `/work-orders` 与准确 ID 详情 | `LEAF_WORK_ORDERS READ` 下读系统工单来源或 PMS 准确 full detail；跨表关系还需 Task 来源 | 专用读写 API 已实现；列表保留分页元数据，准确详情返回 full；指派另需 `ASSIGN_USER`；UI全量遍历及写入待验收 |
+| M06 | To-Do：S01 个人待办；S02 完成/取消；S03 Recurring；S04 执行记录 | `/todos`；一次性/重复视图，复用 SchedulePanel | Recurring Schedule 可指定 Agent 与指令并记录执行；一次性待办唤醒未接通 | 一次性儲存/編輯已實現，通知wake缺正式接線；Recurring獨立走Schedule，實際執行待驗收 |
 | M07 | Notebook：S01 笔记；S02 层级分类；S03 归档/恢复/删除；S04 Daily Log | `/notebook`、My Notes/Daily Log；`/api/notebook` | `leaf_save_note`、`leaf_search_notes`；Daily Log 保存有限来源资料 | 已实现；daily.ts 已有生成逻辑；自动每日启用状态待核对 |
 | M08 | WhatsApp：S01 连接/接收；S02 聊天/消息；S03 搜索；S04 群组；S05 媒体/上传；S06 手动发送/转发；S07 摘要/转文字 | `/whatsapp`；`/api/auth/leaf/whatsapp` | 个人4个/公司3个只读工具已注册接线，另有摘要/转文字及approved-reply API；自动回复/消息交接不能推断已完成 | 页面/API/worker、AI读取与公司line-data接线已实现；真实连接/媒体/发送/审批待验收 |
 | M09 | Contacts：S01 WhatsApp 列表；S02 详情/聊天；S03 社区单位/住户；S04 来源绑定/档案 | `/contacts`、Contacts/Community | 社区工具查单位、成员；来源 ID 用于准确关系，文本匹配仅候选 | 个人联系人、Group人员archive和有界单位住户查询已实现；完整居民同步未建立，Google/手机来源未确认 |
@@ -23,7 +23,7 @@
 | M13 | PMS Capability：S01 Task详情；S02 人员/分类；S03 供应商；S04 工单；S05 预约 | `leaf_pms_*` 工具与独立业务 API | 按工具 Schema、Group、权限、资源归属调用 PMS | 本地目录 16 定义；通用注册排除 get_ai_tasks；读写接通须分别验收 |
 | M14 | Wiki/SOP/SmartIO：S01 SOP 文件；S02 Master；S03 Manifest/变化；S04 错误记录；S05 表单；S06 提交；S07 表单修改任务（详情沿用这些编号） | `leaf_sop_*` 工具定义 | 查 SOP/表单结构、按准确 ID 读写；不是本地文件夹自动访问 | 23定义；LEAF_WIKI动作授权及RPC条件接线已实现；缺Token拒绝，错误日志/裁图生成仍阻挡；实际待验收 |
 | M15 | MCP/Actions：S01 服务器连接；S02 工具发现；S03 OAuth；S04 Custom Actions；S05 权限与批准 | MCP/Builder 组件、`/api/mcp`、`/api/actions` | Agent 加载并调用配置工具；LEAF 工具另外绑定服务器权限 | 框架已实现；配置的外部服务器清单未查；不能声称所有泛用工具已有 LEAF 分类权限 |
-| M16 | Administration：S01 用户/角色/Group；S02 功能权限；S03 Skills；S04 语音；S05 审计/观测；S06 公司 WhatsApp 号码 | `/api/admin/*`；后台页面与基础服务 | 控制 AI 功能与工具的可用性，不替代业务授权 | 管理接口已挂载；公司号码需开关，迁移/分析代码存在但运行闭合未确认 |
+| M16 | Administration：S01 用户/角色/Group；S02 功能权限；S03 Skills；S04 语音；S05 审计/观测；S06 公司 WhatsApp 号码 | `/api/admin/*`；后台页面与基础服务 | 控制 AI 功能与工具的可用性，不替代业务授权 | 管理接口按能力掛載；使用者DELETE路由註解未開放；公司號碼/Voice與配對後台映像待驗收 |
 | M17 | Runtime：S01 启停；S02 数据库/缓存/搜索；S03 文件存储；S04 备份；S05 发布/健康/日志 | start-leaf-chat.ps1、scripts、infrastructure/runtime | 支撑 Agent、worker、排程和资料持久化 | 有运行脚本；本轮未启停、备份或查生产健康状态 |
 | M18 | 预留功能：S01 Calendar；S02 Email；S03 跨模块搜索→选人→草稿→发送 | `/calendar`、`/email` 占位；connected-search proposal | 未来跨模块动作；不代表 AI 已有邮件/日历权限 | Calendar/Email 当前关闭；跨模块方案有提案，不能列为已实现流程 |
 
@@ -85,3 +85,7 @@
 ## M06/M07/M11/M12詳細復查
 
 [To-Do](modules/todos.md)、[Notebook](modules/notebook.md)、[Skills](modules/skills.md)、[Memory](modules/memory.md)、[W15–W18](workflows/knowledge-follow-up.md)。2026-10-17：一次性待辦通知明確未接通；Notebook手動daily產生有UI/API，自動每日未確認。
+
+## M01/M02/M03/M10/M16/M17詳細復查
+
+[Chat](modules/chat.md)、[對話組織](modules/organization.md)、[登入與Group](modules/access.md)、[Voice](modules/voice.md)、[管理後台](modules/administration.md)、[Runtime](modules/runtime.md)、[W19–W24](workflows/chat-access-runtime.md)。2026-10-18：Voice需本人單一READY Group與模型/Agent權；後台user DELETE未掛載；Docker Desktop與RiverChat登入自動啟動已按授權設定，五個核實容器restart policy為`unless-stopped`；冷開機及備份還原未驗收。

@@ -1,14 +1,22 @@
-import type { Pool } from 'pg';
-import type { Router } from 'express';
 import { Router as createRouter } from 'express';
-import type { LeafLoginBridge } from '../login/bridge';
+import type { Request, Router } from 'express';
+import type { Pool } from 'pg';
 import type { LeafFoundation } from '../foundation/service';
-import type { LeafRuntimeOptions } from '../login/runtime';
-import { LEAF_SESSION_COOKIE } from '../login/http';
-import { FoundationError } from '../foundation/types';
+import type { LeafLoginBridge } from '../login/bridge';
+import type { LeafHttpOptions } from '../login/http';
 import { LeafCommunityReadClient } from '../work/community-tools';
-import { createCommunityContactsRouter } from './directory';
 import { createResidentLookupRouter } from './resident-http';
+import { createCommunityContactsRouter } from './directory';
+import { FoundationError } from '../foundation/types';
+import { LEAF_SESSION_COOKIE } from '../login/http';
+
+type CommunityContactsNative = Pick<
+  LeafHttpOptions,
+  'requireAuth' | 'getNativeUserId' | 'reportFailure'
+> & {
+  env: NodeJS.ProcessEnv;
+  isLeafUser: (request: Request) => boolean;
+};
 
 /** Uses the same identity and MODULE__PMS read permission as existing community tools. */
 export function createCommunityContactsRuntime(options: {
@@ -16,7 +24,7 @@ export function createCommunityContactsRuntime(options: {
   ready: Promise<void>;
   bridge: LeafLoginBridge;
   foundation: LeafFoundation;
-  native: LeafRuntimeOptions;
+  native: CommunityContactsNative;
   publicOrigin: string;
 }): Router {
   const { bridge, foundation, native } = options;

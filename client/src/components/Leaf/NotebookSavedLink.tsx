@@ -1,5 +1,5 @@
-import { Link } from 'react-router-dom';
 import { z } from 'zod';
+import { Link } from 'react-router-dom';
 import useLocalize from '~/hooks/useLocalize';
 
 const savedResult = z.object({
@@ -26,7 +26,7 @@ export default function NotebookSavedLink({ output }: { output: string }) {
   }
   return (
     <Link
-      className="inline-block max-w-full break-words py-2 text-text-primary underline"
+      className="text-text-primary inline-block max-w-full break-words py-2 underline"
       to={result.data.url}
     >
       {localize('com_ui_notebook_open_saved')}: {result.data.note.title}

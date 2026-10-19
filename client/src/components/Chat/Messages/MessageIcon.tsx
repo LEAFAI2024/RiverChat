@@ -3,10 +3,11 @@ import { getEndpointField } from 'librechat-data-provider';
 import type { Assistant, Agent } from 'librechat-data-provider';
 import type { TMessageIcon } from '~/common';
 import ConvoIconURL from '~/components/Endpoints/ConvoIconURL';
+import { useShareContext } from '~/Providers/ShareContext';
 import { useGetEndpointsQuery } from '~/data-provider';
-import { getIconEndpoint } from '~/utils';
-import { isImageURL } from '~/utils/icons';
 import Icon from '~/components/Endpoints/Icon';
+import { isImageURL } from '~/utils/icons';
+import { getIconEndpoint } from '~/utils';
 import { useAuthContext } from '~/hooks/AuthContext';
 
 type MessageIconProps = {
@@ -42,7 +43,8 @@ export function arePropsEqual(prev: MessageIconProps, next: MessageIconProps): b
 }
 
 const MessageIcon = memo(({ iconData, assistant, agent }: MessageIconProps) => {
-  const { data: endpointsConfig } = useGetEndpointsQuery();
+  const { isSharedConvo } = useShareContext();
+  const { data: endpointsConfig } = useGetEndpointsQuery({ enabled: isSharedConvo !== true });
   const { user } = useAuthContext();
 
   const agentName = agent?.name ?? '';
@@ -79,7 +81,6 @@ const MessageIcon = memo(({ iconData, assistant, agent }: MessageIconProps) => {
         context="message"
         assistantAvatar={assistantAvatar}
         agentAvatar={agentAvatar}
-        endpointIconURL={endpointIconURL}
         assistantName={assistantName}
         agentName={agentName}
       />
@@ -91,6 +92,7 @@ const MessageIcon = memo(({ iconData, assistant, agent }: MessageIconProps) => {
       isCreatedByUser={iconData?.isCreatedByUser ?? false}
       endpoint={endpoint}
       iconURL={avatarURL || endpointIconURL}
+      endpointsConfig={endpointsConfig}
       model={iconData?.model}
       assistantName={assistantName}
       agentName={agentName}

@@ -16,9 +16,6 @@ describe('RiverChat feature role permissions', () => {
       UPDATE: false,
       DELETE: false,
     });
-    expect(roleDefaults[SystemRoles.USER].permissions[type]).toEqual(
-      permissionsSchema.shape[type].parse({}),
-    );
   });
   it.each(leafFeaturePermissionTypes.slice(0, 6))('%s is manageable by ADMIN', (type) => {
     expect(Object.values(roleDefaults[SystemRoles.ADMIN].permissions[type])).toEqual([

@@ -1,6 +1,6 @@
 # 上下文同步契約：核心定期更新，SOP 按需查閱
 
-狀態：必要設計，connector／worker／PostgreSQL 尚未實作。Wiki 是文件來源，PMS 是工作狀態與已分析流程的來源；兩者分开同步。
+狀態：本文件是 2026-09-29 的設計契約，不是已啟用的同步設定。此上下文包的 Wiki connector／worker／PostgreSQL 文件存放仍未實作。2026-10-17 的 RiverChat 原碼另有 LEAF Group 系統工作庫同步；它不實作本包的 Wiki／角色上下文同步，也沒有證明部署端已啟用或完成任何 Group。Wiki 是文件來源，PMS 是工作狀態與已分析流程的來源；兩者分開同步。
 
 ## 同步範圍
 

@@ -1,12 +1,10 @@
-import { webcrypto } from 'node:crypto';
-import { TextDecoder, TextEncoder } from 'node:util';
-import { serialize, deserialize } from 'node:v8';
 import { AxiosError } from 'axios';
+import { webcrypto } from 'node:crypto';
+import { serialize, deserialize } from 'node:v8';
 import { waitFor } from '@testing-library/react';
+import { TextDecoder, TextEncoder } from 'node:util';
 import { LocalStorageKeys, request } from 'librechat-data-provider';
 import type { CachedLeafContext } from '~/data-provider/Leaf/cache';
-import { leafCache } from '~/data-provider/Leaf/cache';
-import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import {
   configureNativeComposer,
   captureNativeComposerLease,
@@ -19,6 +17,8 @@ import {
   setDraft,
   setFilesDraft,
 } from './drafts';
+import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import { leafCache } from '~/data-provider/Leaf/cache';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 Object.defineProperty(globalThis, 'TextEncoder', { value: TextEncoder });
@@ -91,7 +91,7 @@ describe('required native composer Leaf account isolation', () => {
 
   test('Leaf text must not be written into the legacy ownerless Base64 key', async () => {
     await authenticateFixture('synthetic-composer-A');
-    setDraft({ id: slot, value: 'Synthetic account A unsent text', persistExact: true });
+    setDraft({ id: slot, value: 'Synthetic account A unsent text' });
     await persistOffline();
     expect(localStorage.getItem(`${LocalStorageKeys.TEXT_DRAFT}${slot}`)).toBeNull();
     expect(JSON.stringify(localStorage)).not.toContain('Synthetic account A unsent text');
@@ -99,7 +99,7 @@ describe('required native composer Leaf account isolation', () => {
 
   test('B cannot restore A text from the same new-chat slot', async () => {
     await authenticateFixture('synthetic-composer-A');
-    setDraft({ id: slot, value: 'Synthetic A private draft', persistExact: true });
+    setDraft({ id: slot, value: 'Synthetic A private draft' });
     await persistOffline();
     lockActiveLeafSession();
     await authenticateFixture('synthetic-composer-B');
@@ -123,11 +123,11 @@ describe('required native composer Leaf account isolation', () => {
 
   test('A can recover its own draft after B saves a different draft in the same slot', async () => {
     await authenticateFixture('synthetic-composer-A');
-    setDraft({ id: slot, value: 'Synthetic A durable draft', persistExact: true });
+    setDraft({ id: slot, value: 'Synthetic A durable draft' });
     await persistOffline();
     lockActiveLeafSession();
     await authenticateFixture('synthetic-composer-B');
-    setDraft({ id: slot, value: 'Synthetic B durable draft', persistExact: true });
+    setDraft({ id: slot, value: 'Synthetic B durable draft' });
     await persistOffline();
     lockActiveLeafSession();
     await authenticateFixture('synthetic-composer-A');
@@ -153,11 +153,11 @@ describe('required native composer Leaf account isolation', () => {
     if (!retired) throw new Error('FIXTURE_LEAF_LEASE_MISSING');
     lockActiveLeafSession();
     await authenticateFixture('synthetic-composer-B');
-    setDraft({ id: slot, value: 'Synthetic retired A text', lease: retired, persistExact: true });
+    setDraft({ id: slot, value: 'Synthetic retired A text', lease: retired });
     expect(getDraft(slot)).toBe('');
     lockActiveLeafSession();
     await authenticateFixture('synthetic-composer-A');
-    setDraft({ id: slot, value: 'Synthetic retired A text', lease: retired, persistExact: true });
+    setDraft({ id: slot, value: 'Synthetic retired A text', lease: retired });
     expect(getDraft(slot)).toBe('');
     expect(nativeComposer.getStatus()).toBe('local');
   });

@@ -1,7 +1,12 @@
-import { randomUUID } from 'node:crypto';
-import { Router } from 'express';
-import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
+import type { Request, Response } from 'express';
+import type {
+  LegacyWhatsAppMigrationLedgerReviewItem,
+  LegacyWhatsAppMigrationLedgerSnapshot,
+  PersistedLegacyWhatsAppMigrationLedgerSnapshot,
+} from './migration-store';
 import type {
   CompanyLineAuditInput,
   CreateCompanyLineInput,
@@ -13,18 +18,13 @@ import type {
   StaffProfile,
   VerifiedPhoneIdentityEvidence,
 } from './types';
-import { WhatsAppCompanyLineError } from './types';
-import { verifyWhatsAppCompanyLineIdentity } from './domain';
-import { buildLegacyWhatsAppMigrationLedger } from './migration';
 import type {
   LegacyWhatsAppInventoryRecord,
   LegacyWhatsAppMigrationLedgerEntry,
 } from './migration';
-import type {
-  LegacyWhatsAppMigrationLedgerReviewItem,
-  LegacyWhatsAppMigrationLedgerSnapshot,
-  PersistedLegacyWhatsAppMigrationLedgerSnapshot,
-} from './migration-store';
+import { buildLegacyWhatsAppMigrationLedger } from './migration';
+import { verifyWhatsAppCompanyLineIdentity } from './domain';
+import { WhatsAppCompanyLineError } from './types';
 
 export interface WhatsAppCompanyLineAdminContext {
   readonly tenantId: string;
@@ -599,6 +599,9 @@ export function createWhatsAppCompanyLineAdminRouter(
         auditId: intent.auditId,
         reason: input.reason,
       });
+      if (evidence.providerAccountReference !== input.providerAccountId) {
+        throw new WhatsAppCompanyLineError('IDENTITY_EVIDENCE_SCOPE_MISMATCH');
+      }
       if (evidence.observedPhoneNumber !== input.confirmedPhoneNumber) {
         throw new WhatsAppCompanyLineError('PHONE_NUMBER_MISMATCH');
       }

@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react';
 import {
+  notebookDailyInputSchema,
+  notebookCategoryPathSchema,
+  PermissionTypes,
+  Permissions,
+} from 'librechat-data-provider';
+import {
   Button,
   Input,
   Label,
@@ -17,19 +23,13 @@ import {
   AlertDialogFooter,
 } from '@librechat/client';
 import type { NotebookItem } from 'librechat-data-provider';
-import {
-  notebookDailyInputSchema,
-  notebookCategoryPathSchema,
-  PermissionTypes,
-  Permissions,
-} from 'librechat-data-provider';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import { useNotebook } from '~/data-provider/Notebook';
-import { useAuthContext } from '~/hooks/AuthContext';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
-import useLocalize from '~/hooks/useLocalize';
-import { formatDisplayDateTime } from '~/utils/date';
 import NotebookCategories from './NotebookCategories';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
 
 function conversationPath(item: NotebookItem): string | undefined {
   if (item.source.kind !== 'chat') return;
@@ -79,7 +79,7 @@ function DailySnapshot({
   const recorded = result && (result.status === 'empty' ? result : result.provenance);
   return (
     <form
-      className="space-y-3 border-b border-border-light pb-4"
+      className="border-border-light space-y-3 border-b pb-4"
       onSubmit={async (event) => {
         event.preventDefault();
         if (!canCreate || !userId || !context || daily.isLoading || submitting.current) return;
@@ -118,7 +118,7 @@ function DailySnapshot({
           />
         </div>
         {context && (
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_notebook_daily_timezone', { timezone: context.timezone })}
           </p>
         )}
@@ -130,7 +130,7 @@ function DailySnapshot({
       {daily.isLoading && <p role="status">{localize('com_ui_notebook_daily_pending')}</p>}
       {daily.isError && <p role="alert">{localize('com_ui_notebook_daily_error')}</p>}
       {result && recorded && (
-        <div role="status" className="space-y-1 text-sm text-text-secondary">
+        <div role="status" className="text-text-secondary space-y-1 text-sm">
           <p>
             {localize(`com_ui_notebook_daily_${result.status}`, {
               day: recorded.day,
@@ -215,7 +215,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
     requestedEntryRef.current?.focus({ preventScroll: true });
   }, [requestedNote, requestedNoteLocated]);
   return (
-    <main className="h-full overflow-y-auto bg-surface-primary p-4 text-text-primary sm:p-6">
+    <main className="bg-surface-primary text-text-primary h-full overflow-y-auto p-4 sm:p-6">
       <div className="mx-auto max-w-6xl space-y-4">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <OpenSidebar className="md:hidden" testId="notebook-open-sidebar-button" />
@@ -270,10 +270,12 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
               ))}
             </div>
           </div>
-          <TabsContent value={kind} className="p-0">
-            <div className={kind === 'note' ? 'grid gap-4 md:grid-cols-[15rem_minmax(0,1fr)]' : ''}>
+          <TabsContent value={kind}>
+            <div
+              className={`-m-6 ${kind === 'note' ? 'grid gap-4 md:grid-cols-[15rem_minmax(0,1fr)]' : ''}`}
+            >
               {kind === 'note' && (
-                <aside className="min-w-0 md:border-r md:border-border-light md:pr-4">
+                <aside className="md:border-border-light min-w-0 md:border-r md:pr-4">
                   <details open>
                     <summary className="mb-2 cursor-pointer font-medium">
                       {localize('com_ui_notebook_categories')}
@@ -312,7 +314,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                 )}
                 {kind === 'daily_log' && (
                   <>
-                    <p className="text-sm text-text-secondary">
+                    <p className="text-text-secondary text-sm">
                       {localize('com_ui_notebook_daily_scope')}
                     </p>
                     <DailySnapshot key={userId} userId={userId} daily={daily} />
@@ -320,7 +322,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                 )}
                 {kind === 'note' && formOpen && (
                   <form
-                    className="space-y-4 border-b border-border-light pb-6"
+                    className="border-border-light space-y-4 border-b pb-6"
                     onSubmit={async (event) => {
                       event.preventDefault();
                       if (!canSave || busy || submitting.current) return;
@@ -388,7 +390,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                           <option key={JSON.stringify(path)} value={path.join(' / ')} />
                         ))}
                       </datalist>
-                      <p id="notebook-category-help" className="text-sm text-text-secondary">
+                      <p id="notebook-category-help" className="text-text-secondary text-sm">
                         {localize('com_ui_notebook_category_help')}
                       </p>
                       {categoryInvalid && (
@@ -437,7 +439,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                   </div>
                 )}
                 {query.isSuccess && entries?.length === 0 && !query.hasNextPage && (
-                  <p className="py-8 text-text-secondary">
+                  <p className="text-text-secondary py-8">
                     {localize(
                       kind === 'note'
                         ? 'com_ui_notebook_empty_notes'
@@ -446,11 +448,11 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                   </p>
                 )}
                 {requestedNote && query.isSuccess && !requestedNoteLocated && (
-                  <p role="status" className="text-sm text-text-secondary">
+                  <p role="status" className="text-text-secondary text-sm">
                     {localize('com_ui_notebook_locate_pending', { id: requestedNote })}
                   </p>
                 )}
-                <ul className="divide-y divide-border-light">
+                <ul className="divide-border-light divide-y">
                   {entries?.map((item) => (
                     <li
                       key={item.id}
@@ -463,9 +465,9 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                         <div className="min-w-0 flex-1">
                           <h3>
                             <Button
-                              variant="link"
-                              size="sm"
-                              className="h-auto min-w-0 max-w-full justify-start whitespace-normal break-words px-0 text-left"
+                              variant="hyperlink"
+                              size="bare"
+                              className="min-w-0 max-w-full whitespace-normal break-words"
                               aria-expanded={expanded === item.id}
                               aria-controls={`notebook-details-${item.id}`}
                               onClick={() =>
@@ -476,18 +478,18 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                             </Button>
                           </h3>
                           {expanded !== item.id && (
-                            <p className="truncate text-sm text-text-secondary">
+                            <p className="text-text-secondary truncate text-sm">
                               {item.content.slice(0, 160)}
                               {item.content.length > 160 ? '…' : ''}
                             </p>
                           )}
                           {item.categoryPath?.length ? (
-                            <p className="truncate text-xs text-text-secondary">
+                            <p className="text-text-secondary truncate text-xs">
                               {item.categoryPath.join(' / ')}
                             </p>
                           ) : null}
                         </div>
-                        <time dateTime={item.updatedAt} className="text-xs text-text-secondary">
+                        <time dateTime={item.updatedAt} className="text-text-secondary text-xs">
                           {formatDisplayDateTime(new Date(item.updatedAt))}
                         </time>
                         <div className="flex gap-1">
@@ -548,10 +550,10 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                       </div>
                       {expanded === item.id && (
                         <div id={`notebook-details-${item.id}`} className="space-y-2 py-3">
-                          <p className="whitespace-pre-wrap break-words text-text-secondary">
+                          <p className="text-text-secondary whitespace-pre-wrap break-words">
                             {item.content}
                           </p>
-                          <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-text-secondary">
+                          <dl className="text-text-secondary flex flex-wrap gap-x-6 gap-y-2 text-sm">
                             <div>
                               <dt>{localize('com_ui_notebook_created')}</dt>
                               <dd>
@@ -586,7 +588,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                             </div>
                           </dl>
                           {item.archived && (
-                            <p className="text-sm text-text-secondary">
+                            <p className="text-text-secondary text-sm">
                               {localize('com_ui_notebook_archived')}
                             </p>
                           )}

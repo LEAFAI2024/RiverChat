@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
-import { LeafSystemWorkSync, sourceDate } from './system-sync';
-import type { LeafWorkClient } from './client';
 import type { LeafWorkOrderMcpReader } from './work-order-mcp-reader';
+import type { LeafWorkClient } from './client';
+import { LeafSystemWorkSync, sourceDate } from './system-sync';
 
 function fixture(taskGroup = 764) {
   const queries: { sql: string; values?: unknown[] }[] = [];
@@ -216,24 +216,23 @@ describe('system-owned work sync', () => {
       assignees_source_json: assignmentSource,
       assignees_source_hash: createHash('sha256').update(assignmentSource).digest('hex'),
     };
-    const query = jest.fn(async (sql: string) =>
-      sql.includes('source_json,source_hash')
-        ? { rows: [row] }
-        : {
-            rows: [
-              {
-                status: 'completed',
-                task_total: 0,
-                task_captured: 0,
-                order_total: 1,
-                order_captured: 1,
-                stored_tasks: '0',
-                stored_orders: '1',
-                stored_orders_with_assignees: '1',
-              },
-            ],
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes('source_json,source_hash')) return { rows: [row] };
+      return {
+        rows: [
+          {
+            status: 'completed',
+            task_total: 0,
+            task_captured: 0,
+            order_total: 1,
+            order_captured: 1,
+            stored_tasks: '0',
+            stored_orders: '1',
+            stored_orders_with_assignees: '1',
           },
-    );
+        ],
+      };
+    });
     const sync = new LeafSystemWorkSync(
       { query } as unknown as Pool,
       'tenant',
@@ -260,6 +259,80 @@ describe('system-owned work sync', () => {
     expect(sourceDate('2026-10-15Tinvalid')).toBeNull();
     expect(sourceDate('2026-10-15 25:00:00')).toBeNull();
     expect(sourceDate('2026-02-30 12:00:00')).toBeNull();
+  });
+  it('does not report complete source data when an active Work Order lacks assignee capture', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes("SELECT 'task' AS kind"))
+        return {
+          rows: [
+            { kind: 'task', captured: '1', created: '1', undated: '0' },
+            { kind: 'order', captured: '1', created: '1', undated: '0' },
+          ],
+        };
+      expect(sql).toContain('AS stored_orders_with_assignees');
+      expect(sql).toContain('assignees_source_json IS NOT NULL');
+      expect(sql).toContain('assignees_source_hash IS NOT NULL');
+      return {
+        rows: [
+          {
+            status: 'completed',
+            finished_at: new Date('2026-10-16T00:00:00Z'),
+            task_total: 1,
+            order_total: 1,
+            task_captured: 1,
+            order_captured: 1,
+            stored_orders_with_assignees: '0',
+          },
+        ],
+      };
+    });
+    const sync = new LeafSystemWorkSync(
+      { query } as unknown as Pool,
+      'tenant',
+      {} as LeafWorkClient,
+      {} as LeafWorkOrderMcpReader,
+    );
+
+    await expect(sync.summary('764', '2026-10-01', '2026-10-31')).resolves.toMatchObject({
+      sourceCompleteness: 'not_established',
+      lastCompletedAt: null,
+    });
+  });
+  it('reports complete empty Work Order coverage directly from the source counts', async () => {
+    const query = jest.fn(async (sql: string) => {
+      if (sql.includes("SELECT 'task' AS kind"))
+        return {
+          rows: [
+            { kind: 'task', captured: '1', created: '1', undated: '0' },
+            { kind: 'order', captured: '0', created: '0', undated: '0' },
+          ],
+        };
+      return {
+        rows: [
+          {
+            status: 'completed',
+            finished_at: new Date('2026-10-16T00:00:00Z'),
+            task_total: 1,
+            order_total: 0,
+            task_captured: 1,
+            order_captured: 0,
+            stored_orders_with_assignees: '0',
+          },
+        ],
+      };
+    });
+    const sync = new LeafSystemWorkSync(
+      { query } as unknown as Pool,
+      'tenant',
+      {} as LeafWorkClient,
+      {} as LeafWorkOrderMcpReader,
+    );
+
+    await expect(sync.summary('764', '2026-10-01', '2026-10-31')).resolves.toMatchObject({
+      sourceCompleteness: 'complete',
+      lastCompletedAt: '2026-10-16T00:00:00.000Z',
+    });
+    expect(query).toHaveBeenCalledTimes(2);
   });
   it('captures full Group Task and Work Order records without a user context', async () => {
     const { sync, queries, orders } = fixture();
@@ -423,7 +496,7 @@ describe('system-owned work sync', () => {
     expect(queries.some(({ sql }) => sql.includes('SET active=false'))).toBe(false);
   });
 
-  it('finds Work Order relationships through exact Subtask IDs, not title text', async () => {
+  it('requires exact Subtask identity and parent Task when finding Work Order relationships', async () => {
     const query = jest.fn(async (sql: string) => {
       if (sql.includes('COUNT(*)::text AS total')) return { rows: [{ total: '0' }] };
       if (sql.includes('SELECT task_id')) return { rows: [] };
@@ -453,8 +526,15 @@ describe('system-owned work sync', () => {
       sourceCompleteness: 'not_established',
       tasks: [],
     });
-    expect(query.mock.calls.some(([sql]) => sql.includes("subtask->>'id_work_order'=$3"))).toBe(
-      true,
-    );
+    const relationshipQueries = query.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) => sql.includes("subtask->>'id_work_order'=$3"));
+    expect(relationshipQueries).toHaveLength(2);
+    for (const sql of relationshipQueries) {
+      expect(sql).toContain("jsonb_typeof(subtask->'ai_subtasks_id')='number'");
+      expect(sql).toContain("jsonb_typeof(subtask->'ai_tasks_id')='number'");
+      expect(sql).toContain("subtask->>'ai_tasks_id'=task_id::text");
+      expect(sql).toContain("jsonb_typeof(subtask->'id_work_order')='number'");
+    }
   });
 });

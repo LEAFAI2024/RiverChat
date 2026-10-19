@@ -1,32 +1,32 @@
-import { useEffect, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useId, useState } from 'react';
+import * as Ariakit from '@ariakit/react';
 import { Ellipsis, ListTodo } from 'lucide-react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { PermissionTypes } from 'librechat-data-provider';
 import {
   Button,
   Checkbox,
+  DropdownPopup,
   Label,
   Select,
   SelectTrigger,
   SelectValue,
   SelectContent,
   SelectItem,
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
   Dialog,
   DialogContent,
   DialogTitle,
 } from '@librechat/client';
 import type { LeafGroup } from 'librechat-data-provider';
 import { useLeafLifecycle, useSelectLeafRoom, useLeafConversationRoom } from '~/data-provider/Leaf';
-import { useAuthContext } from '~/hooks/AuthContext';
-import useLocalize from '~/hooks/useLocalize';
-import { formatDisplayDateTime } from '~/utils/date';
-import Drafts from './Drafts';
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { formatDisplayDateTime } from '~/utils/date';
+import { useFeatureAccess } from './FeatureAccess';
+import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from './groupSort';
+import Drafts from './Drafts';
 
 type WorkToggle = { workOpen: boolean; onWorkOpenChange: (open: boolean) => void };
 
@@ -37,6 +37,7 @@ function AccountGroupSwitch({
 }: { accountId: string } & WorkToggle) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const canReadTasks = useFeatureAccess(PermissionTypes.LEAF_TASKS, true);
   const { conversationId } = useParams();
   const { context, refresh } = useLeafLifecycle(accountId);
   const selectRoom = useSelectLeafRoom(accountId);
@@ -51,6 +52,8 @@ function AccountGroupSwitch({
   const [selected, setSelected] = useState<string[]>([]);
   const [choosingAll, setChoosingAll] = useState(false);
   const [panel, setPanel] = useState<'scope' | 'drafts' | null>(null);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const workspaceMenuId = useId();
   const [online, setOnline] = useState(navigator.onLine);
   const [, updateTime] = useState(0);
   useEffect(() => {
@@ -91,13 +94,13 @@ function AccountGroupSwitch({
   };
   if (context.locked)
     return (
-      <p role="alert" className="p-2 text-sm text-text-primary">
+      <p role="alert" className="text-text-primary p-2 text-sm">
         {localize('com_ui_leaf_session_locked')}
       </p>
     );
   if (!context.data)
     return (
-      <div role="status" className="p-2 text-sm text-text-secondary">
+      <div role="status" className="text-text-secondary p-2 text-sm">
         {localize(context.isError ? 'com_ui_leaf_context_failed' : 'com_ui_loading')}
         {context.isError && (
           <Button variant="outline" size="sm" onClick={() => void context.refetch()}>
@@ -124,10 +127,44 @@ function AccountGroupSwitch({
     return group ? name(group) : localize('com_ui_leaf_group_id', { id });
   });
   const error = selectRoom.error || context.error || boundRoom.error;
+  const workspaceMenuItems = [
+    {
+      id: 'refresh',
+      label: localize(refresh.isRefreshing ? 'com_ui_leaf_refreshing' : 'com_ui_leaf_refresh'),
+      disabled: !online || refresh.isRefreshing,
+      onClick: () =>
+        void refresh.refresh('manual').catch(() => {
+          /* The lifecycle hook owns the refresh failure state. */
+        }),
+    },
+    {
+      id: 'edit-scope',
+      label: localize('com_ui_leaf_edit_scope'),
+      show: room?.type === 'all-group',
+      onClick: () => {
+        if (room?.type === 'all-group') {
+          setSelected(room.groupIds);
+          setChoosingAll(true);
+        }
+      },
+    },
+    {
+      id: 'scope',
+      label: localize('com_ui_leaf_scope', { groups: String(room?.groupIds.length ?? 0) }),
+      show: !!room,
+      onClick: () => setPanel('scope'),
+    },
+    {
+      id: 'drafts',
+      label: localize('com_ui_leaf_drafts'),
+      disabled: !room || room.state !== 'READY',
+      onClick: () => setPanel('drafts'),
+    },
+  ];
   return (
     <section
       aria-label={localize('com_ui_leaf_workspace')}
-      className="relative flex min-w-0 shrink-0 flex-col gap-2 border-b border-border-medium px-3 py-2 text-sm text-text-primary"
+      className="border-border-medium text-text-primary relative flex min-w-0 shrink-0 flex-col gap-2 border-b px-3 py-2 text-sm"
     >
       <div className="flex flex-wrap items-center gap-2">
         <div className="md:hidden">
@@ -172,7 +209,7 @@ function AccountGroupSwitch({
             </SelectItem>
           </SelectContent>
         </Select>
-        {existingConversation && (
+        {existingConversation && canReadTasks && (
           <Button
             type="button"
             variant={workOpen ? 'secondary' : 'outline'}
@@ -186,66 +223,47 @@ function AccountGroupSwitch({
             {localize('com_ui_leaf_related_title')}
           </Button>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
+        <DropdownPopup
+          portal={true}
+          menuId={workspaceMenuId}
+          focusLoop={true}
+          unmountOnHide={true}
+          isOpen={workspaceMenuOpen}
+          setIsOpen={setWorkspaceMenuOpen}
+          items={workspaceMenuItems}
+          trigger={
+            <Ariakit.MenuButton
               aria-label={localize('com_ui_leaf_workspace_actions')}
+              aria-expanded={workspaceMenuOpen}
               disabled={bindingPending}
-            >
-              <Ellipsis className="size-4" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start">
-            <DropdownMenuItem
-              disabled={!online || refresh.isRefreshing}
-              onSelect={() =>
-                void refresh.refresh('manual').catch(() => {
-                  /* Hook exposes the failure. */
-                })
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={localize('com_ui_leaf_workspace_actions')}
+                  disabled={bindingPending}
+                />
               }
             >
-              {localize(refresh.isRefreshing ? 'com_ui_leaf_refreshing' : 'com_ui_leaf_refresh')}
-            </DropdownMenuItem>
-            {room?.type === 'all-group' && (
-              <DropdownMenuItem
-                onSelect={() => {
-                  setSelected(room.groupIds);
-                  setChoosingAll(true);
-                }}
-              >
-                {localize('com_ui_leaf_edit_scope')}
-              </DropdownMenuItem>
-            )}
-            {room && (
-              <DropdownMenuItem onSelect={() => setPanel('scope')}>
-                {localize('com_ui_leaf_scope', { groups: String(room.groupIds.length) })}
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem
-              disabled={!room || room.state !== 'READY'}
-              onSelect={() => setPanel('drafts')}
-            >
-              {localize('com_ui_leaf_drafts')}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+              <Ellipsis className="size-4" aria-hidden="true" />
+            </Ariakit.MenuButton>
+          }
+        />
         {(!online || context.data.source === 'cache') && (
           <span role="status" className="text-text-secondary">
             {localize('com_ui_leaf_offline_cache')}
           </span>
         )}
         {room && room.state !== 'READY' && (
-          <span className="text-xs text-text-secondary">{stateLabels[room.state]}</span>
+          <span className="text-text-secondary text-xs">{stateLabels[room.state]}</span>
         )}
         {room && (
           <Dialog open={panel === 'scope'} onOpenChange={(open) => !open && setPanel(null)}>
             <DialogContent className="max-w-lg" aria-describedby={undefined}>
-              <DialogTitle className="px-6 pt-6">
+              <DialogTitle>
                 {localize('com_ui_leaf_scope', { groups: String(room.groupIds.length) })}
               </DialogTitle>
-              <div className="flex max-h-60 flex-col gap-2 overflow-y-auto p-3 text-text-secondary">
+              <div className="text-text-secondary flex max-h-60 flex-col gap-2 overflow-y-auto p-3">
                 <p className="break-words">
                   {localize('com_ui_leaf_scope', { groups: scopeLabels?.join(', ') ?? '' })}
                 </p>
@@ -352,7 +370,7 @@ function AccountGroupSwitch({
       )}
       {room && room.state !== 'READY' && <p role="alert">{localize('com_ui_leaf_incomplete')}</p>}
       {error && (
-        <p role="alert" className="break-words text-text-primary">
+        <p role="alert" className="text-text-primary break-words">
           {localize('com_ui_leaf_operation_failed')}
         </p>
       )}

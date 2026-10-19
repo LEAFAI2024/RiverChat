@@ -1,10 +1,8 @@
 const path = require('path');
-const mongoose = require('mongoose');
-const { User } = require('@librechat/data-schemas').createModels(mongoose);
 require('module-alias')({ base: path.resolve(__dirname, '..', 'api') });
+const { resetTermsAcceptance } = require('~/models');
 const { askQuestion, silentExit } = require('./helpers');
 const connect = require('./connect');
-const { updateUserDocuments } = require('./user-cache');
 
 (async () => {
   await connect();
@@ -22,12 +20,7 @@ const { updateUserDocuments } = require('./user-cache');
   }
 
   try {
-    const result = await updateUserDocuments(
-      User,
-      {},
-      { $set: { termsAccepted: false, termsAcceptedAt: null } },
-      { many: true },
-    );
+    const result = await resetTermsAcceptance();
     console.green(`Updated ${result.modifiedCount} user(s).`);
   } catch (error) {
     console.red('Error resetting terms acceptance:', error);

@@ -13,16 +13,22 @@ const mockCacheConfig = {
   FORCED_IN_MEMORY_CACHE_NAMESPACES: [],
   USE_REDIS: true,
 };
-const mockKeyvConstructor = jest.fn().mockImplementation((options) => ({ opts: options }));
-const mockStandardCache = jest.fn((namespace) => {
-  const store = {};
+const mockKeyvConstructor = jest.fn(function (options) {
+  this.opts = { ...options, store: options.store ?? new Map() };
+  this.set = jest.fn(async (key, value) => this.opts.store.set(key, value));
+  this.clear = jest.fn(async () => this.opts.store.clear());
+});
+const mockStandardCache = jest.fn((namespace, ttl) => {
+  const store = new mockKeyvConstructor({ namespace, ttl, store: new Map() });
   mockCaches.set(namespace, store);
   return store;
 });
 
 jest.mock('keyv', () => ({ Keyv: mockKeyvConstructor }));
 jest.mock('@librechat/api', () => ({
+  auditCacheStores: jest.requireActual('../../packages/api/src/cache/audit.ts').auditCacheStores,
   cacheConfig: mockCacheConfig,
+  formatMemoryUsage: jest.fn(),
   instrumentIORedisClient: jest.fn((client) => client),
   ioredisClient: mockIORedisClient,
   keyvMongo: {},
@@ -129,5 +135,31 @@ describe('role cache Redis lease wiring', () => {
     expect(localCache.acquireLock).toBeUndefined();
     expect(localCache.renewLock).toBeUndefined();
     expect(localCache.releaseLock).toBeUndefined();
+  });
+});
+
+describe('auditCache', () => {
+  it('logs counts and TTL info without cache keys or values', async () => {
+    const secretKey = 'user-id-1234567890';
+    const secretValue = 'super-secret-access-token';
+    const getLogStores = require('./getLogStores');
+    const logger = require('@librechat/data-schemas').logger;
+    const store = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
+    await store.set(secretKey, { access_token: secretValue });
+
+    const info = jest.spyOn(logger, 'info').mockImplementation(() => {});
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    getLogStores.auditCache();
+
+    const output = JSON.stringify(info.mock.calls);
+    expect(output).toContain(CacheKeys.ADMIN_OAUTH_EXCHANGE);
+    expect(output).toContain('count=1');
+    expect(output).not.toContain(secretValue);
+    expect(output).not.toContain(secretKey);
+    expect(log).not.toHaveBeenCalled();
+
+    info.mockRestore();
+    log.mockRestore();
+    await store.clear();
   });
 });

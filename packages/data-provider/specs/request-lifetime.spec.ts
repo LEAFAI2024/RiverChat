@@ -2,6 +2,7 @@
 import axios, { AxiosError } from 'axios';
 import { beginAuthAttempt, finishAuthAttempt, isTransientAuthError } from '../src/auth-lifetime';
 import { setTokenHeader, getTokenHeader } from '../src/headers-helpers';
+import { AUTH_REFRESH_CREDENTIAL_INVALID_CODE } from '../src/config';
 
 const adapter = jest.fn();
 let originalAdapter: typeof axios.defaults.adapter;
@@ -237,6 +238,102 @@ describe('actual request producer auth ownership, real axios with synthetic adap
     }
   });
 
+  test('a protected 401 refreshes once and retries the original request with the new token', async () => {
+    const locks = exclusiveLocks();
+    const tokenUpdates = jest.fn();
+    window.addEventListener('tokenUpdated', tokenUpdates);
+    setTokenHeader('synthetic-current-token');
+    let protectedCalls = 0;
+    adapter.mockImplementation((config) => {
+      if (config.url.includes('/api/auth/refresh')) {
+        return Promise.resolve({
+          data: { token: 'synthetic-refreshed-token' },
+          status: 200,
+          headers: {},
+          config,
+        });
+      }
+
+      protectedCalls += 1;
+      if (protectedCalls === 1) {
+        return Promise.reject(
+          new AxiosError('Synthetic protected GET 401', 'ERR_BAD_REQUEST', config, undefined, {
+            data: {},
+            status: 401,
+            statusText: 'Unauthorized',
+            headers: {},
+            config,
+          }),
+        );
+      }
+
+      return Promise.resolve({ data: { loaded: true }, status: 200, headers: {}, config });
+    });
+
+    try {
+      await expect(bounded(request.get('/api/user'))).resolves.toEqual({ loaded: true });
+      expect(adapter.mock.calls.map(([config]) => config.url)).toEqual([
+        '/api/user',
+        expect.stringContaining('/api/auth/refresh'),
+        '/api/user',
+      ]);
+      expect(adapter.mock.calls[2][0].headers.Authorization).toBe(
+        'Bearer synthetic-refreshed-token',
+      );
+      expect(tokenUpdates).toHaveBeenCalledTimes(1);
+      expect(locks.isHeld('librechat-auth-cookie-refresh')).toBe(false);
+    } finally {
+      locks.dispose();
+      window.removeEventListener('tokenUpdated', tokenUpdates);
+    }
+  });
+
+  test('a protected 401 redirects once when refresh credentials are invalid', async () => {
+    const locks = exclusiveLocks();
+    const redirects = jest.fn();
+    window.addEventListener('authRedirectStarted', redirects);
+    setTokenHeader('synthetic-current-token');
+    const refreshFailure = new AxiosError('Synthetic refresh session rejection', 'ERR_BAD_REQUEST');
+    adapter.mockImplementation((config) => {
+      if (config.url.includes('/api/auth/refresh')) {
+        refreshFailure.config = config;
+        refreshFailure.response = {
+          data: { code: AUTH_REFRESH_CREDENTIAL_INVALID_CODE },
+          status: 401,
+          statusText: 'Unauthorized',
+          headers: {},
+          config,
+        };
+        return Promise.reject(refreshFailure);
+      }
+
+      return Promise.reject(
+        new AxiosError('Synthetic protected GET 401', 'ERR_BAD_REQUEST', config, undefined, {
+          data: {},
+          status: 401,
+          statusText: 'Unauthorized',
+          headers: {},
+          config,
+        }),
+      );
+    });
+
+    try {
+      const result = await bounded(request.get('/api/user').catch((error: Error) => error));
+      expect(result).toBe(refreshFailure);
+      expect(adapter.mock.calls.map(([config]) => config.url)).toEqual([
+        '/api/user',
+        expect.stringContaining('/api/auth/refresh'),
+      ]);
+      expect(redirects).toHaveBeenCalledTimes(1);
+      expect(getTokenHeader()).toBe('Bearer synthetic-current-token');
+      expect(locks.isHeld('librechat-auth-cookie-refresh')).toBe(false);
+    } finally {
+      locks.dispose();
+      window.removeEventListener('authRedirectStarted', redirects);
+    }
+  });
+
   test.each([
     ['axios', '503'],
     ['axios', 'network'],
@@ -304,6 +401,63 @@ describe('actual request producer auth ownership, real axios with synthetic adap
         }
         expect(getTokenHeader()).toBe('Bearer synthetic-current-token');
         expect(locks.isHeld('librechat-auth-cookie-refresh')).toBe(false);
+      } finally {
+        locks.dispose();
+        window.removeEventListener('authRedirectStarted', redirects);
+      }
+    },
+  );
+
+  test.each(['axios', 'fetch'] as const)(
+    'protected %s GET 401 does not redirect when refresh fails with a non-auth 400',
+    async (transport) => {
+      const locks = exclusiveLocks();
+      const redirects = jest.fn();
+      window.addEventListener('authRedirectStarted', redirects);
+      setTokenHeader('synthetic-current-token');
+      const refreshFailure = new AxiosError(
+        'Synthetic refresh validation failure',
+        'ERR_BAD_REQUEST',
+      );
+      adapter.mockImplementation((config) => {
+        if (config.url.includes('/api/auth/refresh')) {
+          refreshFailure.config = config;
+          refreshFailure.response = {
+            data: {},
+            status: 400,
+            statusText: 'Bad Request',
+            headers: {},
+            config,
+          };
+          return Promise.reject(refreshFailure);
+        }
+        return Promise.reject(
+          new AxiosError('Synthetic protected GET 401', 'ERR_BAD_REQUEST', config, undefined, {
+            data: {},
+            status: 401,
+            statusText: 'Unauthorized',
+            headers: {},
+            config,
+          }),
+        );
+      });
+      const fetchSpy =
+        transport === 'fetch'
+          ? jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 401 }))
+          : undefined;
+
+      try {
+        const pending =
+          transport === 'fetch'
+            ? request.authenticatedFetch('/api/user')
+            : request.get('/api/user');
+        const result = await bounded(pending.catch((error: unknown) => error));
+
+        expect(result).toBe(refreshFailure);
+        expect(redirects).not.toHaveBeenCalled();
+        expect(getTokenHeader()).toBe('Bearer synthetic-current-token');
+        expect(locks.isHeld('librechat-auth-cookie-refresh')).toBe(false);
+        if (fetchSpy) expect(fetchSpy).toHaveBeenCalledTimes(1);
       } finally {
         locks.dispose();
         window.removeEventListener('authRedirectStarted', redirects);

@@ -1,14 +1,14 @@
-import { Checkbox } from '@librechat/client';
 import { Link } from 'react-router-dom';
-import useLocalize from '~/hooks/useLocalize';
-import { useWorkSelection } from './context';
+import { Checkbox } from '@librechat/client';
+import type { SelectedReference, WorkReference } from './work';
 import {
   MAX_WHATSAPP_REPLY_RECIPIENTS,
   referenceKey,
   referencesFromTool,
   workTypeLabel,
 } from './work';
-import type { SelectedReference, WorkReference } from './work';
+import useLocalize from '~/hooks/useLocalize';
+import { useWorkSelection } from './context';
 
 function uniqueReferences(references: SelectedReference[]): SelectedReference[] {
   const byKey = new Map<string, SelectedReference>();
@@ -59,12 +59,12 @@ export default function WorkSelectionResults({
   ).length;
   const whatsappRecipientLimitReached = whatsappRecipientCount >= MAX_WHATSAPP_REPLY_RECIPIENTS;
   return (
-    <fieldset className="min-w-0 space-y-2 border-t border-border-light pt-3">
-      <legend className="text-xs font-medium text-text-secondary">
+    <fieldset className="border-border-light min-w-0 space-y-2 border-t pt-3">
+      <legend className="text-text-secondary text-xs font-medium">
         {localize('com_ui_leaf_select_work_references')}
       </legend>
       {whatsappRecipientLimitReached && (
-        <p role="status" className="text-xs text-text-secondary">
+        <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_leaf_whatsapp_recipient_limit', {
             count: MAX_WHATSAPP_REPLY_RECIPIENTS,
           })}
@@ -91,7 +91,7 @@ export default function WorkSelectionResults({
         return (
           <div
             key={key}
-            className="flex min-w-0 items-start justify-between gap-2 text-sm text-text-primary"
+            className="text-text-primary flex min-w-0 items-start justify-between gap-2 text-sm"
           >
             <label className="flex min-w-0 items-start gap-2">
               <Checkbox
@@ -101,15 +101,15 @@ export default function WorkSelectionResults({
                 aria-label={
                   reference.kind === 'whatsapp_chat'
                     ? `${reference.label}, account ${reference.accountId}, chat ${reference.chatId}`
-                    : `${workTypeLabel(reference)} #${reference.id}`
+                    : `${localize(workTypeLabel(reference))} #${reference.id}`
                 }
               />
               <span className="min-w-0 break-words">
                 {reference.kind === 'whatsapp_chat'
                   ? reference.label
-                  : `${workTypeLabel(reference)} #${reference.id}: ${reference.label}`}
+                  : `${localize(workTypeLabel(reference))} #${reference.id}: ${reference.label}`}
                 {reference.kind === 'whatsapp_chat' ? (
-                  <span className="block text-xs text-text-secondary">
+                  <span className="text-text-secondary block text-xs">
                     {localize('com_ui_leaf_whatsapp_account', { id: reference.accountId })} ·{' '}
                     {localize('com_ui_leaf_whatsapp_chat', { id: reference.chatId })}
                   </span>
@@ -119,12 +119,12 @@ export default function WorkSelectionResults({
               </span>
             </label>
             {detailsPath && (
-              <Link to={detailsPath} className="shrink-0 text-text-secondary underline">
+              <Link to={detailsPath} className="text-text-secondary shrink-0 underline">
                 {localize('com_ui_details')}
               </Link>
             )}
             {!detailsPath && reference.kind !== 'whatsapp_chat' && (
-              <details className="shrink-0 text-xs text-text-secondary">
+              <details className="text-text-secondary shrink-0 text-xs">
                 <summary className="cursor-pointer underline">
                   {localize('com_ui_contacts_source_details')}
                 </summary>

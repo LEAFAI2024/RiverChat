@@ -1,17 +1,19 @@
 import { z } from 'zod';
 import type { LeafWorkObject } from 'librechat-data-provider';
+import type { LeafSystemWorkSync, SystemWorkSummary } from './system-sync';
+import type { LeafWorkOrderReadPort } from './work-order-reader';
 import type { AuthContext } from '../foundation/types';
-import { FoundationError } from '../foundation/types';
-import { LeafWorkClient } from './client';
+import type { LeafWorkClient } from './client';
 import {
   LeafWorkStore,
   type ExactWorkOrderCapture,
   type LeafGroupSyncCheckpoint,
   type LeafGroupSyncStatus,
 } from './store';
+import { taskSourceContractUnavailableCode } from './client';
+import { FoundationError } from '../foundation/types';
 import { isWorkCalendarDate } from './dates';
-import type { LeafWorkOrderReadPort } from './work-order-reader';
-import type { LeafSystemWorkSync, SystemWorkSummary } from './system-sync';
+import { sourceDate } from './system-sync';
 
 function isFullWorkOrder(source: ExactWorkOrderCapture): boolean {
   if (source.sourceTool !== 'get_work_orders' || typeof source.sourcePayload !== 'string')
@@ -80,7 +82,10 @@ type CaptureResult =
       taskId: number;
       captured: false;
       captureId?: never;
-      errorCode: 'WORK_SOURCE_NOT_VERIFIED' | 'WORK_CAPTURE_FAILED';
+      errorCode:
+        | 'WORK_TASK_SOURCE_CONTRACT_UNAVAILABLE'
+        | 'WORK_SOURCE_NOT_VERIFIED'
+        | 'WORK_CAPTURE_FAILED';
     };
 
 interface CaptureResponse {
@@ -130,12 +135,7 @@ export interface LeafLocalWorkDateSummary {
 
 function sourceEntryDate(value: LeafWorkObject | null): string | null {
   if (!value || !isWorkObject(value.ai_tasks)) return null;
-  const entry = value.ai_tasks.entry_date;
-  if (typeof entry !== 'string') return null;
-  const date = entry.slice(0, 10);
-  return isWorkCalendarDate(date) && (entry.length === 10 || entry[10] === ' ' || entry[10] === 'T')
-    ? date
-    : null;
+  return sourceDate(value.ai_tasks.entry_date);
 }
 
 function isWorkObject(value: unknown): value is LeafWorkObject {
@@ -346,7 +346,7 @@ export class LeafWorkService {
     await this.store.authorize(context, groupId);
     const runId = await this.store.startGroupSyncRun(context, groupId, {
       sourceTool: 'get_ai_tasks',
-      sourceContract: 'leaf-task-registry-v1',
+      sourceContract: 'pms-catalog-v1',
     });
     return runId;
   }
@@ -514,10 +514,13 @@ export class LeafWorkService {
           'INVALID_WORK_ENVELOPE',
           'INVALID_WORK_RESPONSE',
           'WORK_SOURCE_MISMATCH',
+          taskSourceContractUnavailableCode,
           'WORK_ORDER_SOURCE_CONTRACT_UNAVAILABLE',
         ].includes(error.code);
       state.lastErrorCode = 'PERSISTENCE_FAILED';
       if (sourceFailure) state.lastErrorCode = 'SOURCE_PAGE_FAILED';
+      if (error instanceof FoundationError && error.code === taskSourceContractUnavailableCode)
+        state.lastErrorCode = 'SOURCE_UNAVAILABLE';
       if (
         error instanceof FoundationError &&
         error.code === 'WORK_ORDER_SOURCE_CONTRACT_UNAVAILABLE'
@@ -554,6 +557,10 @@ export class LeafWorkService {
         source = await this.client.getTask(groupId, taskId);
       } catch (error) {
         if (isAuthorizationFailure(error)) throw error;
+        if (error instanceof FoundationError && error.code === taskSourceContractUnavailableCode) {
+          results.push({ taskId, captured: false, errorCode: taskSourceContractUnavailableCode });
+          continue;
+        }
         await this.store.recordFailure(context, groupId, taskId, 'WORK_SOURCE_NOT_VERIFIED');
         results.push({ taskId, captured: false, errorCode: 'WORK_SOURCE_NOT_VERIFIED' });
         continue;

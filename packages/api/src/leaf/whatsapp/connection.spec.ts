@@ -1,23 +1,23 @@
 import express from 'express';
 import request from 'supertest';
-import { Pool, Client } from 'pg';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { Pool, Client } from 'pg';
 import { PassThrough } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
 import childProcess, { ChildProcess } from 'node:child_process';
 import { mkdtemp, writeFile, readFile, realpath, rm, mkdir, symlink } from 'node:fs/promises';
-import type { PoolClient } from 'pg';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import type { WhatsAppBinding, WhatsAppOwner } from './types';
-import type { ConnectionAuthorize, ConnectionRecord } from './connectionRegistry';
-import type { ConnectionRegistry } from './connection';
 import type { WhatsAppConnectionState } from 'librechat-data-provider';
-import { WhatsAppConnections } from './connection';
-import { createWhatsAppConnectionRouter } from './connectionHttp';
+import type { PoolClient } from 'pg';
+import type { ConnectionAuthorize, ConnectionRecord } from './connectionRegistry';
+import type { WhatsAppBinding, WhatsAppOwner } from './types';
+import type { ConnectionRegistry } from './connection';
 import { connectionCreateSchema, WhatsAppConnectionRegistry } from './connectionRegistry';
-import * as receiver from './connectionProcess';
+import { createWhatsAppConnectionRouter } from './connectionHttp';
 import { FoundationError } from '../foundation/types';
+import { WhatsAppConnections } from './connection';
+import * as receiver from './connectionProcess';
 
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
 beforeEach(() => {
@@ -165,6 +165,136 @@ function syntheticChild(): ChildProcessWithoutNullStreams {
   });
   return child as ChildProcessWithoutNullStreams;
 }
+
+function closeSyntheticChild(child: ChildProcessWithoutNullStreams): void {
+  Object.assign(child, { exitCode: 0, signalCode: null });
+  child.emit('close', 0, null);
+}
+
+function spawnSyntheticOwnedReceiver(child: ChildProcessWithoutNullStreams) {
+  jest.spyOn(childProcess, 'spawn').mockReturnValue(child);
+  return receiver.spawnWhatsAppReceiver(
+    {
+      executablePath: join(tmpdir(), 'wacli'),
+      executableSha256: 'a'.repeat(64),
+      storeRoot: tmpdir(),
+      maxReceivers: 1,
+    },
+    join(tmpdir(), 'whatsapp-receiver-store'),
+    false,
+  );
+}
+
+function mockWindowsTreeTermination(
+  child: ChildProcessWithoutNullStreams,
+  failure: Error | null = null,
+) {
+  return jest.spyOn(childProcess, 'execFile').mockImplementation(((
+    _file: string,
+    _args: readonly string[],
+    _options: object,
+    callback: (error: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    if (!failure) closeSyntheticChild(child);
+    callback(failure, '', '');
+    return syntheticChild();
+  }) as typeof childProcess.execFile);
+}
+
+describe('Windows WhatsApp receiver stop', () => {
+  let previousSystemRoot: string | undefined;
+
+  beforeEach(() => {
+    previousSystemRoot = process.env.SystemRoot;
+    process.env.SystemRoot = 'C:\\Windows';
+    Object.defineProperty(process, 'platform', { ...platformDescriptor, value: 'win32' });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    if (previousSystemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = previousSystemRoot;
+  });
+
+  test('terminates only the spawned receiver tree and waits for its root to close', async () => {
+    const child = syntheticChild();
+    Object.assign(child, { pid: 1234, exitCode: null, signalCode: null });
+    const ownedChild = spawnSyntheticOwnedReceiver(child);
+    const directKill = jest.spyOn(child, 'kill');
+    const execFile = mockWindowsTreeTermination(child);
+
+    await receiver.stopWhatsAppReceiver(ownedChild);
+
+    expect(execFile).toHaveBeenCalledWith(
+      'C:\\Windows\\System32\\taskkill.exe',
+      ['/PID', '1234', '/T', '/F'],
+      expect.objectContaining({ shell: false, windowsHide: true, timeout: 5000 }),
+      expect.any(Function),
+    );
+    expect(directKill).not.toHaveBeenCalled();
+  });
+
+  test('rejects an unowned child without invoking a process terminator', async () => {
+    const child = syntheticChild();
+    Object.assign(child, { pid: 2345, exitCode: null, signalCode: null });
+    const directKill = jest.spyOn(child, 'kill');
+    const execFile = jest.spyOn(childProcess, 'execFile');
+
+    await expect(receiver.stopWhatsAppReceiver(child)).rejects.toMatchObject({
+      code: 'WHATSAPP_CONNECTION_STOP_FAILED',
+    });
+
+    expect(directKill).not.toHaveBeenCalled();
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when Windows cannot terminate the owned process tree', async () => {
+    const child = syntheticChild();
+    Object.assign(child, { pid: 3456, exitCode: null, signalCode: null });
+    const ownedChild = spawnSyntheticOwnedReceiver(child);
+    const directKill = jest.spyOn(child, 'kill');
+    const execFile = mockWindowsTreeTermination(child, new Error('synthetic taskkill failure'));
+
+    await expect(receiver.stopWhatsAppReceiver(ownedChild)).rejects.toMatchObject({
+      code: 'WHATSAPP_CONNECTION_STOP_FAILED',
+    });
+    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(directKill).not.toHaveBeenCalled();
+  });
+
+  test('accepts an owned receiver that closes naturally while taskkill reports it gone', async () => {
+    const child = syntheticChild();
+    Object.assign(child, { pid: 3678, exitCode: null, signalCode: null });
+    const ownedChild = spawnSyntheticOwnedReceiver(child);
+    const execFile = jest.spyOn(childProcess, 'execFile').mockImplementation(((
+      _file,
+      _args,
+      _options,
+      callback,
+    ) => {
+      closeSyntheticChild(child);
+      callback(new Error('synthetic process already exited'), '', '');
+      return syntheticChild();
+    }) as typeof childProcess.execFile);
+
+    await expect(receiver.stopWhatsAppReceiver(ownedChild)).resolves.toBeUndefined();
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
+  test('fails closed when the Windows system directory is unavailable', async () => {
+    const child = syntheticChild();
+    Object.assign(child, { pid: 4567, exitCode: null, signalCode: null });
+    const ownedChild = spawnSyntheticOwnedReceiver(child);
+    const execFile = jest.spyOn(childProcess, 'execFile');
+    delete process.env.SystemRoot;
+
+    await expect(receiver.stopWhatsAppReceiver(ownedChild)).rejects.toMatchObject({
+      code: 'WHATSAPP_CONNECTION_STOP_FAILED',
+    });
+    expect(execFile).not.toHaveBeenCalled();
+  });
+});
+
 async function settle() {
   for (let i = 0; i < 1000; i++) await new Promise<void>((resolve) => setImmediate(resolve));
 }
@@ -1635,6 +1765,40 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(JSON.stringify(result.body)).not.toContain(directory);
     expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
   });
+  test('HTTP maps invalid user-supplied connection input to 400', async () => {
+    const create = jest.spyOn(connections, 'create');
+    const result = await request(app)
+      .post('/whatsapp/connections')
+      .set('x-test-user', owner.riverUserId)
+      .set('origin', origin)
+      .send({ label: '', timeZone: 'Asia/Singapore' })
+      .expect(400);
+
+    expect(result.body).toMatchObject({
+      success: false,
+      error_code: 'WHATSAPP_CONNECTION_INPUT_INVALID',
+      write_allowed: false,
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+  test.each(['WHATSAPP_CONNECTION_CONFIG_INVALID', 'WHATSAPP_CONNECTION_STORE_INVALID'])(
+    'HTTP keeps server-side %s in the service-failure class',
+    async (code) => {
+      jest.spyOn(connections, 'state').mockRejectedValue(new FoundationError(code));
+
+      const result = await request(app)
+        .get(`/whatsapp/accounts/${binding.accountId}/connection`)
+        .set('x-test-user', owner.riverUserId)
+        .expect(503);
+
+      expect(result.body).toMatchObject({
+        success: false,
+        error_code: code,
+        write_allowed: false,
+      });
+      expect(report).toHaveBeenCalledWith(code);
+    },
+  );
   test('invalid create rejects before accessing the database', async () => {
     const isolated = new WhatsAppConnectionRegistry(pool, directory, receiverPool);
     await expect(

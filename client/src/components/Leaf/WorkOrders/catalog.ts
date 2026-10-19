@@ -1,4 +1,8 @@
-import type { WorkOrderInput, WorkOrderRecord } from 'librechat-data-provider';
+import type {
+  WorkOrderCreateRequest,
+  WorkOrderRecord,
+  WorkOrderUpdateRequest,
+} from 'librechat-data-provider';
 
 export interface WorkOrderFilters {
   query: string;
@@ -76,13 +80,29 @@ export function initialWorkOrderValues(order?: WorkOrderRecord): WorkOrderFormVa
 export function buildWorkOrderInput(
   values: WorkOrderFormValues,
   changed: Set<keyof WorkOrderFormValues>,
+  creating: true,
+): WorkOrderCreateRequest;
+export function buildWorkOrderInput(
+  values: WorkOrderFormValues,
+  changed: Set<keyof WorkOrderFormValues>,
+  creating: false,
+): WorkOrderUpdateRequest;
+export function buildWorkOrderInput(
+  values: WorkOrderFormValues,
+  changed: Set<keyof WorkOrderFormValues>,
   creating: boolean,
-): WorkOrderInput {
+): WorkOrderCreateRequest | WorkOrderUpdateRequest;
+export function buildWorkOrderInput(
+  values: WorkOrderFormValues,
+  changed: Set<keyof WorkOrderFormValues>,
+  creating: boolean,
+): WorkOrderCreateRequest | WorkOrderUpdateRequest {
   if (!values.title.trim()) throw new Error('WORK_ORDER_TITLE_REQUIRED');
   if (!creating && (changed.has('id_category') || changed.has('sub_id_category'))) {
     throw new Error('WORK_ORDER_CATEGORY_READ_ONLY');
   }
-  const payload: WorkOrderInput = {};
+  const payload: WorkOrderUpdateRequest = {};
+  const createFields: Pick<WorkOrderCreateRequest, 'id_category' | 'sub_id_category'> = {};
   if (creating || changed.has('title')) payload.title = values.title.trim();
   if (changed.has('status') && values.status) payload.status = values.status;
   if (changed.has('priority') && values.priority) payload.priority = values.priority;
@@ -94,15 +114,15 @@ export function buildWorkOrderInput(
       if (!/^[1-9]\d*$/.test(values[field]) || !Number.isSafeInteger(id)) {
         throw new Error('WORK_ORDER_CATEGORY_INVALID');
       }
-      payload[field] = id;
+      createFields[field] = id;
     }
-    if (payload.sub_id_category !== undefined && payload.id_category === undefined) {
+    if (createFields.sub_id_category !== undefined && createFields.id_category === undefined) {
       throw new Error('WORK_ORDER_CATEGORY_PARENT_REQUIRED');
     }
   }
   for (const key of ['date', 'due_date'] as const) {
     if (!changed.has(key)) continue;
-    if (values[key] && !/^\d{4}-\d{2}-\d{2}$/.test(values[key])) {
+    if (values[key] && !isCalendarDate(values[key])) {
       throw new Error('WORK_ORDER_DATE_INVALID');
     }
     payload[key] = values[key] || null;
@@ -111,5 +131,20 @@ export function buildWorkOrderInput(
     throw new Error('WORK_ORDER_DATE_INVALID');
   }
   if (!creating && Object.keys(payload).length === 0) throw new Error('WORK_ORDER_NO_CHANGES');
+  if (creating) return { ...payload, ...createFields, title: values.title.trim() };
   return payload;
+}
+
+function isCalendarDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= daysInMonth[month - 1];
 }

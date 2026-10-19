@@ -11,12 +11,18 @@ it('preserves sender rejection when aborting the network reader rejects', async 
   const onReady = jest.fn();
   const onTurn = jest.fn();
   const onError = jest.fn();
-  const bridge = new VoiceTextBridge(room, 'session', 'context', {
-    onReady,
-    onTurn,
-    onCancel: jest.fn(),
-    onError,
-  });
+  const bridge = new VoiceTextBridge(
+    room,
+    'session',
+    'context',
+    {
+      onReady,
+      onTurn,
+      onCancel: jest.fn(),
+      onError,
+    },
+    30000,
+  );
   const aborted = new DOMException('The operation was aborted', 'AbortError');
   const readAll = jest.fn().mockRejectedValue(aborted);
   handler({ readAll } as unknown as TextStreamReader, { identity: 'unverified-peer' });

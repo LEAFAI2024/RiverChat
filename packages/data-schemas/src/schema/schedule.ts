@@ -1,5 +1,20 @@
 import { Schema } from 'mongoose';
+import { SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
+import { scheduledMCPEnrollmentSchema } from 'librechat-data-provider';
+import { scheduledMCPFailureReasonSchema } from 'librechat-data-provider';
 import type { IScheduleDocument } from '~/types/schedule';
+
+/** `cadence` is a nested path rather than a subdocument, so a validator on
+ *  `cadence.hour` is called with the DOCUMENT as `this`, not the cadence object.
+ *  Reading `this.frequency` there is always undefined, which made every cadence
+ *  look like a structured one and rejected every cron write. */
+interface CadenceValidatorDocument {
+  cadence?: { frequency?: string };
+}
+
+function isStructuredCadence(this: CadenceValidatorDocument): boolean {
+  return this.cadence?.frequency !== 'cron';
+}
 
 const scheduleSchema: Schema<IScheduleDocument> = new Schema(
   {
@@ -35,11 +50,12 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     cadence: {
       frequency: {
         type: String,
-        enum: ['hourly', 'daily', 'weekdays', 'weekly', 'monthly'],
+        enum: ['hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'cron'],
         required: true,
       },
-      hour: { type: Number, min: 0, max: 23, required: true },
-      minute: { type: Number, min: 0, max: 59, required: true },
+      /** Structured cadences need explicit clock fields; cron carries them in expression. */
+      hour: { type: Number, min: 0, max: 23, required: isStructuredCadence },
+      minute: { type: Number, min: 0, max: 59, required: isStructuredCadence },
       dayOfMonth: {
         type: Number,
         min: 1,
@@ -50,6 +66,18 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         },
       },
       daysOfWeek: { type: [Number], default: undefined },
+      /** The mirror of the rule above: a cron row IS its expression, so persisting
+       *  one without it arms a schedule the engine cannot compile a next run from. */
+      expression: {
+        type: String,
+        default: undefined,
+        /** Mirrors the zod gate, so a methods-layer writer bypassing the handlers
+         *  cannot persist an expression the engine then refuses to compile. */
+        maxlength: SCHEDULE_CRON_MAX_LENGTH,
+        required: function (this: CadenceValidatorDocument) {
+          return !isStructuredCadence.call(this);
+        },
+      },
     },
     timezone: {
       type: String,
@@ -61,6 +89,9 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
       default: 'new',
       required: true,
     },
+    chatProjectId: {
+      type: String,
+    },
     file_ids: {
       type: [String],
       default: undefined,
@@ -68,6 +99,12 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     tools: {
       type: [String],
       default: undefined,
+    },
+    mcpConsent: {
+      type: Schema.Types.Mixed,
+      default: undefined,
+      validate: (value: import('librechat-data-provider').ScheduledMCPEnrollment) =>
+        scheduledMCPEnrollmentSchema.safeParse(value).success,
     },
     cron: {
       type: String,
@@ -80,11 +117,16 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     disabledReason: {
       type: String,
       enum: [
+        'mcp_reauth_required',
+        'mcp_configuration_missing',
+        'mcp_permission_denied',
         'too_many_failures',
         'agent_deleted',
         'invalid_schedule',
         'permission_revoked',
         'insufficient_balance',
+        'project_deleted',
+        'project_required',
       ],
     },
     nextRunAt: {
@@ -186,6 +228,34 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         conversationId: { type: String },
         status: { type: String, required: true },
         error: { type: String },
+        mcp: {
+          type: [
+            {
+              _id: false,
+              server: { type: String, required: true },
+              agentId: { type: String },
+              detail: { type: String, enum: ['unattended_auth_required'] },
+              reason: { type: String, enum: scheduledMCPFailureReasonSchema.options },
+              recovery: {
+                type: String,
+                enum: ['authorize', 'configure', 'restore_permission', 'retry_later'],
+              },
+              automaticReplay: { type: Boolean, enum: [false] },
+              status: {
+                type: String,
+                required: true,
+                enum: [
+                  'ready',
+                  'mcp_reauth_required',
+                  'mcp_configuration_missing',
+                  'mcp_permission_denied',
+                  'mcp_unavailable',
+                ],
+              },
+            },
+          ],
+          default: undefined,
+        },
         firedAt: { type: Date, required: true },
         scheduledFor: { type: Date },
       },

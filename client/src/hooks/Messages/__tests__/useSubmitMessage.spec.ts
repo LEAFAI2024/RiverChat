@@ -1,7 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
+import type { TReasoningOverride } from 'librechat-data-provider';
 import { useChatContext, useChatFormContext, useAddedChatContext } from '~/Providers';
 import { useGetLatestMessage } from '~/hooks/Messages/useLatestMessage';
+import { useWorkSelection } from '~/components/Chat/Selection/context';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useSubmitMessage from '../useSubmitMessage';
 
@@ -30,6 +32,10 @@ jest.mock('~/hooks/Messages/useLatestMessage', () => ({
   useGetLatestMessage: jest.fn(),
 }));
 
+jest.mock('~/components/Chat/Selection/context', () => ({
+  useWorkSelection: jest.fn(),
+}));
+
 jest.mock('~/store', () => ({
   __esModule: true,
   default: {
@@ -45,6 +51,7 @@ const mockUseChatFormContext = useChatFormContext as jest.Mock;
 const mockUseAddedChatContext = useAddedChatContext as jest.Mock;
 const mockUseAuthContext = useAuthContext as jest.Mock;
 const mockUseGetLatestMessage = useGetLatestMessage as jest.Mock;
+const mockUseWorkSelection = useWorkSelection as jest.Mock;
 
 describe('useSubmitMessage', () => {
   const ask = jest.fn();
@@ -60,6 +67,7 @@ describe('useSubmitMessage', () => {
     mockUseAddedChatContext.mockReturnValue({ conversation: null });
     mockUseChatFormContext.mockReturnValue({ reset, getValues: jest.fn(() => '') });
     mockUseGetLatestMessage.mockReturnValue(() => ({ messageId: 'assistant-message' }));
+    mockUseWorkSelection.mockReturnValue(null);
     getMessages.mockReturnValue([{ messageId: 'assistant-message' }]);
     mockUseChatContext.mockReturnValue({
       ask,
@@ -81,6 +89,21 @@ describe('useSubmitMessage', () => {
 
     expect(submitted).toBe(false);
     expect(reset).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('preserves a refused automatic prompt (accepted=%s)', (accepted) => {
+    mockUseRecoilValue.mockReturnValue(true);
+    ask.mockReturnValue(accepted);
+    const { result } = renderHook(() => useSubmitMessage());
+    act(() => result.current.submitPrompt('selected prompt'));
+    expect(ask).toHaveBeenCalledWith({ text: 'selected prompt' }, expect.any(Object));
+    if (accepted) {
+      expect(mockSetActivePrompt).not.toHaveBeenCalled();
+      expect(reset).toHaveBeenCalled();
+    } else {
+      expect(mockSetActivePrompt).toHaveBeenCalledWith('selected prompt');
+      expect(reset).not.toHaveBeenCalled();
+    }
   });
 
   it('reads the tail at call time and appends it to root when missing', () => {
@@ -152,6 +175,46 @@ describe('useSubmitMessage', () => {
     );
   });
 
+  it('refuses to send when an explicit selected source is missing', () => {
+    mockUseWorkSelection.mockReturnValue({
+      getSubmittedSelection: jest.fn(() => undefined),
+      copySubmittedSelection: jest.fn(),
+    });
+    const { result } = renderHook(() => useSubmitMessage());
+
+    expect(
+      result.current.submitMessage({
+        text: 'reply to the selected chat',
+        overrideSelectionReferenceId: 'missing-source',
+      }),
+    ).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+    expect(setMessages).not.toHaveBeenCalled();
+    expect(reset).not.toHaveBeenCalled();
+  });
+
+  it('preserves a queued send when copying its selected source fails', () => {
+    const copySubmittedSelection = jest.fn(() => false);
+    mockUseWorkSelection.mockReturnValue({
+      getSubmittedSelection: jest.fn(() => [{ kind: 'whatsapp_chat' }]),
+      copySubmittedSelection,
+    });
+    const { result } = renderHook(() => useSubmitMessage());
+
+    expect(
+      result.current.submitMessage({
+        text: 'reply to the selected chat',
+        overrideSelectionReferenceId: 'source-selection',
+        overrideRecoverySteerId: 'recovery-steer',
+        overrideFiles: [{ file_id: 'kept-file' }],
+      }),
+    ).toBe(false);
+    expect(copySubmittedSelection).toHaveBeenCalledWith('source-selection', 'recovery-steer');
+    expect(ask).not.toHaveBeenCalled();
+    expect(setMessages).not.toHaveBeenCalled();
+    expect(reset).not.toHaveBeenCalled();
+  });
+
   it('returns the exact supplied user-message ID only when ask accepts the submission', () => {
     const { result } = renderHook(() => useSubmitMessage());
     ask.mockReturnValue(false);
@@ -167,5 +230,21 @@ describe('useSubmitMessage', () => {
       { text: 'draft', overrideUserMessageId: 'user-row-2' },
       expect.any(Object),
     );
+  });
+
+  it('forwards a queued reasoning override without resetting it on refusal', () => {
+    ask.mockReturnValue(false);
+    const { result } = renderHook(() => useSubmitMessage());
+    const override = { key: 'thinkingLevel', value: 'high' } as TReasoningOverride;
+
+    act(() => {
+      result.current.submitMessage({ text: 'queued thought', overrideReasoning: override });
+    });
+
+    expect(ask).toHaveBeenCalledWith(
+      { text: 'queued thought' },
+      expect.objectContaining({ overrideReasoning: override }),
+    );
+    expect(reset).not.toHaveBeenCalled();
   });
 });

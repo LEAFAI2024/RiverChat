@@ -14,6 +14,10 @@
   - `D:\LIN_RD\LEAF\API\AI MCP\api_mcp.md`
 - Important limitation: the live Access Right response schema and a production Login Bridge have not been verified
 
+### Source-state clarification (2026-10-18)
+
+The current workspace contains a direct LEAF credential route at `/api/auth/leaf/login`; it uses the server-side `LeafLoginBridge` and then issues the normal River native session ([router](../../packages/api/src/leaf/login/http.ts), [bridge](../../packages/api/src/leaf/login/bridge.ts), [native-session wiring](../../api/server/services/leaf.js)). This is not the recommended external OIDC facade in Option A and does not prove deployment acceptance. The external OIDC issuer/callback design remains proposed and unverified. Option B below proposes a separate host-adapter route family; it must not be confused with, or silently reuse, the existing direct LEAF login route.
+
 ---
 
 ## 1. Objective and scope
@@ -223,15 +227,15 @@ Option B is the fallback when an external OIDC Bridge is not acceptable or canno
 
 ### 4.1 Route and implementation boundary
 
-Add a dedicated LEAF route family, for example:
+If Option B is selected, add a separate host-adapter route family, for example:
 
 ```text
-/api/auth/leaf/login
-/api/auth/leaf/logout
-/api/auth/leaf/status
+/api/auth/leaf/bridge/login
+/api/auth/leaf/bridge/logout
+/api/auth/leaf/bridge/status
 ```
 
-This is a proposal only; exact routes require approval.
+These are proposed routes only; the existing direct LEAF credential route remains `/api/auth/leaf/login`. The Option B host adapter does not implement the Option A external OIDC facade.
 
 - `/api` remains thin wiring.
 - New backend logic belongs in `packages/api` TypeScript.
@@ -598,7 +602,7 @@ Implementation is blocked until the following are decided and recorded:
 
 Until these blockers are resolved:
 
-- no production login route should be added;
+- no additional production route for the Option B host adapter should be added before its blockers are resolved; the existing direct LEAF login route is not evidence that the proposed adapter is deployed;
 - no live Access Right schema should be invented;
 - no browser or MCP token exchange should be introduced;
 - no existing River authentication behavior should be changed.

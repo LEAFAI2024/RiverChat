@@ -1,10 +1,10 @@
 import { useMemo } from 'react';
-import { Link2 } from 'lucide-react';
 import { z } from 'zod';
-import { fromMarkdown } from 'mdast-util-from-markdown';
-import { gfmFromMarkdown } from 'mdast-util-gfm';
-import { gfm } from 'micromark-extension-gfm';
+import { Link2 } from 'lucide-react';
 import { Button } from '@librechat/client';
+import { gfm } from 'micromark-extension-gfm';
+import { gfmFromMarkdown } from 'mdast-util-gfm';
+import { fromMarkdown } from 'mdast-util-from-markdown';
 import type { RootContent } from 'mdast';
 import type { ReactNode } from 'react';
 
@@ -55,10 +55,13 @@ export default function Text({ text, preview = false }: { text: string; preview?
           key={link.start}
           asChild
           variant="link"
-          className="inline h-auto whitespace-pre-wrap p-0 text-sm font-normal underline"
+          size="bare"
+          className="inline whitespace-pre-wrap"
         >
           <a href={link.href} target="_blank" rel="noopener noreferrer">
-            {text.slice(link.start, link.end)}
+            <span className="text-sm font-normal underline">
+              {text.slice(link.start, link.end)}
+            </span>
           </a>
         </Button>,
       );
@@ -75,13 +78,14 @@ export default function Text({ text, preview = false }: { text: string; preview?
       <Button
         asChild
         variant="outline"
-        className="h-auto w-72 max-w-full justify-start gap-2 whitespace-normal px-3 py-2 text-left"
+        size="row"
+        className="w-72 max-w-full justify-start whitespace-normal text-left"
       >
         <a href={content.firstLink.href} target="_blank" rel="noopener noreferrer">
-          <Link2 aria-hidden="true" className="size-5 shrink-0 text-text-secondary" />
+          <Link2 aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
           <span className="min-w-0">
             <span className="block truncate text-sm font-medium">{url.hostname}</span>
-            <span className="line-clamp-2 break-all text-xs font-normal text-text-secondary">
+            <span className="text-text-secondary line-clamp-2 break-all text-xs font-normal">
               {url.pathname}
             </span>
           </span>

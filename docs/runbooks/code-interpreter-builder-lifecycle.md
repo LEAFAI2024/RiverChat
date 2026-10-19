@@ -4,7 +4,7 @@ This manual package builder is separate from the formal native LibreChat runtime
 
 Run `infrastructure/code-interpreter/build-packages.sh` only in its intended checkout and after the runtime owner has approved the package build. Host Python 3.9+ is now required; `BUILDER_PYTHON` may explicitly name that interpreter. Missing Python, unsupported host identity, or missing Docker fails before creating a container. No interpreter/WSL/Docker Desktop is installed or started automatically. Lifecycle code paths exist for Windows/Linux/WSL/macOS host process identity and locking, but the full Docker lifecycle has not been validated on every host; treat non-Windows hosts as unverified until their own isolated runtime acceptance passes. Linux arm64/amd64 package installation functions remain unchanged.
 
-The local builder uses its existing `data/pkgs` bind directory and preserves its contents. `FORCE_REBUILD=1` is rejected by this script: package retirement requires a separate scoped inventory, verified backup and authorization. This restriction does not change the separate `docker/package-init.sh` path, where `FORCE_REBUILD=true` still removes `/pkgs/*`.
+The local builder uses its existing `data/pkgs` bind directory and preserves its contents. `FORCE_REBUILD=1` is rejected by this script: package retirement requires a separate scoped inventory, verified backup and authorization. This restriction does not change the separate [`infrastructure/code-interpreter/docker/package-init.sh`](../../infrastructure/code-interpreter/docker/package-init.sh) path, where `FORCE_REBUILD=true` removes `/pkgs/*`.
 
 ## Creation and execution
 

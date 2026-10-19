@@ -8,9 +8,9 @@ import type {
   WhatsAppPreferredChat,
 } from 'librechat-data-provider';
 import type { PoolClient } from 'pg';
+import type { PostgresClient, PostgresPool } from './postgres';
 import type { WhatsAppSourceBatch } from '../whatsapp/types';
 import { validateWhatsAppSourceBatch } from '../whatsapp/store';
-import type { PostgresClient, PostgresPool } from './postgres';
 import { PostgresTransactionRollbackError } from './postgres';
 import { WhatsAppCompanyLineError } from './types';
 
@@ -529,9 +529,14 @@ export class WhatsAppCompanyLineDataStore {
       await client.query(
         `INSERT INTO leaf_whatsapp_company.contacts AS stored
           (tenant_id,line_id,identity_generation,chat_id,contact_id,observed_name,
-            first_seen_at,last_seen_at,last_source_message_id)
+            observed_name_at,observed_name_message_id,first_seen_at,last_seen_at,
+            last_source_message_id)
          SELECT $1,$2,$3,m.chat_id,m.contact_id,
            (array_agg(m.observed_name ORDER BY m.source_timestamp DESC,m.message_id DESC)
+             FILTER (WHERE m.observed_name IS NOT NULL))[1],
+           (array_agg(m.source_timestamp ORDER BY m.source_timestamp DESC,m.message_id DESC)
+             FILTER (WHERE m.observed_name IS NOT NULL))[1],
+           (array_agg(m.message_id ORDER BY m.source_timestamp DESC,m.message_id DESC)
              FILTER (WHERE m.observed_name IS NOT NULL))[1],
            MIN(m.source_timestamp),MAX(m.source_timestamp),(array_agg(m.message_id
              ORDER BY m.source_timestamp DESC,m.message_id DESC))[1]
@@ -548,13 +553,59 @@ export class WhatsAppCompanyLineDataStore {
          WHERE m.contact_id IS NOT NULL
          GROUP BY m.chat_id,m.contact_id
          ON CONFLICT (tenant_id,line_id,identity_generation,chat_id,contact_id)
-         DO UPDATE SET observed_name=COALESCE(EXCLUDED.observed_name,stored.observed_name),
+         DO UPDATE SET observed_name=CASE
+             WHEN EXCLUDED.observed_name IS NOT NULL AND
+               (stored.observed_name IS NULL OR
+                 (stored.observed_name_at IS NOT NULL AND
+                   stored.observed_name_message_id IS NOT NULL AND
+                   (EXCLUDED.observed_name_at,EXCLUDED.observed_name_message_id) >=
+                     (stored.observed_name_at,stored.observed_name_message_id)))
+             THEN EXCLUDED.observed_name ELSE stored.observed_name END,
+           observed_name_at=CASE WHEN EXCLUDED.observed_name IS NOT NULL AND
+             (stored.observed_name IS NULL OR
+               (stored.observed_name_at IS NOT NULL AND
+                 stored.observed_name_message_id IS NOT NULL AND
+                 (EXCLUDED.observed_name_at,EXCLUDED.observed_name_message_id) >=
+                   (stored.observed_name_at,stored.observed_name_message_id)))
+             THEN EXCLUDED.observed_name_at ELSE stored.observed_name_at END,
+           observed_name_message_id=CASE WHEN EXCLUDED.observed_name IS NOT NULL AND
+             (stored.observed_name IS NULL OR
+               (stored.observed_name_at IS NOT NULL AND
+                 stored.observed_name_message_id IS NOT NULL AND
+                 (EXCLUDED.observed_name_at,EXCLUDED.observed_name_message_id) >=
+                   (stored.observed_name_at,stored.observed_name_message_id)))
+             THEN EXCLUDED.observed_name_message_id ELSE stored.observed_name_message_id END,
            first_seen_at=LEAST(stored.first_seen_at,EXCLUDED.first_seen_at),
            last_seen_at=GREATEST(stored.last_seen_at,EXCLUDED.last_seen_at),
-           last_source_message_id=CASE WHEN EXCLUDED.last_seen_at >= stored.last_seen_at
+           last_source_message_id=CASE WHEN
+             (EXCLUDED.last_seen_at,EXCLUDED.last_source_message_id) >=
+               (stored.last_seen_at,stored.last_source_message_id)
              THEN EXCLUDED.last_source_message_id ELSE stored.last_source_message_id END`,
         [...values, JSON.stringify(source.messages)],
       );
+
+      if (source.removals.length > 0) {
+        await client.query(
+          `DELETE FROM leaf_whatsapp_company.contacts AS contact
+           USING (
+             SELECT DISTINCT removal."chatId" AS chat_id
+             FROM jsonb_to_recordset($4::jsonb) AS removal("chatId" text,"messageId" text)
+           ) affected
+           WHERE contact.tenant_id=$1 AND contact.line_id=$2
+             AND contact.identity_generation=$3 AND contact.chat_id=affected.chat_id
+             AND NOT EXISTS (
+               SELECT 1 FROM leaf_whatsapp_company.messages active
+               WHERE active.tenant_id=contact.tenant_id AND active.line_id=contact.line_id
+                 AND active.identity_generation=contact.identity_generation
+                 AND active.chat_id=contact.chat_id AND NOT active.removed
+                 AND active.payload IS NOT NULL
+                 AND CASE WHEN (active.payload->>'chatId') ~ '^[0-9]+(-[0-9]+)?@g[.]us$'
+                   THEN NULLIF(active.payload->>'senderId','')
+                   ELSE active.payload->>'chatId' END = contact.contact_id
+             )`,
+          [...values, JSON.stringify(source.removals)],
+        );
+      }
 
       await client.query(
         `UPDATE leaf_whatsapp_company.source_state SET

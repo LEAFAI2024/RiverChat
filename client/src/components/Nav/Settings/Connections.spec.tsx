@@ -1,18 +1,18 @@
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ComponentProps, ReactNode } from 'react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import type { WhatsAppAccount, TUser } from 'librechat-data-provider';
+import type { ComponentProps, ReactNode } from 'react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import ParticipationSettings from '~/components/Leaf/WhatsApp/Settings';
-import { AuthContext } from '~/hooks/AuthContext';
 import translation from '~/locales/en/translation.json';
-import Connections from './Connections';
+import { AuthContext } from '~/hooks/AuthContext';
 import LeafAccessStatus from './LeafAccessStatus';
+import Connections from './Connections';
 
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
 jest.mock('@librechat/client', () => ({
@@ -47,7 +47,9 @@ const auth: NonNullable<ComponentProps<typeof AuthContext.Provider>['value']> = 
   user,
   token: undefined,
   isAuthenticated: true,
+  isAuthReady: true,
   isLoginPending: false,
+  completeAuthentication: jest.fn(),
   recoveryFailed: false,
   retryRecovery: jest.fn(),
   roleLoadFailed: false,
@@ -190,13 +192,15 @@ test('shows actual loading then unlinked state without creating or pairing an ac
 test('shows source failure and retries, and invalid account responses never become unlinked success', async () => {
   const get = accountsGet().mockRejectedValueOnce(new Error('WHATSAPP_DATABASE_UNAVAILABLE'));
   mount();
-  expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_DATABASE_UNAVAILABLE');
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('WHATSAPP_DATABASE_UNAVAILABLE')).not.toBeInTheDocument();
   expect(screen.queryByText('No personal account is linked.')).not.toBeInTheDocument();
   get.mockResolvedValueOnce({
     data: { accounts: [account], capabilities: { ...capabilities, autoReply: true } },
   });
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_ACCOUNTS_INVALID');
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('WHATSAPP_ACCOUNTS_INVALID')).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   get.mockResolvedValueOnce({ data: { accounts: [account], capabilities } });
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -281,7 +285,8 @@ test('account switch drops unsaved mode and scopes save to the new account revis
   await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
   await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
   await userEvent.click(screen.getByRole('button', { name: 'Save preference' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('SECOND_ACCOUNT_SAVE_FAILED');
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('SECOND_ACCOUNT_SAVE_FAILED')).not.toBeInTheDocument();
   expect(patch).toHaveBeenCalledWith(
     '/api/auth/leaf/whatsapp/accounts/second/settings',
     JSON.stringify({ settings: { ...second.settings, mode: 'draft' }, expectedRevision: 12 }),

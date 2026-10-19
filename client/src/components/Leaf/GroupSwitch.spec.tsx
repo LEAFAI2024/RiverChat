@@ -1,14 +1,16 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import type { ReactNode, ComponentProps } from 'react';
+import { PermissionTypes } from 'librechat-data-provider';
 import type { LeafContext } from 'librechat-data-provider';
-import GroupSwitchComponent from './GroupSwitch';
+import type { ReactNode, ComponentProps } from 'react';
 import { RefreshFailure } from '~/data-provider/Leaf/lifecycle';
+import GroupSwitchComponent from './GroupSwitch';
 
 const mockNavigate = jest.fn();
 const mockSelect = jest.fn();
 const mockRefresh = jest.fn();
 const mockAuth = jest.fn();
+const mockCanReadTasks = jest.fn((_permission: PermissionTypes, _leafOnly: boolean) => true);
 const mockContext = jest.fn();
 const mockMutation = jest.fn();
 const mockRefreshHook = jest.fn();
@@ -23,6 +25,10 @@ jest.mock('react-router-dom', () => ({
   useParams: () => mockParams(),
 }));
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => mockAuth() }));
+jest.mock('~/components/Leaf/FeatureAccess', () => ({
+  useFeatureAccess: (permission: PermissionTypes, leafOnly: boolean) =>
+    mockCanReadTasks(permission, leafOnly),
+}));
 jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => mockLocalize }));
 jest.mock('~/data-provider/Leaf', () => ({
   useLeafLifecycle: () => ({ context: mockContext(), refresh: mockRefreshHook() }),
@@ -32,15 +38,77 @@ jest.mock('~/data-provider/Leaf', () => ({
 jest.mock('./Drafts', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/data-provider/Leaf/composer-provider', () => ({ LeafComposerStatus: () => null }));
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => <button aria-label="Sidebar" />);
+jest.mock('@ariakit/react', () => {
+  const React: typeof import('react') = jest.requireActual('react');
+  return {
+    MenuButton: ({
+      children,
+      render,
+      onKeyDown,
+      ...props
+    }: {
+      children?: React.ReactNode;
+      render: React.ReactElement;
+      onKeyDown?: React.KeyboardEventHandler<HTMLButtonElement>;
+      [key: string]: unknown;
+    }) =>
+      React.cloneElement(render, {
+        ...props,
+        children,
+        onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+          onKeyDown?.(event);
+          if (!event.defaultPrevented && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault();
+            event.currentTarget.click();
+          }
+        },
+      } as ComponentProps<'button'>),
+  };
+});
 jest.mock('@librechat/client', () => {
   const React: typeof import('react') = jest.requireActual('react');
-  const menu = jest.requireActual('@radix-ui/react-dropdown-menu');
   const dialog = jest.requireActual('@radix-ui/react-dialog');
   return {
-    DropdownMenu: menu.Root,
-    DropdownMenuTrigger: menu.Trigger,
-    DropdownMenuContent: menu.Content,
-    DropdownMenuItem: menu.Item,
+    DropdownPopup: ({
+      trigger,
+      items,
+      isOpen,
+      setIsOpen,
+    }: {
+      trigger: React.ReactElement;
+      items: Array<{
+        id: string;
+        label?: string;
+        show?: boolean;
+        disabled?: boolean;
+        onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+      }>;
+      isOpen: boolean;
+      setIsOpen: (open: boolean) => void;
+    }) => (
+      <>
+        {React.cloneElement(trigger, { onClick: () => setIsOpen(!isOpen) })}
+        {isOpen && (
+          <div role="menu">
+            {items
+              .filter((item) => item.show !== false)
+              .map((item) => (
+                <button
+                  key={item.id}
+                  role="menuitem"
+                  disabled={item.disabled}
+                  onClick={(event) => {
+                    item.onClick?.(event);
+                    setIsOpen(false);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+          </div>
+        )}
+      </>
+    ),
     Dialog: dialog.Root,
     DialogContent: dialog.Content,
     DialogTitle: dialog.Title,
@@ -128,6 +196,7 @@ function context(): Omit<LeafContext, 'cacheKey'> {
 }
 describe('GroupSwitch shell', () => {
   beforeEach(() => {
+    mockCanReadTasks.mockReturnValue(true);
     mockParams.mockReturnValue({ conversationId: 'new' });
     mockBoundRoom.mockReturnValue({ data: null, error: null });
     mockAuth.mockReturnValue({ user: { id: 'A', provider: 'leaf' } });
@@ -146,6 +215,14 @@ describe('GroupSwitch shell', () => {
   });
   test('new chat has no Related work control before it is saved', () => {
     render(<GroupSwitch />);
+    expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
+  });
+  test('does not offer Related work without Task read access', () => {
+    mockParams.mockReturnValue({ conversationId: 'existing' });
+    mockCanReadTasks.mockReturnValue(false);
+    mockCanReadTasks.mockClear();
+    render(<GroupSwitch />);
+    expect(mockCanReadTasks).toHaveBeenCalledWith(PermissionTypes.LEAF_TASKS, true);
     expect(screen.queryByRole('button', { name: 'com_ui_leaf_related_title' })).toBeNull();
   });
   test('lists groups in natural English order and preserves availability and selected IDs', async () => {

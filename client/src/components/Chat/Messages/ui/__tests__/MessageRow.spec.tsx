@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
-import MessageRow from '../MessageRow';
 import { hoverButtonClasses } from '../../styles';
+import MessageRow from '../MessageRow';
 
 jest.mock('../MessageTimestamp', () => ({
   __esModule: true,
@@ -9,6 +9,13 @@ jest.mock('../MessageTimestamp', () => ({
   ),
 }));
 
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, options?: Record<string, string>) =>
+    key === 'com_ui_message_model' ? `Model: ${options?.[0] ?? ''}` : key,
+}));
+
+jest.mock('~/utils', () => ({ cn: jest.requireActual('~/utils/cn').default }));
+
 const MESSAGE_BODY = 'Message body';
 
 const renderRow = ({
@@ -16,11 +23,17 @@ const renderRow = ({
   hasParallelContent = false,
   fullWidth = false,
   isEditing = false,
+  systemLabel,
+  showAuthor,
+  outlined,
 }: {
   isCreatedByUser: boolean;
   hasParallelContent?: boolean;
   fullWidth?: boolean;
   isEditing?: boolean;
+  systemLabel?: string;
+  showAuthor?: boolean;
+  outlined?: boolean;
 }) =>
   render(
     <MessageRow
@@ -28,17 +41,16 @@ const renderRow = ({
       label={isCreatedByUser ? 'You' : 'Assistant'}
       hoverLabel={isCreatedByUser ? undefined : 'gpt-5.6'}
       icon={<span data-testid="message-icon" />}
-      footer={
-        <button data-testid="message-actions" className={hoverButtonClasses()}>
-          Copy
-        </button>
-      }
+      footer={<button data-testid="message-actions" className={hoverButtonClasses()}></button>}
       ariaLabel={isCreatedByUser ? 'User message' : 'Assistant message'}
       headerPrefix="Message from "
       isCreatedByUser={isCreatedByUser}
       hasParallelContent={hasParallelContent}
       fullWidth={fullWidth}
       isEditing={isEditing}
+      systemLabel={systemLabel}
+      showAuthor={showAuthor}
+      outlined={outlined}
     >
       <p>{MESSAGE_BODY}</p>
     </MessageRow>,
@@ -59,6 +71,68 @@ describe('MessageRow', () => {
       '[.message-actions-popover_&]:!opacity-100',
     );
   });
+  it('renders a system row in the transcript under a visible heading', () => {
+    renderRow({ isCreatedByUser: true, systemLabel: 'System' });
+
+    const row = screen.getByLabelText('User message');
+    const messageSurface = screen.getByText(MESSAGE_BODY).parentElement;
+    const heading = screen.getByRole('heading', { name: 'System' });
+
+    expect(row).toHaveClass('items-start');
+    expect(row.querySelector('[data-system-turn]')).not.toHaveClass('items-end');
+    expect(messageSurface).toHaveClass('w-full');
+    expect(messageSurface).not.toHaveClass('bg-surface-user-message');
+    expect(heading).not.toHaveClass('sr-only');
+    expect(screen.queryByText('You')).not.toBeInTheDocument();
+    const disclosure = screen.getByRole('button', { name: 'Message actions' });
+    fireEvent.click(disclosure);
+    expect(screen.getByTestId('message-actions')).toBeInTheDocument();
+  });
+
+  it('excludes System output from the assistant code shortcut selector', () => {
+    renderRow({ isCreatedByUser: true, systemLabel: 'System' });
+    expect(screen.getByLabelText('User message').querySelector('.agent-turn')).toBeNull();
+  });
+
+  it('keeps System events on the transcript side', () => {
+    renderRow({ isCreatedByUser: true, systemLabel: 'System' });
+    expect(screen.getByLabelText('User message')).not.toHaveClass('justify-end');
+  });
+
+  it('does not wrap System content in a user bubble', () => {
+    renderRow({ isCreatedByUser: true, systemLabel: 'System' });
+    expect(screen.getByTestId('message-body')).not.toHaveClass('border');
+  });
+
+  it('names another author of a user-side turn with the agent header, mirrored', () => {
+    renderRow({ isCreatedByUser: true, showAuthor: true });
+
+    const row = screen.getByLabelText('User message');
+    const heading = screen.getByRole('heading', { name: 'Message from You' });
+    const messageSurface = screen.getByText(MESSAGE_BODY).parentElement;
+
+    /** The user's position and filled bubble, under the same visible
+     *  avatar-and-name line an agent turn carries — closed toward the bubble. */
+    expect(row).toHaveClass('justify-end');
+    expect(heading).not.toHaveClass('sr-only');
+    expect(heading).toHaveClass('justify-end', 'text-sm', 'font-semibold');
+    expect(heading).toContainElement(screen.getByTestId('message-icon'));
+    expect(screen.getByTestId('message-icon').parentElement).toHaveClass('size-6');
+    expect(heading.lastElementChild).toHaveTextContent('You');
+    expect(messageSurface).toHaveClass('bg-surface-user-message');
+    expect(messageSurface).not.toHaveClass('border');
+  });
+
+  it('outlines a delivered user-side turn without a system heading', () => {
+    renderRow({ isCreatedByUser: true, showAuthor: true, outlined: true });
+
+    const messageSurface = screen.getByText(MESSAGE_BODY).parentElement;
+
+    expect(messageSurface).toHaveClass('border', 'border-border-medium');
+    expect(messageSurface).not.toHaveClass('bg-surface-user-message');
+    expect(screen.getByRole('heading', { name: 'Message from You' })).toBeVisible();
+  });
+
   it('renders user content as a right-aligned semantic surface without a visible avatar', () => {
     renderRow({ isCreatedByUser: true });
 
@@ -69,7 +143,7 @@ describe('MessageRow', () => {
     expect(row).toHaveAttribute('role', 'group');
     expect(row).toHaveClass('justify-end');
     expect(userTurn).toHaveClass('items-end');
-    expect(messageSurface).toHaveClass('bg-surface-tertiary', 'rounded-theme-surface');
+    expect(messageSurface).toHaveClass('bg-surface-user-message', 'rounded-theme-surface');
     expect(screen.queryByTestId('message-icon')).not.toBeInTheDocument();
     expect(screen.getByRole('heading', { hidden: true })).toHaveClass('sr-only');
   });
@@ -154,7 +228,7 @@ describe('MessageRow', () => {
 
     expect(row.querySelector('.user-turn')).toHaveClass('w-full');
     expect(messageSurface).toHaveClass('w-full');
-    expect(messageSurface).not.toHaveClass('bg-surface-tertiary');
+    expect(messageSurface).not.toHaveClass('bg-surface-user-message');
   });
 
   it('expands an edited assistant message to full width', () => {

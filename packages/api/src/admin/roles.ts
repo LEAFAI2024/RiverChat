@@ -12,14 +12,16 @@ import type {
   IConfig,
   AdminMember,
   ISystemGrant,
-  RecordAuditEntryInput,
-  RecordAuditEntryOptions,
+  AuditSeverity,
 } from '@librechat/data-schemas';
 import type { ClientSession, FilterQuery, Types } from 'mongoose';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
-import { parsePagination } from './pagination';
+import type { RecordAuditEntry } from './audit';
+import { createAdminAuditEmitter, diffRolePermissions } from './audit';
 import { buildAuditContext } from './context';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { parsePagination } from './pagination';
 
 const systemRoleValues = new Set<string>(Object.values(SystemRoles));
 const leafPermissionTypes = new Set<string>(leafFeaturePermissionTypes);
@@ -108,8 +110,30 @@ function getErrorCode(error: unknown): string | undefined {
   return typeof error.code === 'string' ? error.code : undefined;
 }
 
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Role operation could not be completed safely';
+function getSafeErrorMessage(error: unknown): string {
+  const code = getErrorCode(error);
+  if (code === 'ROLE_DELETION_TRANSACTION_ABORTED') {
+    return 'Role deletion transaction was aborted';
+  }
+  if (code === 'ROLE_RENAME_STATE_UNCERTAIN') {
+    return 'Role rename state could not be confirmed; verify it before retrying';
+  }
+  if (code === 'AUTH_USER_DOC_CACHE_INVALIDATION_FAILED' || code?.startsWith('ROLE_CACHE_')) {
+    return 'Role access cache state could not be confirmed';
+  }
+  if (code?.startsWith('ROLE_SAFETY_')) {
+    return 'Role change could not be completed safely';
+  }
+  return 'Role operation could not be completed safely';
+}
+
+function createRoleAccessCacheInvalidationError(cause: unknown): Error & { code: string } {
+  return Object.assign(
+    new Error('Role deletion committed, but prompt group access cache invalidation failed.', {
+      cause,
+    }),
+    { code: 'ROLE_CACHE_INVALIDATION_FAILED' },
+  );
 }
 
 function isRoleCoordinationFailure(error: unknown): boolean {
@@ -132,6 +156,14 @@ interface RoleMemberParams extends RoleNameParams {
 
 export type RoleListItem = { _id: Types.ObjectId | string; name: string; description?: string };
 
+type AdminRoleDeletionOptions = {
+  id?: Types.ObjectId | string;
+  prepare?: () => Promise<void>;
+  cascade?: (session: ClientSession) => Promise<void>;
+};
+
+type AdminRoleDeletionArgument = Types.ObjectId | string | AdminRoleDeletionOptions;
+
 export interface AdminRolesDeps {
   listRoles: (options?: { limit?: number; offset?: number }) => Promise<RoleListItem[]>;
   countRoles: () => Promise<number>;
@@ -150,11 +182,8 @@ export interface AdminRolesDeps {
   ) => Promise<void>;
   deleteRoleByName: (
     name: string,
-    expectedRoleId?: Types.ObjectId | string,
-    options?: {
-      prepare?: () => Promise<void>;
-      cascade?: (session: ClientSession) => Promise<void>;
-    },
+    expectedRoleIdOrOptions?: AdminRoleDeletionArgument,
+    options?: Omit<AdminRoleDeletionOptions, 'id'>,
   ) => Promise<IRole | null>;
   findUser: (
     criteria: FilterQuery<IUser>,
@@ -165,6 +194,7 @@ export interface AdminRolesDeps {
     newRole: string,
     options?: { expectedCurrentRole?: string; minimumRemainingInRole?: number },
   ) => Promise<void>;
+  findUserIdsByRole: (roleName: string, options?: { session?: ClientSession }) => Promise<string[]>;
   listUsersByRole: (
     roleName: string,
     options?: { limit?: number; offset?: number },
@@ -184,6 +214,8 @@ export interface AdminRolesDeps {
     },
     options?: { session?: ClientSession },
   ) => Promise<unknown>;
+  /** Invalidates cached PROMPTGROUP access IDs after role ACLs are revoked. */
+  invalidatePromptGroupAccessContext: () => Promise<void>;
   /** Removes all system capability grants held by this principal and returns
    * the removed grants so each can be audited. */
   deleteGrantsForPrincipal: (
@@ -193,11 +225,22 @@ export interface AdminRolesDeps {
   ) => Promise<ISystemGrant[]>;
   /** Ensures audit indexes exist before a role-deletion Mongo transaction starts. */
   prepareAuditLogIndexes: () => Promise<void>;
-  /** Audit writer shares the role deletion Mongo session for atomic grant-removal evidence. */
-  recordAuditEntry?: (
-    input: RecordAuditEntryInput,
-    options?: RecordAuditEntryOptions & { session?: ClientSession },
-  ) => Promise<unknown>;
+  recordAuditEntry?: RecordAuditEntry;
+  /** When true, a failed audit write surfaces as a 5xx after the mutation has
+   * been persisted. Defaults to fail-open. */
+  auditFailClosed?: boolean;
+}
+
+/** Account ids per entry, so a large role is audited in a few ordered writes. */
+const AUDIT_MEMBER_CHUNK = 100;
+
+/** Changing who holds ADMIN is the most sensitive membership change. */
+function memberChangeSeverity(...roles: Array<string | undefined>): AuditSeverity {
+  return roles.includes(SystemRoles.ADMIN) ? 'critical' : 'warning';
+}
+
+function roleTarget(name: string) {
+  return { type: 'role', id: name, name };
 }
 
 export function createAdminRolesHandlers(deps: AdminRolesDeps): {
@@ -222,6 +265,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     deleteRoleByName,
     findUser,
     updateUsersRoleByIds,
+    findUserIdsByRole,
     listUsersByRole,
     countUsersByRole,
     deleteConfig,
@@ -229,7 +273,20 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     deleteGrantsForPrincipal,
     prepareAuditLogIndexes,
     recordAuditEntry,
+    auditFailClosed,
+    invalidatePromptGroupAccessContext,
   } = deps;
+
+  const emitAudit = createAdminAuditEmitter({
+    recordAuditEntry,
+    failClosed: auditFailClosed,
+    logPrefix: '[adminRoles]',
+  });
+  /** Role deletion revokes access, so its lifecycle entries are always fail-open. */
+  const emitRevocationAudit = createAdminAuditEmitter({
+    recordAuditEntry,
+    logPrefix: '[adminRoles]',
+  });
 
   async function listRolesHandler(req: ServerRequest, res: Response) {
     try {
@@ -237,7 +294,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       const [roles, total] = await Promise.all([listRoles({ limit, offset }), countRoles()]);
       return res.status(200).json({ roles, total, limit, offset });
     } catch (error) {
-      logger.error('[adminRoles] listRoles error:', error);
+      logger.error('[adminRoles] listRoles error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to list roles' });
     }
   }
@@ -255,7 +312,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       }
       return res.status(200).json({ role });
     } catch (error) {
-      logger.error('[adminRoles] getRole error:', error);
+      logger.error('[adminRoles] getRole error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to get role' });
     }
   }
@@ -293,9 +350,15 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         roleData.description = description;
       }
       const role = await createRoleByName(roleData);
+      const changes = diffRolePermissions(undefined, role.permissions);
+      await emitAudit(req, {
+        action: 'role.created',
+        target: roleTarget(role.name),
+        metadata: { permissions: changes.join(', ') || null },
+      });
       return res.status(201).json({ role });
     } catch (error) {
-      logger.error('[adminRoles] createRole error:', error);
+      logger.error('[adminRoles] createRole error:', getSafeErrorMetadata(error));
       if (error instanceof RoleConflictError) {
         return res.status(409).json({ error: error.message });
       }
@@ -346,7 +409,8 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       if (isRename) {
         updates.name = trimmedName;
       }
-      if (body.description !== undefined) {
+      /** A description equal to the stored one is not a change: no write and no audit entry. */
+      if (body.description !== undefined && body.description !== existing.description) {
         updates.description = body.description;
       }
 
@@ -356,11 +420,16 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
 
       if (isRename) {
         const descUpdate =
-          body.description !== undefined ? { description: body.description } : undefined;
+          updates.description !== undefined ? { description: updates.description } : undefined;
         const role = await renameRoleByName(name, trimmedName, descUpdate);
         if (!role) {
           return res.status(404).json({ error: 'Role not found' });
         }
+        await emitAudit(req, {
+          action: 'role.updated',
+          target: roleTarget(trimmedName),
+          metadata: { previousName: name, descriptionChanged: descUpdate !== undefined },
+        });
         return res.status(200).json({ role });
       }
 
@@ -368,15 +437,20 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       if (!role) {
         return res.status(404).json({ error: 'Role not found' });
       }
+      await emitAudit(req, {
+        action: 'role.updated',
+        target: roleTarget(name),
+        metadata: { descriptionChanged: true },
+      });
       return res.status(200).json({ role });
     } catch (error) {
       if (error instanceof RoleConflictError) {
         return res.status(409).json({ error: error.message });
       }
       if (isRoleCoordinationFailure(error)) {
-        return res.status(503).json({ error: getErrorMessage(error) });
+        return res.status(503).json({ error: getSafeErrorMessage(error) });
       }
-      logger.error('[adminRoles] updateRole error:', error);
+      logger.error('[adminRoles] updateRole error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to update role' });
     }
   }
@@ -414,14 +488,31 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       if (!updated) {
         return res.status(404).json({ error: 'Role not found' });
       }
+      const changes = diffRolePermissions(existing.permissions, updated.permissions);
+      if (changes.length > 0) {
+        await emitAudit(req, {
+          action: 'role.permissions_updated',
+          severity: 'warning',
+          target: roleTarget(name),
+          metadata: { changes: changes.join(', '), changeCount: changes.length },
+        });
+      }
       return res.status(200).json({ role: updated });
     } catch (error) {
-      logger.error('[adminRoles] updateRolePermissions error:', error);
+      logger.error('[adminRoles] updateRolePermissions error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to update role permissions' });
     }
   }
 
   async function deleteRoleHandler(req: ServerRequest, res: Response) {
+    /** Set once the deletion attempt is recorded; the outer catch uses it for unexpected failures. */
+    let recordOutcome:
+      | ((
+          outcome: 'success' | 'failure',
+          code?: string,
+          metadata?: Record<string, string | number>,
+        ) => Promise<void>)
+      | undefined;
     try {
       const { name } = req.params as RoleNameParams;
       const paramError = validateNameParam(name);
@@ -434,7 +525,32 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
 
       const existing = await getRoleByName(name);
       if (!existing) {
-        return res.status(404).json({ error: 'Role not found' });
+        try {
+          /**
+           * A retry after a committed deletion must still be able to repair the
+           * access cache even though the role document is already absent.
+           */
+          await invalidatePromptGroupAccessContext();
+        } catch (error) {
+          logger.error(
+            '[adminRoles] access cache invalidation failed while recovering a deleted role:',
+            getSafeErrorMetadata(error),
+          );
+          return res.status(503).json({
+            code: 'ROLE_CACHE_INVALIDATION_FAILED',
+            error: 'The role is absent, but prompt-group access cache state is unconfirmed.',
+            success: false,
+            role: { name, state: 'absent' },
+            accessCache: { state: 'uncertain', retryable: true },
+            recovery: { method: 'DELETE', retryable: true },
+          });
+        }
+        return res.status(404).json({
+          code: 'ROLE_NOT_FOUND',
+          error: 'Role not found',
+          role: { name, state: 'absent' },
+          accessCache: { state: 'invalidated' },
+        });
       }
       const roleId = existing._id;
       if (!roleId) {
@@ -443,6 +559,25 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           error: 'Role deletion is blocked because its identity could not be confirmed',
         });
       }
+      const target = roleTarget(name);
+      const attempt = emitRevocationAudit(req, {
+        action: 'role.deleted',
+        outcome: 'pending',
+        severity: 'warning',
+        target,
+      });
+      recordOutcome = async (outcome, code, metadata) => {
+        await attempt;
+        await emitRevocationAudit(req, {
+          action: 'role.deleted',
+          outcome,
+          severity: 'warning',
+          target,
+          ...(code || metadata ? { metadata: { ...(code ? { code } : {}), ...metadata } } : {}),
+        });
+      };
+
+      let memberIds: string[] = [];
       let auditSummary:
         | { state: 'not_required'; attemptedEntries: 0; failedEntries: 0 }
         | { state: 'recorded'; attemptedEntries: number; failedEntries: 0 } = {
@@ -454,6 +589,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       const deleted = await deleteRoleByName(name, roleId, {
         prepare: prepareAuditLogIndexes,
         cascade: async (session) => {
+          memberIds = await findUserIdsByRole(name, { session });
           await deleteConfig(PrincipalType.ROLE, name, session);
           await deleteAclEntries(
             { principalType: PrincipalType.ROLE, principalId: name },
@@ -507,8 +643,38 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         },
       });
       if (!deleted) {
+        await recordOutcome('failure', 'not_found');
         return res.status(404).json({ error: 'Role not found' });
       }
+
+      try {
+        await invalidatePromptGroupAccessContext();
+      } catch (error) {
+        logger.error(
+          '[adminRoles] access cache invalidation failed after role deletion:',
+          getSafeErrorMetadata(error),
+        );
+        throw createRoleAccessCacheInvalidationError(error);
+      }
+
+      for (let i = 0; i < memberIds.length; i += AUDIT_MEMBER_CHUNK) {
+        const chunk = memberIds.slice(i, i + AUDIT_MEMBER_CHUNK);
+        await emitRevocationAudit(req, {
+          action: 'role.member_removed',
+          severity: memberChangeSeverity(name),
+          target,
+          metadata: {
+            userIds: chunk.join(','),
+            count: chunk.length,
+            newRole: SystemRoles.USER,
+            cause: 'role_deleted',
+          },
+        });
+      }
+      await recordOutcome('success', undefined, {
+        grantsRemoved: auditSummary.attemptedEntries,
+        membersReassigned: memberIds.length,
+      });
 
       return res
         .status(200)
@@ -518,21 +684,33 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
             : { success: true, audit: auditSummary },
         );
     } catch (error) {
+      await recordOutcome?.('failure', getErrorCode(error) ?? 'ROLE_DELETE_FAILED');
       if (error instanceof RoleConflictError) {
         return res.status(409).json({ error: error.message });
       }
       if (getErrorCode(error) === 'ROLE_DELETION_TRANSACTION_ABORTED') {
         return res.status(500).json({
           code: 'ROLE_DELETION_TRANSACTION_ABORTED',
-          error: getErrorMessage(error),
+          error: getSafeErrorMessage(error),
           success: false,
           role: { name: (req.params as RoleNameParams).name, state: 'present' },
         });
       }
-      if (isRoleCoordinationFailure(error)) {
-        return res.status(503).json({ error: getErrorMessage(error) });
+      if (getErrorCode(error) === 'ROLE_CACHE_INVALIDATION_FAILED') {
+        const name = (req.params as RoleNameParams).name;
+        return res.status(503).json({
+          code: 'ROLE_CACHE_INVALIDATION_FAILED',
+          error: 'The role was deleted, but prompt-group access cache state is unconfirmed.',
+          success: false,
+          role: { name, state: 'deleted' },
+          accessCache: { state: 'uncertain', retryable: true },
+          recovery: { method: 'DELETE', retryable: true },
+        });
       }
-      logger.error('[adminRoles] deleteRole error:', error);
+      if (isRoleCoordinationFailure(error)) {
+        return res.status(503).json({ error: getSafeErrorMessage(error) });
+      }
+      logger.error('[adminRoles] deleteRole error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to delete role' });
     }
   }
@@ -563,7 +741,7 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
       }));
       return res.status(200).json({ members, total, limit, offset });
     } catch (error) {
-      logger.error('[adminRoles] getRoleMembers error:', error);
+      logger.error('[adminRoles] getRoleMembers error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to get role members' });
     }
   }
@@ -616,15 +794,30 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
           : {}),
       });
 
+      await emitAudit(req, {
+        action: 'role.member_added',
+        severity: memberChangeSeverity(name, user.role),
+        target: roleTarget(name),
+        metadata: { userId, previousRole: user.role ?? null },
+      });
+      /** The single-role write also ends the user's membership of the previous role. */
+      if (user.role) {
+        await emitAudit(req, {
+          action: 'role.member_removed',
+          severity: memberChangeSeverity(user.role),
+          target: roleTarget(user.role),
+          metadata: { userId, newRole: name },
+        });
+      }
       return res.status(200).json({ success: true });
     } catch (error) {
       if (error instanceof RoleConflictError) {
         return res.status(409).json({ error: error.message });
       }
       if (isRoleCoordinationFailure(error)) {
-        return res.status(503).json({ error: getErrorMessage(error) });
+        return res.status(503).json({ error: getSafeErrorMessage(error) });
       }
-      logger.error('[adminRoles] addRoleMember error:', error);
+      logger.error('[adminRoles] addRoleMember error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to add role member' });
     }
   }
@@ -670,15 +863,21 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
         ...(name === SystemRoles.ADMIN ? { minimumRemainingInRole: 1 } : {}),
       });
 
+      await emitAudit(req, {
+        action: 'role.member_removed',
+        severity: memberChangeSeverity(name),
+        target: roleTarget(name),
+        metadata: { userId, newRole: SystemRoles.USER },
+      });
       return res.status(200).json({ success: true });
     } catch (error) {
       if (error instanceof RoleConflictError) {
         return res.status(409).json({ error: error.message });
       }
       if (isRoleCoordinationFailure(error)) {
-        return res.status(503).json({ error: getErrorMessage(error) });
+        return res.status(503).json({ error: getSafeErrorMessage(error) });
       }
-      logger.error('[adminRoles] removeRoleMember error:', error);
+      logger.error('[adminRoles] removeRoleMember error:', getSafeErrorMetadata(error));
       return res.status(500).json({ error: 'Failed to remove role member' });
     }
   }
@@ -693,5 +892,94 @@ export function createAdminRolesHandlers(deps: AdminRolesDeps): {
     getRoleMembers: getRoleMembersHandler,
     addRoleMember: addRoleMemberHandler,
     removeRoleMember: removeRoleMemberHandler,
+  };
+}
+
+export interface RolePermissionsUpdateDeps {
+  getRoleByName: (name: string, fields?: string | string[] | null) => Promise<IRole | null>;
+  updateRoleByName: (name: string, updates: Partial<IRole>) => Promise<IRole | null>;
+  recordAuditEntry?: RecordAuditEntry;
+  /** When true, a failed audit write surfaces as a 5xx after the update has
+   * been persisted. Defaults to fail-open. */
+  auditFailClosed?: boolean;
+}
+
+export interface RolePermissionsUpdateConfig {
+  /** Zod object schema for one permission type; parsed as a partial update. */
+  schema: { partial: () => { parse: (value: unknown) => Record<string, boolean | undefined> } };
+  permissionType: string;
+  errorMessage: string;
+}
+
+/**
+ * Builds the `PUT /api/roles/:roleName/<type>` handler for one permission type:
+ * merges the validated partial update into the role's permissions and records
+ * a `role.permissions_updated` audit entry when a flag actually changed.
+ */
+export function createRolePermissionsUpdateHandler(
+  deps: RolePermissionsUpdateDeps,
+  config: RolePermissionsUpdateConfig,
+): (req: ServerRequest, res: Response) => Promise<Response> {
+  const { getRoleByName, updateRoleByName, recordAuditEntry, auditFailClosed } = deps;
+  const emitAudit = createAdminAuditEmitter({
+    recordAuditEntry,
+    failClosed: auditFailClosed,
+    logPrefix: '[roles]',
+  });
+
+  return async function updateRolePermissions(req, res) {
+    const { roleName } = req.params as { roleName: string };
+    let parsedUpdates: Record<string, boolean | undefined>;
+    try {
+      parsedUpdates = config.schema.partial().parse(req.body);
+    } catch (error) {
+      return res
+        .status(400)
+        .send({ message: config.errorMessage, error: (error as { errors?: unknown }).errors });
+    }
+
+    try {
+      const role = await getRoleByName(roleName);
+      if (!role) {
+        return res.status(404).send({ message: 'Role not found' });
+      }
+
+      const permissions = (role.permissions ?? {}) as Record<
+        string,
+        Record<string, boolean | undefined> | undefined
+      >;
+      const legacyPermissions = (role as unknown as Record<string, unknown>)[
+        config.permissionType
+      ] as Record<string, boolean | undefined> | undefined;
+      const currentPermissions = permissions[config.permissionType] || legacyPermissions || {};
+
+      const mergedPermissions = {
+        ...permissions,
+        [config.permissionType]: { ...currentPermissions, ...parsedUpdates },
+      };
+      const updatedRole = await updateRoleByName(roleName, {
+        permissions: mergedPermissions as IRole['permissions'],
+      });
+
+      const changes = diffRolePermissions(
+        { [config.permissionType]: currentPermissions },
+        { [config.permissionType]: mergedPermissions[config.permissionType] },
+      );
+      if (updatedRole && changes.length > 0) {
+        await emitAudit(req, {
+          action: 'role.permissions_updated',
+          severity: 'warning',
+          target: roleTarget(roleName),
+          metadata: { changes: changes.join(', '), changeCount: changes.length },
+        });
+      }
+      return res.status(200).send(updatedRole);
+    } catch (error) {
+      logger.error(
+        `[roles] ${config.permissionType} permission update failed:`,
+        getSafeErrorMetadata(error),
+      );
+      return res.status(500).send({ message: 'Failed to update role permissions' });
+    }
   };
 }

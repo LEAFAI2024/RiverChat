@@ -13,21 +13,20 @@ export default function Status({
 }) {
   const localize = useLocalize();
   if (error) {
-    const detail =
+    const errorCode =
       isAxiosError<{ error_code?: string }>(error) &&
       typeof error.response?.data?.error_code === 'string'
         ? error.response.data.error_code
-        : error.message;
+        : undefined;
     return (
       <div role="alert" className="space-y-2 p-4">
         <p>{localize('com_ui_whatsapp_error')}</p>
-        {detail === 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED' && (
+        {errorCode === 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED' && (
           <p>{localize('com_ui_whatsapp_schema_error')}</p>
         )}
-        {detail === 'WHATSAPP_REVISION_CONFLICT' && (
+        {errorCode === 'WHATSAPP_REVISION_CONFLICT' && (
           <p>{localize('com_ui_whatsapp_revision_error')}</p>
         )}
-        <p className="break-words text-sm text-text-secondary">{detail}</p>
         {retry && (
           <Button variant="outline" size="sm" onClick={retry} disabled={loading}>
             {localize('com_ui_whatsapp_retry')}

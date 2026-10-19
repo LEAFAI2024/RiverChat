@@ -13,18 +13,30 @@ function validateContainerIdentity(expected, hostname) {
 
 function validateEnvironment(env, original) {
   if (
-    env.MONGO_URI !== 'mongodb://mongodb:27017/leaf_app_g1b2_v2_20260929' ||
+    env.MONGO_URI !== 'mongodb://mongodb:27017/leaf_app_g1b2_v2_20260929?replicaSet=rs0' ||
     env.PORT !== '33080' ||
     env.NODE_ENV !== 'production' ||
     env.CONFIG_PATH !== '/app/librechat.yaml'
   ) {
     throw new Error('Maintenance requires the formal API environment.');
   }
-  for (const entry of original.split('\0').filter(Boolean)) {
+  const entries = original.split('\0').filter(Boolean);
+  if (entries.length !== Object.keys(env).length) {
+    throw new Error('Maintenance environment differs from container startup environment.');
+  }
+  const names = new Set();
+  for (const entry of entries) {
     const index = entry.indexOf('=');
-    if (index < 1 || env[entry.slice(0, index)] !== entry.slice(index + 1)) {
+    const name = entry.slice(0, index);
+    if (
+      index < 1 ||
+      names.has(name) ||
+      !Object.hasOwn(env, name) ||
+      env[name] !== entry.slice(index + 1)
+    ) {
       throw new Error('Maintenance environment differs from container startup environment.');
     }
+    names.add(name);
   }
 }
 

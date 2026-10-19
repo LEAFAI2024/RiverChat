@@ -1,9 +1,15 @@
 import { useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { X, ChevronLeft } from 'lucide-react';
-import { Button, useMediaQuery } from '@librechat/client';
 import { SettingsTabValues } from 'librechat-data-provider';
 import { Dialog, DialogPanel, DialogTitle, Transition, TransitionChild } from '@headlessui/react';
+import {
+  Button,
+  DialogLayer,
+  useMediaQuery,
+  useRemScale,
+  DIALOG_SCRIM_CLASS,
+} from '@librechat/client';
 import type { TDialogProps } from '~/common';
 import type { SettingsTab } from './types';
 import { useSettingsContext } from './context';
@@ -20,10 +26,15 @@ export default function SettingsDialog({
 }: TDialogProps & { initialTab?: SettingsTab }) {
   const localize = useLocalize();
   const ctx = useSettingsContext();
-  const isSmallScreen = useMediaQuery('(max-width: 767px)');
+  /** The panel is laid out in rem, so the two-column switch has to compare the
+   * viewport in the same units: a fixed 768px breakpoint can leave the content pane too narrow. */
+  const remScale = useRemScale();
+  const isSmallScreen = useMediaQuery(`(max-width: ${767 * remScale}px)`);
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [query, setQuery] = useState('');
-  const [mobileDetail, setMobileDetail] = useState(initialTab !== SettingsTabValues.GENERAL);
+  const [mobileDetail, setMobileDetail] = useState(
+    !isSmallScreen || initialTab !== SettingsTabValues.GENERAL,
+  );
 
   const searching = query.trim().length > 0;
   const inDetail = isSmallScreen && mobileDetail && !searching;
@@ -38,9 +49,7 @@ export default function SettingsDialog({
 
   const selectTab = (tab: SettingsTab) => {
     setActiveTab(tab);
-    if (isSmallScreen) {
-      setMobileDetail(true);
-    }
+    setMobileDetail(true);
   };
 
   return (
@@ -54,7 +63,7 @@ export default function SettingsDialog({
           leaveFrom="opacity-100"
           leaveTo="opacity-0"
         >
-          <div className="fixed inset-0 bg-black opacity-50 dark:opacity-80" aria-hidden="true" />
+          <div className={cn('fixed inset-0', DIALOG_SCRIM_CLASS)} aria-hidden="true" />
         </TransitionChild>
         <TransitionChild
           enter="ease-out duration-200"
@@ -67,19 +76,22 @@ export default function SettingsDialog({
           <div className="fixed inset-0 flex w-screen items-center justify-center p-4">
             <DialogPanel
               className={cn(
-                'flex max-h-[85vh] w-full flex-col overflow-hidden rounded-2xl bg-surface-dialog shadow-2xl',
-                'md:h-[85vh] md:w-[900px]',
+                /** Headless UI panel, so it bypasses the shared dialog primitives
+                 *  and needs the contrast edge declared here. `shadow-2xl` is a
+                 *  black shadow with nothing to separate against on a black canvas. */
+                'bg-surface-dialog border-border-light high-contrast:border-border-medium border-(length:--theme-dialog-stroke) flex max-h-[85vh] w-full flex-col overflow-hidden rounded-theme-surface shadow-2xl high-contrast:border high-contrast:border-solid high-contrast:shadow-none',
+                !isSmallScreen && 'h-[85vh] w-[56.25rem] max-w-[calc(100vw-4rem)]',
               )}
             >
               <DialogTitle
                 as="div"
-                className="flex items-center justify-between border-b border-border-light p-5"
+                className="border-border-inset flex items-center justify-between border-b p-5"
               >
                 {inDetail ? (
                   <button
                     type="button"
                     onClick={() => setMobileDetail(false)}
-                    className="-ml-1 flex items-center gap-1 rounded-lg p-1 text-text-primary transition-colors hover:bg-surface-hover focus:outline-none focus:ring-2 focus:ring-border-xheavy"
+                    className="text-text-primary hover:bg-surface-hover focus:ring-border-xheavy focus:outline-hidden -ml-1 flex items-center gap-1 rounded-lg p-1 transition-colors focus:ring-2"
                     aria-label={localize('com_ui_back')}
                   >
                     <ChevronLeft className="h-5 w-5" aria-hidden="true" />
@@ -88,52 +100,60 @@ export default function SettingsDialog({
                     </span>
                   </button>
                 ) : (
-                  <h2 className="text-lg font-medium text-text-primary">
+                  <h2 className="text-text-primary text-lg font-medium">
                     {localize('com_nav_settings')}
                   </h2>
                 )}
                 <Button
-                  variant="ghost"
+                  variant="quiet"
                   size="icon"
                   onClick={() => onOpenChange(false)}
                   aria-label={localize('com_ui_close_settings')}
-                  className="h-auto w-auto rounded-lg p-1 text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus:outline-none focus:ring-2 focus:ring-border-xheavy"
+                  className="focus:ring-border-xheavy h-auto w-auto p-1 focus:ring-2"
                 >
                   <X className="h-5 w-5" aria-hidden="true" />
                 </Button>
               </DialogTitle>
-              <Tabs.Root
-                value={effectiveTab}
-                onValueChange={(v) => setActiveTab(v as SettingsTab)}
-                orientation="vertical"
-                className="flex flex-1 flex-col gap-4 overflow-hidden p-5 md:flex-row md:gap-6"
-              >
-                {showSidebar && (
-                  <Sidebar
-                    ctx={ctx}
-                    query={query}
-                    onQueryChange={setQuery}
-                    onSelectTab={selectTab}
-                    showChevron={isSmallScreen}
-                    hideTabs={hideTabs}
-                  />
-                )}
-                {showContent && (
-                  <div className="flex-1 overflow-y-auto md:pr-1">
-                    {searching ? (
-                      <Content activeTab={effectiveTab} query={query} ctx={ctx} />
-                    ) : (
-                      <Tabs.Content
-                        value={effectiveTab}
-                        tabIndex={-1}
-                        className="focus:outline-none"
-                      >
+              {/* A Headless UI panel, so it counts itself as a dialog level for the popovers its
+                  settings open (Select lists, menus, tooltips) to layer above it. */}
+              <DialogLayer>
+                <Tabs.Root
+                  value={effectiveTab}
+                  onValueChange={(v) => setActiveTab(v as SettingsTab)}
+                  orientation="vertical"
+                  className={cn(
+                    'flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-5',
+                    !isSmallScreen && 'flex-row gap-6',
+                  )}
+                >
+                  {showSidebar && (
+                    <Sidebar
+                      ctx={ctx}
+                      query={query}
+                      onQueryChange={setQuery}
+                      onSelectTab={selectTab}
+                      showChevron={isSmallScreen}
+                      hideTabs={hideTabs}
+                      stacked={isSmallScreen}
+                    />
+                  )}
+                  {showContent && (
+                    <div className={cn('flex-1 overflow-y-auto', !isSmallScreen && 'pr-1')}>
+                      {searching ? (
                         <Content activeTab={effectiveTab} query={query} ctx={ctx} />
-                      </Tabs.Content>
-                    )}
-                  </div>
-                )}
-              </Tabs.Root>
+                      ) : (
+                        <Tabs.Content
+                          value={effectiveTab}
+                          tabIndex={-1}
+                          className="focus:outline-hidden"
+                        >
+                          <Content activeTab={effectiveTab} query={query} ctx={ctx} />
+                        </Tabs.Content>
+                      )}
+                    </div>
+                  )}
+                </Tabs.Root>
+              </DialogLayer>
             </DialogPanel>
           </div>
         </TransitionChild>

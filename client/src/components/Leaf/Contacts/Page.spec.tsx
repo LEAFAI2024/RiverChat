@@ -1,14 +1,15 @@
 import { StrictMode } from 'react';
-import type { ContextType } from 'react';
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { PermissionTypes, Permissions, roleDefaults, SystemRoles } from 'librechat-data-provider';
+import type { LeafContext, LeafGroup } from 'librechat-data-provider';
+import type { ContextType } from 'react';
 import type {
   WhatsAppAccount,
   WhatsAppAccountsResponse,
@@ -18,8 +19,8 @@ import type {
   WhatsAppContactsPage,
 } from '../../../../../packages/data-provider/src/contacts';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
-import { AuthContext } from '~/hooks/AuthContext';
 import translation from '~/locales/en/translation.json';
+import { AuthContext } from '~/hooks/AuthContext';
 import FeatureAccess from '../FeatureAccess';
 import ContactsPage from './Page';
 
@@ -36,13 +37,56 @@ jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
   default: () => ({ setSidebarOpen: jest.fn() }),
 }));
-const mockCommunityContext = {
+function groupContext(groups: LeafGroup[]): Omit<LeafContext, 'cacheKey'> {
+  const now = Date.now();
+  return {
+    accountId: 'user-A',
+    groups,
+    room: null,
+    cacheMaxAgeMs: 72 * 60 * 60 * 1000,
+    sessionExpiresAt: new Date(now + 60 * 60 * 1000).toISOString(),
+    servedAt: new Date(now).toISOString(),
+  };
+}
+
+function group(
+  groupId: string,
+  state: LeafGroup['state'],
+  capturedAt = new Date().toISOString(),
+): LeafGroup {
+  return {
+    groupId,
+    name: groupId === '764' ? 'Hillcrest' : `Group ${groupId}`,
+    roles: [],
+    state,
+    lastError: null,
+    ...(state === 'SYNC_REQUIRED' || state === 'INVALID' || state === 'REVOKED'
+      ? {}
+      : {
+          snapshot: {
+            version: 'v1',
+            payloadHash: 'verified-hash',
+            capturedAt,
+            payload: 'verified-payload',
+          },
+        }),
+  };
+}
+
+const mockCommunityContext: {
+  locked: boolean;
+  isLoading: boolean;
+  isError: boolean;
+  error: null;
+  refetch: jest.Mock;
+  data: Omit<LeafContext, 'cacheKey'>;
+} = {
   locked: false,
   isLoading: false,
   isError: false,
   error: null,
   refetch: jest.fn(),
-  data: { groups: [{ groupId: '764', name: 'Hillcrest', roles: [], state: 'FRESH' }] },
+  data: groupContext([group('764', 'FRESH')]),
 };
 jest.mock('~/data-provider/Leaf/hooks', () => ({ useLeafContext: () => mockCommunityContext }));
 
@@ -64,6 +108,8 @@ function authContextValue(): TestAuthContext {
     },
     token: 'test-session-token',
     isLoginPending: false,
+    isAuthReady: true,
+    completeAuthentication: jest.fn(),
     error: undefined,
     login: jest.fn(),
     logout: jest.fn(),
@@ -208,6 +254,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   beginLeafSession('user-A');
+  mockCommunityContext.data = groupContext([group('764', 'FRESH')]);
   jest.spyOn(axios, 'post').mockRejectedValue(new Error('NO_WRITE_ALLOWED'));
 });
 afterEach(() => {
@@ -454,6 +501,28 @@ test('Community tab selects an existing Group and reads a local snapshot without
   expect(post).not.toHaveBeenCalled();
   await user.click(screen.getByRole('button', { name: 'Personal' }));
   expect(screen.queryByText('Synthetic community person')).not.toBeInTheDocument();
+});
+
+test('Community Group picker excludes unverified, expired and revoked Groups', async () => {
+  const user = userEvent.setup();
+  serve();
+  mockCommunityContext.data = groupContext([
+    group('764', 'FRESH'),
+    group('765', 'CACHED', new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()),
+    group('766', 'STALE', new Date(Date.now() - 73 * 60 * 60 * 1000).toISOString()),
+    group('767', 'REVOKED'),
+    group('768', 'SYNC_REQUIRED'),
+  ]);
+  mount();
+  await user.click(screen.getByRole('button', { name: 'Community' }));
+  await user.click(screen.getByRole('button', { name: 'Open navigation' }));
+  await user.click(screen.getByRole('combobox', { name: 'Group' }));
+
+  expect(await screen.findByRole('option', { name: 'Hillcrest' })).toBeInTheDocument();
+  expect(screen.getByRole('option', { name: 'Group 765' })).toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'Group 766' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'Group 767' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('option', { name: 'Group 768' })).not.toBeInTheDocument();
 });
 
 test.each(['none', 'choose', 'accounts-error', 'locked'])(

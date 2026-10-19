@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@librechat/client';
+import { LeafComposerStatus } from '~/data-provider/Leaf/composer-provider';
 import { RefreshFailure } from '~/data-provider/Leaf/lifecycle';
 import { useLeafLifecycle } from '~/data-provider/Leaf';
-import { LeafComposerStatus } from '~/data-provider/Leaf/composer-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -39,7 +39,7 @@ export default function LeafAccessStatus() {
       : [];
 
   return (
-    <div className="flex flex-col gap-3 text-sm text-text-primary">
+    <div className="text-text-primary flex flex-col gap-3 text-sm">
       <p className="text-text-secondary">{localize('com_ui_leaf_settings_description')}</p>
       {failedGroups.length > 0 && (
         <div role="alert" className="flex flex-col gap-2">
@@ -48,7 +48,7 @@ export default function LeafAccessStatus() {
               total: String(failedGroups.length),
             })}
           </p>
-          <ul className="list-disc space-y-1 pl-5 text-text-secondary">
+          <ul className="text-text-secondary list-disc space-y-1 pl-5">
             {failedGroups.map((group) => (
               <li key={group.groupId}>
                 {localize('com_ui_leaf_group_id', { id: group.groupId })}:{' '}

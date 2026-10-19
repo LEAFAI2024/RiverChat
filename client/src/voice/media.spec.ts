@@ -8,8 +8,8 @@ import {
   RemoteTrackPublication,
   Track,
 } from 'livekit-client';
-import { createVoiceMedia } from './media';
 import { createVoiceSession } from './session';
+import { createVoiceMedia } from './media';
 
 /** Actual unconnected Room event bus; remote track and peer are controlled network fixtures. */
 function setup() {
@@ -40,7 +40,9 @@ function setup() {
   } as RemoteParticipant;
   room.remoteParticipants.set(participant.identity, participant);
   const onFailure = jest.fn();
-  const media = createVoiceMedia(room, bridge, document.createElement('audio'), onFailure);
+  const element = document.createElement('audio');
+  jest.spyOn(element, 'pause').mockImplementation(() => undefined);
+  const media = createVoiceMedia(room, bridge, element, onFailure);
   return {
     room,
     media,
@@ -48,6 +50,7 @@ function setup() {
     publication,
     participant,
     onFailure,
+    element,
     verify: () => {
       identity = participant.identity;
       media.refresh();
@@ -72,13 +75,69 @@ it('does not attach an early subscribed track until the SDK verifies its sender'
 it('removes listeners even when the browser fails to detach audio', () => {
   const fixture = setup();
   fixture.verify();
+  Object.defineProperty(fixture.element, 'srcObject', {
+    configurable: true,
+    writable: true,
+    value: {},
+  });
+  const pause = jest.spyOn(fixture.element, 'pause').mockImplementation(() => undefined);
   jest.spyOn(fixture.track, 'detach').mockImplementation(() => {
     throw new Error('detach failed');
   });
   expect(() => fixture.media.dispose()).toThrow('detach failed');
+  expect(pause).toHaveBeenCalledTimes(1);
+  expect(fixture.element.srcObject).toBeNull();
   fixture.room.emit(RoomEvent.ParticipantDisconnected, fixture.participant);
   expect(fixture.onFailure).not.toHaveBeenCalled();
   expect(fixture.media.isReady()).toBe(false);
+});
+it('retries a failed unsubscribe detach during Off and does not report stale media as ready', () => {
+  const fixture = setup();
+  fixture.verify();
+  Object.defineProperty(fixture.element, 'srcObject', {
+    configurable: true,
+    writable: true,
+    value: {},
+  });
+  jest.spyOn(fixture.element, 'pause').mockImplementation(() => undefined);
+  jest
+    .spyOn(fixture.track, 'detach')
+    .mockImplementationOnce(() => {
+      throw new Error('transient detach failure');
+    })
+    .mockImplementation(() => fixture.element);
+
+  expect(() =>
+    fixture.room.emit(
+      RoomEvent.TrackUnsubscribed,
+      fixture.track,
+      fixture.publication,
+      fixture.participant,
+    ),
+  ).not.toThrow();
+  expect(fixture.onFailure).toHaveBeenCalledWith(new Error('VOICE_AUDIO_DETACH_FAILED'));
+  expect(fixture.media.isReady()).toBe(false);
+  expect(fixture.element.srcObject).toBeNull();
+
+  expect(() => fixture.media.dispose()).not.toThrow();
+  expect(fixture.track.detach).toHaveBeenCalledTimes(2);
+});
+it('attempts every listener removal and audio detach when one listener removal throws', () => {
+  const fixture = setup();
+  fixture.verify();
+  const originalOff = fixture.room.off;
+  const off = jest
+    .spyOn(fixture.room, 'off')
+    .mockImplementationOnce(() => {
+      throw new Error('listener removal failed');
+    })
+    .mockImplementation((...args) => originalOff.apply(fixture.room, args));
+
+  expect(() => fixture.media.dispose()).toThrow('listener removal failed');
+  expect(off).toHaveBeenCalledTimes(8);
+  expect(fixture.track.detach).toHaveBeenCalledTimes(1);
+  expect(() => fixture.media.dispose()).not.toThrow();
+  expect(off).toHaveBeenCalledTimes(16);
 });
 it('keeps the same track attached across speaker changes and repeated refresh', () => {
   const fixture = setup();

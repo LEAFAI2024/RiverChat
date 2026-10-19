@@ -16,12 +16,12 @@ export function ReplyStrip({
 }) {
   const localize = useLocalize();
   return (
-    <div className="flex min-w-0 items-center gap-2 border-l-2 border-border-medium px-2 py-1">
+    <div className="border-border-medium flex min-w-0 items-center gap-2 border-l-2 px-2 py-1">
       <div className="min-w-0 flex-1 text-xs">
         <p className="truncate font-semibold">
           {message.senderName || message.senderId || message.id}
         </p>
-        <p className="truncate text-text-secondary">
+        <p className="text-text-secondary truncate">
           {message.text || message.media?.filename || message.media?.caption || message.id}
         </p>
       </div>
@@ -164,7 +164,7 @@ export function MemberSelector({
       </Button>
       {open && (
         <div
-          className="absolute bottom-full left-0 z-10 mb-1 w-64 space-y-1 rounded-theme-surface border border-border-medium bg-surface-primary p-2"
+          className="border-border-medium bg-surface-primary absolute bottom-full left-0 z-10 mb-1 w-64 space-y-1 rounded-theme-surface border p-2"
           role="group"
           aria-label={localize('com_ui_whatsapp_mention_members')}
         >
@@ -192,7 +192,7 @@ export function MemberSelector({
                 key={member.id}
                 variant="row-action"
                 size="sm"
-                className="w-full justify-start truncate"
+                className="w-full justify-start"
                 disabled={disabled || !group.active}
                 aria-pressed={selected.includes(member.id)}
                 onClick={() =>
@@ -203,7 +203,7 @@ export function MemberSelector({
                   )
                 }
               >
-                @{member.name || member.id}
+                <span className="min-w-0 truncate">@{member.name || member.id}</span>
               </Button>
             ))}
             {matches?.length === 0 && (

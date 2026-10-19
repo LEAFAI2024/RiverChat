@@ -80,6 +80,25 @@ test('accounts use the shared HTTP request and distinguish empty bindings from f
   await waitFor(() => expect(result.current.data).toEqual(accounts));
 });
 
+test('preserves a stored auto mode without claiming auto-reply capability', async () => {
+  const storedAutoMode: WhatsAppAccountsResponse = {
+    ...accounts,
+    accounts: [
+      {
+        ...accounts.accounts[0],
+        settings: { ...accounts.accounts[0].settings, mode: 'auto' },
+      },
+    ],
+  };
+  jest.spyOn(axios, 'get').mockResolvedValue({ data: storedAutoMode });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppAccounts('user-A'), { wrapper });
+
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(result.current.data?.accounts[0].settings.mode).toBe('auto');
+  expect(result.current.data?.capabilities.autoReply).toBe(false);
+});
+
 test.each([
   { accounts: null, capabilities: accounts.capabilities },
   { ...accounts, accounts: [{ ...accounts.accounts[0], revision: undefined }] },

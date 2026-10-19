@@ -6,25 +6,15 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { ReactNode } from 'react';
-import { Button, Spinner } from '@librechat/client';
-import { useQueryClient, useMutation, useQuery } from '@tanstack/react-query';
 import { isAxiosError } from 'axios';
+import { Button, Spinner } from '@librechat/client';
 import { Constants, dataService, QueryKeys } from 'librechat-data-provider';
+import { useQueryClient, useMutation, useQuery } from '@tanstack/react-query';
 import type { LeafRoom } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { LeafComposerTarget } from '../../../../packages/data-provider/src/leaf-composer';
-import {
-  canonicalComposerTarget,
-  composerSlotSchema,
-  composerTargetSchema,
-} from '../../../../packages/data-provider/src/leaf-composer';
-import type { ComposerLease } from './composer';
 import type { CachedLeafContext } from './cache';
-import { leafCache } from './cache';
-import { currentContext } from './context';
-import { captureLeafSession, isLeafSessionCurrent } from './session';
-import useLocalize from '~/hooks/useLocalize';
-import { getNewConversationDraftId, getPendingDraftId } from '~/utils/drafts';
+import type { ComposerLease } from './composer';
 import {
   bindNativeComposer,
   configureNativeComposer,
@@ -34,6 +24,16 @@ import {
   captureNativeComposerLease,
   resolveNativeComposerPane,
 } from './native-composer';
+import {
+  canonicalComposerTarget,
+  composerSlotSchema,
+  composerTargetSchema,
+} from '../../../../packages/data-provider/src/leaf-composer';
+import { getNewConversationDraftId, getPendingDraftId } from '~/utils/drafts';
+import { captureLeafSession, isLeafSessionCurrent } from './session';
+import useLocalize from '~/hooks/useLocalize';
+import { currentContext } from './context';
+import { leafCache } from './cache';
 
 type Owner = {
   context: CachedLeafContext;
@@ -84,18 +84,17 @@ export function LeafComposerStatus({
     return (
       <div
         role={owner.error ? 'alert' : 'status'}
-        className={`min-w-0 break-words text-sm text-text-primary ${className}`}
+        className={`text-text-primary min-w-0 break-words text-sm ${className}`}
       >
         {!owner.error && !locked ? (
           <span className="inline-flex items-center gap-2">
-            <Spinner className="size-4 shrink-0 text-accent-primary motion-reduce:animate-none" />
+            <Spinner tone="primary" className="size-4 shrink-0" />
             <span>{localize(preparationKey)}</span>
             <span aria-hidden="true" className="inline-flex items-center gap-1">
-              {[0, 160, 320].map((delay) => (
+              {[0, 1, 2].map((dot) => (
                 <span
-                  key={delay}
-                  className="size-1 rounded-full bg-accent-primary motion-safe:animate-bounce"
-                  style={{ animationDelay: `${delay}ms` }}
+                  key={dot}
+                  className="bg-accent-primary size-1 rounded-full motion-safe:animate-bounce"
                 />
               ))}
             </span>
@@ -119,7 +118,7 @@ export function LeafComposerStatus({
   const showStatus = !criticalOnly || status !== 'cloud-confirmed';
   if (!showStatus && !preserved) return null;
   return (
-    <div className={`min-w-0 break-words text-xs text-text-secondary ${className}`}>
+    <div className={`text-text-secondary min-w-0 break-words text-xs ${className}`}>
       {preserved && <p role="alert">{localize('com_ui_leaf_composer_preserved')}</p>}
       {showStatus && <p role={failed ? 'alert' : 'status'}>{localize(statusKeys[status])}</p>}
     </div>
@@ -312,7 +311,7 @@ export function LeafComposerScopeRecovery({
       }
     };
     return (
-      <div role="alert" className="px-5 py-2 text-sm text-text-primary">
+      <div role="alert" className="text-text-primary px-5 py-2 text-sm">
         <p>{localize('com_ui_leaf_composer_recovery_failed')}</p>
         <Button
           variant="outline"
@@ -357,12 +356,12 @@ export function LeafComposerScopeRecovery({
     }
   };
   return (
-    <div role="alert" className="max-h-40 overflow-y-auto px-5 py-2 text-sm text-text-primary">
+    <div role="alert" className="text-text-primary max-h-40 overflow-y-auto px-5 py-2 text-sm">
       <p>{localize('com_ui_leaf_composer_conflict')}</p>
       <p>{localize('com_ui_leaf_composer_preserved')}</p>
       {failed && <p>{localize('com_ui_leaf_composer_recovery_failed')}</p>}
       {selected.map((conflict) => (
-        <div key={conflict.id} className="mt-3 border-t border-border-light pt-3">
+        <div key={conflict.id} className="border-border-light mt-3 border-t pt-3">
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"

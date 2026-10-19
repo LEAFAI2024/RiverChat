@@ -1,6 +1,6 @@
 # PMS、MCP Tools 与 SOP Workflow
 
-复查：2026-10-17。依据当前代码，不代表线上验收。模块：[PMS](../modules/pms.md)、[MCP](../modules/mcp.md)、[SOP](../modules/sop.md)。
+复查：2026-10-18。依据当前代码，不代表线上验收。模块：[PMS](../modules/pms.md)、[MCP](../modules/mcp.md)、[SOP](../modules/sop.md)。
 
 ## W11 通用MCP配置与使用
 
@@ -46,11 +46,11 @@ flowchart TD
 | 目的 | 步骤 | 完成判据／阻挡 |
 |---|---|---|
 | 读表单 | list_forms→准确thread/form→资源验证→get_form | 返回可验证schema；不猜字段 |
-| 提交 | get_form与写入资源验证→Schema验证data→服务器绑定真实user_id→用户批准→submit→核对结果 | 归因不明或schema不匹配拒绝；未知结果不盲重提 |
+| 提交 | get_form与写入资源验证→Schema验证data→服务器绑定真实user_id→用户批准→submit→核对结果 | RiverChat 本地按live schema拒绝缺少必填字段；远端来源的实际行为未能由origin/main核实。归因不明或schema不匹配拒绝；未知结果不盲重提 |
 | 读提交 | list_submissions→准确submission ID→form/Group验证→get_submission | 只返回授权资源 |
-| 修改任务 | list_tasks→get_task→核实目标form→get_form→批准update_layout→结果核对→批准complete_task | layout成功与task完成是两个写入，不能先标完成 |
-| 裁图生成 | crop_to_form定义存在 | 当前资源scope未验证，明确阻挡 |
-| 系统错误 | list/get/resolve_errors定义存在 | 当前全局管理员scope未建立，明确阻挡 |
+| 修改任务 | `completed`：list_tasks→get_task→核实目标form→get_form→批准update_layout→结果核对→批准complete_task；`wontfix`：核实task/form→批准complete_task(status=`wontfix`，建议note说明拒绝原因)，不调用update_layout | `completed` 时layout与task完成是两个写入，须先确认layout成功；`wontfix` 不改layout |
+| 裁图生成 | 来源目录有`crop_to_form`定义 | 桥接当前不注册此工具；直接调用以`MCP_TOOL_NOT_ALLOWED`拒绝，因为Group与准确目标资源无法验证 |
+| 系统错误 | 来源目录有list/get/resolve_errors定义 | 目录说明标注需要Global Admin scope，桥接当前不注册这些工具；直接调用以`MCP_TOOL_NOT_ALLOWED`拒绝 |
 
 ```mermaid
 stateDiagram-v2
@@ -67,4 +67,4 @@ stateDiagram-v2
 
 ## 验收记录
 
-每条流程记录构建、配置来源（不写密钥）、工具Schema版本、角色/Group、准确资源、批准与调用结果。优先测试跨Group/角色拒绝、PMS actor与资源、Wiki动作映射、表单截断/归因/Schema、未知写入结果、OAuth取消/轮换与缓存更新。当前均待实际验收；本轮未启动浏览器、连接远端、生成收费表单或修改业务资料。
+每条流程记录构建、配置来源（不写密钥）、工具Schema版本、角色/Group、准确资源、批准与调用结果。优先测试跨Group/角色拒绝、PMS actor与资源、Wiki动作映射、表单截断/归因/Schema、未知写入结果、OAuth取消/轮换与缓存更新。当前均待实际验收；origin/main不含LEAF专用Wiki/PMS目录，远端工具的权威来源契约仍待LEAF MCP文档或live endpoint核验。本轮未启动浏览器、连接远端、生成收费表单或修改业务资料。

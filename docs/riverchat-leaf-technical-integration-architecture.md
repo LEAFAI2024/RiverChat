@@ -4,8 +4,8 @@
 
 - 文件類型：River Chat 技術整合與改造建議
 - 文件範圍：River Chat 如何配合 LEAF 的登入、資料、MCP、plugin、Agent、Memory、Schedule、離線與升級
-- 產品需求來源：[LEAF AI Assistant Product Requirements](D:/LIN_RD/LEAF/LibreChat/docs/leaf-ai-assistant-product-requirements.md)
-- 狀態：技術架構提案，尚未進入程式實作
+- 產品需求來源：[LEAF AI Assistant Product Requirements](leaf-ai-assistant-product-requirements.md)
+- 狀態：整體技術架構提案（原碼狀態複核：2026-10-18）。目前原碼已有部分 LEAF 登入／Group 權限基礎及獨立的 Task／Work Order 系統同步路徑（見 [LEAF login runtime](../packages/api/src/leaf/login/runtime.ts)、[LEAF foundation](../packages/api/src/leaf/foundation/README.md) 與 [工作同步說明](../packages/api/src/leaf/work/README.md)）。這些局部元件不表示本文的完整目標架構已實作或部署；本文各階段與架構仍屬提案及驗收目標。
 
 ---
 
@@ -44,7 +44,7 @@ Local cache / Local LLM = 離線工作能力
 ```text
 這個人是誰
     ↓
-屬於哪些 company / group
+屬於哪些 LEAF Group（Group ID 是 LEAF 專案／資料範圍 key）
     ↓
 在每個 group 是什麼 role / position
     ↓
@@ -151,18 +151,12 @@ Access snapshot 是本地查詢基準，但不是取代 LEAF 的正式權限來�
 | `api/server/services/initializeMCPs.js` | 啟動 plugin MCP server | plugin 不取代 operator 設定 |
 | `packages/api/src/plugins/mcp.ts` | 驗證 plugin MCP 設定 | 使用受支援的 transport |
 | Memory | 個人偏好與穩定事實 | 不取代正式 profile 與 KPI |
-| Project | 案場、會議、主題工作上下文 | 不取代 LEAF group |
+| Project | River Chat 原生案場、會議、主題工作上下文 | 不取代 LEAF Group；LEAF 專案／資料 scope 由 Group ID 表示 |
 | Schedule | 每日摘要、固定提醒 | 不取代可靠 SLA / event engine |
 | `packages/data-provider` | 若需要 River Chat UI/API 型別 | 只放 adapter-facing contract |
 | `packages/data-schemas` | 若要保存 River Chat 本地綁定資料 | 使用 plain typed contract，不洩漏 DB 型別 |
 
-River Chat 的 `tenantId` 是平台租戶邊界，不應直接等同 LEAF `id_group`。比較合理的關係是：
-
-```text
-一個 LEAF company / tenant
-    ├─ 多個 LEAF group / community / project
-    └─ 多個 River Chat scope
-```
+LEAF 的專案與資料 scope 直接以 Group ID（`id_group`）表示；不在多個 Group 上方建立 company／tenant 層。River Chat 的 `tenantId` 若有使用，只代表 River Chat 平台租戶，與 LEAF Group ID 是不同識別；LEAF scope 以已驗證的 `id_group` 為準。
 
 ---
 
@@ -277,7 +271,7 @@ LEAF Login API 目前是 opaque session token 形式，不是標準 OIDC/OAuth a
 leaf_user_id
 river_chat_user_id
 assistant_profile_id
-tenant_id
+river_chat_tenant_id
 binding_status
 last_verified_at
 created_at
@@ -381,7 +375,7 @@ MCP 工具不應直接暴露所有 LEAF API，而應暴露穩定、業務導向�
 
 ```text
 authenticated_user
-tenant
+river_chat_tenant
 current_scope
 role
 snapshot_version
@@ -435,9 +429,9 @@ LEAF Profile Service 應保存：
 
 ### 8.3 Project
 
-River Chat Project 可用於案場、會議或專案的對話上下文，但：
+River Chat 原生 Project 可用於案場、會議或主題工作的對話上下文，但：
 
-- Project 不等於 LEAF group。
+- River Chat Project 不等於 LEAF Group；LEAF 業務專案／資料 scope 直接以 Group ID（`id_group`）表示。
 - Project 不等於 access right。
 - 正式 task、work order、approval 與 KPI 不應只存在 Project chat 裡。
 

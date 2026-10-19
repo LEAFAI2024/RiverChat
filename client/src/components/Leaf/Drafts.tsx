@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { Button, Label, Textarea, Dialog, DialogContent, DialogTitle } from '@librechat/client';
 import type { LeafRoom } from 'librechat-data-provider';
 import { useLeafDrafts } from '~/data-provider/Leaf';
-import useLocalize from '~/hooks/useLocalize';
 import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
 
 export default function Drafts({
   accountId,
@@ -35,7 +35,7 @@ export default function Drafts({
   if (!ready || !room || room.state !== 'READY')
     return (
       <>
-        <p role="status" className="text-xs text-text-secondary">
+        <p role="status" className="text-text-secondary text-xs">
           {localize(room ? 'com_ui_leaf_incomplete' : 'com_ui_leaf_choose_group')}
         </p>
         {!!failure && <p role="alert">{localize('com_ui_leaf_draft_failed')}</p>}
@@ -92,13 +92,13 @@ export default function Drafts({
       {open !== undefined ? (
         <>
           {!!pending.data?.length && (
-            <p role="status" className="text-xs text-text-secondary">
+            <p role="status" className="text-text-secondary text-xs">
               {localize('com_ui_leaf_pending', { count: pending.data.length })}
             </p>
           )}
           <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="max-w-lg" aria-describedby={undefined}>
-              <DialogTitle className="px-6 pt-6">{localize('com_ui_leaf_drafts')}</DialogTitle>
+              <DialogTitle>{localize('com_ui_leaf_drafts')}</DialogTitle>
               {editor}
             </DialogContent>
           </Dialog>

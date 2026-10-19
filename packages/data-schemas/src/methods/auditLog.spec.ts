@@ -1,9 +1,11 @@
 import mongoose, { Types } from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { RecordAuditEntryInput } from '~/types';
 import type * as t from '~/types';
 import auditLogSchema, { GENESIS_HASH, PLATFORM_CHAIN_KEY } from '~/schema/auditLog';
+import { AUDIT_ACTIONS, AUDIT_ACTION_CATEGORY } from '~/types/admin';
 import { auditChainKey, createAuditLogMethods } from './auditLog';
+import logger from '~/config/winston';
 
 jest.mock('~/config/winston', () => ({
   error: jest.fn(),
@@ -12,7 +14,7 @@ jest.mock('~/config/winston', () => ({
   debug: jest.fn(),
 }));
 
-let mongoServer: MongoMemoryServer;
+let mongoServer: MongoMemoryReplSet;
 let AuditLog: mongoose.Model<t.IAuditLog>;
 let methods: ReturnType<typeof createAuditLogMethods>;
 
@@ -38,7 +40,7 @@ async function seed(count: number, over: Partial<RecordAuditEntryInput> = {}): P
 }
 
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create();
+  mongoServer = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   AuditLog = mongoose.models.AuditLog || mongoose.model<t.IAuditLog>('AuditLog', auditLogSchema);
   methods = createAuditLogMethods(mongoose);
   await mongoose.connect(mongoServer.getUri());
@@ -77,6 +79,17 @@ describe('auditLog methods', () => {
       });
       expect(persisted?.hash).toMatch(/^[a-f0-9]{64}$/);
       expect(persisted?.createdAt).toBeInstanceOf(Date);
+    });
+
+    it('accepts every registered action and derives its category', async () => {
+      for (const action of AUDIT_ACTIONS) {
+        await methods.recordAuditEntry(baseInput({ action }), { failClosed: true });
+      }
+      const persisted = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+      expect(persisted.map((entry) => entry.action)).toEqual([...AUDIT_ACTIONS]);
+      for (const entry of persisted) {
+        expect(entry.category).toBe(AUDIT_ACTION_CATEGORY[entry.action]);
+      }
     });
 
     it('derives a warning severity for non-success outcomes', async () => {
@@ -152,6 +165,23 @@ describe('auditLog methods', () => {
       );
 
       spy.mockRestore();
+    });
+  });
+
+  describe('write failure logging', () => {
+    it('logs the error name and code, never the message', async () => {
+      const create = jest
+        .spyOn(AuditLog, 'create')
+        .mockRejectedValueOnce(new Error('connect mongodb://user:secret@host failed'));
+      const logSpy = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+
+      await methods.recordAuditEntry(baseInput());
+
+      const logged = JSON.stringify(logSpy.mock.calls);
+      expect(logged).toContain('errName');
+      expect(logged).not.toContain('secret');
+      create.mockRestore();
+      logSpy.mockRestore();
     });
   });
 
@@ -493,6 +523,255 @@ describe('auditLog methods', () => {
       expect(remaining.map((r) => r.seq)).toEqual([1, 2, 3, 4]);
     });
 
+    it('records audit.purged after a purge that removed rows, and not after a no-op', async () => {
+      for (let i = 0; i < 4; i++) {
+        await methods.recordAuditEntry(baseInput());
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const third = await AuditLog.findOne({ chainKey: CK_A, seq: 3 }).lean();
+
+      await methods.purgeAuditLogEntries('tenant-a', {
+        before: new Date(Date.now() - 60_000),
+        confirm: true,
+      });
+      expect(await AuditLog.countDocuments({ chainKey: CK_A, action: 'audit.purged' })).toBe(0);
+
+      const result = await methods.purgeAuditLogEntries('tenant-a', {
+        before: third!.createdAt,
+        confirm: true,
+      });
+
+      const entry = await AuditLog.findOne({ chainKey: CK_A, action: 'audit.purged' }).lean();
+      expect(entry).toMatchObject({
+        category: 'audit',
+        severity: 'critical',
+        actor: { type: 'system', name: 'audit-retention' },
+        target: { type: 'audit_log' },
+        metadata: { deletedCount: result.deletedCount, throughSeq: result.checkpoint?.throughSeq },
+      });
+      const verified = await methods.verifyAuditChain('tenant-a', {
+        trustedCheckpoint: result.checkpoint,
+      });
+      expect(verified.ok).toBe(true);
+    });
+
+    it('rolls back a successful delete when the checkpoint read fails afterward', async () => {
+      for (let i = 0; i < 4; i++) {
+        await methods.recordAuditEntry(baseInput());
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const third = await AuditLog.findOne({ chainKey: CK_A, seq: 3 }).lean();
+      const originalRows = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+      const originalDeleteMany = AuditLog.collection.deleteMany.bind(AuditLog.collection);
+      let deletedCount: number | undefined;
+      const deleteSpy = jest
+        .spyOn(AuditLog.collection, 'deleteMany')
+        .mockImplementation(async (filter, deleteOptions) => {
+          const result = await originalDeleteMany(filter, deleteOptions);
+          deletedCount = result.deletedCount;
+          return result;
+        });
+      const originalFindOne = AuditLog.collection.findOne.bind(AuditLog.collection);
+      let chainOnlyLookupCount = 0;
+      const checkpointReadSpy = jest
+        .spyOn(AuditLog.collection, 'findOne')
+        .mockImplementation(async (filter, findOptions) => {
+          if (filter.chainKey === CK_A && Object.keys(filter).length === 1) {
+            chainOnlyLookupCount++;
+            // Chain-only reads are: original tail, appended audit tail, then
+            // post-delete first retained row (the checkpoint source).
+            if (chainOnlyLookupCount === 3) {
+              throw new Error('checkpoint read failed');
+            }
+          }
+          return originalFindOne(filter, findOptions);
+        });
+
+      try {
+        await expect(
+          methods.purgeAuditLogEntries('tenant-a', {
+            before: third!.createdAt,
+            confirm: true,
+          }),
+        ).rejects.toThrow('checkpoint read failed');
+      } finally {
+        checkpointReadSpy.mockRestore();
+        deleteSpy.mockRestore();
+      }
+
+      /** The driver reported successful deletion inside the transaction, but
+       * the later checkpoint failure must abort that transaction. */
+      expect(deletedCount).toBe(2);
+      const remaining = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+      expect(remaining.map((entry) => entry._id.toString())).toEqual(
+        originalRows.map((entry) => entry._id.toString()),
+      );
+      expect(await AuditLog.countDocuments({ chainKey: CK_A, action: 'audit.purged' })).toBe(0);
+      const verification = await methods.verifyAuditChain('tenant-a');
+      expect(verification.ok).toBe(true);
+      expect(verification.checked).toBe(4);
+    });
+
+    it('keeps the purge audit row and verifies a full-chain purge with its checkpoint', async () => {
+      await seed(4);
+
+      const result = await methods.purgeAuditLogEntries('tenant-a', {
+        before: new Date(Date.now() + 60_000),
+        confirm: true,
+      });
+
+      expect(result.deletedCount).toBe(4);
+      expect(result.checkpoint).toMatchObject({ throughSeq: 4 });
+      const remaining = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0]).toMatchObject({
+        action: 'audit.purged',
+        seq: 5,
+        metadata: { deletedCount: 4, throughSeq: 4 },
+      });
+      expect(result.checkpoint?.prevHash).toBe(remaining[0].prevHash);
+
+      const verification = await methods.verifyAuditChain('tenant-a', {
+        trustedCheckpoint: result.checkpoint,
+      });
+      expect(verification.ok).toBe(true);
+      expect(verification.checked).toBe(1);
+      expect(verification.range).toEqual({ firstSeq: 5, lastSeq: 5 });
+    });
+
+    it('rolls back a partial purge when its audit append fails', async () => {
+      for (let i = 0; i < 4; i++) {
+        await methods.recordAuditEntry(baseInput());
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      const third = await AuditLog.findOne({ chainKey: CK_A, seq: 3 }).lean();
+      const originalRows = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+      const spy = jest.spyOn(AuditLog, 'create').mockRejectedValue(new Error('audit store down'));
+      let purgeFailure: unknown;
+
+      try {
+        await methods.purgeAuditLogEntries('tenant-a', {
+          before: third!.createdAt,
+          confirm: true,
+        });
+      } catch (error) {
+        purgeFailure = error;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(purgeFailure).toMatchObject({ message: 'audit store down' });
+      expect(purgeFailure).not.toHaveProperty('deletedCount');
+      expect(purgeFailure).not.toHaveProperty('checkpoint');
+      const remaining = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+      expect(remaining.map((entry) => entry._id.toString())).toEqual(
+        originalRows.map((entry) => entry._id.toString()),
+      );
+      expect(await AuditLog.countDocuments({ chainKey: CK_A, action: 'audit.purged' })).toBe(0);
+
+      const verification = await methods.verifyAuditChain('tenant-a');
+      expect(verification.ok).toBe(true);
+      expect(verification.checked).toBe(4);
+    });
+
+    it('retains a fully old chain and keeps it verifiable when audit append fails', async () => {
+      await seed(4);
+      const originalRows = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+      const spy = jest.spyOn(AuditLog, 'create').mockRejectedValue(new Error('audit store down'));
+      let purgeFailure: unknown;
+
+      try {
+        await methods.purgeAuditLogEntries('tenant-a', {
+          before: new Date(Date.now() + 60_000),
+          confirm: true,
+        });
+      } catch (error) {
+        purgeFailure = error;
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(purgeFailure).toMatchObject({ message: 'audit store down' });
+      expect(purgeFailure).not.toHaveProperty('deletedCount');
+      expect(purgeFailure).not.toHaveProperty('checkpoint');
+      const remaining = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+      expect(remaining.map((entry) => entry._id.toString())).toEqual(
+        originalRows.map((entry) => entry._id.toString()),
+      );
+      expect(remaining).toHaveLength(4);
+      expect(await AuditLog.countDocuments({ chainKey: CK_A, action: 'audit.purged' })).toBe(0);
+
+      const verification = await methods.verifyAuditChain('tenant-a');
+      expect(verification.ok).toBe(true);
+      expect(verification.checked).toBe(4);
+    });
+
+    it('bounds deletion at the transaction tail so a concurrent append survives', async () => {
+      await seed(2);
+      const originalDeleteMany = AuditLog.collection.deleteMany.bind(AuditLog.collection);
+      let signalDeleteReached!: () => void;
+      const deleteReached = new Promise<void>((resolve) => {
+        signalDeleteReached = resolve;
+      });
+      let allowDelete!: () => void;
+      const deleteGate = new Promise<void>((resolve) => {
+        allowDelete = resolve;
+      });
+      let purgeDeleteFilter: Parameters<typeof AuditLog.collection.deleteMany>[0] | undefined;
+      const deleteSpy = jest
+        .spyOn(AuditLog.collection, 'deleteMany')
+        .mockImplementation(async (filter, deleteOptions) => {
+          purgeDeleteFilter = filter;
+          signalDeleteReached();
+          await deleteGate;
+          return originalDeleteMany(filter, deleteOptions);
+        });
+
+      try {
+        const purgePromise = methods.purgeAuditLogEntries('tenant-a', {
+          before: new Date(Date.now() + 60_000),
+          confirm: true,
+        });
+        await deleteReached;
+        const concurrentInput = baseInput({
+          action: 'grant.removed',
+          target: { type: 'user', id: 'concurrent' },
+        });
+        const appendPromise = methods.recordAuditEntry(concurrentInput, { failClosed: true }).then(
+          (entry) => ({ entry }),
+          (error: unknown) => ({ error }),
+        );
+        allowDelete();
+
+        const [purge, appendAttempt] = await Promise.all([purgePromise, appendPromise]);
+        let appended = 'entry' in appendAttempt ? appendAttempt.entry : null;
+        if ('error' in appendAttempt) {
+          /** Both writers initially contend for the same next seq. A failed
+           * concurrent append is explicit here, then succeeds once purge commits. */
+          expect([11000, 112]).toContain((appendAttempt.error as { code?: number }).code);
+          appended = await methods.recordAuditEntry(concurrentInput, { failClosed: true });
+        }
+        expect(purge.deletedCount).toBe(2);
+        expect(purge.checkpoint).toBeDefined();
+        expect(appended).not.toBeNull();
+        expect(purgeDeleteFilter).toMatchObject({
+          chainKey: CK_A,
+          seq: { $lte: 2 },
+        });
+
+        const remaining = await AuditLog.find({ chainKey: CK_A }).sort({ seq: 1 }).lean();
+        expect(remaining.map((entry) => entry.action)).toEqual(['audit.purged', 'grant.removed']);
+        const verification = await methods.verifyAuditChain('tenant-a', {
+          trustedCheckpoint: purge.checkpoint,
+        });
+        expect(verification.ok).toBe(true);
+        expect(verification.checked).toBe(2);
+      } finally {
+        allowDelete();
+        deleteSpy.mockRestore();
+      }
+    });
+
     it('does not mint a checkpoint when a confirmed purge removed nothing', async () => {
       await seed(2);
       const result = await methods.purgeAuditLogEntries('tenant-a', {
@@ -506,6 +785,32 @@ describe('auditLog methods', () => {
   });
 
   describe('append index safety', () => {
+    it('fails open within the index-build deadline while a peer holds the collection', async () => {
+      const prototype = mongoose.mongo.Collection.prototype;
+      const createIndex = prototype.createIndex;
+      const collectionName = AuditLog.collection.name;
+      prototype.createIndex = async function (this: mongoose.mongo.Collection, spec, options) {
+        if (this.collectionName !== collectionName) {
+          return createIndex.call(this, spec, options);
+        }
+        throw new mongoose.mongo.MongoServerError({
+          ok: 0,
+          code: 40333,
+          errmsg:
+            'Existing index build in progress on the same collection. Collection is limited to a single index build at a time.',
+        });
+      };
+      try {
+        const freshMethods = createAuditLogMethods(mongoose, {
+          indexBuild: { peerBuildPollMs: 1, peerBuildDeadlineMs: 20 },
+        });
+
+        await expect(freshMethods.recordAuditEntry(baseInput())).resolves.toBeNull();
+      } finally {
+        prototype.createIndex = createIndex;
+      }
+    });
+
     it('builds the unique seq index before appending (independent of autoIndex)', async () => {
       const spy = jest.spyOn(AuditLog, 'createIndexes');
       // a fresh methods instance has not yet memoized the index build

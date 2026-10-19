@@ -8,32 +8,18 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { ReactNode } from 'react';
-import { createPortal } from 'react-dom';
-import { useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
-import { EModelEndpoint } from 'librechat-data-provider';
-import { Alert, Button } from '@librechat/client';
 import { X } from 'lucide-react';
-import { useChatContext } from '~/Providers/ChatContext';
-import { useAuthContext } from '~/hooks/AuthContext';
-import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
-import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
-import {
-  holdLeafConversationRoomRefresh,
-  useLeafConversationRoom,
-} from '~/data-provider/Leaf/hooks';
-import { currentContext } from '~/data-provider/Leaf/context';
-import { abortStream } from '~/data-provider/SSE/mutations';
-import { createVoiceApi } from './api';
-import { createVoiceRoom } from './room';
-import { VoiceOutputCapture } from './Output';
-import { isVoiceRecordingTestConversation } from './mode';
-import { createVoiceSession } from './session';
-import { createVoiceRequests } from './requests';
+import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
+import { Alert, Button } from '@librechat/client';
+import { useQueryClient } from '@tanstack/react-query';
+import { EModelEndpoint } from 'librechat-data-provider';
 import { VoiceTurnError } from '@leaf/voice-text-bridge';
-import { logVoiceFailure } from './diagnostics';
+import type { ReactNode } from 'react';
 import type { VoiceFailurePhase } from './diagnostics';
+import type { VoiceCaption } from './transcription';
+import type { VoiceControls } from './controls';
+import type { VoiceContext } from './binding';
 import {
   armVoiceBootstrap,
   bootstrapVoiceConversation,
@@ -41,12 +27,26 @@ import {
   consumeVoiceBootstrap,
   pendingVoiceBootstrap,
 } from './bootstrap';
-import type { VoiceContext } from './binding';
-import { globalAudioId } from '~/common';
-import { useLocalize } from '~/hooks';
+import {
+  holdLeafConversationRoomRefresh,
+  useLeafConversationRoom,
+} from '~/data-provider/Leaf/hooks';
 import { publishPrimaryVoice, removePrimaryVoice, usePrimaryVoiceControls } from './controls';
-import type { VoiceControls } from './controls';
-import type { VoiceCaption } from './transcription';
+import { useOptionalLeafLifecycle } from '~/data-provider/Leaf/provider';
+import { getLeafRequestRoom } from '~/data-provider/Leaf/requestRoom';
+import { currentContext } from '~/data-provider/Leaf/context';
+import { abortStream } from '~/data-provider/SSE/mutations';
+import { isVoiceRecordingTestConversation } from './mode';
+import { useChatContext } from '~/Providers/ChatContext';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { createVoiceRequests } from './requests';
+import { logVoiceFailure } from './diagnostics';
+import { createVoiceSession } from './session';
+import { VoiceOutputCapture } from './Output';
+import { createVoiceRoom } from './room';
+import { globalAudioId } from '~/common';
+import { createVoiceApi } from './api';
+import { useLocalize } from '~/hooks';
 
 const Context = createContext<VoiceControls | null>(null);
 export const useNaturalVoice = () => {
@@ -135,7 +135,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const failureSequence = useRef(0);
   const [captions, setCaptions] = useState<Partial<Record<VoiceCaption['role'], VoiceCaption>>>({});
   const [captionFailed, setCaptionFailed] = useState(false);
-  const [nativeBusy, setNativeBusy] = useState(false);
+  const [nativeBusy, setNativeBusyState] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [mediaReleased, setMediaReleased] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
@@ -260,7 +260,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     [],
   );
 
-  const end = async () => {
+  const end = useCallback(async () => {
     const owned = session.current;
     setEnabled(false);
     if (!owned) {
@@ -287,7 +287,14 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       setStatus(message);
       notifyFailure(message);
     }
-  };
+  }, [localize, notifyFailure]);
+  const setNativeBusy = useCallback(
+    (busy: boolean) => {
+      setNativeBusyState(busy);
+      if (busy && session.current) void end();
+    },
+    [end],
+  );
   const start = useCallback(async () => {
     if (!context || !audio.current || session.current || nativeBusy) return;
     if (recordingTest && !recordingFile) {
@@ -299,8 +306,6 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     setCaptions({});
     setCaptionFailed(false);
     setMediaReleased(false);
-    const nativeAudio = document.getElementById(globalAudioId);
-    if (nativeAudio instanceof HTMLMediaElement) nativeAudio.pause();
     setState('starting');
     setStatus(localize('com_ui_voice_connecting'));
     let reportingFailure = false;
@@ -354,73 +359,76 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         },
       );
     };
-    const media = createVoiceRoom(
-      audio.current,
-      {
-        onReady: () => undefined,
-        onTurn: async (request) => {
-          if (owned.getState() !== 'ready') {
-            await media.getBridge()?.reject(request.request_id, 'PLATFORM_UNAVAILABLE');
-            return;
-          }
-          await requests.onTurn(request);
-        },
-        onCancel: (requestId) => requests.onCancel(requestId),
-        onError: (error) => fail(error, 'bridge'),
-      },
-      OPERATION_TIMEOUT_MS,
-      undefined,
-      (phase, error) => fail(error, phase),
-      {
-        update: (caption) => {
-          setCaptions((current) => ({ ...current, [caption.role]: caption }));
-        },
-        fail: (error) => {
-          logVoiceFailure('transcription', error);
-          setCaptionFailed(true);
-        },
-      },
-      recordingTest ? recordingFile : undefined,
-    );
-    recordingRoom.current = media;
-    const getBridge = () => {
-      const bridge = media.getBridge();
-      if (!bridge) throw new Error('VOICE_BRIDGE_NOT_CONNECTED');
-      return bridge;
-    };
-    const requests = createVoiceRequests({
-      index,
-      conversationId: context.conversationId,
-      ask: (...args) => askRef.current(...args),
-      isNativeReady: () => canSubmitRef.current(),
-      bridge: {
-        accept: (...args) => getBridge().accept(...args),
-        delta: (...args) => getBridge().delta(...args),
-        complete: (...args) => getBridge().complete(...args),
-        fail: (...args) => getBridge().fail(...args),
-        reject: (...args) => getBridge().reject(...args),
-      },
-      cancelNative: async (generation) => {
-        const result = await abortStream(generation);
-        if (!result.success || result.persistenceFailed)
-          throw new Error('VOICE_CANCEL_UNCONFIRMED');
-      },
-      onError: (error) => fail(error, 'native'),
-      timeoutMs: OPERATION_TIMEOUT_MS,
-    });
-    requests.setNativeReady(nativeSubmissionReady.current);
-    nativeRequests.current = requests;
-    const owned = createVoiceSession(
-      context,
-      {
-        ...createVoiceApi(OPERATION_TIMEOUT_MS),
-        ...media.ports,
-        stopNative: requests.close,
-      },
-      OPERATION_TIMEOUT_MS,
-    );
-    session.current = owned;
+    let owned: ReturnType<typeof createVoiceSession> | undefined;
     try {
+      const nativeAudio = document.getElementById(globalAudioId);
+      if (nativeAudio instanceof HTMLMediaElement) nativeAudio.pause();
+      const media = createVoiceRoom(
+        audio.current,
+        {
+          onReady: () => undefined,
+          onTurn: async (request) => {
+            if (owned?.getState() !== 'ready') {
+              await media.getBridge()?.reject(request.request_id, 'PLATFORM_UNAVAILABLE');
+              return;
+            }
+            await requests.onTurn(request);
+          },
+          onCancel: (requestId) => requests.onCancel(requestId),
+          onError: (error) => fail(error, 'bridge'),
+        },
+        OPERATION_TIMEOUT_MS,
+        undefined,
+        (phase, error) => fail(error, phase),
+        {
+          update: (caption) => {
+            setCaptions((current) => ({ ...current, [caption.role]: caption }));
+          },
+          fail: (error) => {
+            logVoiceFailure('transcription', error);
+            setCaptionFailed(true);
+          },
+        },
+        recordingTest ? recordingFile : undefined,
+      );
+      recordingRoom.current = media;
+      const getBridge = () => {
+        const bridge = media.getBridge();
+        if (!bridge) throw new Error('VOICE_BRIDGE_NOT_CONNECTED');
+        return bridge;
+      };
+      const requests = createVoiceRequests({
+        index,
+        conversationId: context.conversationId,
+        ask: (...args) => askRef.current(...args),
+        isNativeReady: () => canSubmitRef.current(),
+        bridge: {
+          accept: (...args) => getBridge().accept(...args),
+          delta: (...args) => getBridge().delta(...args),
+          complete: (...args) => getBridge().complete(...args),
+          fail: (...args) => getBridge().fail(...args),
+          reject: (...args) => getBridge().reject(...args),
+        },
+        cancelNative: async (generation) => {
+          const result = await abortStream(generation);
+          if (!result.success || result.persistenceFailed)
+            throw new Error('VOICE_CANCEL_UNCONFIRMED');
+        },
+        onError: (error) => fail(error, 'native'),
+        timeoutMs: OPERATION_TIMEOUT_MS,
+      });
+      requests.setNativeReady(nativeSubmissionReady.current);
+      nativeRequests.current = requests;
+      owned = createVoiceSession(
+        context,
+        {
+          ...createVoiceApi(OPERATION_TIMEOUT_MS),
+          ...media.ports,
+          stopNative: requests.close,
+        },
+        OPERATION_TIMEOUT_MS,
+      );
+      session.current = owned;
       await owned.start();
       if (session.current === owned) {
         if (audio.current && !audio.current.paused) {
@@ -432,7 +440,8 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         }
       }
     } catch (error) {
-      if (owned.getState() !== 'closing' && owned.getState() !== 'closed') fail(error, 'session');
+      if (!owned || (owned.getState() !== 'closing' && owned.getState() !== 'closed'))
+        fail(error, 'session');
     }
   }, [context, nativeBusy, index, localize, notifyFailure, recordingTest, recordingFile]);
   const bootstrap = async () => {
@@ -595,7 +604,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   return (
     <Context.Provider value={controls}>
       {recordingTest && (
-        <div className="absolute inset-x-0 bottom-full z-10 flex max-h-[40vh] min-w-0 flex-wrap items-center gap-2 overflow-auto bg-surface-primary px-4 text-sm text-text-secondary">
+        <div className="bg-surface-primary text-text-secondary absolute inset-x-0 bottom-full z-10 flex max-h-[40vh] min-w-0 flex-wrap items-center gap-2 overflow-auto px-4 text-sm">
           <label className="min-w-0 max-w-full break-words">
             {localize('com_ui_voice_recording_test')}
             <input
@@ -641,24 +650,27 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
           <VoiceOutputCapture audio={audio} ready={state === 'ready'} />
         </div>
       )}
-      {enabled && (captions.user || captions.assistant || captionFailed) && (
-        <div
-          className="max-h-24 min-w-0 overflow-y-auto px-4 text-sm text-text-secondary"
-          aria-live="polite"
-        >
-          {captions.user && (
-            <p className="break-words">
-              {localize('com_ui_voice_caption_user')}: {captions.user.text}
-            </p>
-          )}
-          {captions.assistant && (
-            <p className="break-words">
-              {localize('com_ui_voice_caption_assistant')}: {captions.assistant.text}
-            </p>
-          )}
-          {captionFailed && <p role="alert">{localize('com_ui_voice_caption_failed')}</p>}
-        </div>
-      )}
+      {enabled &&
+        (captions.user || captions.assistant || captionFailed) &&
+        createPortal(
+          <div
+            className="border-border-light bg-surface-primary text-text-secondary pointer-events-none fixed inset-x-4 top-20 z-40 max-h-24 min-w-0 overflow-y-auto rounded-md border px-3 py-2 text-sm shadow-md sm:left-auto sm:w-80"
+            aria-live="polite"
+          >
+            {captions.user && (
+              <p className="break-words">
+                {localize('com_ui_voice_caption_user')}: {captions.user.text}
+              </p>
+            )}
+            {captions.assistant && (
+              <p className="break-words">
+                {localize('com_ui_voice_caption_assistant')}: {captions.assistant.text}
+              </p>
+            )}
+            {captionFailed && <p role="alert">{localize('com_ui_voice_caption_failed')}</p>}
+          </div>,
+          document.body,
+        )}
       {children}
       {/* The native chat renders the streamed answer as the accessible text transcript. */}
       {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
@@ -671,7 +683,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
               role="status"
               aria-live="polite"
               aria-atomic="true"
-              className="rounded-md border border-border-light bg-surface-primary px-3 py-2 text-sm text-text-secondary shadow-md"
+              className="border-border-light bg-surface-primary text-text-secondary rounded-md border px-3 py-2 text-sm shadow-md"
             >
               {status}
             </p>

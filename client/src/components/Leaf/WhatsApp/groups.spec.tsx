@@ -1,9 +1,9 @@
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type {
   WhatsAppMessage,
@@ -11,10 +11,12 @@ import type {
 } from '../../../../../packages/data-provider/src/whatsapp';
 import type { WhatsAppGroupInfo } from '../../../../../packages/data-provider/src/whatsappGroup';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
-import translation from '~/locales/en/translation.json';
 import Conversation, { Message, QuotePreview } from './Conversation';
+import translation from '~/locales/en/translation.json';
 import GroupInfo from './GroupInfo';
 import Chats from './Chats';
+
+jest.mock('./PhotoAlbum', () => ({ __esModule: true, default: () => null }));
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 const i18n = i18next.createInstance();
@@ -312,15 +314,64 @@ test('group header opens inspector outside composer; loaded quotes scroll to exa
   await screen.findByText('Reply text');
   fireEvent.click(screen.getByRole('button', { name: 'View quoted message' }));
   expect(scroll).toHaveBeenCalledTimes(1);
-  expect(scroll.mock.instances[0]).toBe(
-    container.querySelector('li[data-message-id="original/a"]'),
-  );
+  expect(scroll.mock.contexts[0]).toBe(container.querySelector('li[data-message-id="original/a"]'));
   expect(get.mock.calls.some(([url]) => url.endsWith('/messages/original%2Fa'))).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: 'Group info' }));
   await within(await screen.findByRole('dialog')).findByText('3 captured member records');
   expect(container.querySelector('footer [role="dialog"]')).toBeNull();
   expect(jest.mocked(axios.post)).not.toHaveBeenCalled();
   Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+});
+
+test('quote to a photo album member scrolls to its containing message row', async () => {
+  const first = { ...message('photo-one'), media: { type: 'image' } };
+  const second = { ...message('photo-two'), media: { type: 'image' } };
+  const reply = {
+    ...message('reply'),
+    timestamp: '2026-10-07T01:00:02Z',
+    text: 'Reply to the second photo',
+    replyTo: { messageId: second.id },
+  };
+  const get = jest.mocked(axios.get).mockImplementation(async (url) => {
+    if (url.endsWith('/messages'))
+      return { data: { items: [first, second, reply], nextCursor: null } };
+    if (url.endsWith('/features'))
+      return { data: { connections: false, dailySummary: false, manualSend: false } };
+    throw new Error(`UNEXPECTED_GET:${url}`);
+  });
+  const scroll = jest.fn();
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'scrollIntoView',
+  );
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: scroll,
+  });
+  try {
+    const { container } = mount(
+      <Conversation
+        userId="user-A"
+        accountId={accountId}
+        chat={{ id: groupId, title: 'Source group', lastMessageAt: reply.timestamp, mode: null }}
+        back={jest.fn()}
+        mediaEnabled
+      />,
+    );
+    await screen.findByText(reply.text);
+    fireEvent.click(screen.getByRole('button', { name: 'View quoted message' }));
+    const albumRow = container.querySelector('li[data-message-id="photo-one"]');
+    expect(albumRow).toHaveAttribute('data-message-ids', JSON.stringify([first.id, second.id]));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.contexts[0]).toBe(albumRow);
+    expect(
+      get.mock.calls.some(([url]) => url.endsWith(`/messages/${encodeURIComponent(second.id)}`)),
+    ).toBe(false);
+  } finally {
+    if (originalScrollIntoView)
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+  }
 });
 
 test('second photo retains its own quote and forwarded badge without merging into the first photo', async () => {

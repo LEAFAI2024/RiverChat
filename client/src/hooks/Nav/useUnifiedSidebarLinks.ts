@@ -1,23 +1,18 @@
 import { useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useUserKeyQuery } from 'librechat-data-provider/react-query';
+import { getConfigDefaults, getEndpointField, PermissionTypes } from 'librechat-data-provider';
 import {
-  BarChart3,
-  ListTodo,
-  MessagesSquare,
-  MessageCircle,
   AlarmClock,
+  BarChart3,
   BookOpen,
   ClipboardList,
   ContactRound,
+  ListTodo,
+  MessageCircle,
+  MessagesSquare,
 } from 'lucide-react';
-import { useLocation, useNavigate } from 'react-router-dom';
-import { useUserKeyQuery } from 'librechat-data-provider/react-query';
-import {
-  getConfigDefaults,
-  getEndpointField,
-  SystemRoles,
-  PermissionTypes,
-} from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
@@ -50,9 +45,13 @@ export default function useUnifiedSidebarLinks() {
     [startupConfig],
   );
   const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
-  const { data: insightsAccess } = useInsightsAccessQuery(user?.id, {
-    enabled: user?.role === SystemRoles.ADMIN && insightsFeatureEnabled,
-  });
+  const isInsightsRoute = location.pathname.startsWith('/insights');
+  const { data: insightsAccess, isLoading: isInsightsAccessLoading } = useInsightsAccessQuery(
+    user?.id,
+    {
+      enabled: !!user && insightsFeatureEnabled && !isInsightsRoute,
+    },
+  );
 
   const endpointType = useMemo(
     () => getEndpointField(endpointsConfig, endpoint, 'type'),
@@ -90,80 +89,80 @@ export default function useUnifiedSidebarLinks() {
       Component: ConversationsSection,
     };
 
-    const tasksLink: NavLink = {
-      title: 'com_ui_leaf_tasks_title',
-      label: '',
-      icon: ListTodo,
-      id: 'leaf-tasks',
-      onClick: () => {
-        if (location.pathname !== '/tasks' && !location.pathname.startsWith('/tasks/')) {
-          navigate('/tasks');
-        }
-      },
-    };
-    const todoLink: NavLink = {
-      title: 'com_ui_todo_title',
-      label: '',
-      icon: AlarmClock,
-      id: 'leaf-todos',
-      onClick: () => {
-        if (location.pathname !== '/todos') navigate('/todos');
-      },
-    };
-    const workOrdersLink: NavLink = {
-      title: 'com_ui_wo_title',
-      label: '',
-      icon: ClipboardList,
-      id: 'leaf-work-orders',
-      onClick: () => {
-        if (
-          location.pathname !== '/work-orders' &&
-          !location.pathname.startsWith('/work-orders/')
-        ) {
-          navigate('/work-orders');
-        }
-      },
-    };
-    const notebookLink: NavLink = {
-      title: 'com_ui_notebook_title',
-      label: '',
-      icon: BookOpen,
-      id: 'leaf-notebook',
-      onClick: () => {
-        if (location.pathname !== '/notebook') navigate('/notebook');
-      },
-    };
-    const whatsappLink: NavLink = {
-      title: 'com_ui_whatsapp_title',
-      label: '',
-      icon: MessageCircle,
-      id: 'leaf-whatsapp',
-      onClick: () => {
-        if (location.pathname !== '/whatsapp' && !location.pathname.startsWith('/whatsapp/')) {
-          navigate('/whatsapp');
-        }
-      },
-    };
-    const contactsLink: NavLink = {
-      title: 'com_ui_contacts_title',
-      label: '',
-      icon: ContactRound,
-      id: 'leaf-contacts',
-      onClick: () => {
-        if (location.pathname !== '/contacts') navigate('/contacts');
-      },
-    };
-    const featureLinks = [
-      ...(isLeafNativeUser && hasTasksAccess ? [tasksLink] : []),
-      ...(isLeafNativeUser && hasWorkOrdersAccess ? [workOrdersLink] : []),
-      ...(hasTodosAccess ? [todoLink] : []),
-      ...(hasNotebookAccess ? [notebookLink] : []),
-      ...(isLeafNativeUser && hasWhatsAppAccess ? [whatsappLink] : []),
-      ...(isLeafNativeUser && hasContactsAccess ? [contactsLink] : []),
+    const featureLinks: NavLink[] = [
+      ...(isLeafNativeUser && hasTasksAccess
+        ? [
+            {
+              title: 'com_ui_leaf_tasks_title',
+              label: '',
+              icon: ListTodo,
+              id: 'leaf-tasks',
+              onClick: () => navigate('/tasks'),
+            },
+          ]
+        : []),
+      ...(isLeafNativeUser && hasWorkOrdersAccess
+        ? [
+            {
+              title: 'com_ui_wo_title',
+              label: '',
+              icon: ClipboardList,
+              id: 'leaf-work-orders',
+              onClick: () => navigate('/work-orders'),
+            },
+          ]
+        : []),
+      ...(hasTodosAccess
+        ? [
+            {
+              title: 'com_ui_todo_title',
+              label: '',
+              icon: AlarmClock,
+              id: 'leaf-todos',
+              onClick: () => navigate('/todos'),
+            },
+          ]
+        : []),
+      ...(hasNotebookAccess
+        ? [
+            {
+              title: 'com_ui_notebook_title',
+              label: '',
+              icon: BookOpen,
+              id: 'leaf-notebook',
+              onClick: () => navigate('/notebook'),
+            },
+          ]
+        : []),
+      ...(isLeafNativeUser && hasWhatsAppAccess
+        ? [
+            {
+              title: 'com_ui_whatsapp_title',
+              label: '',
+              icon: MessageCircle,
+              id: 'leaf-whatsapp',
+              onClick: () => navigate('/whatsapp'),
+            },
+          ]
+        : []),
+      ...(isLeafNativeUser && hasContactsAccess
+        ? [
+            {
+              title: 'com_ui_contacts_title',
+              label: '',
+              icon: ContactRound,
+              id: 'leaf-contacts',
+              onClick: () => navigate('/contacts'),
+            },
+          ]
+        : []),
     ];
     const baseLinks = [conversationLink, ...featureLinks, ...sideNavLinks];
 
-    if (!insightsFeatureEnabled || insightsAccess?.access !== true) {
+    if (
+      !insightsFeatureEnabled ||
+      (!isInsightsRoute && !isInsightsAccessLoading && insightsAccess?.access !== true)
+    ) {
       return baseLinks;
     }
 
@@ -172,6 +171,7 @@ export default function useUnifiedSidebarLinks() {
       label: '',
       icon: BarChart3,
       id: 'insights',
+      disabled: !isInsightsRoute && isInsightsAccessLoading,
       onClick: () => {
         if (!location.pathname.startsWith('/insights')) {
           navigate('/insights');
@@ -193,6 +193,8 @@ export default function useUnifiedSidebarLinks() {
     isAuthenticated,
     insightsAccess?.access,
     insightsFeatureEnabled,
+    isInsightsAccessLoading,
+    isInsightsRoute,
     location.pathname,
     navigate,
     sideNavLinks,

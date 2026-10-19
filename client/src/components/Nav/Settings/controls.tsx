@@ -6,6 +6,7 @@ import type { ComponentType } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { ThemeSelector, LangSelector } from '~/components/Appearance';
 import { useGetStartupConfig } from '~/data-provider';
+import { BetaPill } from '~/components/SidePanel/Agents/Advanced/ui';
 import ToggleSwitch from '../SettingsTabs/ToggleSwitch';
 import store from '~/store';
 import { isLeafEnglishOnlyPolicy } from '~/locales/i18n';
@@ -15,6 +16,8 @@ export function toggleControl(opts: {
   localizationKey: TranslationKeys;
   switchId: string;
   hoverCardText?: TranslationKeys;
+  beta?: boolean;
+  onCheckedChange?: (value: boolean) => void;
 }): ComponentType {
   const Control = () => (
     <ToggleSwitch
@@ -22,6 +25,8 @@ export function toggleControl(opts: {
       localizationKey={opts.localizationKey}
       switchId={opts.switchId}
       hoverCardText={opts.hoverCardText}
+      badge={opts.beta === true ? <BetaPill /> : undefined}
+      onCheckedChange={opts.onCheckedChange}
     />
   );
   Control.displayName = `Toggle(${opts.switchId})`;

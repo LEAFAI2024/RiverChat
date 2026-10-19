@@ -42,6 +42,46 @@ describe('LEAF native user provisioning', () => {
     expect(report).toHaveBeenCalledWith('NATIVE_USER_REFRESH_FAILED');
   });
 
+  it('keeps verified login available when refresh, cache invalidation, and failure reporting fail', async () => {
+    let signalRefreshFailure!: () => void;
+    const refreshFailureReported = new Promise<void>((resolve) => {
+      signalRefreshFailure = resolve;
+    });
+    const updateNativeUser = jest.fn(async () => {
+      throw new Error('profile database unavailable');
+    });
+    const invalidateNativeUser = jest.fn(async () => {
+      throw new Error('auth cache unavailable');
+    });
+    const reportFailure = jest.fn(() => {
+      signalRefreshFailure();
+      throw new Error('telemetry unavailable');
+    });
+    const diagnostic = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const provision = createLeafNativeUserProvisioner({
+      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61' }),
+      createNativeUser: async () => {},
+      updateNativeUser,
+      invalidateNativeUser,
+      reportFailure,
+    });
+
+    try {
+      await expect(provision('native-user', identity)).resolves.toBeUndefined();
+      await refreshFailureReported;
+
+      expect(updateNativeUser).toHaveBeenCalledWith('native-user', identity);
+      expect(invalidateNativeUser).toHaveBeenCalledWith('native-user');
+      expect(reportFailure).toHaveBeenCalledWith('NATIVE_USER_REFRESH_FAILED');
+      expect(diagnostic).toHaveBeenCalledWith(
+        '[leaf-integration-diagnostic]',
+        JSON.stringify({ kind: 'Error' }),
+      );
+    } finally {
+      diagnostic.mockRestore();
+    }
+  });
+
   it('keeps overlapping profile refreshes ordered while both logins remain non-blocking', async () => {
     const olderIdentity: VerifiedIdentity = {
       ...identity,
@@ -163,13 +203,17 @@ describe('LEAF native user provisioning', () => {
     expect(reportFailure).toHaveBeenCalledWith('NATIVE_USER_REFRESH_FAILED');
   });
 
-  it('still rejects a conflicting native account before refreshing profile data', async () => {
+  it.each([
+    ['a non-LEAF provider', { provider: 'local', idOnTheSource: '61' }],
+    ['a different LEAF source ID', { provider: 'leaf', idOnTheSource: '62' }],
+  ])('rejects %s before refreshing profile data', async (_case, nativeUser) => {
     const updateNativeUser = jest.fn(async () => {});
+    const invalidateNativeUser = jest.fn(async () => {});
     const provision = createLeafNativeUserProvisioner({
-      findNativeUser: async () => ({ provider: 'local', idOnTheSource: '61' }),
+      findNativeUser: async () => nativeUser,
       createNativeUser: async () => {},
       updateNativeUser,
-      invalidateNativeUser: async () => {},
+      invalidateNativeUser,
       reportFailure: jest.fn(),
     });
 
@@ -177,6 +221,7 @@ describe('LEAF native user provisioning', () => {
       code: 'NATIVE_IDENTITY_CONFLICT',
     });
     expect(updateNativeUser).not.toHaveBeenCalled();
+    expect(invalidateNativeUser).not.toHaveBeenCalled();
   });
 
   it('requires new native account creation before login can proceed', async () => {

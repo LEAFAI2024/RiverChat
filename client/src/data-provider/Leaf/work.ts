@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   LeafRoom,
   LeafWorkOrderDetailResponse,
@@ -322,6 +322,8 @@ export function useCaptureLeafWork(
     const invalidations = [
       queryClient.invalidateQueries([QueryKeys.leafWorkTask, accountId, groupId, taskId]),
       queryClient.invalidateQueries([QueryKeys.leafWorkTasks, accountId, groupId]),
+      queryClient.invalidateQueries([QueryKeys.leafWorkOrder, accountId, groupId]),
+      queryClient.invalidateQueries([QueryKeys.leafWorkOrderReferences, accountId, groupId]),
     ];
     if (conversationId && conversationId !== 'new')
       invalidations.push(

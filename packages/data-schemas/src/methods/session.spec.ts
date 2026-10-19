@@ -112,3 +112,30 @@ describe('native refresh concurrency', () => {
     expect(await methods.findSession({ refreshToken })).toBeNull();
   });
 });
+
+describe('updateExpiration', () => {
+  it('preserves the not-found result for a missing session id', async () => {
+    const missingId = new mongoose.Types.ObjectId().toString();
+
+    await expect(methods.updateExpiration(missingId)).rejects.toMatchObject({
+      name: 'SessionError',
+      code: 'SESSION_NOT_FOUND',
+    });
+  });
+
+  it('reports a database read failure as an update failure, not as absence', async () => {
+    const failure = new Error('database unavailable');
+    const findById = jest.spyOn(mongoose.models.Session, 'findById').mockRejectedValue(failure);
+
+    try {
+      await expect(
+        methods.updateExpiration(new mongoose.Types.ObjectId().toString()),
+      ).rejects.toMatchObject({
+        name: 'SessionError',
+        code: 'UPDATE_EXPIRATION_FAILED',
+      });
+    } finally {
+      findById.mockRestore();
+    }
+  });
+});

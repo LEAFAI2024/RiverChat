@@ -1,0 +1,22 @@
+import mongoose from 'mongoose';
+import { createMethods } from '../index';
+
+describe('createMethods notebook and todo registration', () => {
+  it('exposes notebook and todo methods through the package method API', () => {
+    const methods = createMethods(mongoose);
+
+    expect(methods).toEqual(
+      expect.objectContaining({
+        createNotebookNote: expect.any(Function),
+        listNotebookRecords: expect.any(Function),
+        listNotebookCategoryPaths: expect.any(Function),
+        searchNotebookNotes: expect.any(Function),
+        updateNotebookRecord: expect.any(Function),
+        deleteNotebookRecord: expect.any(Function),
+        listTodos: expect.any(Function),
+        createTodo: expect.any(Function),
+        updateTodo: expect.any(Function),
+      }),
+    );
+  });
+});

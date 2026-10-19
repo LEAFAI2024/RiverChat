@@ -1,14 +1,14 @@
 import { useEffect, useRef } from 'react';
-import { ArrowLeft, MessageCircle } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
+import { ArrowLeft, MessageCircle } from 'lucide-react';
 import type {
   ContactNameSource,
   WhatsAppContact,
 } from '../../../../../packages/data-provider/src/contacts';
-import useLocalize from '~/hooks/useLocalize';
-import { formatDisplayDateTime } from '~/utils/date';
-import { contactHumanName } from '~/data-provider/Leaf/contacts';
 import { useContactReferences } from '~/data-provider/Leaf/contactReferences';
+import { contactHumanName } from '~/data-provider/Leaf/contacts';
+import { formatDisplayDateTime } from '~/utils/date';
+import useLocalize from '~/hooks/useLocalize';
 
 export const nameLabels = {
   alias: 'com_ui_contacts_name_alias',
@@ -76,12 +76,12 @@ export default function Detail({
       </dl>
       <section
         aria-labelledby="contacts-interactions-title"
-        className="space-y-3 border-t border-border-light pt-4"
+        className="border-border-light space-y-3 border-t pt-4"
       >
         <h3 id="contacts-interactions-title" className="font-semibold">
           {localize('com_ui_contacts_interactions_title')}
         </h3>
-        <p className="text-sm text-text-secondary">
+        <p className="text-text-secondary text-sm">
           {localize('com_ui_contacts_interactions_help')}
         </p>
         {!history.active && <p role="alert">{localize('com_ui_contacts_session_locked')}</p>}
@@ -100,12 +100,12 @@ export default function Detail({
           </Alert>
         )}
         {history.isLoading && (
-          <p role="status" className="text-sm text-text-secondary">
+          <p role="status" className="text-text-secondary text-sm">
             {localize('com_ui_contacts_interactions_loading')}
           </p>
         )}
         {interactions?.length === 0 && !history.isLoading && (
-          <p role="status" className="text-sm text-text-secondary">
+          <p role="status" className="text-text-secondary text-sm">
             {localize('com_ui_contacts_interactions_empty')}
           </p>
         )}
@@ -131,10 +131,10 @@ export default function Detail({
                 </Button>
               </div>
               <details>
-                <summary className="cursor-pointer text-text-secondary">
+                <summary className="text-text-secondary cursor-pointer">
                   {localize('com_ui_contacts_recorded_source_reference')}
                 </summary>
-                <dl className="space-y-2 break-all pt-2 text-xs text-text-secondary">
+                <dl className="text-text-secondary space-y-2 break-all pt-2 text-xs">
                   <div>
                     <dt>{localize('com_ui_contacts_interactions_message_id')}</dt>
                     <dd>{item.messageId}</dd>
@@ -164,9 +164,9 @@ export default function Detail({
       </section>
       <details
         key={`${contact.accountId}:${contact.id}`}
-        className="space-y-3 border-t border-border-light pt-4"
+        className="border-border-light space-y-3 border-t pt-4"
       >
-        <summary className="cursor-pointer font-semibold text-text-secondary">
+        <summary className="text-text-secondary cursor-pointer font-semibold">
           {localize('com_ui_contacts_source_details')}
         </summary>
         <dl className="space-y-3 break-words text-sm">
@@ -184,9 +184,9 @@ export default function Detail({
         <h3 id="contacts-raw-names" className="font-semibold">
           {localize('com_ui_contacts_raw_names')}
         </h3>
-        <p className="text-sm text-text-secondary">{localize('com_ui_contacts_raw_names_help')}</p>
+        <p className="text-text-secondary text-sm">{localize('com_ui_contacts_raw_names_help')}</p>
         {Object.keys(contact.names).length === 0 ? (
-          <p className="text-sm text-text-secondary">
+          <p className="text-text-secondary text-sm">
             {localize('com_ui_contacts_name_unavailable')}
           </p>
         ) : (

@@ -82,7 +82,7 @@ function CategoryBranch({
         <ul
           id={childrenId}
           hidden={!expanded}
-          className="ml-3 space-y-1 border-l border-border-light pl-2"
+          className="border-border-light ml-3 space-y-1 border-l pl-2"
         >
           {[...node.children.values()].map((child) => (
             <CategoryBranch

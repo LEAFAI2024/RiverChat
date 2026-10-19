@@ -9,7 +9,10 @@ type SourceResult = {
   sourceReadAt: string;
   completeness: string;
   content: string[];
+  rawResultCount?: number;
 };
+
+const houseSearchLimit = 50;
 
 function isCanonicalSourceTimestamp(value: string): boolean {
   return (
@@ -29,15 +32,24 @@ function result(value: unknown, tool: string, groupId: string): SourceResult {
     typeof row.sourceReadAt !== 'string' ||
     !isCanonicalSourceTimestamp(row.sourceReadAt) ||
     !Array.isArray(row.content) ||
-    row.content.length === 0 ||
     !row.content.every((text) => typeof text === 'string')
+  )
+    throw new FoundationError('CONTACTS_SOURCE_INVALID');
+  if (
+    tool === 'find_houses' &&
+    (typeof row.rawResultCount !== 'number' ||
+      !Number.isSafeInteger(row.rawResultCount) ||
+      row.rawResultCount < 0)
   )
     throw new FoundationError('CONTACTS_SOURCE_INVALID');
   return row as SourceResult;
 }
 
 function lines(content: string[]): string[] {
-  if (content.length === 0) throw new FoundationError('CONTACTS_SOURCE_INVALID');
+  // The source adapter legitimately returns no text blocks when a successful
+  // query has no rows. Callers still decide whether that empty result is
+  // sufficient evidence for their operation.
+  if (content.length === 0) return [];
   if (content.length === 1 && /^\s*\[\s*\]\s*$/.test(content[0])) return [];
   const rows = content.flatMap((text) => text.split(/\r?\n/).filter((row) => row.trim()));
   if (!rows.length) throw new FoundationError('CONTACTS_SOURCE_INVALID');
@@ -55,7 +67,7 @@ export async function lookupCommunityResidents(
   const exactUnit = unitId.trim();
   if (!exactUnit || exactUnit.length > 100) throw new FoundationError('CONTACTS_UNIT_INVALID');
   const houses = result(
-    await read('leaf_find_houses', { groupId, unitId: exactUnit, limit: 50 }),
+    await read('leaf_find_houses', { groupId, unitId: exactUnit, limit: houseSearchLimit }),
     'find_houses',
     groupId,
   );
@@ -68,7 +80,12 @@ export async function lookupCommunityResidents(
       throw new FoundationError('CONTACTS_HOUSE_SCOPE_INVALID');
     return match[1];
   });
-  if (!houseIds.length) throw new FoundationError('CONTACTS_HOUSE_NOT_FOUND');
+  // The source response is bounded, and its adapter filters other Groups after
+  // the upstream limit has been applied. An empty scoped result therefore does
+  // not prove that this unit is absent from the Group.
+  if (!houseIds.length) throw new FoundationError('CONTACTS_SOURCE_COVERAGE_INSUFFICIENT');
+  if (houses.rawResultCount === undefined || houses.rawResultCount >= houseSearchLimit)
+    throw new FoundationError('CONTACTS_SOURCE_COVERAGE_INSUFFICIENT');
   if (houseIds.length !== 1) throw new FoundationError('CONTACTS_HOUSE_NOT_UNIQUE');
   const houseId = houseIds[0];
   const members = result(

@@ -1,42 +1,19 @@
-import express from 'express';
-import type { Request, Response } from 'express';
 import { Pool } from 'pg';
+import express from 'express';
 import cookieParser from 'cookie-parser';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { PermissionTypes } from 'librechat-data-provider';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer, connect } from 'node:net';
-import { randomUUID } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import * as shutdown from '../../app/shutdown';
-import * as whatsappHttp from '../whatsapp/http';
-import * as whatsappSchema from '../whatsapp-company-lines/postgres';
-import * as contactsHttp from '../contacts/http';
+import type { Request, Response } from 'express';
+import type { WhatsAppReadPort } from '../whatsapp/assistant-tools';
+import type { LeafWorkToolPort } from '../work/assistant-tools';
 import type { ContactsHttpOptions } from '../contacts/http';
 import type { WhatsAppHttpOptions } from '../whatsapp/http';
-import * as whatsappRuntime from '../whatsapp/runtime';
-import { createWhatsAppAssistantReadTools } from '../whatsapp/assistant-tools';
-import type { WhatsAppReadPort } from '../whatsapp/assistant-tools';
-import * as workSql from '../work/sql';
-import { LeafFoundation } from '../foundation/service';
-import { FoundationError } from '../foundation/types';
-import { LeafWorkStore } from '../work/store';
-import { LeafSystemWorkSync } from '../work/system-sync';
-import { workOrderAssigneeReadPermission } from '../workorders/permissions';
-import { LeafDraftStore } from './drafts';
-import { LeafConversationStore } from './conversations';
-import { LeafComposerStore } from './composer';
-import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
-import { VoiceSettingsStore } from '../../voice/settings';
-import { VoiceCredentialsStore } from '../../voice/credentials';
-import { VoiceAdmissionsStore } from '../../voice/admissions';
-import { WhatsAppStore } from '../whatsapp/store';
-import { WhatsAppSummaryStore } from '../whatsapp/summary';
-import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-data';
-import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
-import type { LeafWorkToolPort } from '../work/assistant-tools';
-import { LeafLoginBridge, sessionDisplayNameFromVerifiedProfile } from './bridge';
-import { LEAF_SESSION_COOKIE } from './http';
+import type { NativeLeafUser } from './runtime';
 import {
   asksAboutLeafTask,
   asksAboutLeafWork,
@@ -45,7 +22,31 @@ import {
   formatVerifiedSessionPrincipal,
   requiredLeafAccessSecret,
 } from './runtime';
-import type { NativeLeafUser } from './runtime';
+import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-data';
+import { LeafLoginBridge, sessionDisplayNameFromVerifiedProfile } from './bridge';
+import { createWhatsAppAssistantReadTools } from '../whatsapp/assistant-tools';
+import { workOrderAssigneeReadPermission } from '../workorders/permissions';
+import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
+import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import * as whatsappSchema from '../whatsapp-company-lines/postgres';
+import { VoiceCredentialsStore } from '../../voice/credentials';
+import { VoiceAdmissionsStore } from '../../voice/admissions';
+import { WhatsAppSummaryStore } from '../whatsapp/summary';
+import { VoiceSettingsStore } from '../../voice/settings';
+import { LeafSystemWorkSync } from '../work/system-sync';
+import { LeafConversationStore } from './conversations';
+import * as whatsappRuntime from '../whatsapp/runtime';
+import { LeafFoundation } from '../foundation/service';
+import { FoundationError } from '../foundation/types';
+import { WhatsAppStore } from '../whatsapp/store';
+import * as whatsappHttp from '../whatsapp/http';
+import * as contactsHttp from '../contacts/http';
+import * as shutdown from '../../app/shutdown';
+import { LeafComposerStore } from './composer';
+import { LeafWorkStore } from '../work/store';
+import { LEAF_SESSION_COOKIE } from './http';
+import { LeafDraftStore } from './drafts';
+import * as workSql from '../work/sql';
 
 type StructuredToolCallInput = {
   type: 'tool_call';
@@ -193,7 +194,15 @@ interface WorkRuntimeFixture {
 
 async function createWorkRuntimeFixture(
   assignmentAllowed: (attempt: number) => boolean,
-  options: { companyLinesEnabled?: boolean; whatsAppReadAllowed?: boolean } = {},
+  options: {
+    companyLinesEnabled?: boolean;
+    whatsAppReadAllowed?: boolean;
+    reportFailure?: jest.Mock;
+    voiceBootstrapError?: Error;
+    systemWorkSyncError?: Error;
+    dailySyncError?: Error;
+    dailySyncFailures?: string[];
+  } = {},
 ): Promise<WorkRuntimeFixture> {
   const restore: Array<() => void> = [];
   const track = <T extends jest.SpyInstance>(spy: T): T => {
@@ -213,7 +222,15 @@ async function createWorkRuntimeFixture(
   track(jest.spyOn(LeafConversationStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafComposerStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafWorkStore.prototype, 'bootstrap').mockResolvedValue(undefined));
-  track(jest.spyOn(VoiceSettingsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
+  track(
+    jest
+      .spyOn(VoiceSettingsStore.prototype, 'bootstrap')
+      .mockImplementation(() =>
+        options.voiceBootstrapError
+          ? Promise.reject(options.voiceBootstrapError)
+          : Promise.resolve(),
+      ),
+  );
   track(jest.spyOn(VoiceCredentialsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(VoiceAdmissionsStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(WhatsAppStore.prototype, 'bootstrap').mockResolvedValue(undefined));
@@ -222,7 +239,21 @@ async function createWorkRuntimeFixture(
     jest.spyOn(whatsappSchema, 'bootstrapWhatsAppCompanyLineSchema').mockResolvedValue(undefined),
   );
   track(jest.spyOn(LeafSystemWorkSync.prototype, 'bootstrap').mockResolvedValue(undefined));
-  track(jest.spyOn(LeafSystemWorkSync.prototype, 'syncDueGroups').mockResolvedValue(undefined));
+  track(
+    jest
+      .spyOn(LeafSystemWorkSync.prototype, 'syncDueGroups')
+      .mockImplementation(() =>
+        options.systemWorkSyncError
+          ? Promise.reject(options.systemWorkSyncError)
+          : Promise.resolve(),
+      ),
+  );
+  track(
+    jest.spyOn(LeafLoginBridge.prototype, 'daily').mockImplementation(async () => {
+      if (options.dailySyncError) throw options.dailySyncError;
+      return { attempted: 0, failures: options.dailySyncFailures ?? [] };
+    }),
+  );
 
   const riverUserId = 'authenticated-river-user-42';
   const sessionId = 'b'.repeat(64);
@@ -298,7 +329,7 @@ async function createWorkRuntimeFixture(
     LEAF_WORK_MCP_URL: 'https://example.invalid/pms/mcp/ai-tools',
     ...(options.companyLinesEnabled ? { LEAF_WHATSAPP_COMPANY_LINES_ENABLED: 'true' } : {}),
   };
-  const reportFailure = jest.fn();
+  const reportFailure = options.reportFailure ?? jest.fn();
   const runtime = createLeafRuntime({
     env,
     isLeafUser: (request) =>
@@ -409,7 +440,224 @@ function expectReporterFailureWarning(warning: jest.SpyInstance, failureCode: st
   );
 }
 
+function observeUnhandledRejections(): { reasons: unknown[]; stop: () => void } {
+  const reasons: unknown[] = [];
+  const listener = (reason: unknown) => reasons.push(reason);
+  process.on('unhandledRejection', listener);
+  return { reasons, stop: () => process.off('unhandledRejection', listener) };
+}
+
 describe('runtime failure reporting cannot interrupt authentication responses', () => {
+  it('contains throwing reports from PostgreSQL pool and client error listeners', async () => {
+    const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const poolOn = jest.spyOn(Pool.prototype, 'on');
+    const reportFailure = jest.fn(() => {
+      throw new Error('telemetry unavailable');
+    });
+    const fixture = await createWorkRuntimeFixture(() => false, { reportFailure });
+
+    try {
+      const poolErrorHandlers = poolOn.mock.calls
+        .filter(([event]) => event === 'error')
+        .map(([, listener]) => listener as unknown as (error: Error) => void);
+      const poolConnectHandlers = poolOn.mock.calls
+        .filter(([event]) => event === 'connect')
+        .map(([, listener]) => listener as unknown as (client: EventEmitter) => void);
+
+      expect(poolErrorHandlers).toHaveLength(2);
+      expect(poolConnectHandlers).toHaveLength(2);
+      poolErrorHandlers.forEach((handler) => handler(new Error('pool unavailable')));
+
+      const client = new EventEmitter();
+      poolConnectHandlers.forEach((handler) => handler(client));
+      const clientErrorHandlers = client
+        .listeners('error')
+        .map((listener) => listener as (error: Error) => void);
+      expect(clientErrorHandlers).toHaveLength(2);
+      clientErrorHandlers.forEach((handler) => handler(new Error('connection unavailable')));
+
+      expect(reportFailure).toHaveBeenCalledWith('LEAF_DATABASE_POOL_FAILED');
+      expect(reportFailure).toHaveBeenCalledWith('LEAF_DATABASE_CONNECTION_FAILED');
+      expect(reportFailure).toHaveBeenCalledWith('LEAF_LEASE_POOL_FAILED');
+      expect(reportFailure).toHaveBeenCalledWith('LEAF_LEASE_CONNECTION_FAILED');
+      for (const code of [
+        'LEAF_DATABASE_POOL_FAILED',
+        'LEAF_DATABASE_CONNECTION_FAILED',
+        'LEAF_LEASE_POOL_FAILED',
+        'LEAF_LEASE_CONNECTION_FAILED',
+      ]) {
+        expectReporterFailureWarning(warning, code);
+      }
+    } finally {
+      poolOn.mockRestore();
+      warning.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it('keeps the unavailable company-line admin route installed when its reporter throws', async () => {
+    const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const reportFailure = jest.fn(() => {
+      throw new Error('telemetry unavailable');
+    });
+    const failureCode = 'WHATSAPP_COMPANY_LINE_ADMIN_ADAPTER_UNAVAILABLE';
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      companyLinesEnabled: true,
+      reportFailure,
+    });
+    const app = express();
+    app.use('/', fixture.runtime.whatsappCompanyLineAdminRouter);
+    const server = createHttpServer(app);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+    try {
+      const address = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/`);
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toMatchObject({
+        success: false,
+        error_code: failureCode,
+        write_allowed: false,
+      });
+      expect(reportFailure).toHaveBeenCalledWith(failureCode);
+      expectReporterFailureWarning(warning, failureCode);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+      warning.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it('contains a throwing reporter for voice storage readiness without an unhandled rejection', async () => {
+    const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const unhandled = observeUnhandledRejections();
+    const reportFailure = jest.fn(() => {
+      throw new Error('telemetry unavailable');
+    });
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      reportFailure,
+      voiceBootstrapError: new Error('voice storage unavailable'),
+    });
+
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(reportFailure).toHaveBeenCalledWith('VOICE_STORAGE_UNAVAILABLE');
+      expectReporterFailureWarning(warning, 'VOICE_STORAGE_UNAVAILABLE');
+      expect(unhandled.reasons).toEqual([]);
+    } finally {
+      unhandled.stop();
+      warning.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it('contains a throwing reporter for system-work sync without an unhandled rejection', async () => {
+    const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    const unhandled = observeUnhandledRejections();
+    const reportFailure = jest.fn(() => {
+      throw new Error('telemetry unavailable');
+    });
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      reportFailure,
+      systemWorkSyncError: new Error('system work sync failed'),
+    });
+
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      expect(reportFailure).toHaveBeenCalledWith('LEAF_SYSTEM_WORK_SYNC_FAILED');
+      expectReporterFailureWarning(warning, 'LEAF_SYSTEM_WORK_SYNC_FAILED');
+      expect(unhandled.reasons).toEqual([]);
+    } finally {
+      unhandled.stop();
+      warning.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
+  it.each([
+    {
+      scenario: 'daily result failure',
+      options: { dailySyncFailures: ['LEAF_DAILY_ITEM_FAILED'] },
+      failureCode: 'LEAF_DAILY_ITEM_FAILED',
+    },
+    {
+      scenario: 'daily sync rejection',
+      options: { dailySyncError: new Error('daily sync failed') },
+      failureCode: 'LEAF_DAILY_SYNC_FAILED',
+    },
+  ])(
+    'contains a throwing reporter for $scenario without an unhandled rejection',
+    async ({ options, failureCode }) => {
+      const intervalCallbacks: Array<() => void> = [];
+      const originalSetInterval = global.setInterval;
+      const intervalSpy = jest.spyOn(global, 'setInterval').mockImplementation(((
+        callback: (...args: never[]) => void,
+        delay?: number,
+        ...args: never[]
+      ) => {
+        if (delay === 60_000) intervalCallbacks.push(callback as () => void);
+        return originalSetInterval(callback, delay, ...args);
+      }) as unknown as typeof setInterval);
+      const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+      const unhandled = observeUnhandledRejections();
+      const reportFailure = jest.fn(() => {
+        throw new Error('telemetry unavailable');
+      });
+      const fixture = await createWorkRuntimeFixture(() => false, { ...options, reportFailure });
+
+      try {
+        expect(intervalCallbacks.length).toBeGreaterThanOrEqual(2);
+        intervalCallbacks[1]!();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+
+        expect(reportFailure).toHaveBeenCalledWith(failureCode);
+        expectReporterFailureWarning(warning, failureCode);
+        expect(unhandled.reasons).toEqual([]);
+      } finally {
+        unhandled.stop();
+        warning.mockRestore();
+        await fixture.dispose();
+        intervalSpy.mockRestore();
+      }
+    },
+  );
+
+  it('contains a failure reporter error during WhatsApp startup', async () => {
+    const start = jest.fn().mockRejectedValue(new Error('WhatsApp bootstrap failed'));
+    const stop = jest.fn().mockResolvedValue(undefined);
+    const reportFailure = jest.fn(() => {
+      throw new Error('telemetry unavailable');
+    });
+    const createWhatsApp = jest.spyOn(whatsappRuntime, 'createWhatsAppRuntime').mockReturnValue({
+      router: express.Router(),
+      resolveBindings: jest.fn().mockResolvedValue([]),
+      start,
+      stop,
+    } as never);
+    const diagnostic = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fixture = await createWorkRuntimeFixture(() => false, { reportFailure });
+
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(fixture.runtime.getReadiness()).toBe('failed');
+      expect(fixture.reportFailure).toHaveBeenCalledWith('WHATSAPP_STARTUP_FAILED');
+      expect(diagnostic).toHaveBeenCalledWith(
+        '[leaf-integration-diagnostic]',
+        JSON.stringify({ kind: 'Error' }),
+      );
+    } finally {
+      diagnostic.mockRestore();
+      createWhatsApp.mockRestore();
+      await fixture.dispose();
+      expect(stop).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it('clears the LEAF cookie and continues logout when the failure reporter throws', async () => {
     const fixture = await createWorkRuntimeFixture(() => false);
     const bridgeContext = jest

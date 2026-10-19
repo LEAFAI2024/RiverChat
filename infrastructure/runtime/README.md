@@ -3,17 +3,36 @@
 Status: **the formal Compose path and controlled launcher are documented; current runtime health is not asserted here, and full acceptance remains in progress**.
 Do not start this stack alongside the existing Windows API/WhatsApp writer.
 The root `start-leaf-chat.ps1` delegates to
-`scripts/start-native-runtime.ps1`. Local startup is manual only; the Windows
-`LEAF Local Chat Startup` logon task is disabled. `-InstallStartupTask` and
-`-FromStartupTask` are blocked by the helper while this policy is active. Start
-on demand with `./start-leaf-chat.ps1`; use `-CheckOnly` for read-only checks.
+`scripts/start-native-runtime.ps1`. The registered `LEAF Local Chat Startup`
+logon task invokes that same root launcher as the current interactive user
+with limited privileges. The task waits up to five
+minutes for Docker Engine before running regular preflight, Compose readiness,
+health checks and rollback; its 45-minute scheduler limit leaves recovery time
+instead of terminating rollback after ten minutes. As checked on 2026-10-18, the
+installed task invokes the current user's PowerShell 7 WindowsApps alias, not a
+Codex runtime cache. The installer prefers the machine PowerShell 7 path, then
+the per-user installation path, then that WindowsApps alias, and refuses to bind
+the task to a transient Codex executable. This avoids dependence on Codex cache
+updates, but does not by itself prove cold-boot recovery. The base Compose file
+sets all five RiverChat services to restart policy `no`; Docker Engine startup
+alone therefore does not start them. The registered logon task is the intended
+automatic entry point and starts them through the guarded launcher. Whether
+Docker Desktop itself starts at sign-in and whether the full cold-start path
+succeeds remain unverified until a real sign-in test. Install or verify
+the logon task with `./start-leaf-chat.ps1 -InstallStartupTask`; remove it with
+`Unregister-ScheduledTask -TaskName 'LEAF Local Chat Startup'`. Start the stack
+on demand with `./start-leaf-chat.ps1`; use `-CheckOnly` to validate without
+starting the persistent runtime or writing application data. The storage
+check may create and remove one isolated, short-lived container with read-only
+data and log mounts.
 Recorded startup checks below show the native API, browser gateway and
 administration panel reached readiness and passed paired-page checks at those
 verification times. They do not establish current runtime health or complete
 browser, messaging, cold-boot or security acceptance.
 
-All formal runtime containers use Docker restart policy `no`. The five service
-definitions do not currently set per-service memory or CPU limits; the running
+All five formal runtime Compose services declare Docker restart policy `no`.
+Automatic startup is handled by the registered logon task, not by the Docker
+restart policy. The five service definitions do not currently set per-service memory or CPU limits; the running
 containers inspected on 2026-10-15 report `HostConfig.Memory=0` and
 `HostConfig.NanoCpus=0`. Startup records the current Docker memory, CPU count,
 and Windows free memory. It rejects unavailable readings, but does not use the
@@ -109,8 +128,8 @@ The page's connection test reports actual Engine capabilities or a failure;
 it is not a live microphone or media-session acceptance test.
 
 For the local Engine test entry, the startup wrapper includes
-`voice-compose.yaml` when the trusted public CA path is present in the formal
-release configuration. This is one-time infrastructure wiring, not the
+`voice-compose.yaml` only when the trusted public CA, overlay file and external
+voice network are all available. This is optional infrastructure wiring, not the
 administrator's Engine key-entry mechanism. The overlay adds
 only the API container to the external `leaf-voice-control` Docker network and
 mounts the public CA from `RIVERCHAT_VOICE_CA_FILE` in the protected
@@ -118,16 +137,19 @@ mounts the public CA from `RIVERCHAT_VOICE_CA_FILE` in the protected
 file through `NODE_EXTRA_CA_CERTS`; TLS verification remains enabled. The
 matching local base URL is `https://leaf-voice-control:8443/`. The CA file
 must be the public `ca.crt` only, not the TLS private key or its directory.
-Startup fails if the selected overlay, CA file or external network is absent.
-When this local voice overlay is selected, normal RiverChat startup also verifies
-the existing `leaf-voice-control-proxy` container belongs to the voice-control
-Compose project, has no published ports, and is attached to that network. It
-starts the stopped container only after a clean exit, then checks from the API
-container that the TLS proxy reaches the Engine endpoint before reporting
-`RUNTIME_READY`. A missing, foreign, crashed or unreachable proxy fails startup
-instead of claiming voice is ready. `-CheckOnly` does not start the proxy.
-The proxy remains Engine-owned; this does not build, configure or restart the
-Engine backend, worker, LiveKit or Kokoro.
+The Voice Engine is a separate, optional service and is not part of RiverChat's
+startup dependency chain. If the public CA file, overlay and external network
+are all available, the formal launcher attaches only the API to that network and
+keeps TLS verification enabled. If any optional voice wiring is absent or
+unavailable, the launcher omits the overlay and continues with the text-chat
+services; it emits a bounded `RUNTIME_OPTIONAL_FEATURE` status. It never starts,
+stops or health-probes the Engine proxy, LiveKit or Kokoro. In particular,
+`RUNTIME_READY` means RiverChat's own API/Web/Admin checks passed; it does not
+mean voice is available. Voice connection tests and calls can fail independently
+without blocking text chat. A Group's voice switch controls whether that Group
+may use voice; it does not require the Engine to run. Rollback restores the prior
+RiverChat Compose file set, and if the optional wiring is unavailable it may
+omit the voice overlay while restoring the text services.
 This local test endpoint is not an AWS/public deployment address. Engine Test
 environment activation and service-key issuance still require an authorized
 operator in the Engine's own administration UI. Do not enter an unissued key
@@ -219,24 +241,48 @@ For an AWS deployment, replace loopback publishing with the approved TLS/load
 balancer ingress, set the exact public origin and secure cookies, and provision
 verified deployment storage. Local Compose parsing is not AWS acceptance.
 
-The helper's `-CheckOnly` performs read-only preflight, quiet Compose validation,
-local image/existing external-volume checks and running-container/port ownership
-checks. For storage, it checks inside the running API when available; after a cold
+The helper's `-CheckOnly` waits for Docker Engine readiness, then performs the
+same read-only configuration, image, external-volume and port-ownership checks
+used before a real start. Voice wiring is reported as an optional capability;
+neither Engine nor proxy identity/health is a precondition. CheckOnly never starts
+the proxy or RiverChat stack. It is not a cold-start simulation: it does not create
+the rollback plan, initialize storage for writes, run Compose startup, or verify
+post-start health and rollback.
+
+If voice is unavailable, keep the Voice Engine under its own service owner's
+maintenance process. RiverChat can still be started and used for text chat; do not
+start or restart Engine containers as a way to recover RiverChat. After RiverChat
+reports `RUNTIME_READY`, test voice separately from the voice settings page or an
+actual browser call. A failed voice check is a voice-only failure, not a reason to
+stop text service.
+
+For storage, it checks inside the running API when available; after a cold
 stop it uses a short-lived nonroot, network-disabled container from the pinned
 API image to inspect the same mounted directories through read-only mounts without
 applying ownership changes. Cold read-only verification checks path, owner and
 mode metadata and safe log-tree structure; it explicitly does not claim effective
 write access. Normal startup verifies effective nonroot write access through the
 read-write mounts after initializing only the approved directory roots. The
-isolated check container is removed before the command returns.
+isolated check container is removed before the command returns. Progress is
+reported as `RUNTIME_PROGRESS; phase=...`; image and volume inspections also report
+`item=current/total`. Start failures log the failed phase, an allowlisted cause,
+and whether rollback succeeded, could not be proven, or failed; raw command output
+and environment values are never logged.
 It refuses foreign or duplicate database-volume mounts. Normal startup
 uses `up --no-build --pull never --wait`, then checks the frontend/API pair and
 administration `/health` before reporting ready. Logs use the configured formal
 log directory. `-Stop` verifies the exact owned containers and their cooperative
 shutdown proof, sends SIGTERM to the selected services in dependency order,
 confirms they exit, and preserves volumes. It refuses unverified targets.
-Automatic task installation is blocked under the manual-start policy. Do not
-invoke Compose directly to bypass these checks.
+For an API-only maintenance stop, use
+`./start-leaf-chat.ps1 -Stop -StopServices api`; the web and Admin containers stay
+up, but chat and Admin requests that need the API will be unavailable until the
+formal startup command succeeds again.
+The scheduled task uses the same guarded launcher as a manual start; it does not
+invoke Compose directly or elevate privileges. `-FromStartupTask` only extends
+the bounded Docker Engine readiness wait to five minutes to account for Docker
+Desktop startup after sign-in. Do not invoke Compose directly to bypass these
+checks.
 
 ## Current verification and remaining work
 
@@ -352,10 +398,12 @@ the marker without proving compatibility with existing encrypted data.
 Independent QC identified a storage subprocess timeout leak, lack of bounded
 Docker readiness waiting, and incorrect readiness failure phases. The helpers
 now terminate and await the timed-out client process tree, retain an unverified
-outcome on timeout, wait within a 60-second budget for Docker without launching
-it, and report separate storage/Compose/pair/admin phases. These changes passed
-offline regressions and the formal live startup. Actual reboot remains untested
-and the scheduled startup task remains disabled during acceptance.
+outcome on timeout, wait without launching Docker (60 seconds for manual starts,
+five minutes for the logon task), and report separate storage/Compose/pair/admin phases. These changes passed
+offline regressions and the formal live startup. Actual reboot remains untested.
+The RiverChat logon task is registered; whether Docker Desktop starts at
+sign-in and whether the complete cold startup succeeds still require the next
+Windows sign-in test.
 
 ## Historical preparation Code Integrity Compliance Report
 

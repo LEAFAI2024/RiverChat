@@ -1,6 +1,6 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { WorkSelectionProvider } from './context';
 import WorkSelectionResults from './Results';
 import WorkSelectionTray from './Tray';
@@ -33,7 +33,7 @@ test('selects a captured Task and shows a removable reference beside the compose
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Task #2032' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_task #2032' }));
   expect(screen.getByRole('link', { name: 'com_ui_details' })).toHaveAttribute(
     'href',
     '/tasks/764/2032',
@@ -72,7 +72,9 @@ test('renders a repeated source reference only once', () => {
     </MemoryRouter>,
   );
 
-  expect(screen.getAllByRole('checkbox', { name: 'Task #2032' })).toHaveLength(1);
+  expect(
+    screen.getAllByRole('checkbox', { name: 'com_ui_leaf_work_type_task #2032' }),
+  ).toHaveLength(1);
 });
 
 test('omits a repeated identity when its source metadata conflicts', () => {

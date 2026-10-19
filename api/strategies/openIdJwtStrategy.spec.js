@@ -34,6 +34,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 jest.mock('@librechat/api', () => ({
   isEnabled: jest.fn(() => false),
+  isTokenRetired: jest.requireActual('@librechat/api').isTokenRetired,
+  continueAfterBearerRetirement: jest.requireActual('@librechat/api').continueAfterBearerRetirement,
   findOpenIDUser: jest.fn(),
   getOpenIdEmail: jest.requireActual('@librechat/api').getOpenIdEmail,
   getOpenIdIssuer: jest.fn(() => 'https://issuer.example.com'),
@@ -46,11 +48,13 @@ jest.mock('@librechat/api', () => ({
   invalidateCachedAuthUserDoc: jest.fn(),
   setCachedAuthUserDoc: jest.fn(),
   getHttpsProxyAgent: jest.fn(() => undefined),
+  isAccessTokenJwt: jest.requireActual('@librechat/api').isAccessTokenJwt,
   math: jest.fn((val, fallback) => fallback),
 }));
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   updateUser: jest.fn(),
+  updateUsersRoleByIds: jest.fn(),
   isAgentTriggerPrincipalActive: jest.fn(() => true),
 }));
 jest.mock('~/server/services/Files/strategies', () => ({
@@ -74,7 +78,12 @@ const {
   setCachedAuthUserDoc,
 } = require('@librechat/api');
 const openIdJwtLogin = require('./openIdJwtStrategy');
-const { findUser, updateUser, isAgentTriggerPrincipalActive } = require('~/models');
+const {
+  findUser,
+  updateUser,
+  updateUsersRoleByIds,
+  isAgentTriggerPrincipalActive,
+} = require('~/models');
 
 function resetAuthUserDocCacheMocks() {
   mockGetTenantId.mockReturnValue(undefined);
@@ -256,6 +265,48 @@ describe('openIdJwtStrategy – token validation', () => {
     expect(result).toBeTruthy();
     expect(findOpenIDUser).toHaveBeenCalled();
   });
+
+  describe('credentialsChangedAt revocation', () => {
+    /** Reset landed 500ms into second 1700000010 */
+    const credentialsChangedAt = new Date(1700000010500);
+
+    const runVerify = async (iat) => {
+      findOpenIDUser.mockResolvedValue({
+        user: {
+          _id: { toString: () => 'user-abc' },
+          role: SystemRoles.USER,
+          provider: 'openid',
+          credentialsChangedAt,
+        },
+        error: null,
+        migration: false,
+      });
+      updateUser.mockResolvedValue({});
+      openIdJwtLogin(mockOpenIdConfig);
+
+      const req = { headers: { authorization: 'Bearer tok' }, session: {} };
+      return invokeVerify(req, {
+        sub: 'oidc-123',
+        email: 'test@example.com',
+        iss: 'https://issuer.example.com',
+        exp: 9999999999,
+        iat,
+      });
+    };
+
+    it('rejects an OpenID JWT issued before the credential change', async () => {
+      const { user } = await runVerify(1700000009);
+
+      expect(user).toBe(false);
+    });
+
+    it('accepts an OpenID JWT issued after the credential change', async () => {
+      const { user } = await runVerify(1700000011);
+
+      expect(user).toBeTruthy();
+      expect(user.id).toBe('user-abc');
+    });
+  });
 });
 
 describe('openIdJwtStrategy – token source handling', () => {
@@ -347,7 +398,13 @@ describe('openIdJwtStrategy – token source handling', () => {
     });
   });
 
-  it('should use raw Bearer token as access_token fallback when neither session nor cookie has one', async () => {
+  const encodeSegment = (value) => Buffer.from(JSON.stringify(value)).toString('base64');
+  const makeJwt = (claims, header = { alg: 'RS256' }) =>
+    `${encodeSegment(header)}.${encodeSegment(claims)}.signature`;
+
+  const resourceEnv = { OPENID_CLIENT_ID: 'client-id', OPENID_AUDIENCE: 'api://resource-app' };
+
+  it('should decline the raw Bearer token when nothing identifies it as an access token', async () => {
     const req = {
       headers: {
         authorization: 'Bearer raw-bearer-token',
@@ -357,10 +414,91 @@ describe('openIdJwtStrategy – token source handling', () => {
 
     const { user } = await invokeVerify(req, payload);
 
-    expect(user.federatedTokens.access_token).toBe('raw-bearer-token');
+    expect(user.federatedTokens.access_token).toBeUndefined();
     expect(user.federatedTokens.id_token).toBe('cookie-id');
     expect(user.federatedTokens.refresh_token).toBe('cookie-refresh');
+    expect(user.federatedTokens.expires_at).toBeUndefined();
+  });
+
+  it('should decline an Entra-shaped ID token rather than reuse it as the OBO assertion', async () => {
+    withEnv(resourceEnv, () => openIdJwtLogin(mockOpenIdConfig));
+
+    const claims = { ...payload, aud: 'client-id', nonce: 'n-0S6_WzA2Mj', tid: 'tenant-1' };
+    const req = { headers: { authorization: `Bearer ${makeJwt(claims)}` } };
+
+    const { user } = await invokeVerify(req, claims);
+
+    expect(user.federatedTokens.access_token).toBeUndefined();
+  });
+
+  it('should decline a multi-audience ID token that also names a configured resource', async () => {
+    withEnv(resourceEnv, () => openIdJwtLogin(mockOpenIdConfig));
+
+    const claims = { ...payload, aud: ['client-id', 'api://resource-app'], nonce: 'n-0S6' };
+    const req = { headers: { authorization: `Bearer ${makeJwt(claims)}` } };
+
+    const { user } = await invokeVerify(req, claims);
+
+    expect(user.federatedTokens.access_token).toBeUndefined();
+  });
+
+  it('should decline an ID token carrying a provider-added scope claim', async () => {
+    withEnv(resourceEnv, () => openIdJwtLogin(mockOpenIdConfig));
+
+    const claims = { ...payload, aud: 'client-id', scope: 'openid email profile' };
+    const req = { headers: { authorization: `Bearer ${makeJwt(claims)}` } };
+
+    const { user } = await invokeVerify(req, claims);
+
+    expect(user.federatedTokens.access_token).toBeUndefined();
+  });
+
+  it('should decline a raw Bearer token carrying the ID-token-only at_hash claim', async () => {
+    withEnv(resourceEnv, () => openIdJwtLogin(mockOpenIdConfig));
+
+    const claims = { ...payload, aud: 'api://resource-app', at_hash: 'HK6E_P6Dh8Y93mRN' };
+    const req = { headers: { authorization: `Bearer ${makeJwt(claims)}` } };
+
+    const { user } = await invokeVerify(req, claims);
+
+    expect(user.federatedTokens.access_token).toBeUndefined();
+  });
+
+  it('should reuse a raw Bearer token whose audience names a configured resource', async () => {
+    withEnv(resourceEnv, () => openIdJwtLogin(mockOpenIdConfig));
+
+    const claims = { ...payload, aud: 'api://resource-app' };
+    const rawToken = makeJwt(claims);
+    const req = { headers: { authorization: `Bearer ${rawToken}` } };
+
+    const { user } = await invokeVerify(req, claims);
+
+    expect(user.federatedTokens.access_token).toBe(rawToken);
     expect(user.federatedTokens.expires_at).toBe(payload.exp);
+  });
+
+  it('should reuse a raw Bearer token declaring the RFC 9068 `at+jwt` header type', async () => {
+    withEnv(resourceEnv, () => openIdJwtLogin(mockOpenIdConfig));
+
+    const rawToken = makeJwt(payload, { alg: 'RS256', typ: 'at+JWT' });
+    const req = { headers: { authorization: `Bearer ${rawToken}` } };
+
+    const { user } = await invokeVerify(req, payload);
+
+    expect(user.federatedTokens.access_token).toBe(rawToken);
+  });
+
+  it('should decline a raw Bearer token whose only audience is the OIDC client id', async () => {
+    withEnv({ OPENID_CLIENT_ID: 'client-id', OPENID_AUDIENCE: 'client-id' }, () => {
+      openIdJwtLogin(mockOpenIdConfig);
+    });
+
+    const claims = { ...payload, aud: 'client-id', scp: 'User.Read' };
+    const req = { headers: { authorization: `Bearer ${makeJwt(claims)}` } };
+
+    const { user } = await invokeVerify(req, claims);
+
+    expect(user.federatedTokens.access_token).toBeUndefined();
   });
 
   it('should decode expires_at from a session access token that is itself a JWT', async () => {
@@ -638,7 +776,7 @@ describe('openIdJwtStrategy – auth user document cache', () => {
     expect(setCachedAuthUserDoc).not.toHaveBeenCalled();
   });
 
-  it('does not persist a derived USER role or invalidate cache when the stored role is absent', async () => {
+  it('persists a default USER role and invalidates cache when the stored role is absent', async () => {
     getAuthUserDocCacheMode.mockReturnValue('on');
     findOpenIDUser.mockResolvedValue({
       user: { ...baseUser, role: undefined },
@@ -649,13 +787,14 @@ describe('openIdJwtStrategy – auth user document cache', () => {
     await invokeVerify(req, payload);
 
     expect(updateUser).not.toHaveBeenCalled();
-    expect(setCachedAuthUserDoc).toHaveBeenCalledWith(
-      mockAuthUserDocCacheStore,
-      'auth-user-doc-key',
-      expect.objectContaining({ role: SystemRoles.USER }),
-      'generation-1',
-    );
-    expect(invalidateCachedAuthUserDoc).not.toHaveBeenCalled();
+    expect(updateUsersRoleByIds).toHaveBeenCalledWith(['user-abc'], SystemRoles.USER, {
+      expectedCurrentRole: null,
+    });
+    expect(setCachedAuthUserDoc).not.toHaveBeenCalled();
+    expect(invalidateCachedAuthUserDoc).toHaveBeenCalledWith(mockAuthUserDocCacheStore, {
+      userId: 'user-abc',
+      cacheKey: 'auth-user-doc-key',
+    });
   });
 
   it('captures the cache generation before the database lookup and carries it to the write', async () => {
@@ -699,6 +838,119 @@ describe('openIdJwtStrategy – auth user document cache', () => {
 
     expect(findOpenIDUser).toHaveBeenCalled();
     expect(setCachedAuthUserDoc).not.toHaveBeenCalled();
+  });
+});
+
+describe('openIdJwtStrategy: retired token cutoffs', () => {
+  const req = { headers: { authorization: 'Bearer tok' }, session: {} };
+
+  const baseUser = {
+    _id: { toString: () => 'user-abc' },
+    role: SystemRoles.USER,
+    provider: 'openid',
+    email: 'test@example.com',
+  };
+
+  const enrolledAt = new Date('2026-01-01T00:00:30.500Z');
+  const enrolledSecond = Math.floor(enrolledAt.getTime() / 1000);
+
+  /** The provider mints this token, so `iat` is the only stamp it can ever carry. */
+  const makePayload = (iat) => ({
+    sub: 'oidc-123',
+    email: 'test@example.com',
+    iss: 'https://issuer.example.com',
+    exp: 9999999999,
+    ...(iat === undefined ? {} : { iat }),
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    resetAuthUserDocCacheMocks();
+    updateUser.mockResolvedValue({});
+    openIdJwtLogin(mockOpenIdConfig);
+  });
+
+  it('refuses a federated bearer minted before enrollment', async () => {
+    findOpenIDUser.mockResolvedValue({
+      user: { ...baseUser, twoFactorEnrolledAt: enrolledAt },
+      error: null,
+      migration: false,
+    });
+
+    const { user, info } = await invokeVerify(req, makePayload(enrolledSecond - 1));
+
+    expect(user).toBe(false);
+    expect(info).toEqual({ message: 'Token predates enrollment or password reset' });
+    expect(updateUser).not.toHaveBeenCalled();
+  });
+
+  it('surrenders the resetting second, which whole-second `iat` cannot tell apart', async () => {
+    const credentialsChangedAt = new Date('2026-01-01T00:00:30.500Z');
+    findOpenIDUser.mockResolvedValue({
+      user: { ...baseUser, credentialsChangedAt },
+      error: null,
+      migration: false,
+    });
+
+    const { user } = await invokeVerify(
+      req,
+      makePayload(Math.floor(credentialsChangedAt.getTime() / 1000)),
+    );
+
+    expect(user).toBe(false);
+  });
+
+  it('accepts a federated bearer minted after both cutoffs', async () => {
+    findOpenIDUser.mockResolvedValue({
+      user: {
+        ...baseUser,
+        twoFactorEnrolledAt: enrolledAt,
+        credentialsChangedAt: new Date('2025-06-01T00:00:00.000Z'),
+      },
+      error: null,
+      migration: false,
+    });
+
+    const { user } = await invokeVerify(req, makePayload(enrolledSecond + 1));
+
+    expect(user).toMatchObject({ id: 'user-abc', email: 'test@example.com' });
+  });
+
+  it('leaves an account that carries neither cutoff alone, undatable token included', async () => {
+    findOpenIDUser.mockResolvedValue({ user: { ...baseUser }, error: null, migration: false });
+
+    const { user } = await invokeVerify(req, makePayload(undefined));
+
+    expect(user).toMatchObject({ id: 'user-abc' });
+  });
+
+  it('refuses a bearer it cannot date at all once a cutoff is set', async () => {
+    findOpenIDUser.mockResolvedValue({
+      user: { ...baseUser, twoFactorEnrolledAt: enrolledAt },
+      error: null,
+      migration: false,
+    });
+
+    const { user } = await invokeVerify(req, makePayload(undefined));
+
+    expect(user).toBe(false);
+  });
+
+  it('dates the bearer against a cached stamp that came back serialized', async () => {
+    getAuthUserDocCacheMode.mockReturnValue('on');
+    getCachedAuthUserDoc.mockResolvedValue({
+      _id: 'cached-user',
+      role: SystemRoles.USER,
+      provider: 'openid',
+      email: 'cached@example.com',
+      /** Redis round-trips `Date` through JSON, so the cutoff arrives as an ISO string */
+      twoFactorEnrolledAt: enrolledAt.toISOString(),
+    });
+
+    const { user } = await invokeVerify(req, makePayload(enrolledSecond - 1));
+
+    expect(user).toBe(false);
+    expect(findOpenIDUser).not.toHaveBeenCalled();
   });
 });
 

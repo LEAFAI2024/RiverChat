@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { WorkOrderRecord, LeafWorkTask } from 'librechat-data-provider';
 import { OrdersList, WorkOrderForm, OrderDetail } from './index';
@@ -261,6 +261,8 @@ it('hides the Work Order create link while preserving read-only list navigation'
   setup(undefined, true);
   await screen.findByText(order.title);
   expect(screen.queryByRole('link', { name: 'com_ui_wo_create' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'com_ui_edit' })).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: order.title })).toBeVisible();
   expect(screen.getByRole('button', { name: 'com_ui_refresh' })).toBeEnabled();
 });
 

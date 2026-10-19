@@ -29,17 +29,17 @@ function dateInTimeZone(timeZone: string): string | undefined {
 function SummaryCard({ summary }: { summary: WhatsAppDailySummary }) {
   const localize = useLocalize();
   return (
-    <article className="space-y-2 rounded-lg border border-border-light bg-surface-secondary p-3">
+    <article className="border-border-light bg-surface-secondary space-y-2 rounded-lg border p-3">
       <h4 className="font-medium">{summary.date}</h4>
       {summary.state === 'stale' && (
-        <p role="status" className="text-sm text-text-secondary">
+        <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_whatsapp_summary_stale')}
         </p>
       )}
       {summary.text ? (
         <p className="whitespace-pre-wrap text-sm">{summary.text}</p>
       ) : (
-        <p className="text-sm text-text-secondary">{localize('com_ui_whatsapp_summary_empty')}</p>
+        <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_summary_empty')}</p>
       )}
     </article>
   );
@@ -85,7 +85,7 @@ export default function DailySummary({ userId, accountId }: { userId: string; ac
 
   return (
     <section className="space-y-4 p-2" aria-label={localize('com_ui_whatsapp_daily_summary')}>
-      <p className="text-sm text-text-secondary">
+      <p className="text-text-secondary text-sm">
         {localize('com_ui_whatsapp_summary_contact_scope')}
       </p>
       <div className="flex max-w-xl items-center justify-between gap-4">
@@ -94,7 +94,7 @@ export default function DailySummary({ userId, accountId }: { userId: string; ac
             {localize('com_ui_whatsapp_daily_summary_enable')}
           </Label>
           {settings.data && (
-            <p className="text-sm text-text-secondary">
+            <p className="text-text-secondary text-sm">
               {localize('com_ui_whatsapp_daily_summary_schedule', {
                 time: settings.data.time,
                 timeZone: settings.data.timeZone,
@@ -111,7 +111,7 @@ export default function DailySummary({ userId, accountId }: { userId: string; ac
         />
       </div>
       {settings.data?.lastError && (
-        <p role="alert" className="break-words text-sm text-text-secondary">
+        <p role="alert" className="text-text-secondary break-words text-sm">
           {settings.data.lastError}
         </p>
       )}
@@ -144,10 +144,10 @@ export default function DailySummary({ userId, accountId }: { userId: string; ac
           {localize('com_ui_whatsapp_generate_summary')}
         </Button>
       </div>
-      <p className="text-sm text-text-secondary">{localize('com_ui_whatsapp_summary_scope')}</p>
+      <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_summary_scope')}</p>
       <Status error={summaries.generate.error} loading={summaries.generate.isLoading} />
       {emptyForDate && (
-        <p role="status" className="text-sm text-text-secondary">
+        <p role="status" className="text-text-secondary text-sm">
           {localize('com_ui_whatsapp_summary_empty')}
         </p>
       )}

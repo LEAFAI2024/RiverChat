@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
 import { createContext } from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import UnifiedSidebar from '../UnifiedSidebar';
@@ -9,6 +9,11 @@ const mockAuthContext = createContext({ user: { id: 'owner-A' }, isAuthenticated
 const mockSidebarState = jest.fn();
 const mockSetSidebarOpen = jest.fn();
 
+jest.mock('@librechat/client', () => ({
+  pxToRem: (value: number) => `${value}px`,
+  useRemScale: () => 1,
+  useMediaQuery: () => false,
+}));
 jest.mock('~/hooks/AuthContext', () => {
   const { useContext } = jest.requireActual('react');
   return { useAuthContext: () => useContext(mockAuthContext) };
@@ -40,6 +45,8 @@ jest.mock('~/Providers', () => {
   };
 });
 jest.mock('~/components/SidePanel/Nav', () => () => null);
+jest.mock('~/components/Nav/AgentMarketplaceButton', () => () => null);
+jest.mock('~/components/Chat/Input/Files/MyFilesModal', () => ({ MyFilesModal: () => null }));
 jest.mock('~/components/Leaf/WhatsApp/Navigation', () => () => null);
 jest.mock('../Sidebar', () => {
   const { Link } = jest.requireActual('react-router-dom');
@@ -87,7 +94,7 @@ function Harness() {
       <Link to="/tasks/764/2061">{'Tasks'}</Link>
       <Link to="/todos">{'ToDo'}</Link>
       <Link to="/notebook?note=one">{'Notebook'}</Link>
-      <UnifiedSidebar />
+      <UnifiedSidebar switchToHistory={false} />
     </mockAuthContext.Provider>
   );
 }
@@ -178,6 +185,15 @@ test.each(['switch', 'logout'])(
     expect(screen.getByTestId('route')).toHaveTextContent('/c/B');
   },
 );
+
+test('does not associate the previous owner chat route with a new owner during account switch', () => {
+  const { rerender } = render(view());
+  mockAuth.mockReturnValue({ user: { id: 'owner-B' }, isAuthenticated: true });
+  rerender(view());
+  click('Tasks');
+  click('desktop history');
+  expect(screen.getByTestId('route')).toHaveTextContent('/c/new');
+});
 
 test.each([false, true])(
   'late authentication records the existing exact chat route without a route change (mobile=%s)',

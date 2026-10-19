@@ -113,6 +113,28 @@ function fixture(t) {
     max_bytes: 1048576,
   };
 }
+function transferInput(f, mode) {
+  if (mode === 'copy') return { ...f, mode, source: f.sourceDir, destination: f.archive };
+  const copied = worker.run({
+    ...f,
+    mode: 'copy',
+    source: f.sourceDir,
+    destination: f.archive,
+  });
+  return {
+    ...f,
+    ...copied,
+    mode: 'restore',
+    source: f.archive,
+    destination: f.restored,
+  };
+}
+function assertNoTransactionTemps(destination) {
+  assert.deepEqual(
+    fs.readdirSync(destination).filter((name) => name.startsWith('.native-whatsapp-transaction-')),
+    [],
+  );
+}
 test('all three PowerShell files parse without execution', () => {
   for (const filename of [
     'native-whatsapp-backup.ps1',
@@ -238,6 +260,171 @@ test('hardlinks, unknown stores and limits fail closed', (t) => {
   fs.mkdirSync(path.join(f.sourceDir, 'whatsapp', 'foreign'));
   assert.throws(() => worker.checkContent(f.sourceDir, f.snapshot), /UNREGISTERED_STORE/);
 });
+test('copy and restore enforce the combined storage limit before writing either tree', (t) => {
+  const f = fixture(t),
+    storeRows = worker.tree(path.join(f.sourceDir, 'whatsapp'), f),
+    uploadRows = worker.tree(path.join(f.sourceDir, 'whatsapp-uploads'), f),
+    storeBytes = storeRows.reduce((sum, row) => sum + (row.type === 'file' ? row.bytes : 0), 0),
+    uploadBytes = uploadRows.reduce((sum, row) => sum + (row.type === 'file' ? row.bytes : 0), 0),
+    totalEntries = storeRows.length + uploadRows.length,
+    totalBytes = storeBytes + uploadBytes;
+
+  assert.ok(storeRows.length < totalEntries && uploadRows.length < totalEntries);
+  assert.throws(
+    () =>
+      worker.run({
+        ...f,
+        max_entries: totalEntries - 1,
+        mode: 'copy',
+        source: f.sourceDir,
+        destination: f.archive,
+      }),
+    /COMBINED_LIMIT/,
+  );
+  assert.deepEqual(fs.readdirSync(f.archive), []);
+  assert.ok(storeBytes < totalBytes && uploadBytes < totalBytes);
+  assert.throws(
+    () =>
+      worker.run({
+        ...f,
+        max_bytes: Math.max(storeBytes, uploadBytes),
+        mode: 'copy',
+        source: f.sourceDir,
+        destination: f.archive,
+      }),
+    /COMBINED_LIMIT/,
+  );
+  assert.deepEqual(fs.readdirSync(f.archive), []);
+
+  const copied = worker.run({ ...f, mode: 'copy', source: f.sourceDir, destination: f.archive });
+  assert.throws(
+    () =>
+      worker.run({
+        ...f,
+        ...copied,
+        max_entries: totalEntries - 1,
+        mode: 'restore',
+        source: f.archive,
+        destination: f.restored,
+      }),
+    /COMBINED_LIMIT/,
+  );
+  assert.deepEqual(fs.readdirSync(f.restored), []);
+  assert.throws(
+    () =>
+      worker.run({
+        ...f,
+        ...copied,
+        max_bytes: Math.max(storeBytes, uploadBytes),
+        mode: 'restore',
+        source: f.archive,
+        destination: f.restored,
+      }),
+    /COMBINED_LIMIT/,
+  );
+  assert.deepEqual(fs.readdirSync(f.restored), []);
+});
+test('copy and restore reject either pre-existing target without changing the destination', (t) => {
+  for (const mode of ['copy', 'restore']) {
+    const f = fixture(t),
+      input = transferInput(f, mode),
+      sourceBefore = worker.tree(input.source, f),
+      preserved = path.join(input.destination, 'whatsapp-uploads', 'external.txt');
+    fs.mkdirSync(path.dirname(preserved));
+    fs.writeFileSync(preserved, 'pre-existing destination data');
+    const destinationBefore = worker.tree(input.destination, f);
+
+    assert.throws(() => worker.run(input), /DESTINATION_EXISTS/);
+    assert.equal(fs.existsSync(path.join(input.destination, 'whatsapp')), false);
+    assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
+    assert.deepEqual(worker.tree(input.source, f), sourceBefore);
+    assertNoTransactionTemps(input.destination);
+  }
+});
+test('copy and restore clean their transaction after the second-tree copy fails', (t) => {
+  for (const mode of ['copy', 'restore']) {
+    const f = fixture(t),
+      input = transferInput(f, mode),
+      sourceBefore = worker.tree(input.source, f),
+      keep = path.join(input.destination, 'keep.txt');
+    fs.writeFileSync(keep, 'unrelated destination data');
+    const destinationBefore = worker.tree(input.destination, f),
+      originalCopy = fs.cpSync;
+    let calls = 0;
+    fs.cpSync = function (...args) {
+      calls++;
+      const result = originalCopy.apply(this, args);
+      if (calls === 2) throw Error('INJECTED_SECOND_TREE_COPY_FAILURE');
+      return result;
+    };
+    try {
+      assert.throws(() => worker.run(input), /INJECTED_SECOND_TREE_COPY_FAILURE/);
+    } finally {
+      fs.cpSync = originalCopy;
+    }
+
+    assert.equal(calls, 2);
+    assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
+    assert.deepEqual(worker.tree(input.source, f), sourceBefore);
+    assertNoTransactionTemps(input.destination);
+  }
+});
+test('copy and restore clean staged data after second-tree verification fails', (t) => {
+  for (const mode of ['copy', 'restore']) {
+    const f = fixture(t),
+      input = transferInput(f, mode),
+      sourceBefore = worker.tree(input.source, f),
+      keep = path.join(input.destination, 'keep.txt');
+    fs.writeFileSync(keep, 'unrelated destination data');
+    const destinationBefore = worker.tree(input.destination, f),
+      originalCopy = fs.cpSync;
+    let calls = 0;
+    fs.cpSync = function (...args) {
+      calls++;
+      const result = originalCopy.apply(this, args);
+      if (calls === 2)
+        fs.writeFileSync(path.join(args[1], f.upload, 'payload'), 'tampered staged payload');
+      return result;
+    };
+    try {
+      assert.throws(() => worker.run(input), /COPY_MISMATCH/);
+    } finally {
+      fs.cpSync = originalCopy;
+    }
+
+    assert.equal(calls, 2);
+    assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
+    assert.deepEqual(worker.tree(input.source, f), sourceBefore);
+    assertNoTransactionTemps(input.destination);
+  }
+});
+test('copy and restore roll back the first published tree if the second publish fails', (t) => {
+  for (const mode of ['copy', 'restore']) {
+    const f = fixture(t),
+      input = transferInput(f, mode),
+      sourceBefore = worker.tree(input.source, f),
+      keep = path.join(input.destination, 'keep.txt');
+    fs.writeFileSync(keep, 'unrelated destination data');
+    const destinationBefore = worker.tree(input.destination, f),
+      originalRename = fs.renameSync;
+    let calls = 0;
+    fs.renameSync = function (...args) {
+      calls++;
+      if (calls === 2) throw Error('INJECTED_SECOND_TREE_PUBLISH_FAILURE');
+      return originalRename.apply(this, args);
+    };
+    try {
+      assert.throws(() => worker.run(input), /INJECTED_SECOND_TREE_PUBLISH_FAILURE/);
+    } finally {
+      fs.renameSync = originalRename;
+    }
+
+    assert.equal(calls, 2);
+    assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
+    assert.deepEqual(worker.tree(input.source, f), sourceBefore);
+    assertNoTransactionTemps(input.destination);
+  }
+});
 test('reviewed source hardlinks copy independently but archived hardlinks remain forbidden', (t) => {
   const f = fixture(t);
   const sourceMedia = path.join(f.sourceDir, 'whatsapp', f.id, 'media.bin');
@@ -247,7 +434,11 @@ test('reviewed source hardlinks copy independently but archived hardlinks remain
   const archivedMedia = path.join(f.archive, 'whatsapp', f.id, 'media.bin');
   assert.equal(fs.statSync(sourceMedia).nlink, 2);
   assert.equal(fs.statSync(archivedMedia).nlink, 1);
-  assert.equal(worker.run({ ...f, ...copied, mode: 'restore', source: f.archive, destination: f.restored }).success, true);
+  assert.equal(
+    worker.run({ ...f, ...copied, mode: 'restore', source: f.archive, destination: f.restored })
+      .success,
+    true,
+  );
   fs.linkSync(archivedMedia, path.join(path.dirname(f.sourceDir), 'archive-alias'));
   assert.throws(() => worker.tree(f.archive, f), /TREE_UNSAFE/);
   assert.throws(() => worker.run({ ...f, mode: 'inspect', source: f.archive }), /TREE_UNSAFE/);

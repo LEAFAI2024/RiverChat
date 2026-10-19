@@ -13,10 +13,13 @@ From this directory:
 
 1. Run: node recipe.cjs build <release-id> <registry/image@sha256:manifest-digest>
    This reserves D:\LIN_RD\_tmp\LibreChat\<release-id>\frontend-dist,
-   runs Vite with that explicit outDir, reproduces the two post-build asset
-   copies into that external directory, and writes manifest.json beside it.
+   runs Vite with that explicit outDir. The shared Vite build hook copies public
+   assets, robots.txt, and font licences before PWA precaching; the recipe then
+   writes manifest.json beside the verified external bundle.
    It refuses an existing release directory. A failed build leaves its
    reserved directory for inspection; use a new release ID after repair.
+   On non-Windows hosts, set `RIVERCHAT_FRONTEND_RELEASE_ROOT` to an existing
+   directory outside the checkout; the verifier uses the same setting.
 2. Run: node verify.cjs D:\LIN_RD\_tmp\LibreChat\<release-id>\manifest.json
    This rehashes every output and refuses missing, extra or modified files.
 3. During an approved release, use this small directory as the default Docker

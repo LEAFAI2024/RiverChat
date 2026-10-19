@@ -12,6 +12,8 @@ const DEFAULT_REDIS_CLUSTER_URI = [7001, 7002, 7003]
   .map((port) => `redis://127.0.0.1:${port}`)
   .join(',');
 const DEFAULT_REDIS_KEY_PREFIX = 'LibreChatE2E';
+const ISOLATED_E2E_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const RESERVED_E2E_PORTS = new Set(['80', '443', '3050', '3080', '3090', '3210', '33080', '33090']);
 const PASSTHROUGH_ENV_KEYS = [
   'APPDATA',
   'CI',
@@ -39,8 +41,21 @@ const PASSTHROUGH_ENV_KEYS = [
 export function getE2EBaseURL() {
   const baseURL = process.env.E2E_BASE_URL;
   if (!baseURL) throw new Error('E2E_BASE_URL_REQUIRED: specify an isolated test endpoint');
-  const url = new URL(baseURL);
-  if (['3050', '3080', '3090', '33080', '33090'].includes(url.port)) {
+  let url: URL;
+  try {
+    url = new URL(baseURL);
+  } catch {
+    throw new Error('E2E_BASE_URL_INVALID');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw new Error('E2E_HTTP_PROTOCOL_REQUIRED');
+  }
+  const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!ISOLATED_E2E_HOSTS.has(hostname)) {
+    throw new Error('E2E_ISOLATED_HOST_REQUIRED');
+  }
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  if (RESERVED_E2E_PORTS.has(port)) {
     throw new Error('E2E_ISOLATED_PORT_REQUIRED');
   }
   return baseURL;
@@ -150,7 +165,7 @@ export function getBaseE2EEnv(): Record<string, string> {
 export function getLocalE2EEnv(): Record<string, string> {
   return {
     ...getBaseE2EEnv(),
-    TITLE_CONVO: 'false',
+    TITLE_CONVO: process.env.E2E_TITLE_CONVO ?? 'false',
     LOGIN_VIOLATION_SCORE: '0',
     REGISTRATION_VIOLATION_SCORE: '0',
     CONCURRENT_VIOLATION_SCORE: '0',
@@ -166,9 +181,13 @@ export function getLocalE2EEnv(): Record<string, string> {
     TOOL_CALL_VIOLATION_SCORE: '0',
     CONVO_ACCESS_VIOLATION_SCORE: '0',
     ILLEGAL_MODEL_REQ_SCORE: '0',
-    LOGIN_MAX: '20',
+    /** The suite authenticates far more often than a person does: a spec that
+     *  exercises a second account logs in once per Playwright project, and the
+     *  admin-config specs log in per test. 20 per minute throttles those runs
+     *  into flakes; no spec asserts login or registration throttling. */
+    LOGIN_MAX: '200',
     LOGIN_WINDOW: '1',
-    REGISTER_MAX: '20',
+    REGISTER_MAX: '200',
     REGISTER_WINDOW: '1',
     LIMIT_CONCURRENT_MESSAGES: 'false',
     CONCURRENT_MESSAGE_MAX: '20',

@@ -1,5 +1,13 @@
 const express = require('express');
-const { createSetBalanceConfig, forceRefreshCloudFrontAuthCookies } = require('@librechat/api');
+const {
+  limiterCache,
+  requireTwoFactorSetupToken,
+  createTwoFactorManagementLimiter,
+  forceRefreshCloudFrontAuthCookies,
+  blockTwoFactorDisableWhenRequired,
+  requireTwoFactorSetupAcknowledgementToken,
+  requireTwoFactorSetupFinalizationToken,
+} = require('@librechat/api');
 const {
   resetPasswordRequestController,
   resetPasswordController,
@@ -14,22 +22,68 @@ const {
   enable2FA,
   verify2FA,
 } = require('~/server/controllers/TwoFactorController');
-const { verify2FAWithTempToken } = require('~/server/controllers/auth/TwoFactorAuthController');
+const {
+  listPasskeys,
+  updatePasskey,
+  removePasskey,
+  authenticatePasskey,
+  loginPasskeyOptions,
+  registerPasskeyOptions,
+  registerPasskeyVerify,
+} = require('~/server/controllers/auth/PasskeyController');
+const {
+  verify2FAWithTempToken,
+  confirm2FASetupWithTempToken,
+  acknowledge2FASetup,
+  finalize2FASetup,
+} = require('~/server/controllers/auth/TwoFactorAuthController');
 const { logoutController } = require('~/server/controllers/auth/LogoutController');
 const { loginController } = require('~/server/controllers/auth/LoginController');
-const { findBalanceByUser, upsertBalanceFields } = require('~/models');
 const { getAppConfig } = require('~/server/services/Config');
 const middleware = require('~/server/middleware');
-
-const setBalanceConfig = createSetBalanceConfig({
-  getAppConfig,
-  findBalanceByUser,
-  upsertBalanceFields,
-});
 
 const router = express.Router();
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
 if (leaf) router.use('/leaf', leaf.router);
+
+/**
+ * Disabled LEAF principals may authenticate only through the JWT strategy's owner-cleanup
+ * exception. Keep that exception local to logout and restore the real URL before the controller
+ * or any later middleware observes the request.
+ */
+function requireLogoutJwtAuth(req, res, next) {
+  if (process.env.LEAF_LOGIN_ENABLED === 'true') {
+    return middleware.requireJwtAuth(req, res, next);
+  }
+
+  const originalUrl = req.originalUrl;
+  let restored = false;
+  const restoreOriginalUrl = () => {
+    if (restored) return;
+    restored = true;
+    req.originalUrl = originalUrl;
+    res.off('finish', restoreOriginalUrl);
+    res.off('close', restoreOriginalUrl);
+  };
+  res.once('finish', restoreOriginalUrl);
+  res.once('close', restoreOriginalUrl);
+
+  req.originalUrl = '/api/agents/chat/abort';
+  try {
+    middleware.requireJwtAuth(req, res, (error) => {
+      restoreOriginalUrl();
+      next(error);
+    });
+  } catch (error) {
+    restoreOriginalUrl();
+    next(error);
+  }
+}
+
+const twoFactorManagementLimiter = createTwoFactorManagementLimiter({
+  getAppConfig: () => getAppConfig({ baseOnly: true }),
+  store: limiterCache('two_factor_management_user_limiter'),
+});
 const getCloudFrontAuthCookieRefreshResult = (req, res) => {
   const warmedResult = req.cloudFrontAuthCookieRefreshResult;
   if (warmedResult && (warmedResult.attempted || !warmedResult.enabled)) {
@@ -41,15 +95,16 @@ const getCloudFrontAuthCookieRefreshResult = (req, res) => {
 
 const ldapAuth = !!process.env.LDAP_URL && !!process.env.LDAP_USER_SEARCH_BASE;
 //Local
-router.post('/logout', middleware.requireJwtAuth, ...(leaf ? [leaf.logout] : []), logoutController);
+router.post('/logout', requireLogoutJwtAuth, ...(leaf ? [leaf.logout] : []), logoutController);
 router.post(
   '/login',
   middleware.logHeaders,
+  middleware.requireSameOrigin,
   middleware.loginLimiter,
   middleware.checkBan,
   middleware.validateEmailLogin,
   ldapAuth ? middleware.requireLdapAuth : middleware.requireLocalAuth,
-  setBalanceConfig,
+  // Authentication must not depend on balance configuration or balance database writes.
   loginController,
 );
 router.post('/refresh', refreshController);
@@ -89,18 +144,102 @@ router.post(
   resetPasswordController,
 );
 
-router.post('/2fa/enable', middleware.requireJwtAuth, enable2FA);
-router.post('/2fa/verify', middleware.requireJwtAuth, verify2FA);
+router.post('/2fa/enable', middleware.requireJwtAuth, twoFactorManagementLimiter, enable2FA);
+router.post('/2fa/verify', middleware.requireJwtAuth, twoFactorManagementLimiter, verify2FA);
+router.post(
+  '/2fa/setup',
+  middleware.setTwoFactorTempUser,
+  middleware.twoFactorSetupLimiter,
+  middleware.checkBan,
+  requireTwoFactorSetupToken,
+  middleware.blockRetiredSetupToken,
+  enable2FA,
+);
+router.post(
+  '/2fa/setup/confirm',
+  middleware.setTwoFactorTempUser,
+  middleware.twoFactorTempLimiter,
+  middleware.checkBan,
+  requireTwoFactorSetupToken,
+  middleware.blockRetiredSetupToken,
+  confirm2FASetupWithTempToken,
+);
+router.post(
+  '/2fa/setup/acknowledge',
+  middleware.setTwoFactorAcknowledgementTempUser,
+  middleware.twoFactorSetupLimiter,
+  middleware.checkBan,
+  requireTwoFactorSetupAcknowledgementToken,
+  acknowledge2FASetup,
+);
+router.post(
+  '/2fa/setup/finalize',
+  middleware.setTwoFactorFinalizationTempUser,
+  middleware.twoFactorSetupLimiter,
+  middleware.checkBan,
+  requireTwoFactorSetupFinalizationToken,
+  finalize2FASetup,
+);
 router.post(
   '/2fa/verify-temp',
+  middleware.requireSameOrigin,
   middleware.setTwoFactorTempUser,
   middleware.twoFactorTempLimiter,
   middleware.checkBan,
   verify2FAWithTempToken,
 );
-router.post('/2fa/confirm', middleware.requireJwtAuth, confirm2FA);
-router.post('/2fa/disable', middleware.requireJwtAuth, disable2FA);
-router.post('/2fa/backup/regenerate', middleware.requireJwtAuth, regenerateBackupCodes);
+router.post('/2fa/confirm', middleware.requireJwtAuth, twoFactorManagementLimiter, confirm2FA);
+router.post(
+  '/2fa/disable',
+  middleware.requireJwtAuth,
+  twoFactorManagementLimiter,
+  blockTwoFactorDisableWhenRequired,
+  disable2FA,
+);
+router.post(
+  '/2fa/backup/regenerate',
+  middleware.requireJwtAuth,
+  twoFactorManagementLimiter,
+  regenerateBackupCodes,
+);
+
+/* Passkeys (WebAuthn) */
+router.post(
+  '/passkey/login/options',
+  middleware.logHeaders,
+  middleware.passkeyLimiter,
+  middleware.checkBan,
+  loginPasskeyOptions,
+);
+router.post(
+  '/passkey/login/verify',
+  middleware.logHeaders,
+  middleware.requireSameOrigin,
+  middleware.passkeyLimiter,
+  middleware.checkBan,
+  authenticatePasskey,
+  loginController,
+);
+router.get('/passkey', middleware.requireJwtAuth, listPasskeys);
+router.post(
+  '/passkey/register/options',
+  middleware.requireJwtAuth,
+  middleware.passkeyStepUpLimiter,
+  registerPasskeyOptions,
+);
+router.post(
+  '/passkey/register/verify',
+  middleware.requireJwtAuth,
+  middleware.passkeyStepUpLimiter,
+  registerPasskeyVerify,
+);
+router.patch('/passkey/:passkeyId', middleware.requireJwtAuth, updatePasskey);
+router.delete(
+  '/passkey/:passkeyId',
+  middleware.requireJwtAuth,
+  middleware.passkeyStepUpLimiter,
+  removePasskey,
+);
 
 router.get('/graph-token', middleware.requireJwtAuth, graphTokenController);
 

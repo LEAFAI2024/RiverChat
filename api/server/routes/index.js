@@ -3,6 +3,8 @@ const assistants = require('./assistants');
 const categories = require('./categories');
 const adminAuth = require('./admin/auth');
 const adminConfig = require('./admin/config');
+const adminCodeEnvironments = require('./admin/code');
+const codeEnvironments = require('./code-environments');
 const adminVoice = require('./admin/voice');
 const adminWhatsAppCompanyLines = require('./admin/whatsapp-company-lines');
 const adminLangfuse = require('./admin/langfuse');
@@ -27,9 +29,12 @@ const balance = require('./balance');
 const actions = require('./actions');
 const apiKeys = require('./apiKeys');
 const banner = require('./banner');
+const openapi = require('./openapi');
 const search = require('./search');
 const models = require('./models');
 const convos = require('./convos');
+const pullRequests = require('./pullRequests');
+const traces = require('./traces');
 const config = require('./config');
 const agents = require('./agents');
 const roles = require('./roles');
@@ -45,12 +50,15 @@ const rum = require('./rum');
 const insights = require('./insights');
 
 module.exports = {
+  pullRequests,
   insights,
   rum,
   mcp,
   auth,
   adminAuth,
   adminConfig,
+  adminCodeEnvironments,
+  codeEnvironments,
   adminVoice,
   adminWhatsAppCompanyLines,
   adminLangfuse,
@@ -69,8 +77,10 @@ module.exports = {
   files,
   share,
   banner,
+  openapi,
   agents,
   convos,
+  traces,
   search,
   config,
   models,

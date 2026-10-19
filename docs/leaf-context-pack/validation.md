@@ -1,6 +1,6 @@
 # Code Integrity Compliance Report
 
-狀態備註：本報告記錄 `2026-09-29.2` 準備稿當時的檢查；其「未取得 work rows／未呼叫 business tools」是該輪歷史狀態，不是目前的樣本狀態。後續 `2026-09-29.3` 有限即時樣本見 [mcp-task-verification-20260929.md](mcp-task-verification-20260929.md)；完整 Group 同步仍未完成。
+狀態備註：本報告記錄 `2026-09-29.2` 準備稿當時的檢查；其「未取得 work rows／未呼叫 business tools」是該輪歷史狀態，不是目前的樣本狀態。後續 `2026-09-29.3` 有限即時樣本見 [mcp-task-verification-20260929.md](mcp-task-verification-20260929.md)。截至該次 2026-09-29 驗收，本上下文包沒有完整 Group 同步；這不是對 2026-10-17 系統工作庫原碼或部署狀態的判定。
 
 版本：2026-09-29.2。範圍：docs/leaf-context-pack，本輪任務中心結構修訂。
 

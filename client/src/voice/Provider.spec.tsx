@@ -1,27 +1,28 @@
 /* eslint-disable i18next/no-literal-string -- These labels belong to the controlled test harness. */
+import { useLayoutEffect } from 'react';
+import { ContentTypes } from 'librechat-data-provider';
+import { VoiceTurnError } from '@leaf/voice-text-bridge';
+import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import { Provider as JotaiProvider, createStore, useAtom } from 'jotai';
+import { isSubmittingFamily, submissionByIndex } from '@librechat/chat/react';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { NaturalVoiceProvider, useNaturalVoice } from './Provider';
-import NaturalVoiceButton from './Button';
-import VoiceSettings from './Settings';
-import NaturalVoiceOption from './Option';
-import mockTranslations from '~/locales/en/translation.json';
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { TMessage } from 'librechat-data-provider';
+import type { Hooks } from '@leaf/voice-text-bridge';
+import type { VoiceCaptionPorts } from './transcription';
 import {
   acknowledgeNativeVoiceStart,
   acknowledgeNativeVoiceAnswer,
   forwardNativeVoice,
   finishNativeVoice,
 } from './native';
-import { ContentTypes } from 'librechat-data-provider';
-import type { TMessage } from 'librechat-data-provider';
-import type { Hooks } from '@leaf/voice-text-bridge';
-import { VoiceTurnError } from '@leaf/voice-text-bridge';
-import { useLayoutEffect } from 'react';
-import { RecoilRoot, useRecoilState } from 'recoil';
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
-import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import { NaturalVoiceProvider, useNaturalVoice } from './Provider';
+import mockTranslations from '~/locales/en/translation.json';
 import useChatFunctions from '~/hooks/Chat/useChatFunctions';
-import store from '~/store';
-import type { VoiceCaptionPorts } from './transcription';
+import NaturalVoiceButton from './Button';
+import NaturalVoiceOption from './Option';
+import { createVoiceRoom } from './room';
+import VoiceSettings from './Settings';
 
 let mockConversation = {
   conversationId: '11111111-1111-4111-8111-111111111111',
@@ -40,8 +41,8 @@ const mockNativeSubmissions = jest.fn();
 
 function useMockNativeChat() {
   const client = useQueryClient();
-  const [isSubmitting, setIsSubmitting] = useRecoilState(store.isSubmittingFamily(42));
-  const [submission, setSubmission] = useRecoilState(store.submissionByIndex(42));
+  const [isSubmitting, setIsSubmitting] = useAtom(isSubmittingFamily(42));
+  const [submission, setSubmission] = useAtom(submissionByIndex(42));
   const key = [QueryKeys.messages, mockConversation.conversationId];
   const { data } = useQuery<TMessage[]>(key, { enabled: false });
   const native = useChatFunctions({
@@ -54,6 +55,7 @@ function useMockNativeChat() {
       createdAt: '2026-10-11T00:00:00.000Z',
       updatedAt: '2026-10-11T00:00:00.000Z',
     },
+    setConversation: mockSetConversation,
     latestMessage: data?.at(-1) ?? null,
     getMessages: (id) => client.getQueryData([QueryKeys.messages, id]),
     setMessages: (messages) => client.setQueryData(key, messages),
@@ -205,28 +207,30 @@ jest.mock('./api', () => ({
   createVoiceApi: () => ({ create: mockCreate, join: mockJoin, close: mockClose }),
 }));
 jest.mock('./room', () => ({
-  createVoiceRoom: (
-    _audio: HTMLAudioElement,
-    hooks: Hooks,
-    _timeout: number,
-    _make: object,
-    _failure: object,
-    captions: VoiceCaptionPorts,
-    recordingFile?: File,
-  ) => {
-    mockHooks = hooks;
-    mockCaptionPorts = captions;
-    mockRecordingFile = recordingFile;
-    return {
-      ports: {
-        connect: mockConnect,
-        ready: mockReady,
-        startMicrophone: mockMicrophone,
-        disposeMedia: mockDispose,
-      },
-      getBridge: () => mockBridge,
-    };
-  },
+  createVoiceRoom: jest.fn(
+    (
+      _audio: HTMLAudioElement,
+      hooks: Hooks,
+      _timeout: number,
+      _make: object,
+      _failure: object,
+      captions: VoiceCaptionPorts,
+      recordingFile?: File,
+    ) => {
+      mockHooks = hooks;
+      mockCaptionPorts = captions;
+      mockRecordingFile = recordingFile;
+      return {
+        ports: {
+          connect: mockConnect,
+          ready: mockReady,
+          startMicrophone: mockMicrophone,
+          disposeMedia: mockDispose,
+        },
+        getBridge: () => mockBridge,
+      };
+    },
+  ),
 }));
 
 function Controls() {
@@ -544,6 +548,20 @@ it('explains why native capture blocks natural voice rather than reporting disco
   expect(screen.getByText(mockTranslations.com_ui_voice_native_busy)).toBeVisible();
   expect(mockCreate).not.toHaveBeenCalled();
 });
+it('ends natural voice when native dictation takes ownership of capture', async () => {
+  render(
+    <NaturalVoiceProvider index={47}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+
+  fireEvent.click(screen.getByText('Native busy'));
+
+  await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
+  await waitFor(() => expect(screen.getByText('Microphone mode')).toBeVisible());
+});
 it('returns to the original microphone when End closes the voice session', async () => {
   render(
     <NaturalVoiceProvider index={36}>
@@ -665,6 +683,24 @@ it('does not auto-start and uses one explicitly started session until End', asyn
   await waitFor(() => expect(screen.getByText('Microphone mode')).toBeVisible());
   expect(mockClose).toHaveBeenCalledWith('session');
 });
+it('settles startup when Room setup throws before a session can be created', async () => {
+  jest.mocked(createVoiceRoom).mockImplementationOnce(() => {
+    throw new Error('room setup failed');
+  });
+  render(
+    <NaturalVoiceProvider index={48}>
+      <Controls />
+      <NaturalVoiceOption />
+    </NaturalVoiceProvider>,
+  );
+
+  fireEvent.click(screen.getByText('Toggle'));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_failed);
+  expect(screen.queryByText('Connecting', { selector: 'p[role="status"]' })).toBeNull();
+  expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+  expect(mockCreate).not.toHaveBeenCalled();
+});
 it('announces connecting, listening, speaking, and ending without changing the chat layout', async () => {
   let finishClose!: () => void;
   mockClose.mockImplementationOnce(
@@ -710,6 +746,30 @@ it('announces connecting, listening, speaking, and ending without changing the c
       screen.queryByText(/^(Listening|Speaking|Ending)$/, { selector: 'p[role="status"]' }),
     ).not.toBeInTheDocument(),
   );
+});
+it('keeps live captions in a bounded viewport overlay instead of expanding chat layout', async () => {
+  const { container } = render(
+    <NaturalVoiceProvider index={46}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+  act(() =>
+    mockCaptionPorts.update({
+      role: 'user',
+      segmentId: 'layout-caption',
+      text: 'bounded caption text',
+      final: false,
+    }),
+  );
+  const caption = screen.getByText('Heard: bounded caption text');
+  const overlay = caption.parentElement;
+  expect(overlay).toHaveClass('fixed', 'top-20', 'max-h-24', 'overflow-y-auto');
+  expect(container).not.toContainElement(caption);
+  expect(document.body).toContainElement(caption);
+  fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
+  await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
 });
 it('lets the user end while the voice connection is still pending', async () => {
   let finishConnection!: () => void;
@@ -1101,13 +1161,13 @@ it.each(['unloaded', 'revalidating', 'off'])(
         });
     }
     const view = render(
-      <RecoilRoot>
+      <JotaiProvider store={createStore()}>
         <QueryClientProvider client={client}>
           <NaturalVoiceProvider index={42}>
             <Controls />
           </NaturalVoiceProvider>
         </QueryClientProvider>
-      </RecoilRoot>,
+      </JotaiProvider>,
     );
     fireEvent.click(screen.getByText('Toggle'));
     await waitFor(() =>
@@ -1165,13 +1225,13 @@ it('uses real native ask, Recoil and history events to hand off a fast cancellat
       }),
   );
   const view = render(
-    <RecoilRoot>
+    <JotaiProvider store={createStore()}>
       <QueryClientProvider client={client}>
         <NaturalVoiceProvider index={index}>
           <Controls />
         </NaturalVoiceProvider>
       </QueryClientProvider>
-    </RecoilRoot>,
+    </JotaiProvider>,
   );
   fireEvent.click(screen.getByText('Toggle'));
   await waitFor(() =>

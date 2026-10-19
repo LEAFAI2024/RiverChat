@@ -1,4 +1,4 @@
-import { Button, Spinner, useMediaQuery } from '@librechat/client';
+import { Button, Spinner } from '@librechat/client';
 import type { AxiosError } from 'axios';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Navigate, useNavigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
@@ -8,6 +8,7 @@ import { useHasAccess, useAuthContext, useLocalize } from '~/hooks';
 import SkillDetail from '~/components/Skills/display/SkillDetail';
 import SkillState from '~/components/Skills/display/SkillState';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { useGetSkillByIdQuery } from '~/data-provider';
 
 /**
@@ -39,8 +40,8 @@ export default function SkillsView() {
   const rolesLoaded = user?.role != null && roles?.[user.role] != null;
   if (!rolesLoaded) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-presentation">
-        <Spinner className="text-text-secondary" aria-label={localize('com_ui_loading')} />
+      <div className="bg-surface-primary-alt flex h-full w-full items-center justify-center">
+        <Spinner tone="secondary" aria-label={localize('com_ui_loading')} />
       </div>
     );
   }
@@ -60,7 +61,7 @@ export default function SkillsView() {
   // No skill selected — empty state
   if (!skillId) {
     return (
-      <div className="flex h-full w-full flex-col bg-presentation">
+      <div className="bg-surface-primary-alt flex h-full w-full flex-col">
         <MobileSidebarToggle />
         <div className="flex flex-1 flex-col items-center justify-center">
           <SkillState
@@ -77,7 +78,7 @@ export default function SkillsView() {
 
 function CreateView() {
   return (
-    <div className="flex h-full w-full flex-col overflow-y-auto bg-presentation">
+    <div className="bg-surface-primary-alt flex h-full w-full flex-col overflow-y-auto">
       <MobileSidebarToggle />
       <CreateSkillForm />
     </div>
@@ -95,17 +96,22 @@ function DetailView({ skillId }: { skillId: string }) {
   // Show file content when a file is selected from the sidebar tree
   if (activeFile) {
     return (
-      <div className="flex h-full w-full flex-col bg-presentation">
+      <div className="bg-surface-primary-alt flex h-full w-full flex-col">
         <MobileSidebarToggle />
-        <SkillFileViewer skillId={skillId} relativePath={activeFile} />
+        <SkillFileViewer
+          key={`${skillId}:${activeFile}`}
+          skillId={skillId}
+          relativePath={activeFile}
+          skill={skillQuery.data}
+        />
       </div>
     );
   }
 
   if (skillQuery.isLoading) {
     return (
-      <div className="flex h-full w-full items-center justify-center bg-presentation">
-        <Spinner className="text-text-secondary" aria-label={localize('com_ui_loading')} />
+      <div className="bg-surface-primary-alt flex h-full w-full items-center justify-center">
+        <Spinner tone="secondary" aria-label={localize('com_ui_loading')} />
       </div>
     );
   }
@@ -114,7 +120,7 @@ function DetailView({ skillId }: { skillId: string }) {
     const unavailable =
       skillQuery.isError && (skillQuery.error as AxiosError)?.response?.status !== 404;
     return (
-      <div className="flex h-full w-full flex-col bg-presentation">
+      <div className="bg-surface-primary-alt flex h-full w-full flex-col">
         <MobileSidebarToggle />
         <SkillState
           variant="error"
@@ -138,7 +144,7 @@ function DetailView({ skillId }: { skillId: string }) {
   }
 
   return (
-    <div className="flex h-full w-full flex-col bg-presentation">
+    <div className="bg-surface-primary-alt flex h-full w-full flex-col">
       <MobileSidebarToggle />
       <SkillDetail
         skill={skillQuery.data}
@@ -152,7 +158,7 @@ function DetailView({ skillId }: { skillId: string }) {
 /** Edit form — reached via the Edit button or `/skills/:id/edit` URL. */
 function EditView({ skillId }: { skillId: string }) {
   return (
-    <div className="flex h-full w-full flex-col overflow-y-auto bg-presentation">
+    <div className="bg-surface-primary-alt flex h-full w-full flex-col overflow-y-auto">
       <MobileSidebarToggle />
       <SkillForm skillId={skillId} />
     </div>
@@ -161,7 +167,7 @@ function EditView({ skillId }: { skillId: string }) {
 
 /** Sidebar reopen affordance for small screens, where the drawer is the only navigation. */
 function MobileSidebarToggle() {
-  const isSmallScreen = useMediaQuery('(max-width: 768px)');
+  const isSmallScreen = useDrawerViewport();
   if (!isSmallScreen) {
     return null;
   }

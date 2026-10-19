@@ -170,7 +170,7 @@ test('audio displays a compact semantic Play before any binary read or download 
   const play = screen.getByRole('button', { name: 'Play voice message' });
   expect(play).toBeEnabled();
   expect(play).toHaveAttribute('type', 'button');
-  expect(play).toHaveClass('size-7', 'shrink-0', 'hover:bg-surface-hover');
+  expect(play).toHaveClass('size-theme-button-xs', 'shrink-0', 'hover:bg-surface-hover');
   expect(play).not.toHaveClass('border', 'h-9', 'px-3');
   expect(play).toHaveAttribute('title', translation.com_ui_whatsapp_media_play);
   expect(play).not.toHaveTextContent(translation.com_ui_whatsapp_media_play);
@@ -271,7 +271,7 @@ test('explicit transcription shares the scoped download without initiating playb
   expect(get).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
   const transcribe = screen.getByRole('button', { name: translation.com_ui_whatsapp_transcribe });
-  expect(transcribe).toHaveClass('h-7', 'text-xs');
+  expect(transcribe).toHaveClass('h-theme-button-xs', 'text-xs');
   await userEvent.click(transcribe);
   const audio = await screen.findByLabelText('WhatsApp voice message');
   await screen.findByText('Verified test text');
@@ -452,7 +452,7 @@ test('failed download reports its real code and Retry initiates a fresh download
   await userEvent.click(screen.getByRole('button', { name: 'Play voice message' }));
   const retry = await screen.findByRole('button', { name: 'Retry' });
   expect(retry).toHaveAttribute('title', translation.com_ui_whatsapp_retry);
-  expect(retry).toHaveClass('size-7');
+  expect(retry).toHaveClass('size-theme-button-xs');
   expect(screen.getByRole('alert')).toHaveTextContent(
     translation.com_ui_whatsapp_media_unavailable,
   );

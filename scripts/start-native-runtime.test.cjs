@@ -73,8 +73,8 @@ try{Assert-RuntimePathChain -Path $leaf;throw 'LEAF_FILE_REPARSE_ACCEPTED'}catch
 test('runtime filesystem preflight applies leaf reparse checks to private config, WACLI and Voice CA', () => {
   const source = readFileSync(helper, 'utf8');
   const filesystemChecks = source.slice(
-    source.indexOf("$script:runtimePhase = 'filesystem-path-preflight'"),
-    source.indexOf("$script:runtimePhase = 'configuration-preflight'"),
+    source.indexOf("Set-RuntimePhase 'filesystem-path-preflight'"),
+    source.indexOf("Set-RuntimePhase 'configuration-preflight'"),
   );
   for (const path of ['private/librechat.yaml', 'private/wacli', 'preflight.cjs', 'pair.cjs']) {
     assert.ok(
@@ -85,47 +85,348 @@ test('runtime filesystem preflight applies leaf reparse checks to private config
   assert.match(source, /Assert-RuntimePathChain -Path \$voiceCaPath/);
 });
 
-test('voice startup only starts the owned stopped proxy and verifies it is running', () => {
+test('failure before Compose mutation never changes separately managed Voice Engine services', () => {
   run(`
-$script:running=$false;$script:starts=0
+$script:events=@()
+function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=$true }
+function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$false }
+function Wait-RuntimeDocker { }
+function Assert-NoPendingCooperativeStop { }
+function Test-RuntimePrerequisites { @{logRoot='formal';volumes=@('mongo','config','postgres')} }
+function New-RuntimeRollbackPlan { param($Release) return [pscustomobject]@{Mode='new-install';PriorIds=@();InvocationContainerIds=@();InvocationCreatedContainerIds=@();TargetHash='hash'} }
+function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) return @() }
+function Record-RuntimeHostCapacity { }
+function Invoke-RuntimeStorage { }
+function Test-Path { return $true }
+function Invoke-Compose { throw 'PREVIOUS_API_LOOKUP_FAILED' }
+function Add-Content { }
+try{Start-NativeRuntime;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_START_FAILED'){throw}}
+if($script:events.Count){throw 'VOICE_ENGINE_MUTATION_ATTEMPTED'}
+`);
+});
+
+test('formal startup does not manage or health-gate the separately managed Voice Engine', () => {
+  const source = readFileSync(helper, 'utf8');
+  const entry = readFileSync(join(__dirname, '..', 'start-leaf-chat.ps1'), 'utf8');
+  const startup = source.slice(source.indexOf('function Start-NativeRuntime'));
+  const postStart = source.slice(
+    source.indexOf('function Invoke-RuntimePostStartChecks'),
+    source.indexOf('function Invoke-RuntimeRollback'),
+  );
+  assert.match(source, /Get-RuntimeVoiceOverlayStatus/);
+  assert.doesNotMatch(
+    startup,
+    /Start-VoiceProxy|Assert-VoiceProxyReachable|container,\s*'start',\s*\$proxy/,
+  );
+  assert.doesNotMatch(postStart, /Assert-VoiceProxyReachable|voice-proxy-reachability/);
+  assert.doesNotMatch(
+    source,
+    /function (?:Start-VoiceProxy|Assert-VoiceProxyReachable|Restore-RuntimeVoiceProxyState)\b/,
+  );
+  assert.match(
+    source,
+    /if \(\$voiceOverlayStatus\.Enabled\) \{\s*\$script:composeArgs \+= @\('--file', \$voiceComposeFile\)/,
+  );
+  assert.match(source, /network', 'ls', '--format', '\{\{\.Name\}\}'/);
+  assert.doesNotMatch(source + entry, /PageOnly|PAGE_ONLY/);
+});
+
+test('Admin page health is required before RiverChat reports ready', () => {
+  const source = readFileSync(helper, 'utf8');
+  const postStart = source.slice(
+    source.indexOf('function Invoke-RuntimePostStartChecks'),
+    source.indexOf('function Invoke-RuntimeRollback'),
+  );
+  assert.match(postStart, /pair\.cjs/);
+  assert.match(postStart, /Set-RuntimePhase 'admin-health'/);
+  assert.match(postStart, /http:\/\/127\.0\.0\.1:3050\/health/);
+  assert.match(postStart, /RUNTIME_ADMIN_HEALTH_FAILED/);
+  run(`
+$script:checks=@()
+$script:adminStatus=200
+function Assert-RuntimePorts { $script:checks+='ports' }
+function Invoke-BoundedCommand { $script:checks+='pair';return '' }
+function Invoke-WebRequest { param($Uri,$TimeoutSec,$MaximumRedirection);if($Uri -cne 'http://127.0.0.1:3050/health' -or $TimeoutSec -ne 10 -or $MaximumRedirection -ne 0){throw 'WRONG_ADMIN_HEALTH_CHECK'};$script:checks+='admin';return @{StatusCode=$script:adminStatus} }
+Invoke-RuntimePostStartChecks ([pscustomobject]@{volumes=@()}) 'api-container' 'api-container' $null
+if(($script:checks -join ',') -cne 'ports,pair,admin' -or $script:runtimePhase -cne 'admin-health'){throw 'ADMIN_PAGE_HEALTH_NOT_CHECKED'}
+$script:adminStatus=503
+try { Invoke-RuntimePostStartChecks ([pscustomobject]@{volumes=@()}) 'api-container' 'api-container' $null; throw 'UNEXPECTED_SUCCESS' } catch { if($_.Exception.Message -cne 'RUNTIME_ADMIN_HEALTH_FAILED'){throw} }
+`);
+});
+
+test('prior runtime Compose selection requires one exact configuration set across all services', () => {
+  run(`
+$base=[IO.Path]::GetFullPath($composeFile);$voice=[IO.Path]::GetFullPath($voiceComposeFile)
+$services=@('api','web','admin-panel','mongodb','leaf-postgres')
+$voiceRecords=@($services | ForEach-Object { [pscustomobject]@{Service=$_;ConfigFiles="$base,$voice"} })
+$resolved=@(Get-RuntimeComposeFilesFromRecords $voiceRecords)
+if($resolved.Count -ne 2 -or $resolved[0] -cne $base -or $resolved[1] -cne $voice){throw 'PRIOR_VOICE_COMPOSE_SET_NOT_RESTORED'}
+$baseRecords=@($services | ForEach-Object { [pscustomobject]@{Service=$_;ConfigFiles=$base} })
+$resolved=@(Get-RuntimeComposeFilesFromRecords $baseRecords)
+if($resolved.Count -ne 1 -or $resolved[0] -cne $base){throw 'PRIOR_BASE_COMPOSE_SET_NOT_RESTORED'}
+$mixed=@(
+  [pscustomobject]@{Service='web';ConfigFiles=$base},
+  [pscustomobject]@{Service='api';ConfigFiles="$base,$voice"},
+  [pscustomobject]@{Service='admin-panel';ConfigFiles=$base},
+  [pscustomobject]@{Service='mongodb';ConfigFiles=$base},
+  [pscustomobject]@{Service='leaf-postgres';ConfigFiles=$base}
+)
+$script:composeArgs=@('compose','--file',$base)
+try{Get-RuntimeComposeFilesFromRecords $mixed;throw 'MIXED_PRIOR_COMPOSE_SET_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_PRIOR_COMPOSE_SET_INVALID'){throw}}
+try{Set-RuntimeComposeFilesFromRecords $mixed;throw 'MIXED_PRIOR_COMPOSE_SET_APPLIED'}catch{if($_.Exception.Message -cne 'RUNTIME_PRIOR_COMPOSE_SET_INVALID'){throw}}
+if($script:composeArgs -ccontains $voice){throw 'MIXED_COMPOSE_MUTATED_RUNTIME_STATE'}
+$inventory=@();$i=0
+foreach($record in $voiceRecords){$i++;$id=([string][char]([int][char]'a'+$i-1))*64;$record|Add-Member -NotePropertyName Id -NotePropertyValue $id -Force;$record|Add-Member -NotePropertyName Created -NotePropertyValue '2026-10-17T00:00:00Z' -Force;$record|Add-Member -NotePropertyName Project -NotePropertyValue 'riverchat' -Force;$record|Add-Member -NotePropertyName WorkingDir -NotePropertyValue ([IO.Path]::GetFullPath($runtimeRoot)) -Force;$record|Add-Member -NotePropertyName Mounts -NotePropertyValue @() -Force;$inventory+=,$record}
+$plan=[pscustomobject]@{ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($base,$voice)}
+$locked=@(Assert-RuntimeLockedComposeInventory $inventory $plan @())
+if($locked.Count -ne 5){throw 'UNIFORM_COMPOSE_GENERATION_REJECTED'}
+$mixedInventory=@();$i=0
+foreach($record in $mixed){$i++;$id=([string][char]([int][char]'f'+$i-1))*64;$record|Add-Member -NotePropertyName Id -NotePropertyValue $id -Force;$record|Add-Member -NotePropertyName Created -NotePropertyValue '2026-10-17T00:00:00Z' -Force;$record|Add-Member -NotePropertyName Project -NotePropertyValue 'riverchat' -Force;$record|Add-Member -NotePropertyName WorkingDir -NotePropertyValue ([IO.Path]::GetFullPath($runtimeRoot)) -Force;$record|Add-Member -NotePropertyName Mounts -NotePropertyValue @() -Force;$mixedInventory+=,$record}
+try{Assert-RuntimeLockedComposeInventory $mixedInventory $plan @();throw 'MIXED_COMPOSE_INVENTORY_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_CONTAINER_OWNERSHIP_INVALID'){throw}}
+$foreign=[pscustomobject]@{Id=('f'*64);Created='2026-10-17T00:00:00Z';Project='foreign';Service='api';ConfigFiles=$base;WorkingDir=[IO.Path]::GetFullPath($runtimeRoot);Mounts=@()}
+try{Assert-RuntimeLockedComposeInventory (@($inventory)+@($foreign)) $plan @();throw 'FOREIGN_RUNTIME_COMPOSE_OWNER_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_CONTAINER_OWNERSHIP_INVALID'){throw}}
+$mixed[1].ConfigFiles='D:\\foreign\\compose.yaml'
+try{Get-RuntimeComposeFilesFromRecords $mixed;throw 'UNKNOWN_PRIOR_COMPOSE_SET_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_PRIOR_COMPOSE_SET_INVALID'){throw}}
+`);
+});
+
+test('rollback restores the prior voice overlay without managing its separate Engine', () => {
+  run(
+    `
+$script:events=@()
+$base=[IO.Path]::GetFullPath($composeFile);$voice=[IO.Path]::GetFullPath($voiceComposeFile)
+$plan=[pscustomobject]@{Mode='existing-runtime';PriorComposeConfigFiles=@($base,$voice);PreservedVolumes=@('mongo','config','postgres');InvocationContainerIds=@(('a'*64));ComposeConfigFiles=@($base)}
+function Assert-RuntimeRollbackOwnership { $script:events+='ownership' }
+function Assert-RuntimePriorImages { $script:events+='images' }
+function Restore-RuntimePriorReleaseFile { $script:events+='restore-release' }
+function Assert-RuntimePriorComposeImages { if($script:composeArgs -cnotcontains $voiceComposeFile){throw 'PRIOR_COMPOSE_CONFIG_NOT_SELECTED'};$script:events+='prior-config' }
+function Get-RuntimeVoiceOverlayStatus { [pscustomobject]@{Enabled=$true;Reason='configured'} }
+function Invoke-Compose {
+  param($Arguments,$TimeoutSeconds)
+  if($Arguments[0] -ceq 'ps'){if($Arguments[-1] -cne 'api'){throw 'WRONG_ROLLBACK_API_LOOKUP'};return 'api-container'}
+  if($Arguments[0] -cne 'up' -or $script:composeArgs -cnotcontains $voiceComposeFile){throw 'ROLLBACK_DROPPED_VOICE_OVERLAY'}
+  $script:events+='compose-up'
+  return ''
+}
+function Get-RuntimeProjectContainers { $script:events+='inventory';return @() }
+function Assert-RuntimeInvocationContainerSnapshot { $script:events+='snapshot' }
+function Invoke-RuntimePostStartChecks { param($Release,$PreviousApiContainer,$ApiContainer);if($ApiContainer -cne 'api-container'){throw 'WRONG_ROLLBACK_API_ID'};$script:events+='post-start-checks' }
+Invoke-RuntimeRollback $plan ([pscustomobject]@{volumes=@('mongo','config','postgres')})
+if(($script:events -join ',') -cne 'ownership,images,restore-release,prior-config,inventory,snapshot,compose-up,post-start-checks'){throw 'ROLLBACK_ORDER_INVALID:' + ($script:events -join ',')}
+`,
+    { realRollback: true },
+  );
+});
+
+test('rollback restores text services without the voice overlay when its external network is gone', () => {
+  const output = run(
+    `
+$base=[IO.Path]::GetFullPath($composeFile);$voice=[IO.Path]::GetFullPath($voiceComposeFile)
+$plan=[pscustomobject]@{Mode='existing-runtime';PriorComposeConfigFiles=@($base,$voice);PreservedVolumes=@('mongo','config','postgres');InvocationContainerIds=@(('a'*64));PriorContainers=@()}
+function Assert-RuntimeRollbackOwnership { }
+function Assert-RuntimePriorImages { }
+function Restore-RuntimePriorReleaseFile { }
+function Get-RuntimeVoiceOverlayStatus { [pscustomobject]@{Enabled=$false;Reason='network-unavailable'} }
+function Assert-RuntimePriorComposeImages { if($script:composeArgs -ccontains $voiceComposeFile){throw 'ROLLBACK_REQUIRED_MISSING_VOICE_NETWORK'} }
+function Invoke-Compose {
+  param($Arguments,$TimeoutSeconds)
+  if($Arguments[0] -ceq 'ps'){return 'api-container'}
+  if($Arguments[0] -ceq 'up' -and $script:composeArgs -cnotcontains $voiceComposeFile){$script:rollbackComposeUp=$true;return ''}
+  throw 'ROLLBACK_DID_NOT_RESTORE_TEXT_ONLY'
+}
+function Get-RuntimeProjectContainers { return @() }
+function Assert-RuntimeInvocationContainerSnapshot { }
+function Invoke-RuntimePostStartChecks { }
+Invoke-RuntimeRollback $plan ([pscustomobject]@{volumes=@('mongo','config','postgres')})
+if(-not $script:rollbackComposeUp -or $script:composeArgs -ccontains $voiceComposeFile){throw 'VOICE_NETWORK_ABSENCE_BLOCKED_ROLLBACK'}
+`,
+    { realRollback: true },
+  );
+  assert.match(output, /feature=voice; state=unavailable; reason=network-unavailable/);
+});
+
+test('CheckOnly permits core-runtime verification while the optional Voice Engine is unavailable', () => {
+  const output = run(`
+$CheckOnly=$true;$script:events=@()
+function Wait-RuntimeDocker { $script:events+='docker-ready' }
+function Test-Path { return $true }
+function Assert-RuntimePathChain { param($Path,[switch]$Directory) }
+function Assert-RenderedRuntimePorts { param($Configuration) }
+function Assert-RuntimePorts { param($PreservedVolumes,[switch]$RequirePublishedPorts) }
+function Invoke-RuntimeStorage { param([switch]$CheckOnly) $script:events+='storage' }
+function Invoke-Compose { throw 'COMPOSE_RAN_BEFORE_PROXY_GATE' }
+function Test-RuntimePrerequisites {
+  $status=Get-RuntimeVoiceOverlayStatus
+  if(-not $status.Enabled){Write-RuntimeOptionalFeatureStatus 'voice' 'unavailable' $status.Reason}
+  return @{logRoot='formal';volumes=@('mongo','config','postgres')}
+}
 function Invoke-BoundedCommand {
   param($Executable,$Arguments,$TimeoutSeconds)
-  if($Executable -cne 'docker.exe'){throw 'UNEXPECTED_EXECUTABLE'}
-  if(($Arguments -join ',') -ceq 'container,inspect,leaf-voice-control-proxy'){
-    return (@{Config=@{Labels=@{'com.docker.compose.project'='leaf-voice-control';'com.docker.compose.service'='proxy'}};NetworkSettings=@{Networks=@{'leaf-voice-control'=@{}}};HostConfig=@{PortBindings=@{}};State=@{Running=$script:running;Status='exited';ExitCode=0}} | ConvertTo-Json -Depth 8)
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -like '*preflight.cjs'){return ''}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*RIVERCHAT_VOICE_CA_FILE*'){return 'D:\\voice\\ca.crt'}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*BEGIN CERTIFICATE*'){return ''}
+  if($Executable -ceq 'docker.exe' -and ($Arguments -join ',') -ceq 'network,ls,--format,{{.Name}}'){return ''}
+  throw 'UNEXPECTED_PREFLIGHT_COMMAND'
+}
+Start-NativeRuntime
+if(($script:events -join ',') -cne 'docker-ready,storage'){throw 'CHECKONLY_DID_NOT_VERIFY_CORE_RUNTIME'}
+`);
+  assert.match(output, /feature=voice; state=unavailable; reason=network-unavailable/);
+  assert.match(output, /RUNTIME_CHECK_PASSED_NOT_STARTED/);
+});
+
+test('normal startup completes the text path when the optional Voice network is absent', () => {
+  const output = run(`
+$script:events=@()
+function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{test=$true} }
+function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null }
+function Wait-RuntimeDocker { }
+function Assert-NoPendingCooperativeStop { }
+function Test-Path { return $true }
+function Assert-RuntimePathChain { param($Path,[switch]$Directory) }
+function Assert-RenderedRuntimePorts { param($Configuration) }
+function Assert-RuntimePorts { param($PreservedVolumes,[switch]$RequirePublishedPorts) }
+function New-RuntimeRollbackPlan { param($Release) [pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();InvocationContainerIds=@();InvocationCreatedContainerIds=@();InvocationSnapshotVerified=$false} }
+function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) $script:events+='baseline';return @() }
+function Set-RuntimeInvocationContainerBaseline { param($Plan,$Records) $script:events+='locked-compose-baseline' }
+function Record-RuntimeHostCapacity { }
+function Invoke-RuntimeStorage { }
+function Invoke-RuntimeComposeMutation {
+  param($Plan,$PreservedVolumes,$Arguments,$TimeoutSeconds)
+  if($script:composeArgs -ccontains $voiceComposeFile){throw 'OPTIONAL_VOICE_OVERLAY_SELECTED_WITHOUT_NETWORK'}
+  $script:events+='compose-mutation'
+  $script:composeRollbackProofVerified=$true
+}
+function Invoke-RuntimePostStartChecks { $script:events+='post-checks' }
+function Invoke-Compose {
+  param($Arguments,$TimeoutSeconds)
+  $script:events+=('compose-'+($Arguments -join ','))
+  switch($Arguments -join ','){
+    'config,--quiet' { return '' }
+    'config,--format,json' { return '{"services":{}}' }
+    'config,--images' { return (@('api-image','web-image','admin-image','mongo-image','postgres-image') -join [Environment]::NewLine) }
+    'ps,--quiet,api' { return 'api-container' }
+    default { throw 'UNEXPECTED_COMPOSE_COMMAND' }
   }
-  if(($Arguments -join ',') -ceq 'start,leaf-voice-control-proxy'){$script:starts++;$script:running=$true;return 'leaf-voice-control-proxy'}
-  throw 'UNEXPECTED_DOCKER_COMMAND'
 }
-Start-VoiceProxy
-Start-VoiceProxy
-if($script:starts -ne 1 -or -not $script:running){throw 'VOICE_PROXY_START_SEQUENCE_INVALID'}
-`);
-});
-
-test('voice startup refuses a foreign proxy without starting it', () => {
-  run(`
-function Invoke-BoundedCommand {
-  param($Executable,$Arguments)
-  if(($Arguments -join ',') -cne 'container,inspect,leaf-voice-control-proxy'){throw 'FOREIGN_PROXY_STARTED'}
-  return (@{Config=@{Labels=@{'com.docker.compose.project'='foreign';'com.docker.compose.service'='proxy'}};NetworkSettings=@{Networks=@{'leaf-voice-control'=@{}}};HostConfig=@{PortBindings=@{}};State=@{Running=$false;Status='exited';ExitCode=0}} | ConvertTo-Json -Depth 8)
-}
-try{Start-VoiceProxy;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_VOICE_PROXY_IDENTITY_INVALID'){throw}}
-`);
-});
-
-test('voice reachability probes the owned API container and rejects a missing identity', () => {
-  run(`
-$script:probes=0
 function Invoke-BoundedCommand {
   param($Executable,$Arguments,$TimeoutSeconds)
-  if($Executable -cne 'docker.exe' -or $Arguments[0] -cne 'exec' -or $Arguments[1] -cne 'api-container-id' -or $Arguments[2] -cne 'node' -or $TimeoutSeconds -ne 10){throw 'WRONG_VOICE_PROBE'}
-  $script:probes++
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -like '*preflight.cjs'){return ''}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*BEGIN CERTIFICATE*'){return ''}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*RIVERCHAT_VOICE_CA_FILE*'){return 'D:\\voice\\ca.crt'}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*JSON.stringify({images*'){return '{"images":["api-image","admin-image"],"volumes":["mongo","config","postgres"],"logRoot":"formal"}'}
+  if($Executable -ceq 'docker.exe' -and ($Arguments -join ',') -ceq 'network,ls,--format,{{.Name}}'){return ''}
+  if($Executable -ceq 'docker.exe' -and $Arguments[0] -ceq 'image' -and $Arguments[1] -ceq 'inspect'){return 'sha256:' + ('a'*64)}
+  if($Executable -ceq 'docker.exe' -and $Arguments[0] -ceq 'volume' -and $Arguments[1] -ceq 'inspect'){return $Arguments[-1]}
+  throw 'UNEXPECTED_PREFLIGHT_OR_VOICE_ENGINE_COMMAND'
 }
-Assert-VoiceProxyReachable -ApiContainer 'api-container-id'
-try{Assert-VoiceProxyReachable -ApiContainer '';throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_VOICE_API_CONTAINER_MISSING'){throw}}
-if($script:probes -ne 1){throw 'VOICE_PROBE_COUNT_INVALID'}
+function Add-Content { param($LiteralPath,$Value) $script:failureLog=$Value }
+try { Start-NativeRuntime } catch { throw ('TEXT_START_FAILED:' + $_.Exception.Message + ':' + $script:failureLog + ':events=' + ($script:events -join '|')) }
+if(($script:events -notcontains 'compose-mutation') -or ($script:events -notcontains 'post-checks')){throw 'TEXT_RUNTIME_DID_NOT_COMPLETE'}
+if($script:composeArgs -ccontains $voiceComposeFile){throw 'VOICE_OVERLAY_WAS_NOT_OPTIONAL'}
 `);
+  assert.match(output, /feature=voice; state=unavailable; reason=network-unavailable/);
+  assert.match(output, /RUNTIME_READY/);
+});
+
+test('normal startup reaches text readiness while the separately managed Voice Engine is stopped', () => {
+  const output = run(`
+$script:engineProbes=0;$script:events=@()
+function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{test=$true} }
+function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null }
+function Wait-RuntimeDocker { }
+function Assert-NoPendingCooperativeStop { }
+function Test-Path { return $true }
+function Assert-RuntimePathChain { param($Path,[switch]$Directory) }
+function Assert-RenderedRuntimePorts { param($Configuration) }
+function Assert-RuntimePorts { param($PreservedVolumes,[switch]$RequirePublishedPorts) if($RequirePublishedPorts){$script:events+='text-ports-ready'} }
+function New-RuntimeRollbackPlan { param($Release) [pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();InvocationContainerIds=@();InvocationCreatedContainerIds=@();InvocationSnapshotVerified=$false} }
+function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) $script:events+='baseline';return @() }
+function Set-RuntimeInvocationContainerBaseline { param($Plan,$Records) $script:events+='locked-compose-baseline' }
+function Record-RuntimeHostCapacity { }
+function Invoke-RuntimeStorage { }
+function Invoke-RuntimeComposeMutation {
+  param($Plan,$PreservedVolumes,$Arguments,$TimeoutSeconds)
+  if($script:composeArgs -cnotcontains $voiceComposeFile){throw 'CONFIGURED_VOICE_OVERLAY_NOT_SELECTED'}
+  $script:events+='text-compose-started'
+  $script:composeRollbackProofVerified=$true
+}
+function Invoke-Compose {
+  param($Arguments,$TimeoutSeconds)
+  switch($Arguments -join ','){
+    'config,--quiet' { return '' }
+    'config,--format,json' { return '{"services":{}}' }
+    'config,--images' { return (@('api-image','web-image','admin-image','mongo-image','postgres-image') -join [Environment]::NewLine) }
+    'ps,--quiet,api' { return 'api-container' }
+    default { throw ('UNEXPECTED_COMPOSE_COMMAND:' + ($Arguments -join ',')) }
+  }
+}
+function Invoke-BoundedCommand {
+  param($Executable,$Arguments,$TimeoutSeconds)
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -like '*preflight.cjs'){return ''}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*RIVERCHAT_VOICE_CA_FILE*'){return 'D:\\voice\\ca.crt'}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*BEGIN CERTIFICATE*'){return ''}
+  if($Executable -ceq 'docker.exe' -and ($Arguments -join ',') -ceq 'network,ls,--format,{{.Name}}'){return 'leaf-voice-control'}
+  if($Executable -ceq 'docker.exe' -and $Arguments[0] -ceq 'container' -and $Arguments[1] -ceq 'inspect'){$script:engineProbes++;throw 'VOICE_ENGINE_IS_STOPPED'}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -like '*pair.cjs'){$script:events+='paired-pages-ready';return ''}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*JSON.stringify({images*'){return '{"images":["api-image","admin-image"],"volumes":["mongo","config","postgres"],"logRoot":"formal"}'}
+  if($Executable -ceq 'docker.exe' -and $Arguments[0] -ceq 'image' -and $Arguments[1] -ceq 'inspect'){return 'sha256:' + ('a'*64)}
+  if($Executable -ceq 'docker.exe' -and $Arguments[0] -ceq 'volume' -and $Arguments[1] -ceq 'inspect'){return $Arguments[-1]}
+  throw 'UNEXPECTED_RUNTIME_PROBE'
+}
+function Invoke-WebRequest {
+  param($Uri,$TimeoutSec,$MaximumRedirection)
+  if($Uri -cne 'http://127.0.0.1:3050/health'){throw 'WRONG_ADMIN_HEALTH_CHECK'}
+  $script:events+='admin-ready'
+  return @{StatusCode=200}
+}
+function Add-Content { param($LiteralPath,$Value) }
+try { Start-NativeRuntime } catch { throw ('TEXT_RUNTIME_BLOCKED_BY_STOPPED_ENGINE:' + $_.Exception.Message) }
+if($script:engineProbes -ne 0){throw 'VOICE_ENGINE_HEALTH_GATED_TEXT_STARTUP'}
+if(($script:events -notcontains 'text-compose-started') -or ($script:events -notcontains 'text-ports-ready') -or ($script:events -notcontains 'paired-pages-ready') -or ($script:events -notcontains 'admin-ready')){throw 'TEXT_RUNTIME_READINESS_INCOMPLETE'}
+`);
+  assert.match(output, /RUNTIME_READY/);
+});
+
+test('failed Compose inventory cannot erase the original allowlisted command diagnostic', () => {
+  run(`
+$mutationFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-RuntimeComposeMutation'},$false)
+. ([scriptblock]::Create($mutationFunction.Extent.Text))
+$script:lastRuntimeCommandDiagnostic='WSL_DATA_DISK_MISSING'
+function Invoke-Compose { throw 'RUNTIME_COMMAND_FAILED' }
+function Set-RuntimeFailedComposeSnapshot { $script:lastRuntimeCommandDiagnostic=$null }
+try { Invoke-RuntimeComposeMutation ([pscustomobject]@{}) @() @('up') 30; throw 'UNEXPECTED_SUCCESS' } catch { if ($_.Exception.Message -cne 'RUNTIME_COMMAND_FAILED') { throw } }
+if($script:lastRuntimeCommandDiagnostic -cne 'WSL_DATA_DISK_MISSING' -or -not $script:composeRollbackProofVerified){throw 'COMPOSE_FAILURE_DIAGNOSTIC_WAS_LOST'}
+`);
+});
+
+test('CheckOnly does not require the Voice proxy when its optional network is present', () => {
+  const output = run(`
+$CheckOnly=$true;$script:events=@()
+function Wait-RuntimeDocker { $script:events+='docker-ready' }
+function Test-Path { return $true }
+function Assert-RuntimePathChain { param($Path,[switch]$Directory) }
+function Assert-RenderedRuntimePorts { param($Configuration) }
+function Assert-RuntimePorts { param($PreservedVolumes,[switch]$RequirePublishedPorts) }
+function Invoke-RuntimeStorage { param([switch]$CheckOnly) $script:events+='storage' }
+function Invoke-Compose { throw 'COMPOSE_RAN_BEFORE_CHECKONLY_RETURN' }
+function Test-RuntimePrerequisites {
+  $status=Get-RuntimeVoiceOverlayStatus
+  if(-not $status.Enabled){Write-RuntimeOptionalFeatureStatus 'voice' 'unavailable' $status.Reason}
+  return @{logRoot='formal';volumes=@('mongo','config','postgres')}
+}
+function Invoke-BoundedCommand {
+  param($Executable,$Arguments,$TimeoutSeconds)
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -like '*preflight.cjs'){return ''}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*RIVERCHAT_VOICE_CA_FILE*'){return 'D:\\voice\\ca.crt'}
+  if($Executable -ceq 'node.exe' -and $Arguments[0] -ceq '-e' -and $Arguments[1] -like '*BEGIN CERTIFICATE*'){return ''}
+  if($Executable -ceq 'docker.exe' -and ($Arguments -join ',') -ceq 'network,ls,--format,{{.Name}}'){return 'leaf-voice-control'}
+  throw 'VOICE_PROXY_OR_UNEXPECTED_CHECK_RAN'
+}
+Start-NativeRuntime
+if(($script:events -join ',') -cne 'docker-ready,storage'){throw 'CHECKONLY_DID_NOT_VERIFY_CORE_RUNTIME'}
+`);
+  assert.match(output, /RUNTIME_CHECK_PASSED_NOT_STARTED/);
 });
 test('storage initialization budget remains bounded and preserves result verification', () => {
   const source = readFileSync(helper, 'utf8');
@@ -146,11 +447,18 @@ const restoreDockerWait = `
 $waitFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Wait-RuntimeDocker'},$false)
 . ([scriptblock]::Create($waitFunction.Extent.Text))
 `;
+const restoreDockerDeadline = `
+$deadlineFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-RuntimeDockerRemainingMilliseconds'},$false)
+. ([scriptblock]::Create($deadlineFunction.Extent.Text))
+`;
 const restoreRuntimeStorage = `
 $storageFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Invoke-RuntimeStorage'},$false)
 . ([scriptblock]::Create($storageFunction.Extent.Text))
 `;
-function run(body) {
+function run(body, { realRollback = false } = {}) {
+  const rollbackStub = realRollback
+    ? ''
+    : 'function Invoke-RuntimeRollback { param($Plan,$Release) [void]($script:rollbackCalls++) }';
   const script = `
 $ErrorActionPreference='Stop'
 $tokens=$null; $errors=$null
@@ -168,7 +476,7 @@ function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{t
 function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null }
 function New-RuntimeRollbackPlan { param($Release) [pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()} }
 function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) }
-function Invoke-RuntimeRollback { param($Plan,$Release) [void]($script:rollbackCalls++) }
+${rollbackStub}
 ${body}
 exit 0
 `;
@@ -221,6 +529,26 @@ if($script:probes -ne 3 -or $script:sleeps -ne 2 -or $script:runtimePhase -cne '
   );
 });
 
+test('Docker readiness fails immediately for deterministic WSL and host-configuration faults', () => {
+  run(
+    restoreDockerWait +
+      `
+$script:probes=0;$script:sleeps=0
+function Get-RuntimeDockerRemainingMilliseconds { return 60000 }
+function Start-Sleep { $script:sleeps++ }
+function Invoke-BoundedCommand {
+  $script:probes++
+  throw 'RUNTIME_COMMAND_FAILED'
+}
+foreach($diagnostic in @('WSL_DATA_DISK_MISSING','WSL_COMPONENT_METADATA_MISSING','DOCKER_STORAGE_EXHAUSTED','TLS_CERTIFICATE_INVALID','ACCESS_DENIED')){
+  $script:lastRuntimeCommandDiagnostic=$diagnostic
+  try{Wait-RuntimeDocker;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_DOCKER_READINESS_FAILED'){throw}}
+}
+if($script:probes -ne 5 -or $script:sleeps -ne 0){throw 'FATAL_DOCKER_READINESS_RETRIED'}
+`,
+  );
+});
+
 test('Docker readiness stops inside 60 seconds including probe cleanup budget', () => {
   run(
     restoreDockerWait +
@@ -236,6 +564,18 @@ function Invoke-BoundedCommand {
 }
 try{Wait-RuntimeDocker;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_DOCKER_READINESS_TIMEOUT'){throw}}
 if($script:remaining -lt 0 -or $script:probes -ne 1){throw 'DEADLINE_EXCEEDED'}
+`,
+  );
+});
+
+test('Docker readiness deadline supports the bounded five-minute logon startup window', () => {
+  run(
+    restoreDockerDeadline +
+      `
+$clock=[Diagnostics.Stopwatch]::StartNew()
+$remaining=Get-RuntimeDockerRemainingMilliseconds $clock 300
+$clock.Stop()
+if($remaining -gt 300000 -or $remaining -lt 299000){throw 'STARTUP_DEADLINE_NOT_FIVE_MINUTES'}
 `,
   );
 });
@@ -258,27 +598,25 @@ if($script:probes -ne 2){throw 'CLEANUP_FAILURE_RETRIED'}
   );
 });
 
-test('manual start waits before preflight; check and stop do not wait; startup tasks are disabled', () => {
+test('manual and scheduled starts wait before preflight; task installation does not mutate services', () => {
   run(`
-function Wait-RuntimeDocker { $script:events+='wait' }
+function Wait-RuntimeDocker { param([int]$TimeoutSeconds=60) $script:events+=\"wait:$TimeoutSeconds\" }
 function Test-RuntimePrerequisites { $script:events+='preflight';throw 'END_PROBE' }
 function Stop-CooperativeNativeRuntime { $script:events+='stop' }
-foreach($mode in @('normal','CheckOnly')){
+foreach($mode in @('normal','CheckOnly','FromStartupTask')){
   $CheckOnly=$false;$Stop=$false;$InstallStartupTask=$false;$FromStartupTask=$false
   if($mode -cne 'normal'){Set-Variable -Name $mode -Value $true}
   $script:events=@()
   try{Start-NativeRuntime;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'END_PROBE'){throw}}
-  $expected=if($mode -eq 'normal'){'wait,preflight'}else{'preflight'}
+  $expected=if($mode -ceq 'FromStartupTask'){'wait:300,preflight'}else{'wait:60,preflight'}
   if(($script:events -join ',') -cne $expected){throw 'MODE_WAIT_VIOLATION'}
 }
-$script:events=@();$CheckOnly=$false;$Stop=$true;Start-NativeRuntime;if(($script:events -join ',') -cne 'stop'){throw 'STOP_WAITED_OR_PREFLIGHTED'}
-foreach($mode in @('FromStartupTask','InstallStartupTask')){
-  $CheckOnly=$false;$Stop=$false;$InstallStartupTask=$false;$FromStartupTask=$false
-  Set-Variable -Name $mode -Value $true
-  $script:events=@()
-  try{Start-NativeRuntime;throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_MANUAL_START_ONLY_POLICY'){throw}}
-  if($script:events.Count -ne 0){throw 'DISABLED_STARTUP_TASK_REACHED_RUNTIME'}
-}
+$script:events=@();$CheckOnly=$false;$FromStartupTask=$false;$Stop=$true;Start-NativeRuntime;if(($script:events -join ',') -cne 'stop'){throw 'STOP_WAITED_OR_PREFLIGHTED'}
+$CheckOnly=$false;$Stop=$false;$FromStartupTask=$false;$InstallStartupTask=$true
+$script:events=@()
+function Install-RuntimeStartupTask { $script:events+='install-task' }
+$result=Start-NativeRuntime
+if(($script:events -join ',') -cne 'install-task' -or $result -cne 'RUNTIME_STARTUP_TASK_INSTALLED'){throw 'TASK_INSTALLATION_DID_NOT_RETURN_CLEANLY'}
 `);
 });
 
@@ -387,7 +725,7 @@ function Set-RuntimeInvocationContainerSnapshot { param($Plan,$PreservedVolumes)
 function Invoke-Compose { param($Arguments,$TimeoutSeconds) if($Arguments[0] -ceq 'ps'){return ''};if($Arguments[0] -ceq 'up'){return ''};throw 'UNEXPECTED_COMPOSE' }
 function Assert-RuntimePorts { throw 'OWNERSHIP_AFTER_MISSING_API' }
 function Invoke-BoundedCommand { throw 'PAIR_AFTER_MISSING_API' }
-function Add-Content { param($LiteralPath,$Value) if($Value -notmatch 'RUNTIME_START_FAILED$'){throw 'SUCCESS_LOG_ON_FAILURE'} }
+function Add-Content { param($LiteralPath,$Value) if($Value -notmatch 'RUNTIME_START_FAILED; phase=compose-readiness; cause=RUNTIME_API_CONTAINER_ID_MISSING;.*rollback=succeeded'){throw 'FAILURE_DETAILS_MISSING'} }
 try { Start-NativeRuntime; throw 'UNEXPECTED_SUCCESS' } catch { if($_.Exception.Message -cne 'RUNTIME_START_FAILED'){throw} }
 if($script:runtimePhase -cne 'compose-readiness'){throw 'WRONG_MISSING_API_PHASE'}
 `);
@@ -528,7 +866,43 @@ try { Assert-RenderedRuntimePorts $mismatch; throw 'UNEXPECTED_SUCCESS' } catch 
 test('external command failure hides stdout and stderr', () => {
   run(`
 try { Invoke-BoundedCommand 'pwsh.exe' @('-NoProfile','-Command','Write-Output SECRET; [Console]::Error.WriteLine("SECRET"); exit 7'); throw 'UNEXPECTED_SUCCESS' } catch { if ($_.Exception.Message -cne 'RUNTIME_COMMAND_FAILED') { throw } }
+if($script:lastRuntimeCommandDiagnostic -cne 'EXTERNAL_COMMAND_FAILED'){throw 'UNSAFE_COMMAND_DIAGNOSTIC'}
 `);
+});
+
+test('runtime diagnostics classify known failures without exposing command output', () => {
+  run(`
+$wsl='failed to read component versions: /opt/docker-desktop/componentsVersion.json; disk not found: no sd* disk with private-path'
+if((Get-SafeRuntimeDiagnosticCode $wsl) -cne 'WSL_DATA_DISK_MISSING'){throw 'WSL_DISK_DIAGNOSTIC_MISSING'}
+if((Get-SafeRuntimeDiagnosticCode 'cannot connect to the Docker daemon: secret token') -cne 'DOCKER_ENGINE_UNAVAILABLE'){throw 'DOCKER_DIAGNOSTIC_MISSING'}
+if((Get-SafeRuntimeDiagnosticCode 'arbitrary private response') -cne 'EXTERNAL_COMMAND_FAILED'){throw 'UNKNOWN_DIAGNOSTIC_NOT_REDACTED'}
+`);
+});
+
+test('runtime progress prints changed safe phases once and rejects injected phase text', () => {
+  const output = run(`
+Set-RuntimePhase 'compose-readiness'
+Set-RuntimePhase 'compose-readiness'
+Set-RuntimePhase 'pair-readiness'
+try{Set-RuntimePhase 'pair-readiness;SECRET';throw 'UNSAFE_PHASE_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_PHASE_INVALID'){throw}}
+`);
+  assert.equal((output.match(/RUNTIME_PROGRESS;/g) ?? []).length, 2);
+  assert.doesNotMatch(output, /SECRET/);
+});
+
+test('runtime progress reports each counted preflight item and rejects invalid counters', () => {
+  const output = run(`
+Write-RuntimeProgress -Phase 'image-inspection' -Current 1 -Total 5
+Write-RuntimeProgress -Phase 'image-inspection' -Current 5 -Total 5
+Write-RuntimeProgress -Phase 'volume-inspection' -Current 2 -Total 3
+foreach($counter in @(@(0,3),@(4,3),@(1,0))){try{Write-RuntimeProgress -Phase 'volume-inspection' -Current $counter[0] -Total $counter[1];throw 'INVALID_PROGRESS_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_PROGRESS_INVALID'){throw}}}
+try{Write-RuntimeProgress -Phase 'volume-inspection;SECRET' -Current 1 -Total 3;throw 'INJECTED_PROGRESS_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_PROGRESS_INVALID'){throw}}
+`);
+  assert.match(output, /RUNTIME_PROGRESS; phase=image-inspection; item=1\/5/);
+  assert.match(output, /RUNTIME_PROGRESS; phase=image-inspection; item=5\/5/);
+  assert.match(output, /RUNTIME_PROGRESS; phase=volume-inspection; item=2\/3/);
+  assert.equal((output.match(/RUNTIME_PROGRESS;/g) ?? []).length, 3);
+  assert.doesNotMatch(output, /SECRET/);
 });
 
 test('hung external command is bounded and killed', () => {
@@ -637,7 +1011,7 @@ function Join-Path {
 }
 function Test-Path { param($LiteralPath,$PathType) if ($LiteralPath -cne 'Invoke-TestDelegate' -or $PathType -cne 'Leaf') { throw 'WRONG_PATH_CHECK' }; return $true }
 function Invoke-TestDelegate {
-  param([switch]$CheckOnly,[switch]$Stop,[switch]$InstallStartupTask,[switch]$FromStartupTask)
+  param([switch]$CheckOnly,[switch]$Stop,[switch]$InstallStartupTask,[switch]$FromStartupTask,[string[]]$StopServices)
   $script:received=$PSBoundParameters
   if ($script:failDelegate) { throw 'HELPER_FAILED' }
 }
@@ -648,6 +1022,8 @@ foreach ($flag in @('CheckOnly','Stop','InstallStartupTask','FromStartupTask')) 
 }
 & $rootBlock -CheckOnly:$false
 if ($script:received.Count -ne 1 -or $script:received['CheckOnly']) { throw 'FALSE_FLAG_NOT_FORWARDED' }
+& $rootBlock -Stop -StopServices api
+if (-not $script:received['Stop'] -or @($script:received['StopServices']).Count -ne 1 -or $script:received['StopServices'][0] -cne 'api') { throw 'STOP_SERVICES_NOT_FORWARDED' }
 & $rootBlock
 if ($script:received.Count -ne 0) { throw 'DEFAULT_FLAGS_CHANGED' }
 $script:failDelegate=$true
@@ -669,6 +1045,14 @@ for ($i=0;$i -lt $names.Count;$i++) {
     try { Start-NativeRuntime; throw 'UNEXPECTED_SUCCESS' } catch { if ($_.Exception.Message -cne 'RUNTIME_MODE_CONFLICT') { throw } }
   }
 }
+`);
+});
+
+test('stop-service subset is accepted only with explicit Stop mode', () => {
+  run(`
+$Stop=$false;$StopServices=@('api')
+function Wait-RuntimeDocker { throw 'WAIT_BEFORE_STOP_SELECTION_CHECK' }
+try{Start-NativeRuntime;throw 'STOP_SUBSET_WITHOUT_STOP_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_SERVICES_REQUIRE_STOP'){throw}}
 `);
 });
 
@@ -711,26 +1095,67 @@ function Invoke-BoundedCommand {
   if ('${failure}' -eq 'pair') { throw 'PAIR_FAILED' }
 }
 function Invoke-WebRequest {
-  param($Uri,$TimeoutSec,$MaximumRedirection)
-  if ($Uri -cne 'http://127.0.0.1:3050/health' -or $TimeoutSec -ne 10 -or $MaximumRedirection -ne 0) { throw 'WRONG_ADMIN_CHECK' }
-  return @{StatusCode=503}
+  if ('${failure}' -ceq 'admin') { return @{StatusCode=503} }
+  throw 'UNEXPECTED_ADMIN_HEALTH_PROBE'
 }
-function Add-Content { param($LiteralPath,$Value) if ($Value -notmatch 'RUNTIME_START_FAILED$') { throw 'SUCCESS_LOG_ON_FAILURE' }; $script:logs++ }
-try { Start-NativeRuntime; throw 'UNEXPECTED_SUCCESS' } catch { if ($_.Exception.Message -cne 'RUNTIME_START_FAILED') { throw } }
+function Add-Content { param($LiteralPath,$Value) if ($Value -notmatch 'RUNTIME_START_FAILED; phase=.*; cause=.*; diagnostic=.*; rollback=.*; rollback_phase=.*; rollback_cause=.*$') { throw 'FAILURE_DETAILS_MISSING' }; $script:logs++;$script:failureLog=$Value }
+try { Start-NativeRuntime; throw 'UNEXPECTED_SUCCESS' } catch {
+  if ($_.Exception.Message -cne 'RUNTIME_START_FAILED') { throw }
+}
 if ($script:logs -ne 1) { throw 'FAILURE_LOG_COUNT' }
 if ($script:runtimePhase -cne '${{ compose: 'compose-readiness', ownership: 'post-start-ownership', pair: 'pair-readiness', admin: 'admin-health' }[failure]}') { throw 'WRONG_FAILURE_PHASE' }
+if($script:failureLog -notmatch 'rollback=succeeded') { throw 'ROLLBACK_RESULT_NOT_LOGGED' }
 `);
     assert.doesNotMatch(output, /RUNTIME_READY/);
   });
 }
 
-test('disabled startup task registration fails before registration or runtime work', () => {
+test('startup task installer uses a stable PowerShell 7 install and creates a limited interactive logon task', () => {
   run(`
-$InstallStartupTask=$true
-function Test-RuntimePrerequisites { throw 'PREFLIGHT_AFTER_DISABLED_MODE' }
-function Invoke-Compose { throw 'SERVICE_MUTATION' }
-function Register-ScheduledTask { throw 'TASK_REGISTERED' }
-try { Start-NativeRuntime; throw 'UNEXPECTED_SUCCESS' } catch { if ($_.Exception.Message -cne 'RUNTIME_MANUAL_START_ONLY_POLICY') { throw } }
+$actions=@();$registered=$null
+$env:ProgramFiles='C:\\Program Files'
+$env:LOCALAPPDATA='C:\\LocalData'
+function Test-Path { param($LiteralPath,$PathType) return $LiteralPath -ceq 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' }
+function Get-Command { throw 'UNSTABLE_PWSH_LOOKUP_FORBIDDEN' }
+function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory) $script:actions+=,[pscustomobject]@{Execute=$Execute;Arguments=$Argument;WorkingDirectory=$WorkingDirectory};return $script:actions[-1] }
+function New-ScheduledTaskTrigger { param([switch]$AtLogOn,$User) [pscustomobject]@{User=$User;AtLogOn=$AtLogOn} }
+function New-ScheduledTaskSettingsSet { param($MultipleInstances,[switch]$StartWhenAvailable,$ExecutionTimeLimit) [pscustomobject]@{MultipleInstances=$MultipleInstances;StartWhenAvailable=$StartWhenAvailable;ExecutionTimeLimit=$ExecutionTimeLimit} }
+function New-ScheduledTaskPrincipal { param($UserId,$LogonType,$RunLevel) [pscustomobject]@{UserId=$UserId;LogonType=$LogonType;RunLevel=$RunLevel} }
+function Register-ScheduledTask { param($TaskName,$Action,$Trigger,$Settings,$Principal,[switch]$Force) $script:registered=[pscustomobject]@{TaskName=$TaskName;Actions=@($Action);Trigger=$Trigger;Settings=$Settings;Principal=$Principal};return $script:registered }
+function Get-ScheduledTask { param($TaskName) return $script:registered }
+Install-RuntimeStartupTask
+if($script:registered.TaskName -cne 'LEAF Local Chat Startup' -or $script:registered.Principal.RunLevel -cne 'Limited' -or $script:registered.Principal.LogonType -cne 'Interactive'){throw 'TASK_PRIVILEGE_OR_IDENTITY_INVALID'}
+if($script:registered.Settings.MultipleInstances -cne 'IgnoreNew' -or -not $script:registered.Settings.StartWhenAvailable -or $script:registered.Settings.ExecutionTimeLimit -ne [TimeSpan]::FromMinutes(45)){throw 'TASK_SETTINGS_INVALID'}
+if($script:registered.Actions.Count -ne 1 -or $script:registered.Actions[0].Execute -cne 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' -or $script:registered.Actions[0].Arguments -notmatch '-FromStartupTask' -or $script:registered.Actions[0].WorkingDirectory -cne $repoRoot){throw 'TASK_ACTION_INVALID'}
+`);
+});
+
+test('startup task refuses to bind to a transient PowerShell cache when stable PowerShell 7 is absent', () => {
+  run(`
+$env:ProgramFiles='C:\\NoPowerShell'
+$env:LOCALAPPDATA='C:\\NoStablePowerShell'
+function Test-Path { return $false }
+function Register-ScheduledTask { throw 'TASK_REGISTERED_WITHOUT_STABLE_RUNTIME' }
+try { Install-RuntimeStartupTask; throw 'UNEXPECTED_SUCCESS' } catch { if ($_.Exception.Message -cne 'RUNTIME_STABLE_POWERSHELL_7_REQUIRED') { throw } }
+`);
+});
+
+test('startup task installer supports the stable per-user PowerShell MSIX app alias', () => {
+  run(`
+$actions=@();$registered=$null
+$env:ProgramFiles='C:\\NoMachinePowerShell'
+$env:LOCALAPPDATA='C:\\LocalData'
+$expected='C:\\LocalData\\Microsoft\\WindowsApps\\pwsh.exe'
+function Test-Path { param($LiteralPath,$PathType) return $LiteralPath -ceq $expected }
+function Get-Command { throw 'UNSTABLE_PWSH_LOOKUP_FORBIDDEN' }
+function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory) $script:actions+=,[pscustomobject]@{Execute=$Execute;Arguments=$Argument;WorkingDirectory=$WorkingDirectory};return $script:actions[-1] }
+function New-ScheduledTaskTrigger { param([switch]$AtLogOn,$User) [pscustomobject]@{User=$User;AtLogOn=$AtLogOn} }
+function New-ScheduledTaskSettingsSet { param($MultipleInstances,[switch]$StartWhenAvailable,$ExecutionTimeLimit) [pscustomobject]@{MultipleInstances=$MultipleInstances;StartWhenAvailable=$StartWhenAvailable;ExecutionTimeLimit=$ExecutionTimeLimit} }
+function New-ScheduledTaskPrincipal { param($UserId,$LogonType,$RunLevel) [pscustomobject]@{UserId=$UserId;LogonType=$LogonType;RunLevel=$RunLevel} }
+function Register-ScheduledTask { param($TaskName,$Action,$Trigger,$Settings,$Principal,[switch]$Force) $script:registered=[pscustomobject]@{TaskName=$TaskName;Actions=@($Action);Trigger=$Trigger;Settings=$Settings;Principal=$Principal};return $script:registered }
+function Get-ScheduledTask { param($TaskName) return $script:registered }
+Install-RuntimeStartupTask
+if($script:registered.Actions[0].Execute -cne $expected){throw 'MSIX_ALIAS_NOT_SELECTED'}
 `);
 });
 
@@ -803,7 +1228,12 @@ if(-not $record.Running -or $record.Status -cne 'running'){throw 'RESTART_INJECT
 for (const failure of [
   { name: 'nonzero exit code', exitCode: 1, oomKilled: false },
   { name: 'OOM kill', exitCode: 137, oomKilled: true },
-  { name: 'Docker Error state', exitCode: 0, oomKilled: false, error: 'daemon reported a container error' },
+  {
+    name: 'Docker Error state',
+    exitCode: 0,
+    oomKilled: false,
+    error: 'daemon reported a container error',
+  },
 ]) {
   test(`new-install rollback writes no completion receipt after ${failure.name}`, () => {
     run(`
@@ -909,7 +1339,7 @@ test('failed Compose up snapshots partial creation before invoking rollback', ()
 $script:events=@();$script:inventory=@();$script:baselineCalls=0;$script:plan=$null
 function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{held=$true};$script:events+='lock' }
 function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null;$script:events+='unlock' }
-function Test-RuntimePrerequisites { $script:voiceProxyRequired=$false;@{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
+function Test-RuntimePrerequisites { @{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
 function New-RuntimeRollbackPlan { param($Release) $script:plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()};return $script:plan }
 function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) $script:baselineCalls++;$script:events+='baseline';return @() }
 function Get-RuntimeProjectContainers { $script:events+='inventory';return $script:inventory }
@@ -975,7 +1405,7 @@ test('failed Compose up with zero containers permits only a verified no-op rollb
 $script:inventory=@();$script:plan=$null
 function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{held=$true} }
 function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null }
-function Test-RuntimePrerequisites { $script:voiceProxyRequired=$false;@{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
+function Test-RuntimePrerequisites { @{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
 function New-RuntimeRollbackPlan { param($Release) $script:plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()};return $script:plan }
 function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) return @() }
 function Get-RuntimeProjectContainers { return $script:inventory }
@@ -994,7 +1424,7 @@ test('failed Compose inventory ownership mismatch blocks rollback', () => {
 $script:inventory=@();$script:rollbackCalls=0;$script:plan=$null
 function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{held=$true} }
 function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null }
-function Test-RuntimePrerequisites { $script:voiceProxyRequired=$false;@{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
+function Test-RuntimePrerequisites { @{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
 function New-RuntimeRollbackPlan { param($Release) $script:plan=[pscustomobject]@{Mode='new-install';PriorIds=@();BaselineIds=@();ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@()};return $script:plan }
 function Assert-RuntimeStartupBaseline { param($Plan,$PreservedVolumes) return @() }
 function Get-RuntimeProjectContainers { return $script:inventory }
@@ -1076,7 +1506,7 @@ foreach($item in @(@('web','a'),@('admin-panel','b'),@('api','c'),@('mongodb','d
 }
 $snapshot=@($script:prior | ForEach-Object Id)
 $script:inventory+=,[pscustomobject]@{Id=('9'*64);Created='2026-10-15T02:00:00Z';StartedAt='2026-10-15T02:01:00Z';Image='sha256:'+('9'*64);ImageRef='api:external';Running=$true;Status='running';Project='riverchat';Service='api';ConfigFiles=$composeFile;WorkingDir=$runtimeRoot;Mounts=@()}
-$plan=[pscustomobject]@{Mode='existing-runtime';InvocationContainerIds=$snapshot;PriorIds=$snapshot;PriorContainers=$script:prior;PreservedVolumes=@();InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile)}
+$plan=[pscustomobject]@{Mode='existing-runtime';InvocationContainerIds=$snapshot;PriorIds=$snapshot;PriorContainers=$script:prior;PreservedVolumes=@();InvocationSnapshotVerified=$true;ComposeProject='riverchat';ComposeWorkingDir=[IO.Path]::GetFullPath($runtimeRoot);ComposeConfigFiles=@($composeFile);PriorComposeConfigFiles=@($composeFile)}
 function Get-RuntimeProjectContainers { return $script:inventory }
 function Assert-RuntimeRollbackOwnership { param($Plan,$PreservedVolumes) return $script:prior }
 function Assert-RuntimePriorImages { }
@@ -1100,7 +1530,7 @@ $script:events=@();$script:psCount=0;$script:portChecks=0
 $CheckOnly=$false;$Stop=$false;$InstallStartupTask=$false;$FromStartupTask=$false
 $prior=@();$index=0
 foreach($service in @('api','web','admin-panel','mongodb','leaf-postgres')){$index++;$char=[char](96+$index);$prior+=,[pscustomobject]@{Id=([string]::new($char,64));Service=$service;Image=('sha256:'+([string]::new($char,64)));ImageRef=$service+':prior';Project='riverchat'}}
-$plan=[pscustomobject]@{Mode='existing-runtime';PriorIds=@($prior | ForEach-Object Id);BaselineIds=@($prior | ForEach-Object Id);ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@();PriorContainers=$prior;PreservedVolumes=@('mongo','config','postgres');PriorBackup='release.prior.env.bak';PriorHash=('a'*64);TargetBackup='release.target.env.bak';TargetHash=('b'*64)}
+$plan=[pscustomobject]@{Mode='existing-runtime';PriorIds=@($prior | ForEach-Object Id);BaselineIds=@($prior | ForEach-Object Id);ComposeBaselineIds=$null;InvocationContainerIds=@();InvocationCreatedContainerIds=@();PriorContainers=$prior;PriorComposeConfigFiles=@($composeFile);PreservedVolumes=@('mongo','config','postgres');PriorBackup='release.prior.env.bak';PriorHash=('a'*64);TargetBackup='release.target.env.bak';TargetHash=('b'*64)}
 function Enter-RuntimeUpdateLock { $script:runtimeUpdateLock=[pscustomobject]@{test=$true};$script:events+='lock' }
 function Exit-RuntimeUpdateLock { $script:runtimeUpdateLock=$null;$script:events+='unlock' }
 function Test-RuntimePrerequisites { @{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
@@ -1127,7 +1557,7 @@ function Assert-RuntimePriorImages { param($Plan) $script:events+='image-proof' 
 function Restore-RuntimePriorReleaseFile { param($Plan) if($Plan.PriorHash -cne ('a'*64) -or $Plan.TargetHash -cne ('b'*64)){throw 'HASH_PLAN_MISMATCH'};$script:events+='restore-hash-verified-release' }
 function Assert-RuntimePriorComposeImages { param($Plan) $script:events+='prior-compose-image-proof' }
 function Invoke-BoundedCommand { param($Executable,$Arguments) if($Executable -cne 'node.exe' -or $Arguments[0] -notlike '*pair.cjs'){throw 'WRONG_ROLLBACK_READINESS_CHECK'};$script:events+='pair-check' }
-function Invoke-WebRequest { param($Uri,$TimeoutSec,$MaximumRedirection) if($Uri -cne 'http://127.0.0.1:3050/health'){throw 'WRONG_ROLLBACK_HEALTH_CHECK'};$script:events+='admin-health';return @{StatusCode=200} }
+function Invoke-WebRequest { param($Uri,$TimeoutSec,$MaximumRedirection) if($Uri -cne 'http://127.0.0.1:3050/health' -or $TimeoutSec -ne 10 -or $MaximumRedirection -ne 0){throw 'WRONG_ROLLBACK_ADMIN_HEALTH_CHECK'};$script:events+='admin-health';return @{StatusCode=200} }
 function Add-Content { }
 function Assert-VoiceProxyReachable { }
 function Start-VoiceProxy { }
@@ -1228,7 +1658,10 @@ test('cooperative stop inspects the read-only runtime contract and never force-k
   assert.match(stopSource, /CopyToAsync\(\$stdout\)/);
   assert.match(stopSource, /CopyToAsync\(\$stderr\)/);
   assert.match(stopSource, /RUNTIME_STOP_PENDING_REQUIRES_REVIEW/);
-  assert.match(stopSource, /Join-Path \$env:USERPROFILE '\.leaf-runtime-cooperative-stop-operations'/);
+  assert.match(
+    stopSource,
+    /Join-Path \$env:USERPROFILE '\.leaf-runtime-cooperative-stop-operations'/,
+  );
   assert.match(stopSource, /'-EncodedCommand'/);
   assert.doesNotMatch(stopSource, /observer\.ps1|request\.json/);
   const stopSignal = stopSource.indexOf("Invoke-CooperativeDockerCommand @('container', 'stop'");
@@ -1244,7 +1677,9 @@ test('cooperative stop durably records each command before observer launch', () 
   const start = source.indexOf('function Invoke-CooperativeDockerCommand {');
   const end = source.indexOf('function Get-CooperativeStopRecords {', start);
   const commandSource = source.slice(start, end);
-  const intent = commandSource.indexOf("$command = [ordered]@{ folder = $folder; phase = 'prepared' }");
+  const intent = commandSource.indexOf(
+    "$command = [ordered]@{ folder = $folder; phase = 'prepared' }",
+  );
   const persistedIntent = commandSource.indexOf('Save-CooperativeStopSession $session', intent);
   const launch = commandSource.indexOf('[void]$process.Start()', persistedIntent);
   const observe = commandSource.indexOf("$command.phase = 'observing'", launch);
@@ -1749,15 +2184,24 @@ if($script:stops.Count -ne 0){throw 'ACTIVE_API_DATABASE_STOPPED'}
 
 test('cooperative stop image proof rejects missing provenance before Docker inspection', () => {
   run(`
-$runtimeRoot=Join-Path 'D:\\LIN_RD\\_records\\LibreChat\\cooperative-stop\\20261015T144455.088923Z' ('missing-proof-fixture-' + [guid]::NewGuid().ToString('N'))
-function Invoke-CooperativeDockerCommand { throw 'IMAGE_QUERY_WITHOUT_PROOF' }
-try{Assert-CooperativeStopImageProof ([pscustomobject]@{Image=('sha256:' + ('f'*64))});throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_COOPERATIVE_IMAGE_PROOF_REQUIRED'){throw}}
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('riverchat-missing-proof-fixture-' + [guid]::NewGuid().ToString('N'))
+$runtimeRoot=$fixture
+try {
+  [void][IO.Directory]::CreateDirectory($fixture)
+  function Invoke-CooperativeDockerCommand { throw 'IMAGE_QUERY_WITHOUT_PROOF' }
+  try{Assert-CooperativeStopImageProof ([pscustomobject]@{Image=('sha256:' + ('f'*64))});throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_COOPERATIVE_IMAGE_PROOF_REQUIRED'){throw}}
+} finally {
+  if([IO.Directory]::Exists($fixture)){[IO.Directory]::Delete($fixture,$true)}
+}
 `);
 });
 
 test('cooperative stop proof binds image, source and verified signal chain instead of trusting a label', () => {
   run(`
-$fixture=Join-Path 'D:\\LIN_RD\\_records\\LibreChat\\cooperative-stop\\20261015T144455.088923Z' ('proof-fixture-' + [guid]::NewGuid().ToString('N'))
+$originalTemp=$env:TEMP;$originalTmp=$env:TMP;$fixture=$null
+try {
+  $env:TEMP='D:\\LIN_RD\\_records\\LibreChat';$env:TMP='D:\\LIN_RD\\_records\\LibreChat'
+  $fixture=Join-Path ([IO.Path]::GetTempPath()) ('riverchat-proof-fixture-' + [guid]::NewGuid().ToString('N'))
 $runtimeRoot=Join-Path $fixture 'runtime'
 [void][IO.Directory]::CreateDirectory((Join-Path $runtimeRoot 'private'))
 $imageId='sha256:' + ('f'*64)
@@ -1780,19 +2224,32 @@ $receipt.signalChainVerified=$false
 $proof.receiptSha256=(Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText($proofPath,($proof|ConvertTo-Json))
 try{Assert-CooperativeStopImageProof ([pscustomobject]@{Image=$imageId});throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_IMAGE_PROOF_INVALID'){throw}}
+} finally {
+  try {
+    if($fixture -and [IO.Directory]::Exists($fixture)){[IO.Directory]::Delete($fixture,$true)}
+  } finally {
+    try{$env:TEMP=$originalTemp}finally{$env:TMP=$originalTmp}
+  }
+}
 `);
 });
 
-test('cooperative stop release source pin uses canonical Git blob bytes rather than CRLF worktree bytes', () => {
+test('cooperative stop keeps the current release pin until a replacement image has verified evidence', () => {
   const source = readFileSync(join(__dirname, '../packages/api/src/app/shutdown.ts'), 'utf8');
   const lf = source.replaceAll('\r\n', '\n');
   const crlf = lf.replaceAll('\n', '\r\n');
   const digest = (text) => createHash('sha256').update(text).digest('hex');
-  assert.equal(digest(lf), '5e6f6658fbd445d115bf6eef3394f05c17c0ffbf6dc0dfab1c04ab733c050483');
+  const currentReleasePin = '5e6f6658fbd445d115bf6eef3394f05c17c0ffbf6dc0dfab1c04ab733c050483';
+  assert.notEqual(digest(lf), currentReleasePin);
   assert.notEqual(digest(crlf), digest(lf));
-  assert.ok(readFileSync(helper, 'utf8').includes("$expectedGitBlobSha256 = '" + digest(lf) + "'"));
+  assert.ok(
+    readFileSync(helper, 'utf8').includes("$expectedGitBlobSha256 = '" + currentReleasePin + "'"),
+  );
   run(`
-$fixture=Join-Path 'D:\\LIN_RD\\_records\\LibreChat\\cooperative-stop\\20261015T144455.088923Z' ('crlf-proof-fixture-' + [guid]::NewGuid().ToString('N'))
+$originalTemp=$env:TEMP;$originalTmp=$env:TMP;$fixture=$null
+try {
+  $env:TEMP='D:\\LIN_RD\\_records\\LibreChat';$env:TMP='D:\\LIN_RD\\_records\\LibreChat'
+  $fixture=Join-Path ([IO.Path]::GetTempPath()) ('riverchat-crlf-proof-fixture-' + [guid]::NewGuid().ToString('N'))
 $runtimeRoot=Join-Path $fixture 'runtime'
 [void][IO.Directory]::CreateDirectory((Join-Path $runtimeRoot 'private'))
 $receiptPath=Join-Path $fixture 'test-only.txt'
@@ -1801,6 +2258,13 @@ $proof=@{imageId=('sha256:' + ('f'*64));sourceRevision='da23bc95f8dcac63f22858bc
 [IO.File]::WriteAllText((Join-Path $runtimeRoot 'private/cooperative-stop-proof.json'),($proof|ConvertTo-Json))
 function Invoke-CooperativeDockerCommand { throw 'IMAGE_QUERY_ON_WRONG_SOURCE_HASH' }
 try{Assert-CooperativeStopImageProof ([pscustomobject]@{Image=$proof.imageId});throw 'UNEXPECTED_SUCCESS'}catch{if($_.Exception.Message -cne 'RUNTIME_STOP_IMAGE_PROOF_INVALID'){throw}}
+} finally {
+  try {
+    if($fixture -and [IO.Directory]::Exists($fixture)){[IO.Directory]::Delete($fixture,$true)}
+  } finally {
+    try{$env:TEMP=$originalTemp}finally{$env:TMP=$originalTmp}
+  }
+}
 `);
 });
 
