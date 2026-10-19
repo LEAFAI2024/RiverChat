@@ -500,7 +500,8 @@ function isValidLeafWorkSubtask(value: unknown): boolean {
   return (
     Number.isSafeInteger(value.subtask_id) &&
     Number(value.subtask_id) > 0 &&
-    (workOrderId === null || (Number.isSafeInteger(workOrderId) && Number(workOrderId) > 0)) &&
+    // LEAF uses 0 for an unresolved Work Order reference; the UI renders it as such.
+    (workOrderId === null || (Number.isSafeInteger(workOrderId) && Number(workOrderId) >= 0)) &&
     (sourceOrder === null || (Number.isSafeInteger(sourceOrder) && Number(sourceOrder) >= 0)) &&
     isRecord(value.payload) &&
     isValidOptionalPayloadIntegrity(value.payload_integrity)
@@ -519,10 +520,10 @@ function isValidLeafWorkTask(value: unknown, groupId: string): value is LeafWork
     (typeof value.status === 'string' || value.status === null) &&
     (value.house_id === undefined ||
       value.house_id === null ||
-      (Number.isSafeInteger(value.house_id) && Number(value.house_id) > 0)) &&
+      (Number.isSafeInteger(value.house_id) && Number(value.house_id) >= 0)) &&
     (value.complaint_id === undefined ||
       value.complaint_id === null ||
-      (Number.isSafeInteger(value.complaint_id) && Number(value.complaint_id) > 0)) &&
+      (Number.isSafeInteger(value.complaint_id) && Number(value.complaint_id) >= 0)) &&
     isRecord(value.task_payload) &&
     (value.source_payload === null || isRecord(value.source_payload)) &&
     typeof value.source_tool === 'string' &&

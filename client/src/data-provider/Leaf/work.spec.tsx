@@ -344,6 +344,38 @@ test('exact Task detail uses the stable Group and Task endpoint, not paginated s
   expect(result.current.data).toEqual(task);
 });
 
+test('Task list and detail accept zero-valued optional LEAF reference IDs', async () => {
+  const taskWithUnresolvedReferences: LeafWorkTask = {
+    ...task,
+    house_id: 0,
+    complaint_id: 0,
+    subtasks: [
+      {
+        subtask_id: 209,
+        work_order_id: 0,
+        source_order: 0,
+        payload: {},
+      },
+    ],
+  };
+  mockList.mockResolvedValue({
+    ...empty,
+    page: { unit: 'tasks', limit: 25, offset: 0, total: 1, hasMore: false },
+    tasks: [taskWithUnresolvedReferences],
+  });
+  mockDetail.mockResolvedValue(taskWithUnresolvedReferences);
+  const { wrapper } = setup();
+  const list = renderHook(() => useLeafWorkTasks('A', '764', '', 0), { wrapper });
+  const detail = renderHook(() => useLeafWorkTask('A', '764', 2061), { wrapper });
+
+  await waitFor(() => {
+    expect(list.result.current.isSuccess).toBe(true);
+    expect(detail.result.current.isSuccess).toBe(true);
+  });
+  expect(list.result.current.data?.tasks[0]).toEqual(taskWithUnresolvedReferences);
+  expect(detail.result.current.data).toEqual(taskWithUnresolvedReferences);
+});
+
 test('Task search accepts only the declared bounded tasks page schema', async () => {
   mockList.mockResolvedValue({
     ...empty,
