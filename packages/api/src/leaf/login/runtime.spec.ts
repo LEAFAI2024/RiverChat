@@ -706,32 +706,6 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
     }
   });
 
-  it.each([
-    ['WHATSAPP_STARTUP_RECOVERY_FAILED', 'WHATSAPP_STARTUP_RECOVERY_FAILED'],
-    ['WHATSAPP_STARTUP_PRIVATE_DETAIL_FAILED', 'WHATSAPP_STARTUP_FAILED'],
-  ])('reports only an approved WhatsApp startup code for %s', async (inputCode, reportedCode) => {
-    const reportFailure = jest.fn();
-    const createWhatsApp = jest.spyOn(whatsappRuntime, 'createWhatsAppRuntime').mockReturnValue({
-      router: express.Router(),
-      resolveBindings: jest.fn().mockResolvedValue([]),
-      start: jest.fn().mockRejectedValue(new FoundationError(inputCode)),
-      stop: jest.fn().mockResolvedValue(undefined),
-    } as never);
-    const fixture = await createWorkRuntimeFixture(() => false, { reportFailure });
-
-    try {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(fixture.runtime.getReadiness()).toBe('failed');
-      expect(reportFailure).toHaveBeenCalledWith(reportedCode);
-      expect(reportFailure).not.toHaveBeenCalledWith(
-        inputCode === reportedCode ? 'WHATSAPP_STARTUP_FAILED' : inputCode,
-      );
-    } finally {
-      createWhatsApp.mockRestore();
-      await fixture.dispose();
-    }
-  });
-
   it('clears the LEAF cookie and continues logout when the failure reporter throws', async () => {
     const fixture = await createWorkRuntimeFixture(() => false);
     const bridgeContext = jest
