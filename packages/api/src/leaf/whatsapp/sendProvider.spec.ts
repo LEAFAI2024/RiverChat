@@ -430,6 +430,7 @@ describe('pinned official CLI process boundary (external process spy only)', () 
   const digest = createHash('sha256').update(bytes).digest('hex');
   const calls: string[][] = [];
   let response: string;
+  let linkedJid: string;
   let failure: ExecFileException | null;
   let attachment: WhatsAppResolvedUpload;
   beforeEach(async () => {
@@ -458,6 +459,7 @@ describe('pinned official CLI process boundary (external process spy only)', () 
       error: null,
       data: { sent: true, id: 'external-fixture-ack', to: input.chatId },
     });
+    linkedJid = '60999999999@s.whatsapp.net';
     failure = null;
     const implementation = (
       file: string,
@@ -472,11 +474,18 @@ describe('pinned official CLI process boundary (external process spy only)', () 
       expect(options.env).not.toHaveProperty('WACLI_STORE_DIR');
       expect(options.env).not.toHaveProperty('OPENAI_API_KEY');
       if (args.includes('file')) expect(options.env?.WACLI_MEDIA_ROOTS).toBe(attachment.directory);
-      calls.push(args);
+      if (!args.includes('auth')) calls.push(args);
+      let output = response;
+      if (args[0] === '--version') output = 'wacli 0.20.0\n';
+      else if (args.includes('auth'))
+        output = JSON.stringify({
+          success: true,
+          data: { authenticated: true, linked_jid: linkedJid },
+        });
       queueMicrotask(() =>
         callback(
-          args[0] === '--version' ? null : failure,
-          args[0] === '--version' ? 'wacli 0.20.0\n' : response,
+          args[0] === '--version' || args.includes('auth') ? null : failure,
+          output,
           'private raw stderr',
         ),
       );
@@ -505,6 +514,38 @@ describe('pinned official CLI process boundary (external process spy only)', () 
     });
     expect(authorize).toHaveBeenCalledTimes(1);
     expect(calls.filter((args) => args.includes('send'))).toHaveLength(1);
+  });
+  test('only an exact authenticated self text target gets the CLI self-send opt-in', async () => {
+    linkedJid = input.chatId;
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+    });
+    await provider.send(binding, input, async () => {});
+    expect(calls.find((args) => args.includes('send'))).toContain('--allow-self');
+    expect(
+      whatsappSendArguments(
+        binding.storePath,
+        { ...input, attachment: { uploadId: attachment.uploadId } },
+        attachment,
+        true,
+      ),
+    ).not.toContain('--allow-self');
+    calls.length = 0;
+    linkedJid = '60999999999@s.whatsapp.net';
+    await provider.send(binding, input, async () => {});
+    expect(calls.find((args) => args.includes('send'))).not.toContain('--allow-self');
+  });
+  test('missing linked identity stops before native dispatch', async () => {
+    linkedJid = '';
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+    });
+    await expect(provider.send(binding, input, async () => {})).rejects.toThrow(
+      'WHATSAPP_SEND_IDENTITY_UNAVAILABLE',
+    );
+    expect(calls.filter((args) => args.includes('send'))).toHaveLength(0);
   });
   test('runs genuine messages forward with exact source, target, store, and final authorization', async () => {
     const command = {

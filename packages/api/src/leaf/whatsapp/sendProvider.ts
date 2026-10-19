@@ -276,6 +276,7 @@ export function whatsappSendArguments(
   storePath: string,
   input: WhatsAppSendRequest,
   attachment?: WhatsAppResolvedUpload,
+  allowSelf = false,
 ): string[] {
   if (typeof storePath !== 'string' || !isAbsolute(storePath) || storePath.includes('\0'))
     throw new FoundationError('WHATSAPP_SEND_CONFIG_INVALID');
@@ -326,7 +327,10 @@ export function whatsappSendArguments(
       '--caption',
       input.text,
     );
-  else args.push('--message', input.text, '--no-preview');
+  else {
+    args.push('--message', input.text, '--no-preview');
+    if (allowSelf) args.push('--allow-self');
+  }
   if (input.replyTo) {
     if (!input.replyTo.senderId) throw new FoundationError('WHATSAPP_REPLY_SOURCE_INVALID');
     args.push('--reply-to', input.replyTo.messageId, '--reply-to-sender', input.replyTo.senderId);
@@ -454,7 +458,32 @@ export function createWhatsAppSendProvider(
         }
         const resolved =
           attachment && derived ? { ...attachment, derivedVoice: derived } : attachment;
-        const args = whatsappSendArguments(path, input, resolved);
+        let linkedJid: string;
+        try {
+          const status = z
+            .object({
+              success: z.literal(true),
+              data: z.object({ authenticated: z.literal(true), linked_jid: z.string().min(1) }),
+            })
+            .parse(
+              JSON.parse(
+                await run(
+                  config.executablePath,
+                  ['--store', path, '--read-only', '--json', 'auth', 'status'],
+                  5000,
+                ),
+              ),
+            );
+          linkedJid = status.data.linked_jid;
+        } catch {
+          throw new FoundationError('WHATSAPP_SEND_IDENTITY_UNAVAILABLE');
+        }
+        const args = whatsappSendArguments(
+          path,
+          input,
+          resolved,
+          !attachment && !input.forward && input.chatId === linkedJid,
+        );
         if (derived) await verifyWhatsAppVoiceArtifact(derived);
         await authorizeImmediatelyBeforeSpawn(derived);
         if (attachment?.voice) await readWhatsAppUploadBytes(attachment);
