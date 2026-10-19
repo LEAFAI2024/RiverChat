@@ -9,7 +9,7 @@ import type {
   WhatsAppForwardSource,
   WhatsAppForwardPreview,
 } from 'librechat-data-provider';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppSendProvider, WhatsAppSendAcknowledgement } from './sendProvider';
 import type { WhatsAppResolvedUpload, WhatsAppSendAuthorize } from './contracts';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
