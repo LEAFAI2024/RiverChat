@@ -1,6 +1,6 @@
 # Capability Matrix
 
-基础盘点：2026-10-12；Task/Subtask/Work Order、Contacts/WhatsApp、PMS/MCP/SOP 复查：2026-10-17。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点，所有当前部署操作均待验收。
+基础盘点：2026-10-12；Task/Subtask/Work Order、Contacts/WhatsApp、PMS/MCP/SOP 复查：2026-10-17。参见 [Module Catalog](module-catalog.md) 与 [状态定义](README.md)。这是源代码能力盘点，部署驗收以[2026-10-20帳本](governance/verification-status.md)為準；僅Tasks/WhatsApp部分讀取有實測回報，授權拒絕/工具批准等仍缺新證據。
 
 ## 人与 AI 的能力
 

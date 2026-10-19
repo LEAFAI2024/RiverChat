@@ -13,7 +13,7 @@
 | [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) | 详细功能、页面、数据、权限与当前代码接线 | 已补工作模块；实际部署待验收 |
 | [PMS](modules/pms.md)、[SOP](modules/sop.md)、[MCP](modules/mcp.md) | 整合契約與工具；維持單一模組文件，未另建重複integrations目錄 | 已補；實際接通待驗收 |
 | [Task / Work Order Workflow](workflows/task-work-order.md) | 浏览关联、同步、AI SQL、工单写入与失败状态 | 已补第一批；实际流程待验收 |
-| `governance/` | 文档维护规则与验收证据索引 | 后续补充，尚未建立 |
+| [部署與驗收證據帳本](governance/verification-status.md) | 目前部署識別、局部驗收、歷史同步與待補證據 | 2026-10-20統籌/owner回報；非本窗口重測 |
 
 ## 状态规则
 
@@ -26,7 +26,7 @@
 - **待验收**：本轮没有在对应版本执行实际操作验证。旧测试和旧截图只能作历史证据。
 - **待核对**：未取得足够证据；不能推断已启用或不存在。
 
-所有模块的当前部署验收均为待验收；本轮没有调用远端业务工具、读取私人消息或查询生产数据库，也没有启动浏览器。
+模組表的待驗收是源碼盤點基準。2026-10-20已取得Tasks及WhatsApp讀取的局部實測回報，見[驗收帳本](governance/verification-status.md)；其餘缺證據項不升級。本窗口沒有調用遠端業務工具、讀取私人消息或生產資料庫，也未啟動瀏覽器。
 
 ## 资料关系
 

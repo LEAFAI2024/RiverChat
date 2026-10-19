@@ -58,3 +58,7 @@
 ## 待验收与规格差异
 
 [Task OpenSpec](../../../openspec/changes/leaf-task-workspace) 中早期源接口阻挡记录不能覆盖新增同步/SQL 代码。当前需取得：同版本页面/API/包证据、Group 同步最终 ledger、来源 total 对账、失权/跨账号拒绝、分页/未捕获状态、聊天关联和 AI 实际工具调用。现有测试文件只作为检查入口，本轮未运行测试，也未采用旧测试数量作为当前结果。
+
+## 2026-10-20 部署證據補充
+
+見 [部署與驗收帳本](../governance/verification-status.md)：由統籌/owner提供正式22335映像及局部實測回報，本窗口未獨立重測。Tasks清單/搜尋/詳情/Refresh與WhatsApp清單/本人聊天載入有局部正向證據；其餘場景不能據此標通過。Group同步425/425 Tasks、120/120工單是2026-10-19快照，今日freshness未確認。當前源碼與已提交新改動不自動等於正式映像。

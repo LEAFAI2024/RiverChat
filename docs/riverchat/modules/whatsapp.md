@@ -68,3 +68,7 @@ API 统一前缀 `/api/auth/leaf/whatsapp`。包含 accounts/contacts/chats/mess
 需验证同版本UI/API、配对/接收/断线恢复、source scan、原始附件及hash、搜索时间边界/分页、会话切换、公司转交失权、7个工具注册条件与实际只读调用、审批来源/内容绑定、发送不确定结果及防重复、摘要同意与定时执行。2026-10-17 工作树快照包含搜索、Forward、runtime/capture/line-data 的并行未提交修改；部署前须针对同一构建重新核对。这不是目前其他窗口的工作状态。
 
 历史 [Personal WhatsApp OpenSpec](../../../openspec/changes/leaf-personal-whatsapp) 与 [Company Lines](../../../openspec/changes/leaf-whatsapp-company-lines) 只作对照，不覆盖当前代码。本轮未运行测试，未发送消息、启动接收、调用收费模型或变更开关。
+
+## 2026-10-20 部署證據補充
+
+見 [部署與驗收帳本](../governance/verification-status.md)：由統籌/owner提供正式22335映像及局部實測回報，本窗口未獨立重測。Tasks清單/搜尋/詳情/Refresh與WhatsApp清單/本人聊天載入有局部正向證據；其餘場景不能據此標通過。Group同步425/425 Tasks、120/120工單是2026-10-19快照，今日freshness未確認。當前源碼與已提交新改動不自動等於正式映像。

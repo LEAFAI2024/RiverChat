@@ -29,3 +29,7 @@ API進程支撐聊天、工具、排程、接收/摘要與系統工作同步；�
 - [server index](../../../api/server/index.js)、[runtime OpenSpec](../../../openspec/changes/native-runtime-consolidation)、[資源調查](../resource-cap-investigation-2026-10-15.md)、[本機整理](../local-runtime-housekeeping-phase-0-1-2026-10-13.md)。
 
 待驗收當前image/source/配置配對、volume身份、冷啟動、健康、合作關閉、rollback、備份完整性與隔離還原。不得輸出私有env、token或解析後帶密鑰的Compose內容。
+
+## 2026-10-20 部署證據補充
+
+見 [部署與驗收帳本](../governance/verification-status.md)：由統籌/owner提供正式22335映像及局部實測回報，本窗口未獨立重測。Tasks清單/搜尋/詳情/Refresh與WhatsApp清單/本人聊天載入有局部正向證據；其餘場景不能據此標通過。Group同步425/425 Tasks、120/120工單是2026-10-19快照，今日freshness未確認。當前源碼與已提交新改動不自動等於正式映像。

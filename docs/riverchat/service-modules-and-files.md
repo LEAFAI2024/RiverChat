@@ -85,3 +85,7 @@ M01–M17已各有模組詳情，Subtask另有專篇，W01–W24流程文件已�
 ## 六領域詳細文件導覽
 
 [AI Chat](modules/chat.md)、[對話組織](modules/organization.md)、[登入與Group](modules/access.md)、[Voice](modules/voice.md)、[管理後台](modules/administration.md)、[Runtime](modules/runtime.md)、[W19–W24](workflows/chat-access-runtime.md)。其中管理user DELETE未掛載，Voice需單Group准入；Runtime已配置登入自動啟動，但冷開機及現場健康未驗收。
+
+## 2026-10-20 部署／驗收追蹤
+
+[驗收證據帳本](governance/verification-status.md)已記錄統籌提供的正式API/web/admin digest、Task前端hash、局部Tasks/WhatsApp實測、歷史同步425/120與UI100的口徑，以及測試阻塞和AccessRight/MCP等待補證據。沒有以原始碼存在或容器healthy代替整體驗收。
