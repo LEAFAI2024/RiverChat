@@ -26,6 +26,7 @@ import { useLeafContext } from '~/data-provider/Leaf/hooks';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
+import CompanyContacts from './CompanyContacts';
 import Community from './Community';
 import Detail from './Detail';
 
@@ -220,9 +221,11 @@ function AccountContacts({ userId }: { userId: string }) {
   const localize = useLocalize();
   const accounts = useWhatsAppAccounts(userId);
   const [chosenId, setChosenId] = useState<string>();
-  let candidate = chosenId ?? accounts.data?.preferredAccountId;
-  if (candidate === undefined && accounts.data?.accounts.length === 1)
-    candidate = accounts.data.accounts[0].id;
+  const available = accounts.data?.accounts ?? [];
+  const candidate =
+    available.find((account) => account.id === chosenId)?.id ??
+    available.find((account) => account.id === accounts.data?.preferredAccountId)?.id ??
+    (available.length === 1 ? available[0].id : undefined);
   const selected =
     accounts.active && !accounts.isError
       ? accounts.data?.accounts.find((account) => account.id === candidate)
@@ -277,12 +280,12 @@ function AccountContacts({ userId }: { userId: string }) {
             {localize('com_ui_contacts_select_account')}
           </p>
         )}
-      {accounts.active &&
-        !accounts.isError &&
-        accounts.data &&
-        accounts.data.accounts.length > 0 && (
-          <ContactList userId={userId} accountId={selected?.id ?? ''} />
-        )}
+      {accounts.active && !accounts.isError && accounts.data && selected?.kind === 'company' && (
+        <CompanyContacts key={`${userId}:${selected.id}`} userId={userId} accountId={selected.id} />
+      )}
+      {accounts.active && !accounts.isError && accounts.data && selected?.kind === 'personal' && (
+        <ContactList userId={userId} accountId={selected.id} />
+      )}
     </main>
   );
 }

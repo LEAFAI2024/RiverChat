@@ -140,6 +140,7 @@ const clients = new Set<QueryClient>();
 const personal: WhatsAppAccount = {
   id: 'personal/a',
   label: 'Personal account',
+  kind: 'personal',
   revision: 1,
   settings: {
     mode: 'off',
@@ -562,4 +563,98 @@ test('logout hides list/detail immediately and cannot reuse contacts on a fresh 
   act(() => beginLeafSession('user-A'));
   await screen.findByRole('button', { name: /Work supplier/ });
   expect(get.mock.calls.filter(([url]) => String(url).includes('/contacts?'))).toHaveLength(2);
+});
+
+test('company contacts keep the exact chat when one contact belongs to two chats', async () => {
+  const company: WhatsAppAccount = {
+    ...personal,
+    id: 'company/a',
+    label: 'Company line',
+    kind: 'company',
+    phoneNumber: '+60123456789',
+    assignedToCurrentUser: true,
+    revision: 0,
+  };
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (url === '/api/auth/leaf/whatsapp/accounts') {
+      return { data: { ...accounts, accounts: [company], preferredAccountId: company.id } };
+    }
+    const parsed = new URL(String(url), 'https://local.test');
+    if (parsed.pathname === '/api/auth/leaf/whatsapp/accounts/company%2Fa/contacts') {
+      return {
+        data: {
+          items: ['first@g.us', 'second@g.us'].map((chatId) => ({
+            chatId,
+            contactId: 'shared@s.whatsapp.net',
+            observedName: 'Shared person',
+            firstSeenAt: '2026-10-07T01:00:00Z',
+            lastSeenAt: '2026-10-07T02:00:00Z',
+            lastSourceMessageId: 'message-1',
+          })),
+          nextCursor: null,
+        },
+      };
+    }
+    throw new Error(`UNEXPECTED_GET:${url}`);
+  });
+  mount();
+  const rows = await screen.findAllByRole('button', { name: /Shared person/ });
+  expect(rows).toHaveLength(2);
+  fireEvent.click(rows[1]);
+  expect(screen.getByTestId('location')).toHaveTextContent(
+    '/whatsapp?accountId=company%2Fa&chatId=second%40g.us',
+  );
+  expect(
+    get.mock.calls.some(([url]) => String(url).includes('/contacts/shared%40s.whatsapp.net/chat')),
+  ).toBe(false);
+});
+
+test('a revoked company account preference cannot keep an available personal account hidden', async () => {
+  const user = userEvent.setup();
+  const company: WhatsAppAccount = {
+    ...personal,
+    id: 'company/a',
+    label: 'Company line',
+    kind: 'company',
+    phoneNumber: '+60123456789',
+    assignedToCurrentUser: true,
+    revision: 0,
+  };
+  let available: WhatsAppAccount[] = [personal, company];
+  let preferredAccountId = personal.id;
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (url === '/api/auth/leaf/whatsapp/accounts') {
+      return { data: { ...accounts, accounts: available, preferredAccountId } };
+    }
+    const parsed = new URL(String(url), 'https://local.test');
+    if (parsed.pathname === '/api/auth/leaf/whatsapp/accounts/personal%2Fa/contacts') {
+      return { data: page };
+    }
+    if (parsed.pathname === '/api/auth/leaf/whatsapp/accounts/company%2Fa/contacts') {
+      return { data: { items: [], nextCursor: null } };
+    }
+    throw new Error(`UNEXPECTED_GET:${url}`);
+  });
+  const { client } = mount();
+  expect(await screen.findByRole('button', { name: /Work supplier/ })).toBeInTheDocument();
+  await user.click(screen.getByRole('combobox', { name: 'WhatsApp account' }));
+  await user.click(await screen.findByRole('option', { name: 'Company line' }));
+  expect(
+    await screen.findByRole('heading', { name: 'Company WhatsApp contacts' }),
+  ).toBeInTheDocument();
+  const companyReads = () =>
+    get.mock.calls.filter(([url]) => String(url).includes('/accounts/company%2Fa/contacts'));
+  const readsBeforeRevocation = companyReads().length;
+  available = [personal];
+  preferredAccountId = personal.id;
+  const accountsQuery = client
+    .getQueryCache()
+    .findAll()
+    .find((query) => query.queryKey.at(-1) === 'accounts');
+  expect(accountsQuery).toBeDefined();
+  await act(async () => {
+    await client.invalidateQueries(accountsQuery?.queryKey, { exact: true });
+  });
+  expect(await screen.findByRole('button', { name: /Work supplier/ })).toBeInTheDocument();
+  expect(companyReads()).toHaveLength(readsBeforeRevocation);
 });
