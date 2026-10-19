@@ -4,7 +4,10 @@ import { ContentTypes } from 'librechat-data-provider';
 import { renderHook, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TMessage } from 'librechat-data-provider';
-import useCompactConversation, { compactingConversationAtom } from '../useCompactConversation';
+import useCompactConversation, {
+  useCompactionMarker,
+  compactingConversationAtom,
+} from '../useCompactConversation';
 
 const mockAsk = jest.fn();
 /** The message cache hands back one array until it is written, as React Query does. */
@@ -157,5 +160,59 @@ describe('useCompactConversation', () => {
     mockContext.isSubmitting = true;
     hook.rerender();
     expect(hook.result.current.isCompacting).toBe(false);
+  });
+});
+
+describe('useCompactionMarker', () => {
+  beforeEach(() => {
+    getDefaultStore().set(compactingConversationAtom, null);
+    mockAsk.mockClear();
+  });
+
+  it.each([undefined, null])('does not report a compaction for missing id %s', (conversationId) => {
+    const hook = renderHook(() => useCompactionMarker(conversationId, true));
+    expect(hook.result.current.isCompacting).toBe(false);
+  });
+
+  it('retains an in-flight marker and clears it when submission settles', () => {
+    const store = getDefaultStore();
+    store.set(compactingConversationAtom, 'convo-1');
+    const hook = renderHook(
+      ({ conversationId, isSubmitting }) => useCompactionMarker(conversationId, isSubmitting),
+      { initialProps: { conversationId: 'convo-1', isSubmitting: true } },
+    );
+    expect(hook.result.current.isCompacting).toBe(true);
+    expect(store.get(compactingConversationAtom)).toBe('convo-1');
+    hook.rerender({ conversationId: 'convo-1', isSubmitting: false });
+    expect(hook.result.current.isCompacting).toBe(false);
+    expect(store.get(compactingConversationAtom)).toBeNull();
+    expect(mockAsk).not.toHaveBeenCalled();
+  });
+
+  it('clears a settled marker on idle mount but not a newly set pre-submit marker', () => {
+    const store = getDefaultStore();
+    store.set(compactingConversationAtom, 'convo-1');
+    const hook = renderHook(({ isSubmitting }) => useCompactionMarker('convo-1', isSubmitting), {
+      initialProps: { isSubmitting: false },
+    });
+    expect(store.get(compactingConversationAtom)).toBeNull();
+    act(() => hook.result.current.setCompactingConversation('convo-1'));
+    expect(store.get(compactingConversationAtom)).toBe('convo-1');
+    hook.rerender({ isSubmitting: true });
+    expect(hook.result.current.isCompacting).toBe(true);
+  });
+
+  it('tracks only the submitted conversation without clearing an in-flight marker on navigation', () => {
+    const store = getDefaultStore();
+    store.set(compactingConversationAtom, 'convo-1');
+    const hook = renderHook(({ conversationId }) => useCompactionMarker(conversationId, true), {
+      initialProps: { conversationId: 'convo-1' },
+    });
+    hook.rerender({ conversationId: 'convo-2' });
+    expect(hook.result.current.isCompacting).toBe(false);
+    expect(store.get(compactingConversationAtom)).toBe('convo-1');
+    hook.unmount();
+    expect(store.get(compactingConversationAtom)).toBe('convo-1');
+    expect(mockAsk).not.toHaveBeenCalled();
   });
 });

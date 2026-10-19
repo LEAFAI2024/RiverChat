@@ -15,31 +15,14 @@ export const compactingConversationAtom = atom<string | null>(null);
 export const supportsCompaction = (endpoint?: string | null): boolean =>
   endpoint != null && endpoint !== '' && !isAssistantsEndpoint(endpoint);
 
-/**
- * Manual context compaction. Submits a summarize-only turn hung off the
- * branch's leaf through the ordinary chat pipeline: the summary streams into
- * a response placeholder under the leaf, exactly like the automatic detour's,
- * and is persisted as the boundary every later turn starts from.
- */
-export default function useCompactConversation() {
-  const { index, conversation } = useChatContext();
-  const { sendMessage, status } = useChatActions();
-  const isSubmitting = status === 'submitted' || status === 'streaming';
-  const latestMessage = useLatestMessage(index);
+/** Track a submitted compaction without acquiring composer action capabilities. */
+export function useCompactionMarker(
+  conversationId: string | null | undefined,
+  isSubmitting: boolean,
+) {
   const [compactingConversation, setCompactingConversation] = useAtom(compactingConversationAtom);
-
-  const conversationId = conversation?.conversationId;
-  const hasConversation =
-    conversationId != null &&
-    conversationId !== Constants.NEW_CONVO &&
-    conversationId !== Constants.PENDING_CONVO;
-  const isCompacting = isSubmitting && compactingConversation === conversationId;
-  const canCompact =
-    hasConversation &&
-    !isSubmitting &&
-    latestMessage != null &&
-    latestMessage.parentMessageId != null &&
-    !isCompactedLeaf(latestMessage);
+  const isCompacting =
+    isSubmitting && compactingConversation != null && compactingConversation === conversationId;
 
   /** The marker lives from the submission until the turn it started settles:
    *  cleared on the submitting → idle edge, or on a mount that finds the
@@ -56,6 +39,37 @@ export default function useCompactConversation() {
       setCompactingConversation(null);
     }
   }, [isSubmitting, compactingConversation, setCompactingConversation]);
+
+  return { isCompacting, setCompactingConversation };
+}
+
+/**
+ * Manual context compaction. Submits a summarize-only turn hung off the
+ * branch's leaf through the ordinary chat pipeline: the summary streams into
+ * a response placeholder under the leaf, exactly like the automatic detour's,
+ * and is persisted as the boundary every later turn starts from.
+ */
+export default function useCompactConversation() {
+  const { index, conversation } = useChatContext();
+  const { sendMessage, status } = useChatActions();
+  const isSubmitting = status === 'submitted' || status === 'streaming';
+  const latestMessage = useLatestMessage(index);
+
+  const conversationId = conversation?.conversationId;
+  const { isCompacting, setCompactingConversation } = useCompactionMarker(
+    conversationId,
+    isSubmitting,
+  );
+  const hasConversation =
+    conversationId != null &&
+    conversationId !== Constants.NEW_CONVO &&
+    conversationId !== Constants.PENDING_CONVO;
+  const canCompact =
+    hasConversation &&
+    !isSubmitting &&
+    latestMessage != null &&
+    latestMessage.parentMessageId != null &&
+    !isCompactedLeaf(latestMessage);
 
   const compact = useCallback(() => {
     if (!canCompact || latestMessage == null || conversationId == null) {

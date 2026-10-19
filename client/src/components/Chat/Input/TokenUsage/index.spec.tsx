@@ -1,16 +1,20 @@
-import { Provider, createStore } from 'jotai';
+import { getDefaultStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import type { TBalanceResponse, TConversation } from 'librechat-data-provider';
 import type { TokenUsageView } from '~/hooks/Chat/useTokenUsage';
 import { TokenCredits, AutoRefill } from '~/components/Nav/Settings/BillingControls';
-import { contextBreakdownExpandedAtom } from './store';
+import { compactingConversationAtom } from '~/hooks/Chat/useCompactConversation';
 import TokenUsage from './index';
 
 const mockStartupConfig = jest.fn();
 const mockBalance = jest.fn();
 const mockTokenUsage = jest.fn();
 const mockBalanceQuery = jest.fn();
+const mockControllerMount = jest.fn();
+const mockControllerUnmount = jest.fn();
+const mockAuth = jest.fn();
+const mockManualCompaction = jest.fn();
 
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: mockStartupConfig() }),
@@ -22,19 +26,33 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks/AuthContext', () => ({
-  useAuthContext: () => ({ isAuthenticated: true }),
+  useAuthContext: () => mockAuth(),
 }));
 
-jest.mock('~/hooks/Chat/useTokenUsage', () => ({
-  __esModule: true,
-  default: (...args: unknown[]) => mockTokenUsage(...args),
-}));
+jest.mock('~/hooks/Chat/useTokenUsage', () => {
+  const { useEffect } = jest.requireActual<typeof import('react')>('react');
+  return {
+    __esModule: true,
+    default: function useUsage(...args: unknown[]) {
+      useEffect(() => {
+        mockControllerMount();
+        return () => mockControllerUnmount();
+      }, []);
+      return mockTokenUsage(...args);
+    },
+  };
+});
 
-jest.mock('~/hooks/Chat/useCompactConversation', () => ({
-  __esModule: true,
-  default: () => ({ compact: jest.fn(), canCompact: false, isCompacting: false }),
-  supportsCompaction: () => false,
-}));
+jest.mock('~/hooks/Chat/useCompactConversation', () => {
+  const actual = jest.requireActual<typeof import('~/hooks/Chat/useCompactConversation')>(
+    '~/hooks/Chat/useCompactConversation',
+  );
+  return {
+    ...actual,
+    __esModule: true,
+    default: () => mockManualCompaction(),
+  };
+});
 
 jest.mock('./Breakdown', () => ({
   __esModule: true,
@@ -75,7 +93,9 @@ const renderGauge = () =>
 
 const openCard = async () => {
   const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
-  await user.click(screen.getByTestId('token-usage'));
+  await act(async () => {
+    await user.click(screen.getByTestId('token-usage'));
+  });
   return screen.findByRole('dialog');
 };
 
@@ -85,6 +105,11 @@ describe('TokenUsage gauge', () => {
     mockBalance.mockReturnValue(balance);
     mockTokenUsage.mockReturnValue(usage(0));
     mockBalanceQuery.mockReset();
+    mockAuth.mockReturnValue({ isAuthenticated: true, user: { role: 'USER' } });
+    mockManualCompaction.mockImplementation(() => {
+      throw new Error('Nonvisual usage must not acquire manual composer actions');
+    });
+    getDefaultStore().set(compactingConversationAtom, null);
   });
   afterEach(() => {
     jest.useRealTimers();
@@ -105,20 +130,24 @@ describe('TokenUsage gauge', () => {
     expect(within(card).queryByTestId('context-breakdown-stub')).not.toBeInTheDocument();
   });
 
-  it('places the balance below the context window', async () => {
+  it.each(['USER', 'ADMIN'])('shows balance without technical context for %s', async (role) => {
     mockStartupConfig.mockReturnValue(config());
+    mockAuth.mockReturnValue({ isAuthenticated: true, user: { role } });
     mockTokenUsage.mockReturnValue(usage(83_200));
     renderGauge();
     const card = await openCard();
-    const context = within(card).getByTestId('context-breakdown-stub');
-    const summary = within(card).getByTestId('balance-summary');
-    expect(context.compareDocumentPosition(summary)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(within(card).getByTestId('balance-summary')).toBeInTheDocument();
+    expect(within(card).queryByTestId('context-breakdown-stub')).not.toBeInTheDocument();
+    expect(screen.queryByRole('meter', { name: 'Context usage' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Context window')).not.toBeInTheDocument();
+    expect(mockTokenUsage).toHaveBeenCalledWith({ index: 0, conversation, isSubmitting: false });
   });
 
-  it('keeps a balance-only gauge when context usage is off, without reading context', async () => {
+  it('keeps balance and the usage controller when context usage is off', async () => {
     mockStartupConfig.mockReturnValue(config({ contextUsage: false, display: 'percent' }));
     renderGauge();
-    expect(mockTokenUsage).not.toHaveBeenCalled();
+    expect(mockTokenUsage).toHaveBeenCalledWith({ index: 0, conversation, isSubmitting: false });
+    expect(mockControllerMount).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('meter', { name: 'Share of balance used' })).toHaveAttribute(
       'aria-valuenow',
       '38',
@@ -146,28 +175,63 @@ describe('TokenUsage gauge', () => {
     );
   });
 
-  it('sizes expanded context relative to the viewport without widening balance-only cards', async () => {
+  it('keeps the usage controller mounted when balance opens, closes or is disabled', async () => {
     mockStartupConfig.mockReturnValue(config());
     mockTokenUsage.mockReturnValue(usage(83_200));
-    const store = createStore();
-    store.set(contextBreakdownExpandedAtom, true);
-    const { rerender } = render(
-      <Provider store={store}>
-        <TokenUsage index={0} conversation={conversation} isSubmitting={false} />
-      </Provider>,
-    );
+    const { rerender, unmount } = renderGauge();
     await openCard();
-    expect(screen.getByTestId('token-usage-card')).toHaveClass(
-      'w-[min(44rem,calc(100vw-2.5rem))]',
-      'max-w-full',
-    );
-    mockTokenUsage.mockReturnValue(usage(0));
-    rerender(
-      <Provider store={store}>
-        <TokenUsage index={0} conversation={{ ...conversation }} isSubmitting={false} />
-      </Provider>,
-    );
-    expect(screen.getByTestId('token-usage-card')).toHaveClass('w-72');
+    const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+    await user.keyboard('{Escape}');
+    mockStartupConfig.mockReturnValue(config({ balanceEnabled: false }));
+    rerender(<TokenUsage index={0} conversation={{ ...conversation }} isSubmitting />);
+    expect(mockControllerMount).toHaveBeenCalledTimes(1);
+    expect(mockControllerUnmount).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('token-usage')).not.toBeInTheDocument();
+    mockStartupConfig.mockReturnValue(config());
+    rerender(<TokenUsage index={0} conversation={{ ...conversation }} isSubmitting />);
+    await openCard();
+    expect(mockControllerMount).toHaveBeenCalledTimes(1);
+    expect(mockControllerUnmount).not.toHaveBeenCalled();
+    unmount();
+    expect(mockControllerUnmount).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the controller mounted across context visibility changes while submitting', () => {
+    mockStartupConfig.mockReturnValue(config({ contextUsage: false, balanceEnabled: false }));
+    const { rerender, unmount, container } = renderGauge();
+    expect(container).toBeEmptyDOMElement();
+    expect(mockControllerMount).toHaveBeenCalledTimes(1);
+    for (const contextUsage of [true, false]) {
+      mockStartupConfig.mockReturnValue(config({ contextUsage, balanceEnabled: false }));
+      rerender(<TokenUsage index={0} conversation={{ ...conversation }} isSubmitting />);
+      expect(mockTokenUsage).toHaveBeenLastCalledWith({
+        index: 0,
+        conversation,
+        isSubmitting: true,
+      });
+      expect(mockControllerMount).toHaveBeenCalledTimes(1);
+      expect(mockControllerUnmount).not.toHaveBeenCalled();
+      expect(container).toBeEmptyDOMElement();
+    }
+    unmount();
+    expect(mockControllerUnmount).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['USER', 'ADMIN'])('renders no technical control for %s when balance is off', (role) => {
+    mockAuth.mockReturnValue({ isAuthenticated: true, user: { role } });
+    mockStartupConfig.mockReturnValue(config({ balanceEnabled: false }));
+    mockTokenUsage.mockReturnValue(usage(83_200));
+    const { container } = renderGauge();
+    expect(container).toBeEmptyDOMElement();
+    expect(mockControllerMount).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for startup config before mounting the usage controller or balance', () => {
+    mockStartupConfig.mockReturnValue(undefined);
+    const { container } = renderGauge();
+    expect(container).toBeEmptyDOMElement();
+    expect(mockControllerMount).not.toHaveBeenCalled();
+    expect(mockBalanceQuery).not.toHaveBeenCalled();
   });
 
   it('tints the balance-only ring with the balance tone, amber until empty', () => {
@@ -192,10 +256,40 @@ describe('TokenUsage gauge', () => {
     expect(screen.queryByRole('meter')).not.toBeInTheDocument();
   });
 
-  it('mounts nothing when both context usage and balance are off', () => {
+  it('keeps the nonvisual controller when context usage and balance are off', () => {
     mockStartupConfig.mockReturnValue(config({ balanceEnabled: false, contextUsage: false }));
     const { container } = renderGauge();
     expect(container).toBeEmptyDOMElement();
+    expect(mockControllerMount).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks compaction settlement without manual actions when context usage is off', () => {
+    mockStartupConfig.mockReturnValue(config({ balanceEnabled: false, contextUsage: false }));
+    const store = getDefaultStore();
+    store.set(compactingConversationAtom, conversation.conversationId);
+    const { rerender, container } = render(
+      <TokenUsage index={0} conversation={conversation} isSubmitting />,
+    );
+    expect(store.get(compactingConversationAtom)).toBe(conversation.conversationId);
+    rerender(<TokenUsage index={0} conversation={conversation} isSubmitting={false} />);
+    expect(store.get(compactingConversationAtom)).toBeNull();
+    expect(mockManualCompaction).not.toHaveBeenCalled();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('does not acquire manual actions when a new conversation receives its saved id', () => {
+    mockStartupConfig.mockReturnValue(config({ balanceEnabled: false, contextUsage: false }));
+    const { rerender } = render(
+      <TokenUsage
+        index={0}
+        conversation={{ ...conversation, conversationId: 'new' }}
+        isSubmitting
+      />,
+    );
+    rerender(<TokenUsage index={0} conversation={conversation} isSubmitting={false} />);
+    expect(mockManualCompaction).not.toHaveBeenCalled();
+    expect(mockControllerMount).toHaveBeenCalledTimes(1);
+    expect(mockControllerUnmount).not.toHaveBeenCalled();
   });
 
   it('agrees with the card when auto-refill is on but the refill amount is not positive', async () => {
@@ -253,7 +347,15 @@ describe('TokenUsage gauge', () => {
         expect(refillRow).not.toBeInTheDocument();
         expect(settings.container).not.toHaveTextContent(/5,000,000|\$5\.00/);
       } else {
-        const amount = display === 'currency' ? '$5.00' : '5,000,000';
+        const amount =
+          display === 'currency'
+            ? new Intl.NumberFormat(undefined, {
+                style: 'currency',
+                currency: 'USD',
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              }).format(5)
+            : '5,000,000';
         expect(refillRow?.nextElementSibling).toHaveTextContent(amount);
         expect(gauge).toContain(`+${amount}`);
       }
