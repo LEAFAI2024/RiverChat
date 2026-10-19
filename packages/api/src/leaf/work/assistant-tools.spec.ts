@@ -22,11 +22,12 @@ describe('LEAF local SQL assistant boundary', () => {
     expect(query.description).toContain('assignment source name is not proof');
   });
 
-  test('forwards the requested Group, categories and SQL exactly', async () => {
+  test('forwards Group, categories, SQL and the optional refresh choice exactly', async () => {
     const invoke = jest.fn().mockResolvedValue({ rows: [{ total: 4 }], truncated: false });
     const [query] = createLeafWorkAssistantTools(invoke);
-    const result = JSON.parse(await query.invoke(request));
-    expect(invoke).toHaveBeenCalledWith(request);
+    const refreshRequest = { ...request, refresh: true };
+    const result = JSON.parse(await query.invoke(refreshRequest));
+    expect(invoke).toHaveBeenCalledWith(refreshRequest);
     expect(result.data.rows).toEqual([{ total: 4 }]);
   });
 
@@ -69,6 +70,7 @@ describe('LEAF local SQL assistant boundary', () => {
     ).rejects.toThrow();
     await expect(query.invoke({ ...request, sources: [] })).rejects.toThrow();
     await expect(query.invoke({ ...request, sql: 'x'.repeat(4001) })).rejects.toThrow();
+    await expect(query.invoke({ ...request, refresh: 'yes' } as never)).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
   });
 });

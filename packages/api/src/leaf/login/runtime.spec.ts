@@ -186,8 +186,10 @@ interface WorkRuntimeFixture {
   reportFailure: jest.Mock;
   sessionContext: jest.SpyInstance;
   createScope: jest.SpyInstance;
+  syncGroup: jest.SpyInstance;
   executeSql: jest.SpyInstance;
   databaseQueries: string[];
+  workOperationOrder: string[];
   shutdownTasks: Array<() => void | Promise<void>>;
   dispose: () => Promise<void>;
 }
@@ -200,6 +202,13 @@ async function createWorkRuntimeFixture(
     reportFailure?: jest.Mock;
     voiceBootstrapError?: Error;
     systemWorkSyncError?: Error;
+    queryRefreshError?: Error;
+    syncStatusError?: Error;
+    systemSyncResult?: 'completed' | 'partial' | 'failed' | 'skipped';
+    completeSnapshot?: boolean;
+    lastAttemptStatus?: 'running' | 'completed' | 'partial' | 'failed' | null;
+    lastAttemptAt?: string | null;
+    lastCompletedAt?: string | null;
     dailySyncError?: Error;
     dailySyncFailures?: string[];
   } = {},
@@ -248,6 +257,14 @@ async function createWorkRuntimeFixture(
           : Promise.resolve(),
       ),
   );
+  const workOperationOrder: string[] = [];
+  const syncGroup = track(
+    jest.spyOn(LeafSystemWorkSync.prototype, 'syncGroup').mockImplementation(async () => {
+      workOperationOrder.push('sync');
+      if (options.queryRefreshError) throw options.queryRefreshError;
+      return options.systemSyncResult ?? 'completed';
+    }),
+  );
   track(
     jest.spyOn(LeafLoginBridge.prototype, 'daily').mockImplementation(async () => {
       if (options.dailySyncError) throw options.dailySyncError;
@@ -295,22 +312,51 @@ async function createWorkRuntimeFixture(
   track(
     jest
       .spyOn(LeafWorkStore.prototype, 'withAuthorizedGroupRead')
-      .mockImplementation(async (_owner, _groupId, read) =>
-        read({
+      .mockImplementation(async (_owner, _groupId, read) => {
+        workOperationOrder.push('snapshot');
+        return read({
           query: async (statement: string) => {
             databaseQueries.push(statement);
+            if (statement.includes('AS last_attempt_status')) {
+              if (options.syncStatusError) throw options.syncStatusError;
+              return {
+                rows: [
+                  {
+                    last_attempt_status: options.lastAttemptStatus ?? null,
+                    last_attempt_at: options.lastAttemptAt ? new Date(options.lastAttemptAt) : null,
+                    last_completed_at: options.lastCompletedAt
+                      ? new Date(options.lastCompletedAt)
+                      : null,
+                  },
+                ],
+              };
+            }
+            if (options.completeSnapshot && statement.includes('AS stored_orders_with_assignees'))
+              return {
+                rows: [
+                  {
+                    status: 'completed',
+                    task_total: 0,
+                    order_total: 0,
+                    task_captured: 0,
+                    order_captured: 0,
+                    stored_tasks: '0',
+                    stored_orders: '0',
+                    stored_orders_with_assignees: '0',
+                  },
+                ],
+              };
             return { rows: [] };
           },
-        } as never),
-      ),
+        } as never);
+      }),
   );
   track(jest.spyOn(LeafWorkStore.prototype, 'authorize').mockResolvedValue('snapshot-v1'));
 
   const executeSql = track(
-    jest.spyOn(workSql, 'executeAuthorizedWorkSql').mockResolvedValue({
-      rows: [],
-      truncated: false,
-      workOrderSubtaskLinks: null,
+    jest.spyOn(workSql, 'executeAuthorizedWorkSql').mockImplementation(async () => {
+      workOperationOrder.push('sql');
+      return { rows: [], truncated: false, workOrderSubtaskLinks: null };
     }),
   );
 
@@ -412,8 +458,10 @@ async function createWorkRuntimeFixture(
     reportFailure,
     sessionContext,
     createScope,
+    syncGroup,
     executeSql,
     databaseQueries,
+    workOperationOrder,
     shutdownTasks,
     dispose,
   };
@@ -658,6 +706,32 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
     }
   });
 
+  it.each([
+    ['WHATSAPP_STARTUP_RECOVERY_FAILED', 'WHATSAPP_STARTUP_RECOVERY_FAILED'],
+    ['WHATSAPP_STARTUP_PRIVATE_DETAIL_FAILED', 'WHATSAPP_STARTUP_FAILED'],
+  ])('reports only an approved WhatsApp startup code for %s', async (inputCode, reportedCode) => {
+    const reportFailure = jest.fn();
+    const createWhatsApp = jest.spyOn(whatsappRuntime, 'createWhatsAppRuntime').mockReturnValue({
+      router: express.Router(),
+      resolveBindings: jest.fn().mockResolvedValue([]),
+      start: jest.fn().mockRejectedValue(new FoundationError(inputCode)),
+      stop: jest.fn().mockResolvedValue(undefined),
+    } as never);
+    const fixture = await createWorkRuntimeFixture(() => false, { reportFailure });
+
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(fixture.runtime.getReadiness()).toBe('failed');
+      expect(reportFailure).toHaveBeenCalledWith(reportedCode);
+      expect(reportFailure).not.toHaveBeenCalledWith(
+        inputCode === reportedCode ? 'WHATSAPP_STARTUP_FAILED' : inputCode,
+      );
+    } finally {
+      createWhatsApp.mockRestore();
+      await fixture.dispose();
+    }
+  });
+
   it('clears the LEAF cookie and continues logout when the failure reporter throws', async () => {
     const fixture = await createWorkRuntimeFixture(() => false);
     const bridgeContext = jest
@@ -800,22 +874,31 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
 });
 
 describe('authenticated runtime work SQL identity and assignment permission', () => {
-  const input = {
+  const input: Parameters<LeafWorkToolPort>[0] = {
     sql: 'SELECT COUNT(*) AS total FROM work_orders',
     sources: ['work_orders'] as ('tasks' | 'work_orders')[],
     groupId: '901',
   };
 
-  const invoke = async (fixture: WorkRuntimeFixture): Promise<unknown> => {
+  const invoke = async (
+    fixture: WorkRuntimeFixture,
+    args: Parameters<LeafWorkToolPort>[0] = input,
+  ): Promise<unknown> => {
     const port = fixture.response.locals.leafWorkToolPort as LeafWorkToolPort | undefined;
     if (!port) throw new Error('RUNTIME_WORK_SQL_PORT_NOT_INSTALLED');
-    return port(input);
+    return port(args);
   };
 
   it('passes the authenticated bridge owner LEAF ID unchanged to the SQL executor', async () => {
     const fixture = await createWorkRuntimeFixture(() => false);
     try {
-      await invoke(fixture);
+      const result = (await invoke(fixture)) as { sync: Record<string, unknown> };
+      expect(fixture.syncGroup).not.toHaveBeenCalled();
+      expect(result.sync).toMatchObject({
+        refreshRequested: false,
+        refreshStatus: 'not_requested',
+        freshnessStatus: 'local_snapshot',
+      });
       expect(fixture.sessionContext).toHaveBeenCalledWith(
         'authenticated-river-user-42',
         'b'.repeat(64),
@@ -825,6 +908,106 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
       await fixture.dispose();
     }
   });
+
+  it('refreshes the Group before running local SQL for an explicit latest-data request', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      systemSyncResult: 'completed',
+      completeSnapshot: true,
+      lastAttemptStatus: 'completed',
+      lastAttemptAt: '2026-10-19T01:00:00.000Z',
+      lastCompletedAt: '2026-10-19T01:00:05.000Z',
+    });
+    try {
+      const result = (await invoke(fixture, { ...input, refresh: true })) as {
+        sourceCompleteness: string;
+        sync: Record<string, unknown>;
+      };
+      expect(fixture.syncGroup).toHaveBeenCalledWith('901');
+      expect(fixture.workOperationOrder).toEqual(['sync', 'snapshot', 'sql']);
+      expect(result).toMatchObject({
+        sourceCompleteness: 'complete',
+        sync: {
+          refreshRequested: true,
+          refreshStatus: 'completed',
+          freshnessStatus: 'current',
+          lastAttemptStatus: 'completed',
+          lastCompletedAt: '2026-10-19T01:00:05.000Z',
+        },
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('still queries the local snapshot when refresh fails and marks freshness unverified', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      queryRefreshError: new Error('source unavailable'),
+      lastAttemptStatus: 'completed',
+      lastAttemptAt: '2026-10-18T17:30:00.000Z',
+      lastCompletedAt: '2026-10-18T17:34:00.000Z',
+    });
+    try {
+      const result = (await invoke(fixture, { ...input, refresh: true })) as {
+        sync: Record<string, unknown>;
+      };
+      expect(fixture.syncGroup).toHaveBeenCalledWith('901');
+      expect(fixture.executeSql).toHaveBeenCalledTimes(1);
+      expect(result.sync).toMatchObject({
+        refreshRequested: true,
+        refreshStatus: 'failed',
+        freshnessStatus: 'unverified',
+        lastCompletedAt: '2026-10-18T17:34:00.000Z',
+      });
+      expect(fixture.reportFailure).toHaveBeenCalledWith('LEAF_WORK_QUERY_REFRESH_FAILED');
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('keeps local queries available if sync metadata cannot be read', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      syncStatusError: new Error('sync metadata unavailable'),
+    });
+    try {
+      const result = (await invoke(fixture)) as { sync: Record<string, unknown> };
+      expect(fixture.syncGroup).not.toHaveBeenCalled();
+      expect(fixture.executeSql).toHaveBeenCalledTimes(1);
+      expect(result.sync).toMatchObject({
+        refreshStatus: 'not_requested',
+        freshnessStatus: 'unverified',
+        syncStatusAvailable: false,
+        lastCompletedAt: null,
+      });
+      expect(fixture.reportFailure).toHaveBeenCalledWith('LEAF_WORK_SYNC_STATUS_UNAVAILABLE');
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it.each(['failed', 'partial', 'skipped'] as const)(
+    'keeps the local SQL path when refresh is %s and marks freshness unverified',
+    async (systemSyncResult) => {
+      const fixture = await createWorkRuntimeFixture(() => false, {
+        systemSyncResult,
+        lastAttemptStatus: systemSyncResult === 'skipped' ? 'running' : systemSyncResult,
+        lastAttemptAt: '2026-10-19T01:00:00.000Z',
+        lastCompletedAt: '2026-10-18T17:34:00.000Z',
+      });
+      try {
+        const result = (await invoke(fixture, { ...input, refresh: true })) as {
+          sync: Record<string, unknown>;
+        };
+        expect(fixture.executeSql).toHaveBeenCalledTimes(1);
+        expect(result.sync).toMatchObject({
+          refreshStatus: systemSyncResult,
+          freshnessStatus: 'unverified',
+          lastCompletedAt: '2026-10-18T17:34:00.000Z',
+        });
+      } finally {
+        await fixture.dispose();
+      }
+    },
+  );
 
   it('does not export assignee fields or enable the SQL assignee table when ASSIGN_USER is denied', async () => {
     const fixture = await createWorkRuntimeFixture(() => false);

@@ -11,6 +11,12 @@ const querySchema = z
       .max(2)
       .refine((items) => new Set(items).size === items.length),
     sql: z.string().trim().min(1).max(4000),
+    refresh: z
+      .boolean()
+      .optional()
+      .describe(
+        'Set true only for an explicit request for current/latest data or a count through the present (such as today or the current month). This attempts a full Group sync before the local query. Omit for ordinary or historical queries.',
+      ),
   })
   .strict();
 

@@ -10,7 +10,6 @@ import {
   type LeafGroupSyncCheckpoint,
   type LeafGroupSyncStatus,
 } from './store';
-import { taskSourceContractUnavailableCode } from './client';
 import { FoundationError } from '../foundation/types';
 import { isWorkCalendarDate } from './dates';
 import { sourceDate } from './system-sync';
@@ -82,10 +81,7 @@ type CaptureResult =
       taskId: number;
       captured: false;
       captureId?: never;
-      errorCode:
-        | 'WORK_TASK_SOURCE_CONTRACT_UNAVAILABLE'
-        | 'WORK_SOURCE_NOT_VERIFIED'
-        | 'WORK_CAPTURE_FAILED';
+      errorCode: 'WORK_SOURCE_NOT_VERIFIED' | 'WORK_CAPTURE_FAILED';
     };
 
 interface CaptureResponse {
@@ -346,7 +342,7 @@ export class LeafWorkService {
     await this.store.authorize(context, groupId);
     const runId = await this.store.startGroupSyncRun(context, groupId, {
       sourceTool: 'get_ai_tasks',
-      sourceContract: 'pms-catalog-v1',
+      sourceContract: 'leaf-module-mcp-group-cursor-v1',
     });
     return runId;
   }
@@ -511,16 +507,14 @@ export class LeafWorkService {
           'SOURCE_PAGE_FAILED',
           'WORK_SOURCE_TRANSPORT_FAILED',
           'WORK_SOURCE_HTTP_FAILED',
+          'WORK_SOURCE_TIMEOUT',
           'INVALID_WORK_ENVELOPE',
           'INVALID_WORK_RESPONSE',
           'WORK_SOURCE_MISMATCH',
-          taskSourceContractUnavailableCode,
           'WORK_ORDER_SOURCE_CONTRACT_UNAVAILABLE',
         ].includes(error.code);
       state.lastErrorCode = 'PERSISTENCE_FAILED';
       if (sourceFailure) state.lastErrorCode = 'SOURCE_PAGE_FAILED';
-      if (error instanceof FoundationError && error.code === taskSourceContractUnavailableCode)
-        state.lastErrorCode = 'SOURCE_UNAVAILABLE';
       if (
         error instanceof FoundationError &&
         error.code === 'WORK_ORDER_SOURCE_CONTRACT_UNAVAILABLE'
@@ -557,10 +551,6 @@ export class LeafWorkService {
         source = await this.client.getTask(groupId, taskId);
       } catch (error) {
         if (isAuthorizationFailure(error)) throw error;
-        if (error instanceof FoundationError && error.code === taskSourceContractUnavailableCode) {
-          results.push({ taskId, captured: false, errorCode: taskSourceContractUnavailableCode });
-          continue;
-        }
         await this.store.recordFailure(context, groupId, taskId, 'WORK_SOURCE_NOT_VERIFIED');
         results.push({ taskId, captured: false, errorCode: 'WORK_SOURCE_NOT_VERIFIED' });
         continue;

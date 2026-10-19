@@ -100,9 +100,57 @@ describe('system-owned work sync', () => {
   it('schedules the least-recently attempted Groups first to avoid retry starvation', async () => {
     const { sync, queries } = fixture();
     await expect(sync.dueGroups()).resolves.toEqual([]);
-    const query = queries.find(({ sql }) => sql.includes('SELECT DISTINCT m.group_id'))?.sql;
+    const query = queries.find(({ sql }) => sql.includes('SELECT group_id FROM ('))?.sql;
     expect(query).toContain('MAX(r.started_at)');
-    expect(query).toContain('NULLS FIRST, m.group_id');
+    expect(query).toContain('GROUP BY m.tenant_id,m.group_id');
+    expect(query).toContain('ORDER BY latest_started_at NULLS FIRST, group_id');
+  });
+
+  it('reports the latest attempt separately from the last successful sync', async () => {
+    const query = jest.fn().mockResolvedValue({
+      rows: [
+        {
+          last_attempt_status: 'failed',
+          last_attempt_at: new Date('2026-10-19T01:00:00.000Z'),
+          last_completed_at: new Date('2026-10-18T17:34:00.000Z'),
+        },
+      ],
+    });
+    const sync = new LeafSystemWorkSync(
+      { query } as unknown as Pool,
+      'tenant',
+      {} as LeafWorkClient,
+      {} as LeafWorkOrderMcpReader,
+    );
+
+    await expect(sync.syncStatus('764')).resolves.toEqual({
+      lastAttemptStatus: 'failed',
+      lastAttemptAt: '2026-10-19T01:00:00.000Z',
+      lastCompletedAt: '2026-10-18T17:34:00.000Z',
+    });
+    expect(query.mock.calls[0]?.[1]).toEqual(['tenant', '764']);
+  });
+
+  it('rejects an invalid persisted sync status instead of inventing freshness', async () => {
+    const query = jest.fn().mockResolvedValue({
+      rows: [
+        {
+          last_attempt_status: 'unknown',
+          last_attempt_at: new Date('2026-10-19T01:00:00.000Z'),
+          last_completed_at: null,
+        },
+      ],
+    });
+    const sync = new LeafSystemWorkSync(
+      { query } as unknown as Pool,
+      'tenant',
+      {} as LeafWorkClient,
+      {} as LeafWorkOrderMcpReader,
+    );
+
+    await expect(sync.syncStatus('764')).rejects.toMatchObject({
+      code: 'INVALID_STORED_WORK',
+    });
   });
 
   it('exports only Group-scoped verified records for SQL and reports completeness', async () => {

@@ -2,73 +2,25 @@ import { Pool } from 'pg';
 import { Router } from 'express';
 import { PermissionTypes } from 'librechat-data-provider';
 import type { Request, RequestHandler, Response } from 'express';
-import type { AuthContext, VerifiedIdentity } from '../foundation/types';
-import type { LeafHttpOptions } from './http';
-import type { LeafHistory } from './history';
-import { FoundationError } from '../foundation/types';
-import { LeafFoundation } from '../foundation/service';
-import { AccessRightClient } from '../foundation/client';
-import { registerShutdownTask } from '../../app/shutdown';
-import { LeafLoginClient } from './client';
-import { LeafLoginBridge } from './bridge';
-import { createLeafNativeUserProvisioner } from './provision';
-import type { NativeLeafUser } from './provision';
-import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
-import { LeafDraftStore } from './drafts';
-import { LeafConversationStore } from './conversations';
-import { allowLeafGeneration } from './guards';
-import { createLeafHistory } from './history';
-import { LeafComposerStore } from './composer';
-import type { ComposerFileLookup } from './composer';
-import { LeafWorkClient } from '../work/client';
-import { LeafWorkService } from '../work/service';
-import type { LeafWorkAssistantSummary } from '../work/service';
-import { LeafWorkStore } from '../work/store';
-import { LeafSystemWorkSync } from '../work/system-sync';
-import { WorkOrderService } from '../workorders/service';
-import {
-  workOrderAssigneeReadPermission,
-  workOrderReadPermission,
-} from '../workorders/permissions';
-import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
-import type { LeafWorkToolPort } from '../work/assistant-tools';
-import { executeAuthorizedWorkSql } from '../work/sql';
-import { selectableWorkSqlReferences } from '../work/sql-references';
-import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
-import type { CommunityToolPort } from '../work/community-tools';
-import {
-  authorizeWikiRemoteTool,
-  createLeafRemoteTools,
-  LeafRemoteClient,
-  remoteDefinitions,
-} from '../mcp/tools';
-import type { RemotePort } from '../mcp/tools';
-import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import type {
   WhatsAppCompanyLineReadPort,
   WhatsAppReadInput,
   WhatsAppReadOperation,
   WhatsAppReadPort,
 } from '../whatsapp/assistant-tools';
-import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
-import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
-import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
-import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
-import {
-  listLegacyWhatsAppMigrationLedgerSnapshots,
-  persistLegacyWhatsAppMigrationLedgerSnapshot,
-} from '../whatsapp-company-lines/migration-store';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
-import { createContactsRouter } from '../contacts/http';
-import { VoiceSettingsStore } from '../../voice/settings';
-import { VoiceCredentialsStore } from '../../voice/credentials';
-import { VoiceAdmissionsStore } from '../../voice/admissions';
-import { createVoiceRouter } from '../../voice/http';
-import { createVoiceAdminRouter } from '../../voice/admin';
-import type { VoiceConversationIdentity } from '../../voice/http';
-import { createCommunityContactsRuntime } from '../contacts/runtime';
+import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { LeafFeatureDependencies } from '../features/permissions';
+import type { VoiceConversationIdentity } from '../../voice/http';
+import type { CommunityToolPort } from '../work/community-tools';
+import type { LeafWorkAssistantSummary } from '../work/service';
+import type { LeafWorkToolPort } from '../work/assistant-tools';
+import type { ComposerFileLookup } from './composer';
+import type { NativeLeafUser } from './provision';
+import type { RemotePort } from '../mcp/tools';
+import type { LeafHttpOptions } from './http';
+import type { LeafHistory } from './history';
 import {
   LeafFeatureError,
   sendLeafFeatureError,
@@ -78,6 +30,54 @@ import {
   authorizeLeafRemoteTool,
   createLeafRequestAuth,
 } from '../features/permissions';
+import {
+  listLegacyWhatsAppMigrationLedgerSnapshots,
+  persistLegacyWhatsAppMigrationLedgerSnapshot,
+} from '../whatsapp-company-lines/migration-store';
+import {
+  authorizeWikiRemoteTool,
+  createLeafRemoteTools,
+  LeafRemoteClient,
+  remoteDefinitions,
+} from '../mcp/tools';
+import {
+  workOrderAssigneeReadPermission,
+  workOrderReadPermission,
+} from '../workorders/permissions';
+import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
+import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
+import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
+import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
+import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
+import { selectableWorkSqlReferences } from '../work/sql-references';
+import { createCommunityContactsRuntime } from '../contacts/runtime';
+import { VoiceCredentialsStore } from '../../voice/credentials';
+import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
+import { createLeafNativeUserProvisioner } from './provision';
+import { VoiceAdmissionsStore } from '../../voice/admissions';
+import { createWhatsAppRuntime } from '../whatsapp/runtime';
+import { createVoiceAdminRouter } from '../../voice/admin';
+import { registerShutdownTask } from '../../app/shutdown';
+import { VoiceSettingsStore } from '../../voice/settings';
+import { AccessRightClient } from '../foundation/client';
+import { LeafSystemWorkSync } from '../work/system-sync';
+import { WorkOrderService } from '../workorders/service';
+import { LeafConversationStore } from './conversations';
+import { createContactsRouter } from '../contacts/http';
+import { LeafFoundation } from '../foundation/service';
+import { executeAuthorizedWorkSql } from '../work/sql';
+import { FoundationError } from '../foundation/types';
+import { createVoiceRouter } from '../../voice/http';
+import { LeafWorkService } from '../work/service';
+import { LeafWorkClient } from '../work/client';
+import { allowLeafGeneration } from './guards';
+import { LeafComposerStore } from './composer';
+import { createLeafHistory } from './history';
+import { LeafWorkStore } from '../work/store';
+import { LeafLoginClient } from './client';
+import { LeafLoginBridge } from './bridge';
+import { LeafDraftStore } from './drafts';
 
 export type { NativeLeafUser } from './provision';
 
@@ -481,7 +481,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   }
   const initialization = createLeafInitializationReadiness(ready, () => whatsapp.start());
   const whatsappStartup = initialization.ready;
-  void whatsappStartup.catch(() => reportBootstrapFailure('WHATSAPP_STARTUP_FAILED'));
+  void whatsappStartup.catch((error: unknown) =>
+    reportBootstrapFailure(
+      error instanceof FoundationError &&
+        /^WHATSAPP_STARTUP_(SCHEMA|STORE|SUMMARY|UPLOADS|WORKER|RECOVERY)_FAILED$/.test(error.code)
+        ? error.code
+        : 'WHATSAPP_STARTUP_FAILED',
+    ),
+  );
   const authorizeWhatsAppTranscription = async (req: Request, accountId: string) => {
     await createLeafFeatureAuthorizer(req, options)(PermissionTypes.LEAF_WHATSAPP, 'READ');
     await ready;
@@ -731,8 +738,36 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
               throw error;
           }
         }
-        const snapshot = await workStore.withAuthorizedGroupRead(owner, input.groupId, (db) =>
-          systemWork.exportForSql(input.groupId, input.sources, db, assigneeReadAllowed),
+        let refreshStatus: 'not_requested' | 'completed' | 'partial' | 'failed' | 'skipped' =
+          'not_requested';
+        if (input.refresh) {
+          try {
+            refreshStatus = await systemWork.syncGroup(input.groupId);
+          } catch {
+            refreshStatus = 'failed';
+            reportFailureSafely(options.reportFailure, 'LEAF_WORK_QUERY_REFRESH_FAILED');
+          }
+        }
+        const snapshot = await workStore.withAuthorizedGroupRead(
+          owner,
+          input.groupId,
+          async (db) => {
+            const [workSnapshot, syncStatusResult] = await Promise.all([
+              systemWork.exportForSql(input.groupId, input.sources, db, assigneeReadAllowed),
+              systemWork.syncStatus(input.groupId, db).then(
+                (status) => ({ status, available: true as const }),
+                () => {
+                  reportFailureSafely(options.reportFailure, 'LEAF_WORK_SYNC_STATUS_UNAVAILABLE');
+                  return { status: null, available: false as const };
+                },
+              ),
+            ]);
+            return {
+              ...workSnapshot,
+              syncStatus: syncStatusResult.status,
+              syncStatusAvailable: syncStatusResult.available,
+            };
+          },
         );
         const result = await executeAuthorizedWorkSql(
           input.sql,
@@ -762,12 +797,30 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             groupIds: [input.groupId],
             permission: workOrderReadPermission,
           });
+        let freshnessStatus: 'unverified' | 'local_snapshot' | 'current' = 'unverified';
+        if (snapshot.syncStatusAvailable && refreshStatus === 'not_requested')
+          freshnessStatus = 'local_snapshot';
+        else if (
+          snapshot.syncStatusAvailable &&
+          refreshStatus === 'completed' &&
+          snapshot.sourceCompleteness === 'complete'
+        )
+          freshnessStatus = 'current';
         return {
           scope: 'authorized_group_system_captures',
           groupId: input.groupId,
           sources: input.sources,
           sourceCompleteness: snapshot.sourceCompleteness,
           snapshotRows: snapshot.rows.length,
+          sync: {
+            refreshRequested: input.refresh === true,
+            refreshStatus,
+            freshnessStatus,
+            lastAttemptStatus: snapshot.syncStatus?.lastAttemptStatus ?? null,
+            lastAttemptAt: snapshot.syncStatus?.lastAttemptAt ?? null,
+            lastCompletedAt: snapshot.syncStatus?.lastCompletedAt ?? null,
+            syncStatusAvailable: snapshot.syncStatusAvailable,
+          },
           ...result,
           selectableReferences: selectableWorkSqlReferences(
             result.rows,
@@ -941,6 +994,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         ),
         'When asked how many Tasks are available in this snapshot, answer with the exact captured count above; do not say you cannot access the count. Distinguish captured total, verified assignments, and unknown assignment totals explicitly.',
         'For work questions, use leaf_query_local_work_sql on the authorized Group and requested Task/Work Order sources. The SQL runs only against an isolated local snapshot after Group and source READ authorization; it cannot query the main database. Tables tasks and work_orders have id, group_id, entry_date, title, status, source_read_at, source_json. Requesting tasks also makes subtasks(id,task_id,work_order_id,group_id,status,source_json) available for Task-to-Work-Order joins. Requesting work_orders makes work_order_assignees(work_order_id,group_id,name,is_current_user) available only when the PMS ASSIGN_USER read right is also granted; if denied, say assignments cannot be queried under this account, not that there are zero. is_current_user is derived only from the authenticated server session. Never ask the user for their own LEAF ID or name to resolve "mine"; if the session identity is missing or ambiguous, say it cannot be verified, not that the user should supply an ID. The source assignee name does not verify the logged-in display name; if asked for that name, use only trusted authenticated user/session data or say it cannot be verified. Chat text, tool arguments, and a coworker search name must never redefine the authenticated principal. Work orders have assignment_complete=1 only after an exact source assignee read; 0 means unknown, not unassigned. For mine use is_current_user=1; for a coworker use a verified name within this Group and report ambiguous names, not guessed identity. Use source_json for source-specific fields and content search. Prefer one SQL query for the needed detail or aggregate, and do not repeatedly enumerate records when one join or count suffices. Counts, denominators and dates must come from the returned rows and query evidence. Inspect truncated and sourceCompleteness: only a completed matching system sync establishes Group inventory completeness. Never turn a partial local zero into a claim that the whole Group created zero records.',
+        'For explicit current/latest requests or counts through the present (such as today or the current month), set refresh=true on the same SQL tool. It attempts a full Group sync before reading the local snapshot. Read sync.refreshStatus, sync.freshnessStatus, sync.syncStatusAvailable, and sync.lastCompletedAt: freshnessStatus=current only means the refresh completed and the snapshot establishes complete coverage; for failed, partial, skipped, or unverified, answer from available local rows only as of the last completed sync and say freshness is unverified. If syncStatusAvailable=false, do not interpret null timestamps as no sync; say the last sync time could not be verified. Ordinary and historical queries stay local; never claim local data is current without a completed refresh.',
         'These are captured-record counts, not authoritative Group totals. Do not present them as the complete source-system total.',
         'This context contains counts only, not individual Task details. Do not infer assignments, status, priority, urgency, Subtasks, or Work Orders from these counts.',
       ].join('\n');

@@ -51,6 +51,12 @@ export interface SystemWorkSummary {
   workOrders: { captured: number; createdInWindow: number; missingOrInvalidEntryDate: number };
 }
 
+export interface SystemWorkSyncStatus {
+  lastAttemptStatus: 'running' | 'completed' | 'partial' | 'failed' | null;
+  lastAttemptAt: string | null;
+  lastCompletedAt: string | null;
+}
+
 export interface WorkSqlRow {
   source: 'tasks' | 'work_orders';
   id: number;
@@ -136,24 +142,27 @@ export class LeafSystemWorkSync {
   /** Discover Groups from the authoritative, non-revoked membership cache, not from a user's session. */
   async dueGroups(): Promise<string[]> {
     const result = await this.pool.query<{ group_id: string }>(
-      `SELECT DISTINCT m.group_id FROM leaf_foundation.memberships m
-       WHERE m.tenant_id=$1 AND m.revoked_at IS NULL
-         AND m.group_id ~ '^[1-9][0-9]*$'
-         AND NOT EXISTS (
-           SELECT 1 FROM leaf_foundation.work_system_sync_runs r
-           WHERE r.tenant_id=m.tenant_id AND r.group_id=m.group_id
-             AND r.started_at>clock_timestamp()-($2::bigint * interval '1 millisecond')
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM leaf_foundation.work_system_sync_runs r
-           WHERE r.tenant_id=m.tenant_id AND r.group_id=m.group_id
-             AND r.status='completed'
-             AND r.finished_at>clock_timestamp()-($3::bigint * interval '1 millisecond')
-         )
-       ORDER BY (
-         SELECT MAX(r.started_at) FROM leaf_foundation.work_system_sync_runs r
-         WHERE r.tenant_id=m.tenant_id AND r.group_id=m.group_id
-       ) NULLS FIRST, m.group_id
+      `SELECT group_id FROM (
+         SELECT m.group_id,
+           (SELECT MAX(r.started_at) FROM leaf_foundation.work_system_sync_runs r
+            WHERE r.tenant_id=m.tenant_id AND r.group_id=m.group_id) AS latest_started_at
+         FROM leaf_foundation.memberships m
+         WHERE m.tenant_id=$1 AND m.revoked_at IS NULL
+           AND m.group_id ~ '^[1-9][0-9]*$'
+           AND NOT EXISTS (
+             SELECT 1 FROM leaf_foundation.work_system_sync_runs r
+             WHERE r.tenant_id=m.tenant_id AND r.group_id=m.group_id
+               AND r.started_at>clock_timestamp()-($2::bigint * interval '1 millisecond')
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM leaf_foundation.work_system_sync_runs r
+             WHERE r.tenant_id=m.tenant_id AND r.group_id=m.group_id
+               AND r.status='completed'
+               AND r.finished_at>clock_timestamp()-($3::bigint * interval '1 millisecond')
+           )
+         GROUP BY m.tenant_id,m.group_id
+       ) due_groups
+       ORDER BY latest_started_at NULLS FIRST, group_id
        LIMIT 10`,
       [this.tenantId, retryIntervalMs, syncIntervalMs],
     );
@@ -655,6 +664,48 @@ export class LeafSystemWorkSync {
       }
     }
     return { rows, sourceCompleteness: await this.completeness(groupId, db) };
+  }
+
+  async syncStatus(
+    groupId: string,
+    db: Pool | PoolClient = this.pool,
+  ): Promise<SystemWorkSyncStatus> {
+    if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WORK_ID');
+    const result = await db.query<{
+      last_attempt_status: string | null;
+      last_attempt_at: Date | null;
+      last_completed_at: Date | null;
+    }>(
+      `SELECT
+         (SELECT status FROM leaf_foundation.work_system_sync_runs
+          WHERE tenant_id=$1 AND group_id=$2 ORDER BY started_at DESC LIMIT 1)
+            AS last_attempt_status,
+         (SELECT started_at FROM leaf_foundation.work_system_sync_runs
+          WHERE tenant_id=$1 AND group_id=$2 ORDER BY started_at DESC LIMIT 1)
+            AS last_attempt_at,
+         (SELECT MAX(finished_at) FROM leaf_foundation.work_system_sync_runs
+          WHERE tenant_id=$1 AND group_id=$2 AND status='completed')
+            AS last_completed_at`,
+      [this.tenantId, groupId],
+    );
+    const row = result.rows[0];
+    if (!row) throw new FoundationError('INVALID_STORED_WORK');
+    const status =
+      row.last_attempt_status === null
+        ? null
+        : z.enum(['running', 'completed', 'partial', 'failed']).safeParse(row.last_attempt_status);
+    if (status !== null && !status.success) throw new FoundationError('INVALID_STORED_WORK');
+    const toIso = (value: Date | null): string | null => {
+      if (value === null) return null;
+      if (!(value instanceof Date) || !Number.isFinite(value.getTime()))
+        throw new FoundationError('INVALID_STORED_WORK');
+      return value.toISOString();
+    };
+    return {
+      lastAttemptStatus: status === null ? null : status.data,
+      lastAttemptAt: toIso(row.last_attempt_at),
+      lastCompletedAt: toIso(row.last_completed_at),
+    };
   }
 
   async searchTasks(

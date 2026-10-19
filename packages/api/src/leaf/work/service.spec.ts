@@ -318,7 +318,7 @@ describe('LeafWorkService bounded batch', () => {
 });
 
 describe('LeafWorkService Group synchronization', () => {
-  test('reports an unavailable Task source without changing an existing local snapshot', async () => {
+  test('records a failed Task-source page without changing an existing local snapshot', async () => {
     const checkpointGroupSyncRun = jest.fn().mockResolvedValue(undefined);
     const store = {
       authorize: jest.fn().mockResolvedValue('snapshot-v1'),
@@ -330,9 +330,7 @@ describe('LeafWorkService Group synchronization', () => {
       recordFailure: jest.fn(),
     } as unknown as LeafWorkStore;
     const client = {
-      listTaskIds: jest
-        .fn()
-        .mockRejectedValue(new FoundationError('WORK_TASK_SOURCE_CONTRACT_UNAVAILABLE')),
+      listTaskIds: jest.fn().mockRejectedValue(new FoundationError('WORK_SOURCE_TRANSPORT_FAILED')),
       getTask: jest.fn(),
     } as unknown as LeafWorkClient;
     const service = new LeafWorkService(store, client);
@@ -345,13 +343,13 @@ describe('LeafWorkService Group synchronization', () => {
     });
     expect(store.startGroupSyncRun).toHaveBeenCalledWith(context, '764', {
       sourceTool: 'get_ai_tasks',
-      sourceContract: 'pms-catalog-v1',
+      sourceContract: 'leaf-module-mcp-group-cursor-v1',
     });
     expect(checkpointGroupSyncRun).toHaveBeenCalledWith(
       context,
       '764',
       'run-source-unavailable',
-      expect.objectContaining({ lastErrorCode: 'SOURCE_UNAVAILABLE' }),
+      expect.objectContaining({ lastErrorCode: 'SOURCE_PAGE_FAILED' }),
     );
     expect(store.capture).not.toHaveBeenCalled();
     expect(store.captureWorkOrder).not.toHaveBeenCalled();
@@ -500,7 +498,7 @@ describe('LeafWorkService Group synchronization', () => {
     });
     expect(store.startGroupSyncRun).toHaveBeenCalledWith(context, '764', {
       sourceTool: 'get_ai_tasks',
-      sourceContract: 'pms-catalog-v1',
+      sourceContract: 'leaf-module-mcp-group-cursor-v1',
     });
     expect(store.capture).toHaveBeenCalledWith(context, '764', 2061, source);
     expect(store.captureWorkOrder).not.toHaveBeenCalled();
