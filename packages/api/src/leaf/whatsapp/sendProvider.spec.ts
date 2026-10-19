@@ -1,13 +1,21 @@
 import { Pool } from 'pg';
-import childProcess from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, writeFile, rm, realpath, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import childProcess from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, writeFile, rm, realpath, mkdir } from 'node:fs/promises';
+import {
+  existsSync,
+  linkSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import type { ExecFileException, ExecFileOptions } from 'node:child_process';
-import type { WhatsAppBinding } from './types';
 import type { WhatsAppResolvedUpload } from './uploads';
+import type { WhatsAppBinding } from './types';
 import {
   createWhatsAppSendProvider,
   parseWhatsAppSendAcknowledgement,
@@ -15,9 +23,9 @@ import {
   whatsappSendArguments,
   whatsappSendInputSchema,
 } from './sendProvider';
+import { inspectWhatsAppSendUpload, WHATSAPP_VOICE_MIME } from './uploads';
 import { FoundationError } from '../foundation/types';
 import { WhatsAppManualSend } from './send';
-import { inspectWhatsAppSendUpload, WHATSAPP_VOICE_MIME } from './uploads';
 
 const fileTypeModule = require.resolve('../../../../../api/node_modules/file-type/index.js');
 const detectFileType = async (path: string) => {
@@ -429,8 +437,12 @@ describe('pinned official CLI process boundary (external process spy only)', () 
   const bytes = 'Synthetic executable fixture, never executed';
   const digest = createHash('sha256').update(bytes).digest('hex');
   const calls: string[][] = [];
+  const launched: string[] = [];
   let response: string;
   let linkedJid: string;
+  let authOutput: string | undefined;
+  let authFailure: ExecFileException | null;
+  let onProcess: ((file: string, args: string[]) => void) | undefined;
   let failure: ExecFileException | null;
   let attachment: WhatsAppResolvedUpload;
   beforeEach(async () => {
@@ -444,7 +456,6 @@ describe('pinned official CLI process boundary (external process spy only)', () 
     await writeFile(join(stagingRoot, uploadId, 'payload'), '%PDF-1.7\nfixture\n%%EOF');
     const evidence = await inspectWhatsAppSendUpload(stagingRoot, uploadId, detectFileType);
     attachment = { ...evidence, stagingRoot, uploadId, filename: 'report.pdf', detectFileType };
-    const executablePaths = new Set([executable, await realpath(executable)]);
     binding = {
       tenantId: 'synthetic',
       riverUserId: 'owner',
@@ -454,12 +465,16 @@ describe('pinned official CLI process boundary (external process spy only)', () 
       timeZone: 'Asia/Singapore',
     };
     calls.length = 0;
+    launched.length = 0;
     response = JSON.stringify({
       success: true,
       error: null,
       data: { sent: true, id: 'external-fixture-ack', to: input.chatId },
     });
     linkedJid = '60999999999@s.whatsapp.net';
+    authOutput = undefined;
+    authFailure = null;
+    onProcess = undefined;
     failure = null;
     const implementation = (
       file: string,
@@ -469,7 +484,9 @@ describe('pinned official CLI process boundary (external process spy only)', () 
     ) => {
       if (file === process.execPath)
         return actualExecFile(file, args, { ...options, encoding: 'utf8' }, callback);
-      expect(executablePaths.has(file)).toBe(true);
+      expect(file).not.toBe(executable);
+      expect(createHash('sha256').update(readFileSync(file)).digest('hex')).toBe(digest);
+      launched.push(file);
       expect(options.shell).toBe(false);
       expect(options.env).not.toHaveProperty('WACLI_STORE_DIR');
       expect(options.env).not.toHaveProperty('OPENAI_API_KEY');
@@ -478,17 +495,17 @@ describe('pinned official CLI process boundary (external process spy only)', () 
       let output = response;
       if (args[0] === '--version') output = 'wacli 0.20.0\n';
       else if (args.includes('auth'))
-        output = JSON.stringify({
-          success: true,
-          data: { authenticated: true, linked_jid: linkedJid },
-        });
-      queueMicrotask(() =>
-        callback(
-          args[0] === '--version' || args.includes('auth') ? null : failure,
-          output,
-          'private raw stderr',
-        ),
-      );
+        output =
+          authOutput ??
+          JSON.stringify({
+            success: true,
+            data: { authenticated: true, linked_jid: linkedJid },
+          });
+      onProcess?.(file, args);
+      let commandError = failure;
+      if (args[0] === '--version') commandError = null;
+      else if (args.includes('auth')) commandError = authFailure;
+      queueMicrotask(() => callback(commandError, output, 'private raw stderr'));
       return new childProcess.ChildProcess();
     };
     const actualExecFile = childProcess.execFile;
@@ -546,6 +563,73 @@ describe('pinned official CLI process boundary (external process spy only)', () 
       'WHATSAPP_SEND_IDENTITY_UNAVAILABLE',
     );
     expect(calls.filter((args) => args.includes('send'))).toHaveLength(0);
+  });
+  test.each([
+    [
+      'unauthenticated',
+      JSON.stringify({ success: true, data: { authenticated: false, linked_jid: input.chatId } }),
+    ],
+    ['malformed JSON', '{not-json'],
+  ])('%s identity response stops before native dispatch', async (_name, output) => {
+    authOutput = output;
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+    });
+    await expect(provider.send(binding, input, async () => {})).rejects.toThrow(
+      'WHATSAPP_SEND_IDENTITY_UNAVAILABLE',
+    );
+    expect(calls.filter((args) => args.includes('send'))).toHaveLength(0);
+    expect(existsSync(launched[0])).toBe(false);
+  });
+  test('identity process failure stops before native dispatch without a retry', async () => {
+    authFailure = Object.assign(new Error('private stderr'), { code: 'ETIMEDOUT' });
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+    });
+    await expect(provider.send(binding, input, async () => {})).rejects.toThrow(
+      'WHATSAPP_SEND_IDENTITY_UNAVAILABLE',
+    );
+    expect(calls.filter((args) => args.includes('send'))).toHaveLength(0);
+    expect(launched).toHaveLength(2);
+    expect(existsSync(launched[0])).toBe(false);
+  });
+  test('configured path replacement after pinning cannot change the executable used for auth or send', async () => {
+    const alias = join(directory, 'linked.exe');
+    const replacement = join(directory, 'replacement.exe');
+    await writeFile(replacement, 'Untrusted replacement executable');
+    if (process.platform === 'win32') linkSync(executable, alias);
+    else symlinkSync(executable, alias, 'file');
+    onProcess = (_file, args) => {
+      if (args[0] !== '--version') return;
+      unlinkSync(alias);
+      if (process.platform === 'win32') writeFileSync(alias, 'Untrusted replacement executable');
+      else symlinkSync(replacement, alias, 'file');
+    };
+    const provider = createWhatsAppSendProvider({
+      executablePath: alias,
+      executableSha256: digest,
+    });
+    await expect(provider.send(binding, input, async () => {})).resolves.toMatchObject({
+      id: 'external-fixture-ack',
+    });
+    expect(new Set(launched).size).toBe(1);
+    expect(existsSync(launched[0])).toBe(false);
+  });
+  test('source bytes replaced after identity check cannot change the pinned send executable', async () => {
+    onProcess = (_file, args) => {
+      if (args.includes('auth')) writeFileSync(executable, 'Untrusted replacement executable');
+    };
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+    });
+    await expect(provider.send(binding, input, async () => {})).resolves.toMatchObject({
+      id: 'external-fixture-ack',
+    });
+    expect(new Set(launched).size).toBe(1);
+    expect(existsSync(launched[0])).toBe(false);
   });
   test('runs genuine messages forward with exact source, target, store, and final authorization', async () => {
     const command = {
@@ -805,5 +889,6 @@ describe('pinned official CLI process boundary (external process spy only)', () 
       'WHATSAPP_SEND_UNCERTAIN',
     );
     expect(calls.filter((args) => args.includes('send'))).toHaveLength(1);
+    expect(existsSync(launched[0])).toBe(false);
   });
 });

@@ -1,9 +1,10 @@
 import { z } from 'zod';
+import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile } from 'node:child_process';
 import { basename, isAbsolute, join } from 'node:path';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import type { WhatsAppSendRequest } from 'librechat-data-provider';
 import type {
   WhatsAppResolvedUpload,
@@ -382,7 +383,9 @@ function run(
 export function createWhatsAppSendProvider(
   config: WhatsAppSendProviderConfig,
 ): WhatsAppSendProvider {
-  const prepare = async (binding: WhatsAppBinding): Promise<void> => {
+  const pin = async (
+    binding: WhatsAppBinding,
+  ): Promise<{ path: string; cleanup: () => Promise<void> }> => {
     if (
       typeof config.executablePath !== 'string' ||
       !isAbsolute(config.executablePath) ||
@@ -392,6 +395,8 @@ export function createWhatsAppSendProvider(
       binding.storePath.includes('\0')
     )
       throw new FoundationError('WHATSAPP_SEND_CONFIG_INVALID');
+    let directory: string | undefined;
+    let pinnedPath: string | undefined;
     try {
       const executable = await realpath(config.executablePath);
       if (
@@ -399,21 +404,50 @@ export function createWhatsAppSendProvider(
         !(await stat(await realpath(binding.storePath))).isDirectory()
       )
         throw new FoundationError('WHATSAPP_SEND_PIN_INVALID');
-      const hash = createHash('sha256')
-        .update(await readFile(executable))
-        .digest('hex');
+      const bytes = await readFile(executable);
+      const hash = createHash('sha256').update(bytes).digest('hex');
       if (hash !== config.executableSha256.toLowerCase())
         throw new FoundationError('WHATSAPP_SEND_PIN_INVALID');
-      const version = await run(executable, ['--version'], 5000);
+      directory = await mkdtemp(join(tmpdir(), 'leaf-whatsapp-exec-'));
+      pinnedPath = join(directory, basename(executable));
+      await writeFile(pinnedPath, bytes, { flag: 'wx', mode: 0o700 });
+      const [privateDirectory, privateFile, privateBytes] = await Promise.all([
+        stat(directory),
+        stat(pinnedPath),
+        readFile(pinnedPath),
+      ]);
+      if (
+        !privateDirectory.isDirectory() ||
+        !privateFile.isFile() ||
+        createHash('sha256').update(privateBytes).digest('hex') !== hash ||
+        (process.platform !== 'win32' &&
+          ((privateDirectory.mode & 0o077) !== 0 || (privateFile.mode & 0o077) !== 0))
+      )
+        throw new FoundationError('WHATSAPP_SEND_PIN_INVALID');
+      const version = await run(pinnedPath, ['--version'], 5000);
       if (!/^wacli (?:version )?v?0\.20\.0(?:\s|$)/.test(version.trim()))
         throw new FoundationError('WHATSAPP_SEND_PIN_INVALID');
+      const path = pinnedPath;
+      const root = directory;
+      return {
+        path,
+        cleanup: async () => {
+          await unlink(path).catch(() => {});
+          await rmdir(root).catch(() => {});
+        },
+      };
     } catch (error) {
+      if (pinnedPath) await unlink(pinnedPath).catch(() => {});
+      if (directory) await rmdir(directory).catch(() => {});
       if (error instanceof FoundationError && error.code !== 'WHATSAPP_SEND_UNCERTAIN') throw error;
       throw new FoundationError('WHATSAPP_SEND_PIN_INVALID');
     }
   };
   return {
-    prepare,
+    prepare: async (binding) => {
+      const pinned = await pin(binding);
+      await pinned.cleanup();
+    },
     async send(binding, input, authorizeImmediatelyBeforeSpawn, attachment) {
       if (!whatsappSendInputSchema.safeParse(input).success)
         throw new FoundationError('WHATSAPP_SEND_INPUT_INVALID');
@@ -428,81 +462,85 @@ export function createWhatsAppSendProvider(
           Boolean(attachment.voice) !== Boolean(input.attachment?.voice))
       )
         throw new FoundationError('WHATSAPP_VOICE_INPUT_INVALID');
-      await prepare(binding);
-      const path = await realpath(binding.storePath);
-      if (attachment) {
-        const evidence = await inspectWhatsAppSendUpload(
-          attachment.stagingRoot,
-          attachment.uploadId,
-          attachment.detectFileType,
-        );
-        if (
-          evidence.sha256 !== attachment.sha256 ||
-          evidence.byteLength !== attachment.byteLength ||
-          evidence.mimeType !== attachment.mimeType ||
-          evidence.path !== attachment.path
-        )
-          throw new FoundationError('WHATSAPP_UPLOAD_CHANGED');
-      }
-      let derived: WhatsAppVoiceArtifact | undefined;
+      const pinned = await pin(binding);
       try {
-        if (attachment?.voice) {
-          if (whatsappVoiceNeedsConversion(attachment))
-            derived = await convertWhatsAppVoice(
-              binding,
-              input.clientRequestId,
-              attachment,
-              config.voiceEncoder,
-            );
-          else await verifyWhatsAppVoiceUpload(attachment);
+        const path = await realpath(binding.storePath);
+        if (attachment) {
+          const evidence = await inspectWhatsAppSendUpload(
+            attachment.stagingRoot,
+            attachment.uploadId,
+            attachment.detectFileType,
+          );
+          if (
+            evidence.sha256 !== attachment.sha256 ||
+            evidence.byteLength !== attachment.byteLength ||
+            evidence.mimeType !== attachment.mimeType ||
+            evidence.path !== attachment.path
+          )
+            throw new FoundationError('WHATSAPP_UPLOAD_CHANGED');
         }
-        const resolved =
-          attachment && derived ? { ...attachment, derivedVoice: derived } : attachment;
-        let linkedJid: string;
+        let derived: WhatsAppVoiceArtifact | undefined;
         try {
-          const status = z
-            .object({
-              success: z.literal(true),
-              data: z.object({ authenticated: z.literal(true), linked_jid: z.string().min(1) }),
-            })
-            .parse(
-              JSON.parse(
-                await run(
-                  config.executablePath,
-                  ['--store', path, '--read-only', '--json', 'auth', 'status'],
-                  5000,
+          if (attachment?.voice) {
+            if (whatsappVoiceNeedsConversion(attachment))
+              derived = await convertWhatsAppVoice(
+                binding,
+                input.clientRequestId,
+                attachment,
+                config.voiceEncoder,
+              );
+            else await verifyWhatsAppVoiceUpload(attachment);
+          }
+          const resolved =
+            attachment && derived ? { ...attachment, derivedVoice: derived } : attachment;
+          let linkedJid: string;
+          try {
+            const status = z
+              .object({
+                success: z.literal(true),
+                data: z.object({ authenticated: z.literal(true), linked_jid: z.string().min(1) }),
+              })
+              .parse(
+                JSON.parse(
+                  await run(
+                    pinned.path,
+                    ['--store', path, '--read-only', '--json', 'auth', 'status'],
+                    5000,
+                  ),
                 ),
-              ),
-            );
-          linkedJid = status.data.linked_jid;
-        } catch {
-          throw new FoundationError('WHATSAPP_SEND_IDENTITY_UNAVAILABLE');
+              );
+            linkedJid = status.data.linked_jid;
+          } catch {
+            throw new FoundationError('WHATSAPP_SEND_IDENTITY_UNAVAILABLE');
+          }
+          const args = whatsappSendArguments(
+            path,
+            input,
+            resolved,
+            !attachment && !input.forward && input.chatId === linkedJid,
+          );
+          if (derived) await verifyWhatsAppVoiceArtifact(derived);
+          await authorizeImmediatelyBeforeSpawn(derived);
+          if (attachment?.voice) await readWhatsAppUploadBytes(attachment);
+          if (derived) await verifyWhatsAppVoiceArtifact(derived);
+          const stdout = await run(
+            pinned.path,
+            args,
+            55000,
+            derived?.directory ?? attachment?.directory,
+          );
+          return parseWhatsAppSendAcknowledgement(
+            stdout,
+            input.chatId,
+            path,
+            resolved ? { ...resolved, mediaType: fileMediaType(resolved, input.text) } : undefined,
+            input.forward?.messageId,
+          );
+        } finally {
+          if (derived) await cleanupWhatsAppVoiceArtifact(derived);
         }
-        const args = whatsappSendArguments(
-          path,
-          input,
-          resolved,
-          !attachment && !input.forward && input.chatId === linkedJid,
-        );
-        if (derived) await verifyWhatsAppVoiceArtifact(derived);
-        await authorizeImmediatelyBeforeSpawn(derived);
-        if (attachment?.voice) await readWhatsAppUploadBytes(attachment);
-        if (derived) await verifyWhatsAppVoiceArtifact(derived);
-        const stdout = await run(
-          config.executablePath,
-          args,
-          55000,
-          derived?.directory ?? attachment?.directory,
-        );
-        return parseWhatsAppSendAcknowledgement(
-          stdout,
-          input.chatId,
-          path,
-          resolved ? { ...resolved, mediaType: fileMediaType(resolved, input.text) } : undefined,
-          input.forward?.messageId,
-        );
       } finally {
-        if (derived) await cleanupWhatsAppVoiceArtifact(derived);
+        await pinned.cleanup();
       }
     },
   };
