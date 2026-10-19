@@ -10,6 +10,7 @@
 | E02 | Task owner「盤點 River Chat 現有結構 2」，ID `01a12d20-592f-79a0-915b-facf81cbc439`，讀取最近完成回報 | Task同步數量層次、實測摘要、提交與測試限制；原始Chrome截圖/HTTP/ledger收據路徑尚未提供 |
 | E03 | WhatsApp owner「WhatsApp 公司號碼與資料延續交付」，ID `01a14051-e0af-7ab1-8c62-02e93a68a834`，讀取最近完成回報 | 修正提交及focused test結果；不等於全部提交已部署 |
 | E04 | 本窗口2026-10-20唯讀Git | 本地存在90adad267、3ee61fb41等提交；讀取時HEAD=2353becd7。HEAD不是運行image來源證明 |
+| E05 | 統籌補交Task來源收據；本窗口唯讀核對Git與本機兩份建置文件 | a12df7ae3的parent/diff、兩文件SHA256、manifest的390項與asset宣告可獨立核對；未重建390檔或檢查正式image。provenance部署敘述矛盾，不能作部署收據 |
 
 分類：**局部已驗收（轉述）**＝負責窗口在指定部署上報告已實測；**程式/測試已驗證**＝局部測試或提交證據，不是部署驗收；**已知阻塞**＝有明確失敗或依賴缺失；**待補證據**＝無足夠證據，不猜成功或失敗。後續每筆證據須補實測時間、版本、來源檔/收據與實測範圍；聊天回報目前是可追溯來源但非原始測試附件。
 
@@ -55,7 +56,7 @@ Tasks舊故障根因由統籌確認為前端拒絕合法house_id=0/complaint_id=
 
 | 範圍 | 回報成果 | 限制 |
 |---|---|---|
-| Task修正bee150224 | 55 focused pass（E01） | 命令/結果檔路徑待補；不與其他測試相加 |
+| Task零關聯ID修正 | 可解析來源為a12df7ae3；55 focused pass見E01及E05建置文件轉述 | 原bee150224物件目前不可得，不能獨立核對cherry-pick等價；未重跑測試、不與其他測試相加 |
 | Task後續 | 90adad267（11個work/login paths）、3ee61fb41（2個runtime scope修正）；owner回報Prettier/ESLint/diff通過 | 後續提交未據此證明已部署；完整overlay manifest待補 |
 | Task Jest/TS | owner最近回報Jest因缺packages/chat/dist/index.cjs阻擋；TS127個工作區錯誤，修改Task檔未見錯誤 | 不是整體typecheck通過；不能用55 focused取代這次阻塞 |
 | WhatsApp | 2d4b98a63修SQL參數；4a28cdfab接收器處理undecryptable_message，111/111 pass；2353becd7補PoolClient type | owner回報sendHistory 2/2 pass，sendPostgres33需PG而skipped；沒有因此部署或真實發送證據 |
@@ -73,3 +74,21 @@ Tasks舊故障根因由統籌確認為前端拒絕合法house_id=0/complaint_id=
 | 待補 | Notebook每日排程、一次性To-Do、Memory/Skill、Voice、Contacts、後台等 | 仍以模組文件的實作/條件/阻塞記錄為準；新Notebook描述由原owner核對，不覆蓋其改動 |
 
 此處沒有把缺證據寫成服務故障，也沒有要求重啟/切版。服務動作由統籌唯一安排；本窗口只接收可引用收據並更新docs/riverchat/。
+
+## E05 Task來源／建置補充：不是部署收據
+
+2026-10-20收到統籌補充並完成以下唯讀核對：
+
+- 可解析來源commit：`a12df7ae3b07b6f92731a0c6e74433b30a310cfa`，parent `5c57734d7acb7356c3b6ff11d75ad711eae1c641`。
+- diff只涉及 `client/src/data-provider/Leaf/work.ts` 及 `work.spec.tsx`。選填house_id/complaint_id及Subtask work_order_id的驗證由正整數放寬為非負整數；記錄ID本身仍需正整數。零表示未解析/無關聯，不是有效關聯。
+- 新增回歸案例名稱：`Task list and detail accept zero-valued optional LEAF reference IDs`。本窗口核對案例存在，沒有執行案例。
+- 原`bee150224`物件目前不可得。文件寫cherry-picked不等於本窗口已證明兩者patch一致；維持來源等價待補。
+
+| 文件 | 本窗口實算SHA256 | 唯讀核對內容 |
+|---|---|---|
+| `D:\LIN_RD\_tmp\LibreChat\task-ui-house-id-zero-20261020\build-provenance.md` | `e99942b9124cb58017e1623adc4814fd91b57ddba77e967223adaee0862675ce` | 來源、recipe、歷史測試與矛盾部署段落 |
+| `D:\LIN_RD\_tmp\LibreChat\task-ui-house-id-zero-20261020\frontend-dist-manifest.json` | `d120608526f9a60bf1495adfefb72f1e85d0bc116974694cfa936b5fcd2fd010` | files陣列390項；含下列asset記錄 |
+
+manifest宣告`assets/index.CBO2malA.js`的SHA256為`f6418089e904c52fb49258390bead1c3a463f0953d351db2209b0b31a829657c`，與E01統籌回報的正式asset一致。這是manifest宣告值比對，不是本窗口重新hash所有bundle或檢查image內asset。
+
+provenance同時在Deployment state寫candidate已activated，於Provenance correction又寫candidate未部署。它記載的候選`1f82998c...`與當前E01正式`22335bd1...`也不能直接等同。因此僅採用此文件的來源/建置說明和可核對hash，**不採用其部署段落判定當前運行版本或驗收**。正式image及Chrome結果仍以E01/E02有界運行回報為準；完整正式overlay manifest、原始Chrome/HTTP/ledger收據仍待統籌補齊。
