@@ -828,6 +828,7 @@ export class WhatsAppConnections {
             'app_state_sync_failed',
             'libsignal_diagnostic',
             'encrypted_edit_chat_mismatch',
+            'undecryptable_message',
           ].includes(event.code ?? '')
         ) {
           this.options.reportFailure(

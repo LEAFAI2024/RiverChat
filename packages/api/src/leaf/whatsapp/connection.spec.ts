@@ -996,6 +996,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     'app_state_sync_failed',
     'libsignal_diagnostic',
     'encrypted_edit_chat_mismatch',
+    'undecryptable_message',
   ])('%s reports a diagnostic while connected capture continues every 3s', async (warningCode) => {
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
     await connections.connect(owner, binding.accountId, check);
@@ -1066,6 +1067,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     'app_state_sync_failed',
     'libsignal_diagnostic',
     'encrypted_edit_chat_mismatch',
+    'undecryptable_message',
   ])('%s during pairing never authenticates or captures', async (warningCode) => {
     await connections.connect(owner, binding.accountId, check);
     event('warning', { code: warningCode });
