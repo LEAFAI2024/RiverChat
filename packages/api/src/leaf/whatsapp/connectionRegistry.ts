@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
-import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppConnectionState } from 'librechat-data-provider';
+import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
-import { FoundationError } from '../foundation/types';
 import { assertWhatsAppStorePath } from './connectionProcess';
+import { FoundationError } from '../foundation/types';
 
 export type ConnectionAuthorize = (client: PoolClient) => Promise<void>;
 
@@ -277,7 +277,7 @@ export class WhatsAppConnectionRegistry {
       if (locked.rows[0]?.locked !== true) throw new FoundationError('WHATSAPP_CONNECTION_RUNNING');
       await authorize(client);
       const result = await client.query(
-        `UPDATE leaf_whatsapp.connections SET lease_token=$4,lease_until=clock_timestamp()+interval '15 seconds',
+        `UPDATE leaf_whatsapp.connections SET lease_token=$3,lease_until=clock_timestamp()+interval '15 seconds',
         phase='pairing',error_code=NULL,qr_code=NULL,qr_expires_at=NULL
         WHERE tenant_id=$1 AND account_id=$2 AND desired_running=true`,
         [...accountScope(binding), token],
