@@ -2,6 +2,15 @@ import { isAxiosError } from 'axios';
 import { Button } from '@librechat/client';
 import useLocalize from '~/hooks/useLocalize';
 
+const nonRetryableErrorCodes = new Set([
+  'SESSION_INVALID',
+  'WHATSAPP_ACCOUNT_NOT_FOUND',
+  'WHATSAPP_ACCOUNT_QUARANTINED',
+  'WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY',
+  'WHATSAPP_REVISION_CONFLICT',
+  'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
+]);
+
 export default function Status({
   loading,
   error,
@@ -18,16 +27,24 @@ export default function Status({
       typeof error.response?.data?.error_code === 'string'
         ? error.response.data.error_code
         : undefined;
+    const migrationReadOnly =
+      errorCode === 'WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY' ||
+      errorCode === 'WHATSAPP_ACCOUNT_QUARANTINED';
+    const canRetry = retry && !nonRetryableErrorCodes.has(errorCode ?? '');
     return (
       <div role="alert" className="space-y-2 p-4">
-        <p>{localize('com_ui_whatsapp_error')}</p>
+        <p>
+          {migrationReadOnly
+            ? localize('com_ui_whatsapp_migration_read_only')
+            : localize('com_ui_whatsapp_error')}
+        </p>
         {errorCode === 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED' && (
           <p>{localize('com_ui_whatsapp_schema_error')}</p>
         )}
         {errorCode === 'WHATSAPP_REVISION_CONFLICT' && (
           <p>{localize('com_ui_whatsapp_revision_error')}</p>
         )}
-        {retry && (
+        {canRetry && (
           <Button variant="outline" size="sm" onClick={retry} disabled={loading}>
             {localize('com_ui_whatsapp_retry')}
           </Button>

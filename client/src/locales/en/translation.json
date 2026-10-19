@@ -4310,6 +4310,7 @@
   "com_ui_whatsapp_syncing": "Syncing…",
   "com_ui_whatsapp_sync_result": "Captured: {{captured}}. Reconciled: {{reconciled}}.",
   "com_ui_whatsapp_error": "The WhatsApp request failed.",
+  "com_ui_whatsapp_migration_read_only": "This WhatsApp archive is read-only after migration review. Syncing is disabled; an administrator must resolve the review before it can continue.",
   "com_ui_whatsapp_retry": "Retry",
   "com_ui_whatsapp_schema_error": "The linked WhatsApp store uses an unsupported schema. Ask the operator to upgrade the source store before syncing. Messages were not synced.",
   "com_ui_whatsapp_revision_error": "These settings changed on the server. Reload server settings before saving again.",
