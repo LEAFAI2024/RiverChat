@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import childProcess from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -9,6 +9,7 @@ import {
   existsSync,
   linkSync,
   readFileSync,
+  rmdirSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -515,6 +516,13 @@ describe('pinned official CLI process boundary (external process spy only)', () 
   });
   afterEach(async () => {
     await rm(directory, { recursive: true, force: true });
+    for (const file of new Set(launched)) {
+      const root = dirname(file);
+      if (!basename(root).startsWith('leaf-whatsapp-exec-'))
+        throw new Error('Unexpected pinned executable fixture path');
+      if (existsSync(file)) unlinkSync(file);
+      if (existsSync(root)) rmdirSync(root);
+    }
   });
   test('verifies pin and version, authorizes, then runs exactly one send', async () => {
     const provider = createWhatsAppSendProvider({
@@ -630,6 +638,57 @@ describe('pinned official CLI process boundary (external process spy only)', () 
     });
     expect(new Set(launched).size).toBe(1);
     expect(existsSync(launched[0])).toBe(false);
+  });
+  test('unlink failure is reported without changing an acknowledged send or retrying', async () => {
+    const onCleanupFailure = jest.fn();
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+      onCleanupFailure,
+      removePinnedFile: async () => {
+        throw new Error('private unlink failure');
+      },
+    });
+    await expect(provider.send(binding, input, async () => {})).resolves.toMatchObject({
+      id: 'external-fixture-ack',
+    });
+    expect(calls.filter((args) => args.includes('send'))).toHaveLength(1);
+    expect(onCleanupFailure).toHaveBeenCalledWith('WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED');
+    expect(onCleanupFailure).toHaveBeenCalledTimes(1);
+  });
+  test('directory cleanup failure preserves an uncertain send and never retries', async () => {
+    failure = Object.assign(new Error('private send failure'), { code: 'ETIMEDOUT' });
+    const onCleanupFailure = jest.fn();
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+      onCleanupFailure,
+      removePinnedDirectory: async () => {
+        throw new Error('private directory failure');
+      },
+    });
+    await expect(provider.send(binding, input, async () => {})).rejects.toThrow(
+      'WHATSAPP_SEND_UNCERTAIN',
+    );
+    expect(calls.filter((args) => args.includes('send'))).toHaveLength(1);
+    expect(onCleanupFailure).toHaveBeenCalledTimes(1);
+    expect(onCleanupFailure).toHaveBeenCalledWith('WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED');
+  });
+  test('readiness fails closed when its pinned executable cannot be cleaned', async () => {
+    const onCleanupFailure = jest.fn();
+    const provider = createWhatsAppSendProvider({
+      executablePath: executable,
+      executableSha256: digest,
+      onCleanupFailure,
+      removePinnedDirectory: async () => {
+        throw new Error('private directory failure');
+      },
+    });
+    await expect(provider.prepare(binding)).rejects.toThrow(
+      'WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED',
+    );
+    expect(calls.filter((args) => args.includes('send'))).toHaveLength(0);
+    expect(onCleanupFailure).toHaveBeenCalledWith('WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED');
   });
   test('runs genuine messages forward with exact source, target, store, and final authorization', async () => {
     const command = {

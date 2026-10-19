@@ -176,6 +176,9 @@ export interface WhatsAppSendProviderConfig {
   executablePath: string;
   executableSha256: string;
   voiceEncoder?: WhatsAppVoiceEncoderConfig;
+  onCleanupFailure?: (code: 'WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED') => void;
+  removePinnedFile?: (path: string) => Promise<void>;
+  removePinnedDirectory?: (path: string) => Promise<void>;
 }
 
 const acknowledgementData = z.object({
@@ -383,9 +386,37 @@ function run(
 export function createWhatsAppSendProvider(
   config: WhatsAppSendProviderConfig,
 ): WhatsAppSendProvider {
+  const reportCleanupFailure = (): void => {
+    try {
+      if (config.onCleanupFailure)
+        config.onCleanupFailure('WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED');
+      else process.emitWarning('WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED');
+    } catch {
+      process.emitWarning('WHATSAPP_SEND_EXECUTABLE_CLEANUP_REPORT_FAILED');
+    }
+  };
+  const cleanup = async (path?: string, directory?: string): Promise<boolean> => {
+    let failed = false;
+    if (path) {
+      try {
+        await (config.removePinnedFile ?? unlink)(path);
+      } catch {
+        failed = true;
+      }
+    }
+    if (directory) {
+      try {
+        await (config.removePinnedDirectory ?? rmdir)(directory);
+      } catch {
+        failed = true;
+      }
+    }
+    if (failed) reportCleanupFailure();
+    return !failed;
+  };
   const pin = async (
     binding: WhatsAppBinding,
-  ): Promise<{ path: string; cleanup: () => Promise<void> }> => {
+  ): Promise<{ path: string; cleanup: () => Promise<boolean> }> => {
     if (
       typeof config.executablePath !== 'string' ||
       !isAbsolute(config.executablePath) ||
@@ -431,14 +462,10 @@ export function createWhatsAppSendProvider(
       const root = directory;
       return {
         path,
-        cleanup: async () => {
-          await unlink(path).catch(() => {});
-          await rmdir(root).catch(() => {});
-        },
+        cleanup: () => cleanup(path, root),
       };
     } catch (error) {
-      if (pinnedPath) await unlink(pinnedPath).catch(() => {});
-      if (directory) await rmdir(directory).catch(() => {});
+      await cleanup(pinnedPath, directory);
       if (error instanceof FoundationError && error.code !== 'WHATSAPP_SEND_UNCERTAIN') throw error;
       throw new FoundationError('WHATSAPP_SEND_PIN_INVALID');
     }
@@ -446,7 +473,8 @@ export function createWhatsAppSendProvider(
   return {
     prepare: async (binding) => {
       const pinned = await pin(binding);
-      await pinned.cleanup();
+      if (!(await pinned.cleanup()))
+        throw new FoundationError('WHATSAPP_SEND_EXECUTABLE_CLEANUP_FAILED');
     },
     async send(binding, input, authorizeImmediatelyBeforeSpawn, attachment) {
       if (!whatsappSendInputSchema.safeParse(input).success)
