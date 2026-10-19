@@ -33,7 +33,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 import { Providers } from '@librechat/agents';
-import type { GenericTool } from '@librechat/agents';
+import type { GenericTool, LCToolRegistry } from '@librechat/agents';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import { createRepositoryInstructionLoader } from '../../code/instructions';
@@ -421,6 +421,174 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     }
     expect(resolveLeafExecutionTools(res, provider, agent.id, ['leaf_list_tasks'])).toEqual([]);
   });
+});
+
+describe('initializeAgent — LEAF discovery opt-in', () => {
+  test.each([
+    {
+      label: 'primary LEAF with explicit opt-in',
+      provider: 'leaf',
+      primary: true,
+      enabled: true,
+      capabilities: [AgentCapabilities.deferred_tools],
+      registered: true,
+      deferred: true,
+    },
+    {
+      label: 'non-LEAF request',
+      provider: 'local',
+      primary: true,
+      enabled: true,
+      capabilities: [AgentCapabilities.deferred_tools],
+      registered: false,
+      deferred: false,
+    },
+    {
+      label: 'secondary LEAF agent',
+      provider: 'leaf',
+      primary: false,
+      enabled: true,
+      capabilities: [AgentCapabilities.deferred_tools],
+      registered: false,
+      deferred: false,
+    },
+    {
+      label: 'config false',
+      provider: 'leaf',
+      primary: true,
+      enabled: false,
+      capabilities: [AgentCapabilities.deferred_tools],
+      registered: true,
+      deferred: false,
+    },
+    {
+      label: 'capability explicitly excluded',
+      provider: 'leaf',
+      primary: true,
+      enabled: true,
+      capabilities: [],
+      registered: true,
+      deferred: false,
+    },
+    {
+      label: 'config omitted',
+      provider: 'leaf',
+      primary: true,
+      enabled: undefined,
+      capabilities: [AgentCapabilities.deferred_tools],
+      registered: true,
+      deferred: false,
+    },
+    {
+      label: 'opt-in with default capabilities',
+      provider: 'leaf',
+      primary: true,
+      enabled: true,
+      capabilities: undefined,
+      registered: true,
+      deferred: true,
+    },
+  ])(
+    '$label preserves registration and discovery boundaries',
+    async ({ provider, primary, enabled, capabilities, registered, deferred }) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      req.user = {
+        ...req.user,
+        id: '507f1f77bcf86cd799439011',
+        provider,
+      } as ServerRequest['user'];
+      req.config = {
+        endpoints: {
+          agents: {
+            ...(enabled === undefined ? {} : { leafToolDiscovery: enabled }),
+            ...(capabilities === undefined ? {} : { capabilities }),
+          },
+        },
+      } as ServerRequest['config'];
+      const workPort = jest.fn().mockResolvedValue({ rows: [] });
+      const whatsappPort = jest.fn().mockResolvedValue([]);
+      res.locals = {
+        leafWorkToolPort: workPort,
+        leafWhatsAppReadPort: whatsappPort,
+      };
+      const existingDefinition = {
+        name: 'ordinary_tool',
+        description: 'An already loaded provider tool',
+        parameters: { type: 'object', properties: {} },
+      };
+      const existingRegistry: LCToolRegistry = new Map([
+        [existingDefinition.name, existingDefinition],
+      ]);
+      loadTools.mockResolvedValue({
+        tools: [],
+        toolRegistry: existingRegistry,
+        toolDefinitions: [existingDefinition],
+        toolContextMap: {},
+        dynamicToolContextMap: {},
+        hasDeferredTools: false,
+      });
+
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent: primary,
+          conversationId: 'discovery-regression-conversation',
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+        },
+        db,
+      );
+
+      const names = [
+        'leaf_query_local_work_sql',
+        'leaf_save_note',
+        'leaf_search_notes',
+        'leaf_personal_whatsapp_accounts',
+        'leaf_personal_whatsapp_chats',
+        'leaf_personal_whatsapp_messages',
+        'leaf_personal_whatsapp_all_chat_window',
+      ];
+      const installed: readonly GenericTool[] = result.tools;
+      expect(result.toolRegistry).toBe(existingRegistry);
+      expect(result.toolRegistry?.get(existingDefinition.name)).toEqual(existingDefinition);
+      expect(result.hasDeferredTools).toBe(deferred);
+      expect(installed.filter((entry) => names.includes(entry.name))).toHaveLength(
+        registered && !deferred ? names.length : 0,
+      );
+      expect(installed.filter((entry) => entry.name === 'tool_search')).toHaveLength(
+        deferred ? 1 : 0,
+      );
+      expect(result.toolDefinitions?.filter((entry) => names.includes(entry.name))).toHaveLength(
+        deferred ? names.length : 0,
+      );
+      for (const name of names) {
+        if (deferred) {
+          expect(result.toolRegistry?.get(name)).toMatchObject({ name, defer_loading: true });
+          expect(result.toolDefinitions?.filter((entry) => entry.name === name)).toHaveLength(1);
+        } else {
+          expect(result.toolRegistry?.has(name)).toBe(false);
+        }
+      }
+      const executors = resolveLeafExecutionTools(res, provider, agent.id, names);
+      expect(executors).toHaveLength(registered ? names.length : 0);
+      expect(workPort).not.toHaveBeenCalled();
+      expect(whatsappPort).not.toHaveBeenCalled();
+      if (deferred) {
+        const search = installed.find((entry) => entry.name === 'tool_search')!;
+        expect(
+          JSON.stringify(await search.invoke({ query: 'read SQLite tasks work orders SQL' })),
+        ).toContain('leaf_query_local_work_sql');
+        expect(workPort).not.toHaveBeenCalled();
+        const sql = executors.find((entry) => entry.name === 'leaf_query_local_work_sql')!;
+        const input = { groupId: '764', sources: ['tasks'], sql: 'SELECT id FROM tasks' };
+        await sql.invoke(input);
+        expect(workPort).toHaveBeenCalledWith(input);
+      }
+    },
+  );
 });
 
 describe('initializeAgent — Notebook execution binding', () => {
@@ -1568,7 +1736,7 @@ describe('initializeAgent — custom provider token lookup', () => {
     // Pipeline check: verifies endpointTokenConfig.context flows through the full
     // optionalChainWithEmptyCheck → Math.max formula. The toHaveBeenCalledWith
     // assertion above catches the actual provider-resolution regression.
-    expect(result.maxContextTokens).toBe(Math.round((65536 - 4096) * 0.95));
+    expect(result.maxContextTokens).toBe(65536 - 4096);
   });
 });
 
@@ -2701,7 +2869,7 @@ describe('initializeAgent — maxContextTokens', () => {
       );
 
       expect(mockGetModelMaxTokens).toHaveBeenCalledWith(model, EModelEndpoint.bedrock, undefined);
-      expect(result.maxContextTokens).toBe(Math.round((950000 - 4096) * 0.95));
+      expect(result.maxContextTokens).toBe(950000 - 4096);
       expect(result.maxContextTokens).toBeGreaterThan(38079);
     },
   );
@@ -2755,7 +2923,7 @@ describe('initializeAgent — maxContextTokens', () => {
       db,
     );
 
-    const expected = Math.round((modelDefault - maxOutputTokens) * 0.95);
+    const expected = modelDefault - maxOutputTokens;
     expect(result.maxContextTokens).toBe(expected);
   });
 
@@ -2784,7 +2952,7 @@ describe('initializeAgent — maxContextTokens', () => {
     );
 
     expect(result.maxContextTokens).not.toBe(0);
-    const expected = Math.round((DEFAULT_MAX_CONTEXT_TOKENS - maxOutputTokens) * 0.95);
+    const expected = DEFAULT_MAX_CONTEXT_TOKENS - maxOutputTokens;
     expect(result.maxContextTokens).toBe(expected);
   });
 
@@ -2840,7 +3008,7 @@ describe('initializeAgent — maxContextTokens', () => {
       db,
     );
 
-    // Should NOT be overridden to Math.round((128000 - 4096) * 0.95) = 117,709
+    // An explicit deployment limit remains authoritative.
     expect(result.maxContextTokens).toBe(userValue);
   });
 

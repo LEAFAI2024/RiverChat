@@ -2052,6 +2052,8 @@ export const agentsEndpointSchema = baseEndpointSchema
             .default(AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT),
         })
         .optional(),
+      /** Load authorized LEAF tool schemas on demand through tool_search. */
+      leafToolDiscovery: z.boolean().optional().default(false),
       skills: z
         .object({
           maxCatalogSkills: z.number().int().min(1).max(100).optional(),

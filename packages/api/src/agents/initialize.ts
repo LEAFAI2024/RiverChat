@@ -147,16 +147,11 @@ import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
 import { remoteWriteNames } from '../leaf/mcp/tools';
 import { applyTurnDelivery } from './files/delivery';
+import { discoverLeafTools } from './leafDiscovery';
 import { generateArtifactsPrompt } from '~/prompts';
+import { initializeContextLimit } from './budget';
 import { getProviderConfig } from '~/endpoints';
 import { primeResources } from './resources';
-
-/**
- * Fraction of context budget reserved as headroom when no explicit maxContextTokens is set.
- * Reduced from 0.10 to 0.05 alongside the introduction of summarization, which actively
- * manages overflow. `createRun` can further override this via `SummarizationConfig.reserveRatio`.
- */
-const DEFAULT_RESERVE_RATIO = 0.05;
 
 /**
  * Bytes these files spend against the endpoint's total-size allowance, counting a file
@@ -2258,14 +2253,14 @@ export async function initializeAgent(
   }
 
   const {
-    toolRegistry,
+    toolRegistry: loadedToolRegistry,
     toolContextMap,
     dynamicToolContextMap,
     userMCPAuthMap,
     toolDefinitions: loadedToolDefinitions,
     mcpAvailableTools,
     requestScopedConnections,
-    hasDeferredTools,
+    hasDeferredTools: loadedHasDeferredTools,
     mcpToolAliases,
     actionsEnabled,
     oauthActionToolNames,
@@ -2290,7 +2285,9 @@ export async function initializeAgent(
     codeExecutionContext: undefined,
     repositoryInstructionSource: undefined,
   };
-  const structuredTools = loadedStructuredTools ?? [];
+  let toolRegistry = loadedToolRegistry;
+  let hasDeferredTools = loadedHasDeferredTools;
+  let structuredTools = loadedStructuredTools ?? [];
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2519,6 +2516,25 @@ export async function initializeAgent(
     }
     if (skillAuthoringAvailable) {
       recordCapabilityToolNames(AgentCapabilities.skills, fileAuthoringResult.toolNames);
+    }
+  }
+
+  if (
+    isLeafRequest &&
+    isInitialAgent &&
+    appConfig?.endpoints?.agents?.leafToolDiscovery === true &&
+    appConfig.endpoints.agents.capabilities?.includes(AgentCapabilities.deferred_tools) !== false
+  ) {
+    const discovery = discoverLeafTools(structuredTools, toolRegistry, toolDefinitions);
+    toolRegistry = discovery.registry;
+    toolDefinitions = discovery.definitions;
+    structuredTools = discovery.tools;
+    hasDeferredTools ||= discovery.deferred;
+    if (discovery.deferred) {
+      appendAdditionalInstructions(
+        agent,
+        'For LEAF tasks, work orders, facilities, SOPs, Notebook or WhatsApp operations, use tool_search with English search terms to find the authorized tool, then call it. Ordinary conversation needs no tools. Search results only discover tools; they do not execute an action or grant permission.',
+      );
     }
   }
 
@@ -2932,10 +2948,7 @@ export async function initializeAgent(
     provisionState,
     provisionWarnings:
       provisionWarnings != null && provisionWarnings.length > 0 ? provisionWarnings : undefined,
-    maxContextTokens:
-      maxContextTokens != null && maxContextTokens > 0
-        ? maxContextTokens
-        : Math.max(1024, Math.round(baseContextTokens * (1 - DEFAULT_RESERVE_RATIO))),
+    maxContextTokens: initializeContextLimit(baseContextTokens, maxContextTokens),
     primedCodeFiles,
     endpointTokenConfig: options.endpointTokenConfig,
     instructionsPromptFacts,

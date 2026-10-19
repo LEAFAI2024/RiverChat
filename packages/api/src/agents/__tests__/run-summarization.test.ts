@@ -552,21 +552,19 @@ describe('model-level callbacks', () => {
 // Suite 1: reserveRatio
 // ---------------------------------------------------------------------------
 describe('reserveRatio', () => {
-  it('applies ratio from config using baseContextTokens, capped at maxContextTokens', async () => {
+  it('leaves configured reserve headroom to the SDK exactly once', async () => {
     const agents = await callAndCapture({
       agents: [makeAgent({ baseContextTokens: 200_000, maxContextTokens: 200_000 })],
       summarizationConfig: { reserveRatio: 0.03, provider: 'anthropic', model: 'claude' },
     });
-    // Math.round(200000 * 0.97) = 194000, min(200000, 194000) = 194000
-    expect(agents[0].maxContextTokens).toBe(194_000);
+    expect(agents[0].maxContextTokens).toBe(200_000);
   });
 
-  it('never exceeds user-configured maxContextTokens even when ratio computes higher', async () => {
+  it('preserves a smaller user-configured maxContextTokens', async () => {
     const agents = await callAndCapture({
       agents: [makeAgent({ baseContextTokens: 200_000, maxContextTokens: 50_000 })],
       summarizationConfig: { reserveRatio: 0.03, provider: 'anthropic', model: 'claude' },
     });
-    // Math.round(200000 * 0.97) = 194000, but min(50000, 194000) = 50000
     expect(agents[0].maxContextTokens).toBe(50_000);
   });
 
@@ -602,13 +600,12 @@ describe('reserveRatio', () => {
     expect(agents[0].maxContextTokens).toBe(100_000);
   });
 
-  it('clamps to 1024 minimum but still capped at maxContextTokens', async () => {
+  it('never manufactures model capacity while applying the window cap', async () => {
     const agents = await callAndCapture({
       agents: [makeAgent({ baseContextTokens: 500, maxContextTokens: 2000 })],
       summarizationConfig: { reserveRatio: 0.99, provider: 'anthropic', model: 'claude' },
     });
-    // Math.round(500 * 0.01) = 5 → clamped to 1024, min(2000, 1024) = 1024
-    expect(agents[0].maxContextTokens).toBe(1024);
+    expect(agents[0].maxContextTokens).toBe(500);
   });
 });
 
