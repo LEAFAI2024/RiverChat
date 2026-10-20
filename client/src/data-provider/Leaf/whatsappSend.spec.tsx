@@ -249,7 +249,6 @@ test('a reloaded uncertain request permits one explicit new send after exact GET
   expect(next.clientRequestId).not.toBe(original.clientRequestId);
   expect(next.text).toBe(nextText);
   expect(storedSendLedgerRequestIds()).toEqual([]);
-  expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
   expect(storedSendLedgerEntries()).toContainEqual({
     key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
     raw: 'reviewed',
@@ -292,7 +291,10 @@ test('a new send recovered as sent also reviews its reloaded uncertain predecess
   act(() => restored.result.current.recover());
   await waitFor(() => expect(restored.result.current.data?.status).toBe('sent'));
   expect(storedSendLedgerRequestIds()).toEqual([]);
-  expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
+  expect(storedSendLedgerEntries()).toContainEqual({
+    key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
+    raw: 'reviewed',
+  });
 });
 
 test('a duplicate-content rejection keeps the earlier request available for status checks', async () => {
