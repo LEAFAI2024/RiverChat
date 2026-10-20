@@ -186,10 +186,10 @@ are validated before the writer fence relies on Docker. The version-4 backup
 manifest retains that executable pin so restore verification cannot fall back to
 PATH-based lookup.
 
-The reviewed Codex CUA runtime `a9ba6825a525118c` is distinguished from an app
+The reviewed Codex CUA runtimes `a9ba6825a525118c` and `78fb63cda1a9e2b2` are distinguished from an app
 writer only when the full Windows argv, inline bootstrap SHA256, kernel/worker
 source SHA256, exact executable path and node_repl -> cua-repl supervisor chain
-match the explicit source pins in the helper. The repository argument is then
+match one complete version-bound source-pin tuple in the helper; mixing hashes across versions is rejected. The repository argument is then
 only `--working-dir` / trusted-worker cwd, not an application entrypoint. Extra
 arguments, changed code or unknown repo processes remain blocking; no basename
 or parent-PID-only exemption exists. This classification does not claim CUA lacks

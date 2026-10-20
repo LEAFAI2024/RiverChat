@@ -336,23 +336,33 @@ function Convert-NativeProcessArguments {param([string]$CommandLine)
   }
   [NativeBackupArgv]::Parse($CommandLine)
 }
-function Test-NativeCuaBootstrap {param([string[]]$Arguments,[string]$EntryHash,[string]$BootstrapHash)
-  if($BootstrapHash -cne '980f3f13e69297d356ae138401fa8a17fac7e47a2bdd49910d98ce97fc5f2540'){return $false}
+function Test-NativeCuaBootstrap {param([string[]]$Arguments,[string]$EntryHash,[string]$BootstrapHash,[string]$RuntimeId='a9ba6825a525118c')
+  $profile=switch -CaseSensitive ($RuntimeId){
+    'a9ba6825a525118c' {@{bootstrap='980f3f13e69297d356ae138401fa8a17fac7e47a2bdd49910d98ce97fc5f2540';kernel='e8c0a6195aaaa2de21ad80cf1e22bcba5b1ee4721f1f143fce76c5e24d3458ec';worker='a518a0d1cdeced0022737998e221dfc29b5c948d0be01e516ed4baa83534777c'}}
+    '78fb63cda1a9e2b2' {@{bootstrap='22234fbe18102af6d12f07e4a040b1213e7c0f3225f356d05453e94c0cc4cff6';kernel='d8cc1d07dab419b63afab8c694c43c2e73b4f0393bc50f3ec0bb85d049397e3a';worker='79e4b531950976c1924a43be245cdc38066a611876b3a27f2d5ff097fb76a2d8'}}
+    default {return $false}
+  }
+  if($BootstrapHash -cne $profile.bootstrap){return $false}
   if($Arguments.Count -eq 9){
     return ($Arguments[1] -ceq '--eval' -and $Arguments[3] -ceq '--experimental-vm-modules' -and
       [IO.Path]::GetFileName($Arguments[4]) -ceq 'kernel.js' -and $Arguments[5] -ceq '--session-id' -and
       $Arguments[6] -cmatch '^[a-f0-9]{32}$' -and $Arguments[7] -ceq '--working-dir' -and
-      $Arguments[8] -ieq $repoRoot -and $EntryHash -ceq 'e8c0a6195aaaa2de21ad80cf1e22bcba5b1ee4721f1f143fce76c5e24d3458ec')
+      $Arguments[8] -ieq $repoRoot -and $EntryHash -ceq $profile.kernel)
   }
   if($Arguments.Count -eq 5){
     return ($Arguments[1] -ceq '--eval' -and [IO.Path]::GetFileName($Arguments[3]) -ceq 'trusted-worker.js' -and
-      $Arguments[4] -ieq $repoRoot -and $EntryHash -ceq 'a518a0d1cdeced0022737998e221dfc29b5c948d0be01e516ed4baa83534777c')
+      $Arguments[4] -ieq $repoRoot -and $EntryHash -ceq $profile.worker)
   }
   return $false
 }
 function Test-NativeCuaWorkspaceProcess {param($Process,$Processes)
   foreach($field in @('ExecutablePath','ParentProcessId','CommandLine')){if(-not $Process.PSObject.Properties[$field]){return $false}}
-  $runtime=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'OpenAI/Codex/runtimes/cua_node/a9ba6825a525118c/bin'
+  $runtime=$null;$runtimeId=$null
+  foreach($candidate in @('a9ba6825a525118c','78fb63cda1a9e2b2')){
+    $candidateRoot=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('OpenAI/Codex/runtimes/cua_node/'+$candidate+'/bin')
+    if($Process.ExecutablePath -ieq (Join-Path $candidateRoot 'node.exe')){$runtime=$candidateRoot;$runtimeId=$candidate;break}
+  }
+  if($null -eq $runtime){return $false}
   $node=Join-Path $runtime 'node.exe'
   if($Process.ExecutablePath -ine $node){return $false}
   $args=@(Convert-NativeProcessArguments $Process.CommandLine)
@@ -361,7 +371,7 @@ function Test-NativeCuaWorkspaceProcess {param($Process,$Processes)
   Assert-NoReparseParents $entry
   $entryHash=(Get-FileHash -LiteralPath $entry -Algorithm SHA256).Hash.ToLowerInvariant()
   $bootstrapHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($args[2]))).ToLowerInvariant()
-  if(-not (Test-NativeCuaBootstrap $args $entryHash $bootstrapHash)){return $false}
+  if(-not (Test-NativeCuaBootstrap $args $entryHash $bootstrapHash $runtimeId)){return $false}
   $parent=@($Processes|Where-Object ProcessId -EQ $Process.ParentProcessId)
   if($parent.Count -ne 1 -or $parent[0].Name -ine 'node_repl.exe' -or $parent[0].ExecutablePath -ine (Join-Path $runtime 'node_repl.exe')){return $false}
   $server=@($Processes|Where-Object ProcessId -EQ $parent[0].ParentProcessId)

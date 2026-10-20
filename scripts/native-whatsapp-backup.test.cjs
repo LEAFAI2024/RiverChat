@@ -484,6 +484,16 @@ test('reviewed CUA bootstrap requires exact workspace argv and source pins', () 
  if(-not (Test-NativeCuaBootstrap $a $kernelHash $bootstrap)){throw 'KERNEL_REJECTED'}
  $w=@('node.exe','--eval','reviewed inline bootstrap','C:\\offline\\trusted-worker.js',$repoRoot)
  if(-not (Test-NativeCuaBootstrap $w $workerHash $bootstrap)){throw 'WORKER_REJECTED'}
+ $newBootstrap='22234fbe18102af6d12f07e4a040b1213e7c0f3225f356d05453e94c0cc4cff6'
+ $newKernel='d8cc1d07dab419b63afab8c694c43c2e73b4f0393bc50f3ec0bb85d049397e3a'
+ $newWorker='79e4b531950976c1924a43be245cdc38066a611876b3a27f2d5ff097fb76a2d8'
+ $newRuntime='78fb63cda1a9e2b2'
+ if(-not (Test-NativeCuaBootstrap $a $newKernel $newBootstrap $newRuntime)){throw 'NEW_KERNEL_REJECTED'}
+ if(-not (Test-NativeCuaBootstrap $w $newWorker $newBootstrap $newRuntime)){throw 'NEW_WORKER_REJECTED'}
+ if((Test-NativeCuaBootstrap $a $kernelHash $newBootstrap $newRuntime) -or
+   (Test-NativeCuaBootstrap $a $newKernel $bootstrap $newRuntime) -or
+   (Test-NativeCuaBootstrap $w $workerHash $newBootstrap $newRuntime) -or
+   (Test-NativeCuaBootstrap $a $newKernel $newBootstrap 'unknown')){throw 'CROSS_VERSION_HASH_ACCEPTED'}
  if((Test-NativeCuaBootstrap $a ('0'*64) $bootstrap) -or (Test-NativeCuaBootstrap $a $kernelHash ('0'*64))){throw 'HASH_DRIFT_ACCEPTED'}
  foreach($index in @(1,3,4,5,6,7,8)){$b=$a.Clone();$b[$index]='unknown';if(Test-NativeCuaBootstrap $b $kernelHash $bootstrap){throw 'ARGV_DRIFT_ACCEPTED'}}
  if(Test-NativeCuaBootstrap ($a+@('--extra')) $kernelHash $bootstrap){throw 'EXTRA_ARG_ACCEPTED'}
