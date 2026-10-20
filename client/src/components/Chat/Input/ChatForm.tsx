@@ -30,6 +30,7 @@ import {
   getComposerDraftId,
   getPendingDraftId,
   clearAllDrafts,
+  getFilesDraft,
   getFilesDraftCached,
   isPastedTextFileMarked,
 } from '~/utils';
@@ -56,6 +57,7 @@ import {
   PendingToolApprovalButton,
   PendingToolApprovalPanel,
 } from '~/components/Chat/approval/Review';
+import { useNativeComposerScope } from '~/data-provider/Leaf/composer-provider';
 import NaturalVoiceButton, { NaturalVoiceWaveform } from '~/voice/Button';
 import { NaturalVoiceProvider, useNaturalVoice } from '~/voice/Provider';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
@@ -350,11 +352,19 @@ const ChatForm = memo(function ChatForm({
   /** Provenance, not the filename, decides which chips are pastes: a user can deliberately
    * upload a `pasted-text.txt`. Restored provenance comes from the files draft; marks made
    * this session are read live from the registry, so new pastes need no recompute. */
+  const filesDraftId =
+    answerMode.draftId ?? getComposerDraftId(index, conversationId, isSubmitting);
+  const filesDraftLease = useNativeComposerScope(filesDraftId, conversationId);
   const pastedTextFileIds = useMemo(() => {
-    const draftId = getComposerDraftId(index, conversationId, isSubmitting);
-    const draftIds = getFilesDraftCached(draftId).pastedTextIds ?? [];
+    // Pending scope has no persisted provenance to display yet, not an authorized empty draft.
+    if (filesDraftLease === null) return new Set<string>();
+    const draft =
+      filesDraftLease === undefined
+        ? getFilesDraftCached(filesDraftId)
+        : getFilesDraft(filesDraftId, filesDraftLease);
+    const draftIds = draft.pastedTextIds ?? [];
     return new Set<string>(draftIds);
-  }, [index, conversationId, isSubmitting]);
+  }, [filesDraftId, filesDraftLease]);
   const isPastedTextFile = useCallback(
     (file: ExtendedFile) =>
       pastedTextFileIds.has(file.file_id) ||
@@ -490,6 +500,28 @@ const ChatForm = memo(function ChatForm({
     answerModeActive: answerMode.composerAnswers,
     enterToSend,
   });
+
+  const composerEndpointCategory = useMemo(() => {
+    if (!endpoint) return 'unresolved';
+    if (isAssistantsEndpoint(endpoint)) return 'assistant';
+    if (isAgentsEndpoint(endpoint)) return 'agent';
+    return 'provider';
+  }, [endpoint]);
+  const composerDisabledReasons = useMemo(() => {
+    const reasons: string[] = [];
+    if (requiresKey) reasons.push('requires-key');
+    if (invalidAssistant) reasons.push('invalid-assistant');
+    if (isNotAppendable) reasons.push('not-appendable');
+    if (answerMode.composerLocked) reasons.push('answer-mode-locked');
+    if (isPreparingFromUrl) reasons.push('url-preparation');
+    return reasons.join(' ');
+  }, [
+    requiresKey,
+    invalidAssistant,
+    isNotAppendable,
+    answerMode.composerLocked,
+    isPreparingFromUrl,
+  ]);
 
   /** Attachments stand in for text only on the normal send path. Answer mode
    *  hands the composer text straight to the paused run, which answers with
@@ -980,6 +1012,8 @@ const ChatForm = memo(function ChatForm({
                       id={mainTextareaId}
                       tabIndex={0}
                       data-testid="text-input"
+                      data-leaf-composer-disabled-reasons={composerDisabledReasons || 'ready'}
+                      data-leaf-composer-endpoint-category={composerEndpointCategory}
                       rows={1}
                       onFocus={handleTextareaFocus}
                       onBlur={handleTextareaBlur}

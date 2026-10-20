@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { RecoilRoot } from 'recoil';
+import { webcrypto } from 'node:crypto';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
+import { serialize, deserialize } from 'node:v8';
+import { TextEncoder, TextDecoder } from 'node:util';
 import { HTML5Backend } from 'react-dnd-html5-backend';
-import { QueryKeys, EModelEndpoint } from 'librechat-data-provider';
-import { act, render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useNavigate, useLocation } from 'react-router-dom';
+import { QueryKeys, EModelEndpoint, dataService } from 'librechat-data-provider';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { filesFamily, isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
 import { Provider as JotaiProvider, createStore, getDefaultStore, useAtom } from 'jotai';
 import {
@@ -14,13 +17,24 @@ import {
   activeGenerationProtocolVersionByConvoId,
   showStopButtonByIndex,
 } from '@librechat/chat/react';
-import type { TConversation } from 'librechat-data-provider';
+import type { LeafRoom, TConversation } from 'librechat-data-provider';
+import type { CachedLeafContext } from '~/data-provider/Leaf/cache';
 import type { Transport } from '~/hooks/Chat/contract';
 import type { ChatFormValues } from '~/common';
+import {
+  nativeComposer,
+  composerTransport,
+  configureNativeComposer,
+  captureNativeComposerLease,
+} from '~/data-provider/Leaf/native-composer';
+import { getNewConversationDraftId, getPendingDraftId, getDraft, setDraft } from '~/utils/drafts';
 import { ChatTransportContext, defaultChatTransport } from '~/Providers/ChatTransportContext';
-import { getNewConversationDraftId, getDraft, setDraft } from '~/utils/drafts';
+import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
+import { LeafComposerProvider } from '~/data-provider/Leaf/composer-provider';
 import { ChatContext, ChatFormProvider } from '~/Providers';
 import { AuthContextProvider } from '~/hooks/AuthContext';
+import { leafCache } from '~/data-provider/Leaf/cache';
 import { startupConfigKey } from '~/data-provider';
 import ChatForm from '../ChatForm';
 import store from '~/store';
@@ -123,6 +137,18 @@ function mountComposer(
     routePending = false,
     speechSettingsInitialized = false,
     liveRun = false,
+    userProvideKey = false,
+    userKeyMissing = false,
+    leafContext,
+  }: {
+    pathname?: string;
+    query?: string;
+    routePending?: boolean;
+    speechSettingsInitialized?: boolean;
+    liveRun?: boolean;
+    userProvideKey?: boolean;
+    userKeyMissing?: boolean;
+    leafContext?: CachedLeafContext;
   } = {},
 ) {
   const queryClient = new QueryClient({
@@ -137,7 +163,9 @@ function mountComposer(
   queryClient.setQueryData([QueryKeys.fileConfig], {});
   queryClient.setQueryData([QueryKeys.tokenConfig], {});
   queryClient.setQueryData([QueryKeys.customConfigSpeech], {});
-  queryClient.setQueryData([QueryKeys.name, EModelEndpoint.openAI], { expiresAt: '' });
+  if (!userKeyMissing) {
+    queryClient.setQueryData([QueryKeys.name, EModelEndpoint.openAI], { expiresAt: '' });
+  }
   queryClient.setQueryData([QueryKeys.name, EModelEndpoint.agents], { expiresAt: '' });
   queryClient.setQueryData([QueryKeys.name, EModelEndpoint.assistants], { expiresAt: '' });
   queryClient.setQueryData([QueryKeys.messages, conversation.conversationId], []);
@@ -158,7 +186,7 @@ function mountComposer(
     tools: [],
   });
   queryClient.setQueryData([QueryKeys.endpoints], {
-    [EModelEndpoint.openAI]: { order: 0 },
+    [EModelEndpoint.openAI]: { order: 0, userProvide: userProvideKey },
     [EModelEndpoint.agents]: { order: 1 },
   });
   let navigate: ReturnType<typeof useNavigate>;
@@ -192,7 +220,17 @@ function mountComposer(
             <NavigationBridge />
             <AuthContextProvider authConfig={{ loginRedirect: '', test: true }}>
               <ChatTransportContext.Provider value={transport}>
-                <DndProvider backend={HTML5Backend}>{children}</DndProvider>
+                <DndProvider backend={HTML5Backend}>
+                  {leafContext ? (
+                    <ChatSettingsContext.Provider
+                      value={{ ...defaultChatSettings, saveDrafts: false }}
+                    >
+                      <LeafComposerProvider context={leafContext}>{children}</LeafComposerProvider>
+                    </ChatSettingsContext.Provider>
+                  ) : (
+                    children
+                  )}
+                </DndProvider>
               </ChatTransportContext.Provider>
             </AuthContextProvider>
           </MemoryRouter>
@@ -210,11 +248,154 @@ function mountComposer(
       wrapper,
     },
   );
-  return { ...view, navigate: (to: string) => navigate(to), getLocation: () => location };
+  return {
+    ...view,
+    queryClient,
+    jotaiStore,
+    navigate: (to: string) => navigate(to),
+    getLocation: () => location,
+  };
 }
 
 afterEach(() => {
   resetSubmitting(getDefaultStore());
+});
+
+describe('ChatForm native draft provenance', () => {
+  beforeEach(async () => {
+    Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
+    Object.defineProperty(globalThis, 'TextEncoder', { value: TextEncoder, configurable: true });
+    Object.defineProperty(globalThis, 'TextDecoder', { value: TextDecoder, configurable: true });
+    Object.defineProperty(globalThis, 'structuredClone', {
+      value: (value: unknown) => deserialize(serialize(value)),
+      configurable: true,
+    });
+    localStorage.clear();
+    beginLeafSession('chat-form-scope');
+    await leafCache.unlock('chat-form-scope', Buffer.alloc(32, 17).toString('base64'));
+  });
+
+  afterEach(() => {
+    act(() => lockActiveLeafSession());
+    configureNativeComposer('native');
+    jest.restoreAllMocks();
+  });
+
+  it.each([true, false])(
+    'waits for the saved conversation binding before reading persisted provenance (admitted=%s)',
+    async (admitted) => {
+      const id = crypto.randomUUID();
+      const room: LeafRoom = {
+        type: 'single',
+        groupIds: ['1'],
+        state: 'READY',
+        updatedAt: new Date().toISOString(),
+      };
+      const context: CachedLeafContext = {
+        accountId: 'chat-form-scope',
+        room,
+        cacheMaxAgeMs: 72 * 3600000,
+        servedAt: new Date().toISOString(),
+        sessionExpiresAt: new Date(Date.now() + 86400000).toISOString(),
+        groups: [
+          {
+            groupId: '1',
+            name: 'Test group',
+            roles: [],
+            state: 'FRESH',
+            lastError: null,
+            snapshot: {
+              version: 'test',
+              payload: '{}',
+              payloadHash: 'test',
+              capturedAt: new Date().toISOString(),
+            },
+          },
+        ],
+      };
+      jest.spyOn(composerTransport, 'list').mockResolvedValue([
+        {
+          room: { type: 'single', groupIds: ['1'] },
+          slot: { kind: 'conversation', id },
+          revision: 1,
+          state: {
+            text: '',
+            files: { fileIds: ['saved-file'], pendingPastes: {} },
+          },
+        },
+      ]);
+      jest.spyOn(composerTransport, 'save').mockImplementation(async (input) => ({
+        operationId: input.operationId,
+        records: [
+          {
+            room: input.room,
+            slot: input.slot,
+            state: input.state,
+            revision: input.expectedRevision + 1,
+          },
+        ],
+      }));
+      let resolveBinding!: (value: LeafRoom | null) => void;
+      const binding = jest.spyOn(dataService, 'getLeafConversationRoom').mockReturnValue(
+        new Promise<LeafRoom | null>((resolve) => {
+          resolveBinding = resolve;
+        }),
+      );
+      const read = jest.spyOn(nativeComposer, 'read');
+      const initialize = jest.spyOn(nativeComposer, 'initialize');
+      const savedReads = () =>
+        read.mock.calls.filter(
+          ([lease]) => lease.target.slot.kind === 'conversation' && lease.target.slot.id === id,
+        );
+      const view = mountComposer(initialConversation, {
+        query: '',
+        leafContext: context,
+        liveRun: true,
+      });
+      try {
+        await act(async () => {
+          await initialize.mock.results[0].value;
+        });
+        await waitFor(() => expect(captureNativeComposerLease(getPendingDraftId(0))).toBeDefined());
+        await act(async () => {
+          view.jotaiStore.set(isSubmittingFamily(0), false);
+          view.rerender(<Harness conversation={{ ...initialConversation, conversationId: id }} />);
+        });
+        await waitFor(() => expect(binding).toHaveBeenCalledTimes(1));
+        expect(() => captureNativeComposerLease(id)).toThrow('LEAF_COMPOSER_SCOPE_MISSING');
+        expect(savedReads()).toHaveLength(0);
+        expect(screen.getByTestId('text-input')).toBeInTheDocument();
+
+        await act(async () => resolveBinding(admitted ? room : null));
+        if (admitted) {
+          await waitFor(() => expect(savedReads().length).toBeGreaterThan(0));
+          const provenance = read.mock.results.some(
+            (result, index) =>
+              read.mock.calls[index][0].target.slot.kind === 'conversation' &&
+              result.type === 'return' &&
+              result.value.files.fileIds.includes('saved-file'),
+          );
+          expect(provenance).toBe(true);
+        } else {
+          await waitFor(() =>
+            expect(
+              view.queryClient.getQueryData([
+                QueryKeys.leafConversationRoom,
+                context.accountId,
+                id,
+              ]),
+            ).toBeNull(),
+          );
+          expect(savedReads()).toHaveLength(0);
+          expect(() => captureNativeComposerLease(id)).toThrow('LEAF_COMPOSER_SCOPE_MISSING');
+        }
+        expect(binding).toHaveBeenCalledTimes(1);
+      } finally {
+        view.unmount();
+        view.queryClient.clear();
+      }
+    },
+  );
 });
 
 describe('ChatForm URL submission', () => {
@@ -226,6 +407,52 @@ describe('ChatForm URL submission', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('exposes only bounded composer diagnostics for an available provider endpoint', () => {
+    mountComposer(initialConversation, { query: '' });
+
+    const textarea = screen.getByTestId('text-input');
+    expect(textarea).toBeEnabled();
+    expect(textarea).toHaveAttribute('data-leaf-composer-disabled-reasons', 'ready');
+    expect(textarea).toHaveAttribute('data-leaf-composer-endpoint-category', 'provider');
+  });
+
+  it('identifies the user-key gate without exposing the key or model name', () => {
+    const userKeyQuery = jest
+      .spyOn(dataService, 'userKeyQuery')
+      .mockRejectedValue(
+        Object.assign(new Error('User key not found'), { response: { status: 404 } }),
+      );
+    mountComposer(initialConversation, {
+      query: '',
+      userProvideKey: true,
+      userKeyMissing: true,
+    });
+
+    const textarea = screen.getByTestId('text-input');
+    expect(textarea).toBeDisabled();
+    expect(textarea).toHaveAttribute('data-leaf-composer-disabled-reasons', 'requires-key');
+    expect(textarea).toHaveAttribute('data-leaf-composer-endpoint-category', 'provider');
+    expect(textarea.outerHTML).not.toContain('gpt-4o');
+    return waitFor(() => expect(userKeyQuery).toHaveBeenCalledWith(EModelEndpoint.openAI));
+  });
+
+  it('identifies the assistant-selection gate without exposing the assistant ID', () => {
+    mountComposer(
+      {
+        ...initialConversation,
+        endpoint: EModelEndpoint.assistants,
+        assistant_id: undefined,
+      },
+      { query: '' },
+    );
+
+    const textarea = screen.getByTestId('text-input');
+    expect(textarea).toBeDisabled();
+    expect(textarea).toHaveAttribute('data-leaf-composer-disabled-reasons', 'invalid-assistant');
+    expect(textarea).toHaveAttribute('data-leaf-composer-endpoint-category', 'assistant');
+    expect(textarea.outerHTML).not.toContain('asst_');
   });
 
   it('processes a queued prompt URL after ordinary conversation navigation without remounting', async () => {
