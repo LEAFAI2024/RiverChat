@@ -653,21 +653,6 @@ const initializeClientWithProvider = async ({
       getProjectFiles: db.getProjectFiles,
     },
   );
-  // The decision read depends on the already-started conversation lookup, not on
-  // the other initialization results. Start it now so its optional DB round trip
-  // overlaps the memory, skill, role, and agent-config work below.
-  const admittedCodeEnvironmentDecisionPromise = requestConversationPromise.then(
-    (requestConversation) =>
-      resolveAdmittedCodeEnvironmentDecision({
-        appConfig,
-        conversation: requestConversation,
-        conversationId,
-        requestedMode: runtimeRequestBody?.codeEnvironmentMode,
-        requestedSelections: runtimeRequestBody?.codeWorkspaces,
-        readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
-      }),
-  );
-
   const [
     memoryAvailable,
     accessibleSkillIds,
