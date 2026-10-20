@@ -1,10 +1,11 @@
 import type {
-  ScheduleRunStatus,
   ScheduleDisabledReason,
+  ScheduleRunStatus,
+  ScheduledMCPEnrollment,
+  ScheduleMCPOutcome,
+  ScheduleTarget,
   TScheduleCadence,
 } from 'librechat-data-provider';
-import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
-import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
 export interface ISchedule {
@@ -17,7 +18,8 @@ export interface ISchedule {
   agent_id: string;
   cadence: TScheduleCadence;
   timezone: string;
-  target: 'new';
+  target: ScheduleTarget;
+  chatConversationId?: string;
   /** Chat project every run's conversation is filed under. Re-validated at each
    *  fire; a pinned operator project (interface.schedules.projectId) overrides it. */
   chatProjectId?: string;

@@ -44,6 +44,7 @@ export type MinimalConversation = Pick<
   s.TConversation,
   | 'conversationId'
   | 'endpoint'
+  | 'agent_id'
   | 'title'
   | 'createdAt'
   | 'updatedAt'
@@ -296,11 +297,7 @@ export interface MCPServerStatus {
   configurationState?: 'configured' | 'needs_configuration';
   connectionState: 'disconnected' | 'connecting' | 'connected' | 'error';
   authorizationState?:
-    | 'not_required'
-    | 'authorizing'
-    | 'authorized'
-    | 'needs_authorization'
-    | 'error';
+    'not_required' | 'authorizing' | 'authorized' | 'needs_authorization' | 'error';
   /** Shared credential/catalog generation observed by the status endpoint. */
   authorizationGeneration?: string;
 }

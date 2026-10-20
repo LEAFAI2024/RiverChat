@@ -215,6 +215,12 @@ export interface ScheduleEngineDeps {
    * outcome is the same: the conversation would be filed nowhere.
    */
   projectAccess: (projectId: string, user: ScheduleUserContext) => Promise<'ok' | 'missing'>;
+  /** Owner-scoped destination lookup for schedules continuing an existing Agent chat. */
+  getScheduledConversation: (
+    conversationId: string,
+    agentId: string,
+    user: ScheduleUserContext,
+  ) => Promise<{ parentMessageId: string; chatProjectId?: string } | null>;
   /** Whether the owning user's current role still grants SCHEDULES access. */
   hasScheduleAccess: (user: ScheduleUserContext) => Promise<boolean>;
   /** Re-resolves stored file_ids to attachment payloads; missing files are simply absent. */
@@ -343,6 +349,7 @@ export interface FireResult {
     | 'permission_revoked'
     | 'project_deleted'
     | 'project_required'
+    | 'conversation_unavailable'
     | 'rate_limited'
     | 'disabled';
   error?: string;

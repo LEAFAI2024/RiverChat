@@ -53,6 +53,46 @@ jest.mock('~/data-provider', () => ({
     ],
   }),
   useSchedulesQuery: () => ({ data: { schedules: [], limits: mockLimits } }),
+  useConversationsInfiniteQuery: () => ({
+    data: {
+      pages: [
+        {
+          conversations: [
+            {
+              conversationId: 'chat-1',
+              agent_id: 'agent-1',
+              endpoint: 'agents',
+              title: 'Tasks / Work Orders',
+              isArchived: false,
+              chatProjectId: 'proj-1',
+              lastResponseMessageId: 'assistant-message-1',
+            },
+          ],
+          nextCursor: null,
+        },
+      ],
+    },
+    isLoading: false,
+    isError: false,
+    refetch: jest.fn(),
+    hasNextPage: false,
+    fetchNextPage: jest.fn(),
+    isFetchingNextPage: false,
+  }),
+  useGetConvoIdQuery: (id: string) => ({
+    data:
+      id === 'chat-1'
+        ? {
+            conversationId: 'chat-1',
+            agent_id: 'agent-1',
+            endpoint: 'agents',
+            title: 'Tasks / Work Orders',
+            isArchived: false,
+            chatProjectId: 'proj-1',
+            lastResponseMessageId: 'assistant-message-1',
+          }
+        : undefined,
+  }),
   useProjectsInfiniteQuery: () => ({
     data: {
       pages: [
@@ -162,6 +202,30 @@ describe('ScheduleDialog', () => {
     await user.click(within(dialog).getByRole('combobox', { name: 'com_ui_agent' }));
 
     expect(within(dialog).getByPlaceholderText('com_agents_search_name')).toBeInTheDocument();
+  });
+
+  it('creates a recurring schedule that continues the selected project chat', async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    const dialog = screen.getByRole('dialog');
+
+    await fillRequiredFields(user);
+    await user.click(within(dialog).getByRole('combobox', { name: 'com_ui_project' }));
+    await user.click(await within(dialog).findByRole('option', { name: /Weekly Ops/ }));
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'com_ui_schedule_target_existing' }),
+    );
+    await user.click(within(dialog).getByRole('combobox', { name: 'com_ui_schedule_chat' }));
+    await user.click(await within(dialog).findByRole('option', { name: 'Tasks / Work Orders' }));
+    await user.click(within(dialog).getByRole('button', { name: 'com_ui_create' }));
+
+    expect(mockMutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        target: 'existing',
+        chatConversationId: 'chat-1',
+        chatProjectId: 'proj-1',
+      }),
+    );
   });
 
   it('closes before opening the agent that owns an admission failure', async () => {

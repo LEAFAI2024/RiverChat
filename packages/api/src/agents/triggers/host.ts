@@ -148,9 +148,7 @@ export interface AgentTriggerContinueResult {
 }
 
 export type AgentTriggerExecutionResult =
-  | AgentTriggerContinueResult
-  | AgentTriggerFireResult
-  | AgentTriggerSteerResult;
+  AgentTriggerContinueResult | AgentTriggerFireResult | AgentTriggerSteerResult;
 
 export interface AgentTriggerExecutionHostDeps {
   /** Trusted root URL for this LibreChat server. */
@@ -747,6 +745,20 @@ async function startRun(
               }),
             },
           }),
+          ...(envelope.mode === 'continue' &&
+            envelope.event.source.type === 'schedule' && {
+              agentTrigger: {
+                version: envelope.version,
+                deliveryId: envelope.deliveryId,
+                event: {
+                  id: envelope.event.id,
+                  type: envelope.event.type,
+                  occurredAt: envelope.event.occurredAt,
+                  source: envelope.event.source,
+                },
+                ...(envelope.metadata !== undefined && { metadata: envelope.metadata }),
+              },
+            }),
           ...(run?.conversationId != null && {
             newConversationId: run.conversationId,
           }),

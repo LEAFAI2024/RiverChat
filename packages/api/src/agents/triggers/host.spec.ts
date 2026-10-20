@@ -589,6 +589,55 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
     });
   });
 
+  it('forwards trusted schedule identity when a scheduled turn continues an existing chat', async () => {
+    const envelope = createAgentTriggerEnvelope({
+      mode: 'continue',
+      requestId: 'schedule-request',
+      deliveryId: 'sched:sched-1:2026-10-21T01:00:00Z',
+      receivedAt: 100,
+      principal: { id: 'user-1', role: 'USER', tenantId: 'tenant-1' },
+      target: {
+        agentId: 'agent-1',
+        conversationId: 'conversation-1',
+        parentMessageId: 'assistant-leaf-1',
+      },
+      event: {
+        id: 'sched:sched-1:2026-10-21T01:00:00Z',
+        type: 'schedule.occurrence',
+        occurredAt: 1_792_553_600_000,
+        source: { id: 'sched-1', type: 'schedule' },
+      },
+      input: 'Good morning',
+      metadata: { manual: false, configRevision: 4 },
+    });
+    const fetcher = fetchMock(async () =>
+      response({
+        streamId: 'conversation-1',
+        conversationId: 'conversation-1',
+        generationCreatedAt: 50,
+        status: 'started',
+      }),
+    );
+    const host = createAgentTriggerExecutionHost(deps(fetcher));
+
+    await host.dispatch(envelope);
+
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
+      text: 'Good morning',
+      conversationId: 'conversation-1',
+      parentMessageId: 'assistant-leaf-1',
+      agentTrigger: {
+        version: 1,
+        deliveryId: envelope.deliveryId,
+        event: {
+          type: 'schedule.occurrence',
+          source: { id: 'sched-1', type: 'schedule' },
+        },
+        metadata: { manual: false, configRevision: 4 },
+      },
+    });
+  });
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'forwards prepared coding mode %s without trusting the event payload',
     async (mode) => {

@@ -18,7 +18,7 @@ export type ScheduleFrequency = (typeof scheduleFrequencies)[number];
  *  list: an every-minute-of-the-hour cadence spelled out runs past two hundred chars. */
 export const SCHEDULE_CRON_MAX_LENGTH = 256;
 
-export const scheduleTargets = ['new'] as const;
+export const scheduleTargets = ['new', 'existing'] as const;
 export type ScheduleTarget = (typeof scheduleTargets)[number];
 
 export type ScheduleDisabledReason =
@@ -31,7 +31,8 @@ export type ScheduleDisabledReason =
   | 'permission_revoked'
   | 'insufficient_balance'
   | 'project_deleted'
-  | 'project_required';
+  | 'project_required'
+  | 'conversation_unavailable';
 
 export type ScheduleRunStatus =
   | 'started'
@@ -91,6 +92,8 @@ export const createSchedulePayloadSchema = z.object({
   cadence: scheduleCadenceSchema,
   timezone: z.string().min(1),
   target: z.enum(scheduleTargets).default('new'),
+  /** Existing owner-owned Agent chat receiving each scheduled continuation. */
+  chatConversationId: z.string().trim().min(1).optional(),
   file_ids: z
     .array(z.string())
     .max(10)
@@ -149,6 +152,7 @@ export type TSchedule = {
   cadence: TScheduleCadence;
   timezone: string;
   target: ScheduleTarget;
+  chatConversationId?: string;
   file_ids?: string[];
   chatProjectId?: string | null;
   enabled: boolean;
@@ -291,12 +295,7 @@ export function mergeScheduleMCPReceipts(
 }
 export interface ScheduleMCPReceiptProjection {
   status:
-    | 'success'
-    | 'error'
-    | 'requires_action'
-    | 'interrupted'
-    | 'skipped_balance'
-    | 'skipped_overlap';
+    'success' | 'error' | 'requires_action' | 'interrupted' | 'skipped_balance' | 'skipped_overlap';
   error?: string;
   mcp?: ScheduleMCPOutcome[];
 }

@@ -19,6 +19,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import {
+  EModelEndpoint,
   PermissionBits,
   isCronCadence,
   nextRunInstants,
@@ -32,8 +33,18 @@ import type {
   TCreateSchedule,
   TScheduleCadence,
   ScheduleFrequency,
+  ScheduleTarget,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import {
+  useProjectQuery,
+  useListAgentsQuery,
+  useSchedulesQuery,
+  useCreateScheduleMutation,
+  useUpdateScheduleMutation,
+  useConversationsInfiniteQuery,
+  useGetConvoIdQuery,
+} from '~/data-provider';
 import {
   describeCadence,
   formatRunInstant,
@@ -43,13 +54,6 @@ import {
   buildTimezoneOptions,
   formatTimezoneOffset,
 } from './cadence';
-import {
-  useProjectQuery,
-  useListAgentsQuery,
-  useSchedulesQuery,
-  useCreateScheduleMutation,
-  useUpdateScheduleMutation,
-} from '~/data-provider';
 import { scheduleMCPErrorMessage, scheduleMCPErrorOutcomes } from './errors';
 import { useLocalize, useClockFormat, useWeekStart } from '~/hooks';
 import { useChatProjectPicker } from './useScheduleProjects';
@@ -71,6 +75,8 @@ type ScheduleFormValues = {
   agent_id: string;
   /** `''` means unscoped; the picker has no null option of its own. */
   chatProjectId: string;
+  target: ScheduleTarget;
+  chatConversationId: string;
   frequency: ScheduleFrequency;
   hour: number;
   minute: number;
@@ -114,6 +120,8 @@ const getDefaultValues = (schedule?: TSchedule): ScheduleFormValues => {
       prompt: '',
       agent_id: '',
       chatProjectId: '',
+      target: 'new',
+      chatConversationId: '',
       frequency: 'daily',
       hour: 9,
       minute: 0,
@@ -128,6 +136,8 @@ const getDefaultValues = (schedule?: TSchedule): ScheduleFormValues => {
     prompt: schedule.prompt,
     agent_id: schedule.agent_id,
     chatProjectId: schedule.chatProjectId ?? '',
+    target: schedule.target ?? 'new',
+    chatConversationId: schedule.chatConversationId ?? '',
     // A stored row always has one; the fallback only covers a legacy row written
     // before the field existed, which would otherwise render an empty picker.
     timezone: schedule.timezone || localTimezone,
@@ -233,6 +243,8 @@ export default function ScheduleDialog({
   const expression = watch('expression');
   const timezone = watch('timezone');
   const selectedAgentId = watch('agent_id');
+  const selectedTarget = watch('target');
+  const selectedChatConversationId = watch('chatConversationId');
   /** Not named `hour12`: that is already the form's own 12-hour clock VALUE (1-12).
    *  This is the preference deciding whether a time is written with a meridiem. */
   const prefersMeridiem = useClockFormat();
@@ -270,6 +282,71 @@ export default function ScheduleDialog({
     isFetchingNextPage: isFetchingMoreProjects,
   } = useChatProjectPicker(open);
   const selectedProjectId = watch('chatProjectId');
+  const conversationProjectId = pinnedProjectId ?? (selectedProjectId || undefined);
+  const {
+    data: chatConversationsData,
+    isLoading: isLoadingChats,
+    isError: chatListFailed,
+    refetch: refetchChats,
+    hasNextPage: hasMoreChats,
+    fetchNextPage: fetchMoreChats,
+    isFetchingNextPage: isFetchingMoreChats,
+  } = useConversationsInfiniteQuery(
+    {
+      projectId: conversationProjectId,
+      endpoints: [EModelEndpoint.agents],
+      sortBy: 'updatedAt',
+      sortDirection: 'desc',
+      limit: 50,
+    },
+    {
+      enabled:
+        open &&
+        selectedTarget === 'existing' &&
+        selectedAgentId !== '' &&
+        conversationProjectId != null,
+    },
+  );
+  const { data: selectedChatRecord } = useGetConvoIdQuery(selectedChatConversationId, {
+    enabled: open && selectedTarget === 'existing' && selectedChatConversationId !== '',
+  });
+  const chatConversations = useMemo(() => {
+    const listed =
+      chatConversationsData?.pages
+        .flatMap((page) => page.conversations)
+        .filter(
+          (conversation) =>
+            conversation.agent_id === selectedAgentId &&
+            conversation.isArchived !== true &&
+            conversation.lastResponseMessageId != null &&
+            (conversation.chatProjectId ?? undefined) === conversationProjectId,
+        ) ?? [];
+    if (
+      selectedChatRecord?.agent_id === selectedAgentId &&
+      selectedChatRecord.isArchived !== true &&
+      selectedChatRecord.lastResponseMessageId != null &&
+      (selectedChatRecord.chatProjectId ?? undefined) === conversationProjectId &&
+      !listed.some(
+        (conversation) => conversation.conversationId === selectedChatRecord.conversationId,
+      )
+    ) {
+      return [selectedChatRecord, ...listed];
+    }
+    return listed;
+  }, [chatConversationsData?.pages, conversationProjectId, selectedAgentId, selectedChatRecord]);
+  const chatConversationItems = useMemo(
+    () =>
+      chatConversations.map((conversation) => ({
+        label: conversation.title || conversation.conversationId,
+        value: conversation.conversationId,
+      })),
+    [chatConversations],
+  );
+  const selectedChatLabel =
+    chatConversationItems.find((item) => item.value === selectedChatConversationId)?.label ?? '';
+  const selectedChatIsAvailable = chatConversationItems.some(
+    (item) => item.value === selectedChatConversationId,
+  );
 
   /** Clearing the scope needs a real OPTION, not just the placeholder: with only live
    *  projects in the list, a schedule that has one could never be set back to none, and
@@ -307,6 +384,13 @@ export default function ScheduleDialog({
         value,
         label: localize(FREQUENCY_LABELS[value]),
       })),
+    [localize],
+  );
+  const targetOptions = useMemo(
+    () => [
+      { value: 'new', label: localize('com_ui_schedule_target_new') },
+      { value: 'existing', label: localize('com_ui_schedule_target_existing') },
+    ],
     [localize],
   );
 
@@ -395,6 +479,12 @@ export default function ScheduleDialog({
    *  interval floor against the effective cadence/zone pair), so the floor below
    *  validates it even though no cadence travels with it. */
   const timingTouched = cadenceTouched || dirtyFields.timezone === true;
+  const destinationTouched =
+    dirtyFields.target === true ||
+    dirtyFields.chatConversationId === true ||
+    dirtyFields.chatProjectId === true ||
+    dirtyFields.agent_id === true;
+  const destinationRequired = schedule == null || schedule.enabled || destinationTouched;
 
   const onSubmit = (values: ScheduleFormValues) => {
     if (schedule) {
@@ -409,6 +499,10 @@ export default function ScheduleDialog({
         ...(dirtyFields.name ? { name: values.name.trim() } : {}),
         ...(dirtyFields.prompt ? { prompt: values.prompt.trim() } : {}),
         ...(dirtyFields.agent_id ? { agent_id: values.agent_id } : {}),
+        ...(dirtyFields.target ? { target: values.target } : {}),
+        ...(dirtyFields.chatConversationId && values.target === 'existing'
+          ? { chatConversationId: values.chatConversationId }
+          : {}),
         // Explicit `null` is the only way to CLEAR the scope; omitting the field
         // leaves the stored project alone. Never sent while pinned — the server owns
         // the destination there, and echoing it back would only be a chance to
@@ -449,7 +543,8 @@ export default function ScheduleDialog({
         : {}),
       cadence: buildCadence(values),
       timezone: values.timezone,
-      target: 'new' as const,
+      target: values.target,
+      ...(values.target === 'existing' && { chatConversationId: values.chatConversationId }),
       enabled: true,
     };
     // STABLE across retries of the SAME intent, which is the whole point: the server
@@ -554,7 +649,15 @@ export default function ScheduleDialog({
     return null;
   };
   const cadenceError = resolveCadenceError();
-  const canSubmit = cronIsValid && daysAreValid && monthDayIsValid && !belowFloor && !isLoading;
+  const canSubmit =
+    cronIsValid &&
+    daysAreValid &&
+    monthDayIsValid &&
+    !belowFloor &&
+    !isLoading &&
+    (selectedTarget !== 'existing' ||
+      !destinationRequired ||
+      (selectedChatIsAvailable && conversationProjectId != null));
 
   /** The offset disambiguates two similar names, which matters now that the zone is
    *  something the user picks rather than the browser's own. Memoized because it
@@ -664,7 +767,10 @@ export default function ScheduleDialog({
                         }
                         selectPlaceholder={localize('com_ui_select_agent')}
                         searchPlaceholder={localize('com_agents_search_name')}
-                        setValue={field.onChange}
+                        setValue={(value) => {
+                          field.onChange(value);
+                          setValue('chatConversationId', '', { shouldDirty: true });
+                        }}
                         onBlur={field.onBlur}
                         items={agentItems}
                         ariaLabel={localize('com_ui_agent')}
@@ -711,7 +817,9 @@ export default function ScheduleDialog({
                       // it here made that path unreachable, and an owner with no projects
                       // at all could not edit the stopped schedule.
                       rules={
-                        requireProject && (schedule == null || schedule.enabled)
+                        (requireProject &&
+                          (schedule == null || schedule.enabled || destinationTouched)) ||
+                        (selectedTarget === 'existing' && destinationRequired)
                           ? { required: localize('com_ui_field_required') }
                           : undefined
                       }
@@ -727,7 +835,10 @@ export default function ScheduleDialog({
                               : 'com_ui_schedule_project_none',
                           )}
                           searchPlaceholder={localize('com_ui_search_projects')}
-                          setValue={field.onChange}
+                          setValue={(value) => {
+                            field.onChange(value);
+                            setValue('chatConversationId', '', { shouldDirty: true });
+                          }}
                           onBlur={field.onBlur}
                           items={projectItems}
                           SelectIcon={
@@ -765,10 +876,130 @@ export default function ScheduleDialog({
                   )}
                 </div>
               </div>
+              <fieldset className="space-y-2">
+                <legend>
+                  <Label id="schedule-target-label" className="text-sm font-medium">
+                    {localize('com_ui_schedule_target')}
+                  </Label>
+                </legend>
+                <Controller
+                  name="target"
+                  control={control}
+                  render={({ field }) => (
+                    <Radio
+                      options={targetOptions}
+                      value={field.value}
+                      onChange={(value) => {
+                        const target = value as ScheduleTarget;
+                        field.onChange(target);
+                        if (target === 'new') {
+                          setValue('chatConversationId', '', { shouldDirty: true });
+                        }
+                      }}
+                      fullWidth
+                      wrap
+                      aria-labelledby="schedule-target-label"
+                    />
+                  )}
+                />
+              </fieldset>
+              {selectedTarget === 'existing' && (
+                <div className="space-y-2">
+                  <Label htmlFor="schedule-chat" className="text-sm font-medium">
+                    {localize('com_ui_schedule_chat')}
+                  </Label>
+                  <Controller
+                    name="chatConversationId"
+                    control={control}
+                    rules={
+                      destinationRequired
+                        ? { required: localize('com_ui_field_required') }
+                        : undefined
+                    }
+                    render={({ field }) => (
+                      <ControlCombobox
+                        selectedValue={field.value}
+                        displayValue={selectedChatLabel}
+                        selectPlaceholder={localize('com_ui_schedule_select_chat')}
+                        searchPlaceholder={localize('com_ui_search')}
+                        setValue={(value) => {
+                          field.onChange(value);
+                          field.onBlur();
+                        }}
+                        onBlur={field.onBlur}
+                        items={chatConversationItems}
+                        disabled={!conversationProjectId || !selectedAgentId || isLoadingChats}
+                        ariaLabel={localize('com_ui_schedule_chat')}
+                        ariaInvalid={errors.chatConversationId != null}
+                        ariaDescribedBy="schedule-chat-message"
+                        selectId="schedule-chat"
+                        isCollapsed={false}
+                        showCarat={true}
+                        placement="bottom-start"
+                        portal={false}
+                        matchTriggerWidth={true}
+                        variant="field"
+                      />
+                    )}
+                  />
+                  <FieldMessage
+                    id="schedule-chat-message"
+                    message={errors.chatConversationId?.message}
+                  />
+                  {!conversationProjectId && (
+                    <p className="text-text-secondary text-xs">
+                      {localize('com_ui_schedule_select_project_first')}
+                    </p>
+                  )}
+                  {!selectedAgentId && (
+                    <p className="text-text-secondary text-xs">
+                      {localize('com_ui_schedule_select_agent_first')}
+                    </p>
+                  )}
+                  {isLoadingChats && (
+                    <p className="text-text-secondary text-xs">{localize('com_ui_loading')}</p>
+                  )}
+                  {!isLoadingChats &&
+                    !chatListFailed &&
+                    conversationProjectId != null &&
+                    selectedAgentId !== '' &&
+                    chatConversationItems.length === 0 && (
+                      <p className="text-text-secondary text-xs">
+                        {localize('com_ui_schedule_no_chats')}
+                      </p>
+                    )}
+                  {chatListFailed && (
+                    <div
+                      className="text-text-secondary flex items-center gap-2 text-xs"
+                      role="alert"
+                    >
+                      <span>{localize('com_ui_chats_load_error')}</span>
+                      <Button type="button" variant="link" onClick={() => refetchChats()}>
+                        {localize('com_ui_retry')}
+                      </Button>
+                    </div>
+                  )}
+                  {hasMoreChats && (
+                    <Button
+                      type="button"
+                      variant="link"
+                      className="h-auto justify-start px-0 text-xs"
+                      onClick={() => fetchMoreChats()}
+                      disabled={isFetchingMoreChats}
+                    >
+                      {localize(isFetchingMoreChats ? 'com_ui_loading' : 'com_ui_load_more')}
+                    </Button>
+                  )}
+                </div>
+              )}
               {/* Full width, not inside the agent cell: at a third of the dialog this
                 sentence wraps an extra line and makes the identity row needlessly tall. */}
               <p className="text-text-secondary text-xs">
-                {localize('com_ui_schedule_target_new_chat')}
+                {localize(
+                  selectedTarget === 'existing'
+                    ? 'com_ui_schedule_target_existing_chat'
+                    : 'com_ui_schedule_target_new_chat',
+                )}
               </p>
             </div>
 

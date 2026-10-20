@@ -54,6 +54,7 @@ function buildScheduleTriggerEnvelope(
   conversationId: string,
   manual: boolean,
   chatProjectId?: string,
+  existingConversation?: { conversationId: string; parentMessageId: string },
 ): AgentTriggerEnvelope {
   const occurrenceId = buildFireClientRequestId(schedule.id, scheduledFor);
   const triggerFiles: JsonValue[] = files.map((file) => {
@@ -66,35 +67,55 @@ function buildScheduleTriggerEnvelope(
     if (file.source != null) value.source = file.source;
     return value;
   });
+  const event = {
+    id: occurrenceId,
+    type: 'schedule.occurrence' as const,
+    occurredAt: scheduledFor.getTime(),
+    source: { id: schedule.id, type: 'schedule' as const },
+  };
+  const metadata: JsonValue = {
+    manual,
+    ...(typeof schedule.configRevision === 'number' && {
+      configRevision: schedule.configRevision,
+    }),
+  };
+  const principal = {
+    id: user.id,
+    ...(user.role != null && { role: user.role }),
+    ...(user.tenantId != null && { tenantId: user.tenantId }),
+  };
+  if (existingConversation != null) {
+    return createAgentTriggerEnvelope({
+      mode: 'continue',
+      requestId: randomUUID(),
+      deliveryId: occurrenceId,
+      receivedAt: Date.now(),
+      principal,
+      target: {
+        agentId: schedule.agent_id,
+        conversationId: existingConversation.conversationId,
+        parentMessageId: existingConversation.parentMessageId,
+      },
+      event,
+      input: schedule.prompt,
+      metadata,
+    });
+  }
   return createAgentTriggerEnvelope({
     mode: 'fire',
     requestId: randomUUID(),
     deliveryId: occurrenceId,
     receivedAt: Date.now(),
-    principal: {
-      id: user.id,
-      ...(user.role != null && { role: user.role }),
-      ...(user.tenantId != null && { tenantId: user.tenantId }),
-    },
+    principal,
     target: { agentId: schedule.agent_id },
-    event: {
-      id: occurrenceId,
-      type: 'schedule.occurrence',
-      occurredAt: scheduledFor.getTime(),
-      source: { id: schedule.id, type: 'schedule' },
-    },
+    event,
     input: schedule.prompt,
     run: {
       conversationId,
       timezone: schedule.timezone,
       ...(chatProjectId != null && { chatProjectId }),
       ...(triggerFiles.length > 0 && { files: triggerFiles }),
-      metadata: {
-        manual,
-        ...(typeof schedule.configRevision === 'number' && {
-          configRevision: schedule.configRevision,
-        }),
-      },
+      metadata,
     },
   });
 }
@@ -341,6 +362,28 @@ export async function fireSchedule(
       await advance();
       return { fired: false, skipped: 'project_deleted' as const };
     }
+    let existingConversation: { conversationId: string; parentMessageId: string } | undefined;
+    if (schedule.target === 'existing') {
+      const destinationId = schedule.chatConversationId;
+      const destination = destinationId
+        ? await deps.getScheduledConversation(destinationId, schedule.agent_id, user)
+        : null;
+      const conversationProjectId = destination?.chatProjectId ?? undefined;
+      if (
+        destinationId == null ||
+        destination == null ||
+        !destination.parentMessageId ||
+        conversationProjectId !== (chatProjectId ?? undefined)
+      ) {
+        await methods.disableSchedule(schedule.id, 'conversation_unavailable', claimToken);
+        await advance();
+        return { fired: false, skipped: 'conversation_unavailable' as const };
+      }
+      existingConversation = {
+        conversationId: destinationId,
+        parentMessageId: destination.parentMessageId,
+      };
+    }
     // Converge the ROW on the destination this fire resolved — AFTER it has been
     // validated, so an unusable pin is never written. The pin outranks the stored id
     // here and the conversation this occurrence creates is filed under the RESOLVED
@@ -484,7 +527,7 @@ export async function fireSchedule(
     // reserveStartedRun is the atomic overlap guard: the single-active partial index
     // rejects a second `started` run for the schedule, so a concurrent occurrence
     // surfaces as 'overlap' with no read-then-insert race.
-    const conversationId = randomUUID();
+    const conversationId = existingConversation?.conversationId ?? randomUUID();
     // Build the durable trigger envelope NOW so the deterministic deliveryKey can be
     // stored on the reservation below — before enqueue. That way schedule reconciliation
     // can read the delivery state (live vs dead) even when the enqueue commits ambiguously,
@@ -501,6 +544,7 @@ export async function fireSchedule(
         conversationId,
         options?.manual === true,
         chatProjectId,
+        existingConversation,
       );
     } catch (envelopeError) {
       logger.error(`[schedules] trigger envelope build failed for ${schedule.id}:`, envelopeError);

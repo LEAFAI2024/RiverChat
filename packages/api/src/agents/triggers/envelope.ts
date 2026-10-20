@@ -89,6 +89,8 @@ interface AgentTriggerEnvelopeBase {
   /** Host-rendered agent input; source payload remains available in `event.payload`. */
   input: string;
   expectedAction?: AgentTriggerExpectedAction;
+  /** Trusted source metadata forwarded only by the internal trigger host. */
+  metadata?: JsonValue;
 }
 
 export interface AgentFireTriggerEnvelope extends AgentTriggerEnvelopeBase {
@@ -108,9 +110,7 @@ export interface AgentSteerTriggerEnvelope extends AgentTriggerEnvelopeBase {
 }
 
 export type AgentTriggerEnvelope =
-  | AgentContinueTriggerEnvelope
-  | AgentFireTriggerEnvelope
-  | AgentSteerTriggerEnvelope;
+  AgentContinueTriggerEnvelope | AgentFireTriggerEnvelope | AgentSteerTriggerEnvelope;
 
 interface CreateAgentTriggerEnvelopeBase {
   requestId: string;
@@ -120,6 +120,7 @@ interface CreateAgentTriggerEnvelopeBase {
   event: AgentTriggerEvent;
   input: string;
   expectedAction?: AgentTriggerExpectedAction;
+  metadata?: JsonValue;
 }
 
 export type CreateAgentTriggerEnvelopeInput =
@@ -267,6 +268,9 @@ export function createAgentTriggerEnvelope(
     event: createEvent(input.event),
     input: requireString(input.input, 'input'),
     ...(expectedAction != null && { expectedAction }),
+    ...(input.metadata !== undefined && {
+      metadata: cloneJsonValue(input.metadata, 'metadata', error),
+    }),
   };
 
   if (input.mode === 'fire') {
@@ -377,6 +381,9 @@ export function parseAgentTriggerEnvelope(input: unknown): AgentTriggerEnvelope 
     event,
     input: requireString(envelope.input, 'input'),
     ...(expectedAction != null && { expectedAction }),
+    ...(envelope.metadata !== undefined && {
+      metadata: cloneJsonValue(envelope.metadata, 'metadata', error),
+    }),
   };
   const target = requireRecord(envelope.target, 'target');
 

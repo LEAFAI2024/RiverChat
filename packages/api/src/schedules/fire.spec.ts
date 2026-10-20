@@ -186,6 +186,8 @@ function makeDeps(
     isOutOfBalance: async () => false,
     preflightMCP: jest.fn().mockResolvedValue([]),
     agentAccess: async () => 'ok',
+    projectAccess: async () => 'ok',
+    getScheduledConversation: async () => null,
     hasScheduleAccess: async () => true,
     resolveFiles: async () => [],
     enqueueTrigger: jest.fn(async () => undefined),
@@ -293,6 +295,62 @@ describe('fireSchedule', () => {
     expect([...runs.values()][0].conversationId).toBe(result.conversationId);
     expect(methods.setRunFireDetails).toHaveBeenCalledTimes(1);
     expect([...runs.values()][0].status).toBe('started');
+  });
+
+  it('continues the approved existing Agent chat and records that conversation on the run', async () => {
+    const { methods, runs } = makeMethods();
+    const enqueueTrigger = jest.fn<
+      ReturnType<ScheduleEngineDeps['enqueueTrigger']>,
+      Parameters<ScheduleEngineDeps['enqueueTrigger']>
+    >(async () => undefined);
+    const result = await fireSchedule(
+      makeDeps(methods, {
+        enqueueTrigger,
+        getScheduledConversation: async () => ({
+          parentMessageId: 'assistant-leaf-1',
+          chatProjectId: 'project-1',
+        }),
+      }),
+      makeSchedule({
+        target: 'existing',
+        chatConversationId: 'conversation-1',
+        chatProjectId: 'project-1',
+      }),
+      LIMITS,
+      dueAt(),
+    );
+
+    expect(result).toEqual({ fired: true, conversationId: 'conversation-1' });
+    expect([...runs.values()][0].conversationId).toBe('conversation-1');
+    expect(enqueueTrigger.mock.calls[0][0]).toMatchObject({
+      mode: 'continue',
+      target: {
+        agentId: 'agent-1',
+        conversationId: 'conversation-1',
+        parentMessageId: 'assistant-leaf-1',
+      },
+      event: { type: 'schedule.occurrence', source: { type: 'schedule', id: 'sched-1' } },
+      metadata: { manual: false },
+    });
+  });
+
+  it('disables instead of sending when the selected chat is no longer available', async () => {
+    const { methods } = makeMethods();
+    const enqueueTrigger = jest.fn(async () => undefined);
+    const result = await fireSchedule(
+      makeDeps(methods, { enqueueTrigger }),
+      makeSchedule({ target: 'existing', chatConversationId: 'missing-chat' }),
+      LIMITS,
+      dueAt(),
+    );
+
+    expect(result).toEqual({ fired: false, skipped: 'conversation_unavailable' });
+    expect(methods.disableSchedule).toHaveBeenCalledWith(
+      'sched-1',
+      'conversation_unavailable',
+      'ct-1',
+    );
+    expect(enqueueTrigger).not.toHaveBeenCalled();
   });
 
   it('refuses to fire a cadence the engine cannot read at all', async () => {
