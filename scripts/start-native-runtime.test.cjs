@@ -131,6 +131,108 @@ test('formal startup does not manage or health-gate the separately managed Voice
   assert.doesNotMatch(source + entry, /PageOnly|PAGE_ONLY/);
 });
 
+test('API image activation is serialized, targets API only and restores the pin before any failed preflight can change services', () => {
+  const source = readFileSync(helper, 'utf8');
+  const entry = readFileSync(join(__dirname, '..', 'start-leaf-chat.ps1'), 'utf8');
+  const startup = source.slice(source.indexOf('function Start-NativeRuntime {'));
+  const rollback = source.slice(
+    source.indexOf('function Invoke-RuntimeRollback {'),
+    source.indexOf('function Assert-RenderedRuntimePorts {'),
+  );
+  assert.match(entry, /\[string\]\$ApiImage/);
+  assert.match(entry, /\[string\]\$SourceSha256/);
+  assert.match(entry, /\& \$startup @PSBoundParameters/);
+  assert.match(startup, /Invoke-ImageUpdate \$privateRoot \$ApiImage \$apiSourceHash -Key RIVERCHAT_IMAGE -OperationLock \$script:runtimeUpdateLock/);
+  assert.match(startup, /New-RuntimeApiPinRollbackPlan \$apiPriorHash/);
+  assert.match(startup, /Restore-RuntimeApiPin \$apiPinRollbackPlan/);
+  assert.match(startup, /Assert-RuntimeApiOnlyBaseline \$startupBaseline/);
+  assert.match(startup, /'--force-recreate', '--no-deps'.*'api'/);
+  assert.match(rollback, /'--force-recreate', '--no-deps'.*'api'/);
+  assert.match(rollback, /Invoke-RuntimeComposeMutation \$Plan \$Plan\.PreservedVolumes \$rollbackArguments/);
+  assert.match(rollback, /\$rollbackPlanForChecks = if \(\$Plan\.ApiOnlyActivation -eq \$true\) \{ \$Plan \} else \{ \$null \}/);
+  assert.match(rollback, /Invoke-RuntimePostStartChecks \$priorRelease \$previousApiContainer \$apiContainer \$rollbackPlanForChecks/);
+  assert.match(source, /RUNTIME_API_ONLY_UNRELATED_SERVICE_CHANGED/);
+  assert.match(source, /Assert-RuntimeApiOnlyScope \$Plan/);
+  assert.doesNotMatch(startup, /docker\.exe.*(?:compose|container)\s+(?:rm|down|prune)/);
+});
+
+test('API-only scope accepts only API replacement and rejects gateway, Admin, or database restart', () => {
+  run(`
+$services=@('api','web','admin-panel','mongodb','leaf-postgres')
+$prior=@();$current=@()
+foreach($service in $services){
+  $record=[pscustomobject]@{Service=$service;Id=($service+'-old');Created='created';StartedAt='started';Image='image-'+$service;ImageRef='ref-'+$service;Running=$true;Status='running'}
+  $prior+=,$record
+  $replacement=$record.PSObject.Copy()
+  if($service -eq 'api'){$replacement.Id='api-new';$replacement.Image='image-api-new';$replacement.ImageRef='new-digest'}
+  $current+=,$replacement
+}
+$plan=[pscustomobject]@{ApiOnlyActivation=$true;ApiOnlyExpectedImage='new-digest';PriorContainers=$prior;InvocationRecords=$current}
+Assert-RuntimeApiOnlyScope $plan
+$current[1].Id='web-new'
+try{Assert-RuntimeApiOnlyScope $plan;throw 'WEB_RESTART_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_API_ONLY_UNRELATED_SERVICE_CHANGED'){throw}}
+$current[1].Id='web-old'
+$current[2].StartedAt='restarted'
+try{Assert-RuntimeApiOnlyScope $plan;throw 'ADMIN_RESTART_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_API_ONLY_UNRELATED_SERVICE_CHANGED'){throw}}
+`);
+});
+
+test('API-only activation requires the complete existing runtime to be running', () => {
+  run(`
+$records=@(foreach($service in @('api','web','admin-panel','mongodb','leaf-postgres')){[pscustomobject]@{Service=$service;Running=$true;Status='running'}})
+Assert-RuntimeApiOnlyBaseline $records
+$records[3].Running=$false;$records[3].Status='exited'
+try{Assert-RuntimeApiOnlyBaseline $records;throw 'STOPPED_DATABASE_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_API_ONLY_BASELINE_NOT_RUNNING'){throw}}
+try{Assert-RuntimeApiOnlyBaseline @($records | Select-Object -First 4);throw 'INCOMPLETE_RUNTIME_ACCEPTED'}catch{if($_.Exception.Message -cne 'RUNTIME_API_ONLY_BASELINE_INVALID'){throw}}
+`);
+});
+
+test('API pin preflight creates a verified prior backup and restores only the exact candidate bytes', () => {
+  run(`
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('runtime-api-pin-test-'+[guid]::NewGuid().ToString('N'))
+$private=Join-Path $fixture 'private';[void][IO.Directory]::CreateDirectory($private);$runtimeRoot=$fixture
+$release=Join-Path $private 'release.env'
+$prior=[Text.Encoding]::UTF8.GetBytes(('RIVERCHAT_IMAGE=''sha256:'+('a'*64)+'''')+[Environment]::NewLine+"SECRET='preserve-me'"+[Environment]::NewLine)
+$candidate=[Text.Encoding]::UTF8.GetBytes(('RIVERCHAT_IMAGE=''sha256:'+('b'*64)+'''')+[Environment]::NewLine+"SECRET='preserve-me'"+[Environment]::NewLine)
+try{
+  [IO.File]::WriteAllBytes($release,$prior)
+  function Assert-RuntimeReleaseProtection { param($Path,[switch]$Directory,[switch]$ReadOnly) if(-not (Test-Path -LiteralPath $Path)){throw 'FIXTURE_PATH_MISSING'};if($ReadOnly -and -not ((Get-Item -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReadOnly)){throw 'FIXTURE_BACKUP_NOT_READONLY'} }
+  $priorHash=Get-RuntimeBytesHash $prior;$targetHash=Get-RuntimeBytesHash $candidate
+  $plan=New-RuntimeApiPinRollbackPlan $priorHash $targetHash $prior
+  [IO.File]::WriteAllBytes($release,$candidate)
+  Restore-RuntimeApiPin $plan
+  if((Get-RuntimeFileHash $release) -cne $priorHash){throw 'API_PIN_NOT_RESTORED'}
+  if([Convert]::ToBase64String($prior) -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes($release))){throw 'PRIOR_RELEASE_BYTES_CHANGED'}
+  if((Get-RuntimeFileHash $plan.PriorBackup) -cne $priorHash){throw 'PRIOR_BACKUP_CHANGED'}
+  if(@(Get-ChildItem -LiteralPath $private -Filter '*.stage').Count){throw 'ROLLBACK_STAGE_REMAINS'}
+}finally{
+  foreach($file in @(Get-ChildItem -LiteralPath $private -File -Force -ErrorAction SilentlyContinue)){[IO.File]::SetAttributes($file.FullName,[IO.FileAttributes]::Normal)}
+  [IO.Directory]::Delete($fixture,$true)
+}
+`);
+});
+
+test('API pin rollback refuses a release file that changed after the candidate was staged', () => {
+  run(`
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('runtime-api-pin-cas-test-'+[guid]::NewGuid().ToString('N'))
+$private=Join-Path $fixture 'private';[void][IO.Directory]::CreateDirectory($private);$runtimeRoot=$fixture
+$release=Join-Path $private 'release.env'
+$prior=[Text.Encoding]::UTF8.GetBytes(('RIVERCHAT_IMAGE=''sha256:'+('a'*64)+'''')+[Environment]::NewLine+"SECRET='preserve-me'"+[Environment]::NewLine)
+$candidate=[Text.Encoding]::UTF8.GetBytes(('RIVERCHAT_IMAGE=''sha256:'+('b'*64)+'''')+[Environment]::NewLine+"SECRET='preserve-me'"+[Environment]::NewLine)
+try{
+  [IO.File]::WriteAllBytes($release,$prior)
+  function Assert-RuntimeReleaseProtection { param($Path,[switch]$Directory,[switch]$ReadOnly) if(-not (Test-Path -LiteralPath $Path)){throw 'FIXTURE_PATH_MISSING'};if($ReadOnly -and -not ((Get-Item -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReadOnly)){throw 'FIXTURE_BACKUP_NOT_READONLY'} }
+  $plan=New-RuntimeApiPinRollbackPlan (Get-RuntimeBytesHash $prior) (Get-RuntimeBytesHash $candidate) $prior
+  [IO.File]::WriteAllText($release,'foreign-change')
+  try{Restore-RuntimeApiPin $plan;throw 'CAS_CONFLICT_OVERWRITTEN'}catch{if($_.Exception.Message -cne 'RUNTIME_RELEASE_SOURCE_CAS_MISMATCH'){throw}}
+  if([IO.File]::ReadAllText($release) -cne 'foreign-change'){throw 'FOREIGN_BYTES_CHANGED'}
+}finally{
+  foreach($file in @(Get-ChildItem -LiteralPath $private -File -Force -ErrorAction SilentlyContinue)){[IO.File]::SetAttributes($file.FullName,[IO.FileAttributes]::Normal)}
+  [IO.Directory]::Delete($fixture,$true)
+}
+`);
+});
+
 test('Admin page health is required before RiverChat reports ready', () => {
   const source = readFileSync(helper, 'utf8');
   const postStart = source.slice(
@@ -465,7 +567,7 @@ $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile('${helper.replaceAll("'", "''")}',[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw 'PARSE_FAILED' }
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$false)) { Invoke-Expression $fn.Extent.Text }
-$CheckOnly=$false; $Stop=$false; $InstallStartupTask=$false; $FromStartupTask=$false
+$CheckOnly=$false; $Stop=$false; $InstallStartupTask=$false; $FromStartupTask=$false; $ApiImage=$null; $SourceSha256=$null
 $repoRoot='${join(__dirname, '..').replaceAll("'", "''")}'; $runtimeRoot=Join-Path $repoRoot 'infrastructure/runtime'; $composeFile=Join-Path $runtimeRoot 'compose.yaml'; $voiceComposeFile=Join-Path $runtimeRoot 'voice-compose.yaml'; $releaseFile=Join-Path $runtimeRoot 'private/release.env'; $apiFile=Join-Path $runtimeRoot 'private/api.env';$script:composeArgs=@('compose','--project-name','riverchat','--project-directory',$runtimeRoot,'--env-file',$releaseFile,'--file',$composeFile)
 function Invoke-RuntimeStorage { param([switch]$CheckOnly) }
 function Wait-RuntimeDocker { }
@@ -688,7 +790,7 @@ if(($script:events -join ',') -cne 'storage,up,ownership'){throw 'INCORRECT_STAR
 });
 
 for (const previousApi of ['old-api', '']) {
-  test(`${previousApi || 'missing'} previous API identity recreates the web proxy before pair readiness`, () => {
+  test(`${previousApi || 'missing'} previous API identity refreshes the web proxy before pair readiness on regular startup`, () => {
     run(`
 function Test-RuntimePrerequisites { @{logRoot=$repoRoot;volumes=@('mongo','config','postgres')} }
 function Record-RuntimeHostCapacity { }
@@ -698,7 +800,8 @@ function Invoke-Compose {
   param($Arguments,$TimeoutSeconds)
   if ($Arguments[0] -ceq 'ps') { $script:psCount++; return $(if ($script:psCount -eq 1) { '${previousApi}' } else { 'new-api' }) }
   if ($Arguments[0] -ceq 'up' -and $Arguments -contains '--force-recreate') {
-    if (($Arguments -join ',') -cne 'up,--detach,--no-build,--pull,never,--force-recreate,--wait,--wait-timeout,60,web' -or $TimeoutSeconds -ne 90) { throw 'WEB_READINESS_NOT_BOUNDED' }
+    $expectedArgs = 'up,--detach,--no-build,--pull,never,--force-recreate,--wait,--wait-timeout,60,web'
+    if (($Arguments -join ',') -cne $expectedArgs -or $TimeoutSeconds -ne 90) { throw 'WEB_READINESS_NOT_BOUNDED' }
     $script:webRecreated=$true; return ''
   }
   if ($Arguments[0] -ceq 'up') { return '' }
@@ -714,6 +817,35 @@ if (-not $script:webRecreated) { throw 'WEB_NOT_RECREATED' }
 `);
   });
 }
+
+test('API-only activation leaves the dynamic-DNS web gateway unchanged while regular startup refreshes it', () => {
+  run(`
+function Assert-RuntimeApiOnlyScope { param($Plan) $script:scopeChecked=$true }
+function Start-Sleep { param($Seconds) $script:slept=$Seconds }
+function Invoke-RuntimeComposeMutation { param($Plan,$PreservedVolumes,$Arguments,$TimeoutSeconds) $script:capturedArgs=@($Arguments);$script:capturedTimeout=$TimeoutSeconds;return '' }
+function Invoke-Compose { param($Arguments,$TimeoutSeconds) $script:capturedArgs=@($Arguments);$script:capturedTimeout=$TimeoutSeconds;return '' }
+function Assert-RuntimePorts { param($PreservedVolumes,[switch]$RequirePublishedPorts) }
+function Invoke-BoundedCommand { return '' }
+function Invoke-WebRequest { return @{StatusCode=200} }
+$release=[pscustomobject]@{volumes=@()}
+$plan=[pscustomobject]@{ApiOnlyActivation=$true}
+Invoke-RuntimePostStartChecks $release 'old-api' 'new-api' $plan
+if($script:slept -ne 6 -or $script:capturedArgs -or -not $script:scopeChecked){throw 'API_ONLY_WEB_STABILITY_SCOPE_INVALID'}
+$script:scopeChecked=$false
+$script:slept=0
+Invoke-RuntimePostStartChecks $release 'old-api' 'new-api' $null
+if(($script:capturedArgs -join ',') -cne 'up,--detach,--no-build,--pull,never,--force-recreate,--wait,--wait-timeout,60,web' -or $script:scopeChecked -or $script:slept){throw 'REGULAR_WEB_REFRESH_CHANGED'}
+`);
+});
+
+test('API-only source hash is preserved across update-helper dot-sourcing', () => {
+  const source = readFileSync(join(__dirname, 'start-native-runtime.ps1'), 'utf8');
+  const capture = source.indexOf('$apiSourceHash = $SourceSha256');
+  const helper = source.indexOf(". (Join-Path $PSScriptRoot 'update-runtime-image.ps1')", capture);
+  const compare = source.indexOf('Get-RuntimeBytesHash $priorBytes) -cne $apiSourceHash', helper);
+  const update = source.indexOf('Invoke-ImageUpdate $privateRoot $ApiImage $apiSourceHash', compare);
+  assert.ok(capture >= 0 && helper > capture && compare > helper && update > compare);
+});
 
 test('missing API identity after Compose readiness fails before ownership or pair checks', () => {
   run(`
@@ -1616,6 +1748,75 @@ if(($script:events -join ',') -cne 'lock,unlock'){throw 'MUTATION_BEFORE_ROLLBAC
 `);
 });
 
+test('valid prior hash backup remains selected after the filename regex sets PowerShell Matches', () => {
+  run(`
+$hash='a'*64
+$backup=[pscustomobject]@{Name=('release.'+$hash+'.env.bak');FullName=('private/release.'+$hash+'.env.bak')}
+function Get-ChildItem { return @($backup) }
+function Assert-RuntimeReleaseProtection { param($Path,[switch]$Directory,[switch]$ReadOnly) }
+function Get-RuntimeFileHash { param($Path) return $hash }
+function Get-RuntimeReleaseProfile { return [pscustomobject]@{sameNonImageValues=$true;volumes=@('mongo','config','postgres');apiImage=('sha256:'+('1'*64));adminImage=('sha256:'+('2'*64))} }
+$ids=@{api=('sha256:'+('a'*64));'admin-panel'=('sha256:'+('b'*64));web=('sha256:'+('c'*64));mongodb=('sha256:'+('d'*64));'leaf-postgres'=('sha256:'+('e'*64))}
+function Invoke-BoundedCommand { param($Executable,$Arguments);$ref=$Arguments[-1];if($ref -ceq ('sha256:'+('1'*64))){return $ids.api};if($ref -ceq ('sha256:'+('2'*64))){return $ids['admin-panel']};if($ref -ceq 'web:prior'){return $ids.web};if($ref -ceq 'mongodb:prior'){return $ids.mongodb};if($ref -ceq 'leaf-postgres:prior'){return $ids['leaf-postgres']};throw 'UNKNOWN_IMAGE_REFERENCE' }
+$containers=@();foreach($service in @('api','web','admin-panel','mongodb','leaf-postgres')){$containers+=,[pscustomobject]@{Service=$service;Image=$ids[$service];ImageRef=($service+':prior')}}
+$selected=Resolve-RuntimePriorReleaseBackup 'private/release.env' @('mongo','config','postgres') $containers
+if($selected.Path -cne $backup.FullName -or $selected.Hash -cne $hash -or $selected.ApiImage -cne $ids.api){throw 'VALID_PRIOR_BACKUP_NOT_SELECTED'}
+  `);
+});
+
+test('pre-container API preflight abort restores the prior pin after update-helper dot-sourcing', () => {
+  run(`
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('runtime-api-preflight-'+[guid]::NewGuid().ToString('N'))
+$private=Join-Path $fixture 'private';[void][IO.Directory]::CreateDirectory($private);$runtimeRoot=$fixture
+$releasePath=Join-Path $private 'release.env'
+$prior=[Text.Encoding]::UTF8.GetBytes(('RIVERCHAT_IMAGE=''sha256:'+('a'*64)+'''')+[Environment]::NewLine+"SECRET='fixture-value'"+[Environment]::NewLine)
+$priorHash=Get-RuntimeBytesHash $prior
+$backup=Join-Path $private ('release.'+$priorHash+'.env.bak')
+[IO.File]::WriteAllBytes($releasePath,$prior);[IO.File]::WriteAllBytes($backup,$prior)
+$SourceSha256=$priorHash;$apiSourceHash=$SourceSha256
+try{
+  . (Join-Path $repoRoot 'scripts/update-runtime-image.ps1')
+  if($apiSourceHash -cne $priorHash){throw 'DOT_SOURCE_OVERWROTE_CAPTURED_SOURCE_HASH'}
+  $runtimeRoot=$fixture
+  $candidate=Convert-UpdateBytes $prior ('sha256:'+('b'*64))
+  $candidateHash=Get-RuntimeBytesHash $candidate
+  [IO.File]::WriteAllBytes($releasePath,$candidate)
+  $plan=[pscustomobject]@{PriorBackup=$backup;PriorHash=$priorHash;TargetHash=$candidateHash}
+  $script:composeCalls=0
+  function Assert-RuntimeReleaseProtection { param($Path,[switch]$Directory,[switch]$ReadOnly) }
+  function Invoke-Compose { $script:composeCalls++;throw 'COMPOSE_MUST_NOT_RUN' }
+  try{throw 'SIMULATED_PRECONTAINER_PREFLIGHT_FAILURE'}catch{Restore-RuntimeApiPin $plan}
+  if((Get-RuntimeFileHash $releasePath) -cne $priorHash){throw 'PRECONTAINER_ABORT_DID_NOT_RESTORE_PRIOR_PIN'}
+  if([Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($releasePath)) -cnotmatch "SECRET='fixture-value'"){throw 'PRECONTAINER_ABORT_CHANGED_UNRELATED_RELEASE_BYTES'}
+  if($script:composeCalls -ne 0){throw 'PRECONTAINER_ABORT_REACHED_COMPOSE'}
+}finally{Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction Stop}
+  `);
+});
+
+test('new-install and existing-runtime rollback plans default to regular mode under StrictMode', () => {
+  run(`
+$planFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'New-RuntimeRollbackPlan'},$false)
+. ([scriptblock]::Create($planFunction.Extent.Text))
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('runtime-plan-mode-'+[guid]::NewGuid().ToString('N'))
+$private=Join-Path $fixture 'private';[void][IO.Directory]::CreateDirectory($private);$runtimeRoot=$fixture;$composeFile=Join-Path $fixture 'compose.yaml'
+$releasePath=Join-Path $private 'release.env';[IO.File]::WriteAllText($releasePath,("RIVERCHAT_IMAGE='sha256:"+('a'*64)+"'"+[Environment]::NewLine))
+function Assert-RuntimeReleaseProtection { param($Path,[switch]$Directory,[switch]$ReadOnly) }
+function Get-RuntimeProjectContainers { return $script:inventory }
+function Assert-RuntimeProjectContainers { param($Records,$PreservedVolumes,[switch]$RequireFullServiceSet) return $Records }
+function Get-RuntimeComposeFilesFromRecords { param($Records) return @($composeFile) }
+function Resolve-RuntimePriorReleaseBackup { return [pscustomobject]@{Path='prior.env.bak';Hash=('b'*64);ApiImage=('sha256:'+('c'*64));AdminImage=('sha256:'+('d'*64))} }
+function Ensure-RuntimeHashBackup { return 'target.env.bak' }
+try{
+  $script:inventory=@()
+  $newPlan=New-RuntimeRollbackPlan ([pscustomobject]@{volumes=@('mongo','config','postgres')})
+  if($newPlan.ApiOnlyActivation -ne $false -or $null -ne $newPlan.ApiOnlyExpectedImage){throw 'NEW_INSTALL_API_ONLY_DEFAULT_INVALID'}
+  $script:inventory=@(foreach($service in @('api','web','admin-panel','mongodb','leaf-postgres')){[pscustomobject]@{Id=$service;Service=$service;Project='riverchat'}})
+  $existingPlan=New-RuntimeRollbackPlan ([pscustomobject]@{volumes=@('mongo','config','postgres')})
+  if($existingPlan.ApiOnlyActivation -ne $false -or $null -ne $existingPlan.ApiOnlyExpectedImage){throw 'EXISTING_RUNTIME_API_ONLY_DEFAULT_INVALID'}
+}finally{Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction Stop}
+  `);
+});
+
 test('rollback Compose proof requires the exact image IDs and external volume mapping', () => {
   run(`
 $script:plan=[pscustomobject]@{PriorContainers=@();PreservedVolumes=@('mongo','config','postgres')}
@@ -2234,17 +2435,26 @@ try{Assert-CooperativeStopImageProof ([pscustomobject]@{Image=$imageId});throw '
 `);
 });
 
-test('cooperative stop keeps the current release pin until a replacement image has verified evidence', () => {
+test('cooperative stop accepts only reviewed shutdown source hashes', () => {
   const source = readFileSync(join(__dirname, '../packages/api/src/app/shutdown.ts'), 'utf8');
   const lf = source.replaceAll('\r\n', '\n');
   const crlf = lf.replaceAll('\n', '\r\n');
   const digest = (text) => createHash('sha256').update(text).digest('hex');
-  const currentReleasePin = '5e6f6658fbd445d115bf6eef3394f05c17c0ffbf6dc0dfab1c04ab733c050483';
-  assert.notEqual(digest(lf), currentReleasePin);
-  assert.notEqual(digest(crlf), digest(lf));
-  assert.ok(
-    readFileSync(helper, 'utf8').includes("$expectedGitBlobSha256 = '" + currentReleasePin + "'"),
+  const reviewedShutdownHashes = [
+    '5e6f6658fbd445d115bf6eef3394f05c17c0ffbf6dc0dfab1c04ab733c050483',
+    '4e38f130d31bf854ec87864608019274b32855cd7ca2c46cc4145a4c14faa6d0',
+  ];
+  const helperText = readFileSync(helper, 'utf8');
+  const allowlist = helperText.match(/\$trustedGitBlobSha256 = @\(([\s\S]*?)\r?\n  \)/);
+  assert.ok(allowlist, 'the runtime must keep an explicit reviewed shutdown hash list');
+  assert.deepEqual(
+    [...allowlist[1].matchAll(/'([a-f0-9]{64})'/g)].map((match) => match[1]),
+    reviewedShutdownHashes,
   );
+  assert.match(helperText, /\$proof\.shutdownGitBlobSha256 -cnotin \$trustedGitBlobSha256/);
+  assert.equal(reviewedShutdownHashes.includes(digest(lf)), true);
+  assert.equal(reviewedShutdownHashes.includes(digest(crlf)), false);
+  assert.notEqual(digest(crlf), digest(lf));
   run(`
 $originalTemp=$env:TEMP;$originalTmp=$env:TMP;$fixture=$null
 try {

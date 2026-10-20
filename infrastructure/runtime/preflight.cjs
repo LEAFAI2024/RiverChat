@@ -1,7 +1,15 @@
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { readFileSync, realpathSync } = fs;
-const { dirname, isAbsolute, join, parse: parsePath, relative, resolve, sep } = require('node:path');
+const {
+  dirname,
+  isAbsolute,
+  join,
+  parse: parsePath,
+  relative,
+  resolve,
+  sep,
+} = require('node:path');
 const { parse } = require('dotenv');
 
 const releaseKeys = [
@@ -276,12 +284,8 @@ function runPreflight(directory) {
       errors.push('WACLI_NOT_LINUX_ELF');
     if (createHash('sha256').update(binary).digest('hex') !== release.WACLI_LINUX_SHA256)
       errors.push('WACLI_DIGEST_MISMATCH');
-    if (Object.hasOwn(release, 'RIVERCHAT_VOICE_CA_FILE')) {
-      const caPath = release.RIVERCHAT_VOICE_CA_FILE;
-      if (!caPath || !isAbsolute(caPath)) throw new Error();
-      assertRegularFile(caPath);
-      if (!readFileSync(caPath, 'utf8').includes('-----BEGIN CERTIFICATE-----')) throw new Error();
-    }
+    // Optional voice CA validation belongs to Get-RuntimeVoiceOverlayStatus in the launcher.
+    // Invalid voice wiring disables that overlay; it must not reject the text service.
   } catch {
     errors.push('PRIVATE_RUNTIME_FILES_UNAVAILABLE');
   }

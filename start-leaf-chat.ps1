@@ -4,7 +4,9 @@ param(
   [switch]$FromStartupTask,
   [switch]$CheckOnly,
   [switch]$Stop,
-  [string[]]$StopServices
+  [string[]]$StopServices,
+  [string]$ApiImage,
+  [string]$SourceSha256
 )
 
 $ErrorActionPreference = 'Stop'

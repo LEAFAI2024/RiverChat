@@ -1,5 +1,13 @@
 [CmdletBinding()]
-param([switch]$CheckOnly, [switch]$Stop, [switch]$InstallStartupTask, [switch]$FromStartupTask, [string[]]$StopServices)
+param(
+  [switch]$CheckOnly,
+  [switch]$Stop,
+  [switch]$InstallStartupTask,
+  [switch]$FromStartupTask,
+  [string[]]$StopServices,
+  [string]$ApiImage,
+  [string]$SourceSha256
+)
 
 $ErrorActionPreference = 'Stop'
 $script:stopServicesSpecified = $PSBoundParameters.ContainsKey('StopServices')
@@ -12,6 +20,13 @@ $apiFile = Join-Path $runtimeRoot 'private/api.env'
 $composeArgs = @('compose', '--project-name', 'riverchat', '--project-directory', $runtimeRoot, '--env-file', $releaseFile, '--file', $composeFile)
 $script:lastRuntimeCommandDiagnostic = $null
 $script:reportedRuntimePhase = $null
+$script:runtimeUpdateLock = $null
+$script:runtimeUpdateLockPath = $null
+$script:cooperativeStopLease = $null
+$script:cooperativeStopSessionStream = $null
+$script:cooperativeStopSession = $null
+$script:composeMutationAttempted = $false
+$script:composeRollbackProofVerified = $false
 
 function Set-RuntimePhase {
   param([string]$Phase)
@@ -476,12 +491,104 @@ function Ensure-RuntimeHashBackup {
   }
 }
 
+function Get-RuntimeBytesHash([byte[]]$Bytes) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant() }
+  finally { $sha.Dispose() }
+}
+
+function New-RuntimeApiPinRollbackPlan([string]$PriorHash, [string]$TargetHash, [byte[]]$PriorBytes) {
+  if ($PriorHash -cnotmatch '^[a-f0-9]{64}$' -or $TargetHash -cnotmatch '^[a-f0-9]{64}$' -or $PriorHash -ceq $TargetHash) {
+    throw 'RUNTIME_API_PIN_HASH_INVALID'
+  }
+  $releasePath = Join-Path $runtimeRoot 'private/release.env'
+  Assert-RuntimeReleaseProtection $releasePath
+  if ((Get-RuntimeFileHash $releasePath) -cne $PriorHash -or (Get-RuntimeBytesHash $PriorBytes) -cne $PriorHash) {
+    throw 'RUNTIME_RELEASE_SOURCE_HASH_CHANGED'
+  }
+  $privateRoot = Split-Path -Parent $releasePath
+  $priorBackup = Join-Path $privateRoot ('release.' + $PriorHash + '.env.bak')
+  $null = Ensure-RuntimeHashBackup $releasePath $PriorHash $PriorBytes
+  Assert-RuntimeReleaseProtection $priorBackup -ReadOnly
+  if ((Get-RuntimeFileHash $priorBackup) -cne $PriorHash) { throw 'RUNTIME_RELEASE_BACKUP_HASH_MISMATCH' }
+  return [pscustomobject]@{ PriorBackup = $priorBackup; PriorHash = $PriorHash; TargetHash = $TargetHash }
+}
+
+function Restore-RuntimeApiPin([object]$Plan) {
+  Assert-RuntimeReleaseProtection $Plan.PriorBackup -ReadOnly
+  if ((Get-RuntimeFileHash $Plan.PriorBackup) -cne $Plan.PriorHash) { throw 'RUNTIME_PRIOR_RELEASE_BACKUP_CHANGED' }
+  $releasePath = Join-Path $runtimeRoot 'private/release.env'
+  Assert-RuntimeReleaseProtection $releasePath
+  if ((Get-RuntimeFileHash $releasePath) -cne $Plan.TargetHash) { throw 'RUNTIME_RELEASE_SOURCE_CAS_MISMATCH' }
+  $bytes = [IO.File]::ReadAllBytes($Plan.PriorBackup)
+  $privateRoot = Split-Path -Parent $releasePath
+  $stage = Join-Path $privateRoot ('release-runtime-api-rollback-' + [guid]::NewGuid().ToString('N') + '.stage')
+  $stageCreated = $false
+  try {
+    $stream = [IO.File]::Open($stage, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $stageCreated = $true
+    try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+    Assert-RuntimeReleaseProtection $stage
+    if ((Get-RuntimeBytesHash $bytes) -cne $Plan.PriorHash -or (Get-RuntimeFileHash $releasePath) -cne $Plan.TargetHash) {
+      throw 'RUNTIME_RELEASE_SOURCE_CAS_MISMATCH'
+    }
+    [IO.File]::Replace($stage, $releasePath, [NullString]::Value, $false)
+    Assert-RuntimeReleaseProtection $releasePath
+    if ((Get-RuntimeFileHash $releasePath) -cne $Plan.PriorHash) { throw 'RUNTIME_RELEASE_RESTORE_HASH_MISMATCH' }
+  } finally {
+    [Array]::Clear($bytes, 0, $bytes.Length)
+    if ($stageCreated -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
+  }
+}
+
+function Assert-RuntimeApiOnlyScope([object]$Plan) {
+  if ($null -eq $Plan -or $Plan.ApiOnlyActivation -ne $true) { return }
+  $expectedServices = @('api', 'web', 'admin-panel', 'mongodb', 'leaf-postgres')
+  $prior = @($Plan.PriorContainers)
+  $current = @($Plan.InvocationRecords)
+  if ($prior.Count -ne $expectedServices.Count -or $current.Count -ne $expectedServices.Count) {
+    throw 'RUNTIME_API_ONLY_SERVICE_SCOPE_INVALID'
+  }
+  foreach ($service in $expectedServices) {
+    $priorService = @($prior | Where-Object Service -CEQ $service)
+    $currentService = @($current | Where-Object Service -CEQ $service)
+    if ($priorService.Count -ne 1 -or $currentService.Count -ne 1) { throw 'RUNTIME_API_ONLY_SERVICE_SCOPE_INVALID' }
+    if ($service -cin @('admin-panel', 'mongodb', 'leaf-postgres')) {
+      foreach ($property in @('Id', 'Created', 'StartedAt', 'Image', 'ImageRef', 'Running', 'Status')) {
+        if ([string]$priorService[0].$property -cne [string]$currentService[0].$property) {
+          throw 'RUNTIME_API_ONLY_UNRELATED_SERVICE_CHANGED'
+        }
+      }
+    }
+  }
+  $api = @($current | Where-Object Service -CEQ 'api')[0]
+  if ($api.ImageRef -cne $Plan.ApiOnlyExpectedImage) { throw 'RUNTIME_API_ONLY_IMAGE_MISMATCH' }
+  $priorWeb = @($prior | Where-Object Service -CEQ 'web')[0]
+  $currentWeb = @($current | Where-Object Service -CEQ 'web')[0]
+  foreach ($property in @('Id', 'Created', 'StartedAt', 'Image', 'ImageRef', 'Running', 'Status')) {
+    if ([string]$priorWeb.$property -cne [string]$currentWeb.$property) {
+      throw 'RUNTIME_API_ONLY_UNRELATED_SERVICE_CHANGED'
+    }
+  }
+}
+
+function Assert-RuntimeApiOnlyBaseline([object[]]$Records) {
+  $expectedServices = @('api', 'web', 'admin-panel', 'mongodb', 'leaf-postgres')
+  if ($Records.Count -ne $expectedServices.Count) { throw 'RUNTIME_API_ONLY_BASELINE_INVALID' }
+  foreach ($service in $expectedServices) {
+    $container = @($Records | Where-Object Service -CEQ $service)
+    if ($container.Count -ne 1 -or $container[0].Running -ne $true -or $container[0].Status -cne 'running') {
+      throw 'RUNTIME_API_ONLY_BASELINE_NOT_RUNNING'
+    }
+  }
+}
+
 function Resolve-RuntimePriorReleaseBackup {
   param([string]$CurrentPath, [string[]]$PreservedVolumes, [object[]]$PriorContainers)
   $api = @($PriorContainers | Where-Object Service -CEQ 'api')
   $admin = @($PriorContainers | Where-Object Service -CEQ 'admin-panel')
   if ($api.Count -ne 1 -or $admin.Count -ne 1) { throw 'RUNTIME_PRIOR_IMAGE_IDENTITY_INVALID' }
-  $matches = @()
+  $backupCandidates = @()
   foreach ($item in @(Get-ChildItem -LiteralPath (Split-Path -Parent $CurrentPath) -File -Filter 'release.*.env.bak')) {
     if ($item.Name -cnotmatch '^release\.([a-f0-9]{64})\.env\.bak$') { continue }
     $expectedHash = $Matches[1]
@@ -503,11 +610,11 @@ function Resolve-RuntimePriorReleaseBackup {
         $localImage = (Invoke-BoundedCommand 'docker.exe' @('image', 'inspect', '--format', '{{.Id}}', $container[0].ImageRef)).Trim()
         if ($localImage -cne $container[0].Image) { $otherServicesMatch = $false; break }
       }
-      if ($otherServicesMatch) { $matches += [pscustomobject]@{ Path = $item.FullName; Hash = $expectedHash; ApiImage = $apiImage; AdminImage = $adminImage } }
+      if ($otherServicesMatch) { $backupCandidates += [pscustomobject]@{ Path = $item.FullName; Hash = $expectedHash; ApiImage = $apiImage; AdminImage = $adminImage } }
     } catch { continue }
   }
-  if ($matches.Count -ne 1) { throw 'RUNTIME_PRIOR_RELEASE_BACKUP_MISSING_OR_AMBIGUOUS' }
-  return $matches[0]
+  if ($backupCandidates.Count -ne 1) { throw 'RUNTIME_PRIOR_RELEASE_BACKUP_MISSING_OR_AMBIGUOUS' }
+  return $backupCandidates[0]
 }
 
 function New-RuntimeRollbackPlan {
@@ -527,7 +634,7 @@ function New-RuntimeRollbackPlan {
       }
     }
     if (-not $projectContainers.Count) {
-      return [pscustomobject]@{ Mode = 'new-install'; TargetHash = $currentHash; PriorIds = @(); BaselineIds = @(); ComposeBaselineIds = $null; InvocationContainerIds = @(); InvocationCreatedContainerIds = @(); PriorComposeConfigFiles = @([IO.Path]::GetFullPath($composeFile)) }
+      return [pscustomobject]@{ Mode = 'new-install'; ApiOnlyActivation = $false; ApiOnlyExpectedImage = $null; TargetHash = $currentHash; PriorIds = @(); BaselineIds = @(); ComposeBaselineIds = $null; InvocationContainerIds = @(); InvocationCreatedContainerIds = @(); PriorComposeConfigFiles = @([IO.Path]::GetFullPath($composeFile)) }
     }
     $owned = @(Assert-RuntimeProjectContainers $projectContainers $Release.volumes -RequireFullServiceSet)
     $priorComposeConfigFiles = @(Get-RuntimeComposeFilesFromRecords $owned)
@@ -535,6 +642,8 @@ function New-RuntimeRollbackPlan {
     $targetBackup = Ensure-RuntimeHashBackup $releasePath $currentHash $bytes
     return [pscustomobject]@{
       Mode = 'existing-runtime'
+      ApiOnlyActivation = $false
+      ApiOnlyExpectedImage = $null
       TargetHash = $currentHash
       TargetBackup = $targetBackup
       PriorBackup = $prior.Path
@@ -864,11 +973,17 @@ function Invoke-RuntimeComposeMutation {
   try {
     $output = Invoke-Compose $Arguments $TimeoutSeconds
     Set-RuntimeInvocationContainerSnapshot $Plan $PreservedVolumes
+    Assert-RuntimeApiOnlyScope $Plan
     $script:composeRollbackProofVerified = $true
     return $output
   } catch {
     $failure = $_
     $failureDiagnostic = $script:lastRuntimeCommandDiagnostic
+    if ($Plan.ApiOnlyActivation -eq $true -and $failure.Exception.Message -like 'RUNTIME_API_ONLY_*') {
+      $script:composeRollbackProofVerified = $false
+      $script:lastRuntimeCommandDiagnostic = $failureDiagnostic
+      throw $failure
+    }
     try {
       Set-RuntimeFailedComposeSnapshot $Plan $PreservedVolumes
       $script:composeRollbackProofVerified = $true
@@ -886,14 +1001,20 @@ function Invoke-RuntimePostStartChecks {
   param($Release, [string]$PreviousApiContainer, [string]$ApiContainer, [object]$RollbackPlan)
   if (-not $ApiContainer) { throw 'RUNTIME_API_CONTAINER_ID_MISSING' }
   if ($PreviousApiContainer -cne $ApiContainer) {
-    # Nginx resolves the API container name when it starts; an API replacement can leave its old IP cached.
-    $arguments = @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--wait', '--wait-timeout', '60', 'web')
-    if ($null -ne $RollbackPlan) {
-      [void](Invoke-RuntimeComposeMutation $RollbackPlan $Release.volumes $arguments 90)
+    if ($null -ne $RollbackPlan -and $RollbackPlan.ApiOnlyActivation -eq $true) {
+      # The web gateway uses Docker DNS with a five-second cache; keep its identity
+      # stable and let that bounded cache expire after the API container is ready.
+      Start-Sleep -Seconds 6
     } else {
-      [void](Invoke-Compose $arguments 90)
+      $arguments = @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--wait', '--wait-timeout', '60', 'web')
+      if ($null -ne $RollbackPlan) {
+        [void](Invoke-RuntimeComposeMutation $RollbackPlan $Release.volumes $arguments 90)
+      } else {
+        [void](Invoke-Compose $arguments 90)
+      }
     }
   }
+  if ($null -ne $RollbackPlan) { Assert-RuntimeApiOnlyScope $RollbackPlan }
   Set-RuntimePhase 'post-start-ownership'
   Assert-RuntimePorts -PreservedVolumes $Release.volumes -RequirePublishedPorts
   Set-RuntimePhase 'pair-readiness'
@@ -915,6 +1036,11 @@ function Invoke-RuntimeRollback {
   [void](Assert-RuntimeRollbackOwnership $Plan $Release.volumes)
   Assert-RuntimePriorImages $Plan
   Restore-RuntimePriorReleaseFile $Plan
+  if ($Plan.ApiOnlyActivation -eq $true) {
+    $priorApi = @($Plan.PriorContainers | Where-Object Service -CEQ 'api')
+    if ($priorApi.Count -ne 1) { throw 'RUNTIME_PRIOR_IMAGE_IDENTITY_INVALID' }
+    Set-RuntimePlanProperty $Plan 'ApiOnlyExpectedImage' $priorApi[0].ImageRef
+  }
   $priorComposeFiles = @($Plan.PriorComposeConfigFiles)
   if ($priorComposeFiles.Count -eq 2) {
     $voiceOverlayStatus = Get-RuntimeVoiceOverlayStatus
@@ -929,10 +1055,20 @@ function Invoke-RuntimeRollback {
   $previousApiContainer = (Invoke-Compose @('ps', '--quiet', 'api')).Trim()
   $rollbackProjectContainers = @(Get-RuntimeProjectContainers | Where-Object Project -CEQ 'riverchat')
   Assert-RuntimeInvocationContainerSnapshot $Plan $rollbackProjectContainers
-  [void](Invoke-Compose @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180') 240)
+  $rollbackArguments = if ($Plan.ApiOnlyActivation -eq $true) {
+    @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--no-deps', '--wait', '--wait-timeout', '180', 'api')
+  } else {
+    @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180')
+  }
+  if ($Plan.ApiOnlyActivation -eq $true) {
+    [void](Invoke-RuntimeComposeMutation $Plan $Plan.PreservedVolumes $rollbackArguments 240)
+  } else {
+    [void](Invoke-Compose $rollbackArguments 240)
+  }
   $apiContainer = (Invoke-Compose @('ps', '--quiet', 'api')).Trim()
   $priorRelease = [pscustomobject]@{ volumes = @($Plan.PreservedVolumes) }
-  Invoke-RuntimePostStartChecks $priorRelease $previousApiContainer $apiContainer
+  $rollbackPlanForChecks = if ($Plan.ApiOnlyActivation -eq $true) { $Plan } else { $null }
+  Invoke-RuntimePostStartChecks $priorRelease $previousApiContainer $apiContainer $rollbackPlanForChecks
 }
 
 function Assert-RuntimePriorImages {
@@ -1104,7 +1240,7 @@ function Install-RuntimeStartupTask {
   $arguments = '-NoProfile -File "{0}" -FromStartupTask' -f $rootScript
   $action = New-ScheduledTaskAction -Execute $shell -Argument $arguments -WorkingDirectory $repoRoot
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $identity
-  $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
+  $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 45)
   $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName 'LEAF Local Chat Startup' -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force | Out-Null
   $task = Get-ScheduledTask -TaskName 'LEAF Local Chat Startup'
@@ -1632,7 +1768,9 @@ function Assert-CooperativeStopRuntimeContract {
     $inspectedImageId = [string](Invoke-BoundedCommand 'docker.exe' @('image', 'inspect', '--format', '{{.Id}}', $expectedImage))
     if ($inspectedImageId.Trim() -cne $record.Image) { throw 'RUNTIME_STOP_IMAGE_MISMATCH' }
 
-    $expectedMounts = @((Get-RuntimeContractProperty $service 'volumes'))
+    $configuredMounts = Get-RuntimeContractProperty $service 'volumes'
+    $expectedMounts = @()
+    if ($null -ne $configuredMounts) { $expectedMounts = @($configuredMounts) }
     $actualMounts = @($record.Mounts)
     if ($actualMounts.Count -ne $expectedMounts.Count) { throw 'RUNTIME_STOP_MOUNT_MISMATCH' }
     $expectedTargets = @()
@@ -1686,9 +1824,11 @@ function Assert-CooperativeStopVolumeIsolation {
 
 function Assert-CooperativeStopImageProof {
   param([object]$Api)
-  # Keep the current release pin until a replacement image has a verified cooperative-stop
-  # receipt. Advancing this to the working-tree source early would reject the existing image.
-  $expectedGitBlobSha256 = '5e6f6658fbd445d115bf6eef3394f05c17c0ffbf6dc0dfab1c04ab733c050483'
+  # Trust only reviewed shutdown sources; each image still requires its own verified receipt.
+  $trustedGitBlobSha256 = @(
+    '5e6f6658fbd445d115bf6eef3394f05c17c0ffbf6dc0dfab1c04ab733c050483',
+    '4e38f130d31bf854ec87864608019274b32855cd7ca2c46cc4145a4c14faa6d0'
+  )
   $proofPath = Join-Path $runtimeRoot 'private/cooperative-stop-proof.json'
   if (-not [IO.File]::Exists($proofPath)) { throw 'RUNTIME_STOP_COOPERATIVE_IMAGE_PROOF_REQUIRED' }
   $proof = [IO.File]::ReadAllText($proofPath) | ConvertFrom-Json
@@ -1697,7 +1837,8 @@ function Assert-CooperativeStopImageProof {
   $receiptPath = [IO.Path]::GetFullPath($proof.receiptPath)
   if (-not $receiptPath.StartsWith($recordsRoot, [StringComparison]::OrdinalIgnoreCase) -or -not [IO.File]::Exists($receiptPath)) { throw 'RUNTIME_STOP_IMAGE_PROOF_INVALID' }
   $receiptHash = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($receiptHash -cne $proof.receiptSha256 -or $proof.imageId -cne $Api.Image -or $proof.shutdownGitBlobSha256 -cne $expectedGitBlobSha256 -or $proof.sourceRevision -cnotmatch '^[0-9a-f]{40}$') { throw 'RUNTIME_STOP_IMAGE_PROOF_INVALID' }
+  if ($receiptHash -cne $proof.receiptSha256 -or $proof.imageId -cne $Api.Image -or $proof.shutdownGitBlobSha256 -cnotin $trustedGitBlobSha256 -or $proof.sourceRevision -cnotmatch '^[0-9a-f]{40}$') { throw 'RUNTIME_STOP_IMAGE_PROOF_INVALID' }
+  $expectedGitBlobSha256 = $proof.shutdownGitBlobSha256
   $receipt = [IO.File]::ReadAllText($receiptPath) | ConvertFrom-Json
   if ($receipt.result -cne 'passed' -or $receipt.imageId -cne $Api.Image -or $receipt.sourceRevision -cne $proof.sourceRevision -or $receipt.shutdownGitBlobSha256 -cne $expectedGitBlobSha256 -or $receipt.entrypoint -cne 'api/server/index.js' -or $receipt.mode -cne 'cooperative' -or $receipt.signalChainVerified -cne $true -or $receipt.signalTarget -cne 'api/server/index.js' -or $receipt.stopResult -cne 'normal-exit-no-force') { throw 'RUNTIME_STOP_IMAGE_PROOF_INVALID' }
   $format = '{"Id":{{json .Id}},"Revision":{{json (index .Config.Labels "org.opencontainers.image.revision")}},"Feature":{{json (index .Config.Labels "org.leaf.runtime.cooperative-shutdown")}},"SourceGitBlobSHA256":{{json (index .Config.Labels "org.leaf.runtime.shutdown-git-blob-sha256")}}}'
@@ -1786,6 +1927,13 @@ function Start-NativeRuntime {
   Set-RuntimePhase 'argument-validation'
   if (@($CheckOnly, $Stop, $InstallStartupTask, $FromStartupTask | Where-Object { $_ }).Count -gt 1) { throw 'RUNTIME_MODE_CONFLICT' }
   if (($script:stopServicesSpecified -or $StopServices) -and -not $Stop) { throw 'RUNTIME_STOP_SERVICES_REQUIRE_STOP' }
+  $apiImageSpecified = -not [string]::IsNullOrEmpty($ApiImage)
+  $sourceHashSpecified = -not [string]::IsNullOrEmpty($SourceSha256)
+  if ($apiImageSpecified -ne $sourceHashSpecified) { throw 'RUNTIME_API_IMAGE_ARGUMENTS_REQUIRED' }
+  if ($apiImageSpecified -and @($CheckOnly, $Stop, $InstallStartupTask, $FromStartupTask | Where-Object { $_ }).Count) {
+    throw 'RUNTIME_API_IMAGE_MODE_CONFLICT'
+  }
+  if ($apiImageSpecified -and $SourceSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'RUNTIME_API_IMAGE_SOURCE_HASH_INVALID' }
   if (-not ($Stop -or $InstallStartupTask)) {
     if ($FromStartupTask) { Wait-RuntimeDocker -TimeoutSeconds 300 } else { Wait-RuntimeDocker }
   }
@@ -1814,10 +1962,39 @@ function Start-NativeRuntime {
   Enter-RuntimeUpdateLock
   try {
     Assert-NoPendingCooperativeStop
+    $apiPinRollbackPlan = $null
+    $apiPinMutationAttempted = $false
+    $apiPriorHash = $null
+    try {
+      if ($apiImageSpecified) {
+        $apiSourceHash = $SourceSha256
+        $apiPriorHash = Get-RuntimeFileHash $releaseFile
+        . (Join-Path $PSScriptRoot 'update-runtime-image.ps1')
+        $priorBytes = [IO.File]::ReadAllBytes($releaseFile)
+        $updatedBytes = $null
+        try {
+          if ((Get-RuntimeBytesHash $priorBytes) -cne $apiSourceHash) { throw 'UPDATE_SOURCE_CAS_MISMATCH' }
+          $updatedBytes = Convert-UpdateBytes $priorBytes $ApiImage -Key RIVERCHAT_IMAGE
+          $targetHash = Get-RuntimeBytesHash $updatedBytes
+          $apiPinRollbackPlan = New-RuntimeApiPinRollbackPlan $apiPriorHash $targetHash $priorBytes
+        } finally {
+          [Array]::Clear($priorBytes, 0, $priorBytes.Length)
+          if ($null -ne $updatedBytes) { [Array]::Clear($updatedBytes, 0, $updatedBytes.Length) }
+        }
+        $apiPinMutationAttempted = $true
+        [void](Invoke-ImageUpdate $privateRoot $ApiImage $apiSourceHash -Key RIVERCHAT_IMAGE -OperationLock $script:runtimeUpdateLock)
+        if ((Get-RuntimeFileHash $releaseFile) -cne $apiPinRollbackPlan.TargetHash) { throw 'RUNTIME_API_IMAGE_PIN_HASH_MISMATCH' }
+        Write-Output 'RUNTIME_API_IMAGE_PIN_UPDATED; activation_pending=true'
+      }
     $release = Test-RuntimePrerequisites
     Set-RuntimePhase 'rollback-preflight'
     $rollbackPlan = New-RuntimeRollbackPlan $release
-    $null = Assert-RuntimeStartupBaseline $rollbackPlan $release.volumes
+    if ($apiImageSpecified) {
+      Set-RuntimePlanProperty $rollbackPlan 'ApiOnlyActivation' $true
+      Set-RuntimePlanProperty $rollbackPlan 'ApiOnlyExpectedImage' $ApiImage
+    }
+    $startupBaseline = @(Assert-RuntimeStartupBaseline $rollbackPlan $release.volumes)
+    if ($apiImageSpecified) { Assert-RuntimeApiOnlyBaseline $startupBaseline }
     if (-not $release.logRoot -or -not (Test-Path -LiteralPath $release.logRoot -PathType Container)) { throw 'RUNTIME_LOG_DIRECTORY_MISSING' }
     Record-RuntimeHostCapacity
     Set-RuntimePhase 'storage-initialization'
@@ -1833,7 +2010,11 @@ function Start-NativeRuntime {
       $rollbackPlan.InvocationCreatedContainerIds = @()
       $rollbackPlan.InvocationSnapshotVerified = $false
       $script:composeMutationAttempted = $true
-      $arguments = @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180')
+      $arguments = if ($apiImageSpecified) {
+        @('up', '--detach', '--no-build', '--pull', 'never', '--force-recreate', '--no-deps', '--wait', '--wait-timeout', '180', 'api')
+      } else {
+        @('up', '--detach', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180')
+      }
       [void](Invoke-RuntimeComposeMutation $rollbackPlan $release.volumes $arguments 240)
       $currentApiContainer = (Invoke-Compose @('ps', '--quiet', 'api')).Trim()
       Invoke-RuntimePostStartChecks $release $previousApiContainer $currentApiContainer $rollbackPlan
@@ -1879,6 +2060,24 @@ function Start-NativeRuntime {
       $script:lastRuntimeCommandDiagnostic = $failureDiagnostic
       if ($failureLogWriteFailed) { throw 'RUNTIME_START_FAILED_LOG_WRITE_FAILED' }
       throw 'RUNTIME_START_FAILED'
+    }
+    } catch {
+      if ($apiPinMutationAttempted -and -not $script:composeMutationAttempted -and $null -ne $apiPinRollbackPlan) {
+        $currentHash = Get-RuntimeFileHash $releaseFile
+        if ($currentHash -ceq $apiPinRollbackPlan.TargetHash) {
+          try {
+            Restore-RuntimeApiPin $apiPinRollbackPlan
+            Write-Output 'RUNTIME_API_IMAGE_PIN_RESTORED; services_unchanged=true'
+          } catch {
+            Set-RuntimePhase 'api-pin-rollback-failed'
+            throw 'RUNTIME_API_IMAGE_PIN_ROLLBACK_FAILED'
+          }
+        } elseif ($currentHash -cne $apiPinRollbackPlan.PriorHash) {
+          Set-RuntimePhase 'api-pin-rollback-failed'
+          throw 'RUNTIME_API_IMAGE_PIN_STATE_UNVERIFIED'
+        }
+      }
+      throw
     }
   } finally {
     Exit-RuntimeUpdateLock

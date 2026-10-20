@@ -45,6 +45,48 @@ Per-service limits remain pending measured peaks and an approved allocation.
 Optional local Compose stacks are not started by the formal launcher. AWS
 deployment restart policy is managed separately.
 
+## Controlled API image activation
+
+For an already running five-service runtime, the root launcher supports an
+API-only image switch. The candidate image must already exist locally and use
+an immutable digest. Calculate the current protected release-file hash without
+printing its contents, then invoke the root launcher:
+
+```powershell
+$rootScript = (Resolve-Path '.\start-leaf-chat.ps1').Path
+$repoRoot = Split-Path -Parent $rootScript
+$release = Join-Path $repoRoot 'infrastructure/runtime/private/release.env'
+$sourceHash = (Get-FileHash -LiteralPath $release -Algorithm SHA256).Hash.ToLowerInvariant()
+& $rootScript -ApiImage 'sha256:<replace-with-64-lowercase-hex-digest>' -SourceSha256 $sourceHash
+```
+
+The launcher holds the shared runtime operation lock while it validates the
+image, creates and verifies a read-only hash-named backup, updates only
+`RIVERCHAT_IMAGE`, and activates the change. Compose targets only `api` with
+dependencies disabled; the preflight requires the existing runtime inventory,
+and the existing nginx gateway is kept in place. Its Docker DNS resolver caches
+the API address for at most five seconds, so the launcher waits six seconds after
+the API replacement before checking the API/Web pair. Only the API container
+may change identity; web, Admin and database
+identities and start times must remain unchanged. Voice Engine is outside this operation.
+
+If the pin update succeeds but a preflight fails before Compose, the launcher
+restores the exact prior release-file backup using a source-hash compare before
+any service change. This API-only path targets only `api` with `--no-deps`, so it
+does not recreate the web gateway or start dependencies. A
+post-start failure triggers rollback only when the exact ownership and scope
+snapshot can be verified. If ownership or scope proof is unavailable or
+mismatched, the launcher fails closed, preserves evidence, and may leave the
+candidate API pin/container in place; controlled manual recovery is then
+required. Do not describe that case as an automatic rollback. The launcher
+verifies runtime ownership, the API/Web pair and Admin health; this is not
+browser Task acceptance or a voice-call test.
+
+Use the regular root launcher for cold start or new installation. For an
+API-only image switch, preserve the verified old image locally for rollback and
+schedule the operation after Voice lifecycle work, never in parallel with a
+Voice image or lifecycle change.
+
 ## Target contract
 
 `compose.yaml` defines one API, browser gateway, administration panel,

@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const { readFileSync, writeFileSync, mkdtempSync, readdirSync, rmSync } = require('node:fs');
+const { readFileSync, writeFileSync, chmodSync, mkdtempSync, readdirSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { createHash } = require('node:crypto');
@@ -80,7 +80,7 @@ test('CheckOnly and stale source hash perform no writes', () =>
     assert.deepEqual(readFileSync(file), bytes);
     assert.deepEqual(readdirSync(root), ['release.env']);
   }));
-test('atomic update retains exact immutable hash backup and refuses existing backup', () =>
+test('atomic update reuses an exact backup and rejects a mismatched existing backup', () =>
   withTree((root, psRoot) => {
     const bytes = Buffer.from(`RIVERCHAT_IMAGE='${oldPin}'\r\nSECRET='unit$VALUE#unchanged'`);
     const file = join(root, 'release.env');
@@ -91,12 +91,24 @@ test('atomic update retains exact immutable hash backup and refuses existing bac
     assert.deepEqual(readFileSync(join(root, backup)), bytes);
     assert.deepEqual(readdirSync(root).sort(), [backup, 'release.env'].sort());
     writeFileSync(file, bytes);
+    evaluate(offline + `Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}'`);
+    assert.deepEqual(readFileSync(file), Buffer.from(bytes.toString().replace(oldPin, newPin)));
+    assert.deepEqual(readFileSync(join(root, backup)), bytes);
+    assert.deepEqual(readdirSync(root).sort(), [backup, 'release.env'].sort());
+
+    writeFileSync(file, bytes);
+    const backupPath = join(root, backup);
+    const wrongBackup = Buffer.from(bytes);
+    wrongBackup[0] ^= 1;
+    chmodSync(backupPath, 0o644);
+    writeFileSync(backupPath, wrongBackup);
+    chmodSync(backupPath, 0o444);
     evaluate(
       offline +
-        `$failed=$false;try{Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}'}catch{$failed=$true};if(-not $failed){throw 'EXPECTED_BACKUP_REJECTION'}`,
+        `$failed=$false;try{Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}'}catch{if($_.Exception.Message -cne 'UPDATE_BACKUP_HASH_MISMATCH'){throw};$failed=$true};if(-not $failed){throw 'EXPECTED_BACKUP_HASH_REJECTION'}`,
     );
     assert.deepEqual(readFileSync(file), bytes);
-    assert.deepEqual(readFileSync(join(root, backup)), bytes);
+    assert.deepEqual(readFileSync(backupPath), wrongBackup);
   }));
 test('source lock denies writes during staging', () =>
   withTree((root, psRoot) => {
@@ -168,6 +180,28 @@ test('an existing updater lock blocks mutation and is preserved', () =>
       'unit-existing-lock',
     );
     assert.equal(readdirSync(root).length, 2);
+  }));
+
+test('a caller-held operation lock stays held and is not removed by the pin updater', () =>
+  withTree((root, psRoot) => {
+    const bytes = Buffer.from(`RIVERCHAT_IMAGE='${oldPin}'\n`);
+    writeFileSync(join(root, 'release.env'), bytes);
+    evaluate(
+      offline +
+        `
+$path=Join-Path '${psRoot}' 'release-image-update.lock'
+$held=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+try {
+  Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}' -OperationLock $held
+  if(-not [IO.File]::Exists($path)){throw 'CALLER_LOCK_REMOVED'}
+  $blocked=$false
+  try{$probe=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None);$probe.Dispose()}catch{$blocked=$true}
+  if(-not $blocked){throw 'CALLER_LOCK_RELEASED_EARLY'}
+} finally {$held.Dispose();[IO.File]::Delete($path)}
+`,
+    );
+    assert.deepEqual(readFileSync(join(root, 'release.env')), Buffer.from(bytes.toString().replace(oldPin, newPin)));
+    assert.deepEqual(readdirSync(root).sort(), [`release.${hash(bytes)}.env.bak`, 'release.env'].sort());
   }));
 
 test('displaced-source hash conflict restores the displaced bytes and fails without success', () =>
