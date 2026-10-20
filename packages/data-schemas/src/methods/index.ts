@@ -216,6 +216,8 @@ import {
 } from './mcpAuthority';
 /* Insights */
 import { createInsightsMethods, type InsightsMethods } from './insights';
+import { createContextMetricsMethods } from './contextMetrics';
+import type { ContextMetricsMethods } from './contextMetrics';
 
 export {
   runAfterTransaction,
@@ -315,7 +317,8 @@ export type AllMethods = ToolApprovalGrantStorage &
   AgentMethods &
   ConfigMethods &
   MCPAuthorityMethods &
-  InsightsMethods;
+  InsightsMethods &
+  ContextMetricsMethods;
 
 /** Dependencies injected from the api layer into createMethods */
 export interface CreateMethodsDeps {
@@ -568,6 +571,7 @@ export function createMethods(
     ...createMCPAuthorityMethods(mongoose),
     /* Insights */
     ...createInsightsMethods(mongoose),
+    ...createContextMetricsMethods(mongoose),
   };
 }
 
@@ -667,6 +671,8 @@ export type {
   MCPAuthorityConfigSourceDocument,
   MCPAuthorityCredentialSourceDocument,
   InsightsMethods,
+  ContextMetricsMethods,
 };
+export type { ContextDiagnosticSnapshot } from './contextMetrics';
 
 export { recordAgentEventActorReceiptMetric, setAgentEventActorReceiptMetricObserver };

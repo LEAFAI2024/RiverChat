@@ -325,6 +325,20 @@ const messageSchema: Schema<IMessage> = new Schema(
 
 messageSchema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
 messageSchema.index({ createdAt: 1 });
+messageSchema.index(
+  { tenantId: 1, createdAt: -1, _id: -1 },
+  {
+    name: 'context_usage_latest',
+    partialFilterExpression: { 'metadata.contextUsage.breakdown': { $exists: true } },
+  },
+);
+messageSchema.index(
+  { tenantId: 1, conversationId: 1, createdAt: -1, _id: -1 },
+  {
+    name: 'context_usage_conversation',
+    partialFilterExpression: { 'metadata.contextUsage.breakdown': { $exists: true } },
+  },
+);
 messageSchema.index({ messageId: 1, user: 1, tenantId: 1 }, { unique: true });
 messageSchema.index({ tenantId: 1, isTemporary: 1, createdAt: -1, _id: -1 });
 /** Insights attributes assistant activity from the persisted top-level agent model. */
