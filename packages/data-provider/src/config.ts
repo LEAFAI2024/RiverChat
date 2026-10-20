@@ -2643,10 +2643,7 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  | 'maxRecords'
-  | 'maxContentLength'
-  | 'requestsPerMinute'
-  | 'requestTimeoutMs';
+  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -4069,6 +4066,45 @@ export const toolCallPreviewsConfigSchema = z.object({
 
 export type TToolCallPreviewsConfig = z.infer<typeof toolCallPreviewsConfigSchema>;
 
+export const notebookDailyLogScheduleSchema = z
+  .object({
+    /** Generate the previous local day automatically without a user request. */
+    enabled: z.boolean().default(true),
+    /** Deployment-wide calendar used by the scheduled daily snapshot. */
+    timezone: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .refine(
+        (timezone) => {
+          try {
+            new Intl.DateTimeFormat('en', { timeZone: timezone });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        { message: 'Timezone must be a valid IANA time zone.' },
+      )
+      .default('Asia/Singapore'),
+    hour: z.number().int().min(0).max(23).default(0),
+    minute: z.number().int().min(0).max(59).default(5),
+    /** Retry a failed day after this delay; daily IDs make successful retries idempotent. */
+    retryIntervalMs: z.number().int().min(60_000).max(3_600_000).default(300_000),
+    /** User records loaded per bounded database page. */
+    batchSize: z.number().int().min(1).max(1_000).default(100),
+  })
+  .strict()
+  .default({});
+
+export const notebookConfigSchema = z
+  .object({ dailyLog: notebookDailyLogScheduleSchema })
+  .strict()
+  .default(() => ({ dailyLog: notebookDailyLogScheduleSchema.parse({}) }));
+
+export type TNotebookDailyLogScheduleConfig = z.infer<typeof notebookDailyLogScheduleSchema>;
+
 export const configSchema = z.object({
   version: z.string(),
   permissions: z
@@ -4112,6 +4148,7 @@ export const configSchema = z.object({
       batchSize: DEFAULT_SKILL_DELETION_BATCH_SIZE,
       recheckIntervalMs: 3_600_000,
     })),
+  notebook: notebookConfigSchema,
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
   conversationList: conversationListConfigSchema.default(() =>

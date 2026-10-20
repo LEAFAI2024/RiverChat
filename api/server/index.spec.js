@@ -239,6 +239,18 @@ describe('Startup readiness wiring', () => {
     );
   });
 
+  it('starts the Notebook daily scheduler after listening and before readiness', () => {
+    const listenIndex = source.indexOf('const server = app.listen');
+    const schedulerCallIndex = source.indexOf('startNotebookDailyLogScheduler(appConfig);');
+    const readyIndex = source.indexOf('serverReady = true;', schedulerCallIndex);
+
+    expect(source).toContain("require('./services/notebookDaily')");
+    expect(listenIndex).toBeGreaterThan(-1);
+    expect(schedulerCallIndex).toBeGreaterThan(listenIndex);
+    expect(readyIndex).toBeGreaterThan(schedulerCallIndex);
+    expect(source.match(/startNotebookDailyLogScheduler\(appConfig\);/g)).toHaveLength(1);
+  });
+
   it('configures HTTP timeouts before graceful shutdown handling', () => {
     const listenIndex = source.indexOf('const server = app.listen');
     const timeoutConfigIndex = source.indexOf('configureServerTimeouts(server);');

@@ -85,6 +85,7 @@ const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedAc
 const { initializeScheduleEngine, recordExpiredScheduleApproval } = require('./services/Schedules');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { startExpiredFileSweep } = require('./services/Files/process');
+const { startNotebookDailyLogScheduler } = require('./services/notebookDaily');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const initializeMCPs = require('./services/initializeMCPs');
@@ -572,6 +573,7 @@ const startServer = async () => {
             'Resolve the cause logged above and restart.',
         );
       }
+      startNotebookDailyLogScheduler(appConfig);
       serverReady = true;
       logger.info('Server readiness checks passing.');
     } catch (initErr) {

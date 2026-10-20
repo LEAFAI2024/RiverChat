@@ -104,6 +104,45 @@ describe('skill deletion worker config', () => {
   });
 });
 
+describe('Notebook daily log schedule config', () => {
+  it('defaults to automatic Singapore-time generation and accepts an override', () => {
+    expect(configSchema.parse({ version: '1.0' }).notebook.dailyLog).toEqual({
+      enabled: true,
+      timezone: 'Asia/Singapore',
+      hour: 0,
+      minute: 5,
+      retryIntervalMs: 300_000,
+      batchSize: 100,
+    });
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        notebook: { dailyLog: { timezone: 'Asia/Kuala_Lumpur', hour: 1, minute: 30 } },
+      }).notebook.dailyLog,
+    ).toEqual({
+      enabled: true,
+      timezone: 'Asia/Kuala_Lumpur',
+      hour: 1,
+      minute: 30,
+      retryIntervalMs: 300_000,
+      batchSize: 100,
+    });
+  });
+
+  it.each([
+    { hour: 24 },
+    { minute: 60 },
+    { timezone: 'Mars/Olympus_Mons' },
+    { retryIntervalMs: 59_999 },
+    { retryIntervalMs: 3_600_001 },
+    { batchSize: 0 },
+    { batchSize: 1_001 },
+    { unsupported: true },
+  ])('rejects invalid schedule settings %p', (dailyLog) => {
+    expect(configSchema.safeParse({ version: '1.0', notebook: { dailyLog } }).success).toBe(false);
+  });
+});
+
 describe('stream keepalive interval', () => {
   it('defaults to 25 seconds and accepts 0 to disable', () => {
     expect(agentsEndpointSchema.parse({}).streamKeepaliveIntervalMs).toBe(25_000);

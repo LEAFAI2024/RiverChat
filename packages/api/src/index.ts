@@ -144,6 +144,17 @@ export * from './leaf/features/permissions';
 export { createTodoHandlers } from './todo/handlers';
 export { createNotebookHandlers } from './notebook/handlers';
 export { generateDailyLog, DailyLogError } from './notebook/daily';
+export {
+  captureNotebookDailyLogs,
+  createNotebookDailyRunDay,
+  startNotebookDailyScheduler,
+} from './notebook/scheduler';
+export type {
+  NotebookDailyOwner,
+  NotebookDailyRunResult,
+  NotebookDailyScheduler,
+  NotebookDailySchedulerDependencies,
+} from './notebook/scheduler';
 export { createVoiceBootstrapHandler } from './voice/bootstrap';
 export type {
   DailyLogInput,

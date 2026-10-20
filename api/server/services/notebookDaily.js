@@ -13,7 +13,12 @@ function startNotebookDailyLogScheduler(appConfig) {
   const config = appConfig?.notebook?.dailyLog;
   const parsedConfig = notebookDailyLogScheduleSchema.parse(config ?? {});
   if (!parsedConfig.enabled) {
-    return startNotebookDailyScheduler({ config: parsedConfig, runDay: async () => true });
+    return startNotebookDailyScheduler({
+      config: parsedConfig,
+      runDay: async () => {
+        throw new Error('NOTEBOOK_DAILY_SCHEDULER_DISABLED');
+      },
+    });
   }
 
   const models = createModels(mongoose);
@@ -45,7 +50,7 @@ function startNotebookDailyLogScheduler(appConfig) {
     generate: (input) => generateDailyLog(input, models),
   };
   const runDay = createNotebookDailyRunDay(parsedConfig, dependencies);
-  return startNotebookDailyScheduler({ config, runDay });
+  return startNotebookDailyScheduler({ config: parsedConfig, runDay });
 }
 
 module.exports = { startNotebookDailyLogScheduler };
