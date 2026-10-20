@@ -58,6 +58,13 @@ import useQueueDrain from '../useQueueDrain';
 import '~/Providers/SteerHostContext';
 
 const CONVO_ID = 'convo-steer-ui';
+const composerFile = {
+  file_id: 'file-1',
+  filepath: '/uploads/file-1.png',
+  type: 'image/png',
+  height: 10,
+  width: 10,
+};
 const UUID_V4_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 let mockApprovalMode: CodeApprovalMode | undefined;
@@ -2507,7 +2514,7 @@ describe('useSteering', () => {
 
       let consumed = true;
       act(() => {
-        consumed = result.current.steering.submitSteer(
+        consumed = result.current.submitSteer(
           'reply only to the original recipient',
           undefined,
           { selectionRequired: true, selectionReferenceId: 'missing-context-selection' },
@@ -4104,13 +4111,6 @@ describe('useSteering', () => {
   });
 
   describe('attachments', () => {
-    const composerFile = {
-      file_id: 'file-1',
-      filepath: '/uploads/file-1.png',
-      type: 'image/png',
-      height: 10,
-      width: 10,
-    };
     const queuedFiles = [{ file_id: 'file-1', filepath: '/uploads/file-1.png', type: 'image/png' }];
 
     /** Steering is gated on the active-generation epoch, so seed it by default

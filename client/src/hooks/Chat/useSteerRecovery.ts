@@ -148,6 +148,9 @@ export default function useSteerRecovery(conversationId: string) {
     [conversationId, convertSteersToQueued, rewakeDrain],
   );
 
+  /** Starts a retry only when its delivery context can be preserved.
+   * @returns true when the retry request was started; false when it is unsafe.
+   */
   const retry = useCallback(
     (steerId: string): boolean => {
       const steer = jotaiStore
@@ -315,6 +318,7 @@ export default function useSteerRecovery(conversationId: string) {
           }
           markFailure(steerId, !isDefiniteSteerRejection(error));
         });
+      return true;
     },
     [
       conversationId,

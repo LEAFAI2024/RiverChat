@@ -121,9 +121,11 @@ describe('useSteerRecovery', () => {
           { steerId: 'local-1', text: 'redo this', status: 'failed', createdAt: 5 },
         ]);
       });
+      let retried: boolean | undefined;
       act(() => {
-        result.current.recovery.retry('local-1');
+        retried = result.current.recovery.retry('local-1');
       });
+      expect(retried).toBe(true);
       expect(result.current.chips).toEqual([
         expect.objectContaining({ steerId: 'local-1', status: 'sending' }),
       ]);
