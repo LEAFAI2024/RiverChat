@@ -96,6 +96,23 @@ it('finishes final media disposal before flushing diagnostics and closing admiss
     'close',
   ]);
 });
+it('reports an incomplete diagnostics flush without blocking media or server cleanup', async () => {
+  const { session, ports } = setup();
+  await session.start();
+  const flushFailure = new Error('VOICE_JOURNAL_FLUSH_INCOMPLETE');
+  ports.flushDiagnostics = jest.fn().mockRejectedValue(flushFailure);
+
+  await expect(session.close()).rejects.toMatchObject({
+    message: 'VOICE_SESSION_CLEANUP_FAILED',
+    errors: [flushFailure],
+  });
+
+  expect(ports.stopNative).toHaveBeenCalledTimes(1);
+  expect(ports.disposeMedia).toHaveBeenCalledTimes(2);
+  expect(ports.close).toHaveBeenCalledWith('sid');
+  expect(session.isMediaReleased()).toBe(true);
+  expect(session.getState()).toBe('failed');
+});
 it('retains an initial cleanup failure even if the late-resource pass succeeds', async () => {
   const { session, ports } = setup();
   await session.start();

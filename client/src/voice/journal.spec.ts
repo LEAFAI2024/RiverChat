@@ -280,6 +280,50 @@ it('retains 409 events and retries the same queue once during close-time flush',
   expect(savedJournal()).toMatchObject({ version: 2, events: [], failures: {} });
 });
 
+it('rejects close-time flush when the retry fails and preserves the queued event', async () => {
+  const post = jest
+    .spyOn(request, 'post')
+    .mockRejectedValueOnce(httpError(409, 'VOICE_ADMISSION_CLOSE_IN_PROGRESS'))
+    .mockRejectedValueOnce(httpError(409, 'VOICE_ADMISSION_CLOSE_IN_PROGRESS'));
+  const journal = loadJournal();
+
+  journal.persistVoiceEvent(entry(oldSession, 'close.started'));
+  await flushMicrotasks();
+  const beforeClose = savedJournal();
+  expect(beforeClose.events).toHaveLength(1);
+  const eventId = beforeClose.events[0].event_id;
+
+  await expect(journal.flushVoiceEvents(oldSession)).rejects.toThrow(
+    'VOICE_JOURNAL_FLUSH_INCOMPLETE',
+  );
+
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(savedJournal().events).toEqual([
+    expect.objectContaining({ event_id: eventId, event: 'close.started' }),
+  ]);
+  expect(savedJournal().failures[oldSession]).toEqual({
+    disposition: 'deferred',
+    status: 409,
+    error_code: 'VOICE_ADMISSION_CLOSE_IN_PROGRESS',
+  });
+});
+
+it('rejects close-time flush without retrying an already blocked journal', async () => {
+  const post = jest
+    .spyOn(request, 'post')
+    .mockRejectedValueOnce(httpError(400, 'VOICE_JOURNAL_REQUEST_INVALID'));
+  const journal = loadJournal();
+
+  journal.persistVoiceEvent(entry(oldSession, 'invalid.request'));
+  await flushMicrotasks();
+
+  await expect(journal.flushVoiceEvents(oldSession)).rejects.toThrow(
+    'VOICE_JOURNAL_FLUSH_INCOMPLETE',
+  );
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(savedJournal().events).toHaveLength(1);
+});
+
 it('defers 503/transport failures without letting unrelated sessions wake the old queue', async () => {
   const post = jest
     .spyOn(request, 'post')

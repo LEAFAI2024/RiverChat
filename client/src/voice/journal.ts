@@ -259,13 +259,19 @@ export async function flushVoiceEvents(sessionId: string): Promise<void> {
   if (pending.get(sessionId)?.length) checkpointNow();
   const inFlight = drains.get(sessionId);
   if (inFlight) await inFlight;
-  if (!pending.get(sessionId)?.length || failures.get(sessionId)?.disposition === 'blocked') return;
+  if (!pending.get(sessionId)?.length) return;
+  if (failures.get(sessionId)?.disposition === 'blocked') {
+    throw new Error('VOICE_JOURNAL_FLUSH_INCOMPLETE');
+  }
 
   // A close-time flush may make one fresh attempt for events queued after an earlier
   // successful drain or deferred write; a failed retry remains queued and is not looped.
   attemptedThisPage.delete(sessionId);
   const scheduled = scheduleDrain(sessionId) ?? drains.get(sessionId);
   if (scheduled) await scheduled;
+  if (pending.get(sessionId)?.length) {
+    throw new Error('VOICE_JOURNAL_FLUSH_INCOMPLETE');
+  }
 }
 
 async function drain(sessionId: string) {
