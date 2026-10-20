@@ -8,9 +8,9 @@ import type {
 } from './tools';
 import type { TAttachment, TPlugin, AgentProvider, MemoryScope, SkillsScope } from 'src/schemas';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
-import type { FunctionToolCall } from './content';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
+import type { FunctionToolCall } from './content';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
 import { ArtifactModes } from 'src/artifacts';
@@ -1134,7 +1134,8 @@ export type Agent = {
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   /** Non-secret Git authorship injected into this agent's sandboxed commands. */
   git_identity?: AgentGitIdentity | null;
-  artifacts?: ArtifactModes;
+  /** Empty string explicitly disables artifacts, including when clearing a saved mode. */
+  artifacts?: ArtifactModes | '';
   recursion_limit?: number;
   isPublic?: boolean;
   /**
