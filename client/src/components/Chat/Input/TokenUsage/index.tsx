@@ -17,15 +17,13 @@ interface TokenUsageProps {
 
 /** Keep the stream projection and compaction marker alive for the conversation,
  *  independently of the balance disclosure. Unmounting the usage reader removes
- *  shared pending usage and replay keys. */
+ *  shared pending usage and replay keys. Diagnostics now live in administration. */
 function UsageController(props: TokenUsageProps) {
   useTokenUsage(props);
   useCompactionMarker(props.conversation?.conversationId, props.isSubmitting);
   return null;
 }
 
-/** The gauge for a deployment that turned context usage off but meters credits:
- *  its ring is the share of the balance allotment spent. */
 function BalanceIndicator({ conversationId }: { conversationId: string }) {
   const localize = useLocalize();
   const { state, currency } = useBalanceSummary();
@@ -43,9 +41,6 @@ function BalanceIndicator({ conversationId }: { conversationId: string }) {
       cardLabel={label}
       busy={state.status === 'loading'}
       trigger={() =>
-        /** A meter has no indeterminate state: until there is a share to report
-         *  (loading, failed, nothing to measure against) the ring is decoration
-         *  and the button's label carries the name. */
         usedPercent != null ? (
           <span
             role="meter"
