@@ -262,6 +262,13 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
           options.detectUploadType,
         )
       : undefined;
+  const startupStage = async (code: string, run: () => Promise<void> | void): Promise<void> => {
+    try {
+      await run();
+    } catch {
+      throw new FoundationError(code);
+    }
+  };
   const receiverPool = enabled
     ? new Pool({
         ...options.pool.options,
@@ -536,13 +543,15 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     start() {
       if (!startup)
         startup = (async () => {
-          await bootstrapWhatsAppCompanyLineSchema(options.pool);
-          await store.bootstrap();
-          await summaryStore.bootstrap();
-          await uploads?.bootstrap();
+          await startupStage('WHATSAPP_STARTUP_SCHEMA_FAILED', () =>
+            bootstrapWhatsAppCompanyLineSchema(options.pool),
+          );
+          await startupStage('WHATSAPP_STARTUP_STORE_FAILED', () => store.bootstrap());
+          await startupStage('WHATSAPP_STARTUP_SUMMARY_FAILED', () => summaryStore.bootstrap());
+          await startupStage('WHATSAPP_STARTUP_UPLOADS_FAILED', () => uploads?.bootstrap());
           if (closing) return;
-          worker.start();
-          await connections?.recover();
+          await startupStage('WHATSAPP_STARTUP_WORKER_FAILED', () => worker.start());
+          await startupStage('WHATSAPP_STARTUP_RECOVERY_FAILED', () => connections?.recover());
         })();
       return startup;
     },

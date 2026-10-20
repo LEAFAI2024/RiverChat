@@ -17,6 +17,7 @@ import {
   createWhatsAppRuntime,
 } from './runtime';
 import { captureWhatsAppSource } from './capture';
+import * as whatsappSchema from '../whatsapp-company-lines/postgres';
 
 jest.mock('./capture', () => ({ captureWhatsAppSource: jest.fn() }));
 
@@ -68,6 +69,36 @@ describe('explicit attachment runtime configuration', () => {
       ).toThrow(`MISSING_${missing}`);
     },
   );
+});
+
+describe('WhatsApp startup diagnostics', () => {
+  test('reports a fixed stage code while keeping the underlying schema error private', async () => {
+    const bootstrap = jest
+      .spyOn(whatsappSchema, 'bootstrapWhatsAppCompanyLineSchema')
+      .mockRejectedValue(new Error('private database detail'));
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    const runtime = createWhatsAppRuntime({
+      pool,
+      env: {},
+      publicOrigin: 'http://localhost:33090',
+      findNativeUser: async () => null,
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => ({ tenantId: 'diagnostic', riverUserId: 'diagnostic' }),
+      authorizeWrite: async () => undefined,
+      reportFailure: () => undefined,
+    });
+
+    try {
+      await expect(runtime.start()).rejects.toMatchObject({
+        code: 'WHATSAPP_STARTUP_SCHEMA_FAILED',
+        message: 'WHATSAPP_STARTUP_SCHEMA_FAILED',
+      });
+    } finally {
+      bootstrap.mockRestore();
+      await runtime.stop().catch(() => undefined);
+      await pool.end();
+    }
+  });
 });
 
 describe('company phone receiving authorization', () => {
