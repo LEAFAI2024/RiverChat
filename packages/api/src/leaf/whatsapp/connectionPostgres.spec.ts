@@ -1,15 +1,51 @@
-import { Pool, Client } from 'pg';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { Pool, Client } from 'pg';
 import crypto, { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type { WhatsAppBinding } from './types';
 import { WhatsAppConnectionRegistry } from './connectionRegistry';
-import { WhatsAppConnections } from './connection';
 import { FoundationError } from '../foundation/types';
+import { WhatsAppConnections } from './connection';
 
 /** SQL boundary only; real PostgreSQL acceptance remains explicitly opt-in below. */
 describe('managed allocation before external PostgreSQL writes', () => {
+  test('claim binds the lease token at the third PostgreSQL parameter', async () => {
+    const pool = new Pool();
+    const receiverPool = new Pool();
+    const client = Object.assign(new Client(), { release: jest.fn() });
+    const binding: WhatsAppBinding = {
+      tenantId: 'synthetic-claim-tenant',
+      riverUserId: 'synthetic-owner',
+      accountId: 'a712083f-03b4-46fd-b98e-8c0bdd468a91',
+      label: 'Personal',
+      storePath: join(tmpdir(), 'a712083f-03b4-46fd-b98e-8c0bdd468a91'),
+      timeZone: 'Asia/Singapore',
+    };
+    jest.spyOn(receiverPool, 'connect').mockImplementation(async () => client);
+    const query = jest.spyOn(client, 'query').mockImplementation(async (sql) => ({
+      command: 'UPDATE',
+      rowCount: 1,
+      oid: 0,
+      fields: [],
+      rows: String(sql).includes('pg_try_advisory_lock') ? [{ locked: true }] : [],
+    }));
+    const authorize = jest.fn(async (_client: PoolClient) => {});
+    try {
+      const registry = new WhatsAppConnectionRegistry(pool, tmpdir(), receiverPool);
+      const lease = await registry.claim(binding, authorize);
+      const update = query.mock.calls.find(([sql]) =>
+        String(sql).includes('UPDATE leaf_whatsapp.connections SET lease_token='),
+      );
+      expect(update?.[0]).toContain('lease_token=$3');
+      expect(update?.[1]).toEqual([binding.tenantId, binding.accountId, lease.token]);
+      expect(authorize).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.restoreAllMocks();
+      await Promise.all([pool.end(), receiverPool.end()]);
+    }
+  });
+
   test('create inserts root/UUID with exact tenant/user scope and returns that binding', async () => {
     const pool = new Pool();
     const receiverPool = new Pool();
