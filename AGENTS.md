@@ -35,6 +35,27 @@ the code as it stands rather than narrating earlier commits or review rounds. Na
 pull request that caused the bug is not the same thing; that is history the reader needs. The
 formats and examples live in `.github/pull_request_template.md`.
 
+## Temporary worktree lifecycle
+
+For each independent parallel delivery batch, work in a task-scoped temporary Git worktree;
+do not edit the shared checkout or reuse a completed worktree for an unrelated batch. The
+primary checkout is the integration point, not a parking place for unfinished changes.
+
+Before ending a batch, commit the intended files in its worktree and hand the coordinator the
+commit SHA, branch/ref, changed paths, test evidence, and any remaining uncommitted or ignored
+files. A commit is a handoff, not proof that the change is integrated or deployed. Keep the
+commit reachable by a branch/ref or a recoverable archive so integration can happen later.
+
+Once that handoff is recorded and the worktree has no unpreserved data or active user/process,
+archive the managed worktree and remove its temporary checkout promptly; do not leave it open
+until a final bulk integration. Check for tracked, untracked, and needed ignored files before
+archiving. Use the managed worktree archive operation where available so commits and local
+changes remain recoverable. For an unmanaged worktree, retain a verified commit/ref and use
+Git's worktree removal only after confirming the exact clean path is no longer in use. Never
+delete a workspace directory directly or force-remove a dirty worktree. If cleanup is queued,
+verify that the path disappears from `git worktree list` and the checkout is gone before
+reporting it complete; otherwise report the blocker and keep the data.
+
 ## Review and completion
 
 Read the inline review threads themselves — a summary comment or notification list omits findings.
