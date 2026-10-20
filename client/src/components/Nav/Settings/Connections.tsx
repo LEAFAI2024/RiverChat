@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Label,
@@ -155,7 +156,7 @@ function PhoneConnection({
               </div>
             )}
           {state.errorCode && (
-            <p role="alert" className="break-words text-sm">
+            <p role="alert" className="text-sm break-words">
               {localize('com_ui_whatsapp_error')}
             </p>
           )}
@@ -183,6 +184,11 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
   const id = useId();
   const preferences = useWhatsAppSummarySettings(userId, accountId);
   const summaries = useWhatsAppSummaries(userId, accountId);
+  const saveError = preferences.save.error;
+  const saveErrorCode =
+    saveError && isAxiosError<{ error_code?: string }>(saveError)
+      ? saveError.response?.data?.error_code
+      : undefined;
   const [date, setDate] = useState('');
   return (
     <section aria-labelledby={`${id}-title`} className="min-w-0 space-y-3">
@@ -221,15 +227,15 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
             {localize('com_ui_whatsapp_summary_contact_scope')}
           </p>
           {preferences.data.lastError && (
-            <p role="alert" className="break-words text-sm">
+            <p role="alert" className="text-sm break-words">
               {localize('com_ui_whatsapp_error')}
             </p>
           )}
         </>
       )}
       {preferences.save.error && (
-        <p role="alert" className="break-words text-sm">
-          {preferences.save.error.message === 'WHATSAPP_REVISION_CONFLICT'
+        <p role="alert" className="text-sm break-words">
+          {saveErrorCode === 'WHATSAPP_REVISION_CONFLICT'
             ? localize('com_ui_whatsapp_revision_error')
             : localize('com_ui_whatsapp_error')}
         </p>
@@ -258,7 +264,7 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
         </p>
       )}
       {summaries.generate.error && (
-        <p role="alert" className="break-words text-sm">
+        <p role="alert" className="text-sm break-words">
           {localize('com_ui_whatsapp_error')}
         </p>
       )}
@@ -282,7 +288,7 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
               <p role="alert">{localize('com_ui_whatsapp_summary_stale')}</p>
             )}
             {item.text !== null && (
-              <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</p>
+              <p className="[overflow-wrap:anywhere] whitespace-pre-wrap">{item.text}</p>
             )}
           </article>
         ))}
@@ -358,7 +364,7 @@ function AccountConnections({ userId }: { userId: string }) {
             </p>
           )}
           {assignedCompanyAccounts.length > 1 && (
-            <div className="w-full min-w-0 max-w-sm space-y-2">
+            <div className="w-full max-w-sm min-w-0 space-y-2">
               <Label htmlFor={`${id}-company-account`}>
                 {localize('com_ui_whatsapp_assigned_company_number')}
               </Label>
@@ -380,7 +386,7 @@ function AccountConnections({ userId }: { userId: string }) {
             </div>
           )}
           {selectedCompany && (
-            <div className="border-border-light space-y-3 rounded-theme-control border p-4">
+            <div className="border-border-light rounded-theme-control space-y-3 border p-4">
               <div>
                 <p className="font-medium">{selectedCompany.phoneNumber}</p>
                 <p className="text-text-secondary text-sm">
@@ -424,7 +430,7 @@ function AccountConnections({ userId }: { userId: string }) {
       {personalAccounts.length > 0 && (
         <section
           aria-labelledby={`${id}-personal-title`}
-          className="border-border-light space-y-3 rounded-theme-control border p-4"
+          className="border-border-light rounded-theme-control space-y-3 border p-4"
         >
           <h4 id={`${id}-personal-title`} className="font-semibold">
             {localize('com_ui_whatsapp_personal_archive')}
@@ -432,7 +438,7 @@ function AccountConnections({ userId }: { userId: string }) {
           <p className="text-text-secondary text-sm">
             {localize('com_ui_whatsapp_personal_archive_help')}
           </p>
-          <div className="w-full min-w-0 max-w-sm space-y-2">
+          <div className="w-full max-w-sm min-w-0 space-y-2">
             <Label htmlFor={`${id}-personal-account`}>{localize('com_ui_whatsapp_account')}</Label>
             <Select value={selectedPersonal?.id ?? ''} onValueChange={setPersonalAccountId}>
               <SelectTrigger id={`${id}-personal-account`} className="h-10 min-w-0">

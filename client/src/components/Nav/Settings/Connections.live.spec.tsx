@@ -22,6 +22,9 @@ jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Select'),
   ...jest.requireActual('../../../../../packages/client/src/components/Switch'),
   ...jest.requireActual('../../../../../packages/client/src/svgs'),
+  DialogLayer: jest.requireActual('react').Fragment,
+  DIALOG_SCRIM_CLASS: 'bg-scrim',
+  useRemScale: () => 1,
   useMediaQuery: jest.requireActual('../../../../../packages/client/src/hooks/useMediaQuery')
     .default,
 }));
@@ -216,32 +219,16 @@ test('expired QR is never displayed, source retry does not start a connection', 
   expect(get).toHaveBeenCalledWith(`${base}/connection`, expect.any(Object));
 });
 
-test('account registration sends explicit label and time zone without auto-selection or connection', async () => {
-  const createdId = 'fc6a96c5-7035-4bbf-92cf-e7195e6eb12b';
-  const post = jest.spyOn(axios, 'post').mockResolvedValue({
-    data: {
-      account: { id: createdId, label: 'My phone', timeZone: 'Asia/Singapore' },
-      connection: { ...initialConnection, accountId: createdId },
-    },
-  });
+test('personal archives are not auto-selected and cannot be created from this screen', async () => {
+  const post = jest.spyOn(axios, 'post');
   mount();
-  await userEvent.type(await screen.findByLabelText('Account label'), 'My phone');
-  fireEvent.change(screen.getByLabelText('Account time zone'), {
-    target: { value: 'Asia/Singapore' },
-  });
-  await userEvent.click(
-    screen.getByRole('button', { name: translation.com_ui_whatsapp_create_account }),
-  );
-  expect(await screen.findByText(translation.com_ui_whatsapp_account_created)).toBeInTheDocument();
-  expect(post).toHaveBeenCalledTimes(1);
-  expect(post).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/connections',
-    JSON.stringify({ label: 'My phone', timeZone: 'Asia/Singapore' }),
-    expect.any(Object),
-  );
-  expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Select a personal account',
-  );
+  const accountSelect = await screen.findByRole('combobox', { name: 'Personal account' });
+  expect(accountSelect).toHaveTextContent(translation.com_ui_whatsapp_select_account);
+  expect(screen.getByText(translation.com_ui_whatsapp_personal_archive_help)).toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: translation.com_ui_whatsapp_create_account }),
+  ).not.toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: 'Start receiving' })).not.toBeInTheDocument();
 });
 
@@ -354,15 +341,19 @@ test('summary output is actual server text, paged by cursor and explicitly AI-ge
 });
 
 test('Summary revision conflict remains visible and never claims preference saved', async () => {
-  const patch = jest
-    .spyOn(axios, 'patch')
-    .mockRejectedValue(new Error('WHATSAPP_SUMMARY_REVISION_CONFLICT'));
+  const revisionConflict = Object.assign(new Error('Request failed with status code 409'), {
+    isAxiosError: true,
+    response: { data: { error_code: 'WHATSAPP_REVISION_CONFLICT' } },
+  });
+  const patch = jest.spyOn(axios, 'patch').mockRejectedValue(revisionConflict);
   mount();
   await selectAccount();
   await userEvent.click(
     await screen.findByRole('switch', { name: translation.com_ui_whatsapp_daily_summary_enable }),
   );
-  expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_SUMMARY_REVISION_CONFLICT');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_revision_error,
+  );
   expect(
     screen.getByRole('switch', { name: translation.com_ui_whatsapp_daily_summary_enable }),
   ).not.toBeChecked();
