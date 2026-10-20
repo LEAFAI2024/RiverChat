@@ -59,6 +59,7 @@ const DISABLED_REASON_LABELS: Record<ScheduleDisabledReason, TranslationKeys> = 
   insufficient_balance: 'com_ui_schedule_disabled_insufficient_balance',
   project_deleted: 'com_ui_schedule_disabled_project_deleted',
   project_required: 'com_ui_schedule_disabled_project_required',
+  conversation_unavailable: 'com_ui_schedule_disabled_conversation_unavailable',
 };
 
 const TRAILING_TONE: Record<ScheduleRowTone, string> = {

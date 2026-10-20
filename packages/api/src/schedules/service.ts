@@ -1,5 +1,10 @@
-import { isBalanceRefillDue, Permissions, PermissionTypes } from 'librechat-data-provider';
 import { logger, runAsSystem, tenantStorage, isRuntimeDisabled } from '@librechat/data-schemas';
+import {
+  EModelEndpoint,
+  isBalanceRefillDue,
+  Permissions,
+  PermissionTypes,
+} from 'librechat-data-provider';
 import {
   DEFAULT_SCHEDULE_MCP_CONSENT_LIFETIME_HOURS,
   isScheduleMCPAuthorizationFailure,
@@ -784,6 +789,24 @@ export function createSchedulesService(
     // error propagates instead: the fire fails and is retried like any other error.
     projectAccess: async (projectId, user) =>
       (await deps.getChatProject(user.id, projectId)) == null ? 'missing' : 'ok',
+    getScheduledConversation: async (conversationId, agentId, user) => {
+      const conversation = await methods.getConvo(user.id, conversationId);
+      if (
+        conversation == null ||
+        conversation.endpoint !== EModelEndpoint.agents ||
+        conversation.agent_id !== agentId ||
+        conversation.isArchived === true ||
+        !conversation.lastResponseMessageId
+      ) {
+        return null;
+      }
+      return {
+        parentMessageId: conversation.lastResponseMessageId,
+        ...(conversation.chatProjectId != null && {
+          chatProjectId: conversation.chatProjectId,
+        }),
+      };
+    },
     resolveFiles: async (fileIds, user, cadence) => {
       // Renew the bounded upload hold at every fire preflight, BEST-EFFORT: the hold
       // only has to bridge upload -> first consumption (a real send clears the TTL

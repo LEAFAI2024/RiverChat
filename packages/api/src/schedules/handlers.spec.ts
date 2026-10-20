@@ -94,6 +94,18 @@ describe('toWireSchedule', () => {
     }
   });
 
+  it('returns the selected chat id to the edit form only for existing-chat schedules', () => {
+    const wire = toWireSchedule(
+      fullScheduleDoc({
+        target: 'existing',
+        chatConversationId: 'conversation-1',
+      }),
+    );
+
+    expect(wire).toHaveProperty('chatConversationId', 'conversation-1');
+    expect(toWireSchedule(fullScheduleDoc())).not.toHaveProperty('chatConversationId');
+  });
+
   it('projects typed consent availability without exposing the enrollment record', () => {
     const enrollment = {
       version: 1 as const,
@@ -202,6 +214,8 @@ function makeCreateDeps(over: Partial<SchedulesHandlersDeps> = {}): SchedulesHan
     }),
     preflightMCP: jest.fn().mockResolvedValue([]),
     canViewAgent: async () => true,
+    canUseProject: async () => true,
+    canUseConversation: async () => true,
     filterOwnedFileIds: async (ids: string[]) => ids,
     markFilesUsed: async () => undefined,
     fireNow: async () => null,
@@ -213,6 +227,49 @@ function makeCreateDeps(over: Partial<SchedulesHandlersDeps> = {}): SchedulesHan
 }
 
 describe('createSchedule late-create compensation', () => {
+  it('rejects an existing-chat destination that is not owned by the selected Agent/project', async () => {
+    const canUseConversation = jest.fn(async () => false);
+    const deps = makeCreateDeps({
+      isUserDeleting: jest.fn(async () => false),
+      canUseConversation,
+    });
+    const req = {
+      ...makeCreateReq(),
+      body: {
+        ...CREATE_BODY,
+        target: 'existing',
+        chatConversationId: 'conversation-1',
+        chatProjectId: 'project-1',
+      },
+    } as unknown as ServerRequest;
+    const { res, captured } = makeRes();
+
+    await createSchedulesHandlers(deps).createSchedule(req, res);
+
+    expect(canUseConversation).toHaveBeenCalledWith(
+      'conversation-1',
+      'agent-1',
+      'project-1',
+      'user-1',
+    );
+    expect(captured.status).toBe(400);
+    expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
+  });
+
+  it('requires the destination conversation for an existing-chat schedule', async () => {
+    const deps = makeCreateDeps({ isUserDeleting: jest.fn(async () => false) });
+    const req = {
+      ...makeCreateReq(),
+      body: { ...CREATE_BODY, target: 'existing', chatProjectId: 'project-1' },
+    } as unknown as ServerRequest;
+    const { res, captured } = makeRes();
+
+    await createSchedulesHandlers(deps).createSchedule(req, res);
+
+    expect(captured.status).toBe(400);
+    expect(deps.methods.createScheduleWithSlot).not.toHaveBeenCalled();
+  });
+
   it('answers 410 when the guarded delete removes the unarmed revision', async () => {
     const deps = makeCreateDeps();
     const { res, captured } = makeRes();
@@ -1069,6 +1126,68 @@ describe('updateSchedule client revision fence', () => {
 
     expect(captured.status).toBe(400);
     expect(deps.methods.updateScheduleById).not.toHaveBeenCalled();
+  });
+});
+
+describe('updateSchedule existing-chat destination validation', () => {
+  const makePatchReq = (body: Record<string, unknown>) =>
+    ({
+      params: { id: 'sched-1' },
+      body,
+      user: { id: 'user-1', tenantId: 't1', role: 'USER' },
+    }) as unknown as ServerRequest;
+
+  it('does not let an enabled schedule change to an unavailable chat', async () => {
+    const canUseConversation = jest.fn(async () => false);
+    const deps = makeCreateDeps({
+      isUserDeleting: jest.fn(async () => false),
+      canUseConversation,
+    });
+    (deps.methods.getScheduleById as jest.Mock).mockResolvedValue(
+      fullScheduleDoc({
+        target: 'existing',
+        chatConversationId: 'old-chat',
+        chatProjectId: 'project-1',
+      }),
+    );
+    const { res, captured } = makeRes();
+
+    await createSchedulesHandlers(deps).updateSchedule(
+      makePatchReq({ chatConversationId: 'foreign-chat' }),
+      res,
+    );
+
+    expect(captured.status).toBe(400);
+    expect(canUseConversation).toHaveBeenCalledWith(
+      'foreign-chat',
+      'agent-1',
+      'project-1',
+      'user-1',
+    );
+    expect(deps.methods.updateScheduleById).not.toHaveBeenCalled();
+  });
+
+  it('still allows a disabled stale destination to be renamed', async () => {
+    const canUseConversation = jest.fn(async () => false);
+    const deps = makeCreateDeps({
+      isUserDeleting: jest.fn(async () => false),
+      canUseConversation,
+    });
+    (deps.methods.getScheduleById as jest.Mock).mockResolvedValue(
+      fullScheduleDoc({
+        enabled: false,
+        target: 'existing',
+        chatConversationId: 'deleted-chat',
+        chatProjectId: 'deleted-project',
+      }),
+    );
+    const { res, captured } = makeRes();
+
+    await createSchedulesHandlers(deps).updateSchedule(makePatchReq({ name: 'Renamed' }), res);
+
+    expect(captured.status ?? 200).toBe(200);
+    expect(canUseConversation).not.toHaveBeenCalled();
+    expect(deps.methods.updateScheduleById).toHaveBeenCalled();
   });
 });
 

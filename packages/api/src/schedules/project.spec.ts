@@ -358,6 +358,7 @@ function makeHandlerDeps(
     preflightMCP: jest.fn().mockResolvedValue([]),
     canViewAgent: async () => true,
     canUseProject: async () => true,
+    canUseConversation: async () => true,
     filterOwnedFileIds: async (ids: string[]) => ids,
     markFilesUsed: async () => undefined,
     fireNow: async () => null,

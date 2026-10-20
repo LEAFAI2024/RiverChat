@@ -85,11 +85,14 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
     },
     target: {
       type: String,
-      enum: ['new'],
+      enum: ['new', 'existing'],
       default: 'new',
       required: true,
     },
     chatProjectId: {
+      type: String,
+    },
+    chatConversationId: {
       type: String,
     },
     file_ids: {
@@ -127,6 +130,7 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         'insufficient_balance',
         'project_deleted',
         'project_required',
+        'conversation_unavailable',
       ],
     },
     nextRunAt: {

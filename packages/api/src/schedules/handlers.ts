@@ -11,7 +11,6 @@ import type {
   TUpdateSchedule,
   TSchedule,
 } from 'librechat-data-provider';
-import { scheduleFileHold } from './types';
 import type { ScheduleMethods, ISchedule, IScheduleRun } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type {
@@ -31,6 +30,7 @@ import {
 } from './cadence';
 import { ScheduleMCPError, getScheduleMCPFailureCode } from './mcp';
 import { resolveScheduleProjectId } from './types';
+import { scheduleFileHold } from './types';
 
 export interface SchedulesHandlersDeps {
   preflightMCP: ScheduleMCPPreflight;
@@ -41,6 +41,13 @@ export interface SchedulesHandlersDeps {
   /** Whether the requesting user owns this chat project. Projects are user-owned,
    *  so existence and authorization are the same question. */
   canUseProject: (projectId: string, userId: string) => Promise<boolean>;
+  /** Owner-scoped check that a selected destination is a saved chat for this Agent. */
+  canUseConversation: (
+    conversationId: string,
+    agentId: string,
+    chatProjectId: string | null | undefined,
+    userId: string,
+  ) => Promise<boolean>;
   /** Filters to file ids owned by the user. */
   filterOwnedFileIds: (fileIds: string[], userId: string) => Promise<string[]>;
   /** Extends a bounded renewable upload hold on attached files so they survive to the
@@ -138,6 +145,9 @@ export function computeCreateDigest(payload: TCreateSchedule): string {
     agent_id: payload.agent_id,
     timezone: payload.timezone,
     target: payload.target,
+    ...(payload.chatConversationId !== undefined && {
+      chatConversationId: payload.chatConversationId,
+    }),
     enabled: payload.enabled,
     // A structured cadence keeps EXACTLY the shape it hashed under before cron
     // existed. Adding `expression: null` to it would change the canonical JSON, and
@@ -216,6 +226,8 @@ function matchesCreatedSchedule(existing: ISchedule, payload: TCreateSchedule): 
     existing.cadence?.frequency === payload.cadence.frequency &&
     sameCadenceShape(existing.cadence, payload.cadence) &&
     sameList(existing.file_ids, payload.file_ids) &&
+    (payload.chatConversationId === undefined ||
+      existing.chatConversationId === payload.chatConversationId) &&
     // Only when the payload names one: an operator pin is written to the row without
     // the client ever sending it, and a legacy row predates project scope entirely.
     (payload.chatProjectId === undefined ||
@@ -249,6 +261,7 @@ export type WireSchedule = Pick<
   | 'cadence'
   | 'timezone'
   | 'target'
+  | 'chatConversationId'
   | 'chatProjectId'
   | 'file_ids'
   | 'enabled'
@@ -320,6 +333,9 @@ export function toWireSchedule(
     cadence: schedule.cadence,
     timezone: schedule.timezone,
     target: schedule.target,
+    ...(schedule.chatConversationId != null && {
+      chatConversationId: schedule.chatConversationId,
+    }),
     chatProjectId: resolveScheduleProjectId(limits ?? {}, schedule.chatProjectId),
     file_ids: schedule.file_ids,
     enabled: schedule.enabled,
@@ -522,6 +538,40 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       return false;
     }
     return chatProjectId;
+  }
+
+  async function validateConversationDestination(
+    res: Response,
+    target: TSchedule['target'],
+    conversationId: string | undefined,
+    agentId: string,
+    chatProjectId: string | undefined,
+    userId: string,
+  ): Promise<boolean> {
+    if (target === 'new') {
+      if (conversationId != null) {
+        res.status(400).json({
+          error: 'A conversation can only be selected for an existing-chat schedule',
+        });
+        return false;
+      }
+      return true;
+    }
+    if (conversationId == null) {
+      res.status(400).json({ error: 'Select an existing Agent chat' });
+      return false;
+    }
+    if (chatProjectId == null) {
+      res.status(400).json({ error: 'Select a project for the existing Agent chat' });
+      return false;
+    }
+    if (!(await deps.canUseConversation(conversationId, agentId, chatProjectId, userId))) {
+      res.status(400).json({
+        error: 'Selected chat was not found or is not available to this Agent',
+      });
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -750,6 +800,22 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     if (chatProjectId === false) {
       return;
     }
+    if (
+      !(await validateConversationDestination(
+        res,
+        parsed.data.target,
+        parsed.data.chatConversationId,
+        parsed.data.agent_id,
+        chatProjectId,
+        user.id,
+      ))
+    ) {
+      return;
+    }
+    if (parsed.data.target === 'existing' && parsed.data.file_ids?.length) {
+      res.status(400).json({ error: 'Existing-chat schedules do not support file attachments' });
+      return;
+    }
     // Fail fast on an obvious over-limit BEFORE retaining attachments, so the common
     // case never clears an upload TTL it then can't use. The {user, slot} partial
     // unique index below is the atomic arbiter for the concurrent-create race.
@@ -971,6 +1037,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     const cadence = parsed.data.cadence ?? existing.cadence;
     const timezone = parsed.data.timezone ?? existing.timezone;
     const enabled = parsed.data.enabled ?? existing.enabled;
+    const target = parsed.data.target ?? existing.target;
+    const chatConversationId =
+      target === 'existing'
+        ? (parsed.data.chatConversationId ?? existing.chatConversationId)
+        : undefined;
     // Timing is the CADENCE AND THE ZONE it is read in: the same expression is a
     // different schedule in another zone, and `0 0,12 * * *` moved from UTC into
     // America/New_York goes from a 12-hour gap to an 11-hour one on spring-forward
@@ -1015,37 +1086,54 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // reason: an edit that "succeeds" into a state the next fire auto-disables is not
     // a success. A disabling edit skips the requirement so a schedule stopped by a
     // project_required/project_deleted auto-disable can still be turned off or renamed.
+    const destinationChanged =
+      parsed.data.target !== undefined ||
+      parsed.data.chatConversationId !== undefined ||
+      parsed.data.chatProjectId !== undefined ||
+      parsed.data.agent_id !== undefined;
     let chatProjectId: string | undefined;
-    if (enabled) {
+    if (
+      enabled ||
+      parsed.data.chatProjectId !== undefined ||
+      (target === 'existing' && destinationChanged)
+    ) {
+      const storedProjectId = enabled || target === 'existing' ? existing.chatProjectId : undefined;
       const resolved = await resolveWriteProject(
         res,
         user.id,
         limits,
         parsed.data.chatProjectId,
-        existing.chatProjectId,
+        storedProjectId,
+        { enforceRequirement: enabled },
       );
       if (resolved === false) {
         return;
       }
       chatProjectId = resolved;
-    } else if (parsed.data.chatProjectId !== undefined) {
-      // `!== undefined`, so an explicit `null` lands here too: a pin disagreement is
-      // refused whether the edit assigns a different project or clears the scope
-      // outright. Only the REQUIREMENT is waived for a disabling edit — without that
-      // distinction a pinned deployment accepted `{enabled: false, chatProjectId: null}`
-      // and unset the row while still reporting the pin back on the wire.
-      const resolved = await resolveWriteProject(
+    }
+    // `!== undefined`, so an explicit `null` remains distinct from an omitted field;
+    // a pin disagreement is refused whether the edit assigns or clears the scope.
+    // The requirement is waived only for a disabled rule.
+    if (
+      (enabled || destinationChanged) &&
+      !(await validateConversationDestination(
         res,
+        target,
+        target === 'new' ? parsed.data.chatConversationId : chatConversationId,
+        parsed.data.agent_id ?? existing.agent_id,
+        chatProjectId,
         user.id,
-        limits,
-        parsed.data.chatProjectId,
-        undefined,
-        { enforceRequirement: false },
-      );
-      if (resolved === false) {
-        return;
-      }
-      chatProjectId = resolved;
+      ))
+    ) {
+      return;
+    }
+    if (
+      (enabled || destinationChanged) &&
+      target === 'existing' &&
+      (parsed.data.file_ids ?? existing.file_ids)?.length
+    ) {
+      res.status(400).json({ error: 'Existing-chat schedules do not support file attachments' });
+      return;
     }
     const cadenceChanged =
       parsed.data.cadence != null || parsed.data.timezone != null || parsed.data.enabled != null;
@@ -1060,10 +1148,15 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // this PATCH never mentioned the field, so the row converges on the policy
     // instead of drifting until the owner happens to touch the picker.
     delete (update as { chatProjectId?: unknown }).chatProjectId;
+    delete (update as { chatConversationId?: unknown }).chatConversationId;
+    if (parsed.data.chatConversationId != null) {
+      update.chatConversationId = parsed.data.chatConversationId;
+    }
     // ONLY an explicit `null` clears the scope. A disabling edit resolves nothing and
     // must leave the stored destination intact, or turning a schedule off would
     // silently forget where its runs used to land.
     const clearsProject = parsed.data.chatProjectId === null && chatProjectId == null;
+    const clearsConversation = target === 'new' && existing.chatConversationId != null;
     if (chatProjectId != null) {
       update.chatProjectId = chatProjectId;
     }
@@ -1080,10 +1173,11 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       update.balanceSkipCount = 0;
     }
     const unset =
-      reEnabled || clearsProject
+      reEnabled || clearsProject || clearsConversation
         ? {
             ...(reEnabled && { disabledReason: 1 as const }),
             ...(clearsProject && { chatProjectId: 1 as const }),
+            ...(clearsConversation && { chatConversationId: 1 as const }),
           }
         : undefined;
     // Retain the new attachments BEFORE committing the edit, so a retention failure

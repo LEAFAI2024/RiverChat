@@ -1,5 +1,5 @@
 const express = require('express');
-const { Permissions, PermissionTypes } = require('librechat-data-provider');
+const { EModelEndpoint, Permissions, PermissionTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   SCHEDULE_FILE_HOLD,
@@ -47,6 +47,17 @@ const handlers = createSchedulesHandlers({
   // accepts is one the next fire also accepts.
   canUseProject: async (projectId, userId) =>
     (await methods.getChatProject(userId, projectId)) != null,
+  canUseConversation: async (conversationId, agentId, chatProjectId, userId) => {
+    const conversation = await methods.getConvo(userId, conversationId);
+    return (
+      conversation != null &&
+      conversation.endpoint === EModelEndpoint.agents &&
+      conversation.agent_id === agentId &&
+      conversation.isArchived !== true &&
+      Boolean(conversation.lastResponseMessageId) &&
+      (conversation.chatProjectId ?? null) === chatProjectId
+    );
+  },
   filterOwnedFileIds: async (fileIds, userId) => {
     const files = await methods.getFiles({ file_id: { $in: fileIds }, user: userId }, null, {
       file_id: 1,
