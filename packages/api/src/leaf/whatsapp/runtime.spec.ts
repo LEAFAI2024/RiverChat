@@ -7,6 +7,7 @@ import type {
   WhatsAppCompanyLineDataScope,
   WhatsAppCompanyLineDataStore,
 } from '../whatsapp-company-lines/line-data';
+import type { WhatsAppCompanyLineSummary } from '../whatsapp-company-lines/store';
 import type { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import type { WhatsAppBinding } from './types';
 import type { WhatsAppStore } from './store';
@@ -16,12 +17,115 @@ import {
   captureWhatsAppRuntimeSource,
   createWhatsAppRuntime,
 } from './runtime';
-import { captureWhatsAppSource } from './capture';
+import { WhatsAppCompanyLineStore as CompanyLineStore } from '../whatsapp-company-lines/store';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
+import { captureWhatsAppSource } from './capture';
 
 jest.mock('./capture', () => ({ captureWhatsAppSource: jest.fn() }));
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
+
+describe('company account assignment visibility', () => {
+  const tenantId = randomUUID();
+  const riverUserId = randomUUID();
+  const assignedLineId = randomUUID();
+  const unassignedLineId = randomUUID();
+  const assignedAccountId = randomUUID();
+  const unassignedAccountId = randomUUID();
+
+  const line = (
+    lineId: string,
+    accountId: string,
+    phoneNumber: string,
+  ): WhatsAppCompanyLineSummary => ({
+    line: {
+      tenantId,
+      lineId,
+      identityGeneration: 1,
+      lifecycle: 'active',
+      phoneIdentity: {
+        e164PhoneNumber: phoneNumber,
+        evidence: {
+          verificationStatus: 'verified',
+          tenantId,
+          lineId,
+          identityGeneration: 1,
+          providerAccountReference: accountId,
+          observedPhoneNumber: phoneNumber,
+          observedAt: '2026-10-20T00:00:00.000Z',
+          sourceKind: 'test-provider',
+          sourceReference: accountId,
+          verifiedAt: '2026-10-20T00:00:00.000Z',
+          verifiedByUserId: riverUserId,
+          verificationReference: accountId,
+        },
+      },
+    },
+    createdByUserId: riverUserId,
+    createdAt: '2026-10-20T00:00:00.000Z',
+    assignedStaffProfileId: null,
+    assignedStaffDisplayName: null,
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  test('admin sees unassigned lines without claiming them as staff assignments', async () => {
+    const assigned = line(assignedLineId, assignedAccountId, '+12025550121');
+    const unassigned = line(unassignedLineId, unassignedAccountId, '+12025550122');
+    const listLines = jest
+      .spyOn(CompanyLineStore.prototype, 'listLines')
+      .mockResolvedValue([assigned, unassigned]);
+    const listAssignedLines = jest
+      .spyOn(CompanyLineStore.prototype, 'listAssignedLines')
+      .mockResolvedValue([assigned]);
+    jest
+      .spyOn(CompanyLineStore.prototype, 'listCompanyProviderAccountReferences')
+      .mockResolvedValue([assignedAccountId, unassignedAccountId]);
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    let adminRead = true;
+    const runtime = createWhatsAppRuntime({
+      pool,
+      env: {},
+      publicOrigin: 'http://localhost:33090',
+      findNativeUser: async () => null,
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => ({ tenantId, riverUserId }),
+      authorizeCompanyAdminRead: async () => adminRead,
+      authorizeWrite: async () => undefined,
+      reportFailure: () => undefined,
+    });
+    const app = express().use(runtime.router);
+
+    try {
+      const admin = await request(app).get('/accounts').expect(200);
+      expect(admin.body.accounts).toEqual([
+        expect.objectContaining({
+          id: assignedAccountId,
+          kind: 'company',
+          phoneNumber: '+12025550121',
+          assignedToCurrentUser: true,
+        }),
+        expect.objectContaining({
+          id: unassignedAccountId,
+          kind: 'company',
+          phoneNumber: '+12025550122',
+          assignedToCurrentUser: false,
+        }),
+      ]);
+      expect(listLines).toHaveBeenCalledWith(tenantId);
+      expect(listAssignedLines).toHaveBeenCalledWith(tenantId, riverUserId);
+
+      adminRead = false;
+      const staff = await request(app).get('/accounts').expect(200);
+      expect(staff.body.accounts).toEqual([
+        expect.objectContaining({ id: assignedAccountId, assignedToCurrentUser: true }),
+      ]);
+      expect(listLines).toHaveBeenCalledTimes(1);
+    } finally {
+      await pool.end();
+    }
+  });
+});
 
 describe('explicit attachment runtime configuration', () => {
   const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
