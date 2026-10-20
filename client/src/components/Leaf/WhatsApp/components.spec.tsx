@@ -197,9 +197,13 @@ function mount(children: ReactNode) {
   };
 }
 
+function personalArchiveOption(label: string) {
+  return translation.com_ui_whatsapp_personal_archive_option.replace('{{label}}', label);
+}
+
 async function select(label: string, option: string) {
   await userEvent.click(screen.getByRole('combobox', { name: label }));
-  await userEvent.click(await screen.findByRole('option', { name: option }));
+  await userEvent.click(await screen.findByRole('option', { name: personalArchiveOption(option) }));
 }
 
 function mockWorkspaceAccounts(
@@ -430,10 +434,15 @@ test('account switch removes the previous sync error without hiding a new accoun
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
   await select('Personal account', 'Personal account');
-  expect(await screen.findByRole('alert')).toHaveTextContent('FIRST_ACCOUNT_SYNC_FAILED');
+  const firstFailure = await screen.findByRole('alert');
+  expect(firstFailure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(firstFailure).not.toHaveTextContent('FIRST_ACCOUNT_SYNC_FAILED');
   post.mockRejectedValueOnce(new Error('SECOND_ACCOUNT_SYNC_FAILED'));
   await select('Personal account', 'Second account');
-  expect(await screen.findByRole('alert')).toHaveTextContent('SECOND_ACCOUNT_SYNC_FAILED');
+  const secondFailure = await screen.findByRole('alert');
+  expect(secondFailure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(secondFailure).not.toHaveTextContent('SECOND_ACCOUNT_SYNC_FAILED');
+  expect(firstFailure).not.toBeInTheDocument();
   expect(screen.queryByText('FIRST_ACCOUNT_SYNC_FAILED')).not.toBeInTheDocument();
   expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
 });
@@ -482,7 +491,8 @@ test('dismissing a sync failure preserves the inbox and a new sync exposes its o
   const main = screen.getByRole('main');
   const inbox = main.lastElementChild;
   const failure = await screen.findByRole('alert');
-  expect(failure).toHaveTextContent('DISMISSED_SYNC_FAILED');
+  expect(failure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(failure).not.toHaveTextContent('DISMISSED_SYNC_FAILED');
   expectSyncOverlay(failure, 'error');
   expect(main.children).toHaveLength(2);
   expect(main.lastElementChild).toBe(inbox);
@@ -495,7 +505,8 @@ test('dismissing a sync failure preserves the inbox and a new sync exposes its o
   expect(post).toHaveBeenCalledTimes(1);
   await select('Personal account', 'Second account');
   const nextFailure = await screen.findByRole('alert');
-  expect(nextFailure).toHaveTextContent('NEXT_SYNC_FAILED');
+  expect(nextFailure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(nextFailure).not.toHaveTextContent('NEXT_SYNC_FAILED');
   expectSyncOverlay(nextFailure, 'error');
   expect(screen.queryByText('DISMISSED_SYNC_FAILED')).not.toBeInTheDocument();
   expect(post).toHaveBeenCalledTimes(2);
@@ -513,7 +524,8 @@ test.each([
   await screen.findByRole('combobox', { name: 'Personal account' });
   await select('Personal account', 'Personal account');
   const failure = await screen.findByRole('alert');
-  expect(failure).toHaveTextContent('WHATSAPP_SYNC_INVALID');
+  expect(failure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(failure).not.toHaveTextContent('WHATSAPP_SYNC_INVALID');
   expectSyncOverlay(failure, 'error');
   expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
@@ -539,7 +551,7 @@ test('one owned account auto-selects and syncs once through StrictMode effect re
   });
   expect(await screen.findByText('Captured: 0. Reconciled: 0.')).toBeInTheDocument();
   expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Personal account',
+    personalArchiveOption('Personal account'),
   );
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/auth/leaf/whatsapp/accounts/personal/sync',
@@ -563,7 +575,7 @@ test('page remount restores the owned remembered account and starts one new auto
   mount(<Workspace />);
   await screen.findByText('Captured: 0. Reconciled: 0.');
   expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Second account',
+    personalArchiveOption('Second account'),
   );
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/auth/leaf/whatsapp/accounts/second/sync',
@@ -599,7 +611,7 @@ test('single account restoration uses only the owned ID and ignores an unowned s
   mount(<Workspace />);
   await screen.findByText('Captured: 0. Reconciled: 0.');
   expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Personal account',
+    personalArchiveOption('Personal account'),
   );
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/auth/leaf/whatsapp/accounts/personal/sync',
@@ -661,7 +673,9 @@ test('failed background accounts read retires selected actions and cannot reauth
   await act(async () => {
     await client.refetchQueries({ predicate: (query) => query.queryKey.includes('accounts') });
   });
-  expect(await screen.findByRole('alert')).toHaveTextContent('OWNERSHIP_REFRESH_FAILED');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(alert).not.toHaveTextContent('OWNERSHIP_REFRESH_FAILED');
   expect(screen.queryByRole('button', { name: 'Participation settings' })).not.toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Chats' })).not.toBeInTheDocument();
   expect(post).toHaveBeenCalledTimes(1);
@@ -677,7 +691,9 @@ test('sessionStorage read errors remain visible and cannot silently auto-select'
   mockWorkspaceAccounts([account]);
   const post = jest.spyOn(axios, 'post');
   mount(<Workspace />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('ACCOUNT_PREFERENCE_READ_FAILED');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(alert).not.toHaveTextContent('ACCOUNT_PREFERENCE_READ_FAILED');
   expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
     'Select a personal account',
   );
@@ -696,7 +712,9 @@ test('sessionStorage write failure is visible while explicit selection still syn
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
   await select('Personal account', 'Second account');
-  expect(await screen.findByRole('alert')).toHaveTextContent('ACCOUNT_PREFERENCE_WRITE_FAILED');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(alert).not.toHaveTextContent('ACCOUNT_PREFERENCE_WRITE_FAILED');
   await screen.findByText('Captured: 0. Reconciled: 0.');
   expect(post.mock.calls.map(([url]) => url)).toEqual([
     '/api/auth/leaf/whatsapp/accounts/second/sync',
@@ -742,7 +760,8 @@ test('sync errors remain after more than three seconds with explicit Retry and n
   await act(async () => {
     await jest.advanceTimersByTimeAsync(6000);
   });
-  expect(failure).toHaveTextContent('PERSISTENT_SYNC_FAILED');
+  expect(failure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(failure).not.toHaveTextContent('PERSISTENT_SYNC_FAILED');
   expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
   expect(post).toHaveBeenCalledTimes(1);
 });
@@ -754,20 +773,24 @@ test('account switch retires an old success timer so it cannot dismiss the new a
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
   await user.click(screen.getByRole('combobox', { name: 'Personal account' }));
-  await user.click(await screen.findByRole('option', { name: 'Personal account' }));
+  await user.click(
+    await screen.findByRole('option', { name: personalArchiveOption('Personal account') }),
+  );
   await screen.findByText('Captured: 0. Reconciled: 0.');
   await act(async () => {
     await jest.advanceTimersByTimeAsync(2000);
   });
   await user.click(screen.getByRole('combobox', { name: 'Personal account' }));
-  await user.click(await screen.findByRole('option', { name: 'Second account' }));
+  await user.click(
+    await screen.findByRole('option', { name: personalArchiveOption('Second account') }),
+  );
   const success = await screen.findByText('Captured: 0. Reconciled: 0.');
   await act(async () => {
     await jest.advanceTimersByTimeAsync(1100);
   });
   expect(success).toBeInTheDocument();
   expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Second account',
+    personalArchiveOption('Second account'),
   );
 });
 
@@ -1034,7 +1057,9 @@ test('failed accounts are shown with retry and never shown as unlinked', async (
     new Error('WHATSAPP_DATABASE_UNAVAILABLE'),
   );
   mount(<Workspace />);
-  expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_DATABASE_UNAVAILABLE');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(alert).not.toHaveTextContent('WHATSAPP_DATABASE_UNAVAILABLE');
   expect(screen.queryByText(translation.com_ui_whatsapp_no_account)).not.toBeInTheDocument();
   get.mockResolvedValueOnce({ data: { accounts: [], capabilities } });
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -1124,7 +1149,7 @@ test('conversation has responsive single-pane navigation and resets when the acc
   expect(screen.queryByRole('button', { name: 'Back to chats' })).not.toBeInTheDocument();
 });
 
-test('sync schema failure is visible and retries strict empty-object requests', async () => {
+test('unsupported sync schema is actionable and does not retry strict empty-object requests', async () => {
   mockWorkspaceAccounts([account]);
   const post = jest.spyOn(axios, 'post').mockRejectedValue(
     new AxiosError(
@@ -1148,50 +1173,20 @@ test('sync schema failure is visible and retries strict empty-object requests', 
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
   await select('Personal account', 'Personal account');
-  expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
-  expect(screen.getByRole('alert')).toHaveTextContent(
-    'Ask the operator to upgrade the source store before syncing.',
-  );
+  const schemaFailure = await screen.findByRole('alert');
+  expect(schemaFailure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(schemaFailure).not.toHaveTextContent('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
+  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_schema_error);
   expectSyncOverlay(screen.getByRole('alert'), 'error');
   const main = screen.getByRole('main');
   const inbox = screen.getByRole('region', { name: 'Chats' }).parentElement?.parentElement;
   expect(main.children).toHaveLength(2);
   expect(main.lastElementChild).toBe(inbox);
   expect(screen.queryByText(/Captured: 0/)).not.toBeInTheDocument();
-  let rejectRetry!: (error: Error) => void;
-  post.mockImplementationOnce(
-    () =>
-      new Promise((_resolve, reject) => {
-        rejectRetry = reject;
-      }),
-  );
-  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
-  expect(await screen.findByText('Syncing…')).toHaveClass('sr-only');
-  expect(screen.queryByRole('button', { name: 'Sync captured messages' })).not.toBeInTheDocument();
-  expect(
-    screen.getByRole('banner').querySelector('svg.motion-safe\\:animate-spin'),
-  ).toBeInTheDocument();
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
   expect(main.children).toHaveLength(2);
   expect(main.lastElementChild).toBe(inbox);
-  await userEvent.click(screen.getByRole('button', { name: 'Participation settings' }));
-  expect(post).toHaveBeenCalledTimes(2);
-  await userEvent.click(screen.getByRole('button', { name: 'Participation settings' }));
-  const restoredInbox = screen.getByRole('main').lastElementChild;
-  expect(screen.getByRole('region', { name: 'Chats' })).toBeInTheDocument();
-  await act(async () => {
-    rejectRetry(new Error('RETRY_SYNC_FAILED'));
-  });
-  expect(await screen.findByRole('alert')).toHaveTextContent('RETRY_SYNC_FAILED');
-  expectSyncOverlay(screen.getByRole('alert'), 'error');
-  expect(main.children).toHaveLength(2);
-  expect(main.lastElementChild).toBe(restoredInbox);
-  expect(
-    screen.getByRole('banner').querySelector('svg.motion-safe\\:animate-spin'),
-  ).not.toBeInTheDocument();
+  expect(post).toHaveBeenCalledTimes(1);
   expect(post.mock.calls.every((call) => call[1] === '{}')).toBe(true);
 });
 
