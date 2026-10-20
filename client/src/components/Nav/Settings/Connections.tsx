@@ -11,6 +11,7 @@ import {
   Input,
   Switch,
 } from '@librechat/client';
+import type { WhatsAppCompanyAccount, WhatsAppPersonalAccount } from 'librechat-data-provider';
 import {
   useWhatsAppFeatures,
   useWhatsAppConnection,
@@ -54,65 +55,15 @@ function RequestStatus({
   ) : null;
 }
 
-function RegisterAccount({ userId }: { userId: string }) {
-  const localize = useLocalize();
-  const id = useId();
-  const [label, setLabel] = useState('');
-  const [timeZone, setTimeZone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone);
-  const action = useWhatsAppConnectionAction(userId, '');
-  return (
-    <form
-      className="space-y-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        action.mutate({
-          kind: 'create',
-          input: { label: label.trim(), timeZone: timeZone.trim() },
-        });
-      }}
-    >
-      <div className="min-w-0 space-y-2">
-        <Label htmlFor={`${id}-label`}>{localize('com_ui_whatsapp_account_label')}</Label>
-        <Input
-          id={`${id}-label`}
-          value={label}
-          onChange={(event) => setLabel(event.target.value)}
-          disabled={action.isLoading}
-          maxLength={256}
-        />
-      </div>
-      <div className="min-w-0 space-y-2">
-        <Label htmlFor={`${id}-zone`}>{localize('com_ui_whatsapp_timezone')}</Label>
-        <Input
-          id={`${id}-zone`}
-          value={timeZone}
-          onChange={(event) => setTimeZone(event.target.value)}
-          disabled={action.isLoading}
-          maxLength={256}
-        />
-      </div>
-      <Button
-        variant="outline"
-        disabled={action.isLoading || !label.trim() || !timeZone.trim()}
-        type="submit"
-      >
-        {localize('com_ui_whatsapp_create_account')}
-      </Button>
-      {action.isSuccess && (
-        <p role="status" className="text-sm">
-          {localize('com_ui_whatsapp_account_created')}
-        </p>
-      )}
-      {action.error && (
-        <p role="alert" className="break-words text-sm">
-          {localize('com_ui_whatsapp_error')}
-        </p>
-      )}
-    </form>
-  );
-}
-
-function PhoneConnection({ userId, accountId }: { userId: string; accountId: string }) {
+function PhoneConnection({
+  userId,
+  accountId,
+  assignedCompanyLine = false,
+}: {
+  userId: string;
+  accountId: string;
+  assignedCompanyLine?: boolean;
+}) {
   const localize = useLocalize();
   const connection = useWhatsAppConnection(userId, accountId);
   const { refetch } = connection;
@@ -155,9 +106,16 @@ function PhoneConnection({ userId, accountId }: { userId: string; accountId: str
             {localize(phaseKeys[state.phase])}
           </p>
           {!state.verifiedConnected && (
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_whatsapp_phone_unverified')}
-            </p>
+            <div className="space-y-1">
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_whatsapp_phone_unverified')}
+              </p>
+              {assignedCompanyLine && (
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_whatsapp_first_pairing_help')}
+                </p>
+              )}
+            </div>
           )}
           <p className="text-text-secondary text-sm">
             {localize('com_ui_whatsapp_receive_consent')}
@@ -347,15 +305,31 @@ function AccountConnections({ userId }: { userId: string }) {
   const id = useId();
   const accounts = useWhatsAppAccounts(userId);
   const features = useWhatsAppFeatures(userId);
-  const [accountId, setAccountId] = useState('');
-  const selected = accounts.data?.accounts.find((account) => account.id === accountId);
+  const [companyAccountId, setCompanyAccountId] = useState('');
+  const [personalAccountId, setPersonalAccountId] = useState('');
+  const companyAccounts = (accounts.data?.accounts ?? []).filter(
+    (account): account is WhatsAppCompanyAccount => account.kind === 'company',
+  );
+  const assignedCompanyAccounts = companyAccounts.filter(
+    (account) => account.assignedToCurrentUser,
+  );
+  const adminVisibleCompanyAccounts = companyAccounts.filter(
+    (account) => !account.assignedToCurrentUser,
+  );
+  const personalAccounts = (accounts.data?.accounts ?? []).filter(
+    (account): account is WhatsAppPersonalAccount => account.kind === 'personal',
+  );
+  const selectedCompany =
+    assignedCompanyAccounts.find((account) => account.id === companyAccountId) ??
+    (assignedCompanyAccounts.length === 1 ? assignedCompanyAccounts[0] : undefined);
+  const selectedPersonal = personalAccounts.find((account) => account.id === personalAccountId);
   return (
     <section aria-labelledby={`${id}-title`} className="text-text-primary min-w-0 space-y-4">
       <h3 id={`${id}-title`} className="font-semibold">
         {localize('com_ui_whatsapp_title')}
       </h3>
       <p className="text-text-secondary text-sm">
-        {localize('com_ui_whatsapp_connections_archive')}
+        {localize('com_ui_whatsapp_company_assignment_help')}
       </p>
       {features.data?.connections === false && (
         <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_qr_unavailable')}</p>
@@ -373,55 +347,136 @@ function AccountConnections({ userId }: { userId: string }) {
           retry={() => void accounts.refetch()}
         />
       )}
-      {accounts.data?.accounts.length === 0 && !accounts.isError && (
-        <p role="status" className="text-text-secondary text-sm">
-          {localize('com_ui_whatsapp_no_account')}
-        </p>
-      )}
-      {accounts.active && accounts.data && features.data?.connections === true && (
-        <RegisterAccount userId={userId} />
-      )}
-      {accounts.data && accounts.data.accounts.length > 0 && (
-        <div className="w-full min-w-0 max-w-sm space-y-2">
-          <Label htmlFor={`${id}-account`}>{localize('com_ui_whatsapp_account')}</Label>
-          <Select value={accountId} onValueChange={setAccountId}>
-            <SelectTrigger id={`${id}-account`} className="h-10 min-w-0">
-              <SelectValue placeholder={localize('com_ui_whatsapp_select_account')} />
-            </SelectTrigger>
-            <SelectContent>
-              {accounts.data.accounts.map((account) => (
-                <SelectItem key={account.id} value={account.id}>
-                  {account.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      )}
-      {selected && (
-        <>
-          {features.data?.connections === true && (
-            <PhoneConnection
-              key={`connection:${selected.id}`}
-              userId={userId}
-              accountId={selected.id}
-            />
-          )}
-          {features.data?.connections !== true && (
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_whatsapp_phone_unverified')}
+      {accounts.data && !accounts.isError && (
+        <section aria-labelledby={`${id}-company-title`} className="space-y-3">
+          <h4 id={`${id}-company-title`} className="font-semibold">
+            {localize('com_ui_whatsapp_company_number')}
+          </h4>
+          {assignedCompanyAccounts.length === 0 && (
+            <p role="status" className="text-text-secondary text-sm">
+              {localize('com_ui_whatsapp_no_company_number')}
             </p>
           )}
-          <ParticipationSettings
-            key={`${selected.id}:${selected.revision}`}
-            userId={userId}
-            account={selected}
-            reload={() => void accounts.refetch()}
-          />
-          {features.data?.dailySummary === true && (
-            <DailySummary key={`summary:${selected.id}`} userId={userId} accountId={selected.id} />
+          {assignedCompanyAccounts.length > 1 && (
+            <div className="w-full min-w-0 max-w-sm space-y-2">
+              <Label htmlFor={`${id}-company-account`}>
+                {localize('com_ui_whatsapp_assigned_company_number')}
+              </Label>
+              <Select value={selectedCompany?.id ?? ''} onValueChange={setCompanyAccountId}>
+                <SelectTrigger id={`${id}-company-account`} className="h-10 min-w-0">
+                  <SelectValue placeholder={localize('com_ui_whatsapp_select_company_number')} />
+                </SelectTrigger>
+                <SelectContent>
+                  {assignedCompanyAccounts.map((account) => (
+                    <SelectItem key={account.id} value={account.id}>
+                      {localize('com_ui_whatsapp_company_assigned_option', {
+                        phoneNumber: account.phoneNumber,
+                        label: account.label,
+                      })}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           )}
-        </>
+          {selectedCompany && (
+            <div className="border-border-light space-y-3 rounded-theme-control border p-4">
+              <div>
+                <p className="font-medium">{selectedCompany.phoneNumber}</p>
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_whatsapp_assigned_to_you', { label: selectedCompany.label })}
+                </p>
+              </div>
+              {features.data?.connections !== true && (
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_whatsapp_phone_unverified')}
+                </p>
+              )}
+              {features.data?.connections === true && (
+                <PhoneConnection
+                  key={`connection:${selectedCompany.id}`}
+                  userId={userId}
+                  accountId={selectedCompany.id}
+                  assignedCompanyLine
+                />
+              )}
+            </div>
+          )}
+          {adminVisibleCompanyAccounts.length > 0 && (
+            <details className="border-border-light rounded-theme-control border p-3">
+              <summary className="cursor-pointer font-medium">
+                {localize('com_ui_whatsapp_admin_visible_company_lines')}
+              </summary>
+              <ul className="text-text-secondary mt-2 space-y-1 text-sm">
+                {adminVisibleCompanyAccounts.map((account) => (
+                  <li key={account.id}>
+                    {localize('com_ui_whatsapp_company_admin_option', {
+                      phoneNumber: account.phoneNumber,
+                      label: account.label,
+                    })}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </section>
+      )}
+      {personalAccounts.length > 0 && (
+        <section
+          aria-labelledby={`${id}-personal-title`}
+          className="border-border-light space-y-3 rounded-theme-control border p-4"
+        >
+          <h4 id={`${id}-personal-title`} className="font-semibold">
+            {localize('com_ui_whatsapp_personal_archive')}
+          </h4>
+          <p className="text-text-secondary text-sm">
+            {localize('com_ui_whatsapp_personal_archive_help')}
+          </p>
+          <div className="w-full min-w-0 max-w-sm space-y-2">
+            <Label htmlFor={`${id}-personal-account`}>{localize('com_ui_whatsapp_account')}</Label>
+            <Select value={selectedPersonal?.id ?? ''} onValueChange={setPersonalAccountId}>
+              <SelectTrigger id={`${id}-personal-account`} className="h-10 min-w-0">
+                <SelectValue placeholder={localize('com_ui_whatsapp_select_account')} />
+              </SelectTrigger>
+              <SelectContent>
+                {personalAccounts.map((account) => (
+                  <SelectItem key={account.id} value={account.id}>
+                    {account.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {selectedPersonal && (
+            <>
+              {features.data?.connections !== true && (
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_whatsapp_phone_unverified')}
+                </p>
+              )}
+              {features.data?.connections === true && (
+                <PhoneConnection
+                  key={`connection:${selectedPersonal.id}`}
+                  userId={userId}
+                  accountId={selectedPersonal.id}
+                />
+              )}
+              <ParticipationSettings
+                key={`${selectedPersonal.id}:${selectedPersonal.revision}`}
+                userId={userId}
+                account={selectedPersonal}
+                reload={() => void accounts.refetch()}
+              />
+              {features.data?.dailySummary === true && (
+                <DailySummary
+                  key={`summary:${selectedPersonal.id}`}
+                  userId={userId}
+                  accountId={selectedPersonal.id}
+                />
+              )}
+            </>
+          )}
+        </section>
       )}
     </section>
   );

@@ -5,7 +5,13 @@ import { I18nextProvider } from 'react-i18next';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
-import type { WhatsAppAccount, TUser } from 'librechat-data-provider';
+import type {
+  WhatsAppAccount,
+  WhatsAppCompanyAccount,
+  WhatsAppConnectionState,
+  WhatsAppPersonalAccount,
+  TUser,
+} from 'librechat-data-provider';
 import type { ComponentProps, ReactNode } from 'react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import ParticipationSettings from '~/components/Leaf/WhatsApp/Settings';
@@ -15,6 +21,14 @@ import LeafAccessStatus from './LeafAccessStatus';
 import Connections from './Connections';
 
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
+jest.mock('~/hooks/AuthContext', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
+  const AuthContext = React.createContext(null);
+  return {
+    AuthContext,
+    useAuthContext: () => React.useContext(AuthContext),
+  };
+});
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Button'),
   ...jest.requireActual('../../../../../packages/client/src/components/Input'),
@@ -59,9 +73,10 @@ const auth: NonNullable<ComponentProps<typeof AuthContext.Provider>['value']> = 
   logout: jest.fn(),
   setError: jest.fn(),
 };
-const account: WhatsAppAccount = {
+const account: WhatsAppPersonalAccount = {
   id: 'personal',
   label: 'Configured personal account',
+  kind: 'personal',
   revision: 7,
   settings: {
     mode: 'off',
@@ -72,6 +87,15 @@ const account: WhatsAppAccount = {
   },
 };
 const second = { ...account, id: 'second', label: 'Second configured account', revision: 12 };
+const companyAccount: WhatsAppCompanyAccount = {
+  ...account,
+  id: 'company-line',
+  label: 'Taiwan office',
+  kind: 'company',
+  phoneNumber: '+886912345678',
+  assignedToCurrentUser: true,
+  revision: 0,
+};
 const capabilities = {
   autoReply: false,
   dailySummary: false,
@@ -156,7 +180,7 @@ test('requires explicit owner account selection and explains unverified phone an
   expect(screen.queryByRole('combobox', { name: 'Mode' })).not.toBeInTheDocument();
   expect(screen.getByText('QR pairing is not available yet.')).toBeInTheDocument();
   expect(
-    screen.getByText(/An archive does not confirm a live phone connection/),
+    screen.getByText(/Your company number comes from the administrator's assignment/),
   ).toBeInTheDocument();
   expect(container.querySelector('img, canvas, iframe')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Pair|Connect|QR/i })).not.toBeInTheDocument();
@@ -180,13 +204,77 @@ test('shows actual loading then unlinked state without creating or pairing an ac
     screen.getAllByRole('status').some((element) => element.textContent?.includes('Loading')),
   ).toBe(true);
   await act(async () => response.resolve({ data: { accounts: [], capabilities } }));
-  expect(await screen.findByText('No personal account is linked.')).toHaveAttribute(
-    'role',
-    'status',
-  );
+  expect(
+    await screen.findByText(
+      'No company number is assigned to your user. Ask your administrator to assign one.',
+    ),
+  ).toHaveAttribute('role', 'status');
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(get).toHaveBeenCalledWith('/api/auth/leaf/whatsapp/accounts', expect.any(Object));
   expect(post).not.toHaveBeenCalled();
+});
+
+test('shows an administrator-assigned company number without exposing personal account creation', async () => {
+  accountsGet().mockResolvedValue({ data: { accounts: [companyAccount], capabilities } });
+  mount();
+
+  expect(await screen.findByText(companyAccount.phoneNumber)).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Company WhatsApp number' })).toBeInTheDocument();
+  expect(screen.getByText(/assigned to you by your administrator/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Create personal account' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('combobox', { name: 'Mode' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Personal WhatsApp archives')).not.toBeInTheDocument();
+});
+
+test('starts the assigned company line and displays its pairing QR in Connections settings', async () => {
+  let connection: WhatsAppConnectionState = {
+    accountId: companyAccount.id,
+    phase: 'idle',
+    desiredRunning: false,
+    verifiedConnected: false,
+  };
+  const get = jest.spyOn(axios, 'get').mockImplementation((url) => {
+    if (url.endsWith('/features'))
+      return Promise.resolve({
+        data: { connections: true, dailySummary: false, manualSend: true },
+      });
+    if (url.endsWith('/connection')) return Promise.resolve({ data: { connection } });
+    return Promise.resolve({ data: { accounts: [companyAccount], capabilities } });
+  });
+  const pairing = {
+    accountId: companyAccount.id,
+    phase: 'pairing' as const,
+    desiredRunning: true,
+    verifiedConnected: false,
+    qrCode: 'company-line-qr-fixture',
+    qrExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+  };
+  const post = jest.spyOn(axios, 'post').mockImplementation(async (url) => {
+    expect(url).toBe(`/api/auth/leaf/whatsapp/accounts/${companyAccount.id}/connect`);
+    connection = pairing;
+    return { data: { connection: pairing } };
+  });
+  const { container } = mount();
+
+  expect(await screen.findByText(companyAccount.phoneNumber)).toBeInTheDocument();
+  expect(
+    await screen.findByText(
+      'First connection? Start receiving, then open WhatsApp on the assigned phone, go to Linked devices, choose Link a device, and scan the QR code shown here.',
+    ),
+  ).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole('button', { name: 'Start receiving' }));
+
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  expect(await screen.findByText('Waiting for phone pairing…')).toBeInTheDocument();
+  await waitFor(() =>
+    expect(container.querySelector('svg title')?.textContent).toBe(
+      'In WhatsApp, open Linked devices and scan this QR code.',
+    ),
+  );
+  expect(get).toHaveBeenCalledWith(
+    `/api/auth/leaf/whatsapp/accounts/${companyAccount.id}/connection`,
+    expect.any(Object),
+  );
 });
 
 test('shows source failure and retries, and invalid account responses never become unlinked success', async () => {
@@ -242,9 +330,11 @@ test('saves Draft using real settings PATCH with the selected server revision an
 
 test('revision errors stay visible and reload reads the corrected server revision', async () => {
   const get = accountsGet().mockResolvedValue({ data: { accounts: [account], capabilities } });
-  const patch = jest
-    .spyOn(axios, 'patch')
-    .mockRejectedValue(new Error('WHATSAPP_REVISION_CONFLICT'));
+  const revisionConflict = Object.assign(new Error('Request failed'), {
+    isAxiosError: true,
+    response: { data: { error_code: 'WHATSAPP_REVISION_CONFLICT' } },
+  });
+  const patch = jest.spyOn(axios, 'patch').mockRejectedValue(revisionConflict);
   mount();
   await screen.findByRole('combobox', { name: 'Personal account' });
   await selectAccount();

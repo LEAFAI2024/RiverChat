@@ -58,6 +58,7 @@ const auth: NonNullable<ComponentProps<typeof AuthContext.Provider>['value']> = 
 const account = {
   id: accountId,
   label: 'Synthetic personal account',
+  kind: 'personal' as const,
   revision: 1,
   settings: {
     mode: 'off',
