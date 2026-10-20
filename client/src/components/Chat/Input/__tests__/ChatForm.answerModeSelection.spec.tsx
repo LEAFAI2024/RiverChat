@@ -19,6 +19,7 @@ import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import { ChatContext, ChatFormProvider } from '~/Providers';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import ChatForm from '../ChatForm';
+import '~/Providers/SteerHostContext';
 
 jest.mock('~/hooks/Input/useAskAnswerMode', () => ({
   __esModule: true,

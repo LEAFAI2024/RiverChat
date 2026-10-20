@@ -12,6 +12,7 @@ import {
   isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import {
+  Button,
   composerSurfaceClasses,
   composerSurfaceShadow,
   TextareaAutosize,
@@ -57,7 +58,6 @@ import {
   PendingToolApprovalButton,
   PendingToolApprovalPanel,
 } from '~/components/Chat/approval/Review';
-import { useNativeComposerScope } from '~/data-provider/Leaf/composer-provider';
 import NaturalVoiceButton, { NaturalVoiceWaveform } from '~/voice/Button';
 import { NaturalVoiceProvider, useNaturalVoice } from '~/voice/Provider';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
@@ -262,10 +262,6 @@ const ChatForm = memo(function ChatForm({
         !assistantMap?.[endpoint ?? '']?.[conversation?.assistant_id ?? '']),
     [conversation?.assistant_id, endpoint, assistantMap],
   );
-  const disableInputs = useMemo(
-    () => requiresKey || invalidAssistant,
-    [requiresKey, invalidAssistant],
-  );
 
   /** Skipped on touchscreens so a tap does not raise the keyboard. */
   const focusTextArea = useCallback(() => {
@@ -323,7 +319,15 @@ const ChatForm = memo(function ChatForm({
    *  collapsed batch is neither, it hands the composer back to the thread. */
   const composerReserved = answerMode.composerAnswers || answerMode.composerLocked;
 
-  const { consumeDraft, preserveText, settleText } = useAutoSave({
+  const {
+    consumeDraft,
+    preserveText,
+    settleText,
+    composerLease: filesDraftLease,
+    recoveryFailed,
+    recoveryPending,
+    retryRecovery,
+  } = useAutoSave({
     index,
     files,
     setFiles,
@@ -335,6 +339,10 @@ const ChatForm = memo(function ChatForm({
     // when the question resolves.
     draftId: answerMode.draftId,
   });
+  const disableInputs = useMemo(
+    () => requiresKey || invalidAssistant || filesDraftLease === null,
+    [requiresKey, invalidAssistant, filesDraftLease],
+  );
 
   const {
     isPreparing: isPreparingFromUrl,
@@ -354,7 +362,6 @@ const ChatForm = memo(function ChatForm({
    * this session are read live from the registry, so new pastes need no recompute. */
   const filesDraftId =
     answerMode.draftId ?? getComposerDraftId(index, conversationId, isSubmitting);
-  const filesDraftLease = useNativeComposerScope(filesDraftId, conversationId);
   const pastedTextFileIds = useMemo(() => {
     // Pending scope has no persisted provenance to display yet, not an authorized empty draft.
     if (filesDraftLease === null) return new Set<string>();
@@ -511,6 +518,8 @@ const ChatForm = memo(function ChatForm({
     const reasons: string[] = [];
     if (requiresKey) reasons.push('requires-key');
     if (invalidAssistant) reasons.push('invalid-assistant');
+    if (filesDraftLease === null) reasons.push('provenance-pending');
+    if (recoveryPending) reasons.push('draft-recovery-pending');
     if (isNotAppendable) reasons.push('not-appendable');
     if (answerMode.composerLocked) reasons.push('answer-mode-locked');
     if (isPreparingFromUrl) reasons.push('url-preparation');
@@ -518,6 +527,8 @@ const ChatForm = memo(function ChatForm({
   }, [
     requiresKey,
     invalidAssistant,
+    filesDraftLease,
+    recoveryPending,
     isNotAppendable,
     answerMode.composerLocked,
     isPreparingFromUrl,
@@ -770,6 +781,7 @@ const ChatForm = memo(function ChatForm({
    *  for typed, dictated, and shortcut-bound submissions. */
   const submitComposerText = useCallback(
     (data: { text: string }): false | void => {
+      if (recoveryPending || filesDraftLease === null) return false;
       const hasSelectedWhatsAppChat = (selectedReferences ?? []).some(
         (reference) => reference.kind === 'whatsapp_chat',
       );
@@ -823,6 +835,8 @@ const ChatForm = memo(function ChatForm({
       workSelection,
       showToast,
       localize,
+      recoveryPending,
+      filesDraftLease,
     ],
   );
 
@@ -855,6 +869,14 @@ const ChatForm = memo(function ChatForm({
         {/* Primary composer owns the selection popup so split-view doesn't double it. */}
         {index === 0 && quotesEnabled && <QuoteButton conversationId={conversationId} />}
         <div className="relative flex w-full flex-col">
+          {recoveryFailed && (
+            <div role="alert" className="text-text-primary text-sm">
+              <p>{localize('com_ui_leaf_composer_recovery_failed')}</p>
+              <Button type="button" variant="outline" size="sm" onClick={retryRecovery}>
+                {localize('com_ui_leaf_retry')}
+              </Button>
+            </div>
+          )}
           {steering.enabled && (
             <Queue
               steering={steering}
@@ -993,6 +1015,7 @@ const ChatForm = memo(function ChatForm({
                       }}
                       disabled={
                         disableInputs ||
+                        recoveryPending ||
                         isNotAppendable ||
                         answerMode.composerLocked ||
                         isPreparingFromUrl

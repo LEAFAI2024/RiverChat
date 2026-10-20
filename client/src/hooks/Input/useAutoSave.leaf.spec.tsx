@@ -7,6 +7,7 @@ import { TextEncoder, TextDecoder } from 'node:util';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import type { TFile } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type {
   LeafComposerMutation,
@@ -22,9 +23,9 @@ import {
 } from '../../../../packages/data-provider/src/leaf-composer';
 import { LeafComposerProvider, LeafComposerStatus } from '~/data-provider/Leaf/composer-provider';
 import { nativeComposer, captureNativeComposerLease } from '~/data-provider/Leaf/native-composer';
+import { clearDraft, getDraft, getFilesDraft, getPendingDraftId } from '~/utils/drafts';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import { ChatFormProvider, useChatFormContext } from '~/Providers/ChatFormContext';
-import { clearDraft, getDraft, getPendingDraftId } from '~/utils/drafts';
 import { leafCache } from '~/data-provider/Leaf/cache';
 import { useAutoSave } from './useAutoSave';
 
@@ -77,7 +78,7 @@ jest.mock('librechat-data-provider', () => ({
 }));
 jest.mock('~/Providers', () => jest.requireActual('~/Providers/ChatFormContext'));
 jest.mock('~/utils', () => jest.requireActual('~/utils/drafts'));
-const mockFiles: ExtendedFile[] = [];
+const mockFiles: (TFile & ExtendedFile)[] = [];
 jest.mock('~/data-provider', () => ({ useGetFiles: () => ({ data: mockFiles }) }));
 jest.mock('~/hooks/Files/useFileHandling', () => ({ hasInFlightUpload: () => false }));
 jest.mock('~/store', () => {
@@ -130,7 +131,12 @@ function ComposerInput({ id = 'new', submitting = false, index = 0, draftId }: C
   const form = useChatFormContext();
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
   const [files, setFiles] = useState<Map<string, ExtendedFile>>(new Map());
-  const lease = useAutoSave({
+  const {
+    composerLease: lease,
+    recoveryFailed,
+    recoveryPending,
+    retryRecovery,
+  } = useAutoSave({
     index,
     conversationId: id,
     isSubmitting: submitting,
@@ -141,16 +147,42 @@ function ComposerInput({ id = 'new', submitting = false, index = 0, draftId }: C
   });
   const register = form.register('text');
   return (
-    <textarea
-      aria-label={`Composer ${index}`}
-      data-ready={lease !== null}
-      disabled={lease === null}
-      {...register}
-      ref={(node) => {
-        register.ref(node);
-        Object.assign(textAreaRef, { current: node });
-      }}
-    />
+    <>
+      <button
+        type="button"
+        onClick={() =>
+          setFiles(
+            new Map([
+              [
+                'transition-upload',
+                { file_id: 'transition-upload', filename: 'retained.txt', size: 1, progress: 1 },
+              ],
+            ]),
+          )
+        }
+      >
+        {'Attach transition file '}
+        {index}
+      </button>
+      <span aria-label={`Attached files ${index}`}>
+        {Array.from(files.values(), (file) => file.filename).join(',')}
+      </span>
+      {recoveryFailed && (
+        <button type="button" onClick={retryRecovery}>
+          {'com_ui_leaf_retry'}
+        </button>
+      )}
+      <textarea
+        aria-label={`Composer ${index}`}
+        data-ready={lease !== null && !recoveryPending}
+        disabled={lease === null || recoveryPending}
+        {...register}
+        ref={(node) => {
+          register.ref(node);
+          Object.assign(textAreaRef, { current: node });
+        }}
+      />
+    </>
   );
 }
 function Composer(props: ComposerProps) {
@@ -172,6 +204,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
   const key = Buffer.alloc(32, 17).toString('base64');
   beforeEach(async () => {
     localStorage.clear();
+    mockFiles.length = 0;
     mockRows.clear();
     mockList.mockReset().mockImplementation(async () => [...mockRows.values()]);
     mockSave.mockClear();
@@ -182,6 +215,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
   afterEach(() => {
     act(() => lockActiveLeafSession());
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
   function mount(children: ReactNode, view = context()) {
     const client = new QueryClient({
@@ -197,6 +231,165 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       ),
     };
   }
+  test.each(['replay', 'move'] as const)(
+    'pending-to-saved %s failure retains chips, text and source draft until explicit retry succeeds',
+    async (phase) => {
+      mockFiles.push({
+        user: 'A',
+        file_id: 'transition-upload',
+        filename: 'retained.txt',
+        filepath: '/synthetic/retained.txt',
+        object: 'file',
+        type: 'text/plain',
+        embedded: false,
+        usage: 0,
+        size: 1,
+        progress: 1,
+        bytes: 1,
+      });
+      const view = context();
+      const fixture = mount(<Composer submitting />, view);
+      try {
+        await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+        fireEvent.click(screen.getByRole('button', { name: 'Attach transition file 0' }));
+        await waitFor(() =>
+          expect(getFilesDraft(getPendingDraftId()).fileIds).toEqual(['transition-upload']),
+        );
+        await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+        if (phase === 'replay') mockSave.mockRejectedValueOnce(new Error('TEST_SAVE_FAILURE'));
+        fireEvent.input(screen.getByLabelText('Composer 0'), {
+          target: { value: 'Retained transition text' },
+        });
+        await waitFor(() => expect(getDraft(getPendingDraftId())).toBe('Retained transition text'));
+        await waitFor(() =>
+          expect(nativeComposer.getStatus()).toBe(
+            phase === 'replay' ? 'failed' : 'cloud-confirmed',
+          ),
+        );
+        if (phase === 'replay') mockSave.mockRejectedValueOnce(new Error('TEST_REPLAY_FAILURE'));
+        else mockMove.mockRejectedValueOnce(new Error('TEST_MOVE_FAILURE'));
+        const source = getFilesDraft(getPendingDraftId());
+        const id = crypto.randomUUID();
+        fixture.rerender(
+          <QueryClientProvider client={fixture.client}>
+            <Fixture view={view}>
+              <Composer id={id} />
+            </Fixture>
+          </QueryClientProvider>,
+        );
+        await waitFor(() =>
+          expect(screen.getByRole('button', { name: 'com_ui_leaf_retry' })).toBeVisible(),
+        );
+        expect(screen.getByLabelText('Composer 0')).toBeDisabled();
+        expect(screen.getByLabelText('Composer 0')).toHaveValue('Retained transition text');
+        expect(screen.getByLabelText('Attached files 0')).toHaveTextContent('retained.txt');
+        expect(getDraft(getPendingDraftId())).toBe('Retained transition text');
+        expect(getFilesDraft(getPendingDraftId())).toEqual(source);
+        expect(getDraft(id)).toBe('');
+        const retained = await leafCache.read<{
+          records: LeafComposerRecord[];
+          operations: { kind: string }[];
+        }>('A', 'composer-v1');
+        expect(retained?.records).toContainEqual(
+          expect.objectContaining({
+            slot: { kind: 'pending', index: 0 },
+            state: expect.objectContaining({ text: 'Retained transition text' }),
+          }),
+        );
+        expect(retained?.operations).toHaveLength(1);
+        expect(retained?.operations[0].kind).toBe(phase === 'replay' ? 'save' : 'move');
+        fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
+        await waitFor(() => expect(getDraft(id)).toBe('Retained transition text'));
+        await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+        expect(screen.queryByRole('button', { name: 'com_ui_leaf_retry' })).toBeNull();
+        expect(screen.getByLabelText('Composer 0')).toHaveValue('Retained transition text');
+        expect(screen.getByLabelText('Attached files 0')).toHaveTextContent('retained.txt');
+        expect(getFilesDraft(id).fileIds).toEqual(['transition-upload']);
+        expect(getDraft(getPendingDraftId())).toBe('');
+        expect(mockMove).toHaveBeenCalledTimes(phase === 'move' ? 2 : 1);
+        if (phase === 'move') expect(mockMove.mock.calls[1][0]).toEqual(mockMove.mock.calls[0][0]);
+      } finally {
+        fixture.unmount();
+        fixture.client.clear();
+      }
+    },
+  );
+  test.each([
+    ['new', 'success'],
+    ['new', 'missing'],
+    ['new', 'failure'],
+    ['pending', 'success'],
+    ['pending', 'missing'],
+    ['pending', 'failure'],
+  ])(
+    '%s-to-saved waits for the exact binding (%s) without writing or clearing drafts',
+    async (source, outcome) => {
+      const view = context();
+      const sourceId = source === 'pending' ? getPendingDraftId() : 'new';
+      const fixture = mount(<Composer submitting={source === 'pending'} />, view);
+      const binding = jest.spyOn(dataService, 'getLeafConversationRoom');
+      try {
+        await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+        fireEvent.input(screen.getByLabelText('Composer 0'), {
+          target: { value: 'Retained transition draft' },
+        });
+        await waitFor(() => expect(getDraft(sourceId)).toBe('Retained transition draft'));
+        await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+        const envelope = await leafCache.read('A', 'composer-v1');
+        const writes = mockSave.mock.calls.length;
+        const id = crypto.randomUUID();
+        let finish!: (room: typeof view.room) => void;
+        let fail!: (error: Error) => void;
+        binding.mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              finish = resolve;
+              fail = reject;
+            }),
+        );
+        fixture.rerender(
+          <QueryClientProvider client={fixture.client}>
+            <Fixture view={view}>
+              <Composer id={id} />
+            </Fixture>
+          </QueryClientProvider>,
+        );
+        await waitFor(() => expect(binding).toHaveBeenCalledWith(id));
+        expect(screen.getByLabelText('Composer 0')).toBeDisabled();
+        expect(screen.getByLabelText('Composer 0')).toHaveValue('Retained transition draft');
+        expect(() => captureNativeComposerLease(id)).toThrow('LEAF_COMPOSER_SCOPE_MISSING');
+        expect(getDraft(sourceId)).toBe('Retained transition draft');
+        expect(mockSave).toHaveBeenCalledTimes(writes);
+        expect(mockMove).not.toHaveBeenCalled();
+        expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
+        await act(async () => {
+          if (outcome === 'failure') fail(new Error('TEST_BINDING_FAILURE'));
+          else finish(outcome === 'missing' ? null : view.room);
+        });
+        if (outcome === 'success') {
+          await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+          if (source === 'pending') {
+            await waitFor(() => expect(mockMove).toHaveBeenCalledTimes(1));
+            expect(getDraft(id)).toBe('Retained transition draft');
+          } else {
+            expect(getDraft('new')).toBe('Retained transition draft');
+            expect(mockMove).not.toHaveBeenCalled();
+          }
+        } else {
+          await waitFor(() => expect(fixture.client.isFetching()).toBe(0));
+          expect(screen.getByLabelText('Composer 0')).toBeDisabled();
+          expect(getDraft(sourceId)).toBe('Retained transition draft');
+          expect(mockSave).toHaveBeenCalledTimes(writes);
+          expect(mockMove).not.toHaveBeenCalled();
+          expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
+        }
+      } finally {
+        fixture.unmount();
+        fixture.client.clear();
+        binding.mockRestore();
+      }
+    },
+  );
   test.each([false, true])(
     'switching before the text debounce preserves the departing draft without overwriting the destination (remount=%s)',
     async (remount) => {
@@ -331,7 +524,151 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
     }
   });
 
-  test('shell remains visible during hydration without overwriting the retained encrypted draft', async () => {
+  test('Task-to-Chat return after same-account relogin hydrates and replays the retained outbox with a new session lease', async () => {
+    const fixture = mount(<Composer />);
+    const page = (chat: boolean) => (
+      <QueryClientProvider client={fixture.client}>
+        {chat ? (
+          <Fixture view={context()}>
+            <Composer />
+          </Fixture>
+        ) : (
+          <div data-testid="tasks-route" />
+        )}
+      </QueryClientProvider>
+    );
+    try {
+      await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+      // The mounted file effect first persists pendingUploadIds before any user edit.
+      await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+      expect(mockSave.mock.calls[0][0].state.text).toBe('');
+      mockSave.mockClear();
+      const previous = captureNativeComposerLease('new');
+      if (!previous) throw new Error('Expected A lease');
+      mockSave.mockRejectedValueOnce(new Error('TEST_SAVE_FAILURE'));
+      fireEvent.input(screen.getByLabelText('Composer 0'), {
+        target: { value: 'Retained across relogin' },
+      });
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('failed'));
+      const pending = mockSave.mock.calls[0][0];
+      expect(pending.state.text).toBe('Retained across relogin');
+      const envelope = await leafCache.read('A', 'composer-v1');
+      expect(envelope).toEqual(
+        expect.objectContaining({ operations: [{ kind: 'save', input: pending }] }),
+      );
+      fixture.rerender(page(false));
+      const ciphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+      act(() => lockActiveLeafSession());
+      expect(nativeComposer.isCurrent(previous)).toBe(false);
+      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+      act(() => beginLeafSession('A'));
+      await leafCache.unlock('A', key);
+      expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
+      fixture.rerender(page(true));
+      await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+      expect(screen.getByLabelText('Composer 0')).toHaveValue('Retained across relogin');
+      expect(mockList).toHaveBeenCalledTimes(2);
+      expect(mockSave).toHaveBeenCalledTimes(2);
+      expect(mockSave.mock.calls[1][0]).toEqual(pending);
+      const current = captureNativeComposerLease('new');
+      if (!current) throw new Error('Expected relogin lease');
+      expect(current.session.accountId).toBe('A');
+      expect(current.session.generation).not.toBe(previous.session.generation);
+      expect(nativeComposer.isCurrent(previous)).toBe(false);
+      expect(nativeComposer.isCurrent(current)).toBe(true);
+      expect(nativeComposer.getStatus()).toBe('cloud-confirmed');
+      expect(await leafCache.read('A', 'composer-v1')).toEqual(
+        expect.objectContaining({ operations: [] }),
+      );
+      expect(mockMove).not.toHaveBeenCalled();
+    } finally {
+      fixture.unmount();
+      fixture.client.clear();
+    }
+  });
+
+  test('a late account A save ACK cannot replace account B text, lease, status or encrypted outbox', async () => {
+    let finish!: (ack: Awaited<ReturnType<typeof mockSave>>) => void;
+    const fixture = mount(<Composer />);
+    try {
+      await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+      await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+      expect(mockSave.mock.calls[0][0].state.text).toBe('');
+      mockSave.mockClear();
+      mockSave.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      const previous = captureNativeComposerLease('new');
+      if (!previous) throw new Error('Expected A lease');
+      fireEvent.input(screen.getByLabelText('Composer 0'), {
+        target: { value: 'Unacknowledged account A draft' },
+      });
+      await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1));
+      const pending = mockSave.mock.calls[0][0];
+      expect(pending.state.text).toBe('Unacknowledged account A draft');
+      const aCiphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+      expect(aCiphertext).not.toBeNull();
+      expect(await leafCache.read('A', 'composer-v1')).toEqual(
+        expect.objectContaining({ operations: [{ kind: 'save', input: pending }] }),
+      );
+      // The HTTP fixture must expose B's rows, not A's account-partitioned server rows.
+      mockRows.clear();
+      act(() => beginLeafSession('B'));
+      await leafCache.unlock('B', Buffer.alloc(32, 19).toString('base64'));
+      fixture.rerender(
+        <QueryClientProvider client={fixture.client}>
+          <Fixture view={context('B')}>
+            <Composer />
+          </Fixture>
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+      expect(screen.getByLabelText('Composer 0')).toHaveValue('');
+      await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+      expect(mockSave.mock.calls[1][0].state.text).toBe('');
+      fireEvent.input(screen.getByLabelText('Composer 0'), {
+        target: { value: 'Current account B draft' },
+      });
+      await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(getDraft('new')).toBe('Current account B draft'));
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+      const current = captureNativeComposerLease('new');
+      if (!current) throw new Error('Expected B lease');
+      const bCiphertext = localStorage.getItem('leaf:v1:B:composer-v1');
+      const bEnvelope = await leafCache.read('B', 'composer-v1');
+      expect(bCiphertext).not.toBeNull();
+      await act(async () => {
+        finish({
+          operationId: pending.operationId,
+          records: [
+            {
+              ...canonicalComposerTarget(pending),
+              revision: pending.expectedRevision + 1,
+              state: pending.state,
+            },
+          ],
+        });
+      });
+      expect(screen.getByLabelText('Composer 0')).toBeEnabled();
+      expect(screen.getByLabelText('Composer 0')).toHaveValue('Current account B draft');
+      expect(getDraft('new')).toBe('Current account B draft');
+      expect(nativeComposer.isCurrent(previous)).toBe(false);
+      expect(nativeComposer.isCurrent(current)).toBe(true);
+      expect(nativeComposer.read(current).text).toBe('Current account B draft');
+      expect(nativeComposer.getStatus()).toBe('cloud-confirmed');
+      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(aCiphertext);
+      expect(localStorage.getItem('leaf:v1:B:composer-v1')).toBe(bCiphertext);
+      expect(await leafCache.read('B', 'composer-v1')).toEqual(bEnvelope);
+      expect(mockSave).toHaveBeenCalledTimes(3);
+      expect(mockMove).not.toHaveBeenCalled();
+    } finally {
+      fixture.unmount();
+      fixture.client.clear();
+    }
+  });
+
+  test('provider defers descendants during hydration without overwriting the retained encrypted draft', async () => {
     const record: LeafComposerRecord = {
       room: { type: 'single', groupIds: ['1'] },
       slot: { kind: 'conversation', id: crypto.randomUUID() },
@@ -355,20 +692,21 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
         <Composer id={record.slot.kind === 'conversation' ? record.slot.id : ''} />
       </>,
     );
-    expect(screen.getByText('Workspace navigation')).toBeVisible();
-    expect(screen.getByLabelText('Composer 0')).toBeDisabled();
+    expect(screen.queryByText('Workspace navigation')).toBeNull();
+    expect(screen.queryByLabelText('Composer 0')).toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_composer_loading');
     const activity = screen.getByRole('status');
     const dots = activity.querySelectorAll('.motion-safe\\:animate-bounce');
     expect(dots).toHaveLength(3);
     expect(dots[0].parentElement).toHaveAttribute('aria-hidden', 'true');
     await waitFor(() => expect(mockList).toHaveBeenCalled());
-    fireEvent.input(screen.getByLabelText('Composer 0'), { target: { value: '' } });
+    expect(screen.queryByLabelText('Composer 0')).toBeNull();
     expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
     expect(mockSave).not.toHaveBeenCalled();
     expect(mockMove).not.toHaveBeenCalled();
     await act(async () => complete([record]));
     await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+    expect(screen.getByText('Workspace navigation')).toBeVisible();
     expect(screen.getByLabelText('Composer 0')).toHaveValue('Retained draft');
     expect(screen.queryByText('com_ui_leaf_composer_loading')).toBeNull();
     expect(fixture.container.querySelector('.motion-safe\\:animate-bounce')).toBeNull();
@@ -376,8 +714,25 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
     fixture.unmount();
     fixture.client.clear();
   });
-  test('failed hydration retains the shell and blocks writes until real retry succeeds', async () => {
-    mockList.mockRejectedValueOnce(new Error('INTERNAL_TEST_FAILURE'));
+  test('failed hydration retains the encrypted draft and blocks writes until real retry restores it', async () => {
+    const record: LeafComposerRecord = {
+      room: { type: 'single', groupIds: ['1'] },
+      slot: { kind: 'new', index: 0 },
+      revision: 1,
+      state: {
+        text: 'Retained after failed hydration',
+        files: { fileIds: [], pendingPastes: {}, pendingUploadIds: [] },
+      },
+    };
+    const envelope = { version: 1, records: [record], operations: [] };
+    await leafCache.write('A', 'composer-v1', envelope);
+    const ciphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+    expect(ciphertext).not.toBeNull();
+    mockRows.set(composerTargetKey(record), record);
+    let finish!: (records: LeafComposerRecord[]) => void;
+    mockList
+      .mockRejectedValueOnce(new Error('INTERNAL_TEST_FAILURE'))
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
     const fixture = mount(
       <>
         <nav>{'Workspace navigation'}</nav>
@@ -388,15 +743,29 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_composer_recovery_failed'),
     );
-    expect(screen.getByText('Workspace navigation')).toBeVisible();
+    expect(screen.queryByText('Workspace navigation')).toBeNull();
     expect(screen.queryByText('INTERNAL_TEST_FAILURE')).toBeNull();
     expect(screen.getByRole('alert').querySelector('svg')).toBeNull();
     expect(screen.getByRole('alert').querySelector('.motion-safe\\:animate-bounce')).toBeNull();
-    expect(screen.getByLabelText('Composer 0')).toBeDisabled();
+    expect(screen.queryByLabelText('Composer 0')).toBeNull();
+    expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+    expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
     expect(mockSave).not.toHaveBeenCalled();
     expect(mockMove).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
+    await waitFor(() => expect(mockList).toHaveBeenCalledTimes(2));
+    expect(screen.queryByLabelText('Composer 0')).toBeNull();
+    expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_composer_loading');
+    expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockMove).not.toHaveBeenCalled();
+    await act(async () => finish([record]));
     await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+    expect(screen.getByText('Workspace navigation')).toBeVisible();
+    expect(screen.getByLabelText('Composer 0')).toHaveValue(record.state.text);
+    expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockMove).not.toHaveBeenCalled();
     expect(mockList).toHaveBeenCalledTimes(2);
     fixture.unmount();
     fixture.client.clear();
@@ -527,37 +896,108 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
     b.client.clear();
     fixture.client.clear();
   });
-  test('actual pending-to-conversation transition publishes only after one atomic move ACK', async () => {
-    const view = context();
-    const fixture = mount(<Composer submitting />, view);
-    await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeTruthy());
-    await waitFor(() =>
-      expect(screen.getByLabelText('Composer 0').getAttribute('data-ready')).toBe('true'),
-    );
-    fireEvent.input(screen.getByLabelText('Composer 0'), {
-      target: { value: 'Synthetic unsent follow-up' },
-    });
-    await waitFor(() => expect(getDraft(getPendingDraftId())).toBe('Synthetic unsent follow-up'));
-    await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
-    const id = crypto.randomUUID();
-    fixture.rerender(
-      <QueryClientProvider client={fixture.client}>
-        <Fixture view={view}>
-          <Composer id={id} />
-        </Fixture>
-      </QueryClientProvider>,
-    );
-    await waitFor(() => expect(mockMove).toHaveBeenCalledTimes(1));
-    await waitFor(() =>
-      expect((screen.getByLabelText('Composer 0') as HTMLTextAreaElement).value).toBe(
-        'Synthetic unsent follow-up',
-      ),
-    );
-    expect(getDraft(getPendingDraftId())).toBe('');
-    expect(getDraft(id)).toBe('Synthetic unsent follow-up');
-    fixture.unmount();
-    fixture.client.clear();
-  });
+  test.each([0, 1])(
+    'pane %s pending-to-conversation transition publishes once after atomic move ACK without moving the other pane',
+    async (index) => {
+      const view = context();
+      const other = index === 0 ? 1 : 0;
+      const id = crypto.randomUUID();
+      const page = (submitting: boolean) => (
+        <>
+          <Composer index={index} id={submitting ? 'new' : id} submitting={submitting} />
+          <Composer index={other} submitting />
+        </>
+      );
+      mockFiles.push({
+        user: 'A',
+        file_id: 'transition-upload',
+        filename: 'retained.txt',
+        filepath: '/synthetic/retained.txt',
+        object: 'file',
+        type: 'text/plain',
+        embedded: false,
+        usage: 0,
+        size: 1,
+        progress: 1,
+        bytes: 1,
+      });
+      const fixture = mount(page(true), view);
+      try {
+        await waitFor(() => expect(screen.getByLabelText(`Composer ${index}`)).toBeEnabled());
+        await waitFor(() => expect(screen.getByLabelText(`Composer ${other}`)).toBeEnabled());
+        fireEvent.click(screen.getByRole('button', { name: `Attach transition file ${index}` }));
+        fireEvent.input(screen.getByLabelText(`Composer ${index}`), {
+          target: { value: 'Synthetic unsent follow-up' },
+        });
+        fireEvent.input(screen.getByLabelText(`Composer ${other}`), {
+          target: { value: 'Other pane retained' },
+        });
+        await waitFor(() =>
+          expect(getDraft(getPendingDraftId(index))).toBe('Synthetic unsent follow-up'),
+        );
+        await waitFor(() => expect(getDraft(getPendingDraftId(other))).toBe('Other pane retained'));
+        await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+        expect(getFilesDraft(getPendingDraftId(index)).fileIds).toEqual(['transition-upload']);
+        const source = captureNativeComposerLease(getPendingDraftId(index));
+        if (!source) throw new Error('Expected source lease');
+        const applyMove = mockMove.getMockImplementation();
+        if (!applyMove) throw new Error('Expected move transport');
+        let finish!: () => void;
+        mockMove.mockImplementationOnce(
+          (input) => new Promise((resolve) => (finish = () => resolve(applyMove(input)))),
+        );
+        const show = () =>
+          fixture.rerender(
+            <QueryClientProvider client={fixture.client}>
+              <Fixture view={view}>{page(false)}</Fixture>
+            </QueryClientProvider>,
+          );
+        show();
+        await waitFor(() => expect(mockMove).toHaveBeenCalledTimes(1));
+        expect(mockMove.mock.calls[0][0]).toEqual(
+          expect.objectContaining({
+            from: expect.objectContaining({ slot: { kind: 'pending', index } }),
+            to: expect.objectContaining({ slot: { kind: 'conversation', id } }),
+          }),
+        );
+        expect(screen.getByLabelText(`Composer ${index}`)).toBeDisabled();
+        expect(screen.getByLabelText(`Composer ${index}`)).toHaveValue(
+          'Synthetic unsent follow-up',
+        );
+        expect(screen.getByLabelText(`Attached files ${index}`)).toHaveTextContent('retained.txt');
+        expect(getDraft(getPendingDraftId(index))).toBe('Synthetic unsent follow-up');
+        expect(getDraft(id)).toBe('');
+        expect(nativeComposer.isCurrent(source)).toBe(true);
+        expect(screen.getByLabelText(`Composer ${other}`)).toBeEnabled();
+        expect(screen.getByLabelText(`Composer ${other}`)).toHaveValue('Other pane retained');
+        expect(getFilesDraft(getPendingDraftId(other)).fileIds).toEqual([]);
+        const envelope = await leafCache.read<{ operations: { kind: string }[] }>(
+          'A',
+          'composer-v1',
+        );
+        expect(envelope?.operations).toEqual([{ kind: 'move', input: mockMove.mock.calls[0][0] }]);
+        show();
+        expect(mockMove).toHaveBeenCalledTimes(1);
+        await act(async () => finish());
+        await waitFor(() => expect(screen.getByLabelText(`Composer ${index}`)).toBeEnabled());
+        expect(screen.getByLabelText(`Composer ${index}`)).toHaveValue(
+          'Synthetic unsent follow-up',
+        );
+        expect(screen.getByLabelText(`Attached files ${index}`)).toHaveTextContent('retained.txt');
+        expect(getDraft(getPendingDraftId(index))).toBe('');
+        expect(getDraft(id)).toBe('Synthetic unsent follow-up');
+        expect(getFilesDraft(id).fileIds).toEqual(['transition-upload']);
+        expect(nativeComposer.isCurrent(source)).toBe(false);
+        expect(getDraft(getPendingDraftId(other))).toBe('Other pane retained');
+        show();
+        await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+        expect(mockMove).toHaveBeenCalledTimes(1);
+      } finally {
+        fixture.unmount();
+        fixture.client.clear();
+      }
+    },
+  );
   test('actual answer-phase autosave restores the separately bound conversation after the question resolves', async () => {
     const view = context();
     const id = crypto.randomUUID();

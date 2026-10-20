@@ -1,17 +1,14 @@
+import { useLayoutEffect } from 'react';
 import { webcrypto } from 'node:crypto';
-import { TextEncoder, TextDecoder } from 'node:util';
 import { serialize, deserialize } from 'node:v8';
 import { AxiosError, AxiosHeaders } from 'axios';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { TextEncoder, TextDecoder } from 'node:util';
 import { dataService, QueryKeys } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { LeafComposerRecord } from '../../../../packages/data-provider/src/leaf-composer';
 import type { CachedLeafContext } from './cache';
-import { leafCache } from './cache';
-import { useLeafConversationRoom } from './hooks';
-import { beginLeafSession, lockActiveLeafSession } from './session';
-import { composerTransport, nativeComposer, captureNativeComposerLease } from './native-composer';
 import {
   LeafComposerProvider,
   LeafComposerStatus,
@@ -19,6 +16,11 @@ import {
   useLeafComposerReady,
   useNativeComposerScope,
 } from './composer-provider';
+import { composerTransport, nativeComposer, captureNativeComposerLease } from './native-composer';
+import { beginLeafSession, lockActiveLeafSession } from './session';
+import { useLeafConversationRoom } from './hooks';
+import { getDraft } from '~/utils/drafts';
+import { leafCache } from './cache';
 
 jest.mock('@librechat/client', () => ({
   Spinner: () => <svg aria-hidden="true" />,
@@ -115,6 +117,185 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     );
   }
 
+  test('synchronous draft readers mount only after hydration without changing retained encrypted drafts', async () => {
+    const record: LeafComposerRecord = {
+      room: { type: 'single', groupIds: ['1'] },
+      slot: { kind: 'new', index: 0 },
+      revision: 1,
+      state: { text: 'Persisted hydration draft', files: { fileIds: [], pendingPastes: {} } },
+    };
+    const envelope = { version: 1, records: [record], operations: [] };
+    await leafCache.write('composer-test', 'composer-v1', envelope);
+    const ciphertext = localStorage.getItem('leaf:v1:composer-test:composer-v1');
+    expect(ciphertext).not.toBeNull();
+    let finish!: (records: LeafComposerRecord[]) => void;
+    const list = jest
+      .spyOn(composerTransport, 'list')
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const save = jest.spyOn(composerTransport, 'save');
+    const move = jest.spyOn(composerTransport, 'move');
+    const reads = jest.fn();
+    function DirectReader() {
+      reads();
+      return <textarea aria-label="Direct draft" readOnly value={getDraft('new') ?? ''} />;
+    }
+    const fixture = render(
+      <QueryClientProvider client={client}>
+        <LeafComposerProvider context={view()}>
+          <nav>{'Chat navigation'}</nav>
+          <DirectReader />
+        </LeafComposerProvider>
+      </QueryClientProvider>,
+    );
+    try {
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      expect(screen.queryByText('Chat navigation')).toBeNull();
+      expect(reads).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText('Direct draft')).toBeNull();
+      expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_composer_loading');
+      expect(() => captureNativeComposerLease('new')).toThrow('LEAF_COMPOSER_NOT_HYDRATED');
+      expect(localStorage.getItem('leaf:v1:composer-test:composer-v1')).toBe(ciphertext);
+      expect(save).not.toHaveBeenCalled();
+      expect(move).not.toHaveBeenCalled();
+      await act(async () => finish([record]));
+      await waitFor(() =>
+        expect(screen.getByLabelText('Direct draft')).toHaveValue(record.state.text),
+      );
+      expect(reads).toHaveBeenCalled();
+      expect(await leafCache.read('composer-test', 'composer-v1')).toEqual(envelope);
+      expect(save).not.toHaveBeenCalled();
+      expect(move).not.toHaveBeenCalled();
+    } finally {
+      fixture.unmount();
+    }
+  });
+
+  test('A-to-B rerender unmounts synchronous draft readers before effects and waits for B hydration', async () => {
+    let context = view();
+    const a: LeafComposerRecord = {
+      room: { type: 'single', groupIds: ['1'] },
+      slot: { kind: 'new', index: 0 },
+      revision: 1,
+      state: { text: 'Account A draft', files: { fileIds: [], pendingPastes: {} } },
+    };
+    const b = { ...a, state: { ...a.state, text: 'Account B draft' } };
+    const list = jest.spyOn(composerTransport, 'list').mockResolvedValueOnce([a]);
+    const save = jest.spyOn(composerTransport, 'save');
+    const move = jest.spyOn(composerTransport, 'move');
+    const reads = jest.fn();
+    const commits: { accountId: string; readerMounted: boolean }[] = [];
+    function DirectReader() {
+      reads(context.accountId);
+      return <textarea aria-label="Direct draft" readOnly value={getDraft('new') ?? ''} />;
+    }
+    function CommitProbe({ accountId }: { accountId: string }) {
+      useLayoutEffect(() => {
+        commits.push({
+          accountId,
+          readerMounted: screen.queryByLabelText('Direct draft') !== null,
+        });
+      }, [accountId]);
+      return null;
+    }
+    const page = () => (
+      <QueryClientProvider client={client}>
+        <LeafComposerProvider context={context}>
+          <DirectReader />
+        </LeafComposerProvider>
+        <CommitProbe accountId={context.accountId} />
+      </QueryClientProvider>
+    );
+    const fixture = render(page());
+    try {
+      await waitFor(() => expect(screen.getByLabelText('Direct draft')).toHaveValue(a.state.text));
+      const ciphertext = localStorage.getItem('leaf:v1:composer-test:composer-v1');
+      let finish!: (records: LeafComposerRecord[]) => void;
+      list.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      act(() => beginLeafSession('other-composer-account'));
+      await leafCache.unlock('other-composer-account', Buffer.alloc(32, 19).toString('base64'));
+      context = { ...context, accountId: 'other-composer-account' };
+      reads.mockClear();
+      fixture.rerender(page());
+      expect(commits[commits.length - 1]).toEqual({
+        accountId: 'other-composer-account',
+        readerMounted: false,
+      });
+      expect(reads).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText('Direct draft')).toBeNull();
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      expect(localStorage.getItem('leaf:v1:composer-test:composer-v1')).toBe(ciphertext);
+      await act(async () => finish([b]));
+      await waitFor(() => expect(screen.getByLabelText('Direct draft')).toHaveValue(b.state.text));
+      expect(reads.mock.calls.every(([accountId]) => accountId === context.accountId)).toBe(true);
+      expect(localStorage.getItem('leaf:v1:composer-test:composer-v1')).toBe(ciphertext);
+      expect(save).not.toHaveBeenCalled();
+      expect(move).not.toHaveBeenCalled();
+    } finally {
+      fixture.unmount();
+    }
+  });
+
+  test.each(['initial', 'retry'] as const)(
+    'late account A %s hydration cannot publish readiness or drafts into account B',
+    async (phase) => {
+      let context = view();
+      const a: LeafComposerRecord = {
+        room: { type: 'single', groupIds: ['1'] },
+        slot: { kind: 'new', index: 0 },
+        revision: 1,
+        state: { text: 'Retired A draft', files: { fileIds: [], pendingPastes: {} } },
+      };
+      const b = { ...a, state: { ...a.state, text: 'Current B draft' } };
+      const list = jest.spyOn(composerTransport, 'list');
+      if (phase === 'retry') list.mockRejectedValueOnce(new Error('PRIVATE_A_HYDRATION_FAILURE'));
+      let finish!: (records: LeafComposerRecord[]) => void;
+      list.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+      list.mockResolvedValue([b]);
+      const save = jest.spyOn(composerTransport, 'save');
+      const move = jest.spyOn(composerTransport, 'move');
+      function DirectReader() {
+        return <textarea aria-label="Direct draft" readOnly value={getDraft('new') ?? ''} />;
+      }
+      const page = () => (
+        <QueryClientProvider client={client}>
+          <LeafComposerProvider context={context}>
+            <DirectReader />
+            <Composer />
+          </LeafComposerProvider>
+        </QueryClientProvider>
+      );
+      const fixture = render(page());
+      try {
+        if (phase === 'retry') {
+          await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
+          fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
+        }
+        await waitFor(() => expect(list).toHaveBeenCalledTimes(phase === 'retry' ? 2 : 1));
+        act(() => beginLeafSession('other-composer-account'));
+        await leafCache.unlock('other-composer-account', Buffer.alloc(32, 19).toString('base64'));
+        context = { ...context, accountId: 'other-composer-account' };
+        fixture.rerender(page());
+        await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
+        expect(screen.getByLabelText('Direct draft')).toHaveValue(b.state.text);
+        const lease = captureNativeComposerLease('new');
+        if (!lease) throw new Error('Expected B lease');
+        const ciphertext = localStorage.getItem('leaf:v1:other-composer-account:composer-v1');
+        expect(ciphertext).not.toBeNull();
+        await act(async () => finish([a]));
+        expect(screen.getByLabelText('Composer')).toBeEnabled();
+        expect(screen.getByLabelText('Direct draft')).toHaveValue(b.state.text);
+        expect(nativeComposer.isCurrent(lease)).toBe(true);
+        expect(nativeComposer.read(lease).text).toBe(b.state.text);
+        expect(localStorage.getItem('leaf:v1:other-composer-account:composer-v1')).toBe(ciphertext);
+        expect(localStorage.getItem('leaf:v1:composer-test:composer-v1')).toBeNull();
+        expect(save).not.toHaveBeenCalled();
+        expect(move).not.toHaveBeenCalled();
+      } finally {
+        fixture.unmount();
+      }
+    },
+  );
+
   test('warm Task-to-Chat return admits its exact existing lease on the first render', async () => {
     const id = crypto.randomUUID();
     const context = view();
@@ -148,6 +329,103 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     });
     fixture.unmount();
   });
+
+  test.each(['success', '403', 'missing', 'retired'] as const)(
+    'an idle invalidated exact binding revalidates once and stays closed until %s settles',
+    async (outcome) => {
+      const affected = crypto.randomUUID();
+      const unaffected = crypto.randomUUID();
+      const context = view();
+      context.groups.push({ ...context.groups[0], groupId: '2' });
+      jest.spyOn(composerTransport, 'list').mockResolvedValue([]);
+      const binding = jest
+        .spyOn(dataService, 'getLeafConversationRoom')
+        .mockResolvedValue(context.room);
+      const save = jest.spyOn(composerTransport, 'save');
+      const move = jest.spyOn(composerTransport, 'move');
+      const page = () => (
+        <QueryClientProvider client={client}>
+          <LeafComposerProvider context={context}>
+            <LeafComposerScopeRecovery conversationId={affected} index={0} isSubmitting={false} />
+            <Composer conversationId={affected} />
+            <Composer conversationId={unaffected} />
+          </LeafComposerProvider>
+        </QueryClientProvider>
+      );
+      const fixture = render(page());
+      try {
+        await waitFor(() => expect(screen.getByLabelText(affected)).toBeEnabled());
+        await waitFor(() => expect(screen.getByLabelText(unaffected)).toBeEnabled());
+        const previous = captureNativeComposerLease(affected);
+        if (!previous) throw new Error('Expected exact binding lease');
+        const initialReads = binding.mock.calls.filter(([id]) => id === affected).length;
+        const otherReads = binding.mock.calls.filter(([id]) => id === unaffected).length;
+        let finish!: (room: typeof context.room) => void;
+        let fail!: (error: Error) => void;
+        binding.mockImplementationOnce(
+          () =>
+            new Promise((resolve, reject) => {
+              finish = resolve;
+              fail = reject;
+            }),
+        );
+        const key = [QueryKeys.leafConversationRoom, context.accountId, affected];
+        await act(async () => {
+          await client.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
+        });
+        await waitFor(() =>
+          expect(binding.mock.calls.filter(([id]) => id === affected)).toHaveLength(
+            initialReads + 1,
+          ),
+        );
+        expect(screen.getByLabelText(affected)).toBeDisabled();
+        expect(screen.getByLabelText(unaffected)).toBeEnabled();
+        if (outcome === 'retired') act(() => lockActiveLeafSession());
+        await act(async () => {
+          if (outcome === '403') {
+            fail(
+              new AxiosError('Private rejection', undefined, undefined, undefined, {
+                status: 403,
+                statusText: 'Forbidden',
+                headers: {},
+                config: { headers: new AxiosHeaders() },
+                data: {},
+              }),
+            );
+          } else {
+            finish(outcome === 'missing' ? null : { ...context.room!, groupIds: ['2'] });
+          }
+        });
+        if (outcome === 'success') {
+          await waitFor(() => expect(screen.getByLabelText(affected)).toBeEnabled());
+          expect(captureNativeComposerLease(affected)?.target.room.groupIds).toEqual(['2']);
+          expect(context.room?.groupIds).toEqual(['1']);
+        } else {
+          await waitFor(() => expect(client.getQueryState(key)?.fetchStatus).toBe('idle'));
+          expect(screen.getByLabelText(affected)).toBeDisabled();
+          if (outcome !== 'retired') expect(screen.getByRole('alert')).toBeVisible();
+          expect(screen.queryByText('Private rejection')).toBeNull();
+          if (outcome === 'missing') expect(client.getQueryData(key)).toBeNull();
+          if (outcome === 'retired') {
+            expect(nativeComposer.isCurrent(previous)).toBe(false);
+            expect(client.getQueryData(key)).not.toEqual(
+              expect.objectContaining({ groupIds: ['2'] }),
+            );
+          }
+        }
+        fixture.rerender(page());
+        await act(async () => {
+          await Promise.resolve();
+        });
+        expect(binding.mock.calls.filter(([id]) => id === affected)).toHaveLength(initialReads + 1);
+        expect(binding.mock.calls.filter(([id]) => id === unaffected)).toHaveLength(otherReads);
+        expect(save).not.toHaveBeenCalled();
+        expect(move).not.toHaveBeenCalled();
+      } finally {
+        fixture.unmount();
+      }
+    },
+  );
 
   test.each([
     'changed-binding',
@@ -237,15 +515,20 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     }
     frames.length = 0;
     fixture.rerender(page(true));
-    expect(frames[0]).toBe(false);
-    expect(screen.getByLabelText(id)).toBeDisabled();
+    if (reason === 'account') {
+      expect(frames).toHaveLength(0);
+      expect(screen.queryByLabelText(id)).toBeNull();
+    } else {
+      expect(frames[0]).toBe(false);
+      expect(screen.getByLabelText(id)).toBeDisabled();
+    }
     await act(async () => {
       await Promise.resolve();
     });
     fixture.unmount();
   });
 
-  test('failed hydration exposes retry only inside the composer and stays closed', async () => {
+  test('failed hydration exposes retry at the boundary and keeps descendants unmounted', async () => {
     const list = jest
       .spyOn(composerTransport, 'list')
       .mockRejectedValueOnce(new Error('PRIVATE_FAILURE'));
@@ -257,12 +540,13 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_composer_recovery_failed');
     expect(screen.getByRole('alert')).not.toHaveClass('fixed');
     expect(screen.queryByText('PRIVATE_FAILURE')).toBeNull();
-    expect(screen.getByLabelText('Composer')).toBeDisabled();
-    expect(screen.getByText('Chat navigation')).toBeVisible();
+    expect(screen.queryByLabelText('Composer')).toBeNull();
+    expect(screen.queryByText('Chat navigation')).toBeNull();
     expect(save).not.toHaveBeenCalled();
     expect(move).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
     await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
+    expect(screen.getByText('Chat navigation')).toBeVisible();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('com_ui_leaf_composer_saved')).toBeNull();
     expect(list).toHaveBeenCalledTimes(2);
@@ -511,12 +795,13 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     fixture.unmount();
   });
 
-  test('a page without an AI composer has no global hydration failure notice', async () => {
+  test('hydration failure remains visible without a descendant status consumer', async () => {
     jest.spyOn(composerTransport, 'list').mockRejectedValue(new Error('TEST_FAILURE'));
     const fixture = mount(false, false);
     await waitFor(() => expect(nativeComposer.getStatus()).toBe('failed'));
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_composer_recovery_failed');
+    expect(screen.getByRole('button', { name: 'com_ui_leaf_retry' })).toBeEnabled();
+    expect(screen.queryByLabelText('Composer')).toBeNull();
     fixture.unmount();
   });
 });

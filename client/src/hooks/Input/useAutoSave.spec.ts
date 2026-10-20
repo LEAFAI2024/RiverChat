@@ -1096,7 +1096,7 @@ describe('useAutoSave — file cache updates', () => {
     localStorage.setItem(foreignTextKey, encodeBase64('their text'));
     act(() => rerender({ isSubmitting: false }));
     act(() => result.current.consumeDraft());
-    expect(clearAllDrafts).toHaveBeenLastCalledWith(Constants.PENDING_CONVO);
+    expect(clearAllDrafts).toHaveBeenLastCalledWith(Constants.PENDING_CONVO, undefined);
     expect(localStorage.getItem(pendingTextKey)).toBeNull();
     expect(getFilesDraft(Constants.PENDING_CONVO).fileIds).toEqual([]);
     expect(localStorage.getItem(foreignTextKey)).toBe(encodeBase64('their text'));

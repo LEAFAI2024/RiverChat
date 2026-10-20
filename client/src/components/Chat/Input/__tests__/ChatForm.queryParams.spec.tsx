@@ -85,6 +85,8 @@ function Harness({
       setFiles,
       isSubmitting,
       setIsSubmitting: () => undefined,
+      submissionReady: true,
+      canSubmit: () => true,
       filesLoading: false,
       setFilesLoading,
       newConversation,
@@ -272,6 +274,7 @@ describe('ChatForm native draft provenance', () => {
     });
     localStorage.clear();
     beginLeafSession('chat-form-scope');
+    ask.mockReset();
     await leafCache.unlock('chat-form-scope', Buffer.alloc(32, 17).toString('base64'));
   });
 
@@ -335,6 +338,25 @@ describe('ChatForm native draft provenance', () => {
           },
         ],
       }));
+      jest.spyOn(composerTransport, 'move').mockImplementation(async (input) => ({
+        operationId: input.operationId,
+        records: [
+          {
+            room: input.from.room,
+            slot: input.from.slot,
+            revision: input.from.expectedRevision + 1,
+            state: { text: '', files: { fileIds: [], pendingPastes: {} } },
+          },
+          {
+            room: input.to.room,
+            slot: input.to.slot,
+            revision: input.to.expectedRevision + 1,
+            state: nativeComposer.read(
+              nativeComposer.capture({ room: input.from.room, slot: input.from.slot }),
+            ),
+          },
+        ],
+      }));
       let resolveBinding!: (value: LeafRoom | null) => void;
       const binding = jest.spyOn(dataService, 'getLeafConversationRoom').mockReturnValue(
         new Promise<LeafRoom | null>((resolve) => {
@@ -364,7 +386,14 @@ describe('ChatForm native draft provenance', () => {
         await waitFor(() => expect(binding).toHaveBeenCalledTimes(1));
         expect(() => captureNativeComposerLease(id)).toThrow('LEAF_COMPOSER_SCOPE_MISSING');
         expect(savedReads()).toHaveLength(0);
-        expect(screen.getByTestId('text-input')).toBeInTheDocument();
+        const textarea = screen.getByTestId('text-input');
+        expect(textarea).toBeDisabled();
+        expect(textarea).toHaveAttribute(
+          'data-leaf-composer-disabled-reasons',
+          'provenance-pending',
+        );
+        fireEvent.submit(textarea.closest('form')!);
+        expect(ask).not.toHaveBeenCalled();
 
         await act(async () => resolveBinding(admitted ? room : null));
         if (admitted) {
@@ -376,6 +405,11 @@ describe('ChatForm native draft provenance', () => {
               result.value.files.fileIds.includes('saved-file'),
           );
           expect(provenance).toBe(true);
+          await waitFor(() => expect(screen.getByTestId('text-input')).toBeEnabled());
+          expect(screen.getByTestId('text-input')).toHaveAttribute(
+            'data-leaf-composer-disabled-reasons',
+            'ready',
+          );
         } else {
           await waitFor(() =>
             expect(
@@ -388,6 +422,8 @@ describe('ChatForm native draft provenance', () => {
           );
           expect(savedReads()).toHaveLength(0);
           expect(() => captureNativeComposerLease(id)).toThrow('LEAF_COMPOSER_SCOPE_MISSING');
+          expect(screen.getByTestId('text-input')).toBeDisabled();
+          expect(ask).not.toHaveBeenCalled();
         }
         expect(binding).toHaveBeenCalledTimes(1);
       } finally {

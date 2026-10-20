@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -135,7 +136,8 @@ export function LeafComposerProvider({
   const queryClient = useQueryClient();
   const save = useMutation(composerTransport.save, { networkMode: 'always' });
   const move = useMutation(composerTransport.move, { networkMode: 'always' });
-  const [ready, setReady] = useState(false);
+  const [readyAccount, setReadyAccount] = useState<string | null>(null);
+  const ready = readyAccount === context.accountId;
   const [error, setError] = useState<Error | null>(null);
   useEffect(() => {
     let mounted = true;
@@ -151,10 +153,11 @@ export function LeafComposerProvider({
       save: save.mutateAsync,
       move: move.mutateAsync,
     });
-    setReady(false);
+    setReadyAccount(null);
+    setError(null);
     void nativeComposer.initialize(context).then(
       () => {
-        if (mounted) setReady(true);
+        if (mounted) setReadyAccount(context.accountId);
       },
       (failure: Error) => {
         if (mounted) setError(failure);
@@ -240,11 +243,11 @@ export function LeafComposerProvider({
   const retry = () => {
     const session = captureLeafSession(context.accountId);
     if (!isLeafSessionCurrent(session)) return;
-    setReady(false);
+    setReadyAccount(null);
     setError(null);
     void nativeComposer.initialize(context).then(
       () => {
-        if (isLeafSessionCurrent(session)) setReady(true);
+        if (isLeafSessionCurrent(session)) setReadyAccount(context.accountId);
       },
       (failure: Error) => {
         if (isLeafSessionCurrent(session)) setError(failure);
@@ -253,7 +256,8 @@ export function LeafComposerProvider({
   };
   return (
     <OwnerContext.Provider value={{ context, resolve, ready, error, retry }}>
-      {children}
+      {/* Descendants can read native drafts synchronously before their ready hooks run. */}
+      {ready ? children : <LeafComposerStatus />}
     </OwnerContext.Provider>
   );
 }
@@ -410,13 +414,17 @@ export function useNativeComposerScope(
   const bindingKey = [QueryKeys.leafConversationRoom, owner?.context.accountId, existing];
   const bindingQuery = useQuery<LeafRoom | null>(bindingKey, { enabled: false });
   const queryClient = useQueryClient();
+  const bindingInvalidated = useSyncExternalStore(
+    useCallback((notify) => queryClient.getQueryCache().subscribe(notify), [queryClient]),
+    () => queryClient.getQueryState(bindingKey)?.isInvalidated === true,
+  );
   const needsBinding = !!existing && existing !== Constants.NEW_CONVO;
   const bindingReady =
     !needsBinding ||
     (bindingQuery.isSuccess &&
       !bindingQuery.isError &&
       !bindingQuery.isFetching &&
-      !queryClient.getQueryState(bindingKey)?.isInvalidated);
+      !bindingInvalidated);
   const warmLease = useMemo(() => {
     if (!owner?.ready || !id || !needsBinding || !bindingReady) return null;
     try {
@@ -497,6 +505,7 @@ export function useNativeComposerScope(
     roomKey,
     version,
     bindingQuery.dataUpdatedAt,
+    bindingInvalidated,
   ]);
   if (!owner) return undefined;
   if (warmLease && matchesCurrentScope(warmLease)) return warmLease;
