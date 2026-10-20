@@ -252,10 +252,14 @@ function preferredChat(chat: WhatsAppChat, unreadCount: number): WhatsAppPreferr
 function expectSyncOverlay(feedback: HTMLElement, variant: 'success' | 'error') {
   const header = screen.getByRole('banner');
   const overlay = feedback.closest('.absolute');
+  const variantClasses =
+    variant === 'success'
+      ? ['border-status-success-border', 'bg-status-success-subtle', 'text-status-success']
+      : ['border-alert-error-border', 'bg-alert-error-fill', 'text-status-error'];
   expect(header).toHaveClass('relative');
   expect(overlay).toHaveClass('absolute', 'top-full', 'z-20');
   expect(overlay?.parentElement?.closest('.relative')).toBe(header);
-  expect(overlay?.firstElementChild).toHaveClass('relative', `bg-status-${variant}-subtle`);
+  expect(overlay?.firstElementChild).toHaveClass('relative', 'shadow-xs', ...variantClasses);
   expect(within(header).getByRole('button', { name: 'Close' })).toBeEnabled();
 }
 
