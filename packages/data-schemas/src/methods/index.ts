@@ -218,6 +218,16 @@ import {
 import { createInsightsMethods, type InsightsMethods } from './insights';
 import { createContextMetricsMethods } from './contextMetrics';
 import type { ContextMetricsMethods } from './contextMetrics';
+import {
+  createUsageMetricsMethods,
+  type UsageMetricsMethods,
+  type UsageMetricsQuery,
+  type UsageMetricsAmount,
+  type UsageMetricsUser,
+  type UsageMetricsModel,
+  type UsageMetricsDay,
+  type UsageMetricsSnapshot,
+} from './usageMetrics';
 
 export {
   runAfterTransaction,
@@ -318,6 +328,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   ConfigMethods &
   MCPAuthorityMethods &
   InsightsMethods &
+  UsageMetricsMethods &
   ContextMetricsMethods;
 
 /** Dependencies injected from the api layer into createMethods */
@@ -571,6 +582,7 @@ export function createMethods(
     ...createMCPAuthorityMethods(mongoose),
     /* Insights */
     ...createInsightsMethods(mongoose),
+    ...createUsageMetricsMethods(mongoose),
     ...createContextMetricsMethods(mongoose),
   };
 }
@@ -671,6 +683,13 @@ export type {
   MCPAuthorityConfigSourceDocument,
   MCPAuthorityCredentialSourceDocument,
   InsightsMethods,
+  UsageMetricsMethods,
+  UsageMetricsQuery,
+  UsageMetricsAmount,
+  UsageMetricsUser,
+  UsageMetricsModel,
+  UsageMetricsDay,
+  UsageMetricsSnapshot,
   ContextMetricsMethods,
 };
 export type { ContextDiagnosticSnapshot } from './contextMetrics';
