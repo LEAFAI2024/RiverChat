@@ -8,6 +8,7 @@ import {
   acceptAgentStartupTelemetry,
   agentStartupIngressMiddleware,
   agentStartupTelemetryMiddleware,
+  awaitAgentRunStartupPrerequisites,
   createAgentStartupTelemetry,
   getAgentStartupTelemetry,
 } from './startup';
@@ -73,6 +74,59 @@ function createResponse(statusCode = 200): MockResponse {
 afterEach(() => {
   jest.clearAllMocks();
   jest.restoreAllMocks();
+});
+
+describe('awaitAgentRunStartupPrerequisites', () => {
+  it('waits for both independent writes and records each completion as it settles', async () => {
+    let resolveActivityLabels!: () => void;
+    let resolveContextMeta!: () => void;
+    const activityLabels = new Promise<void>((resolve) => {
+      resolveActivityLabels = resolve;
+    });
+    const contextMeta = new Promise<void>((resolve) => {
+      resolveContextMeta = resolve;
+    });
+    const mark = jest.fn();
+
+    const ready = awaitAgentRunStartupPrerequisites({ activityLabels, contextMeta, mark });
+    resolveActivityLabels();
+    await Promise.resolve();
+
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith('activity_labels_ready');
+
+    let settled = false;
+    void ready.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    resolveContextMeta();
+    await expect(ready).resolves.toBeUndefined();
+    expect(mark).toHaveBeenCalledTimes(2);
+    expect(mark).toHaveBeenLastCalledWith('context_meta_ready');
+  });
+
+  it('settles the sibling write before propagating a prerequisite failure', async () => {
+    const expectedError = new Error('context metadata failed');
+    let resolveActivityLabels!: () => void;
+    const activityLabels = new Promise<void>((resolve) => {
+      resolveActivityLabels = resolve;
+    });
+    const contextMeta = Promise.reject(expectedError);
+
+    const ready = awaitAgentRunStartupPrerequisites({ activityLabels, contextMeta });
+    let settled = false;
+    void ready.catch(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    resolveActivityLabels();
+    await expect(ready).rejects.toBe(expectedError);
+  });
 });
 
 describe('createAgentStartupTelemetry', () => {
@@ -248,7 +302,7 @@ describe('createAgentStartupTelemetry', () => {
     );
     expect(log).toHaveBeenNthCalledWith(
       2,
-      `[agent-startup-ms1] ${requestId} admit=- job=25 ack=- conv=- meta=- init=- hist=- msg=-`,
+      `[agent-startup-ms1] ${requestId} admit=- job=25 ack=- conv=- code_env=- deps=- primary=- graph=- meta=- init=- hist=- msg=-`,
     );
     expect(log).toHaveBeenNthCalledWith(
       3,

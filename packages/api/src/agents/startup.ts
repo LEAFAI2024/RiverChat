@@ -21,6 +21,10 @@ const MILESTONE_LOG_LABELS: Record<AgentStartupMilestone, string> = {
   job_created: 'job',
   ack_sent: 'ack',
   conversation_resolved: 'conv',
+  code_environment_decision_ready: 'code_env',
+  initialization_prerequisites_ready: 'deps',
+  primary_agent_initialized: 'primary',
+  connected_agents_discovered: 'graph',
   metadata_persisted: 'meta',
   client_initialized: 'init',
   history_loaded: 'hist',
@@ -44,6 +48,10 @@ const MILESTONE_LOG_GROUPS: ReadonlyArray<ReadonlyArray<AgentStartupMilestone>> 
     'job_created',
     'ack_sent',
     'conversation_resolved',
+    'code_environment_decision_ready',
+    'initialization_prerequisites_ready',
+    'primary_agent_initialized',
+    'connected_agents_discovered',
     'metadata_persisted',
     'client_initialized',
     'history_loaded',
@@ -85,6 +93,33 @@ export interface AgentStartupTelemetry {
   setStreamId: (streamId: string) => void;
   recordGenerationEvent: (event: ServerSentEvent) => boolean;
   end: (result: AgentStartupResult, error?: Error) => void;
+}
+
+/**
+ * Waits for independent, durable run metadata writes together before the first
+ * model invocation. Both fields must be persisted before a Stop can snapshot
+ * the job, but they update separate fields and do not depend on one another.
+ */
+export async function awaitAgentRunStartupPrerequisites({
+  activityLabels,
+  contextMeta,
+  mark,
+}: {
+  activityLabels: Promise<void>;
+  contextMeta: Promise<void>;
+  mark?: (milestone: AgentStartupMilestone) => void;
+}): Promise<void> {
+  const [activityLabelsResult, contextMetaResult] = await Promise.allSettled([
+    activityLabels.then(() => mark?.('activity_labels_ready')),
+    contextMeta.then(() => mark?.('context_meta_ready')),
+  ]);
+
+  if (activityLabelsResult.status === 'rejected') {
+    throw activityLabelsResult.reason;
+  }
+  if (contextMetaResult.status === 'rejected') {
+    throw contextMetaResult.reason;
+  }
 }
 
 interface AgentStartupTelemetryOptions {

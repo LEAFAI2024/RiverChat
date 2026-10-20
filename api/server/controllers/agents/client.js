@@ -91,6 +91,7 @@ const {
   withRetainedAnswerTokenCounter,
   applyRetainedAnswers,
   prepareRetainedAnswerInvocationMessages,
+  awaitAgentRunStartupPrerequisites,
   resolveRetainedAnswersConfig,
   hydrateResumeRunSteps,
   createContentIndexOffsetHandlers,
@@ -5153,24 +5154,35 @@ class AgentClient extends BaseClient {
         config.configurable.last_agent_id = agents[agents.length - 1].id;
 
         this.options.startupTelemetry?.mark('stream_processing_started');
-        /** Flag durable BEFORE the run can claim a label: gap reconciliation
-         *  is gated on it, and ordering it here (one settled-on-failure
-         *  await) keeps the claim-time reservation emit immediate — see
-         *  `emitLabelEvent` in buildActivityLabelWiring. */
-        if (this.activityLabelsMarkedPromise != null) {
-          await this.activityLabelsMarkedPromise;
-        }
-        this.options.startupTelemetry?.mark('activity_labels_ready');
-        /** The inherited tier must be on the job before any Stop can read it. */
-        await this.publishRunContextMeta?.();
-        this.options.startupTelemetry?.mark('context_meta_ready');
-        try {
-          const invocationMessages = await prepareRetainedAnswerInvocationMessages(
-            messages,
-            this.eventActorContinuation === 'warm',
-            () => run.graphRunnable.getState(config),
-          );
+        /** Both writes update independent job fields. Start them together, but
+         *  wait for both before the model can claim work or a Stop can snapshot. */
+        const activityLabelsReady = this.activityLabelsMarkedPromise ?? Promise.resolve();
+        const contextMetaReady = this.publishRunContextMeta?.() ?? Promise.resolve();
+        const invocationMessagesReady = prepareRetainedAnswerInvocationMessages(
+          messages,
+          this.eventActorContinuation === 'warm',
+          () => run.graphRunnable.getState(config),
+        ).then((invocationMessages) => {
           this.options.startupTelemetry?.mark('invocation_messages_prepared');
+          return invocationMessages;
+        });
+        const prerequisitesReady = awaitAgentRunStartupPrerequisites({
+          activityLabels: activityLabelsReady,
+          contextMeta: contextMetaReady,
+          mark: (milestone) => this.options.startupTelemetry?.mark(milestone),
+        });
+        const [prerequisitesResult, invocationMessagesResult] = await Promise.allSettled([
+          prerequisitesReady,
+          invocationMessagesReady,
+        ]);
+        if (prerequisitesResult.status === 'rejected') {
+          throw prerequisitesResult.reason;
+        }
+        if (invocationMessagesResult.status === 'rejected') {
+          throw invocationMessagesResult.reason;
+        }
+        const invocationMessages = invocationMessagesResult.value;
+        try {
           this.options.startupTelemetry?.mark('process_stream_entered');
           await run.processStream({ messages: invocationMessages }, config, {
             callbacks: {
@@ -5950,11 +5962,12 @@ class AgentClient extends BaseClient {
       /** @deprecated Agent Chain */
       config.configurable.last_agent_id = agents[agents.length - 1].id;
 
-      /** Same flag-before-run ordering as chatCompletion's processStream. */
-      if (this.activityLabelsMarkedPromise != null) {
-        await this.activityLabelsMarkedPromise;
-      }
-      await this.publishRunContextMeta?.();
+      /** Same durable-before-resume requirement as chatCompletion; the fields
+       *  are independent, so persist them concurrently before resuming. */
+      await awaitAgentRunStartupPrerequisites({
+        activityLabels: this.activityLabelsMarkedPromise ?? Promise.resolve(),
+        contextMeta: this.publishRunContextMeta?.() ?? Promise.resolve(),
+      });
       try {
         await run.resume(
           resumeValue,

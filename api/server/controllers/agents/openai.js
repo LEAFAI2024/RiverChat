@@ -570,6 +570,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           ? resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName })
           : null;
       const memoryAvailable = await resolveMemoryAvailability({
+        req,
         enabledCapabilities,
         memoryConfig: appConfig?.memory,
         user: req.user,

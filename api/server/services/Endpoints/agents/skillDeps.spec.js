@@ -23,6 +23,8 @@ const mockListWorkspaceFiles = jest.fn();
 const mockWriteWorkspaceFile = jest.fn();
 const mockPreviewWorkspaceEdit = jest.fn();
 const mockEditWorkspaceFile = jest.fn();
+const mockCheckAccess = jest.fn();
+const mockIsMemoryEnabled = jest.fn();
 
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: (...args) => mockGetStrategyFunctions(...args),
@@ -46,7 +48,8 @@ jest.mock('~/server/services/Files/Code/process', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
-  checkAccess: jest.fn(),
+  checkAccess: (...args) => mockCheckAccess(...args),
+  isMemoryEnabled: (...args) => mockIsMemoryEnabled(...args),
   createDeploymentSkillMethods: (...args) => mockCreateDeploymentSkillMethods(...args),
   createSkillFileSaver: (...args) => mockCreateSkillFileSaver(...args),
   createSkillManagementFileSaver: (...args) => mockCreateSkillManagementFileSaver(...args),
@@ -68,10 +71,11 @@ jest.mock('librechat-data-provider', () => ({
   AccessRoleIds: { SKILL_OWNER: 'SKILL_OWNER' },
   FileContext: { skill_file: 'skill_file' },
   PermissionBits: { EDIT: 2 },
-  Permissions: { USE: 'USE', CREATE: 'CREATE' },
-  PermissionTypes: { SKILLS: 'SKILLS' },
+  Permissions: { USE: 'USE', CREATE: 'CREATE', UPDATE: 'UPDATE' },
+  PermissionTypes: { MEMORIES: 'MEMORIES', SKILLS: 'SKILLS' },
   PrincipalType: { USER: 'USER' },
   ResourceType: { SKILL: 'SKILL' },
+  AgentCapabilities: { memory: 'memory' },
   isEphemeralAgentId: jest.fn(() => false),
 }));
 
@@ -95,7 +99,39 @@ const mockDb = {
 
 jest.mock('~/models', () => mockDb);
 
-const { getSkillToolDeps, getSkillManagementFileSaver } = require('./skillDeps');
+const {
+  getSkillToolDeps,
+  getSkillManagementFileSaver,
+  resolveMemoryAvailability,
+} = require('./skillDeps');
+
+describe('resolveMemoryAvailability', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('passes the request through so permission checks can reuse its role cache', async () => {
+    const req = { user: { id: 'user-1', role: 'USER' } };
+    const user = req.user;
+    const getRoleByName = jest.fn();
+    mockIsMemoryEnabled.mockReturnValue(true);
+    mockCheckAccess.mockResolvedValue(true);
+
+    await expect(
+      resolveMemoryAvailability({
+        req,
+        enabledCapabilities: new Set(['memory']),
+        memoryConfig: {},
+        user,
+        getRoleByName,
+      }),
+    ).resolves.toBe(true);
+
+    expect(mockCheckAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ req, user, getRoleByName }),
+    );
+  });
+});
 
 describe('skillDeps saveSkillFileContent', () => {
   beforeEach(() => {

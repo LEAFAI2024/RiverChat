@@ -2572,6 +2572,7 @@ describe('initializeClient — subagent loading', () => {
         req.body.codeWorkspaces[0].workspaceId = 'removed-project';
       }
       let requestBody;
+      let modelConfigGate;
       if (source !== 'request') {
         const conversation = await mongoose.model('Conversation').create({
           conversationId: req.body.conversationId,
@@ -2625,7 +2626,20 @@ describe('initializeClient — subagent loading', () => {
           }),
         ),
       );
+      const originalReadDecision = db.readAdmittedConvoCodeEnvironmentDecision.bind(db);
       const readSpy = jest.spyOn(db, 'readAdmittedConvoCodeEnvironmentDecision');
+      let resolveReadStarted;
+      const readStarted = new Promise((resolve) => {
+        resolveReadStarted = resolve;
+      });
+      if (movesEnabled && source === 'request') {
+        readSpy.mockImplementation((...args) => {
+          resolveReadStarted();
+          return originalReadDecision(...args);
+        });
+        modelConfigGate = deferred();
+        getModelsConfig.mockReturnValueOnce(modelConfigGate.promise);
+      }
       try {
         const initialization = initializeClient({
           req,
@@ -2634,11 +2648,22 @@ describe('initializeClient — subagent loading', () => {
           signal: new AbortController().signal,
           endpointOption: makeEndpointOption(),
         });
+        let decisionReadOverlappedModelConfig = false;
+        if (modelConfigGate) {
+          decisionReadOverlappedModelConfig = await Promise.race([
+            readStarted.then(() => true),
+            new Promise((resolve) => setTimeout(() => resolve(false), 250)),
+          ]);
+          modelConfigGate.resolve({});
+        }
+        await initialization;
+        if (movesEnabled && source === 'request') {
+          expect(decisionReadOverlappedModelConfig).toBe(true);
+        }
         const defaultsWithoutAttached =
           source === 'other-owner' || (source === 'resolved-null' && !movesEnabled);
         if ((!registered && !defaultsWithoutAttached) || source === 'inaccessible-choice') {
           /** The parent's turn proceeds; the subagent is advertised as unable to run instead. */
-          await initialization;
           const descriptor = agentClientArgs.agent.lazySubagentConfigs[0];
           const reason = source === 'inaccessible-choice' ? 'invalid' : 'missing';
           expect(descriptor).toEqual(
@@ -2655,7 +2680,6 @@ describe('initializeClient — subagent loading', () => {
           expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
           return;
         }
-        await initialization;
         if (movesEnabled)
           expect(readSpy).toHaveBeenCalledWith(
             req.user.id,

@@ -270,7 +270,13 @@ function buildAgentToolContext({ agent, config }) {
 }
 
 /** Resolves the full run-level gate used to expose inline memory tools. */
-function resolveMemoryAvailability({ enabledCapabilities, memoryConfig, user, getRoleByName }) {
+function resolveMemoryAvailability({
+  req,
+  enabledCapabilities,
+  memoryConfig,
+  user,
+  getRoleByName,
+}) {
   if (
     !enabledCapabilities.has(AgentCapabilities.memory) ||
     !isMemoryEnabled(memoryConfig) ||
@@ -279,6 +285,7 @@ function resolveMemoryAvailability({ enabledCapabilities, memoryConfig, user, ge
     return false;
   }
   return checkAccess({
+    req,
     user,
     permissionType: PermissionTypes.MEMORIES,
     permissions: [Permissions.USE, Permissions.CREATE, Permissions.UPDATE],

@@ -253,6 +253,24 @@ const initializeClientWithProvider = async ({
     loadConversation: (conversationId) => db.getConvo(req.user.id, conversationId),
   });
   const startupTelemetry = getAgentStartupTelemetry(req);
+  /** The admission read depends only on the owner-loaded conversation. Start it as soon as that
+   *  resolves so it overlaps the independent agent, permission, and project initialization reads
+   *  below instead of adding another database round trip after their join. */
+  const admittedCodeEnvironmentDecisionPromise = requestConversationPromise
+    .then((requestConversation) =>
+      resolveAdmittedCodeEnvironmentDecision({
+        appConfig,
+        conversation: requestConversation,
+        conversationId,
+        requestedMode: runtimeRequestBody?.codeEnvironmentMode,
+        requestedSelections: runtimeRequestBody?.codeWorkspaces,
+        readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
+      }),
+    )
+    .then((result) => {
+      startupTelemetry?.mark('code_environment_decision_ready');
+      return result;
+    });
 
   /** @type {string | null} */
   const streamId = req._resumableStreamId || null;
@@ -336,6 +354,7 @@ const initializeClientWithProvider = async ({
    *  Agents (or the ephemeral memory badge) opt in per-agent via the `memory`
    *  marker on `tools`. */
   const memoryAvailablePromise = resolveMemoryAvailability({
+    req,
     enabledCapabilities,
     memoryConfig: appConfig?.memory,
     user: req.user,
@@ -672,6 +691,7 @@ const initializeClientWithProvider = async ({
     toolRoleGrantsPromise,
     admittedCodeEnvironmentDecisionPromise,
   ]);
+  startupTelemetry?.mark('initialization_prerequisites_ready');
   /** Preserve the owner-scoped fallback for loaders that share this request. */
   req.resolvedConversation = requestConversation;
   req.chatProjectContext = chatProjectContext;
@@ -833,6 +853,7 @@ const initializeClientWithProvider = async ({
       getRoleByName: db.getRoleByName,
     },
   );
+  startupTelemetry?.mark('primary_agent_initialized');
 
   /** Price emitted usage with the primary agent's resolved endpoint config so
    *  custom-endpoint agents reflect configured rates (mirrors the AgentClient
@@ -942,6 +963,7 @@ const initializeClientWithProvider = async ({
       validateAgentModel,
     },
   );
+  startupTelemetry?.mark('connected_agents_discovered');
 
   // Copy the pruned discovery result into the outer map. Anything the
   // helper dropped (skipped or unreachable after edge filtering) is
