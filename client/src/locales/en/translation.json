@@ -4283,6 +4283,7 @@
   "com_ui_whatsapp_message_placeholder": "Write a message…",
   "com_ui_whatsapp_send": "Send",
   "com_ui_whatsapp_send_uncertain_compact": "Send not confirmed. Check status before trying again.",
+  "com_ui_whatsapp_send_duplicate_uncertain": "This message matches an earlier send that is still in progress or unconfirmed. No new message was sent. Check the earlier send's status before continuing.",
   "com_ui_whatsapp_send_service_unavailable": "Sending service unavailable.",
   "com_ui_whatsapp_send_unavailable": "Sending is not available on this server.",
   "com_ui_whatsapp_error_details": "Details",

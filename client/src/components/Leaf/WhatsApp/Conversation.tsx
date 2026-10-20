@@ -253,6 +253,13 @@ export function Composer({
     alert = true;
   } else if (send.isLoading) {
     feedback = localize('com_ui_whatsapp_send_pending');
+  } else if (send.errorCode === 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN') {
+    feedback = localize('com_ui_whatsapp_send_duplicate_uncertain');
+    alert = true;
+    if (send.unresolvedRequestId) {
+      action = send.recover;
+      actionLabel = localize('com_ui_whatsapp_send_check');
+    }
   } else if (send.unresolved) {
     feedback = localize('com_ui_whatsapp_send_uncertain_compact');
     alert = true;

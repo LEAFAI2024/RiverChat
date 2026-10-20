@@ -205,6 +205,143 @@ test('reload restores only request IDs and blocks a new send until the prior sta
   );
 });
 
+test('a reloaded uncertain request permits one explicit new send after exact GET proof', async () => {
+  const first = mount();
+  const original = await first.start();
+  first.unmount();
+  lockActiveLeafSession();
+  beginLeafSession(owner.userId);
+
+  const restored = mount();
+  const nextText = 'RiverChat connection test';
+  expect(restored.result.current.canSendNew(nextText)).toBe(false);
+  jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      accountId: owner.accountId,
+      chatId: owner.chatId,
+      clientRequestId: original.clientRequestId,
+      status: 'uncertain',
+    },
+  });
+  act(() => restored.result.current.recover());
+  await waitFor(() => expect(restored.result.current.canSendNew(nextText)).toBe(true));
+  expect(restored.result.current.canSendNew('')).toBe(false);
+  expect(storedSendLedgerRequestIds()).toEqual([original.clientRequestId]);
+
+  jest.spyOn(axios, 'post').mockImplementation(async (_url, body?: unknown) => {
+    const input = JSON.parse(String(body)) as WhatsAppSendRequest;
+    return {
+      data: {
+        accountId: owner.accountId,
+        chatId: owner.chatId,
+        clientRequestId: input.clientRequestId,
+        status: 'sent',
+        providerMessageId: 'provider-new',
+        acknowledgedAt: '2026-10-20T00:00:00.000Z',
+        providerHistory: 'failed',
+      },
+    };
+  });
+  act(() => restored.result.current.sendNew(nextText));
+  await waitFor(() => expect(restored.result.current.data?.status).toBe('sent'));
+  expect(axios.post).toHaveBeenCalledTimes(2);
+  const next = JSON.parse(String(jest.mocked(axios.post).mock.calls[1][1])) as WhatsAppSendRequest;
+  expect(next.clientRequestId).not.toBe(original.clientRequestId);
+  expect(next.text).toBe(nextText);
+  expect(storedSendLedgerRequestIds()).toEqual([]);
+  expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
+  expect(storedSendLedgerEntries()).toContainEqual({
+    key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
+    raw: 'reviewed',
+  });
+});
+
+test('a new send recovered as sent also reviews its reloaded uncertain predecessor', async () => {
+  const first = mount();
+  const original = await first.start();
+  first.unmount();
+  lockActiveLeafSession();
+  beginLeafSession(owner.userId);
+
+  const restored = mount();
+  jest.spyOn(axios, 'get').mockResolvedValueOnce({
+    data: {
+      accountId: owner.accountId,
+      chatId: owner.chatId,
+      clientRequestId: original.clientRequestId,
+      status: 'uncertain',
+    },
+  });
+  act(() => restored.result.current.recover());
+  await waitFor(() => expect(restored.result.current.canSendNew('New distinct text')).toBe(true));
+  act(() => restored.result.current.sendNew('New distinct text'));
+  await waitFor(() => expect(restored.result.current.isError).toBe(true));
+  const next = JSON.parse(String(jest.mocked(axios.post).mock.calls[1][1])) as WhatsAppSendRequest;
+  expect(storedSendLedgerRequestIds()).toEqual([original.clientRequestId, next.clientRequestId]);
+  jest.spyOn(axios, 'get').mockResolvedValueOnce({
+    data: {
+      accountId: owner.accountId,
+      chatId: owner.chatId,
+      clientRequestId: next.clientRequestId,
+      status: 'sent',
+      providerMessageId: 'provider-recovered',
+      acknowledgedAt: '2026-10-20T00:00:00.000Z',
+      providerHistory: 'failed',
+    },
+  });
+  act(() => restored.result.current.recover());
+  await waitFor(() => expect(restored.result.current.data?.status).toBe('sent'));
+  expect(storedSendLedgerRequestIds()).toEqual([]);
+  expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
+});
+
+test('a duplicate-content rejection keeps the earlier request available for status checks', async () => {
+  const first = mount();
+  const original = await first.start();
+  first.unmount();
+  lockActiveLeafSession();
+  beginLeafSession(owner.userId);
+
+  const restored = mount();
+  jest.spyOn(axios, 'get').mockResolvedValue({
+    data: {
+      accountId: owner.accountId,
+      chatId: owner.chatId,
+      clientRequestId: original.clientRequestId,
+      status: 'uncertain',
+    },
+  });
+  act(() => restored.result.current.recover());
+  await waitFor(() => expect(restored.result.current.canSendNew('Different text')).toBe(true));
+  const config = { headers: new AxiosHeaders() };
+  jest.spyOn(axios, 'post').mockRejectedValue(
+    new AxiosError('DUPLICATE', 'ERR_BAD_REQUEST', config, undefined, {
+      data: {
+        success: false,
+        write_allowed: false,
+        error_code: 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+        manual_review_required: true,
+      },
+      status: 409,
+      statusText: 'Conflict',
+      headers: new AxiosHeaders(),
+      config,
+    }),
+  );
+  act(() => restored.result.current.sendNew('Different text'));
+  await waitFor(() =>
+    expect(restored.result.current.errorCode).toBe('WHATSAPP_SEND_DUPLICATE_UNCERTAIN'),
+  );
+  expect(storedSendLedgerRequestIds()).toEqual([original.clientRequestId]);
+  expect(restored.result.current.unresolvedRequestId).toBe(original.clientRequestId);
+  act(() => restored.result.current.recover());
+  await waitFor(() => expect(axios.get).toHaveBeenCalledTimes(2));
+  expect(axios.get).toHaveBeenLastCalledWith(
+    `/api/auth/leaf/whatsapp/accounts/personal%2Fa/sends/${original.clientRequestId}`,
+    expect.any(Object),
+  );
+});
+
 test('reload retains every uncertain-history ID and recovery advances across the ledger', async () => {
   const first = mount();
   const original = await first.start();

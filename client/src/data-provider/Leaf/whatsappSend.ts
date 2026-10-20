@@ -170,6 +170,14 @@ const retryProof = z
     manual_review_required: z.literal(false).optional(),
   })
   .strict();
+const duplicateProof = z
+  .object({
+    success: z.literal(false),
+    write_allowed: z.literal(false),
+    error_code: z.literal('WHATSAPP_SEND_DUPLICATE_UNCERTAIN'),
+    manual_review_required: z.literal(true),
+  })
+  .strict();
 const sendStatus = z.discriminatedUnion('status', [
   z
     .object({
@@ -563,10 +571,9 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
           attempt.current?.clientRequestId !== variables.input.clientRequestId
         )
           return;
-        if (
-          !isAxiosError<z.infer<typeof retryProof>>(error) ||
-          !retryProof.safeParse(error.response?.data).success
-        )
+        if (!isAxiosError(error)) return;
+        const response = error.response?.data;
+        if (!retryProof.safeParse(response).success && !duplicateProof.safeParse(response).success)
           return;
         try {
           removeSendLedgerRequest(userId, accountId, chatId, variables.input.clientRequestId);

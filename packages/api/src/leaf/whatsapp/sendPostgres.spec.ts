@@ -553,6 +553,74 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
     expect(senderCalls).toBe(2);
     expect(await ledgerCount()).toBe(2);
   });
+  test('a fresh request ID cannot dispatch the exact content of an uncertain send', async () => {
+    const original = input();
+    sendCall.mockImplementationOnce(async (_binding, _input, beforeSpawn) => {
+      await beforeSpawn();
+      senderCalls++;
+      throw new Error('synthetic unknown provider outcome');
+    });
+    await expect(service.send(account, original, authorize, ready)).rejects.toThrow(
+      'WHATSAPP_SEND_UNCERTAIN',
+    );
+    await expect(
+      service.send(account, { ...original, clientRequestId: randomUUID() }, authorize, ready),
+    ).rejects.toThrow('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+    const duplicate = await request(httpApp())
+      .post(`/accounts/${account.accountId}/send`)
+      .set('Origin', 'http://localhost:33090')
+      .send({ ...original, clientRequestId: randomUUID() })
+      .expect(409);
+    expect(duplicate.body).toMatchObject({
+      error_code: 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+      write_allowed: false,
+      manual_review_required: true,
+    });
+    expect(duplicate.body).not.toHaveProperty('retry_allowed');
+    expect(senderCalls).toBe(1);
+    const different = { ...input(), text: 'A genuinely different test message' };
+    await expect(service.send(account, different, authorize, ready)).resolves.toMatchObject({
+      status: 'sent',
+    });
+    expect(senderCalls).toBe(2);
+    expect(await service.status(account, original.clientRequestId, authorize)).toMatchObject({
+      status: 'uncertain',
+    });
+  });
+  test('a fresh request ID cannot dispatch while identical content is still in flight', async () => {
+    const original = input();
+    let releaseSend: (() => void) | undefined;
+    const sending = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    let signalStarted: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      signalStarted = resolve;
+    });
+    sendCall.mockImplementationOnce(async (_binding, sent, beforeSpawn) => {
+      await beforeSpawn();
+      senderCalls++;
+      signalStarted?.();
+      await sending;
+      return { id: 'external-inflight', to: sent.chatId, providerHistory: 'stored' };
+    });
+    const first = service.send(account, original, authorize, ready);
+    await started;
+    try {
+      await expect(
+        new WhatsAppManualSend(pool, provider).send(
+          account,
+          { ...original, clientRequestId: randomUUID() },
+          authorize,
+          ready,
+        ),
+      ).rejects.toThrow('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+      expect(senderCalls).toBe(1);
+    } finally {
+      releaseSend?.();
+      await first;
+    }
+  });
   test('uncertain approved reply cannot be resent with a fresh request ID', async () => {
     const draft = {
       conversationId: 'conversation-two',

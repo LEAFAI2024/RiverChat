@@ -137,8 +137,12 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
           success: false,
           error_code: code,
           write_allowed: false,
-          ...(error instanceof WhatsAppSendNotDispatchedError ? { retry_allowed: true } : {}),
-          manual_review_required: code === 'WHATSAPP_SEND_UNCERTAIN',
+          ...(error instanceof WhatsAppSendNotDispatchedError &&
+          code !== 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN'
+            ? { retry_allowed: true }
+            : {}),
+          manual_review_required:
+            code === 'WHATSAPP_SEND_UNCERTAIN' || code === 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
         });
       }
     };
