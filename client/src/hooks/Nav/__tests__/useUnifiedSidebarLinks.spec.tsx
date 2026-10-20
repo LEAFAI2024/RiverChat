@@ -161,6 +161,21 @@ describe('useUnifiedSidebarLinks LEAF Tasks entry', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/tasks');
   });
 
+  it('keeps each feature link mapped to its translation key', () => {
+    const { result } = renderHook(() => useUnifiedSidebarLinks());
+
+    expect(
+      result.current.filter(({ id }) => id.startsWith('leaf-')).map(({ title }) => title),
+    ).toEqual([
+      'com_ui_leaf_tasks_title',
+      'com_ui_wo_title',
+      'com_ui_todo_title',
+      'com_ui_notebook_title',
+      'com_ui_whatsapp_title',
+      'com_ui_contacts_title',
+    ]);
+  });
+
   it.each([
     ['non-LEAF user', { isAuthenticated: true, user: { id: 'local-user', provider: 'local' } }],
     [

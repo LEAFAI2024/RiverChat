@@ -98,7 +98,7 @@ export default function useUnifiedSidebarLinks() {
               icon: ListTodo,
               id: 'leaf-tasks',
               onClick: () => navigate('/tasks'),
-            },
+            } satisfies NavLink,
           ]
         : []),
       ...(isLeafNativeUser && hasWorkOrdersAccess
@@ -109,7 +109,7 @@ export default function useUnifiedSidebarLinks() {
               icon: ClipboardList,
               id: 'leaf-work-orders',
               onClick: () => navigate('/work-orders'),
-            },
+            } satisfies NavLink,
           ]
         : []),
       ...(hasTodosAccess
@@ -120,7 +120,7 @@ export default function useUnifiedSidebarLinks() {
               icon: AlarmClock,
               id: 'leaf-todos',
               onClick: () => navigate('/todos'),
-            },
+            } satisfies NavLink,
           ]
         : []),
       ...(hasNotebookAccess
@@ -131,7 +131,7 @@ export default function useUnifiedSidebarLinks() {
               icon: BookOpen,
               id: 'leaf-notebook',
               onClick: () => navigate('/notebook'),
-            },
+            } satisfies NavLink,
           ]
         : []),
       ...(isLeafNativeUser && hasWhatsAppAccess
@@ -142,7 +142,7 @@ export default function useUnifiedSidebarLinks() {
               icon: MessageCircle,
               id: 'leaf-whatsapp',
               onClick: () => navigate('/whatsapp'),
-            },
+            } satisfies NavLink,
           ]
         : []),
       ...(isLeafNativeUser && hasContactsAccess
@@ -153,7 +153,7 @@ export default function useUnifiedSidebarLinks() {
               icon: ContactRound,
               id: 'leaf-contacts',
               onClick: () => navigate('/contacts'),
-            },
+            } satisfies NavLink,
           ]
         : []),
     ];
