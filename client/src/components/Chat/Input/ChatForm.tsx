@@ -58,6 +58,7 @@ import {
   PendingToolApprovalButton,
   PendingToolApprovalPanel,
 } from '~/components/Chat/approval/Review';
+import { LeafComposerScopeRecovery } from '~/data-provider/Leaf/composer-provider';
 import NaturalVoiceButton, { NaturalVoiceWaveform } from '~/voice/Button';
 import { NaturalVoiceProvider, useNaturalVoice } from '~/voice/Provider';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
@@ -498,7 +499,7 @@ const ChatForm = memo(function ChatForm({
     submitButtonRef,
     setIsScrollable,
     /* Only picks the missing-key placeholder; preparation and answer holds live on the textarea. */
-    disabled: disableInputs,
+    disabled: requiresKey === true,
     // The composer IS the free-form answer box while a question pause is live.
     placeholder: composerReserved ? answerPlaceholder : placeholder,
     // Enter stays live during a run when it can steer/queue instead of send.
@@ -869,6 +870,12 @@ const ChatForm = memo(function ChatForm({
         {/* Primary composer owns the selection popup so split-view doesn't double it. */}
         {index === 0 && quotesEnabled && <QuoteButton conversationId={conversationId} />}
         <div className="relative flex w-full flex-col">
+          <LeafComposerScopeRecovery
+            conversationId={conversationId}
+            index={index}
+            isSubmitting={isSubmitting}
+            draftId={answerMode.draftId}
+          />
           {recoveryFailed && (
             <div role="alert" className="text-text-primary text-sm">
               <p>{localize('com_ui_leaf_composer_recovery_failed')}</p>
