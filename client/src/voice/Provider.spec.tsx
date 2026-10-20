@@ -1,5 +1,6 @@
 /* eslint-disable i18next/no-literal-string -- These labels belong to the controlled test harness. */
 import { useLayoutEffect } from 'react';
+import { RecoilRoot } from 'recoil';
 import { ContentTypes } from 'librechat-data-provider';
 import { VoiceTurnError } from '@leaf/voice-text-bridge';
 import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
@@ -23,6 +24,7 @@ import NaturalVoiceButton from './Button';
 import NaturalVoiceOption from './Option';
 import { createVoiceRoom } from './room';
 import VoiceSettings from './Settings';
+import store from '~/store';
 
 let mockConversation = {
   conversationId: '11111111-1111-4111-8111-111111111111',
@@ -93,6 +95,7 @@ const mockConnect = jest.fn();
 const mockReady = jest.fn();
 const mockMicrophone = jest.fn();
 const mockDispose = jest.fn();
+const mockFlushDiagnostics = jest.fn();
 let mockHooks: Hooks;
 let mockCaptionPorts: VoiceCaptionPorts;
 let mockRecordingFile: File | undefined;
@@ -126,6 +129,7 @@ jest.mock('react-router-dom', () => ({
   useNavigate: () => mockNavigate,
 }));
 jest.mock('~/hooks/AuthContext', () => ({
+  ...jest.requireActual('~/hooks/AuthContext'),
   useAuthContext: () => ({ user: { id: 'user', provider: 'leaf' } }),
 }));
 jest.mock('~/Providers/ChatContext', () => ({
@@ -226,6 +230,7 @@ jest.mock('./room', () => ({
           ready: mockReady,
           startMicrophone: mockMicrophone,
           disposeMedia: mockDispose,
+          flushDiagnostics: mockFlushDiagnostics,
         },
         getBridge: () => mockBridge,
       };
@@ -272,8 +277,35 @@ beforeEach(() => {
     serverUrl: 'wss://test.invalid',
     token: 'fixture',
   }));
-  for (const operation of [mockClose, mockConnect, mockReady, mockMicrophone, mockDispose])
+  for (const operation of [
+    mockClose,
+    mockConnect,
+    mockReady,
+    mockMicrophone,
+    mockDispose,
+    mockFlushDiagnostics,
+  ])
     operation.mockResolvedValue(undefined);
+});
+
+it('allows explicit reconnect after diagnostics fail only when native, media and admission are released', async () => {
+  render(
+    <NaturalVoiceProvider index={44}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+  mockFlushDiagnostics.mockRejectedValueOnce(new Error('VOICE_JOURNAL_FLUSH_INCOMPLETE'));
+  fireEvent.click(screen.getByText('Toggle'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    mockTranslations.com_ui_voice_cleanup_failed,
+  );
+  expect(mockClose).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(2));
+  expect(mockCreate).toHaveBeenCalledTimes(2);
+  expect(mockClose).toHaveBeenCalledTimes(1);
 });
 describe('long-answer recording selection', () => {
   const originalFetch = global.fetch;
@@ -1161,13 +1193,15 @@ it.each(['unloaded', 'revalidating', 'off'])(
         });
     }
     const view = render(
-      <JotaiProvider store={createStore()}>
-        <QueryClientProvider client={client}>
-          <NaturalVoiceProvider index={42}>
-            <Controls />
-          </NaturalVoiceProvider>
-        </QueryClientProvider>
-      </JotaiProvider>,
+      <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, false)}>
+        <JotaiProvider store={createStore()}>
+          <QueryClientProvider client={client}>
+            <NaturalVoiceProvider index={42}>
+              <Controls />
+            </NaturalVoiceProvider>
+          </QueryClientProvider>
+        </JotaiProvider>
+      </RecoilRoot>,
     );
     fireEvent.click(screen.getByText('Toggle'));
     await waitFor(() =>
@@ -1225,13 +1259,15 @@ it('uses real native ask, Recoil and history events to hand off a fast cancellat
       }),
   );
   const view = render(
-    <JotaiProvider store={createStore()}>
-      <QueryClientProvider client={client}>
-        <NaturalVoiceProvider index={index}>
-          <Controls />
-        </NaturalVoiceProvider>
-      </QueryClientProvider>
-    </JotaiProvider>,
+    <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, false)}>
+      <JotaiProvider store={createStore()}>
+        <QueryClientProvider client={client}>
+          <NaturalVoiceProvider index={index}>
+            <Controls />
+          </NaturalVoiceProvider>
+        </QueryClientProvider>
+      </JotaiProvider>
+    </RecoilRoot>,
   );
   fireEvent.click(screen.getByText('Toggle'));
   await waitFor(() =>

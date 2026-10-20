@@ -1,6 +1,6 @@
-import { ContentTypes } from 'librechat-data-provider';
 import { VoiceTurnError } from '@leaf/voice-text-bridge';
 import { Room, RoomEvent, ConnectionState, Track } from 'livekit-client';
+import { ContentTypes, request as httpRequest } from 'librechat-data-provider';
 import type {
   RemoteParticipant,
   RemoteTrack,
@@ -205,6 +205,20 @@ function setup(index: number) {
   };
 }
 
+beforeEach(() => {
+  // The journal HTTP endpoint is an external boundary, just like server admission.
+  jest.spyOn(httpRequest, 'post').mockImplementation(async (url, body) => {
+    if (typeof url !== 'string' || !url.endsWith('/voice/admission/session/events')) {
+      throw new Error('UNEXPECTED_TEST_HTTP_REQUEST');
+    }
+    const batch = body as { conversation_id: string; events: object[] };
+    if (batch.conversation_id !== context.conversationId) {
+      throw new Error('UNEXPECTED_TEST_CONVERSATION');
+    }
+    return { stored: batch.events.length };
+  });
+  jest.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+});
 afterEach(() => jest.restoreAllMocks());
 
 it.each([
@@ -321,8 +335,17 @@ it.each([
     }
     expect(test.voice.getBridge()).toBeDefined();
     expect(test.session.getState()).toBe('ready');
-    await test.session.close();
-    expect(test.session.getState()).toBe('closed');
+    if (abortFails) {
+      await expect(test.session.close()).rejects.toMatchObject({
+        message: 'VOICE_SESSION_CLEANUP_FAILED',
+        errors: [expect.objectContaining({ message: 'VOICE_NATIVE_CANCELLATION_FAILED' })],
+      });
+      expect(test.session.isReleased()).toBe(false);
+    } else {
+      await test.session.close();
+      expect(test.session.getState()).toBe('closed');
+      expect(test.session.isReleased()).toBe(true);
+    }
     expect(test.capture).toHaveBeenCalledTimes(1);
   },
 );

@@ -112,6 +112,36 @@ it('reports an incomplete diagnostics flush without blocking media or server cle
   expect(ports.close).toHaveBeenCalledWith('sid');
   expect(session.isMediaReleased()).toBe(true);
   expect(session.getState()).toBe('failed');
+  expect(session.isReleased()).toBe(true);
+});
+it('bounds a stalled diagnostics flush and does not duplicate it on cleanup retry', async () => {
+  const { session, ports } = setup();
+  await session.start();
+  let finishFlush!: () => void;
+  ports.flushDiagnostics = jest.fn(() => new Promise<void>((resolve) => (finishFlush = resolve)));
+  jest.useFakeTimers();
+  try {
+    const closing = session.close().catch((error: AggregateError) => error);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(ports.close).toHaveBeenCalledWith('sid');
+    await expect(closing).resolves.toMatchObject({
+      message: 'VOICE_SESSION_CLEANUP_FAILED',
+      errors: [expect.objectContaining({ message: 'VOICE_JOURNAL_FLUSH_TIMEOUT' })],
+    });
+    expect(session.isMediaReleased()).toBe(true);
+    expect(session.getState()).toBe('failed');
+    expect(session.isReleased()).toBe(true);
+
+    const retry = session.close().catch((error: AggregateError) => error);
+    await jest.advanceTimersByTimeAsync(1000);
+    await expect(retry).resolves.toMatchObject({ message: 'VOICE_SESSION_CLEANUP_FAILED' });
+    expect(ports.flushDiagnostics).toHaveBeenCalledTimes(1);
+    expect(ports.close).toHaveBeenCalledTimes(1);
+    finishFlush();
+  } finally {
+    finishFlush();
+    jest.useRealTimers();
+  }
 });
 it('retains an initial cleanup failure even if the late-resource pass succeeds', async () => {
   const { session, ports } = setup();
@@ -123,6 +153,7 @@ it('retains an initial cleanup failure even if the late-resource pass succeeds',
     errors: [cause],
   });
   expect(session.isMediaReleased()).toBe(false);
+  expect(session.isReleased()).toBe(false);
   expect(ports.disposeMedia).toHaveBeenCalledTimes(2);
   expect(ports.close).toHaveBeenCalledWith('sid');
 });
@@ -455,6 +486,7 @@ it('confirms local media release without claiming a failed native cancellation s
   ports.stopNative = jest.fn().mockRejectedValue(new Error('VOICE_CANCEL_UNCONFIRMED'));
   await expect(session.close()).rejects.toThrow('VOICE_SESSION_CLEANUP_FAILED');
   expect(session.isMediaReleased()).toBe(true);
+  expect(session.isReleased()).toBe(false);
   expect(session.getState()).toBe('failed');
   expect(ports.close).toHaveBeenCalledWith('sid');
   await expect(session.start()).rejects.toThrow('VOICE_SESSION_ALREADY_STARTED');
@@ -469,6 +501,7 @@ it('retries a failed server close without repeating a close that already succeed
     .mockResolvedValueOnce(undefined);
   await expect(session.close()).rejects.toThrow('VOICE_SESSION_CLEANUP_FAILED');
   expect(session.isMediaReleased()).toBe(true);
+  expect(session.isReleased()).toBe(false);
   expect(session.getState()).toBe('failed');
   await session.close();
   expect(ports.close).toHaveBeenCalledTimes(2);
@@ -476,6 +509,7 @@ it('retries a failed server close without repeating a close that already succeed
   expect(ports.disposeMedia).toHaveBeenCalledTimes(4);
   expect(session.isMediaReleased()).toBe(true);
   expect(session.getState()).toBe('closed');
+  expect(session.isReleased()).toBe(true);
   await expect(session.start()).rejects.toThrow('VOICE_SESSION_ALREADY_STARTED');
   expect(ports.create).toHaveBeenCalledTimes(1);
 });

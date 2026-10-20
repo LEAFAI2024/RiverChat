@@ -230,6 +230,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
           (error) => {
             if (session.current !== owned) return;
             setMediaReleased(owned.isMediaReleased());
+            if (owned.isReleased()) session.current = undefined;
             logVoiceFailure('cleanup', error);
             const message = localize('com_ui_voice_cleanup_failed');
             setState('failed');
@@ -281,6 +282,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     } catch (error) {
       if (session.current !== owned) return;
       setMediaReleased(owned.isMediaReleased());
+      if (owned.isReleased()) session.current = undefined;
       logVoiceFailure('cleanup', error);
       const message = localize('com_ui_voice_cleanup_failed');
       setState('failed');
@@ -352,6 +354,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         (error) => {
           if (session.current !== owned) return;
           setMediaReleased(owned.isMediaReleased());
+          if (owned.isReleased()) session.current = undefined;
           logVoiceFailure('cleanup', error);
           const message = localize('com_ui_voice_cleanup_failed');
           setStatus(message);
@@ -605,7 +608,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     <Context.Provider value={controls}>
       {recordingTest && (
         <div className="bg-surface-primary text-text-secondary absolute inset-x-0 bottom-full z-10 flex max-h-[40vh] min-w-0 flex-wrap items-center gap-2 overflow-auto px-4 text-sm">
-          <label className="min-w-0 max-w-full break-words">
+          <label className="max-w-full min-w-0 break-words">
             {localize('com_ui_voice_recording_test')}
             <input
               type="file"
@@ -631,7 +634,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
             />
           </label>
           {recordingFile && (
-            <span className="min-w-0 max-w-full truncate">{recordingFile.name}</span>
+            <span className="max-w-full min-w-0 truncate">{recordingFile.name}</span>
           )}
           <Button
             variant="outline"
@@ -693,17 +696,19 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       {failureNotice &&
         createPortal(
           <div className="fixed inset-x-4 top-4 z-50 sm:left-auto sm:w-80">
-            <Alert variant="error" className="pr-12 shadow-md">
-              {failureNotice.message}
-              <Button
-                variant="ghost"
-                size="icon"
-                className="absolute right-1 top-1"
-                aria-label={localize('com_ui_voice_notification_dismiss')}
-                onClick={() => setFailureNotice(undefined)}
-              >
-                <X aria-hidden="true" className="size-4" />
-              </Button>
+            <Alert variant="error">
+              <div className="relative pr-12">
+                {failureNotice.message}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="absolute top-1 right-1"
+                  aria-label={localize('com_ui_voice_notification_dismiss')}
+                  onClick={() => setFailureNotice(undefined)}
+                >
+                  <X aria-hidden="true" className="size-4" />
+                </Button>
+              </div>
             </Alert>
           </div>,
           document.body,

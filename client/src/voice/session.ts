@@ -60,6 +60,7 @@ export function createVoiceSession(
   let serverClosing: Promise<void> | undefined;
   let serverClosed = false;
   let mediaReleased = false;
+  let resourcesReleased = false;
   const abort = new AbortController();
   const waitForStarting = (operation: Promise<void>) =>
     withTimeout(
@@ -80,6 +81,13 @@ export function createVoiceSession(
     () => ports.disposeMedia(),
     readyTimeoutMs,
     'VOICE_MEDIA_CLEANUP_TIMEOUT',
+  );
+  const flushDiagnostics = createSerializedCleanup(
+    async () => {
+      if (admission && ports.flushDiagnostics) await ports.flushDiagnostics(admission.sessionId);
+    },
+    readyTimeoutMs,
+    'VOICE_JOURNAL_FLUSH_TIMEOUT',
   );
   const closeServerOnce = () => {
     const sessionId = admission?.sessionId;
@@ -102,6 +110,7 @@ export function createVoiceSession(
   };
   const binding = createVoiceBinding(context, async () => {
     mediaReleased = false;
+    resourcesReleased = false;
     const [native] = await Promise.allSettled([stopNative()]);
     const [media] = await Promise.allSettled([disposeMedia()]);
     // A late create/join/connect must settle before final cleanup and server close.
@@ -109,11 +118,13 @@ export function createVoiceSession(
     const startup = pendingStart ? await Promise.allSettled([waitForStarting(pendingStart)]) : [];
     const finalMedia = await Promise.allSettled([disposeMedia()]);
     mediaReleased = media.status === 'fulfilled' && finalMedia[0].status === 'fulfilled';
-    const diagnostics =
-      admission && ports.flushDiagnostics
-        ? await Promise.allSettled([ports.flushDiagnostics(admission.sessionId)])
-        : [];
+    const diagnostics = await Promise.allSettled([flushDiagnostics()]);
     const server = await Promise.allSettled([closeServerOnce()]);
+    resourcesReleased =
+      native.status === 'fulfilled' &&
+      mediaReleased &&
+      startup.every((result) => result.status === 'fulfilled') &&
+      server[0].status === 'fulfilled';
     const failures = [native, media, ...startup, ...finalMedia, ...diagnostics, ...server].flatMap(
       (result) => (result.status === 'rejected' ? [result.reason] : []),
     );
@@ -209,5 +220,6 @@ export function createVoiceSession(
     updateContext,
     getState: () => state,
     isMediaReleased: () => mediaReleased,
+    isReleased: () => resourcesReleased,
   };
 }

@@ -1,11 +1,11 @@
-import type { VoiceTextBridge, TurnRequest } from '@leaf/voice-text-bridge';
 import { VoiceTurnError } from '@leaf/voice-text-bridge';
+import type { VoiceTextBridge, TurnRequest } from '@leaf/voice-text-bridge';
 import type { TAskFunction } from '~/common';
-import { submitVoiceText } from './submit';
-import { attachNativeVoice, watchNativeVoiceAnswer } from './native';
-import { createVoiceTurn } from './turn';
-import { createVoiceTrace } from './trace';
 import type { Generation } from './turn';
+import { attachNativeVoice, watchNativeVoiceAnswer } from './native';
+import { submitVoiceText } from './submit';
+import { createVoiceTrace } from './trace';
+import { createVoiceTurn } from './turn';
 
 type Bridge = Pick<VoiceTextBridge, 'accept' | 'delta' | 'complete' | 'fail' | 'reject'>;
 
@@ -289,7 +289,9 @@ export function createVoiceRequests({
     close: () => {
       active = false;
       if (current) current.cancel(false);
-      return Promise.all([...retiring]).then(() => undefined);
+      return Promise.all([...retiring]).then(() => {
+        if (nativeAbortUnconfirmed) throw new Error('VOICE_NATIVE_CANCELLATION_FAILED');
+      });
     },
   };
 }

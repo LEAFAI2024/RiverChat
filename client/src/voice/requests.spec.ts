@@ -1,4 +1,7 @@
-import { createVoiceRequests } from './requests';
+import { ContentTypes } from 'librechat-data-provider';
+import { VoiceTurnError } from '@leaf/voice-text-bridge';
+import type { TurnRequest } from '@leaf/voice-text-bridge';
+import type { TMessage } from 'librechat-data-provider';
 import {
   acknowledgeNativeVoiceStart,
   acknowledgeNativeVoiceStartDenied,
@@ -9,10 +12,7 @@ import {
   needsNativeVoiceAnswer,
   stopNativeVoice,
 } from './native';
-import type { TurnRequest } from '@leaf/voice-text-bridge';
-import type { TMessage } from 'librechat-data-provider';
-import { ContentTypes } from 'librechat-data-provider';
-import { VoiceTurnError } from '@leaf/voice-text-bridge';
+import { createVoiceRequests } from './requests';
 
 const request: TurnRequest = {
   contract_version: '1',
@@ -51,7 +51,7 @@ it.each([true, false])(
     expect(test.bridge.accept).not.toHaveBeenCalledWith('next', expect.anything());
     expect(test.ask).toHaveBeenCalledTimes(1);
     expect(test.cancelNative).toHaveBeenCalledTimes(1);
-    await test.flow.close();
+    await expect(test.flow.close()).rejects.toThrow('VOICE_NATIVE_CANCELLATION_FAILED');
   },
 );
 it.each(['callback', 'close'])(
