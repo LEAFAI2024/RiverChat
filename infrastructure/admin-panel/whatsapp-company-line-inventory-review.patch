@@ -1,85 +1,6 @@
-diff --git a/src/server/whatsappCompanyLines.ts b/src/server/whatsappCompanyLines.ts
---- a/src/server/whatsappCompanyLines.ts
-+++ b/src/server/whatsappCompanyLines.ts
-@@ -179,1 +179,61 @@
-+const inventoryGapSchema = z.discriminatedUnion('reason', [
-+  z.object({ source: z.string().min(1).max(256), reason: z.literal('source_table_missing') }).strict(),
-+  z.object({
-+    source: z.string().min(1).max(256),
-+    reason: z.literal('scope_columns_missing'),
-+    missingColumns: z.array(z.string().min(1).max(128)).min(1).max(32),
-+  }).strict(),
-+  z.object({ source: z.string().min(1).max(256), reason: z.literal('external_store_not_inventoried') }).strict(),
-+  z.object({ source: z.string().min(1).max(256), reason: z.literal('source_scope_unregistered') }).strict(),
-+]);
-+
-+const migrationLedgerEntrySchema = z.object({
-+  snapshotId: z.string().min(1).max(128),
-+  ledgerEntryId: z.string().min(1).max(128),
-+  sourceScope: z.object({
-+    tenantId: z.string().min(1).max(256),
-+    riverUserId: z.string().min(1).max(256),
-+    accountId: z.string().min(1).max(256),
-+    sourceId: z.string().min(1).max(512),
-+  }).strict(),
-+  sourceRecordCounts: z.array(z.object({
-+    recordKind: z.string().min(1).max(128),
-+    recordCount: z.number().int().nonnegative(),
-+  }).strict()).max(100),
-+  inventoryGaps: z.array(inventoryGapSchema).max(100),
-+  inventoryCompleteness: z.enum(['complete', 'incomplete']),
-+  disposition: z.enum(['eligible', 'quarantined']),
-+  quarantineReasons: z.array(z.enum([
-+    'source_inventory_incomplete',
-+    'identity_evidence_missing',
-+    'identity_evidence_ambiguous',
-+    'identity_evidence_unverified',
-+    'identity_evidence_scope_missing',
-+    'identity_evidence_scope_mismatch',
-+    'company_line_tenant_mismatch',
-+    'phone_identity_evidence_mismatch',
-+  ])).max(8),
-+  identityEvidenceStatus: z.enum(['missing', 'ambiguous', 'unverified', 'verified']),
-+  sourceReadOnly: z.literal(true),
-+  migrationWriteAuthorized: z.literal(false),
-+  reviewState: z.literal('read_only').nullable(),
-+  inventoriedByUserId: z.string().min(1).max(256),
-+  observedAt: z.string().datetime(),
-+}).strict();
-+
-+const migrationLedgerSchema = z.object({ entries: z.array(migrationLedgerEntrySchema).max(200) }).strict();
-+
-+export type WhatsAppMigrationLedgerEntry = z.infer<typeof migrationLedgerEntrySchema>;
-+
-+export const getWhatsAppMigrationLedgerFn = createServerFn({ method: 'GET' }).handler(
-+  async (): Promise<z.infer<typeof migrationLedgerSchema>> =>
-+    getJson(`${basePath}/migration/ledger`, migrationLedgerSchema),
-+);
-+
-+export const whatsappMigrationLedgerQueryOptions = queryOptions({
-+  queryKey: ['whatsappMigrationLedger'],
-+  queryFn: () => getWhatsAppMigrationLedgerFn(),
-+  staleTime: 15_000,
-+});
-+
- export const getWhatsAppStaffProfilesFn = createServerFn({ method: 'GET' }).handler(
-diff --git a/src/components/whatsapp/WhatsAppPage.tsx b/src/components/whatsapp/WhatsAppPage.tsx
---- a/src/components/whatsapp/WhatsAppPage.tsx
-+++ b/src/components/whatsapp/WhatsAppPage.tsx
-@@ -17,2 +17,3 @@
- import { cn } from '@/utils';
- import { StaffProfileDialog } from './StaffProfileDialog';
-+import { MigrationLedgerSection } from './MigrationLedgerSection';
-diff --git a/src/components/whatsapp/WhatsAppPage.tsx b/src/components/whatsapp/WhatsAppPage.tsx
---- a/src/components/whatsapp/WhatsAppPage.tsx
-+++ b/src/components/whatsapp/WhatsAppPage.tsx
-@@ -581,3 +581,4 @@
-       </section>
- 
-+      <MigrationLedgerSection />
-       <section aria-labelledby="whatsapp-staff-title" className="flex flex-col gap-4">
 diff --git a/src/components/whatsapp/MigrationLedgerSection.tsx b/src/components/whatsapp/MigrationLedgerSection.tsx
 new file mode 100644
+index 0000000000000000000000000000000000000000..065fac880a368ff375eb971fac91933fdadb561b
 --- /dev/null
 +++ b/src/components/whatsapp/MigrationLedgerSection.tsx
 @@ -0,0 +1,105 @@
@@ -188,8 +109,126 @@ new file mode 100644
 +    </section>
 +  );
 +}
+diff --git a/src/components/whatsapp/WhatsAppPage.tsx b/src/components/whatsapp/WhatsAppPage.tsx
+index 12a7b4dda1114d9f8f83c5eb8a28c7311d0c1ed8..0f3374f6aa6628410d59b4220d148db8df0e2041 100644
+--- a/src/components/whatsapp/WhatsAppPage.tsx
++++ b/src/components/whatsapp/WhatsAppPage.tsx
+@@ -16,6 +16,7 @@ import { useCapabilities, useLocalize } from '@/hooks';
+ import { SystemCapabilities } from '@/constants';
+ import { cn } from '@/utils';
+ import { StaffProfileDialog } from './StaffProfileDialog';
++import { MigrationLedgerSection } from './MigrationLedgerSection';
+ 
+ const lifecycleLabelKeys = {
+   active: 'com_whatsapp_lifecycle_active',
+@@ -580,6 +581,7 @@ export function WhatsAppPage() {
+         )}
+       </section>
+ 
++      <MigrationLedgerSection />
+       <section aria-labelledby="whatsapp-staff-title" className="flex flex-col gap-4">
+         <div className="flex flex-wrap items-start justify-between gap-3">
+           <div>
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+index f9ebc8ebfdfcddeb61ec0a26905ee428e6387b78..aa2fe291636650225547b6067f247f9b24365795 100644
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1308,5 +1308,21 @@
+   "com_whatsapp_profile_id_unavailable": "A staff profile identifier could not be generated. No change was saved.",
+   "com_whatsapp_deactivation_notice": "Deactivating this profile also unassigns its company lines. The change is audited; company line history is retained.",
+   "com_whatsapp_company_data_notice": "Changing an assignment only changes its responsible staff profile. Unassigned lines and their existing WhatsApp history remain company-owned data; this page does not delete line history.",
++  "com_whatsapp_inventory_title": "Legacy data inventory review",
++  "com_whatsapp_inventory_description": "Read-only review of saved source counts and inventory gaps. This view does not start a scan or migrate data.",
++  "com_whatsapp_inventory_empty": "No inventory snapshots have been recorded for this company.",
++  "com_whatsapp_inventory_load_failed": "Inventory review could not be loaded: {{error}}",
++  "com_whatsapp_inventory_counts": "Captured source counts",
++  "com_whatsapp_inventory_no_counts": "No verified source counts were recorded.",
++  "com_whatsapp_inventory_gaps": "Inventory gaps",
++  "com_whatsapp_inventory_no_gaps": "No inventory gaps were recorded in this snapshot.",
++  "com_whatsapp_inventory_complete": "Complete inventory",
++  "com_whatsapp_inventory_incomplete": "Incomplete inventory",
++  "com_whatsapp_inventory_eligible": "Eligible for review",
++  "com_whatsapp_inventory_quarantined": "Quarantined",
++  "com_whatsapp_inventory_gap_table_missing": "Source table is missing.",
++  "com_whatsapp_inventory_gap_scope_columns_missing": "Scope columns are missing.",
++  "com_whatsapp_inventory_gap_external_store": "External source was not inventoried.",
++  "com_whatsapp_inventory_gap_scope_unregistered": "Scoped rows exist without a matching account registry entry.",
+   "com_a11y_logo_alt": "LibreChat logo"
+ }
+diff --git a/src/server/whatsappCompanyLines.ts b/src/server/whatsappCompanyLines.ts
+index 9594306a810253c289fb6869965f5e28fdec213f..2e13eee71b31f525174abca1506614a0ed17ee60 100644
+--- a/src/server/whatsappCompanyLines.ts
++++ b/src/server/whatsappCompanyLines.ts
+@@ -129,6 +129,66 @@ export const whatsappCompanyLinesQueryOptions = queryOptions({
+   staleTime: 15_000,
+ });
+ 
++const inventoryGapSchema = z.discriminatedUnion('reason', [
++  z.object({ source: z.string().min(1).max(256), reason: z.literal('source_table_missing') }).strict(),
++  z.object({
++    source: z.string().min(1).max(256),
++    reason: z.literal('scope_columns_missing'),
++    missingColumns: z.array(z.string().min(1).max(128)).min(1).max(32),
++  }).strict(),
++  z.object({ source: z.string().min(1).max(256), reason: z.literal('external_store_not_inventoried') }).strict(),
++  z.object({ source: z.string().min(1).max(256), reason: z.literal('source_scope_unregistered') }).strict(),
++]);
++
++const migrationLedgerEntrySchema = z.object({
++  snapshotId: z.string().min(1).max(128),
++  ledgerEntryId: z.string().min(1).max(128),
++  sourceScope: z.object({
++    tenantId: z.string().min(1).max(256),
++    riverUserId: z.string().min(1).max(256),
++    accountId: z.string().min(1).max(256),
++    sourceId: z.string().min(1).max(512),
++  }).strict(),
++  sourceRecordCounts: z.array(z.object({
++    recordKind: z.string().min(1).max(128),
++    recordCount: z.number().int().nonnegative(),
++  }).strict()).max(100),
++  inventoryGaps: z.array(inventoryGapSchema).max(100),
++  inventoryCompleteness: z.enum(['complete', 'incomplete']),
++  disposition: z.enum(['eligible', 'quarantined']),
++  quarantineReasons: z.array(z.enum([
++    'source_inventory_incomplete',
++    'identity_evidence_missing',
++    'identity_evidence_ambiguous',
++    'identity_evidence_unverified',
++    'identity_evidence_scope_missing',
++    'identity_evidence_scope_mismatch',
++    'company_line_tenant_mismatch',
++    'phone_identity_evidence_mismatch',
++  ])).max(8),
++  identityEvidenceStatus: z.enum(['missing', 'ambiguous', 'unverified', 'verified']),
++  sourceReadOnly: z.literal(true),
++  migrationWriteAuthorized: z.literal(false),
++  reviewState: z.literal('read_only').nullable(),
++  inventoriedByUserId: z.string().min(1).max(256),
++  observedAt: z.string().datetime(),
++}).strict();
++
++const migrationLedgerSchema = z.object({ entries: z.array(migrationLedgerEntrySchema).max(200) }).strict();
++
++export type WhatsAppMigrationLedgerEntry = z.infer<typeof migrationLedgerEntrySchema>;
++
++export const getWhatsAppMigrationLedgerFn = createServerFn({ method: 'GET' }).handler(
++  async (): Promise<z.infer<typeof migrationLedgerSchema>> =>
++    getJson(`${basePath}/migration/ledger`, migrationLedgerSchema),
++);
++
++export const whatsappMigrationLedgerQueryOptions = queryOptions({
++  queryKey: ['whatsappMigrationLedger'],
++  queryFn: () => getWhatsAppMigrationLedgerFn(),
++  staleTime: 15_000,
++});
++
+ export const getWhatsAppStaffProfilesFn = createServerFn({ method: 'GET' }).handler(
+   async (): Promise<WhatsAppStaffProfile[]> => getJson(`${basePath}/staff`, staffSchema),
+ );
 diff --git a/src/server/whatsappMigrationLedger.test.ts b/src/server/whatsappMigrationLedger.test.ts
 new file mode 100644
+index 0000000000000000000000000000000000000000..b8858d58482d3e7cd34e454a3a4465b495868f5d
 --- /dev/null
 +++ b/src/server/whatsappMigrationLedger.test.ts
 @@ -0,0 +1,44 @@
@@ -237,24 +276,3 @@ new file mode 100644
 +    await expect(getWhatsAppMigrationLedgerFn()).rejects.toThrow();
 +  });
 +});
-diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
---- a/src/locales/en/translation.json
-+++ b/src/locales/en/translation.json
-@@ -1289,1 +1289,17 @@
-+  "com_whatsapp_inventory_title": "Legacy data inventory review",
-+  "com_whatsapp_inventory_description": "Read-only review of saved source counts and inventory gaps. This view does not start a scan or migrate data.",
-+  "com_whatsapp_inventory_empty": "No inventory snapshots have been recorded for this company.",
-+  "com_whatsapp_inventory_load_failed": "Inventory review could not be loaded: {{error}}",
-+  "com_whatsapp_inventory_counts": "Captured source counts",
-+  "com_whatsapp_inventory_no_counts": "No verified source counts were recorded.",
-+  "com_whatsapp_inventory_gaps": "Inventory gaps",
-+  "com_whatsapp_inventory_no_gaps": "No inventory gaps were recorded in this snapshot.",
-+  "com_whatsapp_inventory_complete": "Complete inventory",
-+  "com_whatsapp_inventory_incomplete": "Incomplete inventory",
-+  "com_whatsapp_inventory_eligible": "Eligible for review",
-+  "com_whatsapp_inventory_quarantined": "Quarantined",
-+  "com_whatsapp_inventory_gap_table_missing": "Source table is missing.",
-+  "com_whatsapp_inventory_gap_scope_columns_missing": "Scope columns are missing.",
-+  "com_whatsapp_inventory_gap_external_store": "External source was not inventoried.",
-+  "com_whatsapp_inventory_gap_scope_unregistered": "Scoped rows exist without a matching account registry entry.",
-   "com_a11y_logo_alt": "LibreChat logo"
