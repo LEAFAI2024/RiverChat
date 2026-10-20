@@ -9,6 +9,12 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $storagePhase = 'configuration'
 
+function Write-StorageTrace {
+  param([string]$Phase)
+  if ($Phase -cnotmatch '^[a-z0-9]+(?:-[a-z0-9]+)*$') { throw 'STORAGE_TRACE_PHASE_INVALID' }
+  [Console]::Error.WriteLine('STORAGE_PROGRESS; phase=' + $Phase)
+}
+
 function Invoke-StorageProcess {
   param([string]$Executable, [string[]]$Arguments, [ValidateRange(1, 60)][int]$TimeoutSeconds = 15)
   $info = [Diagnostics.ProcessStartInfo]::new($Executable)
@@ -18,9 +24,11 @@ function Invoke-StorageProcess {
   $process = [Diagnostics.Process]::new(); $process.StartInfo = $info
   try {
     if (-not $process.Start()) { throw 'STORAGE_DOCKER_START_FAILED' }
+    Write-StorageTrace 'docker-process-started'
     $stdout = $process.StandardOutput.ReadToEndAsync()
     $stderr = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+      Write-StorageTrace 'docker-process-timeout'
       try {
         if (-not $process.HasExited) { $process.Kill($true) }
         if (-not $process.WaitForExit(5000)) { throw 'STORAGE_CLIENT_CLEANUP_FAILED_OUTCOME_UNVERIFIED' }
@@ -31,6 +39,10 @@ function Invoke-StorageProcess {
       # The isolated caller's finally block still verifies/removes its owned container.
       throw 'STORAGE_EXEC_OUTCOME_UNVERIFIED'
     }
+    Write-StorageTrace 'docker-output-drain'
+    $drained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 5000)
+    if (-not $drained) { throw 'STORAGE_DOCKER_OUTPUT_DRAIN_TIMEOUT' }
+    Write-StorageTrace 'docker-output-drain-complete'
     $output = $stdout.GetAwaiter().GetResult(); $null = $stderr.GetAwaiter().GetResult()
     if ($process.ExitCode -ne 0) {
       try { $failure = $output | ConvertFrom-Json } catch { throw 'STORAGE_DOCKER_FAILED' }
@@ -207,8 +219,10 @@ if(process.argv[1]==='--storage-run'){
 
 try {
   if (-not $IsWindows) { throw 'STORAGE_WINDOWS_HOST_REQUIRED' }
+  Write-StorageTrace 'helper-start'
   $release = Read-StorageRelease $repoRoot
   $storagePhase = 'image-inspection'
+  Write-StorageTrace $storagePhase
   $images = @(Invoke-StorageDocker @('image', 'inspect', $release.RIVERCHAT_IMAGE) | ConvertFrom-Json)
   if ($images.Count -ne 1) { throw 'STORAGE_IMAGE_IDENTITY_INVALID' }
   $volumeProperty = $images[0].Config.PSObject.Properties['Volumes']
@@ -217,6 +231,7 @@ try {
       ($release.RIVERCHAT_IMAGE.Contains('@') -and $release.RIVERCHAT_IMAGE -cnotin $images[0].RepoDigests) -or
       ($null -ne $volumeProperty -and $null -ne $volumeProperty.Value -and @($volumeProperty.Value.PSObject.Properties).Count -ne 0)) { throw 'STORAGE_IMAGE_IDENTITY_INVALID' }
   $storagePhase = 'existing-api-ownership'
+  Write-StorageTrace $storagePhase
   $ids = @((Invoke-StorageDocker @('ps', '-aq', '--no-trunc', '--filter', 'name=^/riverchat-api-1$')) -split '\r?\n' | Where-Object { $_ })
   $api = $null
   if ($ids.Count -gt 1) { throw 'STORAGE_CONTAINER_IDENTITY_INVALID' }
@@ -227,17 +242,21 @@ try {
   }
   if ($ExecuteInitialize) {
     $storagePhase = 'isolated-root-initialization'
+    Write-StorageTrace $storagePhase
     $initialized = Invoke-IsolatedStorage $images[0].Id $release '0:0' '--apply' | ConvertFrom-Json
     if ($initialized.success -ne $true) { throw 'STORAGE_INITIALIZATION_FAILED' }
     $storagePhase = 'isolated-nonroot-verification'
+    Write-StorageTrace $storagePhase
     $result = Invoke-IsolatedStorage $images[0].Id $release '1000:1000' '--check' | ConvertFrom-Json
     $result.initialization_executed = $true
   } else {
     $storagePhase = 'readonly-live-verification'
+    Write-StorageTrace $storagePhase
     if ($null -ne $api -and $api.State.Running) {
       $result = Invoke-StorageDocker @('exec', '--user', '1000:1000', $api.Id, 'node', '-e', $storageProgram, '--', '--storage-run', '--check-readonly') | ConvertFrom-Json
     } else {
       $storagePhase = 'readonly-isolated-verification'
+      Write-StorageTrace $storagePhase
       $result = Invoke-IsolatedStorage $images[0].Id $release '1000:1000' '--check-readonly' | ConvertFrom-Json
     }
   }
@@ -248,6 +267,7 @@ try {
   }
   $result | ConvertTo-Json -Compress
 } catch {
+  Write-StorageTrace ('failure-' + $storagePhase)
   $code = if ($_.Exception.Message -cmatch '^STORAGE_[A-Z_]+$') { $_.Exception.Message } else { 'STORAGE_INITIALIZATION_FAILED' }
   @{ success = $false; error_code = $code; storage_permissions_verified = $false;
     failure_phase = $storagePhase; failure_line = $_.InvocationInfo.ScriptLineNumber;

@@ -48,6 +48,10 @@ function Write-RuntimeProgress {
 
 function Get-SafeRuntimeDiagnosticCode {
   param([string]$StandardError)
+  $storageProgress = [regex]::Matches($StandardError, '(?m)^STORAGE_PROGRESS; phase=([a-z0-9-]+)\r?$')
+  if ($storageProgress.Count -gt 0) {
+    return 'STORAGE_PHASE_' + ($storageProgress[$storageProgress.Count - 1].Groups[1].Value.ToUpperInvariant() -replace '-', '_')
+  }
   if ($StandardError -match '(?i)no sd\*? disk|disk not found') { return 'WSL_DATA_DISK_MISSING' }
   if ($StandardError -match '(?i)componentsVersion\.json') { return 'WSL_COMPONENT_METADATA_MISSING' }
   if ($StandardError -match '(?i)cannot connect to the docker daemon|error during connect|docker daemon is not running') { return 'DOCKER_ENGINE_UNAVAILABLE' }
@@ -68,9 +72,17 @@ function Get-SafeRuntimeFailureCode {
 function Invoke-BoundedCommand {
   param([string]$Executable, [string[]]$Arguments, [int]$TimeoutSeconds = 30)
   $info = [Diagnostics.ProcessStartInfo]::new()
-  $info.FileName = (Get-Command $Executable -ErrorAction Stop).Source
+  if ($Executable -ceq 'pwsh.exe') {
+    $hostExecutable = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    if ([IO.Path]::GetFileName($hostExecutable) -ine 'pwsh.exe') { throw 'RUNTIME_PWSH_HOST_INVALID' }
+    $info.FileName = $hostExecutable
+  } else {
+    $info.FileName = (Get-Command $Executable -ErrorAction Stop).Source
+  }
   $info.WorkingDirectory = $repoRoot
   $info.UseShellExecute = $false
+  $info.CreateNoWindow = $true
+  $info.RedirectStandardInput = $true
   $info.RedirectStandardOutput = $true
   $info.RedirectStandardError = $true
   foreach ($argument in $Arguments) { [void]$info.ArgumentList.Add($argument) }
@@ -78,14 +90,25 @@ function Invoke-BoundedCommand {
   $process.StartInfo = $info
   try {
     [void]$process.Start()
+    $process.StandardInput.Close()
     $stdout = $process.StandardOutput.ReadToEndAsync()
     $stderr = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
       $process.Kill($true)
       if (-not $process.WaitForExit(5000)) { throw 'RUNTIME_COMMAND_CLEANUP_FAILED' }
+      $drained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 5000)
+      if (-not $drained) {
+        $script:lastRuntimeCommandDiagnostic = 'OUTPUT_DRAIN_TIMEOUT'
+        throw 'RUNTIME_COMMAND_OUTPUT_DRAIN_TIMEOUT'
+      }
       $stderrText = $stderr.GetAwaiter().GetResult()
       $script:lastRuntimeCommandDiagnostic = Get-SafeRuntimeDiagnosticCode $stderrText
       throw 'RUNTIME_COMMAND_TIMEOUT'
+    }
+    $drained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 5000)
+    if (-not $drained) {
+      $script:lastRuntimeCommandDiagnostic = 'OUTPUT_DRAIN_TIMEOUT'
+      throw 'RUNTIME_COMMAND_OUTPUT_DRAIN_TIMEOUT'
     }
     $output = $stdout.GetAwaiter().GetResult()
     $stderrText = $stderr.GetAwaiter().GetResult()

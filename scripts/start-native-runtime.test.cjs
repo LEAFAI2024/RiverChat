@@ -1011,6 +1011,15 @@ if((Get-SafeRuntimeDiagnosticCode 'arbitrary private response') -cne 'EXTERNAL_C
 `);
 });
 
+test('runtime diagnostics report the last safe storage phase without leaking stderr', () => {
+  const output = run(`
+$stderr=@('STORAGE_PROGRESS; phase=image-inspection','STORAGE_PROGRESS; phase=docker-output-drain','SECRET') -join [Environment]::NewLine
+if((Get-SafeRuntimeDiagnosticCode $stderr) -cne 'STORAGE_PHASE_DOCKER_OUTPUT_DRAIN'){throw 'STORAGE_PHASE_NOT_REPORTED'}
+if((Get-SafeRuntimeDiagnosticCode 'STORAGE_PROGRESS; phase=bad;SECRET') -eq 'STORAGE_PHASE_BAD'){throw 'UNSAFE_PHASE_ACCEPTED'}
+`);
+  assert.doesNotMatch(output, /SECRET/);
+});
+
 test('runtime progress prints changed safe phases once and rejects injected phase text', () => {
   const output = run(`
 Set-RuntimePhase 'compose-readiness'
