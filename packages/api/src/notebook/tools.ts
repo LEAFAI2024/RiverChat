@@ -1,11 +1,11 @@
 import { z } from 'zod';
 import mongoose from 'mongoose';
 import { tool } from '@librechat/agents/langchain/tools';
-import { getTenantId, getUserId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { notebookInputSchema, PermissionTypes } from 'librechat-data-provider';
+import { getTenantId, getUserId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
-import { notebookModel, saveNotebookNote, serializeNotebook } from './handlers';
 import type { LeafFeatureAuthorizer } from '../leaf/features/permissions';
+import { notebookModel, saveNotebookNote, serializeNotebook } from './handlers';
 import { LeafFeatureError } from '../leaf/features/permissions';
 
 export function createNotebookTools(
@@ -15,9 +15,9 @@ export function createNotebookTools(
 ): StructuredToolInterface[] {
   if (!mongoose.isObjectIdOrHexString(user) || !conversationId || conversationId === 'new')
     return [];
-  const requireTenant = () => {
+  const notebookTenant = () => {
     const tenantId = getTenantId();
-    if (!tenantId || tenantId === SYSTEM_TENANT_ID) {
+    if (tenantId === SYSTEM_TENANT_ID) {
       throw new LeafFeatureError('NOTEBOOK_TENANT_REQUIRED', 403);
     }
     return tenantId;
@@ -28,7 +28,7 @@ export function createNotebookTools(
         try {
           if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
           await authorize(PermissionTypes.LEAF_NOTEBOOK, 'CREATE');
-          requireTenant();
+          notebookTenant();
           const authenticatedUser = getUserId();
           if (!authenticatedUser) throw new LeafFeatureError('AUTH_REQUIRED', 401);
           if (authenticatedUser.toLowerCase() !== user.toLowerCase())
@@ -65,12 +65,12 @@ export function createNotebookTools(
           if (!authenticatedUser || authenticatedUser.toLowerCase() !== user.toLowerCase()) {
             throw new LeafFeatureError('NOTEBOOK_OWNER_MISMATCH', 403);
           }
-          const tenantId = requireTenant();
+          const tenantId = notebookTenant();
           const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
           const rows = await notebookModel()
             .find({
               user,
-              tenantId,
+              tenantId: tenantId ?? { $exists: false },
               archived: false,
               kind: 'note',
               $or: [

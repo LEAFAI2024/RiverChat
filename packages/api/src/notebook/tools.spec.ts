@@ -1,8 +1,8 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
-import { createNotebookTools } from './tools';
 import type { LeafFeatureAuthorizer } from '../leaf/features/permissions';
+import { createNotebookTools } from './tools';
 const authorize: LeafFeatureAuthorizer = async () => undefined;
 let mongo: MongoMemoryServer;
 const owner = new mongoose.Types.ObjectId().toString();
@@ -76,33 +76,46 @@ it('does not claim a saved note when the database write fails', async () => {
     failure.mockRestore();
   }
 });
-it('fails closed without a tenant before notebook reads or writes', async () => {
+it('saves and searches only the authenticated owner tenantless notes', async () => {
   const model = createModels(mongoose).Notebook;
-  const read = jest.spyOn(model, 'find');
-  const write = jest.spyOn(model, 'create');
-  const before = await model.countDocuments({ user: owner });
+  const otherOwner = new mongoose.Types.ObjectId().toString();
+  await tenantStorage.run({ tenantId: 'tenant-other', userId: owner }, async () => {
+    await model.create({
+      id: 'tenant-other-note',
+      user: owner,
+      tenantId: 'tenant-other',
+      kind: 'note',
+      title: '[Test] Other tenant hidden',
+      content: 'Tenantless isolation probe',
+      archived: false,
+      source: { kind: 'manual', reference: 'test:other-tenant' },
+    });
+  });
+  await tenantStorage.run({ userId: otherOwner }, async () => {
+    await model.create({
+      id: 'other-owner-note',
+      user: otherOwner,
+      kind: 'note',
+      title: '[Test] Other owner hidden',
+      content: 'Tenantless isolation probe',
+      archived: false,
+      source: { kind: 'manual', reference: 'test:other-owner' },
+    });
+  });
   const tools = createNotebookTools(owner, 'tenantless-chat', authorize);
   const { saved, searched } = await tenantStorage.run({ userId: owner }, async () => ({
     saved: JSON.parse(
-      await tools[0].invoke({ title: '[Test] Tenantless', content: 'Must not be written.' }),
+      await tools[0].invoke({ title: '[Test] Tenantless', content: 'Tenantless isolation probe' }),
     ),
-    searched: JSON.parse(await tools[1].invoke({ query: 'report' })),
+    searched: JSON.parse(await tools[1].invoke({ query: 'Tenantless isolation probe' })),
   }));
-  expect(saved).toMatchObject({
-    success: false,
-    error: 'NOTEBOOK_TENANT_REQUIRED',
-    write_allowed: false,
-  });
-  expect(searched).toMatchObject({
-    success: false,
-    error: 'NOTEBOOK_TENANT_REQUIRED',
-    write_allowed: false,
-  });
-  expect(read).not.toHaveBeenCalled();
-  expect(write).not.toHaveBeenCalled();
-  read.mockRestore();
-  write.mockRestore();
-  expect(await model.countDocuments({ user: owner })).toBe(before);
+  expect(saved.success).toBe(true);
+  expect(saved.note.source.reference).toBe('conversation:tenantless-chat');
+  expect(searched.items.map((item: { id: string }) => item.id)).toEqual([saved.note.id]);
+  const stored = await tenantStorage.run({ userId: owner }, async () =>
+    model.findOne({ id: saved.note.id }).exec(),
+  );
+  expect(stored?.tenantId).toBeUndefined();
 });
 
 it('does not search when the authenticated owner differs from the captured chat owner', async () => {
