@@ -31,7 +31,6 @@ import {
 } from './cadence';
 import { ScheduleMCPError, getScheduleMCPFailureCode } from './mcp';
 import { resolveScheduleProjectId } from './types';
-import { scheduleFileHold } from './types';
 
 export interface SchedulesHandlersDeps {
   preflightMCP: ScheduleMCPPreflight;
