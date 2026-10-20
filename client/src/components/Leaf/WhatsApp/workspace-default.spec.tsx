@@ -74,6 +74,7 @@ jest.mock('@librechat/client', () => ({
 const personal: WhatsAppAccount = {
   id: 'personal/a',
   label: 'Preferred personal account',
+  kind: 'personal',
   revision: 7,
   settings: {
     mode: 'off',

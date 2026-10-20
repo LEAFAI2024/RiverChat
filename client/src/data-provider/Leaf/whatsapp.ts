@@ -10,13 +10,13 @@ import type {
   WhatsAppChat,
   WhatsAppPage,
 } from 'librechat-data-provider';
-import type { WhatsAppMessage } from '../../../../packages/data-provider/src/whatsapp';
+import type { InfiniteData } from '@tanstack/react-query';
 import type {
   WhatsAppChatFilter,
   WhatsAppChatSort,
 } from '../../../../packages/data-provider/src/whatsappGroup';
+import type { WhatsAppMessage } from '../../../../packages/data-provider/src/whatsapp';
 import type { LeafSessionLifetime } from './session';
-import type { InfiniteData } from '@tanstack/react-query';
 import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from './session';
 
 const rootKey = 'leaf-whatsapp';
@@ -43,8 +43,14 @@ function validAccount(account: WhatsAppAccount): boolean {
     !!account &&
     validString(account.id) &&
     validString(account.label) &&
-    Number.isSafeInteger(account.revision) &&
-    account.revision > 0 &&
+    (account.kind === 'company'
+      ? Number.isSafeInteger(account.revision) &&
+        account.revision === 0 &&
+        validString(account.phoneNumber) &&
+        typeof account.assignedToCurrentUser === 'boolean'
+      : account.kind === 'personal' &&
+        Number.isSafeInteger(account.revision) &&
+        account.revision > 0) &&
     validSettings(account.settings)
   );
 }

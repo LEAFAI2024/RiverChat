@@ -289,7 +289,13 @@ function encodeCursor(scope: string, at: string, id: string, pinned?: boolean): 
 }
 
 function accountFromRow(row: AccountRow): WhatsAppAccount {
-  return { id: row.account_id, label: row.label, settings: row.settings, revision: row.revision };
+  return {
+    id: row.account_id,
+    label: row.label,
+    kind: 'personal',
+    settings: row.settings,
+    revision: row.revision,
+  };
 }
 
 export class WhatsAppStore {

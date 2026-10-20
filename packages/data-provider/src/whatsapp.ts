@@ -12,12 +12,27 @@ export interface WhatsAppSettings {
   timeZone: string;
 }
 
-export interface WhatsAppAccount {
+interface WhatsAppAccountBase {
   id: string;
   label: string;
   settings: WhatsAppSettings;
+}
+
+export interface WhatsAppPersonalAccount extends WhatsAppAccountBase {
+  kind: 'personal';
   revision: number;
 }
+
+export interface WhatsAppCompanyAccount extends WhatsAppAccountBase {
+  kind: 'company';
+  /** Verified phone identity shown to the staff member assigned by an administrator. */
+  phoneNumber: string;
+  /** False means the account is visible through company-admin read access, not staff assignment. */
+  assignedToCurrentUser: boolean;
+  revision: 0;
+}
+
+export type WhatsAppAccount = WhatsAppPersonalAccount | WhatsAppCompanyAccount;
 
 export interface WhatsAppChat {
   id: string;

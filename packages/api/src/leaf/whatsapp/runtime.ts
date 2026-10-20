@@ -318,9 +318,17 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   const preferredAccount = async (owner: WhatsAppOwner) => connections?.preferredAccount(owner);
   const companyLines: NonNullable<WhatsAppHttpOptions['companyLines']> = {
     async listAccounts(owner: WhatsAppOwner, companyAdminRead: boolean) {
-      const visibleLines = companyAdminRead
-        ? await companyLineStore.listLines(owner.tenantId)
-        : await companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId);
+      const [visibleLines, assignedLines] = await Promise.all([
+        companyAdminRead
+          ? companyLineStore.listLines(owner.tenantId)
+          : companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId),
+        companyAdminRead
+          ? companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId)
+          : Promise.resolve(undefined),
+      ]);
+      const assignedLineIds = new Set(
+        (assignedLines ?? visibleLines).map(({ line }) => line.lineId),
+      );
       return visibleLines
         .filter(({ line }) => ['active', 'disconnected'].includes(line.lifecycle))
         .map(({ line, displayName }) => {
@@ -328,6 +336,9 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
           return {
             id: line.phoneIdentity.evidence.providerAccountReference,
             label: displayName ?? line.phoneIdentity.e164PhoneNumber,
+            kind: 'company' as const,
+            phoneNumber: line.phoneIdentity.e164PhoneNumber,
+            assignedToCurrentUser: assignedLineIds.has(line.lineId),
             settings: {
               mode: 'off' as const,
               dailySummaryEnabled: false,

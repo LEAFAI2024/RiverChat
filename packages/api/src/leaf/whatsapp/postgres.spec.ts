@@ -127,6 +127,7 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     expect(result).toEqual({
       id: account.accountId,
       label: account.label,
+      kind: 'personal',
       settings: defaultSettings,
       revision: 1,
     });

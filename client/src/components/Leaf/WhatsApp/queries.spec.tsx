@@ -20,6 +20,7 @@ const accounts: WhatsAppAccountsResponse = {
     {
       id: 'personal/a',
       label: 'Personal account',
+      kind: 'personal',
       revision: 3,
       settings: {
         mode: 'off',
@@ -97,6 +98,31 @@ test('preserves a stored auto mode without claiming auto-reply capability', asyn
   await waitFor(() => expect(result.current.isSuccess).toBe(true));
   expect(result.current.data?.accounts[0].settings.mode).toBe('auto');
   expect(result.current.data?.capabilities.autoReply).toBe(false);
+});
+
+test('accepts a verified company account and rejects an incomplete assignment', async () => {
+  const company = {
+    ...accounts.accounts[0],
+    kind: 'company' as const,
+    revision: 0 as const,
+    phoneNumber: '+12025550123',
+    assignedToCurrentUser: true,
+  };
+  const get = jest.spyOn(axios, 'get').mockResolvedValueOnce({
+    data: { ...accounts, accounts: [company] },
+  });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppAccounts('user-A'), { wrapper });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(result.current.data?.accounts[0]).toMatchObject(company);
+
+  get.mockResolvedValueOnce({
+    data: { ...accounts, accounts: [{ ...company, assignedToCurrentUser: undefined }] },
+  });
+  await act(async () => {
+    await result.current.refetch();
+  });
+  await waitFor(() => expect(result.current.isError).toBe(true));
 });
 
 test.each([

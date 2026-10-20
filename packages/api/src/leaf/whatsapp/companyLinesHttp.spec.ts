@@ -24,6 +24,9 @@ const scope: WhatsAppCompanyLineDataScope = {
 const companyAccount: WhatsAppAccount = {
   id: accountId,
   label: 'Facilities line',
+  kind: 'company',
+  phoneNumber: '+12025550123',
+  assignedToCurrentUser: true,
   settings: {
     mode: 'off',
     dailySummaryEnabled: false,
