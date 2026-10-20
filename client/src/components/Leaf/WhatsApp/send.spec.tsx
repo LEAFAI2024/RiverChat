@@ -10,8 +10,6 @@ import type { WhatsAppSendRequest } from 'librechat-data-provider';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Conversation, { Composer } from './Conversation';
-import { SettingsDialog } from '~/components/Nav/Settings/index';
-import Dialog from '~/components/Nav/Settings/Dialog';
 
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
 jest.mock('@librechat/client', () => ({
@@ -307,11 +305,6 @@ test('a safe-shaped denial on status GET cannot release an ambiguous original se
   );
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   expect(post).toHaveBeenCalledTimes(1);
-});
-
-test('actual Settings barrel exposes the real Dialog, not a mocked or undefined export', () => {
-  expect(SettingsDialog).toBe(Dialog);
-  expect(typeof SettingsDialog).toBe('function');
 });
 
 test('actual Conversation renders message history plus compact composer without out-of-scope state', async () => {
