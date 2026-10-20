@@ -1,0 +1,47 @@
+diff --git a/src/components/whatsapp/StaffProfileDialog.tsx b/src/components/whatsapp/StaffProfileDialog.tsx
+index f2c74db..967dbbf 100644
+--- a/src/components/whatsapp/StaffProfileDialog.tsx
++++ b/src/components/whatsapp/StaffProfileDialog.tsx
+@@ -63,10 +63,6 @@ export function StaffProfileDialog({ open, profile, onClose, onSaved }: StaffPro
+       setFormError(localize('com_whatsapp_staff_name_required'));
+       return;
+     }
+-    if (!platformUserId) {
+-      setFormError(localize('com_whatsapp_platform_user_required'));
+-      return;
+-    }
+     if (!trimmedReason) {
+       setFormError(localize('com_whatsapp_reason_required'));
+       return;
+@@ -79,7 +75,7 @@ export function StaffProfileDialog({ open, profile, onClose, onSaved }: StaffPro
+     mutation.mutate({
+       staffProfileId,
+       displayName: trimmedName,
+-      platformUserId,
++      platformUserId: platformUserId || null,
+       status,
+       reason: trimmedReason,
+     });
+@@ -130,11 +126,10 @@ export function StaffProfileDialog({ open, profile, onClose, onSaved }: StaffPro
+             <select
+               className={fieldClass}
+               value={platformUserId}
+-              required
+-              disabled={mutation.isPending || usersQuery.isLoading || usersQuery.isError}
++              disabled={mutation.isPending}
+               onChange={(event) => setPlatformUserId(event.currentTarget.value)}
+             >
+-              <option value="">{localize('com_whatsapp_select_platform_user')}</option>
++              <option value="">{localize('com_whatsapp_staff_unlinked')}</option>
+               {platformUserId && !linkedUserExists && (
+                 <option value={platformUserId}>
+                   {localize('com_whatsapp_current_platform_user', { userId: platformUserId })}
+@@ -231,7 +226,7 @@ export function StaffProfileDialog({ open, profile, onClose, onSaved }: StaffPro
+             <Button
+               type="primary"
+               label={mutation.isPending ? localize('com_ui_loading') : localize('com_ui_save')}
+-              disabled={mutation.isPending || usersQuery.isError || usersQuery.isLoading}
++              disabled={mutation.isPending}
+             />
+           </div>
+         </form>
