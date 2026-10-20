@@ -3307,6 +3307,12 @@ class AgentClient extends BaseClient {
     if (user.personalization?.memories === false) {
       return;
     }
+    const appConfig = this.options.req?.config;
+    const memoryConfig = appConfig?.memory;
+    if (!memoryConfig || memoryConfig.disabled === true) {
+      return;
+    }
+
     const hasAccess = await checkAccess({
       user,
       permissionType: PermissionTypes.MEMORIES,
@@ -3318,11 +3324,6 @@ class AgentClient extends BaseClient {
       logger.debug(
         `[api/server/controllers/agents/client.js #useMemory] User ${user.id} does not have USE permission for memories`,
       );
-      return;
-    }
-    const appConfig = this.options.req.config;
-    const memoryConfig = appConfig.memory;
-    if (!memoryConfig || memoryConfig.disabled === true) {
       return;
     }
 

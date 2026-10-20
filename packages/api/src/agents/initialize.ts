@@ -2285,6 +2285,24 @@ export async function initializeAgent(
     codeExecutionContext: undefined,
     repositoryInstructionSource: undefined,
   };
+  // This bounded, read-only workspace lookup is independent of the remaining agent
+  // assembly. Start it now so that instruction resolution and other setup can overlap it.
+  const repositoryInstructionPromise = repositoryInstructionSource
+    ? repositoryInstructionSource.load({
+        ...repositoryInstructionSource,
+        mode: agent.repositoryInstructions,
+        signal: params.signal,
+        timeoutMs: appConfig?.endpoints?.agents?.repositoryInstructions?.timeoutMs,
+        assertContent: (content) =>
+          assertModelBoundContent({
+            filters: appConfig?.filters,
+            agents: [{ instructions: content }],
+          }),
+      })
+    : undefined;
+  // The result is consumed later, after initialization has assembled the remaining fields.
+  repositoryInstructionPromise?.catch(() => {});
+
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
   let structuredTools = loadedStructuredTools ?? [];
@@ -2679,19 +2697,7 @@ export async function initializeAgent(
     }
   }
 
-  const repositoryInstructionBlock = repositoryInstructionSource
-    ? await repositoryInstructionSource.load({
-        ...repositoryInstructionSource,
-        mode: agent.repositoryInstructions,
-        signal: params.signal,
-        timeoutMs: appConfig?.endpoints?.agents?.repositoryInstructions?.timeoutMs,
-        assertContent: (content) =>
-          assertModelBoundContent({
-            filters: appConfig?.filters,
-            agents: [{ instructions: content }],
-          }),
-      })
-    : undefined;
+  const repositoryInstructionBlock = await repositoryInstructionPromise;
   if (repositoryInstructionBlock) {
     agent.instructions = [agent.instructions, repositoryInstructionBlock]
       .filter(Boolean)

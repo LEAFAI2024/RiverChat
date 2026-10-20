@@ -552,7 +552,7 @@ describe('model-level callbacks', () => {
 // Suite 1: reserveRatio
 // ---------------------------------------------------------------------------
 describe('reserveRatio', () => {
-  it('leaves configured reserve headroom to the SDK exactly once', async () => {
+  it('lets the SDK reserve headroom once, without shrinking the window in the host', async () => {
     const agents = await callAndCapture({
       agents: [makeAgent({ baseContextTokens: 200_000, maxContextTokens: 200_000 })],
       summarizationConfig: { reserveRatio: 0.03, provider: 'anthropic', model: 'claude' },
@@ -600,7 +600,7 @@ describe('reserveRatio', () => {
     expect(agents[0].maxContextTokens).toBe(100_000);
   });
 
-  it('never manufactures model capacity while applying the window cap', async () => {
+  it('never expands a small model window to manufacture summarization capacity', async () => {
     const agents = await callAndCapture({
       agents: [makeAgent({ baseContextTokens: 500, maxContextTokens: 2000 })],
       summarizationConfig: { reserveRatio: 0.99, provider: 'anthropic', model: 'claude' },

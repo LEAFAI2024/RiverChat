@@ -43,6 +43,14 @@ const endpointsConfig: TEndpointsConfig = {
   Gemini: { type: EModelEndpoint.custom, userProvide: false, order: 9999 },
 };
 
+describe('LEAF tool discovery', () => {
+  it('preserves eager loading by default and accepts an explicit opt-in', () => {
+    expect(agentsEndpointSchema.parse({}).leafToolDiscovery).toBe(false);
+    expect(agentsEndpointSchema.parse({ leafToolDiscovery: true }).leafToolDiscovery).toBe(true);
+    expect(agentsEndpointSchema.safeParse({ leafToolDiscovery: 'true' }).success).toBe(false);
+  });
+});
+
 describe('host-side file edit limits', () => {
   it('keeps configuration optional and resolves safe defaults when configured', () => {
     expect(agentsEndpointSchema.parse({}).hostFileEdits).toBeUndefined();

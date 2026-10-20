@@ -2583,6 +2583,8 @@ export async function createRun({
       tools = eventOnlyRunFileTools(tools, toolDefinitions);
     }
 
+    // Apply `reserveRatio` to the pre-ratio base context budget, falling back
+    // to the pre-computed `maxContextTokens` from initializeAgent.
     const effectiveMaxContextTokens = computeEffectiveMaxContextTokens(
       summarization.reserveRatio,
       agent.baseContextTokens,

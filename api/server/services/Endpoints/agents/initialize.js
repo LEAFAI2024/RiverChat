@@ -634,6 +634,20 @@ const initializeClientWithProvider = async ({
       getProjectFiles: db.getProjectFiles,
     },
   );
+  // The decision read depends on the already-started conversation lookup, not on
+  // the other initialization results. Start it now so its optional DB round trip
+  // overlaps the memory, skill, role, and agent-config work below.
+  const admittedCodeEnvironmentDecisionPromise = requestConversationPromise.then(
+    (requestConversation) =>
+      resolveAdmittedCodeEnvironmentDecision({
+        appConfig,
+        conversation: requestConversation,
+        conversationId,
+        requestedMode: runtimeRequestBody?.codeEnvironmentMode,
+        requestedSelections: runtimeRequestBody?.codeWorkspaces,
+        readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
+      }),
+  );
 
   const [
     memoryAvailable,
@@ -645,6 +659,7 @@ const initializeClientWithProvider = async ({
     requestConversation,
     chatProjectContext,
     toolRoleGrants,
+    { decision: codeEnvironmentDecision, conversation: admittedConversation },
   ] = await Promise.all([
     memoryAvailablePromise,
     accessibleSkillIdsPromise,
@@ -655,20 +670,12 @@ const initializeClientWithProvider = async ({
     requestConversationPromise,
     chatProjectContextPromise,
     toolRoleGrantsPromise,
+    admittedCodeEnvironmentDecisionPromise,
   ]);
   /** Preserve the owner-scoped fallback for loaders that share this request. */
   req.resolvedConversation = requestConversation;
   req.chatProjectContext = chatProjectContext;
   req.chatProjectContextEnabled = true;
-  const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
-    await resolveAdmittedCodeEnvironmentDecision({
-      appConfig,
-      conversation: requestConversation,
-      conversationId,
-      requestedMode: runtimeRequestBody?.codeEnvironmentMode,
-      requestedSelections: runtimeRequestBody?.codeWorkspaces,
-      readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
-    });
   req.resolvedConversation = admittedConversation;
   /** Trusted, normalized pair used by every persistence path, including init failures. */
   req._codeEnvironmentDecision = codeEnvironmentDecision;

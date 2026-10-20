@@ -9100,6 +9100,28 @@ describe('AgentClient - titleConvo', () => {
       });
     });
 
+    it.each([undefined, { disabled: true }])(
+      'skips the memory permission lookup when memory is not configured or disabled (%p)',
+      async (memoryConfig) => {
+        mockReq.config.memory = memoryConfig;
+        client = new AgentClient(mockOptions);
+
+        await expect(client.useMemory()).resolves.toBeUndefined();
+
+        expect(mockCheckAccess).not.toHaveBeenCalled();
+        expect(mockGetFormattedMemories).not.toHaveBeenCalled();
+      },
+    );
+
+    it('skips the memory permission lookup when request config is missing', async () => {
+      client = new AgentClient({ ...mockOptions, req: { ...mockReq, config: undefined } });
+
+      await expect(client.useMemory()).resolves.toBeUndefined();
+
+      expect(mockCheckAccess).not.toHaveBeenCalled();
+      expect(mockGetFormattedMemories).not.toHaveBeenCalled();
+    });
+
     it('should use current agent when memory config agent.id matches current agent id', async () => {
       mockCheckAccess.mockResolvedValue(true);
       mockInitializeAgent.mockResolvedValue({

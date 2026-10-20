@@ -3008,7 +3008,7 @@ describe('initializeAgent — maxContextTokens', () => {
       db,
     );
 
-    // An explicit deployment limit remains authoritative.
+    // An explicit deployment/user limit remains authoritative over the model-derived default.
     expect(result.maxContextTokens).toBe(userValue);
   });
 
@@ -6286,6 +6286,45 @@ describe('initializeAgent — linked instructions', () => {
     await flush();
 
     expect(resolveLinkedInstructions.recordUse).not.toHaveBeenCalled();
+  });
+
+  it('starts repository instruction loading while linked instructions are still resolving', async () => {
+    const resolveLinkedInstructions = makeResolveLinkedInstructions();
+    let finishLinkedInstructions!: (result: {
+      status: 'resolved';
+      prompt: string;
+      facts: { source: 'native'; groupId: string; promptId: string };
+    }) => void;
+    resolveLinkedInstructions.mockReturnValue(
+      new Promise((resolve) => {
+        finishLinkedInstructions = resolve;
+      }),
+    );
+    const repositoryInstructionLoad = jest.fn().mockResolvedValue(undefined);
+    const initialization = run({
+      agentOverrides: { instructionsPrompt: link },
+      params: { resolveLinkedInstructions },
+      loadToolsOverride: (loadTools) =>
+        loadTools.mockResolvedValue({
+          tools: [],
+          toolContextMap: {},
+          dynamicToolContextMap: {},
+          toolDefinitions: [],
+          hasDeferredTools: false,
+          repositoryInstructionSource: { load: repositoryInstructionLoad },
+        }),
+    });
+
+    await flush();
+    expect(repositoryInstructionLoad).toHaveBeenCalledTimes(1);
+
+    finishLinkedInstructions({
+      status: 'resolved',
+      prompt: 'Fixed instructions.',
+      facts: { source: 'native', groupId: 'group-1', promptId: 'prompt-1' },
+    });
+    const result = await initialization;
+    expect(result.instructions).toBe('Fixed instructions.');
   });
 
   it('does not throw when the resolver is a plain function with no recordUse (a successful init still returns normally)', async () => {

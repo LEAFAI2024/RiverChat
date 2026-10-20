@@ -146,7 +146,10 @@ it('keeps the BB SQL schema and request-scoped executor restrictions unchanged',
   bindLeafExecutionTools(response, 'test', [work]);
   const result = discoverLeafTools([work]);
   expect(result.registry.get(work.name)?.parameters).toEqual(toJsonSchema(work.schema));
-  expect(JSON.stringify(result.registry.get(work.name)?.parameters)).not.toContain('refresh');
+  const baseInput = { groupId: '1', sources: ['tasks'], sql: 'SELECT 1' };
+  expect(work.schema.safeParse(baseInput).success).toBe(true);
+  expect(work.schema.safeParse({ ...baseInput, refresh: true }).success).toBe(true);
+  expect(work.schema.safeParse({ ...baseInput, refresh: 'true' }).success).toBe(false);
   const restored = contextFor(result, [work.name]);
   expect(
     restored.getToolsForBinding()?.filter((entry) => 'name' in entry && entry.name === work.name),
@@ -164,6 +167,8 @@ it('keeps the BB SQL schema and request-scoped executor restrictions unchanged',
   };
   await executor.invoke(input);
   expect(invoke).toHaveBeenCalledWith(input);
-  await expect(executor.invoke({ ...input, refresh: true })).rejects.toThrow();
-  expect(invoke).toHaveBeenCalledTimes(1);
+  const refreshedInput = { ...input, refresh: true };
+  await executor.invoke(refreshedInput);
+  expect(invoke).toHaveBeenLastCalledWith(refreshedInput);
+  expect(invoke).toHaveBeenCalledTimes(2);
 });

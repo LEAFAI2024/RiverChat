@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
-import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { logger } from '@librechat/data-schemas';
+import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import type { Span, Tracer } from '@opentelemetry/api';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';

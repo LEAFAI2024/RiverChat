@@ -65,6 +65,7 @@ const initializeStartupData = require('./services/initializeStartupData');
 const { capabilityContextMiddleware } = require('./middleware/roles/capabilities');
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
+const { startNotebookDailyLogScheduler } = require('./services/notebookDaily');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const { initializeAgentTriggerService } = require('./services/Agents/triggers');
@@ -451,6 +452,14 @@ if (cluster.isMaster) {
   // Tear down stream resources before shared caches and telemetry exporters shut down.
   registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
   const expiredFileSweep = createClusteredFileSweep(cacheConfig.USE_REDIS, startExpiredFileSweep);
+  let workerAppConfig;
+  let backgroundWorkerAssigned = false;
+  let notebookDailySchedulerStarted = false;
+  const startNotebookDailyForAssignedWorker = () => {
+    if (!backgroundWorkerAssigned || !workerAppConfig || notebookDailySchedulerStarted) return;
+    notebookDailySchedulerStarted = true;
+    startNotebookDailyLogScheduler(workerAppConfig);
+  };
   const SCHEDULE_ENGINE_OPTIONAL_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'DELETE']);
 
   const rejectScheduleWritesUntilReady = (req, res, next) => {
@@ -482,6 +491,8 @@ if (cluster.isMaster) {
     if (msg.type === 'file-retention-sweep-worker') {
       logger.info(wrapLogMessage(`Worker ${process.pid} is assigned file-retention sweep`));
       expiredFileSweep.assign();
+      backgroundWorkerAssigned = true;
+      startNotebookDailyForAssignedWorker();
     }
   });
   const startServer = async () => {
@@ -538,6 +549,8 @@ if (cluster.isMaster) {
 
     /** Initialize app configuration */
     const appConfig = await getAppConfig();
+    workerAppConfig = appConfig;
+    startNotebookDailyForAssignedWorker();
     initializeFileStorage(appConfig);
     initializeGitHubSkillSync(appConfig);
     startSkillDeletionSweep(appConfig.skillDeletion);
