@@ -138,8 +138,8 @@ const useNavigateToConvo = (index = 0) => {
   };
 
   const fetchConversationRecord = (conversationId: string) =>
-    queryClient.fetchQuery([QueryKeys.conversation, conversationId], () =>
-      dataService.getConversationById(conversationId),
+    queryClient.fetchQuery([QueryKeys.conversation, conversationId], ({ signal }) =>
+      dataService.getConversationById(conversationId, signal),
     );
 
   /**

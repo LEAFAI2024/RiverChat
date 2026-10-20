@@ -6,6 +6,7 @@ import type { ExtendedFile } from '~/common';
 import type { FilesDraft } from '~/utils';
 
 const mockNewConversation = jest.fn();
+const mockSupersedeNavigation = jest.fn();
 const mockClearMessagesCache = jest.fn();
 const mockInvalidateQueries = jest.fn();
 const mockClearAllDrafts = jest.fn();
@@ -28,6 +29,7 @@ const mockState = {
   saveDrafts: false,
   isSubmitting: false,
   tabId: 'this-tab',
+  draftReadError: null as Error | null,
   filesDraft: { fileIds: [], pendingPastes: {} } as FilesDraft,
   pendingFilesDraft: { fileIds: [], pendingPastes: {} } as FilesDraft,
   /** Pane 0's live composer files, held in the real Jotai atom the hook reads. */
@@ -85,6 +87,10 @@ jest.mock('~/hooks/useNewConvo', () => ({
   default: () => ({ newConversation: mockNewConversation }),
 }));
 
+jest.mock('../useNavigateToConvo', () => ({
+  supersedeNavigation: () => mockSupersedeNavigation(),
+}));
+
 jest.mock('~/utils', () => ({
   clearMessagesCache: (...args: unknown[]) => mockClearMessagesCache(...args),
   clearAllDrafts: (...args: unknown[]) => mockClearAllDrafts(...args),
@@ -97,10 +103,12 @@ jest.mock('~/utils', () => ({
     }
     return index === 0 ? 'new' : `new:${index}`;
   },
-  getFilesDraft: (id: string) =>
-    id === 'pending' || (typeof id === 'string' && id.startsWith('pending:'))
+  getFilesDraft: (id: string) => {
+    if (mockState.draftReadError) throw mockState.draftReadError;
+    return id === 'pending' || (typeof id === 'string' && id.startsWith('pending:'))
       ? mockState.pendingFilesDraft
-      : mockState.filesDraft,
+      : mockState.filesDraft;
+  },
   isFilesDraftOwnedByThisTab: (draft: { tabId?: string }) =>
     draft.tabId == null || draft.tabId === mockState.tabId,
   loadPendingDiscardIds: () => [...mockState.persistedPendingDiscardIds],
@@ -241,6 +249,7 @@ describe('useNewChat', () => {
     mockState.saveDrafts = false;
     mockState.isSubmitting = false;
     mockState.tabId = 'this-tab';
+    mockState.draftReadError = null;
     mockState.filesDraft = { fileIds: [], pendingPastes: {} };
     mockState.pendingFilesDraft = { fileIds: [], pendingPastes: {} };
     mockState.files = new Map();
@@ -257,6 +266,45 @@ describe('useNewChat', () => {
     mockState.retainedPassInFlight = false;
     mockScheduleRetainedRetry.mockClear();
   });
+
+  it('enters conflict recovery without cleanup and supersedes an older navigation first', () => {
+    mockState.draftReadError = new Error('LEAF_COMPOSER_REVISION_CONFLICT');
+    const onNewChat = jest.fn();
+    const { result } = renderHook(() => useNewChat({ onNewChat }));
+
+    act(() => result.current.startNewChat());
+
+    expect(mockSupersedeNavigation).toHaveBeenCalledTimes(1);
+    expect(mockNewConversation).toHaveBeenCalledWith({ keepComposerState: true });
+    expect(mockSupersedeNavigation.mock.invocationCallOrder[0]).toBeLessThan(
+      mockNewConversation.mock.invocationCallOrder[0],
+    );
+    expect(onNewChat).toHaveBeenCalledTimes(1);
+    expect(mockClearAllDrafts).not.toHaveBeenCalled();
+    expect(mockClearFilesDraft).not.toHaveBeenCalled();
+    expect(mockDeleteFiles).not.toHaveBeenCalled();
+    expect(mockClearMessagesCache).not.toHaveBeenCalled();
+  });
+
+  it.each(['LEAF_COMPOSER_SCOPE_MISSING', 'LEAF_COMPOSER_SESSION_EXPIRED', 'UNEXPECTED_FAILURE'])(
+    'does not navigate or clean up after %s',
+    (code) => {
+      const error = new Error(code);
+      mockState.draftReadError = error;
+      const onNewChat = jest.fn();
+      const { result } = renderHook(() => useNewChat({ onNewChat }));
+
+      expect(() => act(() => result.current.startNewChat())).toThrow(error);
+
+      expect(mockSupersedeNavigation).not.toHaveBeenCalled();
+      expect(mockNewConversation).not.toHaveBeenCalled();
+      expect(onNewChat).not.toHaveBeenCalled();
+      expect(mockClearAllDrafts).not.toHaveBeenCalled();
+      expect(mockClearFilesDraft).not.toHaveBeenCalled();
+      expect(mockDeleteFiles).not.toHaveBeenCalled();
+      expect(mockClearMessagesCache).not.toHaveBeenCalled();
+    },
+  );
 
   it('clears the outgoing conversation before resetting', () => {
     const { result } = renderHook(() => useNewChat());

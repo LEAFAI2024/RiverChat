@@ -340,9 +340,20 @@ export function LeafComposerScopeRecovery({
     room: { type: room.type, groupIds: room.groupIds },
     slot: slot.data,
   });
+  const recoveryScopes = new Set([JSON.stringify(scope)]);
+  if (pane?.kind === 'new' && existing === Constants.NEW_CONVO) {
+    recoveryScopes.add(
+      JSON.stringify(
+        canonicalComposerTarget({
+          room: scope.room,
+          slot: { kind: 'pending', index: pane.index },
+        }),
+      ),
+    );
+  }
   const selected = conflicts.filter((conflict) =>
-    conflict.targets.some(
-      (target) => JSON.stringify(canonicalComposerTarget(target)) === JSON.stringify(scope),
+    conflict.targets.some((target) =>
+      recoveryScopes.has(JSON.stringify(canonicalComposerTarget(target))),
     ),
   );
   if (!selected.length) return null;

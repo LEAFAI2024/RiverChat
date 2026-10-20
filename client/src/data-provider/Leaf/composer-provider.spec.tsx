@@ -19,7 +19,7 @@ import {
 import { composerTransport, nativeComposer, captureNativeComposerLease } from './native-composer';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { useLeafConversationRoom } from './hooks';
-import { getDraft } from '~/utils/drafts';
+import { getComposerDraftId, getDraft } from '~/utils/drafts';
 import { leafCache } from './cache';
 
 jest.mock('@librechat/client', () => ({
@@ -73,9 +73,22 @@ const view = (): CachedLeafContext => ({
   ],
 });
 
-function Composer({ conversationId = 'new' }: { conversationId?: string }) {
+function Composer({
+  conversationId = 'new',
+  index = 0,
+  isSubmitting = false,
+  draftId,
+}: {
+  conversationId?: string;
+  index?: number;
+  isSubmitting?: boolean;
+  draftId?: string;
+}) {
   const ready = useLeafComposerReady();
-  const lease = useNativeComposerScope(conversationId, conversationId);
+  const lease = useNativeComposerScope(
+    draftId ?? getComposerDraftId(index, conversationId, isSubmitting),
+    conversationId,
+  );
   return (
     <textarea
       aria-label={conversationId === 'new' ? 'Composer' : conversationId}
@@ -116,6 +129,233 @@ describe('composer hydration failure visibility at the provider boundary', () =>
       </QueryClientProvider>,
     );
   }
+
+  async function retainScopeConflicts(records: LeafComposerRecord[]) {
+    const envelope = {
+      version: 1,
+      records,
+      operations: records.map((record) => ({
+        kind: 'save' as const,
+        input: {
+          room: record.room,
+          slot: record.slot,
+          state: record.state,
+          expectedRevision: 0,
+          operationId: crypto.randomUUID(),
+        },
+      })),
+    };
+    await leafCache.write('composer-test', 'composer-v1', envelope);
+    const cloud = records.map((record) => ({
+      ...record,
+      revision: 2,
+      state: { ...record.state, text: `Cloud ${record.state.text}` },
+    }));
+    const list = jest.spyOn(composerTransport, 'list').mockResolvedValue(cloud);
+    const conflict = new AxiosError('Conflict', undefined, undefined, undefined, {
+      status: 409,
+      statusText: 'Conflict',
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+      data: { error_code: 'COMPOSER_REVISION_CONFLICT' },
+    });
+    const save = jest.spyOn(composerTransport, 'save').mockRejectedValue(conflict);
+    const move = jest.spyOn(composerTransport, 'move');
+    return { envelope, cloud, list, save, move };
+  }
+
+  function scopeRecord(slot: LeafComposerRecord['slot'], groupId = '1'): LeafComposerRecord {
+    return {
+      room: { type: 'single', groupIds: [groupId] },
+      slot,
+      revision: 1,
+      state: {
+        text: `Retained ${groupId} ${JSON.stringify(slot)}`,
+        files: { fileIds: [], pendingPastes: {} },
+      },
+    };
+  }
+
+  test.each(
+    [
+      { name: 'idle-only', kinds: ['new'] as const },
+      { name: 'pending-only', kinds: ['pending'] as const },
+      { name: 'both', kinds: ['new', 'pending'] as const },
+    ].flatMap((scenario) =>
+      (
+        [
+          { choice: 'cloud', index: 0 },
+          { choice: 'local', index: 1 },
+        ] as const
+      ).map((selection) => ({ ...scenario, ...selection })),
+    ),
+  )(
+    '$name idle recovery requires explicit $choice choices for room 1 pane $index only',
+    async ({ kinds, choice, index }) => {
+      const context = view();
+      context.groups.push({ ...context.groups[0], groupId: '2' });
+      const selected = kinds.map((kind) => scopeRecord({ kind, index }));
+      const foreign = [
+        scopeRecord({ kind: 'new', index }, '2'),
+        scopeRecord({ kind: 'pending', index }, '2'),
+        scopeRecord({ kind: 'new', index: 1 - index }),
+        scopeRecord({ kind: 'pending', index: 1 - index }),
+      ];
+      const { envelope, cloud, list, save, move } = await retainScopeConflicts([
+        ...selected,
+        ...foreign,
+      ]);
+      const fixture = render(
+        <QueryClientProvider client={client}>
+          <LeafComposerProvider context={context}>
+            <LeafComposerScopeRecovery conversationId="new" index={index} isSubmitting={false} />
+            <Composer index={index} />
+          </LeafComposerProvider>
+        </QueryClientProvider>,
+      );
+      try {
+        await waitFor(() =>
+          expect(
+            screen.getAllByRole('button', { name: 'com_ui_agent_version_restore' }),
+          ).toHaveLength(selected.length),
+        );
+        expect(screen.getAllByRole('button', { name: 'com_nav_save_drafts' })).toHaveLength(
+          selected.length,
+        );
+        expect(nativeComposer.getConflicts()).toHaveLength(envelope.operations.length);
+        expect(list).toHaveBeenCalledTimes(1);
+        expect(save).toHaveBeenCalledTimes(envelope.operations.length);
+        expect(move).not.toHaveBeenCalled();
+        expect(await leafCache.read('composer-test', 'composer-v1')).toEqual({
+          ...envelope,
+          revisionConflicts: envelope.operations.map((operation) => operation.input.operationId),
+        });
+        for (const record of envelope.records) {
+          expect(() => nativeComposer.capture(record)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+        }
+        if (kinds.some((kind) => kind === 'new')) {
+          expect(screen.getByLabelText('Composer')).toBeDisabled();
+        } else {
+          await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
+        }
+
+        const buttonName =
+          choice === 'cloud' ? 'com_ui_agent_version_restore' : 'com_nav_save_drafts';
+        for (let at = 0; at < selected.length; at++) {
+          const operationId = envelope.operations[at].input.operationId;
+          const button = screen.getAllByRole('button', { name: buttonName })[0];
+          await waitFor(() => expect(button).toBeEnabled());
+          fireEvent.click(button);
+          await waitFor(() =>
+            expect(nativeComposer.getConflicts().some((entry) => entry.id === operationId)).toBe(
+              false,
+            ),
+          );
+          const lease = nativeComposer.capture(selected[at]);
+          expect(nativeComposer.isCurrent(lease)).toBe(true);
+          expect(nativeComposer.read(lease)).toEqual(
+            choice === 'cloud' ? cloud[at].state : selected[at].state,
+          );
+          for (const record of foreign) {
+            expect(() => nativeComposer.capture(record)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+          }
+        }
+        await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
+        await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
+        expect(nativeComposer.getConflicts().map((entry) => entry.id)).toEqual(
+          envelope.operations
+            .slice(selected.length)
+            .map((operation) => operation.input.operationId),
+        );
+        const retained = await leafCache.read<
+          typeof envelope & { recoveries: { id: string; choice: string }[] }
+        >('composer-test', 'composer-v1');
+        expect(retained?.operations).toEqual(envelope.operations);
+        expect(
+          retained?.recoveries.map(({ id, choice: retainedChoice }) => ({
+            id,
+            choice: retainedChoice,
+          })),
+        ).toEqual(
+          envelope.operations.slice(0, selected.length).map((operation) => ({
+            id: operation.input.operationId,
+            choice,
+          })),
+        );
+        expect(save).toHaveBeenCalledTimes(envelope.operations.length);
+        expect(move).not.toHaveBeenCalled();
+      } finally {
+        fixture.unmount();
+      }
+    },
+  );
+
+  test.each(['conversation', 'conversation-new-pane', 'answer-mode', 'submitting'] as const)(
+    '%s recovery does not expose or unlock sibling idle/pending conflicts',
+    async (mode) => {
+      const conversationId = mode === 'submitting' ? 'new' : crypto.randomUUID();
+      const actionId = crypto.randomUUID();
+      const isSubmitting = mode === 'submitting';
+      let draftId: string | undefined;
+      let slot: LeafComposerRecord['slot'] = { kind: 'conversation', id: conversationId };
+      if (mode === 'answer-mode') {
+        draftId = `ask-answer:${actionId}`;
+        slot = { kind: 'ask-answer', conversationId, actionId };
+      } else if (mode === 'conversation-new-pane') {
+        draftId = 'new';
+        slot = { kind: 'new', index: 0 };
+      } else if (isSubmitting) {
+        slot = { kind: 'pending', index: 0 };
+      }
+      const selected = scopeRecord(slot);
+      const siblings = [
+        ...(slot.kind === 'new' ? [] : [scopeRecord({ kind: 'new', index: 0 })]),
+        ...(slot.kind === 'pending' ? [] : [scopeRecord({ kind: 'pending', index: 0 })]),
+      ];
+      const context = view();
+      jest.spyOn(dataService, 'getLeafConversationRoom').mockResolvedValue(context.room);
+      const { envelope, save, move } = await retainScopeConflicts([selected, ...siblings]);
+      const fixture = render(
+        <QueryClientProvider client={client}>
+          <LeafComposerProvider context={context}>
+            <LeafComposerScopeRecovery
+              conversationId={conversationId}
+              index={0}
+              isSubmitting={isSubmitting}
+              draftId={draftId}
+            />
+            <Composer
+              conversationId={conversationId}
+              isSubmitting={isSubmitting}
+              draftId={draftId}
+            />
+          </LeafComposerProvider>
+        </QueryClientProvider>,
+      );
+      try {
+        await waitFor(() =>
+          expect(
+            screen.getByRole('button', { name: 'com_ui_agent_version_restore' }),
+          ).toBeEnabled(),
+        );
+        expect(screen.getAllByRole('button')).toHaveLength(2);
+        expect(() => nativeComposer.capture(selected)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+        fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_version_restore' }));
+        await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
+        expect(nativeComposer.isCurrent(nativeComposer.capture(selected))).toBe(true);
+        for (const record of siblings) {
+          expect(() => nativeComposer.capture(record)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+        }
+        expect(nativeComposer.getConflicts().map((entry) => entry.id)).toEqual(
+          envelope.operations.slice(1).map((operation) => operation.input.operationId),
+        );
+        expect(save).toHaveBeenCalledTimes(envelope.operations.length);
+        expect(move).not.toHaveBeenCalled();
+      } finally {
+        fixture.unmount();
+      }
+    },
+  );
 
   test('synchronous draft readers mount only after hydration without changing retained encrypted drafts', async () => {
     const record: LeafComposerRecord = {

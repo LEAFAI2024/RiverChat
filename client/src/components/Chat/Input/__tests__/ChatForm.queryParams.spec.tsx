@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { RecoilRoot } from 'recoil';
+import { RecoilRoot, useRecoilValue } from 'recoil';
 import { webcrypto } from 'node:crypto';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
@@ -36,6 +36,8 @@ import { ChatContext, ChatFormProvider } from '~/Providers';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { leafCache } from '~/data-provider/Leaf/cache';
 import { startupConfigKey } from '~/data-provider';
+import useNewChat from '~/hooks/Conversations/useNewChat';
+import useLocalize from '~/hooks/useLocalize';
 import ChatForm from '../ChatForm';
 import store from '~/store';
 import '~/Providers/SteerHostContext';
@@ -60,6 +62,26 @@ const transport: Transport = {
     conversationId: params.conversationId,
   })),
 };
+
+function NewChatAction() {
+  const { handleNewChatClick } = useNewChat();
+  const localize = useLocalize();
+  return (
+    <a href="/c/new" onClick={handleNewChatClick}>
+      {localize('com_ui_new_chat')}
+    </a>
+  );
+}
+
+function NavigableComposer() {
+  const conversation = useRecoilValue(store.conversationByIndex(0));
+  return (
+    <>
+      <NewChatAction />
+      <Harness conversation={conversation ?? initialConversation} />
+    </>
+  );
+}
 
 function Harness({
   conversation,
@@ -142,6 +164,7 @@ function mountComposer(
     userProvideKey = false,
     userKeyMissing = false,
     leafContext,
+    withNewChatAction = false,
   }: {
     pathname?: string;
     query?: string;
@@ -151,6 +174,7 @@ function mountComposer(
     userProvideKey?: boolean;
     userKeyMissing?: boolean;
     leafContext?: CachedLeafContext;
+    withNewChatAction?: boolean;
   } = {},
 ) {
   const queryClient = new QueryClient({
@@ -160,6 +184,7 @@ function mountComposer(
     },
   });
   queryClient.setQueryData([QueryKeys.files], []);
+  queryClient.setQueryData([QueryKeys.models], { [EModelEndpoint.openAI]: ['gpt-4o'] });
   queryClient.setQueryData(startupConfigKey(true), { modelSpecs: { list: [] } });
   queryClient.setQueryData(startupConfigKey(false), { modelSpecs: { list: [] } });
   queryClient.setQueryData([QueryKeys.fileConfig], {});
@@ -209,6 +234,9 @@ function mountComposer(
       <JotaiProvider store={jotaiStore}>
         <RecoilRoot
           initializeState={({ set }) => {
+            if (withNewChatAction) {
+              set(store.conversationByIndex(0), conversation);
+            }
             if (liveRun) {
               jotaiStore.set(isSubmittingFamily(0), true);
             }
@@ -241,11 +269,15 @@ function mountComposer(
     </QueryClientProvider>
   );
   const view = render(
-    <Harness
-      conversation={conversation}
-      routePending={routePending}
-      speechSettingsInitialized={speechSettingsInitialized}
-    />,
+    withNewChatAction ? (
+      <NavigableComposer />
+    ) : (
+      <Harness
+        conversation={conversation}
+        routePending={routePending}
+        speechSettingsInitialized={speechSettingsInitialized}
+      />
+    ),
     {
       wrapper,
     },
@@ -283,6 +315,200 @@ describe('ChatForm native draft provenance', () => {
     configureNativeComposer('native');
     jest.restoreAllMocks();
   });
+
+  it.each([
+    ['cloud', false, 'new'],
+    ['local', false, 'new'],
+    ['cloud', true, 'new'],
+    ['local', true, 'new'],
+    ['cloud', true, 'pending'],
+    ['local', true, 'pending'],
+  ] as const)(
+    'exposes real new-chat conflict recovery until the user chooses %s (navigate=%s, slot=%s)',
+    async (choice, withNewChatAction, slotKind) => {
+      const conflictedDraftId =
+        slotKind === 'new' ? getNewConversationDraftId(0) : getPendingDraftId(0);
+      const room: LeafRoom = {
+        type: 'single',
+        groupIds: ['1'],
+        state: 'READY',
+        updatedAt: new Date().toISOString(),
+      };
+      const context: CachedLeafContext = {
+        accountId: 'chat-form-scope',
+        room,
+        cacheMaxAgeMs: 72 * 3600000,
+        servedAt: new Date().toISOString(),
+        sessionExpiresAt: new Date(Date.now() + 86400000).toISOString(),
+        groups: [
+          {
+            groupId: '1',
+            name: 'Synthetic group',
+            roles: [],
+            state: 'FRESH',
+            lastError: null,
+            snapshot: {
+              version: 'test',
+              payload: '{}',
+              payloadHash: 'test',
+              capturedAt: new Date().toISOString(),
+            },
+          },
+        ],
+      };
+      const record = {
+        room: { type: 'single' as const, groupIds: ['1'] },
+        slot: { kind: slotKind, index: 0 },
+        revision: 1,
+        state: {
+          text: 'Synthetic local draft',
+          files: { fileIds: [], pendingPastes: {} },
+        },
+      };
+      const envelope = {
+        version: 1,
+        records: [record],
+        operations: [
+          {
+            kind: 'save',
+            input: {
+              room: record.room,
+              slot: record.slot,
+              state: record.state,
+              expectedRevision: 0,
+              operationId: crypto.randomUUID(),
+            },
+          },
+        ],
+      };
+      await leafCache.write(context.accountId, 'composer-v1', envelope);
+      const list = jest.spyOn(composerTransport, 'list').mockResolvedValue([
+        {
+          ...record,
+          revision: 2,
+          state: { ...record.state, text: 'Synthetic cloud draft' },
+        },
+      ]);
+      const conflict = new AxiosError('Synthetic conflict', undefined, undefined, undefined, {
+        status: 409,
+        statusText: 'Conflict',
+        headers: {},
+        config: { headers: new AxiosHeaders() },
+        data: { error_code: 'COMPOSER_REVISION_CONFLICT' },
+      });
+      const save = jest
+        .spyOn(composerTransport, 'save')
+        .mockRejectedValueOnce(conflict)
+        .mockImplementation(async (input) => ({
+          operationId: input.operationId,
+          records: [
+            {
+              room: input.room,
+              slot: input.slot,
+              state: input.state,
+              revision: input.expectedRevision + 1,
+            },
+          ],
+        }));
+      const recovery = jest.spyOn(nativeComposer, 'recoverConflict');
+      const readConflict = async () => {
+        const cached = await leafCache.read<typeof envelope & { revisionConflicts: string[] }>(
+          context.accountId,
+          'composer-v1',
+        );
+        if (!cached) throw new Error('EXPECTED_RETAINED_CONFLICT');
+        // Leaving the saved conversation may autosave its own draft. It must
+        // not change the conflicted new-chat target or its queued operation.
+        return {
+          ...cached,
+          records: cached.records.filter((entry) => entry.slot.kind === slotKind),
+          operations: cached.operations.filter((entry) => entry.input.slot.kind === slotKind),
+        };
+      };
+      const conflictedSaves = () =>
+        save.mock.calls.filter(([input]) => input.slot.kind === slotKind);
+      const savedConversation = {
+        ...initialConversation,
+        conversationId: 'f2938f9d-9927-4f8d-bfd7-b97cc68b4b4d',
+      };
+      jest.spyOn(dataService, 'getLeafConversationRoom').mockResolvedValue(room);
+      const view = mountComposer(withNewChatAction ? savedConversation : initialConversation, {
+        query: '',
+        leafContext: context,
+        withNewChatAction,
+      });
+      try {
+        await waitFor(() => expect(nativeComposer.getStatus()).toBe('conflict'));
+        if (withNewChatAction) {
+          await waitFor(() => expect(screen.getByTestId('text-input')).toBeEnabled());
+          const beforeNavigation = await readConflict();
+          fireEvent.click(screen.getByRole('link', { name: 'New chat' }));
+          await waitFor(() => expect(view.getLocation().pathname).toBe('/c/new'));
+          expect(await readConflict()).toEqual(beforeNavigation);
+        }
+        if (slotKind === 'new') expect(screen.getByTestId('text-input')).toBeDisabled();
+        expect(() => captureNativeComposerLease(conflictedDraftId)).toThrow(
+          'LEAF_COMPOSER_REVISION_CONFLICT',
+        );
+        expect(ask).not.toHaveBeenCalled();
+        expect(recovery).not.toHaveBeenCalled();
+        expect(conflictedSaves()).toHaveLength(1);
+        expect(await readConflict()).toEqual({
+          ...envelope,
+          revisionConflicts: [envelope.operations[0].input.operationId],
+        });
+        const button = await screen.findByRole('button', {
+          name: choice === 'cloud' ? 'Restore' : 'Save drafts locally',
+        });
+        expect(button).toBeEnabled();
+        expect(screen.getByTestId('text-input')).not.toHaveAttribute(
+          'placeholder',
+          'Set your Key in the Header menu to chat.',
+        );
+        if (choice === 'local') {
+          list.mockRejectedValueOnce(new Error('SYNTHETIC_RECOVERY_OFFLINE'));
+          fireEvent.click(button);
+          await waitFor(() =>
+            expect(screen.getByRole('alert')).toHaveTextContent(
+              'Your drafts could not be restored. They have been retained. Please retry.',
+            ),
+          );
+          if (slotKind === 'new') expect(screen.getByTestId('text-input')).toBeDisabled();
+          expect(() => captureNativeComposerLease(conflictedDraftId)).toThrow(
+            'LEAF_COMPOSER_REVISION_CONFLICT',
+          );
+          expect(ask).not.toHaveBeenCalled();
+          expect(conflictedSaves()).toHaveLength(1);
+          const retained = await readConflict();
+          expect(retained?.operations).toEqual(envelope.operations);
+          expect(retained?.records).toEqual(envelope.records);
+          expect(button).toBeEnabled();
+        }
+        fireEvent.click(button);
+        await waitFor(() => expect(screen.getByTestId('text-input')).toBeEnabled());
+        await waitFor(() =>
+          expect(() => captureNativeComposerLease(conflictedDraftId)).not.toThrow(),
+        );
+        expect(recovery).toHaveBeenCalledWith(envelope.operations[0].input.operationId, choice);
+        const chosenText = choice === 'cloud' ? 'Synthetic cloud draft' : 'Synthetic local draft';
+        if (slotKind === 'new') expect(screen.getByTestId('text-input')).toHaveValue(chosenText);
+        const lease = captureNativeComposerLease(conflictedDraftId);
+        if (!lease) throw new Error('EXPECTED_RECOVERED_LEASE');
+        expect(nativeComposer.read(lease).text).toBe(chosenText);
+        expect(ask).not.toHaveBeenCalled();
+        // Only an explicit choice may be followed by autosaving attachment metadata.
+        for (const [input] of conflictedSaves().slice(1)) {
+          expect(input.state.text).toBe(
+            choice === 'cloud' ? 'Synthetic cloud draft' : 'Synthetic local draft',
+          );
+          expect(input.expectedRevision).toBeGreaterThanOrEqual(2);
+        }
+      } finally {
+        view.unmount();
+        view.queryClient.clear();
+      }
+    },
+  );
 
   it.each([true, false])(
     'waits for the saved conversation binding before reading persisted provenance (admitted=%s)',

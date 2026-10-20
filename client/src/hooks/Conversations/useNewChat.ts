@@ -34,6 +34,7 @@ import {
   takeRetainedFileDeletions,
 } from '~/utils';
 import { useGetFiles, useDeleteFilesMutation } from '~/data-provider';
+import { supersedeNavigation } from './useNavigateToConvo';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import useNewConvo from '~/hooks/useNewConvo';
 import store from '~/store';
@@ -301,6 +302,24 @@ export default function useNewChat({
   ]);
 
   const startNewChat = useCallback(() => {
+    const draftId = getNewConversationDraftId(index);
+    const pendingId = getPendingDraftId(index);
+    let idleDraft: FilesDraft;
+    let pendingDraft: FilesDraft;
+    try {
+      idleDraft = getFilesDraft(draftId);
+      pendingDraft = getFilesDraft(pendingId);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'LEAF_COMPOSER_REVISION_CONFLICT') {
+        throw error;
+      }
+      // Enter recovery without clearing drafts or choosing a version. This is
+      // still a new user intent, so an older pending navigation must not win.
+      supersedeNavigation();
+      newConversation({ keepComposerState: true });
+      onNewChat?.();
+      return;
+    }
     clearMessagesCache(queryClient, conversationId);
     queryClient.invalidateQueries([QueryKeys.messages]);
     /** The unsaved-chat draft key outlives the reset and `useAutoSave` restores from it on the way
@@ -319,10 +338,6 @@ export default function useNewChat({
      * are deleted, because the draft also records library attaches whose files other messages
      * share. Ids the composer no longer shows cannot be told apart from those, so they are left
      * to retention cleanup; ids still uploading are kept until their records arrive. */
-    const draftId = getNewConversationDraftId(index);
-    const pendingId = getPendingDraftId(index);
-    const idleDraft = getFilesDraft(draftId);
-    const pendingDraft = getFilesDraft(pendingId);
     const collectDiscardWork = (
       draft: FilesDraft,
     ): { deletable: DeletableRecord[]; deferred: string[] } => {

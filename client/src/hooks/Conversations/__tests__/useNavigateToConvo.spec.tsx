@@ -236,10 +236,23 @@ describe('useNavigateToConvo', () => {
       await waitFor(() =>
         expect(mockGetConversationById).toHaveBeenCalledWith(B, expect.any(AbortSignal)),
       );
+      // Invalid selection is removed before fetching; the authoritative record
+      // may legitimately persist a new valid selection after navigation.
+      expect(localStorage.getItem(key)).toBeNull();
       await settle(B, recordB);
       await waitFor(() => expect(currentPath()).toBe(`/c/${B}`));
 
-      expect(localStorage.getItem(key)).toBeNull();
+      if (key === LocalStorageKeys.LAST_TOOLS) {
+        expect(localStorage.getItem(key)).toBeNull();
+      } else {
+        const stored = localStorage.getItem(key);
+        if (stored === null) throw new Error('EXPECTED_AUTHORITATIVE_SELECTION');
+        if (key === LocalStorageKeys.LAST_MODEL) {
+          expect(JSON.parse(stored)).toEqual({ openAI: recordB.model });
+        } else {
+          expect(JSON.parse(stored)).toMatchObject(recordB);
+        }
+      }
       expect(currentConvo()?.conversationId).toBe(B);
     },
   );
@@ -316,7 +329,7 @@ describe('useNavigateToConvo', () => {
       /** The refresh is in flight and deliberately unresolved: the route and
        *  the conversation state must already be on the target. Awaiting the
        *  response here is what left the previous conversation on screen. */
-      expect(mockGetConversationById).toHaveBeenCalledWith(B);
+      expect(mockGetConversationById).toHaveBeenCalledWith(B, expect.any(AbortSignal));
       expect(currentPath()).toBe(`/c/${B}`);
       expect(currentConvo()?.conversationId).toBe(B);
     });
@@ -414,7 +427,7 @@ describe('useNavigateToConvo', () => {
 
       /** The sidebar row alone would expose a usable composer whose sends
        *  silently carry default prompt prefix and sampling params. */
-      expect(mockGetConversationById).toHaveBeenCalledWith(B);
+      expect(mockGetConversationById).toHaveBeenCalledWith(B, expect.any(AbortSignal));
       expect(currentPath()).toBe('/c/convo-a');
 
       await settle(B, recordB);
