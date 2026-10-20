@@ -1,11 +1,36 @@
 import jwt, { JsonWebTokenError, TokenExpiredError } from 'jsonwebtoken';
 import type { Request, Response } from 'express';
-import { AUTH_REFRESH_CREDENTIAL_INVALID_CODE, createLocalRefreshHandler } from './localRefresh';
+import {
+  AUTH_REFRESH_CREDENTIAL_INVALID_CODE,
+  createLocalRefreshHandler,
+  sanitizeUserForAuthResponse,
+} from './localRefresh';
 
 type ApiRootRefreshInvalidCode = typeof import('../index').AUTH_REFRESH_CREDENTIAL_INVALID_CODE;
 const apiRootRefreshInvalidCode: ApiRootRefreshInvalidCode = AUTH_REFRESH_CREDENTIAL_INVALID_CODE;
 
 describe('local refresh session validation', () => {
+  it('publishes the authoritative account id for a lean LEAF refresh user', () => {
+    const user = {
+      _id: { toString: () => 'native-account-42' },
+      id: 'stale-virtual-id',
+      provider: 'leaf',
+      password: 'never-return',
+      refreshToken: [{ refreshToken: 'never-return' }],
+    };
+
+    expect(sanitizeUserForAuthResponse(user)).toEqual({
+      _id: user._id,
+      id: 'native-account-42',
+      provider: 'leaf',
+    });
+    expect(sanitizeUserForAuthResponse({ _id: 'lean-account-43', provider: 'leaf' })).toEqual({
+      _id: 'lean-account-43',
+      id: 'lean-account-43',
+      provider: 'leaf',
+    });
+  });
+
   it('keeps the invalid-refresh code exported from the API root barrel', () => {
     expect(apiRootRefreshInvalidCode).toBe(AUTH_REFRESH_CREDENTIAL_INVALID_CODE);
   });

@@ -63,7 +63,11 @@ type RefreshUser = Pick<
 
 type RefreshSession = Pick<ISession, 'expiration'> & { _id: UserIdentifier };
 type SessionDeletionResult = { deletedCount?: number };
-type AuthResponseSource = TwoFactorAccount & { __v?: number; federatedTokens?: OIDCTokens };
+type AuthResponseSource = TwoFactorAccount & {
+  __v?: number;
+  federatedTokens?: OIDCTokens;
+  refreshToken?: { refreshToken?: string }[];
+};
 
 interface LocalRefreshDependencies {
   userProjection: string;
@@ -110,9 +114,11 @@ export function sanitizeUserForAuthResponse<T extends object>(
     twoFactorAcknowledgementNonceHash: _acknowledgementHash,
     twoFactorFinalizationNonceHash: _finalizationHash,
     federatedTokens: _federatedTokens,
+    refreshToken: _refreshToken,
     ...safeUser
   } = source as AuthResponseSource;
-  return safeUser as Partial<T>;
+  const id = safeUser._id?.toString().trim();
+  return (id ? { ...safeUser, id } : safeUser) as Partial<T>;
 }
 
 /** Handles only the local refresh branch after OpenID ownership has been resolved. */
