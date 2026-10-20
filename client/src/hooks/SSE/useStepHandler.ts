@@ -351,7 +351,12 @@ export default function useStepHandler({
           runStep?.runId === Constants.USE_PRELIM_RESPONSE_MESSAGE_ID
             ? submission.initialResponse?.messageId
             : runStep?.runId;
-        if (runStep?.groupId == null && phase === 'final_answer' && responseMessageId) {
+        if (
+          runStep != null &&
+          runStep.groupId == null &&
+          phase === 'final_answer' &&
+          responseMessageId
+        ) {
           const response = stream.current.messages.get(responseMessageId);
           const parts = Array.isArray(stepEvent.data.delta.content)
             ? stepEvent.data.delta.content

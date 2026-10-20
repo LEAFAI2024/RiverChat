@@ -277,11 +277,6 @@ jest.mock('~/hooks/SSE/useEventHandlers', () => {
   return {
     __esModule: true,
     ...actual,
-    // Resolve after module initialization: the utils/hooks barrel can visit this
-    // fixture while the actual handler module is still initializing.
-    startedAsNewConversation: (
-      ...args: Parameters<typeof import('../useEventHandlers').startedAsNewConversation>
-    ) => jest.requireActual('../useEventHandlers').startedAsNewConversation(...args),
     default: jest.fn(() => ({
       errorHandler: mockErrorHandler,
       finalHandler: mockFinalHandler,
@@ -571,6 +566,59 @@ describe('useResumableSSE', () => {
     expect(bridge.complete).toHaveBeenCalledTimes(1);
     expect(bridge.delta.mock.calls.map((call) => call[1])).toEqual(['live answer', ' tail']);
     expect(onError).not.toHaveBeenCalled();
+    detach();
+    unmount();
+  });
+  it('does not complete native voice from an incomplete persisted response', async () => {
+    const generation = {
+      conversationId: CONV_ID,
+      generationCreatedAt: 1000,
+      responseMessageId: 'resp-incomplete',
+      partIndex: 0,
+    };
+    const bridge = {
+      accept: jest.fn().mockResolvedValue(undefined),
+      delta: jest.fn().mockResolvedValue(undefined),
+      complete: jest.fn().mockResolvedValue(undefined),
+      fail: jest.fn().mockResolvedValue(undefined),
+      reject: jest.fn().mockResolvedValue(undefined),
+    };
+    const onError = jest.fn();
+    const turn = createVoiceTurn({
+      requestId: 'voice-incomplete',
+      generationRef: 'native-ref',
+      generation,
+      bridge,
+      cancelNative: jest.fn().mockResolvedValue(undefined),
+    });
+    await turn.ready;
+    const detach = attachNativeVoice(0, { generation, turn, onError });
+    const submission = buildSubmission();
+    const helpers = buildChatHelpers();
+    helpers.getMessages.mockReturnValue([]);
+    const { unmount } = renderHook(() => useResumableSSE(submission, helpers));
+    await flushMicrotasks();
+
+    await act(async () => {
+      getLastSSE()._emit('message', {
+        data: JSON.stringify({
+          final: true,
+          conversation: { conversationId: CONV_ID },
+          responseMessage: {
+            messageId: generation.responseMessageId,
+            conversationId: CONV_ID,
+            isCreatedByUser: false,
+          },
+        }),
+      });
+    });
+
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'VOICE_TURN_NOT_PERSISTED' }),
+      ),
+    );
+    expect(bridge.complete).not.toHaveBeenCalled();
     detach();
     unmount();
   });

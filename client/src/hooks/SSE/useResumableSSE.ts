@@ -178,6 +178,16 @@ const replaceNewConversationUrl = (conversationId: string) => {
   );
 };
 
+/** Require every non-defaulted TMessage input field before treating a final
+ *  transport payload as a persisted message for native voice completion. */
+const isCompleteMessage = (message: Partial<TMessage> | null | undefined): message is TMessage =>
+  message != null &&
+  typeof message.messageId === 'string' &&
+  (typeof message.conversationId === 'string' || message.conversationId === null) &&
+  (typeof message.parentMessageId === 'string' || message.parentMessageId === null) &&
+  typeof message.text === 'string' &&
+  typeof message.isCreatedByUser === 'boolean';
+
 export { ABORT_SWEEP_STATUSES, selectLocalSteersForQueue };
 
 /**
@@ -596,7 +606,7 @@ export default function useResumableSSE(
                   runIndex,
                   conversationId,
                   generationCreatedAt,
-                  data.responseMessage,
+                  isCompleteMessage(data.responseMessage) ? data.responseMessage : undefined,
                   true,
                 );
               } else {

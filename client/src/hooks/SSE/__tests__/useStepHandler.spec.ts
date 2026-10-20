@@ -196,6 +196,25 @@ describe('useStepHandler', () => {
     },
   );
 
+  it('does not capture a final answer when its run step is missing', () => {
+    const { result } = renderHook(() => useStepHandler(createHookParams()));
+    const submission = createSubmission();
+    let captured: ReturnType<typeof result.current.stepHandler>;
+
+    act(() => {
+      captured = result.current.stepHandler(
+        {
+          event: StepEvents.ON_MESSAGE_DELTA,
+          data: createMessageDelta('missing-step', 'answer'),
+        },
+        submission,
+        true,
+      );
+    });
+
+    expect(captured).toEqual([]);
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockLastAnnouncementTimeRef.current = 0;
