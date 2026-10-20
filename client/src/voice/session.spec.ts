@@ -1,5 +1,5 @@
-import { createVoiceSession } from './session';
 import type { SessionPorts } from './session';
+import { createVoiceSession } from './session';
 
 const context = {
   principalId: 'user',
@@ -28,9 +28,68 @@ function setup() {
     startMicrophone: jest.fn().mockResolvedValue(undefined),
     stopNative: jest.fn().mockResolvedValue(undefined),
     disposeMedia: jest.fn().mockResolvedValue(undefined),
+    flushDiagnostics: jest.fn().mockResolvedValue(undefined),
   };
   return { ports, session: createVoiceSession(context, ports, 1000) };
 }
+
+it('finishes final media disposal and diagnostics flush before closing admission', async () => {
+  const { session, ports } = setup();
+  await session.start();
+  const order: string[] = [];
+  let finishFinalDisposal!: () => void;
+  let markFinalDisposalStarted!: () => void;
+  const finalDisposalStarted = new Promise<void>((resolve) => {
+    markFinalDisposalStarted = resolve;
+  });
+  let disposalCount = 0;
+  ports.stopNative = jest.fn(async () => {
+    order.push('stopNative');
+  });
+  ports.disposeMedia = jest.fn(() => {
+    disposalCount += 1;
+    order.push(`disposeMedia:${disposalCount}:start`);
+    if (disposalCount === 2) {
+      markFinalDisposalStarted();
+      return new Promise<void>((resolve) => {
+        finishFinalDisposal = () => {
+          order.push('disposeMedia:2:complete');
+          resolve();
+        };
+      });
+    }
+    order.push(`disposeMedia:${disposalCount}:complete`);
+    return Promise.resolve();
+  });
+  ports.flushDiagnostics = jest.fn(async () => {
+    order.push('flushDiagnostics');
+  });
+  ports.close = jest.fn(async () => {
+    order.push('close');
+  });
+
+  const closing = session.close();
+  await finalDisposalStarted;
+  const beforeFinalDisposal = [...order];
+  finishFinalDisposal();
+  await closing;
+
+  expect(beforeFinalDisposal).toEqual([
+    'stopNative',
+    'disposeMedia:1:start',
+    'disposeMedia:1:complete',
+    'disposeMedia:2:start',
+  ]);
+  expect(order).toEqual([
+    'stopNative',
+    'disposeMedia:1:start',
+    'disposeMedia:1:complete',
+    'disposeMedia:2:start',
+    'disposeMedia:2:complete',
+    'flushDiagnostics',
+    'close',
+  ]);
+});
 it('retains an initial cleanup failure even if the late-resource pass succeeds', async () => {
   const { session, ports } = setup();
   await session.start();
@@ -302,7 +361,7 @@ it('does not overlap unresolved native, media, or server cleanup across retries'
       () => undefined,
       (error: AggregateError) => error,
     );
-    await jest.advanceTimersByTimeAsync(3500);
+    await jest.advanceTimersByTimeAsync(4500);
     await expect(firstClose).resolves.toMatchObject({
       message: 'VOICE_SESSION_CLEANUP_FAILED',
     });
@@ -315,7 +374,7 @@ it('does not overlap unresolved native, media, or server cleanup across retries'
       () => undefined,
       (error: AggregateError) => error,
     );
-    await jest.advanceTimersByTimeAsync(3500);
+    await jest.advanceTimersByTimeAsync(4500);
     await expect(retryWhilePending).resolves.toMatchObject({
       message: 'VOICE_SESSION_CLEANUP_FAILED',
     });

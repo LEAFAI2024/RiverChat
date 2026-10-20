@@ -5,12 +5,12 @@ import type { Hooks } from '@leaf/voice-text-bridge';
 import type { VoiceCaptionPorts } from './transcription';
 import type { VoiceFailurePhase } from './diagnostics';
 import type { SessionPorts } from './session';
+import { flushVoiceEvents, persistVoiceEvent } from './journal';
 import { subscribeVoiceTranscriptions } from './transcription';
 import { createVoiceAudioLevelChannel } from './audioLevel';
 import { createVoicePcmBenchmark } from './benchmark';
 import { voiceFailureDetails } from './diagnostics';
 import { createVoiceRecording } from './recording';
-import { persistVoiceEvent } from './journal';
 import { createVoiceMedia } from './media';
 
 /** One owned Room per explicit foreground session; no work occurs at construction. */
@@ -211,7 +211,10 @@ export function createVoiceRoom(
     );
     return operation;
   };
-  const ports: Pick<SessionPorts, 'connect' | 'ready' | 'startMicrophone' | 'disposeMedia'> = {
+  const ports: Pick<
+    SessionPorts,
+    'connect' | 'ready' | 'startMicrophone' | 'disposeMedia' | 'flushDiagnostics'
+  > = {
     async connect(grant, context, signal) {
       if (closed || signal.aborted) throw new Error('VOICE_ROOM_CLOSED');
       if (room) throw new Error('VOICE_ROOM_ALREADY_CREATED');
@@ -374,6 +377,9 @@ export function createVoiceRoom(
       );
     },
     disposeMedia,
+    async flushDiagnostics(sessionId) {
+      if (identity?.voice_session_id === sessionId) await flushVoiceEvents(sessionId);
+    },
   };
   return {
     ports,

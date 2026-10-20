@@ -1,5 +1,5 @@
-import { createVoiceBinding } from './binding';
 import type { VoiceContext } from './binding';
+import { createVoiceBinding } from './binding';
 
 export type Admission = { sessionId: string; contextRef: string; expiresAt: number };
 export type JoinGrant = { sessionId: string; contextRef: string; serverUrl: string; token: string };
@@ -12,6 +12,7 @@ export type SessionPorts = {
   startMicrophone: (signal: AbortSignal) => Promise<void>;
   stopNative: () => Promise<void>;
   disposeMedia: () => Promise<void>;
+  flushDiagnostics?: (sessionId: string) => Promise<void>;
 };
 
 function withTimeout<T>(operation: () => Promise<T>, timeoutMs: number, code: string) {
@@ -106,10 +107,15 @@ export function createVoiceSession(
     // A late create/join/connect must settle before final cleanup and server close.
     const pendingStart = starting;
     const startup = pendingStart ? await Promise.allSettled([waitForStarting(pendingStart)]) : [];
-    const final = await Promise.allSettled([disposeMedia(), closeServerOnce()]);
-    mediaReleased = media.status === 'fulfilled' && final[0].status === 'fulfilled';
-    const failures = [native, media, ...startup, ...final].flatMap((result) =>
-      result.status === 'rejected' ? [result.reason] : [],
+    const finalMedia = await Promise.allSettled([disposeMedia()]);
+    mediaReleased = media.status === 'fulfilled' && finalMedia[0].status === 'fulfilled';
+    const diagnostics =
+      admission && ports.flushDiagnostics
+        ? await Promise.allSettled([ports.flushDiagnostics(admission.sessionId)])
+        : [];
+    const server = await Promise.allSettled([closeServerOnce()]);
+    const failures = [native, media, ...startup, ...finalMedia, ...diagnostics, ...server].flatMap(
+      (result) => (result.status === 'rejected' ? [result.reason] : []),
     );
     if (failures.length) {
       state = 'failed';
