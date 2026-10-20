@@ -1,16 +1,15 @@
 import { z } from 'zod';
 import { mkdir, realpath } from 'node:fs/promises';
 import { relative, isAbsolute, join, resolve } from 'node:path';
-import type { Pool, PoolClient } from 'pg';
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type {
   WhatsAppConnectionCreateInput,
   WhatsAppConnectionState,
 } from 'librechat-data-provider';
-import type { WhatsAppBinding, WhatsAppOwner } from './types';
-import type { ConnectionAuthorize, ConnectionRecord } from './connectionRegistry';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { Pool, PoolClient } from 'pg';
 import type { WhatsAppConnectionConfig, ConnectionEvent } from './connectionProcess';
-import { WhatsAppConnectionRegistry, connectionCreateSchema } from './connectionRegistry';
+import type { ConnectionAuthorize, ConnectionRecord } from './connectionRegistry';
+import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import {
   WhatsAppEventDecoder,
   assertWhatsAppStorePath,
@@ -19,6 +18,7 @@ import {
   readWhatsAppProviderAuthStatus,
   stopWhatsAppReceiver,
 } from './connectionProcess';
+import { WhatsAppConnectionRegistry, connectionCreateSchema } from './connectionRegistry';
 import { ownedWhatsAppBinding, parseWhatsAppBindings } from './bindings';
 import { FoundationError } from '../foundation/types';
 
@@ -93,6 +93,26 @@ interface ReceiverOperation {
 
 const pairingTimeoutMs = 300000;
 const qrTtlMs = 45000;
+const recoverableReceiverFailures = new Set([
+  'WHATSAPP_CONNECTION_RUNNING',
+  'WHATSAPP_CONNECTION_STORE_INVALID',
+  'WHATSAPP_CONNECTION_SOCKET_PATH_TOO_LONG',
+  'WHATSAPP_CONNECTION_STOPPED',
+]);
+type RecoveryStageCode =
+  | 'WHATSAPP_RECOVERY_REGISTRY_FAILED'
+  | 'WHATSAPP_RECOVERY_BINDINGS_FAILED'
+  | 'WHATSAPP_RECOVERY_LIST_FAILED'
+  | 'WHATSAPP_RECOVERY_OWNER_FAILED'
+  | 'WHATSAPP_RECOVERY_LAUNCH_FAILED'
+  | 'WHATSAPP_RECOVERY_EXECUTABLE_FAILED'
+  | 'WHATSAPP_RECOVERY_ROW_FAILED'
+  | 'WHATSAPP_RECOVERY_CLAIM_FAILED'
+  | 'WHATSAPP_RECOVERY_STORE_FAILED'
+  | 'WHATSAPP_RECOVERY_AUTHORIZATION_FAILED'
+  | 'WHATSAPP_RECOVERY_HEARTBEAT_FAILED'
+  | 'WHATSAPP_RECOVERY_SPAWN_FAILED'
+  | 'WHATSAPP_RECOVERY_FINISH_FAILED';
 
 /** Explicit Start persists consent. Constructor/GET never connects private phones. */
 export class WhatsAppConnections {
@@ -537,15 +557,62 @@ export class WhatsAppConnections {
 
   /** Called by the integrator after bootstrap; only previously started, authenticated rows. */
   async recover(): Promise<void> {
-    await this.initialize();
-    const bindings = await this.resolveBindings();
-    for (const row of await this.registry.recoverable()) {
-      const binding = ownedWhatsAppBinding(bindings, row.binding, row.binding.accountId);
-      await this.launch(
-        binding,
-        (client) => this.options.authorizeBackground(binding, client),
-        true,
+    await this.observeRecoveryStage(true, 'WHATSAPP_RECOVERY_REGISTRY_FAILED', () =>
+      this.initialize(),
+    );
+    const bindings = await this.observeRecoveryStage(
+      true,
+      'WHATSAPP_RECOVERY_BINDINGS_FAILED',
+      () => this.resolveBindings(),
+    );
+    const rows = await this.observeRecoveryStage(true, 'WHATSAPP_RECOVERY_LIST_FAILED', () =>
+      this.registry.recoverable(),
+    );
+    for (const row of rows) {
+      const binding = await this.observeRecoveryStage(true, 'WHATSAPP_RECOVERY_OWNER_FAILED', () =>
+        ownedWhatsAppBinding(bindings, row.binding, row.binding.accountId),
       );
+      try {
+        await this.launch(
+          binding,
+          (client) => this.options.authorizeBackground(binding, client),
+          true,
+        );
+      } catch (error) {
+        if (
+          this.closing ||
+          !(error instanceof FoundationError) ||
+          !recoverableReceiverFailures.has(error.code)
+        ) {
+          this.reportRecoveryCode('WHATSAPP_RECOVERY_LAUNCH_FAILED');
+          throw error;
+        }
+        this.reportRecoveryCode(error.code);
+      }
+    }
+  }
+
+  private reportRecoveryCode(code: string): void {
+    try {
+      this.options.reportFailure(code);
+    } catch {
+      process.emitWarning(
+        JSON.stringify({ event: 'leaf_failure_reporter_failed', failureCode: code }),
+        { code: 'LEAF_FAILURE_REPORTER_FAILED' },
+      );
+    }
+  }
+
+  private async observeRecoveryStage<T>(
+    recovery: boolean,
+    code: RecoveryStageCode,
+    run: () => Promise<T> | T,
+  ): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      if (recovery) this.reportRecoveryCode(code);
+      throw error;
     }
   }
 
@@ -617,37 +684,64 @@ export class WhatsAppConnections {
     recovery: boolean,
     operation?: ReceiverOperation,
   ): Promise<void> {
-    await verifyWhatsAppExecutable(this.options.config);
+    await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_EXECUTABLE_FAILED', () =>
+      verifyWhatsAppExecutable(this.options.config),
+    );
     const row = recovery
-      ? await this.registry.get(binding)
+      ? await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_ROW_FAILED', () =>
+          this.registry.get(binding),
+        )
       : await this.registry.enable(binding, authorize);
-    if (!row || !row.state.desiredRunning || this.closing)
+    if (!row || !row.state.desiredRunning || this.closing) {
+      if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_ROW_FAILED');
       throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
-    const lease = await this.registry.claim(binding, authorize);
+    }
+    const lease = await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_CLAIM_FAILED', () =>
+      this.registry.claim(binding, authorize),
+    );
     let child: ChildProcessWithoutNullStreams;
     try {
-      await this.prepareStore(row);
-      await authorize(lease.client);
-      if (this.closing || !(await this.registry.heartbeat(binding, lease.token, lease.client)))
+      await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_STORE_FAILED', () =>
+        this.prepareStore(row),
+      );
+      await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_AUTHORIZATION_FAILED', () =>
+        authorize(lease.client),
+      );
+      if (this.closing) throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      const heartbeat = await this.observeRecoveryStage(
+        recovery,
+        'WHATSAPP_RECOVERY_HEARTBEAT_FAILED',
+        () => this.registry.heartbeat(binding, lease.token, lease.client),
+      );
+      if (!heartbeat) {
+        if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_HEARTBEAT_FAILED');
         throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
+      }
       if (this.closing || operation?.cancelResume)
         throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
-      child = spawnWhatsAppReceiver(
-        this.options.config,
-        binding.storePath,
-        row.registered && !row.authenticated,
-      );
+      try {
+        child = spawnWhatsAppReceiver(
+          this.options.config,
+          binding.storePath,
+          row.registered && !row.authenticated,
+        );
+      } catch (error) {
+        if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_SPAWN_FAILED');
+        throw error;
+      }
     } catch (error) {
       const shutdownCancellation =
         this.closing &&
         error instanceof FoundationError &&
         error.code === 'WHATSAPP_CONNECTION_STOPPED';
-      await this.registry.finish(
-        binding,
-        lease.token,
-        lease.client,
-        shutdownCancellation ? 'stopped' : 'failed',
-        this.code(error),
+      await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_FINISH_FAILED', () =>
+        this.registry.finish(
+          binding,
+          lease.token,
+          lease.client,
+          shutdownCancellation ? 'stopped' : 'failed',
+          this.code(error),
+        ),
       );
       throw error;
     }
@@ -819,8 +913,9 @@ export class WhatsAppConnections {
         // Pinned wacli v0.20.0: sync.go warns after a stored unsupported payload;
         // sync_recovery.go continues after supplementary app-state sync failure;
         // internal/wa/logger.go marks even failed Signal attempts as diagnostics.
-        // An encrypted edit for a different chat is also message-local, not a
-        // provider disconnect; keep its diagnostic without stopping reception.
+        // Encrypted edits for another chat and undecryptable messages are
+        // message-local; neither proves a provider disconnect. Preserve their
+        // diagnostics without stopping reception or claiming the content arrived.
         // These never prove full content/app-state recovery or verify connectivity.
         if (
           [

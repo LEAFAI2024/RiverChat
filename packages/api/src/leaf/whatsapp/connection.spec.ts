@@ -951,6 +951,121 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       false,
     );
   });
+  test('one failed receiver recovery keeps another account and status/retry available', async () => {
+    const failed = registry.rows.get(binding.accountId)!;
+    failed.authenticated = true;
+    failed.state.desiredRunning = true;
+    binding.storePath = join(directory, 'old-owner', binding.accountId);
+    const healthyId = randomUUID();
+    const healthyBinding = {
+      ...binding,
+      accountId: healthyId,
+      storePath: join(directory, healthyId),
+    };
+    await mkdir(healthyBinding.storePath, { recursive: true });
+    registry.rows.set(healthyId, {
+      binding: healthyBinding,
+      registered: true,
+      authenticated: true,
+      state: {
+        accountId: healthyId,
+        phase: 'stopped',
+        desiredRunning: true,
+        verifiedConnected: false,
+      },
+    });
+
+    await connections.recover();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'failed',
+      desiredRunning: false,
+      verifiedConnected: false,
+      errorCode: 'WHATSAPP_CONNECTION_STORE_INVALID',
+    });
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    event('connected');
+    await settle();
+    expect(await connections.state(owner, healthyId)).toMatchObject({
+      phase: 'connected',
+      verifiedConnected: true,
+    });
+    await request(app)
+      .get(`/whatsapp/accounts/${binding.accountId}/connection`)
+      .set('x-test-user', owner.riverUserId)
+      .expect(200);
+
+    await connections.disconnect(owner, healthyId, check);
+    binding.storePath = join(directory, binding.accountId);
+    await request(app)
+      .post(`/whatsapp/accounts/${binding.accountId}/connect`)
+      .set('x-test-user', owner.riverUserId)
+      .set('Origin', origin)
+      .send({ consent: true })
+      .expect(200);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(2);
+  });
+  test('recovery keeps authorization and global bootstrap failures fatal', async () => {
+    const row = registry.rows.get(binding.accountId)!;
+    row.authenticated = true;
+    row.state.desiredRunning = true;
+    backgroundRevoked = true;
+    await expect(connections.recover()).rejects.toMatchObject({
+      code: 'WHATSAPP_OWNER_UNAVAILABLE',
+    });
+    expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_CLAIM_FAILED');
+    expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_LAUNCH_FAILED');
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+
+    backgroundRevoked = false;
+    jest.spyOn(registry, 'bootstrap').mockRejectedValueOnce(new Error('private database failure'));
+    const fresh = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config,
+        operatorBindings: () => [],
+        authorizeBackground: async () => undefined,
+        capture,
+        reportFailure: report,
+      },
+      registry,
+    );
+    await expect(fresh.recover()).rejects.toThrow('private database failure');
+    expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_REGISTRY_FAILED');
+    await fresh.shutdown();
+  });
+  test('recovery list failure reports a fixed safe substage and preserves the failure', async () => {
+    jest.spyOn(registry, 'recoverable').mockRejectedValueOnce(new Error('private query detail'));
+    await expect(connections.recover()).rejects.toThrow('private query detail');
+    expect(report).toHaveBeenCalledWith('WHATSAPP_RECOVERY_LIST_FAILED');
+    expect(JSON.stringify(report.mock.calls)).not.toContain('private query detail');
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+  test('recovery reporter failure emits a safe warning and preserves the receiver failure', async () => {
+    const row = registry.rows.get(binding.accountId)!;
+    row.authenticated = true;
+    row.state.desiredRunning = true;
+    binding.storePath = join(directory, 'old-owner', binding.accountId);
+    const warning = jest.spyOn(process, 'emitWarning').mockImplementation(() => undefined);
+    report.mockImplementation(() => {
+      throw new Error('private telemetry detail');
+    });
+
+    await connections.recover();
+
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'failed',
+      errorCode: 'WHATSAPP_CONNECTION_STORE_INVALID',
+    });
+    expect(warning).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'leaf_failure_reporter_failed',
+        failureCode: 'WHATSAPP_CONNECTION_STORE_INVALID',
+      }),
+      { code: 'LEAF_FAILURE_REPORTER_FAILED' },
+    );
+    expect(JSON.stringify(warning.mock.calls)).not.toContain('private telemetry detail');
+  });
   test('logout while pairing cancels process and erases QR; no WhatsApp logout command', async () => {
     await connections.connect(owner, binding.accountId, check);
     event('qr_code', { code: 'synthetic-secret' });
