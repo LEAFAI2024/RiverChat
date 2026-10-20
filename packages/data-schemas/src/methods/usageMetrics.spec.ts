@@ -1,0 +1,159 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { createTransactionModel } from '~/models/transaction';
+import { createUsageMetricsMethods } from './usageMetrics';
+import { createUserModel } from '~/models/user';
+
+const TENANT_A = 'usage-group-a';
+const TENANT_B = 'usage-group-b';
+const from = new Date('2026-10-01T00:00:00.000Z');
+const to = new Date('2026-10-08T00:00:00.000Z');
+
+let server: MongoMemoryServer;
+const Transaction = mongoose.models.Transaction ?? createTransactionModel(mongoose);
+const User = mongoose.models.User ?? createUserModel(mongoose);
+const methods = createUsageMetricsMethods(mongoose);
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  await Promise.all([Transaction.init(), User.init()]);
+});
+
+afterEach(async () => {
+  await runAsSystem(async () => {
+    await Promise.all([Transaction.deleteMany({}), User.deleteMany({})]);
+  });
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+it('aggregates estimated spend by tenant, user, model, and UTC day', async () => {
+  const userIdA = new mongoose.Types.ObjectId();
+  const userIdB = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await User.create({
+      _id: userIdA,
+      email: 'usage-a@example.com',
+      name: 'Tenant A User',
+      username: 'tenant-a-user',
+    });
+    await Transaction.create([
+      {
+        user: userIdA,
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        rawAmount: -100,
+        tokenValue: -2_000_000,
+        createdAt: new Date('2026-10-02T10:00:00.000Z'),
+      },
+      {
+        user: userIdA,
+        tokenType: 'completion',
+        model: 'gpt-6-luna',
+        context: 'incomplete',
+        rawAmount: -10,
+        tokenValue: -1_150_000,
+        createdAt: new Date('2026-10-02T10:00:00.000Z'),
+      },
+      {
+        user: userIdA,
+        tokenType: 'prompt',
+        model: 'unpriced-model',
+        rawAmount: -20,
+        createdAt: new Date('2026-10-03T10:00:00.000Z'),
+      },
+      {
+        user: userIdA,
+        tokenType: 'credits',
+        rawAmount: 50_000_000,
+        tokenValue: 50_000_000,
+        createdAt: new Date('2026-10-03T10:00:00.000Z'),
+      },
+    ]);
+  });
+
+  await tenantStorage.run({ tenantId: TENANT_B }, async () => {
+    await User.create({
+      _id: userIdB,
+      email: 'usage-b@example.com',
+      name: 'Tenant B User',
+      username: 'tenant-b-user',
+    });
+    await Transaction.create({
+      user: userIdB,
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      rawAmount: -500,
+      tokenValue: -99_000_000,
+      createdAt: new Date('2026-10-04T10:00:00.000Z'),
+    });
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ from, to }),
+  );
+
+  expect(result).toMatchObject({
+    tenantId: TENANT_A,
+    source: 'recorded_transactions',
+    estimated: true,
+    estimatedCostUsd: 3,
+    inputTokens: 120,
+    outputTokens: 10,
+    transactionRows: 3,
+    unpricedRows: 1,
+    breakdowns: {
+      users: [
+        expect.objectContaining({
+          userId: userIdA.toString(),
+          name: 'Tenant A User',
+          username: 'tenant-a-user',
+          estimatedCostUsd: 3,
+        }),
+      ],
+      models: expect.arrayContaining([
+        expect.objectContaining({ model: 'gpt-6-luna', estimatedCostUsd: 3 }),
+      ]),
+      days: expect.arrayContaining([
+        expect.objectContaining({ date: '2026-10-02', estimatedCostUsd: 3 }),
+      ]),
+    },
+  });
+  expect(result.breakdowns.users.some((user) => user.userId === userIdB.toString())).toBe(false);
+});
+
+it('applies user/model filters and rejects an unscoped or system read', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create({
+      user: userId,
+      tokenType: 'prompt',
+      model: 'selected-model',
+      rawAmount: -12,
+      tokenValue: -6_000,
+      createdAt: new Date('2026-10-02T10:00:00.000Z'),
+    });
+  });
+
+  const filtered = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ from, to, userId: userId.toString(), model: 'selected-model' }),
+  );
+  expect(filtered).toMatchObject({
+    transactionRows: 1,
+    inputTokens: 12,
+    outputTokens: 0,
+    breakdowns: { users: [expect.objectContaining({ userId: userId.toString() })] },
+  });
+
+  await expect(methods.getUsageMetrics({ from, to })).rejects.toThrow(
+    'USAGE_METRICS_TENANT_SCOPE_REQUIRED',
+  );
+  await expect(
+    runAsSystem(() => methods.getUsageMetrics({ from, to })),
+  ).rejects.toThrow('USAGE_METRICS_TENANT_SCOPE_REQUIRED');
+});
