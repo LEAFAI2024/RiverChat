@@ -46,6 +46,31 @@ commit SHA, branch/ref, changed paths, test evidence, and any remaining uncommit
 files. A commit is a handoff, not proof that the change is integrated or deployed. Keep the
 commit reachable by a branch/ref or a recoverable archive so integration can happen later.
 
+The implementing owner must finish the batch before handoff: reconcile its own staged and
+working versions, remove only confirmed obsolete code and tests within its scope, run focused
+tests and typechecks, review the relevant success, failure, retry and regression behavior, and
+commit only the validated intended paths. The handoff must state the
+exact commit(s), path scope, checks and results, unresolved issues, and whether anything remains
+uncommitted. Do not send a half-prepared batch to the coordinator for routine cleanup or ask the
+coordinator to rediscover the owner's work. If a check fails or another owner changed the same
+file, keep that part with the owner and report the precise blocker; hand off independently ready
+commits without waiting for unrelated batches. The coordinator handles cross-owner overlaps and
+integration, not each owner's local cleanup. Never discard another person's changes to satisfy
+this gate.
+
+The coordinator does not repeat every owner's tests or act as the product-acceptance gate. After
+checking commit identity, path overlap and basic integration/build safety, integrate ready batches
+promptly and provide a testable version for the user. The user decides whether behavior meets
+their intent; record and fix feedback in a follow-up batch. A failed safety check or an unsafe
+deployment/rollback path is still a blocker to formal release, not a reason to silently accept
+unverified runtime risk.
+
+Deliver and integrate independently testable features as soon as each owner has finished its
+batch; do not accumulate unrelated modules into one large acceptance release. For each testable
+deployment, state exactly what changed, the version, how the user can test it, and the rollback
+point. Send product feedback directly to the owning window for the next small batch; do not hold
+other ready batches while one feature is revised.
+
 Once that handoff is recorded and the worktree has no unpreserved data or active user/process,
 archive the managed worktree and remove its temporary checkout promptly; do not leave it open
 until a final bulk integration. Check for tracked, untracked, and needed ignored files before
