@@ -4,12 +4,18 @@ const test = require('node:test'),
 const fs = require('node:fs'),
   path = require('node:path'),
   os = require('node:os');
-const { spawnSync, execFileSync } = require('node:child_process');
+const { spawn, spawnSync, execFileSync } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 const { createHash } = require('node:crypto');
 const worker = require('./native-whatsapp-backup.cjs');
 const common = path.join(__dirname, 'native-whatsapp-backup.ps1');
 const source = fs.readFileSync(common, 'utf8');
+function encodedPwsh(code) {
+  return Buffer.from(
+    `$ErrorActionPreference='Stop';. '${common.replaceAll("'", "''")}';${code};exit 0`,
+    'utf16le',
+  ).toString('base64');
+}
 function ps(code) {
   return execFileSync(
     'pwsh.exe',
@@ -17,13 +23,37 @@ function ps(code) {
       '-NoProfile',
       '-NonInteractive',
       '-EncodedCommand',
-      Buffer.from(
-        `$ErrorActionPreference='Stop';. '${common.replaceAll("'", "''")}';${code};exit 0`,
-        'utf16le',
-      ).toString('base64'),
+      encodedPwsh(code),
     ],
     { stdio: 'pipe', encoding: 'utf8', windowsHide: true, timeout: 20000 },
   );
+}
+function privateOrphan(root, suffix = 'a', roots = ['whatsapp'], createTransaction = true) {
+  const backupRoot = path.join(root, 'whatsapp-backups'),
+    archive = path.join(backupRoot, `20260101T000000Z-${suffix.repeat(32)}`),
+    transaction = path.join(archive, '.native-whatsapp-transaction-abcdef');
+  const rootArg = backupRoot.replaceAll("'", "''"),
+    archiveArg = archive.replaceAll("'", "''"),
+    transactionArg = transaction.replaceAll("'", "''"),
+    rootCommands = roots
+      .map(
+        (name) =>
+          `[void](New-Item -ItemType Directory -Path (Join-Path '${transactionArg}' '${name}'))`,
+      )
+      .join(';');
+  ps(`
+ $root='${rootArg}';[void](New-Item -ItemType Directory -Path $root);Set-PrivateBackupDirectory $root
+ $archive='${archiveArg}';[void](New-Item -ItemType Directory -Path $archive);Set-PrivateBackupDirectory $archive
+ ${createTransaction ? `[void](New-Item -ItemType Directory -Path '${transactionArg}');${rootCommands}` : ''}
+ `);
+  return { backupRoot, archive, transaction };
+}
+function removePrivateOrphan(backupRoot, maxEntries = 100, maxBytes = 1048576, before = '') {
+  const rootArg = backupRoot.replaceAll("'", "''");
+  return ps(`
+ $root='${rootArg}';$lock=Enter-NativeBackupLock $root
+ try{${before};Remove-NativeBackupTransactionOrphans $root ${maxEntries} ${maxBytes} $lock}finally{$lock.Dispose()}
+ `);
 }
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-native-unit-'));
@@ -423,6 +453,194 @@ test('copy and restore roll back the first published tree if the second publish 
     assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
     assert.deepEqual(worker.tree(input.source, f), sourceBefore);
     assertNoTransactionTemps(input.destination);
+  }
+});
+test('orphan cleanup refuses to delete a transaction beside published archive data', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-orphan-guard-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const archiveRoot = path.join(root, 'whatsapp-backups'),
+    archive = path.join(archiveRoot, `20260101T000000Z-${'b'.repeat(32)}`),
+    published = path.join(archive, 'data'),
+    transaction = path.join(archive, '.native-whatsapp-transaction-abcdef');
+  fs.mkdirSync(published, { recursive: true });
+  fs.mkdirSync(path.join(transaction, 'whatsapp'), { recursive: true });
+  fs.writeFileSync(path.join(archive, 'manifest.json'), 'published manifest');
+  fs.writeFileSync(path.join(published, 'marker'), 'published backup data');
+  fs.writeFileSync(path.join(transaction, 'whatsapp', 'partial'), 'unpublished staged bytes');
+
+  assert.throws(
+    () =>
+      ps(`
+ $root='${archiveRoot.replaceAll("'", "''")}';Set-PrivateBackupDirectory $root
+ Set-PrivateBackupDirectory '${archive.replaceAll("'", "''")}'
+ $lock=Enter-NativeBackupLock $root;try{Remove-NativeBackupTransactionOrphans $root 100 1048576 $lock}finally{$lock.Dispose()}
+ `),
+    /NATIVE_BACKUP_TRANSACTION_NOT_ORPHAN/,
+  );
+  assert.equal(fs.readFileSync(path.join(published, 'marker'), 'utf8'), 'published backup data');
+  assert.equal(
+    fs.readFileSync(path.join(archive, 'manifest.json'), 'utf8'),
+    'published manifest',
+  );
+  assert.equal(
+    fs.readFileSync(path.join(transaction, 'whatsapp', 'partial'), 'utf8'),
+    'unpublished staged bytes',
+  );
+});
+test('active backup lease protects an empty transaction until its owner exits', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-active-lease-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const p = privateOrphan(root, 'c', [], false),
+    ready = path.join(root, 'lease-held.marker'),
+    rootArg = p.backupRoot.replaceAll("'", "''"),
+    transactionArg = p.transaction.replaceAll("'", "''"),
+    readyArg = ready.replaceAll("'", "''");
+  const child = spawn(
+    'pwsh.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-EncodedCommand',
+      encodedPwsh(`
+ $lock=Enter-NativeBackupLock '${rootArg}'
+ [void](New-Item -ItemType Directory -Path '${transactionArg}')
+ [IO.File]::WriteAllText('${readyArg}','held')
+ Start-Sleep -Seconds 60
+ `),
+    ],
+    { stdio: 'ignore', windowsHide: true },
+  );
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  try {
+    for (let attempt = 0; attempt < 400 && !fs.existsSync(ready); attempt++) {
+      if (child.exitCode !== null) throw Error('LOCK_OWNER_EXITED_EARLY');
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(fs.readFileSync(ready, 'utf8'), 'held');
+    assert.equal(fs.readdirSync(p.transaction).length, 0);
+    assert.throws(
+      () => ps(`Enter-NativeBackupLock '${rootArg}'`),
+      /NATIVE_BACKUP_LOCK_BUSY/,
+    );
+    assert.throws(
+      () => ps(`Remove-NativeBackupTransactionOrphans '${rootArg}' 100 1048576 $null`),
+      /NATIVE_BACKUP_LOCK_REQUIRED/,
+    );
+    assert.equal(fs.existsSync(p.transaction), true);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await closed;
+  }
+
+  const removed = removePrivateOrphan(p.backupRoot);
+  assert.equal(Number(removed.trim()), 1);
+  assert.equal(fs.existsSync(p.transaction), false);
+});
+test('orphan cleanup refuses a tree changed between its two snapshots', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-orphan-race-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const p = privateOrphan(root, 'd'),
+    original = path.join(p.transaction, 'whatsapp', 'original'),
+    raced = path.join(p.transaction, 'whatsapp', 'created-during-check');
+  fs.writeFileSync(original, 'stable bytes');
+  const script = `
+ $script:originalSnapshot=\${function:Get-NativeTransactionSnapshot};$script:injected=$false
+ function Get-NativeTransactionSnapshot {param($Transaction,[int]$MaxEntries,[long]$MaxBytes)
+  $snapshot=& $script:originalSnapshot $Transaction $MaxEntries $MaxBytes
+  if(-not $script:injected){[IO.File]::WriteAllText('${raced.replaceAll("'", "''")}','raced bytes');$script:injected=$true}
+  return $snapshot
+ }
+ `;
+  assert.throws(
+    () => removePrivateOrphan(p.backupRoot, 100, 1048576, script),
+    /NATIVE_BACKUP_TRANSACTION_CHANGED/,
+  );
+  assert.equal(fs.readFileSync(original, 'utf8'), 'stable bytes');
+  assert.equal(fs.readFileSync(raced, 'utf8'), 'raced bytes');
+
+  const batchRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-orphan-batch-race-'));
+  t.after(() => fs.rmSync(batchRoot, { recursive: true, force: true }));
+  const batch = privateOrphan(batchRoot, 'a'),
+    staged = path.join(batch.transaction, 'whatsapp', 'staged');
+  fs.writeFileSync(staged, 'keep staged bytes');
+  const siblingManifest = path.join(batch.archive, 'manifest.json'),
+    batchScript = `
+ $script:originalSnapshot=\${function:Get-NativeTransactionSnapshot};$script:snapshotCalls=0
+ function Get-NativeTransactionSnapshot {param($Transaction,[int]$MaxEntries,[long]$MaxBytes)
+  $snapshot=& $script:originalSnapshot $Transaction $MaxEntries $MaxBytes;$script:snapshotCalls++
+  if($script:snapshotCalls -eq 2){[IO.File]::WriteAllText('${siblingManifest.replaceAll("'", "''")}','appeared during delete check')}
+  return $snapshot
+ }
+ `;
+  assert.throws(
+    () => removePrivateOrphan(batch.backupRoot, 100, 1048576, batchScript),
+    /NATIVE_BACKUP_TRANSACTION_CHANGED/,
+  );
+  assert.equal(fs.readFileSync(staged, 'utf8'), 'keep staged bytes');
+  assert.equal(fs.readFileSync(siblingManifest, 'utf8'), 'appeared during delete check');
+});
+test('orphan cleanup rejects nested owner and ACL mismatches without deleting files', (t) => {
+  for (const [suffix, failure] of [
+    ['e', 'NATIVE_BACKUP_TRANSACTION_OWNER'],
+    ['f', 'NONPRIVATE_ACL'],
+  ]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `wa-orphan-${suffix}-`));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const p = privateOrphan(root, suffix),
+      file = path.join(p.transaction, 'whatsapp', 'payload');
+    fs.writeFileSync(file, 'preserve me');
+    let before = '';
+    if (failure === 'NATIVE_BACKUP_TRANSACTION_OWNER') {
+      before = `
+ $actualOwner=[IO.FileSystemAclExtensions]::GetAccessControl((Get-Item -LiteralPath '${file.replaceAll("'", "''")}' -Force),[Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier]).Value
+ $otherOwner=if($actualOwner -ceq 'S-1-5-18'){'S-1-5-19'}else{'S-1-5-18'}
+ Assert-NativeBackupOwnerSid $actualOwner $otherOwner 'NATIVE_BACKUP_TRANSACTION_OWNER'
+ `;
+    } else {
+      ps(`
+ $file='${file.replaceAll("'", "''")}';$item=Get-Item -LiteralPath $file -Force
+ $acl=[IO.FileSystemAclExtensions]::GetAccessControl($item)
+ $rule=[Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow)
+ [void]$acl.AddAccessRule($rule);[IO.FileSystemAclExtensions]::SetAccessControl($item,$acl)
+ `);
+    }
+    assert.throws(
+      () => removePrivateOrphan(p.backupRoot, 100, 1048576, before),
+      new RegExp(failure),
+    );
+    assert.equal(fs.readFileSync(file, 'utf8'), 'preserve me');
+  }
+});
+test('orphan cleanup rejects reparse points and entry or byte limit overflow', (t) => {
+  const junctionRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-orphan-junction-'));
+  t.after(() => fs.rmSync(junctionRoot, { recursive: true, force: true }));
+  const j = privateOrphan(junctionRoot, '0'),
+    external = path.join(junctionRoot, 'external'),
+    junction = path.join(j.transaction, 'whatsapp', 'external-link');
+  fs.mkdirSync(external);
+  fs.writeFileSync(path.join(external, 'marker'), 'outside data');
+  fs.symlinkSync(external, junction, 'junction');
+  assert.throws(
+    () => removePrivateOrphan(j.backupRoot),
+    /NATIVE_BACKUP_TRANSACTION_REPARSE/,
+  );
+  assert.equal(fs.readFileSync(path.join(external, 'marker'), 'utf8'), 'outside data');
+  assert.equal(fs.lstatSync(junction).isSymbolicLink(), true);
+
+  for (const [suffix, maxEntries, maxBytes, failure] of [
+    ['1', 1, 100, 'NATIVE_BACKUP_TRANSACTION_LIMIT'],
+    ['2', 100, 4, 'NATIVE_BACKUP_TRANSACTION_LIMIT'],
+  ]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `wa-orphan-limit-${suffix}-`));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const p = privateOrphan(root, suffix),
+      file = path.join(p.transaction, 'whatsapp', 'payload');
+    fs.writeFileSync(file, '123456789');
+    assert.throws(
+      () => removePrivateOrphan(p.backupRoot, maxEntries, maxBytes),
+      new RegExp(failure),
+    );
+    assert.equal(fs.readFileSync(file, 'utf8'), '123456789');
   }
 });
 test('reviewed source hardlinks copy independently but archived hardlinks remain forbidden', (t) => {

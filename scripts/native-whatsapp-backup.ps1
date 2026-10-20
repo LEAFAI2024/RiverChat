@@ -186,6 +186,108 @@ function Assert-NativePrivate {param([string]$Path)
   if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $sid){throw 'NATIVE_BACKUP_PRIVATE_OWNER'}
   if((Get-Item -LiteralPath $Path) -is [IO.DirectoryInfo] -and -not $acl.AreAccessRulesProtected){throw 'NATIVE_BACKUP_PRIVATE_INHERITANCE'}
 }
+function Assert-NativeBackupOwnerSid {param([string]$ActualSid,[string]$ExpectedSid,[string]$ErrorCode)
+  if($ActualSid -cne $ExpectedSid){throw $ErrorCode}
+}
+function Assert-NativeBackupOwner {param([string]$Path,[string]$ErrorCode='NATIVE_BACKUP_TRANSACTION_OWNER')
+  $sections=[Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner
+  $acl=[IO.FileSystemAclExtensions]::GetAccessControl((Get-Item -LiteralPath $Path -Force),$sections)
+  $actualSid=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+  $expectedSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  Assert-NativeBackupOwnerSid $actualSid $expectedSid $ErrorCode
+}
+# A process-wide exclusive handle is the active-backup lease; Windows releases it on process exit.
+function Enter-NativeBackupLock {param([string]$Root)
+  $fullRoot=[IO.Path]::GetFullPath($Root);Assert-NativePrivate $fullRoot
+  $lockPath=[IO.Path]::GetFullPath((Join-Path $fullRoot '.native-whatsapp-backup.lock'))
+  Assert-NoReparseParents $lockPath
+  if(Test-Path -LiteralPath $lockPath){Assert-PrivatePath $lockPath;Assert-NativeBackupOwner $lockPath 'NATIVE_BACKUP_LOCK_OWNER'}
+  try{$lock=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}
+  catch [IO.IOException]{$win32=$_.Exception.HResult -band 0xffff;if($win32 -in @(32,33)){throw 'NATIVE_BACKUP_LOCK_BUSY'};throw 'NATIVE_BACKUP_LOCK_OPEN_FAILED'}
+  try{
+    Assert-PrivatePath $lockPath;Assert-NativeBackupOwner $lockPath 'NATIVE_BACKUP_LOCK_OWNER'
+    if([IO.Path]::GetFullPath($lock.Name) -cne $lockPath){throw 'NATIVE_BACKUP_LOCK_PATH'}
+    return $lock
+  }catch{$lock.Dispose();throw}
+}
+function Assert-NativeBackupLock {param([string]$Root,[IO.FileStream]$Lock)
+  if($null -eq $Lock -or $Lock.SafeFileHandle.IsClosed -or -not $Lock.CanRead -or -not $Lock.CanWrite){throw 'NATIVE_BACKUP_LOCK_REQUIRED'}
+  $expected=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetFullPath($Root)) '.native-whatsapp-backup.lock'))
+  if([IO.Path]::GetFullPath($Lock.Name) -cne $expected){throw 'NATIVE_BACKUP_LOCK_REQUIRED'}
+  Assert-PrivatePath $expected;Assert-NativeBackupOwner $expected 'NATIVE_BACKUP_LOCK_OWNER'
+}
+function Assert-NativeTransactionItem {param([string]$Path)
+  Assert-PrivatePath $Path;Assert-NativeBackupOwner $Path 'NATIVE_BACKUP_TRANSACTION_OWNER'
+}
+function Get-NativeTransactionSnapshot {param([string]$Transaction,[int]$MaxEntries,[long]$MaxBytes)
+  $rows=[Collections.Generic.List[object]]::new();$pending=[Collections.Generic.Stack[string]]::new();$entries=[long]0;$bytes=[long]0
+  foreach($child in [IO.Directory]::EnumerateFileSystemEntries($Transaction)){
+    $name=[IO.Path]::GetFileName($child);$attributes=[IO.File]::GetAttributes($child)
+    if($name -cnotin @('whatsapp','whatsapp-uploads') -or -not($attributes -band [IO.FileAttributes]::Directory) -or
+      $attributes -band [IO.FileAttributes]::ReparsePoint){throw 'NATIVE_BACKUP_TRANSACTION_INVALID'}
+    Assert-NativeTransactionItem $child;$entries++
+    if($entries -gt $MaxEntries){throw 'NATIVE_BACKUP_TRANSACTION_LIMIT'}
+    $rows.Add([pscustomobject]@{path=$name;kind='directory';bytes=[long]0;sha256=''})
+    $pending.Push($child)
+  }
+  while($pending.Count -gt 0){
+    $directory=$pending.Pop()
+    foreach($nested in [IO.Directory]::EnumerateFileSystemEntries($directory)){
+      $attributes=[IO.File]::GetAttributes($nested)
+      if($attributes -band [IO.FileAttributes]::ReparsePoint){throw 'NATIVE_BACKUP_TRANSACTION_REPARSE'}
+      Assert-NativeTransactionItem $nested;$entries++
+      if($entries -gt $MaxEntries){throw 'NATIVE_BACKUP_TRANSACTION_LIMIT'}
+      $relative=$nested.Substring($Transaction.Length+1)
+      if($attributes -band [IO.FileAttributes]::Directory){
+        $rows.Add([pscustomobject]@{path=$relative;kind='directory';bytes=[long]0;sha256=''})
+        $pending.Push($nested)
+      }else{
+        $length=[long]([IO.FileInfo]::new($nested).Length)
+        if($length -gt ($MaxBytes-$bytes)){throw 'NATIVE_BACKUP_TRANSACTION_LIMIT'}
+        $bytes+=$length
+        $hash=(Get-FileHash -LiteralPath $nested -Algorithm SHA256).Hash.ToLowerInvariant()
+        $rows.Add([pscustomobject]@{path=$relative;kind='file';bytes=$length;sha256=$hash})
+      }
+    }
+  }
+  return [pscustomobject]@{entries=@($rows.ToArray()|Sort-Object -Property path);count=$entries;bytes=$bytes}
+}
+function Remove-NativeBackupTransactionOrphans {param([string]$Root,[int]$MaxEntries,[long]$MaxBytes,[IO.FileStream]$Lock)
+  if($MaxEntries -le 0 -or $MaxBytes -le 0){throw 'NATIVE_BACKUP_TRANSACTION_LIMIT'}
+  $fullRoot=[IO.Path]::GetFullPath($Root);Assert-NativePrivate $fullRoot;Assert-NativeBackupLock $fullRoot $Lock;$removed=0
+  foreach($archive in @(Get-ChildItem -LiteralPath $fullRoot -Directory -Force)){
+    if($archive.Name -cnotmatch '^\d{8}T\d{6}Z-[a-f0-9]{32}$'){continue}
+    if($archive.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'NATIVE_BACKUP_TRANSACTION_REPARSE'}
+    $archivePath=[IO.Path]::GetFullPath($archive.FullName)
+    if([IO.Path]::GetDirectoryName($archivePath) -cne $fullRoot){throw 'NATIVE_BACKUP_TRANSACTION_PATH'}
+    Assert-NativePrivate $archivePath
+    $archiveEntries=@(Get-ChildItem -LiteralPath $archivePath -Force)
+    foreach($entry in $archiveEntries){
+      if(-not $entry.Name.StartsWith('.native-whatsapp-transaction-',[StringComparison]::Ordinal)){continue}
+      if($entry -isnot [IO.DirectoryInfo] -or $entry.Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        $entry.Name -cnotmatch '^\.native-whatsapp-transaction-[A-Za-z0-9_-]{6}$'){
+        throw 'NATIVE_BACKUP_TRANSACTION_INVALID'
+      }
+      if($archiveEntries.Count -ne 1){throw 'NATIVE_BACKUP_TRANSACTION_NOT_ORPHAN'}
+      $transaction=[IO.Path]::GetFullPath($entry.FullName)
+      if([IO.Path]::GetDirectoryName($transaction) -cne $archivePath){throw 'NATIVE_BACKUP_TRANSACTION_PATH'}
+      Assert-NativeTransactionItem $transaction
+      $before=Get-NativeTransactionSnapshot $transaction $MaxEntries $MaxBytes
+      $currentArchiveEntries=@(Get-ChildItem -LiteralPath $archivePath -Force)
+      if($currentArchiveEntries.Count -ne 1 -or [IO.Path]::GetFullPath($currentArchiveEntries[0].FullName) -cne $transaction){throw 'NATIVE_BACKUP_TRANSACTION_CHANGED'}
+      $after=Get-NativeTransactionSnapshot $transaction $MaxEntries $MaxBytes
+      if((ConvertTo-Json -InputObject $before.entries -Depth 5 -Compress) -cne (ConvertTo-Json -InputObject $after.entries -Depth 5 -Compress) -or
+        $before.count -ne $after.count -or $before.bytes -ne $after.bytes){throw 'NATIVE_BACKUP_TRANSACTION_CHANGED'}
+      $finalArchiveEntries=@(Get-ChildItem -LiteralPath $archivePath -Force)
+      if($finalArchiveEntries.Count -ne 1 -or [IO.Path]::GetFullPath($finalArchiveEntries[0].FullName) -cne $transaction){throw 'NATIVE_BACKUP_TRANSACTION_CHANGED'}
+      Assert-NativeBackupLock $fullRoot $Lock;Assert-NativeTransactionItem $transaction
+      [IO.Directory]::Delete($transaction,$true)
+      if(Test-Path -LiteralPath $transaction){throw 'NATIVE_BACKUP_TRANSACTION_CLEANUP'}
+      $removed++
+    }
+  }
+  return $removed
+}
 function Read-NativePinnedJson {param([string]$Path,[string]$Hash)
   $full=[IO.Path]::GetFullPath($Path)
   if($Hash -cnotmatch '^[a-f0-9]{64}$' -or -not $full.StartsWith($privateRoot+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){throw 'NATIVE_BACKUP_PRIVATE_PIN_REQUIRED'}
@@ -652,6 +754,9 @@ function Invoke-NativeBackup {param([string]$PlanPath,[string]$PlanSha256,[switc
   Assert-NoReparseParents $nativeRoot
   if(-not(Test-Path -LiteralPath $nativeRoot)){[void](New-Item -ItemType Directory -Path $nativeRoot)}
   Set-PrivateBackupDirectory $nativeRoot
+  $backupLock=Enter-NativeBackupLock $nativeRoot
+  try{
+  $orphanTransactionsRemoved=Remove-NativeBackupTransactionOrphans $nativeRoot $plan.max_entries $plan.max_bytes $backupLock
   $run=[datetime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'-'+[guid]::NewGuid().ToString('N')
   $archive=Join-Path $nativeRoot $run
   [void](New-Item -ItemType Directory -Path $archive);Set-PrivateBackupDirectory $archive
@@ -697,8 +802,9 @@ function Invoke-NativeBackup {param([string]$PlanPath,[string]$PlanSha256,[switc
     Assert-NativeFence $plan $release
     if((Get-FileHash -LiteralPath $PlanPath).Hash.ToLowerInvariant() -cne $PlanSha256){throw 'NATIVE_BACKUP_PLAN_CHANGED'}
     Write-NativeJson (Join-Path $archive 'manifest.json') $manifest
-    return @{success=$true;backup_executed=$true;backup_run=$run;manifest_sha256=(Get-FileHash -LiteralPath (Join-Path $archive 'manifest.json')).Hash.ToLowerInvariant();restore_verified=$false;session_network_verified=$false}
+    return @{success=$true;backup_executed=$true;backup_run=$run;manifest_sha256=(Get-FileHash -LiteralPath (Join-Path $archive 'manifest.json')).Hash.ToLowerInvariant();restore_verified=$false;session_network_verified=$false;orphan_transactions_removed=$orphanTransactionsRemoved}
   }finally{foreach($handle in $handles){$handle.Dispose()}}
+  }finally{$backupLock.Dispose()}
 }
 function Invoke-NativeVerification {param([string]$BackupRun,[string]$ManifestSha256,[switch]$ExecuteRestore)
   if(-not $IsWindows){throw 'NATIVE_BACKUP_WINDOWS_REQUIRED'}
