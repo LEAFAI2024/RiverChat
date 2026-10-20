@@ -42,6 +42,17 @@ export function createVoiceRoom(
   let openingStream:
     { identity: string; reader: TextStreamReader; receive: () => void } | undefined;
   let disposingMedia: Promise<void> | undefined;
+  const disconnectingRooms = new WeakMap<Room, Promise<void>>();
+  const disconnectRoom = (target: Room) => {
+    const existing = disconnectingRooms.get(target);
+    if (existing) return existing;
+    const operation = Promise.resolve().then(() => target.disconnect(true));
+    disconnectingRooms.set(target, operation);
+    void operation.then(undefined, () => {
+      if (disconnectingRooms.get(target) === operation) disconnectingRooms.delete(target);
+    });
+    return operation;
+  };
   const participantConnected = (participant: RemoteParticipant) => {
     if (closed) return;
     if (recordingFile) participantEvent('participant.connected', participant);
@@ -84,8 +95,13 @@ export function createVoiceRoom(
       void benchmark?.resume();
     }
   };
-  const mark = (event: string, error_code?: string, sample_interval_ms?: number) => {
-    if (!identity) return;
+  const mark = (
+    event: string,
+    error_code?: string,
+    sample_interval_ms?: number,
+    allowClosed = false,
+  ) => {
+    if (!identity || (closed && !allowClosed)) return;
     const entry = {
       ...identity,
       event,
@@ -120,6 +136,12 @@ export function createVoiceRoom(
     mark(`${phase}.failed`, voiceFailureDetails(phase, error).error_code);
     if (onFailure) onFailure(phase, error);
     else hooks.onError(error);
+  };
+  const reportTimeout = (phase: VoiceFailurePhase, error: unknown, stage: string) => {
+    if (error instanceof Error && error.message === 'VOICE_ROOM_OPERATION_TIMEOUT') {
+      mark(stage, 'VOICE_ROOM_OPERATION_TIMEOUT');
+      report(phase, error);
+    }
   };
   const bounded = (operation: Promise<void>, signal: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
@@ -176,7 +198,7 @@ export function createVoiceRoom(
           }),
         Promise.resolve().then(() => media?.dispose()),
         Promise.resolve().then(() => bridge?.dispose()),
-        Promise.resolve().then(() => activeRoom?.disconnect(true)),
+        Promise.resolve().then(() => (activeRoom ? disconnectRoom(activeRoom) : undefined)),
         Promise.resolve().then(() => recording?.dispose()),
         Promise.resolve().then(() => benchmark?.dispose()),
         Promise.resolve().then(async () => {
@@ -195,10 +217,10 @@ export function createVoiceRoom(
         ...results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : [])),
       );
       if (failures.length) {
-        mark('room.dispose_failed', 'VOICE_ROOM_CLEANUP_FAILED');
+        mark('room.dispose_failed', 'VOICE_ROOM_CLEANUP_FAILED', undefined, true);
         throw new AggregateError(failures, 'VOICE_ROOM_CLEANUP_FAILED');
       }
-      mark('room.dispose_complete');
+      mark('room.dispose_complete', undefined, undefined, true);
     })();
     disposingMedia = operation;
     void operation.then(
@@ -221,7 +243,9 @@ export function createVoiceRoom(
       identity = { voice_session_id: grant.sessionId, conversation_id: context.conversationId };
       connectionSignal = signal;
       began = performance.now();
-      benchmark = createVoicePcmBenchmark((event, interval, code) => mark(event, code, interval));
+      benchmark = createVoicePcmBenchmark((event, interval, code) =>
+        mark(event, code, interval, event === 'benchmark.close_failed'),
+      );
       for (const event of playbackEvents) audio.addEventListener(event, playbackEvent);
       mark('room.connect_start');
       const owned = makeRoom();
@@ -304,9 +328,13 @@ export function createVoiceRoom(
         (error) => report('media', error),
         (event, track) => {
           mark(event);
-          if (event === 'media.track_attached') benchmark?.attach('remote', track);
-          else {
+          if (event === 'media.track_attached') {
+            benchmark?.attach('remote', track);
+            benchmark?.attachOutput(audio);
+          } else {
             benchmark?.remove('remote');
+            benchmark?.remove('output');
+            benchmark?.remove('output_input');
           }
         },
       );
@@ -323,14 +351,24 @@ export function createVoiceRoom(
       });
       const connected = connecting.then(async () => {
         if (closed || signal.aborted) {
-          await owned.disconnect(true);
+          await disconnectRoom(owned);
           throw new Error('VOICE_ROOM_CLOSED');
         }
       });
-      await bounded(connected, signal);
+      try {
+        await bounded(connected, signal);
+      } catch (error) {
+        reportTimeout('room', error, 'room.connect_timeout');
+        throw error;
+      }
       mark('room.connect_complete');
       if (closed || signal.aborted) throw new Error('VOICE_ROOM_CLOSED');
-      await bounded(owned.startAudio(), signal);
+      try {
+        await bounded(owned.startAudio(), signal);
+      } catch (error) {
+        reportTimeout('room', error, 'room.start_audio_timeout');
+        throw error;
+      }
       mark('room.start_audio_complete');
       media.refresh();
     },
@@ -342,6 +380,7 @@ export function createVoiceRoom(
         mark('media.ready_wait_complete');
       } catch (error) {
         mark('media.ready_wait_failed', voiceFailureDetails('media', error).error_code);
+        reportTimeout('media', error, 'media.ready_wait_timeout');
         throw error;
       }
     },
@@ -351,24 +390,40 @@ export function createVoiceRoom(
       const owned = room;
       if (recordingFile) {
         recording = createVoiceRecording(recordingFile, mark);
-        await bounded(
-          recording.start(owned, signal).then((value) => {
-            recordingDestination = value;
-          }),
-          signal,
-        );
+        try {
+          await bounded(
+            recording.start(owned, signal).then((value) => {
+              recordingDestination = value;
+            }),
+            signal,
+          );
+        } catch (error) {
+          reportTimeout('media', error, 'recording.start_timeout');
+          throw error;
+        }
         return;
       }
       mark('microphone.start');
       const capture = owned.localParticipant.setMicrophoneEnabled(true).then(async () => {
         // Browser capture may settle after cancellation; release that exact owned Room again.
         if (closed || signal.aborted) {
-          await owned.localParticipant.setMicrophoneEnabled(false);
-          await owned.disconnect(true);
+          const cleanup = await Promise.allSettled([
+            owned.localParticipant.setMicrophoneEnabled(false),
+            disconnectRoom(owned),
+          ]);
+          const failures = cleanup.flatMap((result) =>
+            result.status === 'rejected' ? [result.reason] : [],
+          );
+          if (failures.length > 0) throw new AggregateError(failures, 'VOICE_ROOM_CLEANUP_FAILED');
           throw new Error('VOICE_ROOM_CLOSED');
         }
       });
-      await bounded(capture, signal);
+      try {
+        await bounded(capture, signal);
+      } catch (error) {
+        reportTimeout('media', error, 'microphone.start_timeout');
+        throw error;
+      }
       mark('microphone.ready');
       benchmark?.attach(
         'input',

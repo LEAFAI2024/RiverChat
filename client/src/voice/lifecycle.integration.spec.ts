@@ -455,7 +455,7 @@ it('benchmark close rejection propagates through real Room and Session, retainin
       expect(roomError.errors).toContain(cause);
     }
     expect(close).toHaveBeenCalledTimes(1);
-    expect(test.disconnect).toHaveBeenCalledTimes(2);
+    expect(test.disconnect).toHaveBeenCalledTimes(1);
     expect(test.serverClose).toHaveBeenCalledTimes(1);
     expect(test.session.getState()).toBe('failed');
     expect(test.session.isMediaReleased()).toBe(false);

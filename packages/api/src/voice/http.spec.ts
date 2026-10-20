@@ -1,14 +1,14 @@
-import express from 'express';
-import cookieParser from 'cookie-parser';
 import { Client } from 'pg';
+import express from 'express';
 import request from 'supertest';
+import cookieParser from 'cookie-parser';
 import type { IUser } from '@librechat/data-schemas';
-import type { EngineCapabilities } from './client';
-import { createVoiceRouter } from './http';
-import type { VoiceConversationIdentity } from './http';
-import { createEngineClient } from './client';
 import type { VoiceAdmissionQueryExecutor } from './admissions';
+import type { VoiceConversationIdentity } from './http';
+import type { EngineCapabilities } from './client';
 import { FoundationError } from '../leaf/foundation/types';
+import { createEngineClient } from './client';
+import { createVoiceRouter } from './http';
 
 const origin = 'http://127.0.0.1:33090';
 const conversationId = '906c17f1-c7ad-51d9-97ef-c1f40b9490d1';
@@ -89,6 +89,26 @@ function setup(authenticated = true) {
       return value;
     });
   };
+  const withJournalAdmission = async <T>(
+    _owner: typeof owner,
+    _sessionId: string,
+    operation: (
+      binding: ReturnType<typeof admissionBinding>,
+      queryExecutor: VoiceAdmissionQueryExecutor,
+    ) => Promise<T>,
+  ): Promise<T> => {
+    onOpenAdmissionAttempt?.();
+    return withAdmissionLock(async () => {
+      if (admissionClosed) throw new FoundationError('VOICE_ADMISSION_CLOSED');
+      const value = await operation(admissionBinding(), transactionClient);
+      if (openAdmissionCommitFailure) {
+        const error = openAdmissionCommitFailure;
+        openAdmissionCommitFailure = undefined;
+        throw error;
+      }
+      return value;
+    });
+  };
   const journal = { append: jest.fn(async () => undefined), read: jest.fn(async () => []) };
   const admission = (requestId: string) => ({
     contract_version: '1' as const,
@@ -160,6 +180,7 @@ function setup(authenticated = true) {
     ),
     get: jest.fn(async () => admissionBinding()),
     withOpenAdmission,
+    withJournalAdmission,
     claimClose: jest.fn(async () =>
       withAdmissionLock(async () => {
         if (admissionClosed) return { state: 'closed' as const };
@@ -205,6 +226,7 @@ function setup(authenticated = true) {
   }));
   const canUseVoiceAgent = jest.fn(async () => true);
   const canUseOpenAIModel = jest.fn(async () => true);
+  const reportFailure = jest.fn();
   const app = express();
   app.use(express.json(), cookieParser());
   app.use(
@@ -232,7 +254,7 @@ function setup(authenticated = true) {
       settings,
       credentials,
       publicOrigin: origin,
-      reportFailure: jest.fn(),
+      reportFailure,
     }),
   );
   return {
@@ -248,6 +270,7 @@ function setup(authenticated = true) {
     getVoiceConversation,
     canUseVoiceAgent,
     canUseOpenAIModel,
+    reportFailure,
     setOpenAdmissionAttemptHook: (hook?: () => void) => {
       onOpenAdmissionAttempt = hook;
     },
@@ -460,7 +483,7 @@ it('finishes an event write before a concurrent close can claim the admission', 
   );
 });
 
-it('rejects event writes after a close claim has started', async () => {
+it('allows final journal writes while Engine close is in progress', async () => {
   const test = setup();
   let beginClose!: () => void;
   let releaseClose!: () => void;
@@ -508,9 +531,9 @@ it('rejects event writes after a close claim has started', async () => {
           },
         ],
       });
-    expect(eventResult.status).toBe(409);
-    expect(eventResult.body.error_code).toBe('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
-    expect(test.journal.append).not.toHaveBeenCalled();
+    expect(eventResult.status).toBe(201);
+    expect(eventResult.body).toEqual({ stored: 1 });
+    expect(test.journal.append).toHaveBeenCalledTimes(1);
   } finally {
     releaseClose();
     closeResult = await closeRequest;
@@ -1170,7 +1193,7 @@ it('rejects noncanonical voice session IDs before reading a binding', async () =
 });
 
 it('reports Engine failures as unavailable without claiming admission success', async () => {
-  const { app, engine, admissions } = setup();
+  const { app, engine, admissions, reportFailure } = setup();
   engine.capabilities.mockRejectedValue(new Error('upstream private detail'));
   const result = await request(app)
     .post('/voice/admission')
@@ -1184,7 +1207,35 @@ it('reports Engine failures as unavailable without claiming admission success', 
     write_allowed: false,
   });
   expect(JSON.stringify(result.body)).not.toContain('upstream private detail');
+  expect(reportFailure).toHaveBeenCalledWith('VOICE_SERVICE_UNAVAILABLE', {
+    subsystem: 'voice',
+    phase: 'engine-capabilities',
+    error_type: 'Error',
+  });
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain('upstream private detail');
   expect(admissions.save).not.toHaveBeenCalled();
+});
+
+it('records the admission configuration phase without exposing thrown details', async () => {
+  const { app, credentials, reportFailure } = setup();
+  credentials.client.mockRejectedValue(new Error('private service credential detail'));
+
+  const result = await request(app)
+    .post('/voice/admission')
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .send({ groupId: '764', conversationId })
+    .expect(503);
+
+  expect(result.body.error_code).toBe('VOICE_SERVICE_UNAVAILABLE');
+  expect(reportFailure).toHaveBeenCalledWith('VOICE_SERVICE_UNAVAILABLE', {
+    subsystem: 'voice',
+    phase: 'engine-configuration',
+    error_type: 'Error',
+  });
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(
+    'private service credential detail',
+  );
 });
 
 it('reports unavailable Engine media admission as a service failure', async () => {

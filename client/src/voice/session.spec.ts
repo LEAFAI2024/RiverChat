@@ -33,7 +33,7 @@ function setup() {
   return { ports, session: createVoiceSession(context, ports, 1000) };
 }
 
-it('finishes final media disposal and diagnostics flush before closing admission', async () => {
+it('finishes final media disposal before flushing diagnostics and closing admission', async () => {
   const { session, ports } = setup();
   await session.start();
   const order: string[] = [];
@@ -61,7 +61,8 @@ it('finishes final media disposal and diagnostics flush before closing admission
     order.push(`disposeMedia:${disposalCount}:complete`);
     return Promise.resolve();
   });
-  ports.flushDiagnostics = jest.fn(async () => {
+  ports.flushDiagnostics = jest.fn(async (sessionId) => {
+    expect(sessionId).toBe('sid');
     order.push('flushDiagnostics');
   });
   ports.close = jest.fn(async () => {
@@ -70,16 +71,21 @@ it('finishes final media disposal and diagnostics flush before closing admission
 
   const closing = session.close();
   await finalDisposalStarted;
-  const beforeFinalDisposal = [...order];
+  const orderBeforeFinalDisposal = [...order];
+  const flushCountBeforeFinalDisposal = jest.mocked(ports.flushDiagnostics).mock.calls.length;
+  const closeCountBeforeFinalDisposal = jest.mocked(ports.close).mock.calls.length;
   finishFinalDisposal();
   await closing;
 
-  expect(beforeFinalDisposal).toEqual([
+  expect(ports.disposeMedia).toHaveBeenCalledTimes(2);
+  expect(orderBeforeFinalDisposal).toEqual([
     'stopNative',
     'disposeMedia:1:start',
     'disposeMedia:1:complete',
     'disposeMedia:2:start',
   ]);
+  expect(flushCountBeforeFinalDisposal).toBe(0);
+  expect(closeCountBeforeFinalDisposal).toBe(0);
   expect(order).toEqual([
     'stopNative',
     'disposeMedia:1:start',

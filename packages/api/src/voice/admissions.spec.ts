@@ -1,6 +1,6 @@
 import { Client, Pool } from 'pg';
-import { VoiceAdmissionsStore } from './admissions';
 import type { VoiceAdmissionBinding, VoiceAdmissionQueryExecutor } from './admissions';
+import { VoiceAdmissionsStore } from './admissions';
 import { VoiceSettingsStore } from './settings';
 
 const owner = {
@@ -264,6 +264,54 @@ describe('VoiceAdmissionsStore', () => {
       'BEGIN',
       expect.stringContaining('FOR UPDATE'),
       'ROLLBACK',
+    ]);
+    expect(client.release).toHaveBeenCalledWith(false);
+    query.mockRestore();
+    jest.restoreAllMocks();
+  });
+
+  it('allows journal writes during close while keeping the admission row locked', async () => {
+    const client = Object.assign(new Client(), { release: jest.fn() });
+    jest.spyOn(pool, 'connect').mockImplementation(async () => client);
+    const query = jest.spyOn(client, 'query').mockImplementation(async (sql) => {
+      const text = String(sql);
+      if (text.includes('FOR UPDATE')) {
+        return {
+          rows: [
+            {
+              session_id: binding.sessionId,
+              request_id: binding.requestId,
+              conversation_id: binding.conversationId,
+              group_id: binding.groupId,
+              agent_id: binding.agentId,
+              endpoint: binding.endpoint,
+              model: binding.model,
+              expires_at: new Date(binding.expiresAt),
+              closed_at: null,
+              cleanup_pending_at: null,
+              close_claim_token: 'active-close-claim',
+            },
+          ],
+          rowCount: 1,
+          command: 'SELECT',
+          oid: 0,
+          fields: [],
+        };
+      }
+      return { rows: [], rowCount: 0, command: text, oid: 0, fields: [] };
+    });
+    const admissions = new VoiceAdmissionsStore(pool);
+    const operation = jest.fn(async () => undefined);
+
+    await expect(
+      admissions.withJournalAdmission(owner, binding.sessionId, operation),
+    ).resolves.toBeUndefined();
+
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(query.mock.calls.map(([sql]) => String(sql))).toEqual([
+      'BEGIN',
+      expect.stringContaining('FOR UPDATE'),
+      'COMMIT',
     ]);
     expect(client.release).toHaveBeenCalledWith(false);
     query.mockRestore();

@@ -74,32 +74,31 @@ const useSpeechToTextBrowser = (
   useEffect(
     () => () => {
       captureGenerationRef.current += 1;
-      if (!ownsRecordingRef.current) return;
-      ownsRecordingRef.current = false;
-      activeTakeIdRef.current = undefined;
+      pendingCaptureRef.current = null;
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
         timeoutRef.current = null;
       }
-      lastTranscript.current = null;
-      lastInterim.current = null;
+      if (!ownsRecordingRef.current) return;
+      ownsRecordingRef.current = false;
+      activeTakeIdRef.current = undefined;
       try {
         if (hasSpeechRecognitionController(SpeechRecognition)) {
           const stopping =
             typeof SpeechRecognition.abortListening === 'function'
               ? SpeechRecognition.abortListening()
               : SpeechRecognition.stopListening();
-          void Promise.resolve(stopping).catch((error: unknown) => {
-            console.error('[SpeechToText] Browser recognizer cleanup failed', error);
+          void Promise.resolve(stopping).catch(() => {
+            console.error('[SpeechToText] Browser recognizer cleanup failed');
           });
         }
-      } catch (error) {
-        console.error('[SpeechToText] Browser recognizer cleanup failed', error);
+      } catch {
+        console.error('[SpeechToText] Browser recognizer cleanup failed');
       }
       try {
         resetTranscriptRef.current();
-      } catch (error) {
-        console.error('[SpeechToText] Browser transcript cleanup failed', error);
+      } catch {
+        console.error('[SpeechToText] Browser transcript cleanup failed');
       }
     },
     [],
@@ -141,13 +140,17 @@ const useSpeechToTextBrowser = (
     lastTranscript.current = finalTranscript;
     if (autoSendText > -1 && finalTranscript.length > 0) {
       timeoutRef.current = setTimeout(() => {
-        if (captureGenerationRef.current !== captureGeneration) {
+        if (
+          captureGenerationRef.current !== captureGeneration ||
+          discardTranscriptUntilCaptureRef.current
+        ) {
           return;
         }
         onTranscriptionComplete(finalTranscript, takeId);
         resetTranscript();
         lastTranscript.current = null;
         lastInterim.current = null;
+        timeoutRef.current = null;
       }, autoSendText * 1000);
     }
 
@@ -176,9 +179,7 @@ const useSpeechToTextBrowser = (
   }, [stoppedTake, onTranscriptionSettled]);
 
   useEffect(() => {
-    if (pendingCapture == null || abortCompletionRef.current != null) {
-      return;
-    }
+    if (pendingCapture == null || abortCompletionRef.current != null) return;
 
     if (captureGenerationRef.current !== pendingCapture.generation) {
       pendingCaptureRef.current = null;
@@ -186,9 +187,8 @@ const useSpeechToTextBrowser = (
       return;
     }
 
-    // react-speech-recognition exposes accumulated text without a source session
-    // ID. Do not start the next generation until the previous transcript reset has
-    // committed, so a queued result from the old capture cannot inherit the new ID.
+    // The recognizer has no source ID; wait until the cancelled take is reset
+    // before assigning any late transcript callback to the next take.
     if (finalTranscript !== '' || interimTranscript !== '' || recognizerQuarantinedRef.current) {
       return;
     }
@@ -222,7 +222,7 @@ const useSpeechToTextBrowser = (
               startCompletionRef.current = null;
             }
           },
-          (error: unknown) => {
+          () => {
             if (startCompletionRef.current === startCompletion) {
               startCompletionRef.current = null;
             }
@@ -231,15 +231,15 @@ const useSpeechToTextBrowser = (
               activeTakeIdRef.current = undefined;
               discardTranscriptUntilCaptureRef.current = true;
             }
-            console.error('[SpeechToText] Browser recognizer start failed', error);
+            console.error('[SpeechToText] Browser recognizer start failed');
           },
         );
       }
-    } catch (error) {
+    } catch {
       ownsRecordingRef.current = false;
       activeTakeIdRef.current = undefined;
       discardTranscriptUntilCaptureRef.current = true;
-      console.error('[SpeechToText] Browser recognizer start failed', error);
+      console.error('[SpeechToText] Browser recognizer start failed');
     }
   }, [autoTranscribeAudio, finalTranscript, interimTranscript, languageSTT, pendingCapture]);
 
@@ -283,10 +283,7 @@ const useSpeechToTextBrowser = (
         return;
       }
 
-      const nextCapture = {
-        generation: ++captureGenerationRef.current,
-        takeId,
-      };
+      const nextCapture = { generation: ++captureGenerationRef.current, takeId };
       pendingCaptureRef.current = nextCapture;
       setPendingCapture(nextCapture);
       discardTranscriptUntilCaptureRef.current = true;
@@ -294,9 +291,7 @@ const useSpeechToTextBrowser = (
       lastTranscript.current = null;
       lastInterim.current = null;
 
-      if (abortCompletionRef.current == null) {
-        resetTranscript();
-      }
+      if (abortCompletionRef.current == null) resetTranscript();
     },
     [
       browserSupportsSpeechRecognition,
@@ -311,6 +306,10 @@ const useSpeechToTextBrowser = (
 
   const stopRecording = useCallback(async () => {
     const takeId = activeTakeIdRef.current;
+    if (!ownsRecordingRef.current) {
+      setStoppedTake({ takeId });
+      return;
+    }
     try {
       if (hasSpeechRecognitionController(SpeechRecognition)) {
         await SpeechRecognition.stopListening();
@@ -328,9 +327,7 @@ const useSpeechToTextBrowser = (
   const abortListening = useCallback(() => {
     const ownsRecording = ownsRecordingRef.current;
     const hasPendingCapture = pendingCaptureRef.current != null;
-    if (!ownsRecording && !hasPendingCapture) {
-      return;
-    }
+    if (!ownsRecording && !hasPendingCapture) return;
 
     captureGenerationRef.current += 1;
     pendingCaptureRef.current = null;
@@ -345,37 +342,31 @@ const useSpeechToTextBrowser = (
     discardTranscriptUntilCaptureRef.current = true;
     activeTakeIdRef.current = undefined;
 
-    if (!ownsRecording) {
-      return;
-    }
+    if (!ownsRecording) return;
 
     if (hasSpeechRecognitionController(SpeechRecognition)) {
-      const stopOwnedRecognizer = () => {
-        if (typeof SpeechRecognition.abortListening === 'function') {
-          return SpeechRecognition.abortListening();
-        }
-        return SpeechRecognition.stopListening();
-      };
+      const stopOwnedRecognizer = () =>
+        typeof SpeechRecognition.abortListening === 'function'
+          ? SpeechRecognition.abortListening()
+          : SpeechRecognition.stopListening();
       const startCompletion = startCompletionRef.current;
       let stopping: void | Promise<void>;
       try {
         stopping = startCompletion
           ? startCompletion.then(stopOwnedRecognizer, stopOwnedRecognizer)
           : stopOwnedRecognizer();
-      } catch (error) {
-        stopping = Promise.reject(error);
+      } catch {
+        stopping = Promise.reject(new Error('VOICE_RECOGNIZER_ABORT_FAILED'));
       }
 
-      const abortCompletion = Promise.resolve(stopping).catch(async (error: unknown) => {
-        console.error('[SpeechToText] Browser recognizer abort failed; retrying with stop', error);
+      const abortCompletion = Promise.resolve(stopping).catch(async () => {
+        console.error('[SpeechToText] Browser recognizer abort failed; retrying with stop');
         await SpeechRecognition.stopListening();
       });
       abortCompletionRef.current = abortCompletion;
       void abortCompletion.then(
         () => {
-          if (abortCompletionRef.current !== abortCompletion) {
-            return;
-          }
+          if (abortCompletionRef.current !== abortCompletion) return;
           abortCompletionRef.current = null;
           const pending = pendingCaptureRef.current;
           if (pending && captureGenerationRef.current === pending.generation) {
@@ -385,14 +376,14 @@ const useSpeechToTextBrowser = (
             setPendingCapture(refreshedPending);
           }
         },
-        (error: unknown) => {
+        () => {
           if (abortCompletionRef.current === abortCompletion) {
             abortCompletionRef.current = null;
           }
           recognizerQuarantinedRef.current = true;
           pendingCaptureRef.current = null;
           setPendingCapture(null);
-          console.error('[SpeechToText] Browser recognizer could not be safely stopped', error);
+          console.error('[SpeechToText] Browser recognizer could not be safely stopped');
         },
       );
     }

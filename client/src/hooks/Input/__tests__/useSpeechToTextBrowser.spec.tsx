@@ -164,6 +164,7 @@ describe('useSpeechToTextBrowser', () => {
     const { result, onTranscriptionSettled } = setup();
 
     let stopping: Promise<void> | undefined;
+    act(() => result.current.startRecording(18));
     act(() => {
       stopping = result.current.stopRecording();
     });
@@ -189,6 +190,7 @@ describe('useSpeechToTextBrowser', () => {
     const { result, setText, onTranscriptionSettled } = setup();
 
     let stopping: Promise<void> | undefined;
+    act(() => result.current.startRecording(19));
     act(() => {
       stopping = result.current.stopRecording();
     });
@@ -200,7 +202,7 @@ describe('useSpeechToTextBrowser', () => {
       expect(onTranscriptionSettled).not.toHaveBeenCalled();
     });
 
-    expect(setText).toHaveBeenCalledWith('the final words', undefined);
+    expect(setText).toHaveBeenCalledWith('the final words', 19);
     expect(onTranscriptionSettled).toHaveBeenCalledTimes(1);
     expect(setText.mock.invocationCallOrder[0]).toBeLessThan(
       onTranscriptionSettled.mock.invocationCallOrder[0],

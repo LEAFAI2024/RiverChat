@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type { AuthContext } from '../leaf/foundation/types';
-import { hash } from '../leaf/foundation/service';
 import { FoundationError } from '../leaf/foundation/types';
+import { hash } from '../leaf/foundation/service';
 
 export interface VoiceAdmissionBinding {
   sessionId: string;
@@ -201,6 +201,29 @@ export class VoiceAdmissionsStore {
       queryExecutor: VoiceAdmissionQueryExecutor,
     ) => Promise<T>,
   ): Promise<T> {
+    return this.withAdmission(owner, sessionId, operation, false);
+  }
+
+  async withJournalAdmission<T>(
+    owner: AuthContext,
+    sessionId: string,
+    operation: (
+      binding: VoiceAdmissionBinding,
+      queryExecutor: VoiceAdmissionQueryExecutor,
+    ) => Promise<T>,
+  ): Promise<T> {
+    return this.withAdmission(owner, sessionId, operation, true);
+  }
+
+  private async withAdmission<T>(
+    owner: AuthContext,
+    sessionId: string,
+    operation: (
+      binding: VoiceAdmissionBinding,
+      queryExecutor: VoiceAdmissionQueryExecutor,
+    ) => Promise<T>,
+    allowCloseClaim: boolean,
+  ): Promise<T> {
     const client = await this.pool.connect();
     let transactionOpen = false;
     let destroyClient = false;
@@ -219,7 +242,8 @@ export class VoiceAdmissionsStore {
       const row = result.rows[0];
       if (row.closed_at) throw new FoundationError('VOICE_ADMISSION_CLOSED');
       if (row.cleanup_pending_at) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
-      if (row.close_claim_token) throw new FoundationError('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
+      if (row.close_claim_token && !allowCloseClaim)
+        throw new FoundationError('VOICE_ADMISSION_CLOSE_IN_PROGRESS');
 
       const value = await operation(
         {

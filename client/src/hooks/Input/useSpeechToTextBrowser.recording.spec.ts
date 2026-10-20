@@ -10,8 +10,9 @@ let mockListening = false;
 let mockAvailable = true;
 let mockFinalTranscript = '';
 let mockInterimTranscript = '';
-let mockAutoSendText = -1;
+let mockSupported = true;
 let mockAutoTranscribeAudio = true;
+let mockPendingAbort: Promise<void> | null = null;
 jest.mock('react-speech-recognition', () => ({
   __esModule: true,
   default: {
@@ -29,7 +30,7 @@ jest.mock('react-speech-recognition', () => ({
       mockInterimTranscript = '';
     },
     isMicrophoneAvailable: mockAvailable,
-    browserSupportsSpeechRecognition: true,
+    browserSupportsSpeechRecognition: mockSupported,
   }),
 }));
 jest.mock('recoil', () => ({
@@ -45,208 +46,207 @@ jest.mock('librechat-data-provider/react-query', () => ({
   useGetCustomConfigSpeechQuery: () => ({ data: {} }),
 }));
 
-describe('native browser recording controls', () => {
+describe('browser speech recognition', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockAbort.mockResolvedValue(undefined);
     mockListening = false;
     mockAvailable = true;
     mockFinalTranscript = '';
     mockInterimTranscript = '';
-    mockAutoSendText = -1;
+    mockSupported = true;
     mockAutoTranscribeAudio = true;
+    mockPendingAbort = null;
+    mockAbort.mockImplementation(() => mockPendingAbort ?? Promise.resolve());
   });
+
   afterEach(() => jest.useRealTimers());
-  it('starts continuous dictation with the selected language', () => {
+
+  it('starts the browser recognizer immediately with the selected language and continuous setting', () => {
     const { result } = renderHook(() =>
-      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), mockAutoSendText),
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
     );
-    act(() => result.current.startRecording());
+
+    act(() => result.current.startRecording(23));
+
     expect(mockStart).toHaveBeenCalledWith({ language: 'zh-TW', continuous: true });
     expect(mockStop).not.toHaveBeenCalled();
   });
-  it('does not stop when start is requested while already listening', () => {
-    mockListening = true;
+
+  it('passes the disabled continuous-dictation preference through unchanged', () => {
+    mockAutoTranscribeAudio = false;
     const { result } = renderHook(() =>
-      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), mockAutoSendText),
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
     );
+
     act(() => result.current.startRecording());
-    expect(mockStart).not.toHaveBeenCalled();
-    expect(mockStop).not.toHaveBeenCalled();
+
+    expect(mockStart).toHaveBeenCalledWith({ language: 'zh-TW', continuous: false });
   });
-  it('settles a stop request made while idle without starting the microphone', async () => {
-    const onTranscriptionSettled = jest.fn();
+
+  it('reports unsupported browsers without starting recognition', () => {
+    mockSupported = false;
     const { result } = renderHook(() =>
-      useSpeechToTextBrowser(jest.fn(), jest.fn(), onTranscriptionSettled, mockAutoSendText),
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
     );
-    await act(async () => result.current.stopRecording());
-    expect(mockStop).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.startRecording());
+
     expect(mockStart).not.toHaveBeenCalled();
-    expect(onTranscriptionSettled).toHaveBeenCalledTimes(1);
+    expect(mockToast).toHaveBeenCalledWith({
+      message: 'com_ui_speech_not_supported',
+      status: 'error',
+    });
   });
-  it('blocks recording and reports unavailable microphone', () => {
+
+  it('reports an unavailable microphone without starting recognition', () => {
     mockAvailable = false;
     const { result } = renderHook(() =>
-      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), mockAutoSendText),
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
     );
+
     act(() => result.current.startRecording());
+
     expect(mockStart).not.toHaveBeenCalled();
     expect(mockToast).toHaveBeenCalledWith({
       message: 'com_ui_microphone_unavailable',
       status: 'error',
     });
   });
-  it('processes identical interim and final transcripts after auto-send resets them', () => {
-    jest.useFakeTimers();
-    mockAutoSendText = 0;
+
+  it('delivers interim and final text with the active take ID', () => {
     const setText = jest.fn();
-    const onTranscriptionComplete = jest.fn();
     const { result, rerender } = renderHook(() =>
-      useSpeechToTextBrowser(setText, onTranscriptionComplete, jest.fn(), mockAutoSendText),
-    );
-
-    act(() => result.current.startRecording(23));
-    mockInterimTranscript = 'Hello again';
-    mockFinalTranscript = 'Hello again';
-    rerender();
-    expect(setText).toHaveBeenCalledTimes(2);
-    act(() => jest.runOnlyPendingTimers());
-    expect(onTranscriptionComplete).toHaveBeenNthCalledWith(1, 'Hello again', 23);
-    expect(mockResetTranscript).toHaveBeenCalledTimes(2);
-
-    mockInterimTranscript = '';
-    mockFinalTranscript = '';
-    rerender();
-    mockInterimTranscript = 'Hello again';
-    mockFinalTranscript = 'Hello again';
-    rerender();
-
-    expect(setText).toHaveBeenCalledTimes(4);
-    act(() => jest.runOnlyPendingTimers());
-    expect(onTranscriptionComplete).toHaveBeenNthCalledWith(2, 'Hello again', 23);
-    expect(mockResetTranscript).toHaveBeenCalledTimes(3);
-  });
-
-  it('accepts the same final transcript in consecutive recordings with auto-send off', async () => {
-    const setText = jest.fn();
-    const onTranscriptionSettled = jest.fn();
-    const { result, rerender } = renderHook(() =>
-      useSpeechToTextBrowser(setText, jest.fn(), onTranscriptionSettled, mockAutoSendText),
+      useSpeechToTextBrowser(setText, jest.fn(), jest.fn(), -1),
     );
 
     act(() => result.current.startRecording(24));
-    mockListening = true;
+    mockInterimTranscript = 'Hello';
     rerender();
-    mockFinalTranscript = 'same words';
+    mockFinalTranscript = 'Hello there';
     rerender();
-    expect(setText).toHaveBeenNthCalledWith(1, 'same words', 24);
 
-    await act(async () => result.current.stopRecording());
-    mockListening = false;
-    rerender();
+    expect(setText).toHaveBeenNthCalledWith(1, 'Hello', 24);
+    expect(setText).toHaveBeenNthCalledWith(2, 'Hello there', 24);
+  });
+
+  it('sends the final transcript after the configured auto-send delay', () => {
+    jest.useFakeTimers();
+    const onTranscriptionComplete = jest.fn();
+    const { result, rerender } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), onTranscriptionComplete, jest.fn(), 0),
+    );
 
     act(() => result.current.startRecording(25));
-    mockListening = true;
+    mockFinalTranscript = 'Recognized words';
     rerender();
-    mockFinalTranscript = 'same words';
-    rerender();
+    act(() => jest.runOnlyPendingTimers());
 
-    expect(setText).toHaveBeenNthCalledWith(2, 'same words', 25);
+    expect(onTranscriptionComplete).toHaveBeenCalledWith('Recognized words', 25);
+    expect(mockResetTranscript).toHaveBeenCalledTimes(2);
   });
 
-  it('does not apply a transcript that arrives after cancellation', () => {
-    jest.useFakeTimers();
-    mockAutoSendText = 0;
-    const setText = jest.fn();
-    const onTranscriptionComplete = jest.fn();
-    const { result, rerender } = renderHook(() =>
-      useSpeechToTextBrowser(setText, onTranscriptionComplete, jest.fn(), mockAutoSendText),
+  it('stops the recognizer and settles the stopped take', async () => {
+    const onTranscriptionSettled = jest.fn();
+    const { result } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), onTranscriptionSettled, -1),
     );
 
+    act(() => result.current.startRecording(26));
+    await act(async () => result.current.stopRecording());
+
+    expect(mockStop).toHaveBeenCalledTimes(1);
+    expect(onTranscriptionSettled).toHaveBeenCalledWith(26);
+  });
+
+  it('does not stop a shared recognizer when this hook did not start a take', async () => {
+    mockListening = true;
+    const onTranscriptionSettled = jest.fn();
+    const { result } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), onTranscriptionSettled, -1),
+    );
+
+    act(() => result.current.abortRecording());
+    await act(async () => result.current.stopRecording());
+
+    expect(mockAbort).not.toHaveBeenCalled();
+    expect(mockStop).not.toHaveBeenCalled();
+    expect(mockResetTranscript).not.toHaveBeenCalled();
+    expect(onTranscriptionSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it('cleans up only its own active recognizer when unmounted', () => {
+    const { result, unmount } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(28));
+    unmount();
+
+    expect(mockAbort).toHaveBeenCalledTimes(1);
+    expect(mockResetTranscript).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts the recognizer, clears pending auto-send and resets its transcript', () => {
+    jest.useFakeTimers();
+    const onTranscriptionComplete = jest.fn();
+    const { result, rerender } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), onTranscriptionComplete, jest.fn(), 0),
+    );
+
+    act(() => result.current.startRecording(27));
+    mockFinalTranscript = 'Discard this';
+    rerender();
+    act(() => result.current.abortRecording());
+    act(() => jest.runOnlyPendingTimers());
+
+    expect(mockAbort).toHaveBeenCalledTimes(1);
+    expect(mockResetTranscript).toHaveBeenCalledTimes(2);
+    expect(onTranscriptionComplete).not.toHaveBeenCalled();
+  });
+
+  it('waits for cancellation to finish before starting the next take', async () => {
+    let finishAbort!: () => void;
+    mockPendingAbort = new Promise<void>((resolve) => {
+      finishAbort = resolve;
+    });
+    const { result } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(29));
+    act(() => result.current.abortRecording());
     act(() => result.current.startRecording(30));
-    act(() => result.current.abortRecording());
-    mockFinalTranscript = 'late cancelled words';
-    rerender();
 
-    expect(setText).not.toHaveBeenCalled();
-    act(() => jest.runOnlyPendingTimers());
-    expect(onTranscriptionComplete).not.toHaveBeenCalled();
-  });
-
-  it('ignores a cancelled result while the next capture waits for the old recognizer to end', async () => {
-    jest.useFakeTimers();
-    mockAutoSendText = 0;
-    let finishAbort: () => void = () => undefined;
-    mockAbort.mockReturnValueOnce(
-      new Promise<void>((resolve) => {
-        finishAbort = resolve;
-      }),
-    );
-    const setText = jest.fn();
-    const onTranscriptionComplete = jest.fn();
-    const { result, rerender } = renderHook(() =>
-      useSpeechToTextBrowser(setText, onTranscriptionComplete, jest.fn(), mockAutoSendText),
-    );
-
-    act(() => result.current.startRecording(31));
     expect(mockStart).toHaveBeenCalledTimes(1);
-    mockListening = true;
-    rerender();
-
-    act(() => result.current.abortRecording());
-    mockListening = false;
-    rerender();
-    act(() => result.current.startRecording(32));
-    expect(mockStart).toHaveBeenCalledTimes(1);
-
-    mockFinalTranscript = 'stale words from the cancelled capture';
-    rerender();
-    expect(setText).not.toHaveBeenCalled();
-    act(() => jest.runOnlyPendingTimers());
-    expect(onTranscriptionComplete).not.toHaveBeenCalled();
 
     await act(async () => {
       finishAbort();
-      await Promise.resolve();
+      await mockPendingAbort;
     });
-    expect(mockStart).toHaveBeenCalledTimes(2);
 
-    mockFinalTranscript = 'words from the new capture';
-    rerender();
-    expect(setText).toHaveBeenCalledWith('words from the new capture', 32);
-    act(() => jest.runOnlyPendingTimers());
-    expect(onTranscriptionComplete).toHaveBeenCalledTimes(1);
-    expect(onTranscriptionComplete).toHaveBeenCalledWith('words from the new capture', 32);
+    expect(mockStart).toHaveBeenCalledTimes(2);
+    expect(mockStart).toHaveBeenLastCalledWith({ language: 'zh-TW', continuous: true });
   });
 
-  it('recovers for a later capture when abort rejects but owned stop succeeds', async () => {
-    mockAbort.mockRejectedValueOnce(new Error('abort did not complete'));
-    mockStop.mockResolvedValueOnce(undefined);
-    const setText = jest.fn();
-    const { result, rerender } = renderHook(() =>
-      useSpeechToTextBrowser(setText, jest.fn(), jest.fn(), mockAutoSendText),
+  it('does not restart a queued take if cancellation is requested again', async () => {
+    let finishAbort!: () => void;
+    mockPendingAbort = new Promise<void>((resolve) => {
+      finishAbort = resolve;
+    });
+    const { result } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
     );
 
-    act(() => result.current.startRecording(40));
-    mockListening = true;
-    rerender();
+    act(() => result.current.startRecording(31));
     act(() => result.current.abortRecording());
-    mockListening = false;
-    rerender();
-    act(() => result.current.startRecording(41));
-    expect(mockStart).toHaveBeenCalledTimes(1);
+    act(() => result.current.startRecording(32));
+    act(() => result.current.abortRecording());
 
     await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      finishAbort();
+      await mockPendingAbort;
     });
 
-    expect(mockStop).toHaveBeenCalledTimes(1);
-    expect(mockStart).toHaveBeenCalledTimes(2);
-
-    mockFinalTranscript = 'recovered capture';
-    rerender();
-    expect(setText).toHaveBeenCalledWith('recovered capture', 41);
+    expect(mockStart).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,17 +1,19 @@
-import { randomUUID } from 'node:crypto';
-import { Router } from 'express';
 import { z } from 'zod';
+import { Router } from 'express';
+import { randomUUID } from 'node:crypto';
 import type { Request, RequestHandler } from 'express';
-import type { EngineAdmission, EngineJoin } from './client';
-import type { LeafConversationStore } from '../leaf/login/conversations';
-import type { LeafLoginBridge } from '../leaf/login/bridge';
 import type { VoiceAdmissionQueryExecutor, VoiceAdmissionsStore } from './admissions';
-import type { VoiceSettingsStore } from './settings';
+import type { LeafConversationStore } from '../leaf/login/conversations';
+import type { LeafFailureDiagnostic } from '../leaf/login/http';
+import type { EngineAdmission, EngineJoin } from './client';
+import type { LeafLoginBridge } from '../leaf/login/bridge';
 import type { VoiceCredentialsStore } from './credentials';
+import type { VoiceSettingsStore } from './settings';
+import { voiceJournalBatch, createVoiceJournal } from './journal';
 import { FoundationError } from '../leaf/foundation/types';
 import { LEAF_SESSION_COOKIE } from '../leaf/login/http';
+import { getSafeErrorMetadata } from '../utils/errors';
 import { sessionIdSchema } from './schema';
-import { voiceJournalBatch, createVoiceJournal } from './journal';
 
 const createBody = z
   .object({
@@ -46,6 +48,7 @@ export interface VoiceHttpOptions {
     | 'saveForCleanup'
     | 'get'
     | 'withOpenAdmission'
+    | 'withJournalAdmission'
     | 'claimClose'
     | 'markEngineClosed'
     | 'markClosed'
@@ -55,7 +58,7 @@ export interface VoiceHttpOptions {
   settings: Pick<VoiceSettingsStore, 'isEnabled'>;
   credentials: Pick<VoiceCredentialsStore, 'client'>;
   publicOrigin: string;
-  reportFailure: (code: string) => void;
+  reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
 }
 
 export function createVoiceRouter(options: VoiceHttpOptions): Router {
@@ -124,9 +127,19 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
     return identity;
   }
 
-  function sendFailure(res: Parameters<RequestHandler>[1], error: unknown): void {
+  function sendFailure(res: Parameters<RequestHandler>[1], error: unknown, phase?: string): void {
     const code = error instanceof FoundationError ? error.code : 'VOICE_SERVICE_UNAVAILABLE';
-    options.reportFailure(code);
+    if (error instanceof FoundationError || !phase) {
+      options.reportFailure(code);
+    } else {
+      const metadata = getSafeErrorMetadata(error);
+      options.reportFailure(code, {
+        subsystem: 'voice',
+        phase,
+        error_type: metadata.type,
+        ...(metadata.status !== undefined ? { upstream_status: metadata.status } : {}),
+      });
+    }
     let status = 403;
     if (code === 'SESSION_INVALID') status = 401;
     else if (
@@ -223,7 +236,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
       if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
       if (!(await options.settings.isEnabled(principal.tenantId, binding.groupId)))
         throw new FoundationError('VOICE_GROUP_DISABLED');
-      await options.admissions.withOpenAdmission(principal, session.data, async (binding) => {
+      await options.admissions.withJournalAdmission(principal, session.data, async (binding) => {
         if (binding.conversationId !== input.data.conversation_id)
           throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
         await journal.append(principal, session.data, binding.conversationId, input.data.events);
@@ -258,22 +271,29 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
   });
 
   router.post('/admission', async (req, res) => {
+    let phase = 'origin-validation';
     try {
       requireOrigin(req);
+      phase = 'request-validation';
       const input = createBody.safeParse(req.body);
       if (!input.success) throw new FoundationError('VOICE_ADMISSION_REQUEST_INVALID');
+      phase = 'session-resolution';
       const principal = await owner(req);
+      phase = 'conversation-authorization';
       const identity = await assertConversation(
         req,
         principal,
         input.data.conversationId,
         input.data.groupId,
       );
+      phase = 'engine-configuration';
       const engine = await options.credentials.client(principal.tenantId);
+      phase = 'engine-capabilities';
       const capabilities = await engine.capabilities();
       if (!capabilities.media_join_available)
         throw new FoundationError('VOICE_ENGINE_NOT_AVAILABLE');
       const requestId = randomUUID();
+      phase = 'engine-admission-create';
       const created = await engine.create({
         contract_version: '1',
         request_id: requestId,
@@ -283,6 +303,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
         browser_origin: options.publicOrigin,
         language: 'en',
       });
+      phase = 'admission-binding-save';
       try {
         await options.admissions.save(principal, {
           sessionId: created.voice_session_id,
@@ -328,7 +349,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
         context_ref: input.data.conversationId,
       });
     } catch (error) {
-      sendFailure(res, error);
+      sendFailure(res, error, phase);
     }
   });
 

@@ -1,33 +1,68 @@
 import { request } from 'librechat-data-provider';
-import { flushVoiceEvents, persistVoiceEvent } from './journal';
 
-const journalEntry = (event: string) => ({
-  voice_session_id: '12345678-1234-4234-8234-123456789abc',
-  conversation_id: '906c17f1-c7ad-51d9-97ef-c1f40b9490d1',
+const storageKey = 'riverchat.voice.pending-events.v1';
+const oldSession = '12345678-1234-4234-8234-123456789abc';
+const newSession = '22345678-1234-4234-8234-123456789abc';
+const conversationId = '906c17f1-c7ad-51d9-97ef-c1f40b9490d1';
+
+const entry = (voice_session_id = oldSession, event = 'native.cancel_start') => ({
+  voice_session_id,
+  conversation_id: conversationId,
   event,
   timestamp: '2026-10-10T17:24:23.000Z',
   elapsed_ms: 250,
 });
 
+const loadJournal = () => {
+  let journal: typeof import('./journal');
+  jest.isolateModules(() => {
+    jest.doMock('librechat-data-provider', () => ({ request, apiBaseUrl: () => '' }));
+    journal = jest.requireActual<typeof import('./journal')>('./journal');
+  });
+  return journal!;
+};
+
+const flushMicrotasks = async () => {
+  for (let i = 0; i < 8; i++) {
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+  }
+};
+
+const savedJournal = () =>
+  JSON.parse(sessionStorage.getItem(storageKey) ?? '[]') as {
+    version: number;
+    events: Array<{ event_id: string; voice_session_id: string; event: string }>;
+    failures: Record<string, { disposition: string; status?: number; error_code?: string }>;
+  };
+
+const httpError = (status: number, error_code?: string) =>
+  Object.assign(new Error('untrusted upstream detail'), {
+    response: { status, data: { error_code } },
+  });
+
+beforeEach(() => {
+  sessionStorage.clear();
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.dontMock('librechat-data-provider');
+});
+
 it('sends metadata out of the speech path with keepalive and checks storage acknowledgment', async () => {
   const post = jest.spyOn(request, 'post').mockResolvedValue({ stored: 1 });
-  persistVoiceEvent({
-    voice_session_id: '12345678-1234-4234-8234-123456789abc',
-    conversation_id: '906c17f1-c7ad-51d9-97ef-c1f40b9490d1',
-    event: 'native.cancel_start',
-    timestamp: '2026-10-10T17:24:23.000Z',
-    elapsed_ms: 250,
-    bridge_callback_initiated: true,
-  });
+  const journal = loadJournal();
+  journal.persistVoiceEvent(entry());
   expect(post).not.toHaveBeenCalled();
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  await flushMicrotasks();
+
   expect(post).toHaveBeenCalledTimes(1);
   expect(post.mock.calls[0][1]).toEqual({
-    conversation_id: '906c17f1-c7ad-51d9-97ef-c1f40b9490d1',
+    conversation_id: conversationId,
     events: [
       expect.objectContaining({
         event: 'native.cancel_start',
-        bridge_callback_initiated: true,
         event_id: expect.any(String),
       }),
     ],
@@ -36,115 +71,235 @@ it('sends metadata out of the speech path with keepalive and checks storage ackn
     adapter: 'fetch',
     fetchOptions: { keepalive: true },
   });
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
-  expect(JSON.parse(sessionStorage.getItem('riverchat.voice.pending-events.v1') ?? '[]')).toEqual(
-    [],
-  );
-  post.mockRestore();
-});
+  expect(savedJournal()).toMatchObject({ version: 2, events: [], failures: {} });
 
-it('awaits an in-flight write, retries a close-time 409 once, and drains later events', async () => {
-  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-  let rejectPost!: (error: Error) => void;
-  const post = jest
-    .spyOn(request, 'post')
-    .mockImplementationOnce(
-      () =>
-        new Promise((_resolve, reject) => {
-          rejectPost = reject;
-        }) as never,
-    )
-    .mockResolvedValue({ stored: 1 });
-  const sessionId = '12345678-1234-4234-8234-123456789abc';
-  persistVoiceEvent(journalEntry('room.dispose_start'));
-  await Promise.resolve();
-  const flushing = flushVoiceEvents(sessionId);
-  let finished = false;
-  void flushing.then(
-    () => {
-      finished = true;
-    },
-    () => {
-      finished = true;
-    },
-  );
-  await Promise.resolve();
-  expect(finished).toBe(false);
-  rejectPost(
-    Object.assign(new Error('untrusted upstream detail'), {
-      response: { status: 409, data: { error_code: 'VOICE_ADMISSION_CLOSE_IN_PROGRESS' } },
-    }),
-  );
-  await flushing;
+  journal.persistVoiceEvent(entry(oldSession, 'answer.completed'));
+  await flushMicrotasks();
   expect(post).toHaveBeenCalledTimes(2);
   expect(post.mock.calls[1][1].events).toEqual([
-    expect.objectContaining({ event: 'room.dispose_start' }),
+    expect.objectContaining({ event: 'answer.completed' }),
   ]);
-  expect(JSON.parse(sessionStorage.getItem('riverchat.voice.pending-events.v1') ?? '[]')).toEqual(
-    [],
-  );
-  persistVoiceEvent(journalEntry('room.dispose_complete'));
-  await flushVoiceEvents(sessionId);
-  expect(post).toHaveBeenCalledTimes(3);
-  expect(post.mock.calls[2][1].events).toEqual([
-    expect.objectContaining({ event: 'room.dispose_complete' }),
-  ]);
-  expect(JSON.parse(sessionStorage.getItem('riverchat.voice.pending-events.v1') ?? '[]')).toEqual(
-    [],
-  );
-
-  const deferred = Object.assign(new Error('untrusted upstream detail'), {
-    response: { status: 409, data: { error_code: 'VOICE_ADMISSION_CLOSE_IN_PROGRESS' } },
-  });
-  post.mockRejectedValueOnce(deferred).mockRejectedValueOnce(deferred);
-  persistVoiceEvent(journalEntry('room.dispose_failed'));
-  await expect(flushVoiceEvents(sessionId)).rejects.toThrow('VOICE_JOURNAL_FLUSH_INCOMPLETE');
-  expect(post).toHaveBeenCalledTimes(5);
-  expect(JSON.parse(sessionStorage.getItem('riverchat.voice.pending-events.v1') ?? '[]')).toEqual([
-    expect.objectContaining({ event: 'room.dispose_failed' }),
-  ]);
-  post.mockResolvedValue({ stored: 1 });
-  await flushVoiceEvents(sessionId);
-  expect(JSON.parse(sessionStorage.getItem('riverchat.voice.pending-events.v1') ?? '[]')).toEqual(
-    [],
-  );
-  errorLog.mockRestore();
-  post.mockRestore();
+  expect(savedJournal()).toMatchObject({ version: 2, events: [], failures: {} });
 });
 
-it('retains an unacknowledged event across module reload, with the same event id', async () => {
-  const post = jest.spyOn(request, 'post').mockRejectedValueOnce(new Error('offline'));
-  const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
-  const entry = {
-    voice_session_id: '12345678-1234-4234-8234-123456789abc',
-    conversation_id: '906c17f1-c7ad-51d9-97ef-c1f40b9490d1',
-    event: 'native.cancel_start',
-    timestamp: '2026-10-10T17:24:23.000Z',
-    elapsed_ms: 250,
-  };
-  persistVoiceEvent(entry);
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
-  const saved = JSON.parse(sessionStorage.getItem('riverchat.voice.pending-events.v1') ?? '[]');
-  expect(saved).toHaveLength(1);
-  post.mockResolvedValue({ stored: 2 });
-  jest.isolateModules(() => {
-    jest.doMock('librechat-data-provider', () => ({ request, apiBaseUrl: () => '' }));
-    const reloaded = jest.requireActual<typeof import('./journal')>('./journal');
-    reloaded.persistVoiceEvent({ ...entry, event: 'answer.completed' });
+it('batches a durable checkpoint after the speech callback and before the journal request', async () => {
+  const operations: string[] = [];
+  const originalSetItem = Storage.prototype.setItem;
+  jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if (this === sessionStorage && key === storageKey) operations.push('checkpoint');
+    originalSetItem.call(this, key, value);
   });
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
-  await new Promise<void>((resolve) => queueMicrotask(resolve));
-  expect(post.mock.calls[1][1]).toMatchObject({
-    events: [
-      expect.objectContaining({ event_id: saved[0].event_id }),
-      expect.objectContaining({ event: 'answer.completed' }),
-    ],
+  const post = jest.spyOn(request, 'post').mockImplementation((() => {
+    operations.push('post');
+    return Promise.resolve({ stored: 2 });
+  }) as never);
+  const journal = loadJournal();
+
+  journal.persistVoiceEvent(entry(oldSession, 'speech.callback.first'));
+  journal.persistVoiceEvent(entry(oldSession, 'speech.callback.second'));
+
+  expect(operations).toEqual([]);
+  expect(post).not.toHaveBeenCalled();
+  await flushMicrotasks();
+
+  expect(operations).toEqual(['checkpoint', 'post', 'checkpoint']);
+  expect(post.mock.calls[0][1].events).toEqual([
+    expect.objectContaining({ event: 'speech.callback.first' }),
+    expect.objectContaining({ event: 'speech.callback.second' }),
+  ]);
+  expect(savedJournal()).toMatchObject({ version: 2, events: [], failures: {} });
+});
+
+it('checkpoints pending events synchronously when admission close starts', async () => {
+  const operations: string[] = [];
+  const originalSetItem = Storage.prototype.setItem;
+  jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+    this: Storage,
+    key: string,
+    value: string,
+  ) {
+    if (this === sessionStorage && key === storageKey) operations.push('checkpoint');
+    originalSetItem.call(this, key, value);
   });
-  expect(JSON.parse(sessionStorage.getItem('riverchat.voice.pending-events.v1') ?? '[]')).toEqual(
-    [],
+  let resolvePost!: (value: { stored: number }) => void;
+  const post = jest.spyOn(request, 'post').mockImplementation(() => {
+    operations.push('post');
+    return new Promise((resolve) => {
+      resolvePost = resolve;
+    }) as never;
+  });
+  const journal = loadJournal();
+
+  journal.persistVoiceEvent(entry(oldSession, 'room.dispose_start'));
+  expect(operations).toEqual([]);
+  const flushing = journal.flushVoiceEvents(oldSession);
+
+  expect(operations).toEqual(['checkpoint']);
+  await flushMicrotasks();
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(operations).toEqual(['checkpoint', 'post']);
+  resolvePost({ stored: 1 });
+  await flushing;
+
+  expect(operations).toEqual(['checkpoint', 'post', 'checkpoint']);
+  expect(savedJournal()).toMatchObject({ version: 2, events: [], failures: {} });
+});
+
+it('awaits an in-flight session journal request before admission close proceeds', async () => {
+  let resolvePost!: (value: { stored: number }) => void;
+  const post = jest.spyOn(request, 'post').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolvePost = resolve;
+      }) as never,
   );
-  post.mockRestore();
-  error.mockRestore();
-  jest.dontMock('librechat-data-provider');
+  const journal = loadJournal();
+  journal.persistVoiceEvent(entry(oldSession, 'room.dispose_start'));
+  await flushMicrotasks();
+  expect(post).toHaveBeenCalledTimes(1);
+
+  let flushed = false;
+  const flushing = journal.flushVoiceEvents(oldSession).then(() => {
+    flushed = true;
+  });
+  await Promise.resolve();
+  expect(flushed).toBe(false);
+
+  resolvePost({ stored: 1 });
+  await flushing;
+  expect(flushed).toBe(true);
+  expect(savedJournal()).toMatchObject({ version: 2, events: [], failures: {} });
+});
+
+it('retains 403 events as blocked and does not replay them when another session emits', async () => {
+  const post = jest
+    .spyOn(request, 'post')
+    .mockRejectedValueOnce(httpError(403, 'VOICE_ADMISSION_FORBIDDEN'))
+    .mockResolvedValue({ stored: 1 });
+  const journal = loadJournal();
+
+  journal.persistVoiceEvent(entry(oldSession, 'old.session.event'));
+  await flushMicrotasks();
+  const blocked = savedJournal();
+  expect(blocked.events).toHaveLength(1);
+  expect(blocked.failures[oldSession]).toEqual({
+    disposition: 'blocked',
+    status: 403,
+    error_code: 'VOICE_ADMISSION_FORBIDDEN',
+  });
+
+  loadJournal().persistVoiceEvent(entry(newSession, 'new.session.event'));
+  await flushMicrotasks();
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1][0]).toContain(encodeURIComponent(newSession));
+  expect(post.mock.calls[1][1].events).toEqual([
+    expect.objectContaining({ event: 'new.session.event' }),
+  ]);
+
+  loadJournal().persistVoiceEvent(entry(oldSession, 'later.old.session.event'));
+  await flushMicrotasks();
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(savedJournal().events.map(({ event }) => event)).toEqual([
+    'old.session.event',
+    'later.old.session.event',
+  ]);
+  expect(savedJournal().failures[oldSession].disposition).toBe('blocked');
+});
+
+it('blocks an invalid journal request instead of retrying it for another session', async () => {
+  const post = jest
+    .spyOn(request, 'post')
+    .mockRejectedValueOnce(httpError(400, 'VOICE_JOURNAL_REQUEST_INVALID'))
+    .mockResolvedValue({ stored: 1 });
+  const journal = loadJournal();
+
+  journal.persistVoiceEvent(entry(oldSession, 'invalid.request'));
+  await flushMicrotasks();
+  journal.persistVoiceEvent(entry(newSession, 'unrelated.session'));
+  await flushMicrotasks();
+
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1][0]).toContain(encodeURIComponent(newSession));
+  expect(savedJournal().events.map(({ event }) => event)).toEqual(['invalid.request']);
+  expect(savedJournal().failures[oldSession]).toEqual({
+    disposition: 'blocked',
+    status: 400,
+    error_code: 'VOICE_JOURNAL_REQUEST_INVALID',
+  });
+});
+
+it('blocks writes without overwriting an unreadable persisted journal', async () => {
+  const invalid = JSON.stringify([
+    {
+      voice_session_id: oldSession,
+      conversation_id: conversationId,
+      event_id: '32345678-1234-4234-8234-123456789abc',
+      event: 'missing.required.fields',
+    },
+  ]);
+  sessionStorage.setItem(storageKey, invalid);
+  const post = jest.spyOn(request, 'post').mockResolvedValue({ stored: 1 });
+  const journal = loadJournal();
+
+  journal.persistVoiceEvent(entry(newSession, 'new.session.event'));
+  await flushMicrotasks();
+
+  expect(post).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(storageKey)).toBe(invalid);
+});
+
+it('retains 409 events and retries the same queue once during close-time flush', async () => {
+  const post = jest
+    .spyOn(request, 'post')
+    .mockRejectedValueOnce(httpError(409, 'VOICE_ADMISSION_CLOSE_IN_PROGRESS'))
+    .mockResolvedValue({ stored: 2 });
+
+  const journal = loadJournal();
+  journal.persistVoiceEvent(entry(oldSession, 'close.started'));
+  await flushMicrotasks();
+  const deferred = savedJournal();
+  expect(deferred.events).toHaveLength(1);
+  const firstEventId = deferred.events[0].event_id;
+  expect(deferred.failures[oldSession]).toEqual({
+    disposition: 'deferred',
+    status: 409,
+    error_code: 'VOICE_ADMISSION_CLOSE_IN_PROGRESS',
+  });
+
+  journal.persistVoiceEvent(entry(oldSession, 'close.completed'));
+  await journal.flushVoiceEvents(oldSession);
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1][1].events).toEqual([
+    expect.objectContaining({ event_id: firstEventId, event: 'close.started' }),
+    expect.objectContaining({ event: 'close.completed' }),
+  ]);
+  expect(savedJournal()).toMatchObject({ version: 2, events: [], failures: {} });
+});
+
+it('defers 503/transport failures without letting unrelated sessions wake the old queue', async () => {
+  const post = jest
+    .spyOn(request, 'post')
+    .mockRejectedValueOnce(httpError(503, 'VOICE_JOURNAL_UNAVAILABLE'))
+    .mockResolvedValue({ stored: 1 });
+
+  loadJournal().persistVoiceEvent(entry(oldSession, 'temporarily.unavailable'));
+  await flushMicrotasks();
+  expect(savedJournal().failures[oldSession]).toEqual({
+    disposition: 'deferred',
+    status: 503,
+    error_code: 'VOICE_JOURNAL_UNAVAILABLE',
+  });
+
+  loadJournal().persistVoiceEvent(entry(newSession, 'unrelated.session'));
+  await flushMicrotasks();
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1][0]).toContain(encodeURIComponent(newSession));
+  expect(post.mock.calls[1][1].events).toEqual([
+    expect.objectContaining({ event: 'unrelated.session' }),
+  ]);
+  expect(savedJournal().events.map(({ event }) => event)).toEqual(['temporarily.unavailable']);
 });
