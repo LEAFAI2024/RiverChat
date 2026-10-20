@@ -1,8 +1,25 @@
-# Manual Daily Log API
+# Daily Log API
 
 `POST /api/notebook/daily` uses the existing Notebook JWT middleware and
 tenant context. The authenticated `req.user.id` is the owner; untrusted body/query/owner-header
-values must never select another owner. This endpoint does not schedule anything.
+values must never select another owner. A server-owned scheduler also creates the previous day's
+snapshot automatically; this endpoint remains available for an explicitly requested on-demand
+snapshot or backfill.
+
+## Automatic generation
+
+Automatic generation is enabled by default and runs at **00:05 Asia/Singapore**. Configure it with
+`notebook.dailyLog` in `librechat.yaml` (`enabled`, `timezone`, `hour`, `minute`, `retryIntervalMs`,
+and `batchSize`). The scheduler creates the previous local calendar day's snapshot for
+non-expired user accounts not undergoing deletion whose current role permits Notebook use, reading,
+and creation. It runs in the server, not in a browser session. Failed owner/source writes are
+reported and retried while the
+process remains running; unfinished dates are retried before later dates. Deterministic
+owner/tenant/day/timezone IDs make retries safe. Empty days are not stored. On restart, the service
+runs the latest previous day; multi-day outage backfill is not persisted yet. Each API server
+process starts its own timer; deployments with multiple replicas should restrict scheduler startup
+to one worker to avoid duplicate reads and work, although deterministic daily IDs keep saved records
+idempotent.
 
 The JSON body accepts exactly:
 
