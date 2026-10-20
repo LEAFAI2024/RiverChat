@@ -32,6 +32,8 @@ await foundation.createScope(context, {
 
 ## Permission evidence and policy
 
+The configured Access Right MCP endpoint `http://18.140.20.20:80/api/mcp` is allowed over HTTP for this local development deployment; arbitrary public HTTP endpoints remain rejected, and HTTPS remains preferred. HTTP does not encrypt the service credential or request data in transit, so do not use this exception in a production deployment.
+
 Formal inspection of `http://18.140.20.20:80/api/mcp` confirmed the package/module/submodule/category/feature hierarchy. The schema accepts `all`, `submit`, arrays of those tokens, and the exact empty string observed in Group 764 on 2026-09-29. Missing/unknown action tokens reject; original source fields are preserved and canonically hashed for PostgreSQL. Login role codes and MCP roles are separate source fields, not a shared namespace or inferred mapping. Membership and echoed user/Group identity remain required.
 
 The user confirmed that the formal endpoint is fixed to `disabled_only`, even when the optional return_mode marker is omitted. Valid packages with empty modules report no module denials, not zero rights. Omitted modules/features have no reported restriction within the verified resource scope. Unknown explicit modes reject. Original payloads and hashes are preserved; no marker is synthesized. Every selected Group still needs its own valid snapshot. This is an approved endpoint contract, not a rule inferred from an empty response.

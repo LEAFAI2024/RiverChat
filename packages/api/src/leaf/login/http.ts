@@ -1,19 +1,19 @@
 import { z } from 'zod';
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
-import { FoundationError } from '../foundation/types';
-import { MAX_CACHE_AGE_MS } from '../foundation/service';
-import { LeafLoginBridge } from './bridge';
-import type { LeafFoundation } from '../foundation/service';
-import { draftSchema, LeafDraftStore } from './drafts';
-import type { LeafConversationStore } from './conversations';
-import type { LeafComposerStore } from './composer';
-import type { LeafWorkService } from '../work/service';
 import type { LeafWorkStore, WorkPageRequest } from '../work/store';
-import { sendBoundedWorkJson } from '../work/response';
 import type { WorkOrderService } from '../workorders/service';
-import { WorkOrderError } from '../workorders/service';
+import type { LeafConversationStore } from './conversations';
+import type { LeafFoundation } from '../foundation/service';
+import type { LeafWorkService } from '../work/service';
+import type { LeafComposerStore } from './composer';
 import { createWorkOrderRouter } from '../workorders/http';
+import { MAX_CACHE_AGE_MS } from '../foundation/service';
+import { draftSchema, LeafDraftStore } from './drafts';
+import { sendBoundedWorkJson } from '../work/response';
+import { WorkOrderError } from '../workorders/service';
+import { FoundationError } from '../foundation/types';
+import { LeafLoginBridge } from './bridge';
 
 export const LEAF_SESSION_COOKIE = 'leaf_bridge';
 const credentials = z
@@ -85,7 +85,15 @@ export interface LeafHttpOptions {
   checkBan: RequestHandler;
   getNativeUserId: (request: Request) => string;
   issueNativeSession: (request: Request, response: Response, riverUserId: string) => Promise<void>;
-  reportFailure: (code: string) => void;
+  reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
+}
+
+/** Safe, bounded context for server logs; never pass raw errors or request data. */
+export interface LeafFailureDiagnostic {
+  subsystem: string;
+  phase?: string;
+  error_type?: string;
+  upstream_status?: number;
 }
 
 export function createLeafReadinessHandler(

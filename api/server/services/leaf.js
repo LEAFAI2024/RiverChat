@@ -150,5 +150,9 @@ module.exports = createLeafRuntime({
     req.user = await findUser({ _id: id });
     await loginController(req, res);
   },
-  reportFailure: (code) => logger.error(`[leaf-access] ${code}`),
+  reportFailure: (code, diagnostic) => {
+    const message = `[leaf-access] ${code}`;
+    if (diagnostic) logger.error(message, diagnostic);
+    else logger.error(message);
+  },
 });

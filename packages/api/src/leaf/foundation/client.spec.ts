@@ -1,6 +1,6 @@
+import { hasPermission } from './permissions';
 import { AccessRightClient } from './client';
 import { accessFixture } from './fixtures';
-import { hasPermission } from './permissions';
 
 function response(body: string, request: RequestInit): Response {
   const rpc = JSON.parse(String(request.body)) as { id: string };
@@ -146,8 +146,13 @@ describe('formal access transport', () => {
     expect(transport).not.toHaveBeenCalled();
   });
 
-  test.each([undefined, 'http://18.140.20.20:80/api/mcp', 'ftp://access.leaf.test/api/mcp'])(
-    'fails closed without sending credentials for an absent or insecure endpoint: %s',
+  test.each([
+    undefined,
+    'ftp://access.leaf.test/api/mcp',
+    'http://untrusted.example/api/mcp',
+    'http://18.140.20.20:8080/api/mcp',
+  ])(
+    'fails closed without sending credentials for an absent or invalid endpoint: %s',
     async (endpoint) => {
       const transport = jest.fn();
       const getSecret = jest.fn(() => 'must-not-be-read');
@@ -158,15 +163,16 @@ describe('formal access transport', () => {
     },
   );
 
-  test('permits plaintext only for a loopback test endpoint', async () => {
+  test('permits the explicitly configured HTTP MCP endpoint for local development', async () => {
     const transport = jest.fn(async (_url, request) =>
       response(JSON.stringify(accessFixture()), request!),
     );
     const client = new AccessRightClient({
-      endpoint: 'http://127.0.0.1:80/api/mcp',
+      endpoint: 'http://18.140.20.20:80/api/mcp',
       getSecret: () => 'test-runtime-only',
       fetchImpl: transport,
     });
     await expect(client.getUserAccess('1', '1')).resolves.toMatchObject({ group_id: '1' });
+    expect(transport).toHaveBeenCalledTimes(1);
   });
 });

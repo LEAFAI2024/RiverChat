@@ -37,8 +37,12 @@ export class AccessRightClient implements AccessClient {
         const isLoopbackHttp =
           candidate.protocol === 'http:' &&
           ['localhost', '127.0.0.1', '[::1]'].includes(candidate.hostname.toLowerCase());
+        const isConfiguredAccessHttp =
+          candidate.protocol === 'http:' &&
+          candidate.hostname === '18.140.20.20' &&
+          candidate.port === '';
         if (
-          (candidate.protocol === 'https:' || isLoopbackHttp) &&
+          (candidate.protocol === 'https:' || isLoopbackHttp || isConfiguredAccessHttp) &&
           !candidate.username &&
           !candidate.password &&
           !candidate.hash &&
