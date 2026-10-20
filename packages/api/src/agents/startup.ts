@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
+import { logger } from '@librechat/data-schemas';
 import { ApprovalEvents, StepEvents } from 'librechat-data-provider';
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
-import { logger } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { AgentStartupMilestone, AgentStartupResult } from './phases';
 import type { ServerRequest, ServerSentEvent } from '~/types';
@@ -16,6 +16,50 @@ import { getSafeSpanException } from '~/telemetry/safeException';
 const SPAN_NAME = 'librechat.agent.startup';
 const MILESTONES = new Set<string>(agentStartupMilestones);
 const RESULTS = new Set<string>(agentStartupResults);
+const MILESTONE_LOG_LABELS: Record<AgentStartupMilestone, string> = {
+  request_admitted: 'admit',
+  job_created: 'job',
+  ack_sent: 'ack',
+  conversation_resolved: 'conv',
+  metadata_persisted: 'meta',
+  client_initialized: 'init',
+  history_loaded: 'hist',
+  messages_built: 'msg',
+  run_input_prepared: 'input',
+  run_created: 'run',
+  stream_processing_started: 'stream',
+  activity_labels_ready: 'labels',
+  context_meta_ready: 'context',
+  invocation_messages_prepared: 'invoke',
+  process_stream_entered: 'process',
+  model_started: 'model',
+  first_model_stream_event: 'chunk',
+  request_message_queued: 'req',
+  first_response_event_queued: 'resp',
+  first_content_delta_queued: 'first',
+};
+const MILESTONE_LOG_GROUPS: ReadonlyArray<ReadonlyArray<AgentStartupMilestone>> = [
+  [
+    'request_admitted',
+    'job_created',
+    'ack_sent',
+    'conversation_resolved',
+    'metadata_persisted',
+    'client_initialized',
+    'history_loaded',
+    'messages_built',
+  ],
+  ['run_input_prepared', 'run_created', 'stream_processing_started'],
+  [
+    'activity_labels_ready',
+    'context_meta_ready',
+    'invocation_messages_prepared',
+    'process_stream_entered',
+    'model_started',
+    'first_model_stream_event',
+  ],
+  ['request_message_queued', 'first_response_event_queued', 'first_content_delta_queued'],
+];
 const RESPONSE_EVENTS = new Set<string>([
   ...Object.values(StepEvents),
   ApprovalEvents.ON_PENDING_ACTION,
@@ -167,15 +211,20 @@ export function createAgentStartupTelemetry(
     const normalizedResult: AgentStartupResult = RESULTS.has(result) ? result : 'error';
     const durationMs = elapsedMilliseconds();
     if (options.clientRequestId && loggedMilestones) {
-      const record = {
-        client_request_id: options.clientRequestId,
-        result: normalizedResult,
-        duration_ms: durationMs,
-        milestones_ms: Object.fromEntries(loggedMilestones),
-      };
+      const requestId = options.clientRequestId;
+      const milestones = new Map(loggedMilestones);
       setImmediate(() => {
         try {
-          logger.info(`[agent-startup-timing] ${JSON.stringify(record)}`);
+          logger.info(
+            `[agent-startup-timing] ${requestId} result=${normalizedResult} duration_ms=${Math.round(durationMs)}`,
+          );
+          MILESTONE_LOG_GROUPS.forEach((group, index) => {
+            const values = group.map((milestone) => {
+              const value = milestones.get(milestone);
+              return `${MILESTONE_LOG_LABELS[milestone]}=${value == null ? '-' : Math.round(value)}`;
+            });
+            logger.info(`[agent-startup-ms${index + 1}] ${requestId} ${values.join(' ')}`);
+          });
         } catch {
           process.emitWarning('AGENT_STARTUP_TIMING_LOG_FAILED');
         }

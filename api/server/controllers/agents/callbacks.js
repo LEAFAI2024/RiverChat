@@ -523,6 +523,9 @@ function getDefaultHandlers({
       [GraphEvents.CHAT_MODEL_START]: {
         handle: () => startupTelemetry.mark('model_started'),
       },
+      [GraphEvents.CHAT_MODEL_STREAM]: {
+        handle: () => startupTelemetry.mark('first_model_stream_event'),
+      },
     }),
     [StepEvents.ON_TOOL_CALLS_DISPATCHED]: toolTiming.dispatch,
     [GraphEvents.CHAT_MODEL_END]: new ModelEndHandler(

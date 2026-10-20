@@ -242,18 +242,77 @@ describe('createAgentStartupTelemetry', () => {
     expect(log).not.toHaveBeenCalled();
     await new Promise<void>((resolve) => setImmediate(resolve));
 
-    expect(log).toHaveBeenCalledWith(`[agent-startup-timing] ${JSON.stringify({
-      client_request_id: requestId,
-      result: 'content_queued',
-      duration_ms: 80,
-      milestones_ms: {
-        job_created: 25,
-        first_response_event_queued: 80,
-        first_content_delta_queued: 80,
-      },
-    })}`);
+    expect(log).toHaveBeenNthCalledWith(
+      1,
+      `[agent-startup-timing] ${requestId} result=content_queued duration_ms=80`,
+    );
+    expect(log).toHaveBeenNthCalledWith(
+      2,
+      `[agent-startup-ms1] ${requestId} admit=- job=25 ack=- conv=- meta=- init=- hist=- msg=-`,
+    );
+    expect(log).toHaveBeenNthCalledWith(
+      3,
+      `[agent-startup-ms2] ${requestId} input=- run=- stream=-`,
+    );
+    expect(log).toHaveBeenNthCalledWith(
+      4,
+      `[agent-startup-ms3] ${requestId} labels=- context=- invoke=- process=- model=- chunk=-`,
+    );
+    expect(log).toHaveBeenNthCalledWith(
+      5,
+      `[agent-startup-ms4] ${requestId} req=- resp=80 first=80`,
+    );
+    expect(log.mock.calls.every(([message]) => String(message).length < 150)).toBe(true);
     expect(recordAgentStartupMilestone).not.toHaveBeenCalled();
     expect(recordAgentStartupResult).not.toHaveBeenCalled();
+  });
+
+  it('keeps the complete timing breakdown under the default debug-message limit', async () => {
+    const span = createSpan();
+    span.isRecording.mockReturnValue(false);
+    jest.mocked(isMetricsConfigured).mockReturnValueOnce(false);
+    mockTracer(span);
+    const log = jest.spyOn(logger, 'info').mockImplementation(() => logger);
+    let now = 0;
+    const telemetry = createAgentStartupTelemetry({
+      now: () => now,
+      clientRequestId: '69f7a53c-5083-43bc-a7b6-6bf28a26e800',
+    })!;
+
+    for (const milestone of [
+      'request_admitted',
+      'job_created',
+      'ack_sent',
+      'conversation_resolved',
+      'metadata_persisted',
+      'client_initialized',
+      'history_loaded',
+      'messages_built',
+      'run_input_prepared',
+      'run_created',
+      'stream_processing_started',
+      'activity_labels_ready',
+      'context_meta_ready',
+      'invocation_messages_prepared',
+      'process_stream_entered',
+      'model_started',
+      'first_model_stream_event',
+      'request_message_queued',
+      'first_response_event_queued',
+      'first_content_delta_queued',
+    ] as const) {
+      now += 99_999;
+      telemetry.mark(milestone);
+    }
+    telemetry.end('content_queued');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(log).toHaveBeenCalledTimes(5);
+    const records = log.mock.calls.map(([message]) => String(message));
+    expect(records[1]).toContain('admit=99999');
+    expect(records[3]).toContain('labels=1199988');
+    expect(records[3]).toContain('process=1499985');
+    expect(records[4]).toContain('first=1999980');
   });
 
   it('reports a timing-log failure without changing the completed response', async () => {

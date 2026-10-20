@@ -2355,9 +2355,12 @@ class AgentClient extends BaseClient {
       logger.debug('[AgentClient] Skipping durable history for compatible event actor', {
         conversationId,
       });
+      this.options.startupTelemetry?.mark('history_loaded');
       return [];
     }
-    return super.loadHistory(conversationId, parentMessageId);
+    const history = await super.loadHistory(conversationId, parentMessageId);
+    this.options.startupTelemetry?.mark('history_loaded');
+    return history;
   }
 
   async buildMessages(messages, parentMessageId, _buildOptions, opts) {
@@ -3264,6 +3267,7 @@ class AgentClient extends BaseClient {
     wrapLazyResolvers([this.options.agent, ...(this.agentConfigs?.values() ?? [])]);
 
     logAgentMemorySnapshot('after_context_assembly', this.attachmentMemoryContext);
+    this.options.startupTelemetry?.mark('messages_built');
     return result;
   }
 
@@ -5154,14 +5158,18 @@ class AgentClient extends BaseClient {
         if (this.activityLabelsMarkedPromise != null) {
           await this.activityLabelsMarkedPromise;
         }
+        this.options.startupTelemetry?.mark('activity_labels_ready');
         /** The inherited tier must be on the job before any Stop can read it. */
         await this.publishRunContextMeta?.();
+        this.options.startupTelemetry?.mark('context_meta_ready');
         try {
           const invocationMessages = await prepareRetainedAnswerInvocationMessages(
             messages,
             this.eventActorContinuation === 'warm',
             () => run.graphRunnable.getState(config),
           );
+          this.options.startupTelemetry?.mark('invocation_messages_prepared');
+          this.options.startupTelemetry?.mark('process_stream_entered');
           await run.processStream({ messages: invocationMessages }, config, {
             callbacks: {
               [Callback.TOOL_ERROR]: logToolError,

@@ -34,6 +34,46 @@ const BaseClient = require('~/app/clients/BaseClient');
 const AgentClient = require('./client');
 const { resolveConfigServers } = require('~/server/services/MCP');
 
+describe('AgentClient startup timing', () => {
+  it('marks history loaded after skipping durable history for a warm continuation', async () => {
+    const mark = jest.fn();
+    const client = Object.create(AgentClient.prototype);
+    client.eventActorContinuation = 'warm';
+    client.options = { startupTelemetry: { mark } };
+
+    await expect(client.loadHistory('conversation-1')).resolves.toEqual([]);
+
+    expect(mark).toHaveBeenCalledWith('history_loaded');
+  });
+
+  it('marks history loaded only after the durable history read resolves', async () => {
+    const mark = jest.fn();
+    const history = [{ messageId: 'message-1' }];
+    let resolveHistory;
+    const historyPromise = new Promise((resolve) => {
+      resolveHistory = resolve;
+    });
+    const loadHistory = jest
+      .spyOn(BaseClient.prototype, 'loadHistory')
+      .mockReturnValue(historyPromise);
+    const client = Object.create(AgentClient.prototype);
+    client.eventActorContinuation = 'cold';
+    client.options = { startupTelemetry: { mark } };
+
+    try {
+      const pendingHistory = client.loadHistory('conversation-1', 'parent-1');
+      expect(mark).not.toHaveBeenCalled();
+      resolveHistory(history);
+      await expect(pendingHistory).resolves.toBe(history);
+
+      expect(loadHistory).toHaveBeenCalledWith('conversation-1', 'parent-1');
+      expect(mark).toHaveBeenCalledWith('history_loaded');
+    } finally {
+      loadHistory.mockRestore();
+    }
+  });
+});
+
 describe('AgentClient code approval persistence', () => {
   it('persists a validated mode in agent conversation options', () => {
     const client = Object.create(AgentClient.prototype);
@@ -2841,6 +2881,10 @@ describe('AgentClient - startup telemetry', () => {
       'run_input_prepared',
       'run_created',
       'stream_processing_started',
+      'activity_labels_ready',
+      'context_meta_ready',
+      'invocation_messages_prepared',
+      'process_stream_entered',
     ]);
     expect(processStream).toHaveBeenCalledTimes(1);
     expect(processStream.mock.calls[0][1]).toEqual(
@@ -5533,6 +5577,7 @@ describe('AgentClient - titleConvo', () => {
         res: mockRes,
         agent: mockAgent,
         endpoint: EModelEndpoint.agents,
+        startupTelemetry: { mark: jest.fn() },
       };
 
       client = new AgentClient(mockOptions);
@@ -5577,6 +5622,7 @@ describe('AgentClient - titleConvo', () => {
 
       expect(client.augmentedPrompt).toBe('Retrieved context');
       expect(client.options.agent.additional_instructions).toContain('Retrieved context');
+      expect(client.options.startupTelemetry.mark).toHaveBeenCalledWith('messages_built');
     });
 
     it('starts independent context and current-file work at their earliest dependency barriers', async () => {

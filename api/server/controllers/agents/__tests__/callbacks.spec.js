@@ -547,6 +547,25 @@ describe('agent startup model timing', () => {
     expect(aggregateContent).not.toHaveBeenCalled();
   });
 
+  it('marks the first raw model stream event without inspecting its content', () => {
+    const { GraphEvents } = jest.requireActual('@librechat/agents');
+    const { getDefaultHandlers } = require('../callbacks');
+    const mark = jest.fn();
+    const handlers = getDefaultHandlers({
+      res: { write: jest.fn() },
+      aggregateContent: jest.fn(),
+      startupTelemetry: { mark },
+      collectedUsage: [],
+    });
+
+    handlers[GraphEvents.CHAT_MODEL_STREAM].handle(GraphEvents.CHAT_MODEL_STREAM, {
+      chunk: { content: 'not recorded' },
+    });
+
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith('first_model_stream_event');
+  });
+
   it('does not install a timing handler without startup telemetry', () => {
     const { GraphEvents } = jest.requireActual('@librechat/agents');
     const { getDefaultHandlers } = require('../callbacks');
@@ -557,6 +576,7 @@ describe('agent startup model timing', () => {
     });
 
     expect(handlers[GraphEvents.CHAT_MODEL_START]).toBeUndefined();
+    expect(handlers[GraphEvents.CHAT_MODEL_STREAM]).toBeUndefined();
   });
 });
 
