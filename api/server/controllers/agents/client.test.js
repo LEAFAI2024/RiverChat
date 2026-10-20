@@ -9136,6 +9136,9 @@ describe('AgentClient - titleConvo', () => {
 
       await client.useMemory();
 
+      expect(mockCheckAccess).toHaveBeenCalledWith(
+        expect.objectContaining({ req: mockReq }),
+      );
       expect(mockLoadAgent).not.toHaveBeenCalled();
       expect(mockInitializeAgent).toHaveBeenCalledWith(
         expect.objectContaining({

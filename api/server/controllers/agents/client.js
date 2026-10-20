@@ -3314,6 +3314,7 @@ class AgentClient extends BaseClient {
     }
 
     const hasAccess = await checkAccess({
+      req: this.options.req,
       user,
       permissionType: PermissionTypes.MEMORIES,
       permissions: [Permissions.USE],
