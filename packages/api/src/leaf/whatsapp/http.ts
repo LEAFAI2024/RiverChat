@@ -1,8 +1,5 @@
 import { z } from 'zod';
 import { Router } from 'express';
-import type { Pool, PoolClient } from 'pg';
-import type { Request, RequestHandler } from 'express';
-import type { WhatsAppOwner, WhatsAppBinding } from './types';
 import type {
   WhatsAppAccount,
   WhatsAppChat,
@@ -10,20 +7,23 @@ import type {
   WhatsAppPage,
   WhatsAppPreferredChat,
 } from 'librechat-data-provider';
+import type { WhatsAppMessageQuery } from 'librechat-data-provider';
+import type { Request, RequestHandler } from 'express';
+import type { Pool, PoolClient } from 'pg';
 import type {
   WhatsAppCompanyLineContact,
   WhatsAppCompanyLineDataAccess,
   WhatsAppCompanyLineDataScope,
 } from '../whatsapp-company-lines/line-data';
-import type { WhatsAppMessageQuery } from 'librechat-data-provider';
-import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
-import { FoundationError } from '../foundation/types';
-import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
-import { captureWhatsAppSource } from './capture';
+import type { WhatsAppOwner, WhatsAppBinding } from './types';
 import { normalizeWhatsAppChatSearch, normalizeWhatsAppMessageQuery, WhatsAppStore } from './store';
-import { readWhatsAppGroup } from './groups';
 import { normalizeWhatsAppContactQuery, readWhatsAppContacts } from './contacts';
+import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
+import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
+import { FoundationError } from '../foundation/types';
 import { preferenceInputSchema } from './preferences';
+import { captureWhatsAppSource } from './capture';
+import { readWhatsAppGroup } from './groups';
 
 const settingsSchema = z
   .object({
@@ -257,23 +257,44 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
         configured.length === 0
           ? []
           : (await store.accounts(owner)).filter((item) => ids.has(item.id));
-      const accounts = [
-        ...personalAccounts,
+      const companyAccounts = [
         ...((await options.companyLines?.listAccounts(owner, companyAdminRead)) ?? []),
       ];
-      const preferredAccountId = await options.preferredAccount?.(owner);
-      const preferredVisible =
-        preferredAccountId !== undefined && accounts.some((item) => item.id === preferredAccountId);
+      const accounts = [
+        ...personalAccounts,
+        ...companyAccounts,
+      ];
+      const configuredPreferredAccountId = await options.preferredAccount?.(owner);
       if (
-        preferredAccountId !== undefined &&
-        !preferredVisible &&
-        !managedReferences.has(preferredAccountId)
+        configuredPreferredAccountId !== undefined &&
+        !accounts.some((item) => item.id === configuredPreferredAccountId) &&
+        !managedReferences.has(configuredPreferredAccountId)
       )
         throw new FoundationError('WHATSAPP_ACCOUNTS_INVALID');
+      const assignedCompanyAccounts = companyAccounts.filter(
+        (item) => item.kind === 'company' && item.assignedToCurrentUser,
+      );
+      const preferredAssignedCompany =
+        configuredPreferredAccountId !== undefined &&
+        assignedCompanyAccounts.some((item) => item.id === configuredPreferredAccountId)
+          ? configuredPreferredAccountId
+          : undefined;
+      const preferredCompanyAccount =
+        assignedCompanyAccounts.length === 1
+          ? assignedCompanyAccounts[0].id
+          : preferredAssignedCompany;
+      const preferredAccountId =
+        preferredCompanyAccount ??
+        (assignedCompanyAccounts.length > 1
+          ? undefined
+          : configuredPreferredAccountId !== undefined &&
+              accounts.some((item) => item.id === configuredPreferredAccountId)
+            ? configuredPreferredAccountId
+            : undefined);
       return {
         accounts,
         capabilities,
-        ...(!preferredVisible || preferredAccountId === undefined ? {} : { preferredAccountId }),
+        ...(preferredAccountId === undefined ? {} : { preferredAccountId }),
       };
     }),
   );

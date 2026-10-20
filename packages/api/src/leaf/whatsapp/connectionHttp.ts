@@ -1,14 +1,15 @@
 import { z } from 'zod';
 import { Router } from 'express';
-import type { PoolClient } from 'pg';
 import type { Request, RequestHandler } from 'express';
-import type { WhatsAppOwner } from './types';
+import type { PoolClient } from 'pg';
 import type { WhatsAppConnections } from './connection';
+import type { WhatsAppOwner } from './types';
 import { connectionCreateSchema } from './connectionRegistry';
 import { FoundationError } from '../foundation/types';
 
 export interface WhatsAppConnectionHttpOptions {
   connections: WhatsAppConnections;
+  allowPersonalAccountCreation: boolean;
   publicOrigin: string;
   requireAuth: RequestHandler;
   context: (request: Request, client?: PoolClient) => Promise<WhatsAppOwner>;
@@ -18,6 +19,7 @@ export interface WhatsAppConnectionHttpOptions {
 
 function statusFor(code: string): number {
   if (code === 'SESSION_INVALID') return 401;
+  if (code === 'WHATSAPP_PERSONAL_ACCOUNT_CREATION_DISABLED') return 403;
   if (code === 'WHATSAPP_ACCOUNT_NOT_FOUND') return 404;
   if (code === 'WHATSAPP_CONNECTION_RUNNING') return 409;
   if (
@@ -66,6 +68,8 @@ export function createWhatsAppConnectionRouter(options: WhatsAppConnectionHttpOp
   router.post(
     '/connections',
     handle(async (req, owner) => {
+      if (!options.allowPersonalAccountCreation)
+        throw new FoundationError('WHATSAPP_PERSONAL_ACCOUNT_CREATION_DISABLED');
       const input = connectionCreateSchema.safeParse(req.body);
       if (!input.success) throw new FoundationError('WHATSAPP_CONNECTION_INPUT_INVALID');
       const row = await options.connections.create(owner, input.data, authorize(req, owner));

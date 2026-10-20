@@ -1,13 +1,13 @@
 import express from 'express';
 import request from 'supertest';
-import type { Pool } from 'pg';
 import type { WhatsAppAccount, WhatsAppMessage, WhatsAppPage } from 'librechat-data-provider';
-import { createWhatsAppRouter } from './http';
+import type { Pool } from 'pg';
 import type {
   WhatsAppCompanyLineContact,
   WhatsAppCompanyLineDataScope,
 } from '../whatsapp-company-lines/line-data';
 import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
+import { createWhatsAppRouter } from './http';
 
 const tenantId = 'company-lines-http-test';
 const assignedUser = 'new-line-assignee';
@@ -152,6 +152,7 @@ describe('company-line WhatsApp reads', () => {
     const response = await request(app).get('/accounts').set('x-user', assignedUser).expect(200);
 
     expect(response.body.accounts).toEqual([companyAccount]);
+    expect(response.body.preferredAccountId).toBe(accountId);
     expect(response.body.accounts[0].settings).toMatchObject({
       mode: 'off',
       dailySummaryEnabled: false,

@@ -10,6 +10,8 @@ export interface WhatsAppBinding extends WhatsAppOwner {
   label: string;
   storePath: string;
   timeZone: string;
+  /** Set only by the live company-line assignment resolver, never by a request payload. */
+  companyLine?: true;
 }
 
 export interface WhatsAppSourceStore {

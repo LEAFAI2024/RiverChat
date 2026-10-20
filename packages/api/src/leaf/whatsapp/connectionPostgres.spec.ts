@@ -145,11 +145,93 @@ describe('managed allocation before external PostgreSQL writes', () => {
       );
       expect(upsert?.[0]).toEqual(
         expect.stringMatching(
-          /WHERE connections\.tenant_id=EXCLUDED\.tenant_id\s+AND connections\.river_user_id=EXCLUDED\.river_user_id\s+AND connections\.store_path=EXCLUDED\.store_path/,
+          /WHERE connections\.tenant_id=EXCLUDED\.tenant_id\s+AND \(connections\.river_user_id=EXCLUDED\.river_user_id OR \$7::boolean\)\s+AND connections\.store_path=EXCLUDED\.store_path/,
         ),
       );
+      expect(upsert?.[1]).toEqual([
+        binding.tenantId,
+        binding.riverUserId,
+        binding.accountId,
+        binding.label,
+        binding.storePath,
+        binding.timeZone,
+        false,
+      ]);
       expect(query).toHaveBeenCalledWith('ROLLBACK');
       expect(client.release).toHaveBeenCalledWith(false);
+    } finally {
+      jest.restoreAllMocks();
+      await Promise.all([pool.end(), receiverPool.end()]);
+    }
+  });
+
+  test('company assignment may restart a line from its current owner without changing registry ownership', async () => {
+    const pool = new Pool();
+    const receiverPool = new Pool();
+    const client = Object.assign(new Client(), { release: jest.fn() });
+    const root = tmpdir();
+    const binding: WhatsAppBinding = {
+      tenantId: 'synthetic-handover-tenant',
+      riverUserId: 'new-assignee',
+      accountId: 'a712083f-03b4-46fd-b98e-8c0bdd468a91',
+      label: 'Hillcrest office',
+      storePath: join(root, 'a712083f-03b4-46fd-b98e-8c0bdd468a91'),
+      timeZone: 'Asia/Singapore',
+      companyLine: true,
+    };
+    const row = {
+      tenant_id: binding.tenantId,
+      river_user_id: 'former-assignee',
+      account_id: binding.accountId,
+      label: binding.label,
+      store_path: binding.storePath,
+      time_zone: binding.timeZone,
+      registered: true,
+      authenticated: false,
+      desired_running: true,
+      phase: 'idle',
+      lease_active: false,
+    };
+    jest.spyOn(pool, 'connect').mockImplementation(async () => client);
+    const query = jest.spyOn(client, 'query').mockImplementation(async () => ({
+      command: 'INSERT',
+      rowCount: 1,
+      oid: 0,
+      fields: [],
+      rows: [row],
+    }));
+    const authorize = jest.fn(async (_client: PoolClient) => {});
+
+    try {
+      const registry = new WhatsAppConnectionRegistry(pool, root, receiverPool);
+      await expect(registry.enable(binding, authorize, true)).resolves.toMatchObject({
+        binding: {
+          tenantId: binding.tenantId,
+          riverUserId: 'former-assignee',
+          accountId: binding.accountId,
+          storePath: binding.storePath,
+        },
+        state: { desiredRunning: true },
+      });
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('ON CONFLICT(account_id)'), [
+        binding.tenantId,
+        binding.riverUserId,
+        binding.accountId,
+        binding.label,
+        binding.storePath,
+        binding.timeZone,
+        true,
+      ]);
+      const upsert = query.mock.calls.find(
+        ([statement]) =>
+          typeof statement === 'string' && statement.includes('ON CONFLICT(account_id)'),
+      );
+      expect(upsert?.[0]).toEqual(
+        expect.stringMatching(
+          /WHERE connections\.tenant_id=EXCLUDED\.tenant_id\s+AND \(connections\.river_user_id=EXCLUDED\.river_user_id OR \$7::boolean\)\s+AND connections\.store_path=EXCLUDED\.store_path/,
+        ),
+      );
+      expect(upsert?.[0]).toEqual(expect.stringContaining('DO UPDATE SET desired_running=true'));
     } finally {
       jest.restoreAllMocks();
       await Promise.all([pool.end(), receiverPool.end()]);

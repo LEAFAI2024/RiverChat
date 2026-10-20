@@ -691,7 +691,7 @@ export class WhatsAppConnections {
       ? await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_ROW_FAILED', () =>
           this.registry.get(binding),
         )
-      : await this.registry.enable(binding, authorize);
+      : await this.registry.enable(binding, authorize, binding.companyLine === true);
     if (!row || !row.state.desiredRunning || this.closing) {
       if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_ROW_FAILED');
       throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');

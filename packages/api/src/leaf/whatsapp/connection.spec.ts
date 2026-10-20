@@ -34,6 +34,7 @@ class RegistryFixture implements ConnectionRegistry {
   client = Object.assign(new Client(), { release: jest.fn() });
   finishCount = 0;
   lock = false;
+  companyLineHandoverEnables: boolean[] = [];
   async bootstrap() {}
   async create(
     owner: WhatsAppOwner,
@@ -71,7 +72,12 @@ class RegistryFixture implements ConnectionRegistry {
     return this.rows.get(binding.accountId);
   }
 
-  async enable(binding: WhatsAppBinding, authorize: ConnectionAuthorize) {
+  async enable(
+    binding: WhatsAppBinding,
+    authorize: ConnectionAuthorize,
+    allowCompanyLineHandover = false,
+  ) {
+    this.companyLineHandoverEnables.push(allowCompanyLineHandover);
     await authorize(this.client);
     const row = this.rows.get(binding.accountId);
     if (!row) throw new Error('fixture account required');
@@ -267,10 +273,10 @@ describe('Windows WhatsApp receiver stop', () => {
     Object.assign(child, { pid: 3678, exitCode: null, signalCode: null });
     const ownedChild = spawnSyntheticOwnedReceiver(child);
     const execFile = jest.spyOn(childProcess, 'execFile').mockImplementation(((
-      _file,
-      _args,
-      _options,
-      callback,
+      _file: string,
+      _args: readonly string[],
+      _options: object,
+      callback: (error: Error | null, stdout: string, stderr: string) => void,
     ) => {
       closeSyntheticChild(child);
       callback(new Error('synthetic process already exited'), '', '');
@@ -553,6 +559,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   let report: jest.Mock<void, [string]>;
   let app: express.Express;
   let config: receiver.WhatsAppConnectionConfig;
+  let allowPersonalAccountCreation: boolean;
   const check: ConnectionAuthorize = async () => {
     if (revoked) throw new FoundationError('SESSION_INVALID');
   };
@@ -605,6 +612,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     revoked = false;
     backgroundRevoked = false;
     expectShutdownFailure = false;
+    allowPersonalAccountCreation = true;
     capture = jest.fn(async (_binding, authorize) => authorize(registry.client));
     report = jest.fn();
     child = syntheticChild();
@@ -632,6 +640,9 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       '/whatsapp',
       createWhatsAppConnectionRouter({
         connections,
+        get allowPersonalAccountCreation() {
+          return allowPersonalAccountCreation;
+        },
         publicOrigin: origin,
         requireAuth(req, res, next) {
           if (!req.get('x-test-user')) {
@@ -754,6 +765,40 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     ).rejects.toThrow('ACCOUNT_NOT_FOUND');
     expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
     await connections.connect(owner, binding.accountId, check);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledWith(config, binding.storePath, true);
+  });
+  test('company line start carries the live assignment handover permission', async () => {
+    const assignee = { ...owner, riverUserId: 'replacement-user' };
+    const assignedBinding: WhatsAppBinding = {
+      ...binding,
+      ...assignee,
+      companyLine: true,
+    };
+    connections = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config,
+        operatorBindings: () => [],
+        resolveBinding: async (requestedOwner, accountId) => {
+          if (
+            accountId !== binding.accountId ||
+            requestedOwner.tenantId !== assignee.tenantId ||
+            requestedOwner.riverUserId !== assignee.riverUserId
+          )
+            throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+          return assignedBinding;
+        },
+        authorizeBackground: async () => {},
+        capture,
+        reportFailure: report,
+      },
+      registry,
+    );
+
+    await connections.connect(assignee, binding.accountId, check);
+
+    expect(registry.companyLineHandoverEnables).toEqual([true]);
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledWith(config, binding.storePath, true);
   });
   test('old managed ownerHash/UUID path is rejected without rewriting the binding', async () => {
@@ -1894,6 +1939,23 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(result.body).toMatchObject({
       success: false,
       error_code: 'WHATSAPP_CONNECTION_INPUT_INVALID',
+      write_allowed: false,
+    });
+    expect(create).not.toHaveBeenCalled();
+  });
+  test('company-line mode blocks self-registration of personal WhatsApp accounts', async () => {
+    allowPersonalAccountCreation = false;
+    const create = jest.spyOn(connections, 'create');
+    const result = await request(app)
+      .post('/whatsapp/connections')
+      .set('x-test-user', owner.riverUserId)
+      .set('origin', origin)
+      .send({ label: 'Work', timeZone: 'Asia/Singapore' })
+      .expect(403);
+
+    expect(result.body).toMatchObject({
+      success: false,
+      error_code: 'WHATSAPP_PERSONAL_ACCOUNT_CREATION_DISABLED',
       write_allowed: false,
     });
     expect(create).not.toHaveBeenCalled();

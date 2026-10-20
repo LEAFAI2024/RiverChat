@@ -237,6 +237,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         ...candidates[0],
         riverUserId: owner.riverUserId,
         label: companyLine.displayName ?? candidates[0].label,
+        companyLine: true as const,
       };
     }
     if (await companyLineStore.isCompanyProviderAccountReference(owner.tenantId, id, client))
@@ -420,7 +421,13 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         },
       }),
     );
-    router.use(createWhatsAppConnectionRouter({ ...options, connections }));
+    router.use(
+      createWhatsAppConnectionRouter({
+        ...options,
+        connections,
+        allowPersonalAccountCreation: options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED !== 'true',
+      }),
+    );
     router.use(
       createWhatsAppSendRouter({
         ...options,
