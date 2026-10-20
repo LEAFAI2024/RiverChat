@@ -1,14 +1,13 @@
 import { StrictMode } from 'react';
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
-import { AxiosError, AxiosHeaders } from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { AxiosError, AxiosHeaders } from 'axios';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   WhatsAppAccountsResponse,
   WhatsAppAccount,
@@ -16,12 +15,13 @@ import type {
   WhatsAppMessage,
   WhatsAppSyncResponse,
 } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { WhatsAppPreferredChat } from '../../../../../packages/data-provider/src/whatsapp';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
+import { Message } from './Conversation';
 import Workspace from './Workspace';
 import Settings from './Settings';
-import { Message } from './Conversation';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 const mockAuth = { isAuthenticated: true, user: { id: 'user-A', provider: 'leaf' } };
@@ -778,7 +778,7 @@ test.each([false, true])(
     const get = mockWorkspaceAccounts(data.accounts);
     const { client } = mount(<Workspace />);
     expect(screen.getByRole('status')).toHaveTextContent('Loading');
-    if (empty) await screen.findByText('No personal account is linked.');
+    if (empty) await screen.findByText(translation.com_ui_whatsapp_no_account);
     else {
       await screen.findByRole('combobox', { name: 'Personal account' });
       await select('Personal account', 'Personal account');
@@ -1023,7 +1023,7 @@ test('no operator binding is an empty state and performs no pairing or sync', as
   const post = jest.spyOn(axios, 'post');
   mount(<Workspace />);
   expect(screen.getByRole('status')).toHaveTextContent('Loading');
-  expect(await screen.findByText('No personal account is linked.')).toBeInTheDocument();
+  expect(await screen.findByText(translation.com_ui_whatsapp_no_account)).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(post).not.toHaveBeenCalled();
@@ -1035,10 +1035,10 @@ test('failed accounts are shown with retry and never shown as unlinked', async (
   );
   mount(<Workspace />);
   expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_DATABASE_UNAVAILABLE');
-  expect(screen.queryByText('No personal account is linked.')).not.toBeInTheDocument();
+  expect(screen.queryByText(translation.com_ui_whatsapp_no_account)).not.toBeInTheDocument();
   get.mockResolvedValueOnce({ data: { accounts: [], capabilities } });
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  expect(await screen.findByText('No personal account is linked.')).toBeInTheDocument();
+  expect(await screen.findByText(translation.com_ui_whatsapp_no_account)).toBeInTheDocument();
 });
 
 test('settings save account-scoped voice transcription alongside participation preferences', async () => {

@@ -251,6 +251,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
   const preferenceKey = `leaf-whatsapp-account:${userId}`;
   const [preferenceError, setPreferenceError] = useState<Error>();
   const [accountId, setAccountId] = useState('');
+  const [userSelectedAccount, setUserSelectedAccount] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const { setSidebarOpen } = useSidebarToggle();
   useEffect(() => {
@@ -261,21 +262,62 @@ function AccountWorkspace({ userId }: { userId: string }) {
       else setAccountId('');
       return;
     }
-    if (accountId) return;
-    if (accounts.data.preferredAccountId) {
+    if (userSelectedAccount && accounts.data.accounts.some((item) => item.id === accountId)) return;
+    const assignedCompanyAccounts = accounts.data.accounts.filter(
+      (item) => item.kind === 'company' && item.assignedToCurrentUser,
+    );
+    if (assignedCompanyAccounts.length > 0) {
+      if (assignedCompanyAccounts.some((item) => item.id === accountId)) return;
+      if (
+        accounts.data.preferredAccountId &&
+        assignedCompanyAccounts.some((item) => item.id === accounts.data?.preferredAccountId)
+      ) {
+        setAccountId(accounts.data.preferredAccountId);
+        return;
+      }
+      try {
+        const remembered = sessionStorage.getItem(preferenceKey);
+        const candidate = assignedCompanyAccounts.find((item) => item.id === remembered);
+        if (candidate) {
+          setAccountId(candidate.id);
+          return;
+        }
+      } catch (error) {
+        setPreferenceError(error instanceof Error ? error : new Error(String(error)));
+      }
+      if (assignedCompanyAccounts.length === 1) setAccountId(assignedCompanyAccounts[0].id);
+      else setAccountId('');
+      return;
+    }
+    const defaultAccounts = accounts.data.accounts.filter(
+      (item) => item.kind === 'personal' || item.assignedToCurrentUser,
+    );
+    if (defaultAccounts.some((item) => item.id === accountId)) return;
+    if (accountId) setAccountId('');
+    if (
+      accounts.data.preferredAccountId &&
+      defaultAccounts.some((item) => item.id === accounts.data?.preferredAccountId)
+    ) {
       setAccountId(accounts.data.preferredAccountId);
       return;
     }
     try {
       const remembered = sessionStorage.getItem(preferenceKey);
-      const owned = accounts.data.accounts;
-      const candidate = owned.find((account) => account.id === remembered);
+      const candidate = defaultAccounts.find((account) => account.id === remembered);
       if (candidate) setAccountId(candidate.id);
-      else if (owned.length === 1) setAccountId(owned[0].id);
+      else if (defaultAccounts.length === 1) setAccountId(defaultAccounts[0].id);
     } catch (error) {
       setPreferenceError(error instanceof Error ? error : new Error(String(error)));
     }
-  }, [accountId, accounts.active, accounts.data, accounts.isError, preferenceKey, contactLink]);
+  }, [
+    accountId,
+    accounts.active,
+    accounts.data,
+    accounts.isError,
+    preferenceKey,
+    contactLink,
+    userSelectedAccount,
+  ]);
   // A remembered ID is only a preference, never authorization to sync an account.
   // Resolve a URL contact synchronously: effects run after a DOM commit and
   // must not expose a previously selected account during that transition.
@@ -284,12 +326,42 @@ function AccountWorkspace({ userId }: { userId: string }) {
     accounts.active && !accounts.isError
       ? accounts.data?.accounts.find((account) => account.id === effectiveAccountId)
       : undefined;
+  const companyAccountCount =
+    accounts.data?.accounts.filter((account) => account.kind === 'company').length ?? 0;
+  const personalAccountCount =
+    accounts.data?.accounts.filter((account) => account.kind === 'personal').length ?? 0;
+  const assignedCompanyAccountCount =
+    accounts.data?.accounts.filter(
+      (account) => account.kind === 'company' && account.assignedToCurrentUser,
+    ).length ?? 0;
+  const selectorLabel =
+    companyAccountCount === 0
+      ? 'com_ui_whatsapp_account'
+      : personalAccountCount === 0 && assignedCompanyAccountCount > 0
+        ? 'com_ui_whatsapp_assigned_company_number'
+        : personalAccountCount > 0
+          ? 'com_ui_whatsapp_account_selector'
+          : 'com_ui_whatsapp_company_number';
+  const selectorPlaceholder =
+    companyAccountCount === 0
+      ? 'com_ui_whatsapp_select_account'
+      : personalAccountCount === 0
+        ? assignedCompanyAccountCount > 0
+          ? 'com_ui_whatsapp_select_company_number'
+          : 'com_ui_whatsapp_select_admin_company_number'
+        : 'com_ui_whatsapp_select_any_account';
+  const firstAccount = accounts.data?.accounts[0];
+  const showAccountSelector =
+    (accounts.data?.accounts.length ?? 0) > 1 ||
+    firstAccount?.kind === 'personal' ||
+    (firstAccount?.kind === 'company' && !firstAccount.assignedToCurrentUser);
+  const displaySettings = selected?.kind === 'personal' && showSettings;
   return (
     <main
-      className={`bg-surface-primary text-text-primary h-full min-w-0 flex-1 overflow-hidden ${selected && !showSettings ? 'grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]' : 'flex flex-col'}`}
+      className={`bg-surface-primary text-text-primary h-full min-w-0 flex-1 overflow-hidden ${selected && !displaySettings ? 'grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]' : 'flex flex-col'}`}
     >
       <header
-        className={`border-border-light relative flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-1 ${selected && !showSettings ? 'md:col-start-2' : ''}`}
+        className={`border-border-light relative flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-1 ${selected && !displaySettings ? 'md:col-start-2' : ''}`}
       >
         <Button
           variant="ghost"
@@ -300,45 +372,68 @@ function AccountWorkspace({ userId }: { userId: string }) {
         >
           <Menu aria-hidden="true" className="size-5" />
         </Button>
-        {(!selected || showSettings) && (
+        {(!selected || displaySettings) && (
           <h1 className="mr-auto text-sm font-semibold">{localize('com_ui_whatsapp_title')}</h1>
         )}
-        {selected && !showSettings && (
+        {selected && !displaySettings && (
           <span className="mr-auto text-sm font-semibold md:hidden">
             {localize('com_ui_whatsapp_title')}
           </span>
         )}
         {accounts.data && !accounts.isError && accounts.data.accounts.length > 0 && (
           <div className="ml-auto flex min-w-0 items-center gap-1">
-            <Label htmlFor="whatsapp-account" className="sr-only">
-              {localize('com_ui_whatsapp_account')}
-            </Label>
-            <Select
-              value={selected?.id ?? ''}
-              onValueChange={(value) => {
-                if (location.search) navigate('/whatsapp', { replace: true });
-                setAccountId(value);
-                setShowSettings(false);
-                try {
-                  sessionStorage.setItem(preferenceKey, value);
-                  setPreferenceError(undefined);
-                } catch (error) {
-                  setPreferenceError(error instanceof Error ? error : new Error(String(error)));
-                }
-              }}
-            >
-              <SelectTrigger id="whatsapp-account" className="h-8 w-44 min-w-0 sm:w-48">
-                <SelectValue placeholder={localize('com_ui_whatsapp_select_account')} />
-              </SelectTrigger>
-              <SelectContent>
-                {accounts.data.accounts.map((account) => (
-                  <SelectItem key={account.id} value={account.id}>
-                    {account.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {selected && (
+            {showAccountSelector ? (
+              <>
+                <Label htmlFor="whatsapp-account" className="sr-only">
+                  {localize(selectorLabel)}
+                </Label>
+                <Select
+                  value={selected?.id ?? ''}
+                  onValueChange={(value) => {
+                    if (location.search) navigate('/whatsapp', { replace: true });
+                    setAccountId(value);
+                    setUserSelectedAccount(true);
+                    setShowSettings(false);
+                    try {
+                      sessionStorage.setItem(preferenceKey, value);
+                      setPreferenceError(undefined);
+                    } catch (error) {
+                      setPreferenceError(error instanceof Error ? error : new Error(String(error)));
+                    }
+                  }}
+                >
+                  <SelectTrigger id="whatsapp-account" className="h-8 w-44 min-w-0 sm:w-48">
+                    <SelectValue placeholder={localize(selectorPlaceholder)} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {accounts.data.accounts.map((account) => (
+                      <SelectItem key={account.id} value={account.id}>
+                        {account.kind === 'company'
+                          ? account.assignedToCurrentUser
+                            ? localize('com_ui_whatsapp_company_assigned_option', {
+                                phoneNumber: account.phoneNumber,
+                                label: account.label,
+                              })
+                            : localize('com_ui_whatsapp_company_admin_option', {
+                                phoneNumber: account.phoneNumber,
+                                label: account.label,
+                              })
+                          : localize('com_ui_whatsapp_personal_archive_option', {
+                              label: account.label,
+                            })}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            ) : (
+              selected?.kind === 'company' && (
+                <span className="text-text-secondary max-w-52 truncate text-sm">
+                  {selected.phoneNumber}
+                </span>
+              )
+            )}
+            {selected?.kind === 'personal' && (
               <AccountActions
                 key={selected.id}
                 userId={userId}
@@ -365,13 +460,20 @@ function AccountWorkspace({ userId }: { userId: string }) {
       )}
       {accounts.data?.accounts.length === 0 && !accounts.isError && (
         <p role="status" className="text-text-secondary p-6">
-          {localize('com_ui_whatsapp_no_account')}
+          {localize('com_ui_whatsapp_no_company_number')}
         </p>
       )}
       {accounts.data && !accounts.isError && accounts.data.accounts.length > 0 && !selected && (
-        <p className="text-text-secondary p-6">{localize('com_ui_whatsapp_select_account')}</p>
+        <p className="text-text-secondary p-6">
+          {accounts.data.accounts.some((account) => account.kind === 'company') &&
+          !accounts.data.accounts.some(
+            (account) => account.kind === 'company' && account.assignedToCurrentUser,
+          )
+            ? localize('com_ui_whatsapp_no_company_number')
+            : localize(selectorPlaceholder)}
+        </p>
       )}
-      {selected && showSettings && (
+      {selected?.kind === 'personal' && displaySettings && (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <Settings
             key={`${selected.id}:${selected.revision}`}
@@ -381,7 +483,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
           />
         </div>
       )}
-      {selected && !showSettings && (
+      {selected && !displaySettings && (
         <Inbox
           key={selected.id}
           userId={userId}

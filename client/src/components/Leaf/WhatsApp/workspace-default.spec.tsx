@@ -85,6 +85,21 @@ const personal: WhatsAppAccount = {
   },
 };
 const second: WhatsAppAccount = { ...personal, id: 'second/b', label: 'Second personal account' };
+const assignedCompany: WhatsAppAccount = {
+  id: 'company/assigned',
+  label: 'Taiwan office',
+  kind: 'company',
+  phoneNumber: '+886912345678',
+  assignedToCurrentUser: true,
+  revision: 0,
+  settings: {
+    mode: 'off',
+    dailySummaryEnabled: false,
+    voiceTranscriptionEnabled: false,
+    summaryTime: '22:00',
+    timeZone: 'UTC',
+  },
+};
 const accounts: WhatsAppAccountsResponse = {
   accounts: [personal, second],
   preferredAccountId: personal.id,
@@ -255,7 +270,7 @@ function serveAccounts(
 
 async function selectAccount(label: string) {
   await userEvent.click(screen.getByRole('combobox', { name: 'Personal account' }));
-  await userEvent.click(await screen.findByRole('option', { name: label }));
+  await userEvent.click(await screen.findByRole('option', { name: `Personal archive · ${label}` }));
 }
 
 test('Contacts deep link opens the exact owned account instead of the preferred account', async () => {
@@ -418,6 +433,57 @@ test('an account refresh failure hides stale account choices until retry succeed
   );
 });
 
+test('the assigned company number takes priority over a remembered personal archive', async () => {
+  sessionStorage.setItem('leaf-whatsapp-account:user-A', personal.id);
+  serveAccounts({
+    accounts: [personal, assignedCompany],
+    capabilities: accounts.capabilities,
+  });
+  mount();
+
+  await userEvent.click(
+    await screen.findByRole('button', { name: new RegExp(`${assignedCompany.label} chat`) }),
+  );
+  expect(
+    await screen.findByText(`${assignedCompany.label} latest source message`),
+  ).toBeInTheDocument();
+  expect(screen.getByRole('combobox', { name: 'WhatsApp account' })).toHaveTextContent(
+    `Company · ${assignedCompany.phoneNumber} · ${assignedCompany.label}`,
+  );
+  expect(axios.post).not.toHaveBeenCalled();
+});
+
+test('a single assigned company number opens automatically without an account picker', async () => {
+  serveAccounts({
+    accounts: [assignedCompany],
+    preferredAccountId: assignedCompany.id,
+    capabilities: accounts.capabilities,
+  });
+  mount();
+
+  expect(
+    await screen.findByRole('button', { name: new RegExp(`${assignedCompany.label} chat`) }),
+  ).toBeEnabled();
+  expect(screen.getByText(assignedCompany.phoneNumber)).toBeInTheDocument();
+  expect(
+    screen.queryByRole('combobox', { name: 'Company number assigned to you' }),
+  ).not.toBeInTheDocument();
+  expect(axios.post).not.toHaveBeenCalled();
+});
+
+test('administrator-visible but unassigned lines do not auto-open as the employee account', async () => {
+  const adminVisible = { ...assignedCompany, assignedToCurrentUser: false };
+  serveAccounts({ accounts: [adminVisible], capabilities: accounts.capabilities });
+  mount();
+
+  expect(
+    await screen.findByRole('combobox', { name: 'Company WhatsApp number' }),
+  ).toHaveTextContent('Select a company number');
+  expect(screen.getByText(translation.com_ui_whatsapp_no_company_number)).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'Chats' })).not.toBeInTheDocument();
+  expect(axios.post).not.toHaveBeenCalled();
+});
+
 test.each([second.id, 'unowned-stale-id'])(
   'server preferred account beats remembered %s on entry, including StrictMode replay',
   async (remembered) => {
@@ -473,7 +539,8 @@ test('saving an explicit account choice can fail visibly without reverting to th
   mount();
   await screen.findByRole('button', { name: new RegExp(`${personal.label} chat`) });
   await selectAccount(second.label);
-  expect(await screen.findByRole('alert')).toHaveTextContent('ACCOUNT_PREFERENCE_WRITE_FAILED');
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.queryByText('ACCOUNT_PREFERENCE_WRITE_FAILED')).not.toBeInTheDocument();
   expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
     second.label,
   );
@@ -494,9 +561,9 @@ test.each(['foreign-account', '', null, 123])(
       .spyOn(axios, 'get')
       .mockResolvedValue({ data: { ...accounts, preferredAccountId } });
     mount();
-    expect(await screen.findByRole('alert')).toHaveTextContent('WHATSAPP_ACCOUNTS_INVALID');
+    expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
     expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
-    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Personal account' })).not.toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Chats' })).not.toBeInTheDocument();
     expect(screen.queryByText('No personal account is linked.')).not.toBeInTheDocument();
     expect(get.mock.calls.every(([url]) => url === `${base}/accounts`)).toBe(true);
