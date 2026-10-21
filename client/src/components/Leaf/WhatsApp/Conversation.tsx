@@ -180,6 +180,7 @@ export function Composer({
     !unsupportedMentions &&
     !invalidMentions;
   const canSendNew = ready && (!file || staged?.file === file) && send.canSendNew(text, options);
+  const hasComposerContent = !!text.trim() || !!file;
   const selectFile = (selected: File) => {
     if (!ready || file || operation.busy) return;
     setFile(selected);
@@ -359,30 +360,8 @@ export function Composer({
       <Label htmlFor={`${id}-message`} className="sr-only">
         {localize('com_ui_whatsapp_message')}
       </Label>
-      <div className="border-border-medium bg-surface-primary flex items-end gap-2 rounded-theme-surface border p-1">
+      <div className="border-border-medium bg-surface-primary rounded-theme-surface flex items-end gap-2 border p-1">
         <FilePicker select={selectFile} disabled={!ready || !!file} />
-        <Record
-          ownerKey={operationIdentity}
-          disabled={
-            !ready || !!file || !!text.trim() || !!reply || mentions.length > 0 || send.unresolved
-          }
-          onConfirm={(recording) => {
-            scope.check();
-            if (
-              !ready ||
-              file ||
-              operation.retired ||
-              operation.busy ||
-              text.trim() ||
-              reply ||
-              mentions.length
-            )
-              throw new Error('WHATSAPP_RECORD_SCOPE_CHANGED');
-            setFile(recording);
-            setVoice(true);
-            setUploadError(undefined);
-          }}
-        />
         {chatId.endsWith('@g.us') && (
           <MemberSelector
             userId={userId}
@@ -417,26 +396,50 @@ export function Composer({
           disabled={!send.active || voice}
           placeholder={localize('com_ui_whatsapp_message_placeholder')}
         />
-        <Button
-          type="submit"
-          size="icon"
-          aria-label={localize('com_ui_whatsapp_send')}
-          disabled={
-            !send.active ||
-            pending ||
-            !!queryError ||
-            unlinked ||
-            unavailable ||
-            send.unresolved ||
-            invalidReply ||
-            invalidVoice ||
-            unsupportedMentions ||
-            invalidMentions ||
-            (!text.trim() && !file)
-          }
-        >
-          <Send aria-hidden="true" className="size-4" />
-        </Button>
+        {hasComposerContent ? (
+          <Button
+            type="submit"
+            size="icon"
+            aria-label={localize('com_ui_whatsapp_send')}
+            disabled={
+              !send.active ||
+              pending ||
+              !!queryError ||
+              unlinked ||
+              unavailable ||
+              send.unresolved ||
+              invalidReply ||
+              invalidVoice ||
+              unsupportedMentions ||
+              invalidMentions
+            }
+          >
+            <Send aria-hidden="true" className="size-4" />
+          </Button>
+        ) : (
+          <Record
+            ownerKey={operationIdentity}
+            disabled={
+              !ready || !!file || !!text.trim() || !!reply || mentions.length > 0 || send.unresolved
+            }
+            onConfirm={(recording) => {
+              scope.check();
+              if (
+                !ready ||
+                file ||
+                operation.retired ||
+                operation.busy ||
+                text.trim() ||
+                reply ||
+                mentions.length
+              )
+                throw new Error('WHATSAPP_RECORD_SCOPE_CHANGED');
+              setFile(recording);
+              setVoice(true);
+              setUploadError(undefined);
+            }}
+          />
+        )}
       </div>
       {feedback && (
         <div className="text-text-secondary flex flex-wrap items-center gap-x-2 text-xs leading-4">
@@ -458,7 +461,7 @@ export function Composer({
               <summary className="cursor-pointer">
                 {localize('com_ui_whatsapp_error_details')}
               </summary>
-              <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{diagnostic}</p>
+              <p className="[overflow-wrap:anywhere] whitespace-pre-wrap">{diagnostic}</p>
             </details>
           )}
         </div>
@@ -539,7 +542,7 @@ export function Message({
       <Ariakit.PopoverDisclosure
         store={actionsStore}
         aria-label={localize('com_ui_whatsapp_message_actions')}
-        className="bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:ring-text-primary absolute -right-2 -top-2 flex size-6 items-center justify-center rounded-theme-control focus-visible:outline-none focus-visible:ring-2 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
+        className="bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:ring-text-primary rounded-theme-control absolute -top-2 -right-2 flex size-6 items-center justify-center focus-visible:ring-2 focus-visible:outline-none [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
       >
         <Ellipsis className="size-4" aria-hidden="true" />
       </Ariakit.PopoverDisclosure>
@@ -548,7 +551,7 @@ export function Message({
         portal
         unmountOnHide
         gutter={4}
-        className="border-border-medium bg-surface-primary z-50 flex flex-col rounded-theme-surface border p-1 shadow-lg"
+        className="border-border-medium bg-surface-primary rounded-theme-surface z-50 flex flex-col border p-1 shadow-lg"
       >
         {onForward &&
           (message.media
@@ -591,7 +594,7 @@ export function Message({
       aria-label={localize(
         message.fromMe ? 'com_ui_whatsapp_outgoing' : 'com_ui_whatsapp_incoming',
       )}
-      className={`group relative w-fit min-w-0 max-w-[90%] space-y-1 rounded-theme-surface px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'bg-accent-primary/15 ml-auto rounded-br-theme-control' : 'bg-surface-primary mr-auto rounded-bl-theme-control'}`}
+      className={`group rounded-theme-surface relative w-fit max-w-[90%] min-w-0 space-y-1 px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'bg-accent-primary/15 rounded-br-theme-control ml-auto' : 'bg-surface-primary rounded-bl-theme-control mr-auto'}`}
     >
       {actions}
       {showSender && (
@@ -610,20 +613,20 @@ export function Message({
         <Button
           variant="ghost"
           size="bare"
-          className="w-full flex-col items-start whitespace-normal text-left"
+          className="w-full flex-col items-start text-left whitespace-normal"
           aria-label={localize('com_ui_whatsapp_quote_open')}
           disabled={!onQuote}
           onClick={() => onQuote?.(message.replyTo!.messageId)}
         >
           <div className="border-border-medium w-full border-l-2 px-2 py-1">
-            <span className="text-text-secondary break-all text-xs">
+            <span className="text-text-secondary text-xs break-all">
               {quotedMessage?.senderName ||
                 (quotedMessage?.senderId !== message.chatId
                   ? quotedMessage?.senderId
                   : undefined) ||
                 message.replyTo.messageId}
             </span>
-            <span className="line-clamp-2 break-words text-xs">
+            <span className="line-clamp-2 text-xs break-words">
               {quotedMessage?.text ?? localize('com_ui_whatsapp_quote_open')}
             </span>
           </div>
@@ -897,17 +900,17 @@ export default function Conversation({
         {isGroup ? (
           <Button
             variant="row-action"
-            className="h-auto min-w-0 justify-start whitespace-normal text-left"
+            className="h-auto min-w-0 justify-start text-left whitespace-normal"
             aria-label={localize('com_ui_whatsapp_group_info')}
             onClick={() => setShowGroup(true)}
           >
             <UsersRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
-            <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
+            <h2 className="min-w-0 text-sm font-semibold break-words">{chat.title || chat.id}</h2>
           </Button>
         ) : (
           <>
             <UserRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
-            <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
+            <h2 className="min-w-0 text-sm font-semibold break-words">{chat.title || chat.id}</h2>
           </>
         )}
         <Button

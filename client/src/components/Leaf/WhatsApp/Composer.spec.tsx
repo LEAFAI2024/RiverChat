@@ -1,19 +1,19 @@
 import { useState } from 'react';
-import { createHash, webcrypto } from 'node:crypto';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
+import { createHash, webcrypto } from 'node:crypto';
+import userEvent from '@testing-library/user-event';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
 import type { ServerResponse } from 'node:http';
-import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
+import type { ReactNode } from 'react';
 import type { WhatsAppSendRequest } from '../../../../../packages/data-provider/src/whatsappSend';
+import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import type { HttpCall } from '~/data-provider/Leaf/whatsappUpload.fixture';
-import { openWhatsAppHttp } from '~/data-provider/Leaf/whatsappUpload.fixture';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
-import translation from '~/locales/en/translation.json';
+import { openWhatsAppHttp } from '~/data-provider/Leaf/whatsappUpload.fixture';
 import Conversation, { Composer, Message } from './Conversation';
+import translation from '~/locales/en/translation.json';
 import ForwardDialog from './Forward';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
@@ -451,7 +451,8 @@ test('picker, drop and pasted image are local only with filename/image preview a
   expect(writes()).toEqual([]);
   fireEvent.click(screen.getByRole('button', { name: 'Remove attachment' }));
   expect(screen.queryByRole('img')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Record voice message' })).toBeEnabled();
 });
 
 test('explicit Send stages one file, permits empty caption, and preserves file/quote on uncertain send with no text-only resend', async () => {
@@ -618,7 +619,7 @@ test('missing group source cannot invent mention choices or trigger writes', asy
   expect(writes()).toEqual([]);
 });
 
-test('Enter in member search does not submit the message; Send remains an explicit action', async () => {
+test('Enter in member search does not submit the message; it can be sent separately', async () => {
   mount();
   const input = await ready();
   fireEvent.change(input, { target: { value: 'Draft while selecting members' } });
@@ -632,6 +633,31 @@ test('Enter in member search does not submit the message; Send remains an explic
   expect(input).toHaveValue('Draft while selecting members');
   fireEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(sendInputs).toHaveLength(1));
+});
+
+test('microphone is the right-side action until content switches it to Send; Enter requests submission', async () => {
+  mount();
+  const input = await ready();
+  const record = screen.getByRole('button', { name: 'Record voice message' });
+  const form = input.closest('form')!;
+  const requestSubmit = jest.spyOn(form, 'requestSubmit');
+
+  expect(input.compareDocumentPosition(record) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();
+
+  fireEvent.change(input, { target: { value: 'Keyboard message' } });
+  expect(record).not.toBeInTheDocument();
+  const send = screen.getByRole('button', { name: 'Send' });
+  expect(input.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+  expect(fireEvent.keyDown(input, { key: 'Enter', code: 'Enter', shiftKey: true })).toBe(true);
+  expect(requestSubmit).not.toHaveBeenCalled();
+  expect(sendInputs).toHaveLength(0);
+  expect(input).toHaveValue('Keyboard message');
+
+  expect(fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' })).toBe(false);
+  expect(requestSubmit).toHaveBeenCalledTimes(1);
+  expect(input).toHaveValue('Keyboard message');
 });
 
 test('Conversation source reply is wired to composer without navigating to quoted history', async () => {

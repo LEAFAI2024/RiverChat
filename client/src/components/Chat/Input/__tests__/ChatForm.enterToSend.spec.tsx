@@ -26,7 +26,7 @@ const conversation = {
 } as TConversation;
 
 /**
- * The atom keeps its default (`atomWithLocalStorage('enterToSend', false)`)
+ * The atom defaults to Enter-to-send (`atomWithLocalStorage('enterToSend', true)`)
  * here: these tests prove the composer follows the `enterToSend` prop ChatView
  * passes it, not the atom it used to read directly, so each value is covered.
  */

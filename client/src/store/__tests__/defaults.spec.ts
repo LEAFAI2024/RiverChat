@@ -24,8 +24,8 @@ describe('preference defaults with nothing persisted', () => {
     localStorage.clear();
   });
 
-  it('adds a newline on Enter instead of sending', () => {
-    expect(readRecoil(settings.enterToSend)).toBe(false);
+  it('sends on Enter by default', () => {
+    expect(readRecoil(settings.enterToSend)).toBe(true);
   });
 
   it('collapses long user messages', () => {
@@ -56,6 +56,12 @@ describe('persisted preferences', () => {
     localStorage.setItem('enterToSend', JSON.stringify(true));
 
     expect(readRecoil(settings.enterToSend)).toBe(true);
+  });
+
+  it('keeps a saved opt-out of Enter to send', () => {
+    localStorage.setItem('enterToSend', JSON.stringify(false));
+
+    expect(readRecoil(settings.enterToSend)).toBe(false);
   });
 
   it('keeps a saved opt-out of collapsing', () => {

@@ -1,9 +1,9 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
-import { render, screen } from 'test/layout-test-utils';
 import { dataService } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { render, screen } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
 
@@ -116,7 +116,9 @@ describe('ChatView page heading', () => {
     render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'Deploy checklist' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Approved WhatsApp replies' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Approved WhatsApp replies' }),
+    ).not.toBeInTheDocument();
   });
 
   test('falls back to the localized heading when a title is blank', () => {
@@ -185,10 +187,10 @@ describe('ChatView composer preferences', () => {
     expect(mockChatFormProps).toHaveBeenCalledWith(expect.objectContaining({ routePending }));
   });
 
-  test('falls back to the atom default when nothing is persisted', () => {
+  test('defaults to Enter-to-send when nothing is persisted', () => {
     render(<ChatViewHarness />);
 
-    expect(mockChatFormProps).toHaveBeenCalledWith(expect.objectContaining({ enterToSend: false }));
+    expect(mockChatFormProps).toHaveBeenCalledWith(expect.objectContaining({ enterToSend: true }));
   });
 });
 
