@@ -89,12 +89,12 @@ test('atomic update reuses an exact backup and rejects a mismatched existing bac
     assert.deepEqual(readFileSync(file), Buffer.from(bytes.toString().replace(oldPin, newPin)));
     const backup = `release.${hash(bytes)}.env.bak`;
     assert.deepEqual(readFileSync(join(root, backup)), bytes);
-    assert.deepEqual(readdirSync(root).sort(), [backup, 'release.env'].sort());
+    assert.deepEqual(readdirSync(root).sort(), [backup, 'release-image-update.lock', 'release.env'].sort());
     writeFileSync(file, bytes);
     evaluate(offline + `Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}'`);
     assert.deepEqual(readFileSync(file), Buffer.from(bytes.toString().replace(oldPin, newPin)));
     assert.deepEqual(readFileSync(join(root, backup)), bytes);
-    assert.deepEqual(readdirSync(root).sort(), [backup, 'release.env'].sort());
+    assert.deepEqual(readdirSync(root).sort(), [backup, 'release-image-update.lock', 'release.env'].sort());
 
     writeFileSync(file, bytes);
     const backupPath = join(root, backup);
@@ -165,21 +165,37 @@ test(
     }),
 );
 
-test('an existing updater lock blocks mutation and is preserved', () =>
+test('an existing unlocked updater lock is reused and preserved', () =>
   withTree((root, psRoot) => {
     const bytes = Buffer.from(`RIVERCHAT_IMAGE='${oldPin}'\n`);
     writeFileSync(join(root, 'release.env'), bytes);
     writeFileSync(join(root, 'release-image-update.lock'), 'unit-existing-lock');
-    evaluate(
-      offline +
-        `$failed=$false;try{Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}'}catch{$failed=$true};if(-not $failed){throw 'EXPECTED_LOCK_REJECTION'}`,
-    );
-    assert.deepEqual(readFileSync(join(root, 'release.env')), bytes);
+    evaluate(offline + `Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}'`);
+    assert.deepEqual(readFileSync(join(root, 'release.env')), Buffer.from(bytes.toString().replace(oldPin, newPin)));
     assert.equal(
       readFileSync(join(root, 'release-image-update.lock'), 'utf8'),
       'unit-existing-lock',
     );
-    assert.equal(readdirSync(root).length, 2);
+    assert.equal(readdirSync(root).length, 3);
+  }));
+
+test('a held updater lock blocks mutation and remains reusable after release', () =>
+  withTree((root, psRoot) => {
+    const bytes = Buffer.from(`RIVERCHAT_IMAGE='${oldPin}'\n`);
+    writeFileSync(join(root, 'release.env'), bytes);
+    evaluate(offline + `
+$path=Join-Path '${psRoot}' 'release-image-update.lock'
+$held=[IO.File]::Open($path,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+try {
+  $blocked=$false
+  try { Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}' } catch { $blocked=$true }
+  if(-not $blocked){throw 'HELD_LOCK_ACCEPTED'}
+  if((Get-Content -LiteralPath '${psRoot}/release.env' -Raw) -cnotmatch '${oldPin}') {throw 'MUTATED_WHILE_HELD'}
+} finally { $held.Dispose() }
+Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}'
+`);
+    assert.deepEqual(readFileSync(join(root, 'release.env')), Buffer.from(bytes.toString().replace(oldPin, newPin)));
+    assert.ok(readdirSync(root).includes('release-image-update.lock'));
   }));
 
 test('a caller-held operation lock stays held and is not removed by the pin updater', () =>
@@ -197,11 +213,11 @@ try {
   $blocked=$false
   try{$probe=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None);$probe.Dispose()}catch{$blocked=$true}
   if(-not $blocked){throw 'CALLER_LOCK_RELEASED_EARLY'}
-} finally {$held.Dispose();[IO.File]::Delete($path)}
+} finally {$held.Dispose()}
 `,
     );
     assert.deepEqual(readFileSync(join(root, 'release.env')), Buffer.from(bytes.toString().replace(oldPin, newPin)));
-    assert.deepEqual(readdirSync(root).sort(), [`release.${hash(bytes)}.env.bak`, 'release.env'].sort());
+    assert.deepEqual(readdirSync(root).sort(), [`release.${hash(bytes)}.env.bak`, 'release-image-update.lock', 'release.env'].sort());
   }));
 
 test('displaced-source hash conflict restores the displaced bytes and fails without success', () =>
@@ -225,7 +241,7 @@ test('displaced-source hash conflict restores the displaced bytes and fails with
     );
     assert.equal(readFileSync(join(root, 'release.env'), 'utf8'), 'conflicting-unit-bytes');
     assert.deepEqual(readFileSync(join(root, `release.${hash(bytes)}.env.bak`)), bytes);
-    assert.equal(readdirSync(root).length, 2);
+    assert.equal(readdirSync(root).length, 3);
   }));
 test('workflow uses atomic replace, exact source CAS and bounded private files without runtime commands', () => {
   const source = readFileSync(script, 'utf8');
@@ -268,7 +284,7 @@ test('admin update preserves all other bytes and shares CheckOnly, CAS, backup a
         `$failed=$false;try{Invoke-ImageUpdate '${psRoot}' '${newPin}' ('0'*64) -Key RIVERCHAT_ADMIN_IMAGE}catch{$failed=$true};if(-not $failed){throw 'EXPECTED_CAS_REJECTION'}`,
     );
     assert.deepEqual(readFileSync(file), bytes);
-    assert.deepEqual(readdirSync(root), ['release.env']);
+    assert.deepEqual(readdirSync(root).sort(), ['release-image-update.lock', 'release.env'].sort());
     evaluate(
       offline +
         `Invoke-ImageUpdate '${psRoot}' '${newPin}' '${hash(bytes)}' -Key RIVERCHAT_ADMIN_IMAGE`,
@@ -279,7 +295,7 @@ test('admin update preserves all other bytes and shares CheckOnly, CAS, backup a
     );
     const backup = `release.${hash(bytes)}.env.bak`;
     assert.deepEqual(readFileSync(join(root, backup)), bytes);
-    assert.deepEqual(readdirSync(root).sort(), [backup, 'release.env'].sort());
+    assert.deepEqual(readdirSync(root).sort(), [backup, 'release-image-update.lock', 'release.env'].sort());
   }));
 
 test('admin assignment rejects missing, duplicate, mutable and unchanged pins without borrowing app pin', () => {

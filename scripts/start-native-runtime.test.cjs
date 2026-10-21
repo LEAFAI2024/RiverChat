@@ -7,6 +7,35 @@ const { readFileSync } = require('node:fs');
 
 const helper = join(__dirname, 'start-native-runtime.ps1');
 
+test(
+  'runtime update lock is exclusive while held and remains reusable after release',
+  { skip: process.platform !== 'win32' },
+  () => run(`
+$enterFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Enter-RuntimeUpdateLock'},$false)
+$exitFunction=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Exit-RuntimeUpdateLock'},$false)
+. ([scriptblock]::Create($enterFunction.Extent.Text));. ([scriptblock]::Create($exitFunction.Extent.Text))
+$fixture=Join-Path ([IO.Path]::GetTempPath()) ('riverchat-runtime-lock-test-'+[guid]::NewGuid().ToString('N'))
+$private=Join-Path $fixture 'private';[void][IO.Directory]::CreateDirectory($private);$script:runtimeRoot=$fixture
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl=[Security.AccessControl.DirectorySecurity]::new();$acl.SetOwner($sid);$acl.SetAccessRuleProtection($true,$false)
+$flags=[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+$rule=[Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,$flags,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
+[void]$acl.AddAccessRule($rule);[IO.FileSystemAclExtensions]::SetAccessControl((Get-Item -LiteralPath $private),$acl)
+$lockPath=Join-Path $private 'release-image-update.lock'
+try{
+  Enter-RuntimeUpdateLock
+  $blocked=$false;try{$other=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None);$other.Dispose()}catch{$blocked=$true}
+  if(-not $blocked){throw 'RUNTIME_LOCK_NOT_EXCLUSIVE'}
+  Exit-RuntimeUpdateLock
+  if(-not [IO.File]::Exists($lockPath)){throw 'RUNTIME_LOCK_PATH_WAS_REMOVED'}
+  Enter-RuntimeUpdateLock;Exit-RuntimeUpdateLock
+}finally{
+  Exit-RuntimeUpdateLock
+  Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction Stop
+}
+`),
+);
+
 test('runtime release protection accepts the private directory root and still rejects sibling paths', () => {
   run(`
 $fixture=Join-Path ([IO.Path]::GetTempPath()) ('riverchat-private-root-test-'+[guid]::NewGuid().ToString('N'))
@@ -958,6 +987,7 @@ test('rendered Compose ports are verified before any runtime mutation', () => {
   run(`
 $script:composeCalls=@()
 function Test-Path { return $true }
+function Assert-RuntimePathChain { param($Path,[switch]$Directory) }
 function Invoke-BoundedCommand {
   param($Executable,$Arguments)
   if ($Arguments[0] -like '*preflight.cjs') { return '' }
@@ -1057,6 +1087,7 @@ for (const failure of ['preflight', 'image', 'volume']) {
     run(`
 $script:calls=@()
 function Test-Path { return $true }
+function Assert-RuntimePathChain { param($Path,[switch]$Directory) }
 function Invoke-Compose {
   param($Arguments)
   if ($Arguments[0] -ne 'config' -or $Arguments[1] -notin @('--quiet','--format','--images')) { throw 'MUTATION' }

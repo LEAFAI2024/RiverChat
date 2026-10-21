@@ -292,15 +292,13 @@ function Enter-RuntimeUpdateLock {
   $privateRoot = Join-Path $runtimeRoot 'private'
   $lockPath = Join-Path $privateRoot 'release-image-update.lock'
   Assert-RuntimeReleaseProtection $privateRoot -Directory
-  try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+  try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
   catch { throw 'RUNTIME_OPERATION_LOCK_UNAVAILABLE' }
   try {
     Assert-RuntimeReleaseProtection $lockPath
     $script:runtimeUpdateLock = $lock
-    $script:runtimeUpdateLockPath = $lockPath
   } catch {
     $lock.Dispose()
-    if ([IO.File]::Exists($lockPath)) { [IO.File]::Delete($lockPath) }
     throw
   }
 }
@@ -308,11 +306,8 @@ function Enter-RuntimeUpdateLock {
 function Exit-RuntimeUpdateLock {
   if ($null -eq $script:runtimeUpdateLock) { return }
   $lock = $script:runtimeUpdateLock
-  $path = $script:runtimeUpdateLockPath
   $script:runtimeUpdateLock = $null
-  $script:runtimeUpdateLockPath = $null
   $lock.Dispose()
-  if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
 }
 
 function Get-RuntimeProjectContainers {

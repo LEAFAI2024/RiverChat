@@ -115,6 +115,31 @@ test('actual isolation guard allows only owned identity, resources and mounts', 
     }
   `);
 });
+test('readiness retries only a failed readiness command and stops on container drift', () => {
+  powershell(`
+    Set-StrictMode -Version Latest;$ErrorActionPreference='Stop'
+    $isolatedFn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-Isolated'},$true)
+    $newFn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'New-Isolated'},$true)
+    . ([scriptblock]::Create($isolatedFn.Extent.Text));. ([scriptblock]::Create($newFn.Extent.Text))
+    $script:container=[pscustomobject]@{State=@{Status='exited'}};$script:dockerCalls=0
+    function Get-Isolated {return $script:container}
+    function Invoke-Docker {param($Arguments,$TimeoutSeconds);$script:dockerCalls++;return @{Output='ok'}}
+    $failed=$false;try{Invoke-Isolated @{Id='a'*64} @('probe')}catch{if($_.Exception.Message -cne 'CONTAINER_NOT_RUNNING'){throw};$failed=$true}
+    if(-not $failed -or $dockerCalls -ne 0){throw 'EXITED_CONTAINER_EXECUTED'}
+    $script:container.State.Status='running';[void](Invoke-Isolated @{Id='a'*64} @('probe'))
+    if($dockerCalls -ne 1){throw 'RUNNING_CONTAINER_NOT_EXECUTED'}
+    $script:owned=[Collections.Generic.List[object]]::new();$verification='a'*32;$runRoot='D:\\private';$script:attempt=0;$script:mode='transient'
+    function Invoke-Docker {param($Arguments,$TimeoutSeconds);if($Arguments[0] -ceq 'create'){return @{Output=('b'*64)}};return @{Output='ok'}}
+    function Get-Isolated {return $script:container}
+    function Invoke-Isolated {param($Owner,$Command,$TimeoutSeconds);$script:attempt++;if($script:mode -ceq 'identity'){throw 'IDENTITY_DRIFT'};if($script:attempt -eq 1){throw 'DOCKER_FAILED'};return @{Output='ready'}}
+    function Start-Sleep {param($Milliseconds)}
+    $result=New-Isolated 'postgres' 'sha256:abc'
+    if($script:attempt -ne 2 -or $result.Name -cne 'riverchat-restore-postgres-'+$verification){throw 'TRANSIENT_READINESS_NOT_RETRIED'}
+    $script:attempt=0;$script:mode='identity';$failed=$false
+    try{[void](New-Isolated 'postgres' 'sha256:abc')}catch{if($_.Exception.Message -cne 'IDENTITY_DRIFT'){throw};$failed=$true}
+    if(-not $failed -or $script:attempt -ne 1){throw 'IDENTITY_DRIFT_WAS_RETRIED'}
+  `);
+});
 test('bounded backup run identity, eight hashes, private ACL and no manifest replacement', () => {
   assert.ok(source.includes("ValidatePattern('^\\d{8}T\\d{6}Z-[a-f0-9]{32}$')"));
   const pattern = /^\d{8}T\d{6}Z-[a-f0-9]{32}$/;

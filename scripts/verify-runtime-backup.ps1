@@ -139,7 +139,8 @@ function Get-Isolated {
 
 function Invoke-Isolated {
   param($Owner, [string[]]$Command, [int]$TimeoutSeconds = 900)
-  $null = Get-Isolated $Owner
+  $container = Get-Isolated $Owner
+  if ($container.State.Status -cne 'running') { throw 'CONTAINER_NOT_RUNNING' }
   return Invoke-Docker (@('exec', $Owner.Id) + $Command) $TimeoutSeconds
 }
 
@@ -160,7 +161,10 @@ function New-Isolated {
     try {
       $null = if ($Engine -eq 'mongo') { Invoke-Isolated $owner @('mongosh', '--quiet', '--eval', 'if(db.adminCommand({ping:1}).ok!==1)quit(1)') 10 } else { Invoke-Isolated $owner @('pg_isready', '-h', '127.0.0.1', '-U', "verify_$verification", '-d', "verify_$verification") 10 }
       return $owner
-    } catch { Start-Sleep -Milliseconds 500 }
+    } catch {
+      if ($_.Exception.Message -cne 'DOCKER_FAILED') { throw }
+      Start-Sleep -Milliseconds 500
+    }
   }
   throw 'DATABASE_NOT_READY'
 }

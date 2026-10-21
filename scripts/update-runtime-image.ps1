@@ -95,7 +95,7 @@ function Invoke-ImageUpdate(
             [IO.Path]::GetFullPath($lockPath)
           ))) { throw 'UPDATE_OPERATION_LOCK_INVALID' }
     if (-not $InspectOnly -and -not $OperationLock) {
-      $lock = [IO.File]::Open($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+      $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
       $ownsLock = $true
       Assert-ReleaseAcl $lockPath
     }
@@ -141,7 +141,7 @@ function Invoke-ImageUpdate(
     if ($backupRead) { $backupRead.Dispose() }
     if ($read) { $read.Dispose() }
     if ($stage -and [IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
-    if ($ownsLock -and $lock) { $lock.Dispose(); [IO.File]::Delete($lockPath) }
+    if ($ownsLock -and $lock) { $lock.Dispose() }
     if ($original) { [Array]::Clear($original, 0, $original.Length) }
     if ($updated) { [Array]::Clear($updated, 0, $updated.Length) }
   }
