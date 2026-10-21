@@ -1,9 +1,9 @@
-import { leafCache } from './cache';
-import { lockRefresh } from './lifecycle';
 import {
   beginAuthAttempt as beginSharedAuthAttempt,
   isAuthAttemptCurrent,
 } from 'librechat-data-provider';
+import { lockRefresh } from './lifecycle';
+import { leafCache } from './cache';
 export {
   captureAuthAttempt,
   isAuthAttemptCurrent,
@@ -61,6 +61,14 @@ try {
 }
 const listeners = new Set<() => void>();
 export const getLeafSessionState = (): LeafSessionState => state;
+export function canRecheckRemoteLeafLogin(): boolean {
+  if (state !== 'locked') return false;
+  try {
+    return readRestriction() === null;
+  } catch {
+    return false;
+  }
+}
 export const captureLeafInitialization = (): number => generation;
 export const canInitializeLeafSession = (captured: number): boolean => {
   if (state !== 'uninitialized' || generation !== captured) return false;
@@ -137,6 +145,7 @@ export function beginLeafSession(id: string, attempt?: number): void {
   generation += 1;
   state = 'active';
   listeners.forEach((listener) => listener());
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('leaf:ready'));
 }
 
 /** Called only after both native authentication and bridge verification, never to clear a lock. */
@@ -158,5 +167,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     if ((event.key === LEAF_LOCK_STORAGE_KEY || event.key === null) && event.newValue !== null)
       window.dispatchEvent(new CustomEvent('leaf:lock', { detail: { remote: true } }));
+    else if (event.key === LEAF_LOCK_STORAGE_KEY && event.oldValue !== null)
+      window.dispatchEvent(new Event('leaf:remote-ready'));
   });
 }

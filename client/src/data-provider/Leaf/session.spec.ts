@@ -1,13 +1,14 @@
 import { webcrypto } from 'node:crypto';
 import type { LeafContext } from 'librechat-data-provider';
-import { leafCache } from './cache';
 import {
   beginLeafSession,
+  canRecheckRemoteLeafLogin,
   captureLeafSession,
   isLeafSessionCurrent,
   lockActiveLeafSession,
   subscribeLeafSession,
 } from './session';
+import { leafCache } from './cache';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 
@@ -57,5 +58,47 @@ describe('browser-app Leaf session lifetime', () => {
     expect(isLeafSessionCurrent(captureLeafSession('A'))).toBe(false);
     expect(() => beginLeafSession(' ')).toThrow('LEAF_ACCOUNT_MISSING');
     expect(isLeafSessionCurrent(captureLeafSession('A'))).toBe(false);
+  });
+  test('remote login completion requests a fresh verification without unlocking this document', () => {
+    beginLeafSession('A');
+    lockActiveLeafSession();
+    const oldValue = localStorage.getItem('leaf:session:restriction:v1');
+    expect(oldValue).not.toBeNull();
+    expect(canRecheckRemoteLeafLogin()).toBe(false);
+    const ready = jest.fn();
+    window.addEventListener('leaf:remote-ready', ready);
+    try {
+      localStorage.removeItem('leaf:session:restriction:v1');
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'leaf:session:restriction:v1',
+          oldValue,
+          newValue: null,
+        }),
+      );
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(canRecheckRemoteLeafLogin()).toBe(true);
+      expect(isLeafSessionCurrent(captureLeafSession('A'))).toBe(false);
+    } finally {
+      window.removeEventListener('leaf:remote-ready', ready);
+    }
+  });
+  test('a ready signal never rechecks an active session or one with a retained lock', () => {
+    beginLeafSession('A');
+    expect(canRecheckRemoteLeafLogin()).toBe(false);
+    lockActiveLeafSession();
+    expect(canRecheckRemoteLeafLogin()).toBe(false);
+  });
+  test('fresh login announces readiness only after the local session becomes active', () => {
+    const ready = jest.fn(() => {
+      expect(isLeafSessionCurrent(captureLeafSession('A'))).toBe(true);
+    });
+    window.addEventListener('leaf:ready', ready);
+    try {
+      beginLeafSession('A');
+      expect(ready).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('leaf:ready', ready);
+    }
   });
 });

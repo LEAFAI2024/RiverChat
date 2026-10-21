@@ -1,8 +1,9 @@
-import { createContext, useContext } from 'react';
+import { createContext, useContext, useEffect, useRef } from 'react';
 import { Button } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { LeafComposerProvider, NativeComposerBoundary } from './composer-provider';
 import { useLeafContext, useLeafRefresh } from './hooks';
+import { canRecheckRemoteLeafLogin } from './session';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -18,6 +19,17 @@ function AccountLifecycle({ accountId, children }: { accountId: string; children
   const { logout } = useAuthContext();
   const context = useLeafContext(accountId);
   const refresh = useLeafRefresh(accountId, !!context.data && !context.locked);
+  const recheckRequested = useRef(false);
+  useEffect(() => {
+    const recheck = () => {
+      if (recheckRequested.current || !canRecheckRemoteLeafLogin()) return;
+      recheckRequested.current = true;
+      // A new document must verify native auth and the LEAF bridge before rendering protected data.
+      window.location.reload();
+    };
+    window.addEventListener('leaf:remote-ready', recheck);
+    return () => window.removeEventListener('leaf:remote-ready', recheck);
+  }, []);
   const value = { accountId, context, refresh };
   let content: ReactNode;
   if (context.locked) {

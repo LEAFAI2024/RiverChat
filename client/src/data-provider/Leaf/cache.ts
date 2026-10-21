@@ -247,6 +247,7 @@ if (typeof window !== 'undefined') {
     channel.onmessage = (event: MessageEvent<string>) => {
       if (event.data === 'lock')
         window.dispatchEvent(new CustomEvent('leaf:lock', { detail: { remote: true } }));
+      else if (event.data === 'ready') window.dispatchEvent(new Event('leaf:remote-ready'));
     };
   window.addEventListener('leaf:lock', (event) => {
     const accountId = leafCache.activeAccountId;
@@ -255,4 +256,5 @@ if (typeof window !== 'undefined') {
     if (!(event instanceof CustomEvent && event.detail?.remote === true))
       channel?.postMessage('lock');
   });
+  window.addEventListener('leaf:ready', () => channel?.postMessage('ready'));
 }
