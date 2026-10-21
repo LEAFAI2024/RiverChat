@@ -772,16 +772,17 @@ it('announces connecting, listening, speaking, and ending without changing the c
   const listeningStatus = await screen.findByText('Listening', { selector: 'p[role="status"]' });
   expect(listeningStatus).toHaveAttribute('aria-live', 'polite');
   expect(listeningStatus).toHaveAttribute('aria-atomic', 'true');
-  expect(container).not.toContainElement(listeningStatus);
+  expect(listeningStatus).toHaveClass('sr-only');
+  expect(container).toContainElement(listeningStatus);
   const audio = container.querySelector('audio');
   expect(audio).not.toBeNull();
   fireEvent(audio!, new Event('playing'));
-  expect(screen.getByText('Speaking', { selector: 'p[role="status"]' })).toBeVisible();
+  expect(screen.getByText('Speaking', { selector: 'p[role="status"]' })).toHaveClass('sr-only');
   fireEvent(audio!, new Event('ended'));
-  expect(screen.getByText('Listening', { selector: 'p[role="status"]' })).toBeVisible();
+  expect(screen.getByText('Listening', { selector: 'p[role="status"]' })).toHaveClass('sr-only');
 
   fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
-  expect(screen.getByText('Ending', { selector: 'p[role="status"]' })).toBeVisible();
+  expect(screen.getByText('Ending', { selector: 'p[role="status"]' })).toHaveClass('sr-only');
   await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
   await act(async () => finishClose());
   await waitFor(() =>

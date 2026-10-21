@@ -661,19 +661,10 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
       <audio ref={audio} autoPlay />
       {(state === 'starting' || state === 'ready' || state === 'speaking' || state === 'closing') &&
-        !failureNotice &&
-        createPortal(
-          <div className="pointer-events-none fixed inset-x-4 top-4 z-40 sm:left-auto sm:w-80">
-            <p
-              role="status"
-              aria-live="polite"
-              aria-atomic="true"
-              className="border-border-light bg-surface-primary text-text-secondary rounded-md border px-3 py-2 text-sm shadow-md"
-            >
-              {status}
-            </p>
-          </div>,
-          document.body,
+        !failureNotice && (
+          <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+            {status}
+          </p>
         )}
       {failureNotice &&
         createPortal(
