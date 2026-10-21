@@ -77,6 +77,10 @@ export const messages = (params: q.MessagesListParams) => {
   return `${messagesRoot}${buildQuery(rest)}`;
 };
 
+/** The list response is always served by the query route, including conversation pages. */
+export const messagesList = (params: q.MessagesListParams = {}) =>
+  `${messagesRoot}${buildQuery(params)}`;
+
 export const messagesArtifacts = (messageId: string) => `${messagesRoot}/artifact/${messageId}`;
 
 /** One tool-call part of a stored message, in full. */
