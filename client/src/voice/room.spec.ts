@@ -231,6 +231,127 @@ it('records native playback transitions without changing playback and removes ob
   fixture.element.dispatchEvent(new Event('waiting'));
   expect(info).not.toHaveBeenCalled();
 });
+it('does not let a stale cancellation clear a newer request PCM correlation', async () => {
+  const originalContext = window.AudioContext;
+  const originalStream = window.MediaStream;
+  const originalFrame = window.requestAnimationFrame;
+  const originalCancel = window.cancelAnimationFrame;
+  let nextFrame: FrameRequestCallback | undefined;
+  let amplitude = 0;
+  const source = { connect: jest.fn(), disconnect: jest.fn() };
+  const analyser = {
+    fftSize: 512,
+    connect: jest.fn(),
+    disconnect: jest.fn(),
+    getFloatTimeDomainData: jest.fn((buffer: Float32Array) => buffer.fill(amplitude)),
+  };
+  const gain = { gain: { value: 1 }, connect: jest.fn(), disconnect: jest.fn() };
+  const audioContext = {
+    state: 'running',
+    destination: {},
+    onstatechange: null,
+    createGain: jest.fn(() => gain),
+    createMediaStreamSource: jest.fn(() => source),
+    createAnalyser: jest.fn(() => analyser),
+    close: jest.fn().mockResolvedValue(undefined),
+  };
+  Object.defineProperty(window, 'AudioContext', {
+    configurable: true,
+    value: jest.fn(() => audioContext),
+  });
+  Object.defineProperty(window, 'MediaStream', { configurable: true, value: jest.fn() });
+  window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
+    nextFrame = callback;
+    return 1;
+  });
+  window.cancelAnimationFrame = jest.fn();
+
+  const fixture = setup();
+  const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+  let handler!: TextStreamHandler;
+  jest.spyOn(fixture.room, 'registerTextStreamHandler').mockImplementation((_topic, callback) => {
+    handler = callback;
+  });
+  try {
+    await fixture.voice.ports.connect(grant, context, new AbortController().signal);
+    const reader = {
+      withAbortSignal: () => reader,
+      async *[Symbol.asyncIterator]() {
+        yield JSON.stringify({
+          contract_version: '1',
+          voice_session_id: grant.sessionId,
+          type: 'session.ready',
+        });
+      },
+    };
+    const participant = {
+      identity: 'agent',
+      isAgent: true,
+      audioTrackPublications: new Map(),
+    } as RemoteParticipant;
+    fixture.room.remoteParticipants.set(participant.identity, participant);
+    handler(reader as unknown as TextStreamReader, { identity: participant.identity });
+    fixture.room.emit(RoomEvent.ParticipantConnected, participant);
+    for (let index = 0; index < 12; index++) await Promise.resolve();
+    expect(fixture.voice.getBridge()?.getAgentIdentity()).toBe(participant.identity);
+
+    const requestId = 'current-request';
+    fixture.voice.setActiveRequestId('older-request');
+    fixture.voice.setActiveRequestId(requestId);
+    fixture.voice.setActiveRequestId(undefined, 'older-request');
+    const track = new RemoteAudioTrack(
+      { id: 'request-correlation', readyState: 'live' } as MediaStreamTrack,
+      'request-correlation',
+      {} as RTCRtpReceiver,
+    );
+    jest.spyOn(track, 'attach').mockImplementation((element?: HTMLMediaElement) => {
+      if (!element) throw new Error('TEST_REQUIRES_AUDIO_ELEMENT');
+      return element;
+    });
+    jest.spyOn(track, 'detach').mockImplementation((element: HTMLMediaElement) => element);
+    const publication = new RemoteTrackPublication(
+      Track.Kind.Audio,
+      new TrackInfo({ sid: 'request-correlation' }),
+      true,
+    );
+    publication.track = track;
+    participant.audioTrackPublications.set(publication.trackSid, publication);
+    fixture.room.emit(RoomEvent.TrackSubscribed, track, publication, participant);
+
+    expect(nextFrame).toBeDefined();
+    nextFrame!(0);
+    amplitude = 0.1;
+    nextFrame!(16);
+    amplitude = 0;
+    nextFrame!(32);
+
+    const outputEvents = info.mock.calls
+      .filter(([label]) => label === '[NaturalVoice] Media event')
+      .map(([, payload]) => JSON.parse(payload as string))
+      .filter((entry) => ['benchmark.remote_start', 'benchmark.remote_end'].includes(entry.event));
+    expect(outputEvents).toMatchObject([
+      { event: 'benchmark.remote_start', request_id: requestId },
+      { event: 'benchmark.remote_end', request_id: requestId },
+    ]);
+
+    fixture.voice.setActiveRequestId(undefined, requestId);
+    const priorCallCount = info.mock.calls.length;
+    amplitude = 0.1;
+    nextFrame!(48);
+    const uncorrelatedStart = info.mock.calls
+      .slice(priorCallCount)
+      .filter(([label]) => label === '[NaturalVoice] Media event')
+      .map(([, payload]) => JSON.parse(payload as string))
+      .find((entry) => entry.event === 'benchmark.remote_start');
+    expect(uncorrelatedStart).not.toHaveProperty('request_id');
+    await fixture.voice.ports.disposeMedia();
+  } finally {
+    Object.defineProperty(window, 'AudioContext', { configurable: true, value: originalContext });
+    Object.defineProperty(window, 'MediaStream', { configurable: true, value: originalStream });
+    window.requestAnimationFrame = originalFrame;
+    window.cancelAnimationFrame = originalCancel;
+  }
+});
 it('records room disposal completion after the room has been marked closed', async () => {
   const fixture = setup();
   const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);

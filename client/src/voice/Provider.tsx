@@ -419,6 +419,8 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         },
         onError: (error) => fail(error, 'native'),
         timeoutMs: OPERATION_TIMEOUT_MS,
+        onRequestActive: (requestId, clearedRequestId) =>
+          media.setActiveRequestId(requestId, clearedRequestId),
       });
       requests.setNativeReady(nativeSubmissionReady.current);
       nativeRequests.current = requests;

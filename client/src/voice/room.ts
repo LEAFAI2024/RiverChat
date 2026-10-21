@@ -30,17 +30,21 @@ export function createVoiceRoom(
   let media: ReturnType<typeof createVoiceMedia> | undefined;
   let audioLevel: ReturnType<typeof createVoiceAudioLevelChannel> | undefined;
   let activeSpeakersHandler:
-    ((speakers: Array<{ sid: string; audioLevel: number }>) => void) | undefined;
+    | ((speakers: Array<{ sid: string; audioLevel: number }>) => void)
+    | undefined;
   let closed = false;
   let connectionSignal: AbortSignal | undefined;
   let unsubscribeTranscriptions: (() => void) | undefined;
   let identity: { voice_session_id: string; conversation_id: string } | undefined;
+  let activeRequestId: string | undefined;
+  let outputRequestId: string | undefined;
   let began = 0;
   let recording: ReturnType<typeof createVoiceRecording> | undefined;
   let benchmark: ReturnType<typeof createVoicePcmBenchmark> | undefined;
   let recordingDestination: MediaStreamAudioDestinationNode | undefined;
   let openingStream:
-    { identity: string; reader: TextStreamReader; receive: () => void } | undefined;
+    | { identity: string; reader: TextStreamReader; receive: () => void }
+    | undefined;
   let disposingMedia: Promise<void> | undefined;
   const disconnectingRooms = new WeakMap<Room, Promise<void>>();
   const disconnectRoom = (target: Room) => {
@@ -100,13 +104,25 @@ export function createVoiceRoom(
     error_code?: string,
     sample_interval_ms?: number,
     allowClosed = false,
+    requestId?: string,
   ) => {
     if (!identity || (closed && !allowClosed)) return;
+    let correlatedRequestId = requestId;
+    if (event === 'benchmark.remote_start') {
+      outputRequestId = activeRequestId;
+      correlatedRequestId = outputRequestId;
+    } else if (event === 'benchmark.remote_end' || event === 'benchmark.remote_track_removed') {
+      correlatedRequestId = outputRequestId;
+    } else if (event === 'benchmark.remote_unavailable') {
+      outputRequestId = activeRequestId;
+      correlatedRequestId = outputRequestId;
+    }
     const entry = {
       ...identity,
       event,
       timestamp: new Date().toISOString(),
       elapsed_ms: performance.now() - began,
+      ...(correlatedRequestId ? { request_id: correlatedRequestId } : {}),
       playback_allowed: room?.canPlaybackAudio ?? false,
       audio_paused: audio.paused,
       audio_muted: audio.muted,
@@ -118,6 +134,14 @@ export function createVoiceRoom(
     };
     console.info('[NaturalVoice] Media event', JSON.stringify(entry));
     persistVoiceEvent(entry);
+    if (
+      event === 'benchmark.remote_end' ||
+      event === 'benchmark.remote_track_removed' ||
+      event === 'benchmark.remote_unavailable'
+    ) {
+      if (activeRequestId === outputRequestId) activeRequestId = undefined;
+      outputRequestId = undefined;
+    }
   };
   const report = (phase: VoiceFailurePhase, error: Error) => {
     if (closed) return;
@@ -438,6 +462,16 @@ export function createVoiceRoom(
   };
   return {
     ports,
+    setActiveRequestId: (requestId?: string, clearedRequestId?: string) => {
+      if (requestId) {
+        activeRequestId = requestId;
+        mark('turn.output_correlation_started', undefined, undefined, false, requestId);
+        return;
+      }
+      if (clearedRequestId && activeRequestId !== clearedRequestId) return;
+      activeRequestId = undefined;
+      if (!clearedRequestId || outputRequestId === clearedRequestId) outputRequestId = undefined;
+    },
     getBridge: () => (closed ? undefined : bridge),
     playRecording: async () => {
       if (closed || !recording || !recordingDestination)

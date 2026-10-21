@@ -352,6 +352,7 @@ function setup(index: number, conversationId = 'conversation') {
   const cancelNative = jest.fn().mockResolvedValue(undefined);
   const ask = jest.fn();
   const onError = jest.fn();
+  const onRequestActive = jest.fn();
   return {
     bridge,
     cancelNative,
@@ -365,9 +366,24 @@ function setup(index: number, conversationId = 'conversation') {
       cancelNative,
       onError,
       timeoutMs: 1000,
+      onRequestActive,
     }),
+    onRequestActive,
   };
 }
+it('clears correlation only for the request whose cancellation started', async () => {
+  const test = setup(44);
+  const oldRequest = { ...request, request_id: 'old-request' };
+  await test.flow.onTurn(oldRequest);
+
+  const cancellation = test.flow.onCancel(oldRequest.request_id);
+  expect(test.onRequestActive).toHaveBeenNthCalledWith(1, oldRequest.request_id);
+  expect(test.onRequestActive).toHaveBeenLastCalledWith(undefined, oldRequest.request_id);
+
+  acknowledgeNativeVoiceStart(44, 'conversation', oldRequest.request_id, 123);
+  await cancellation;
+  await test.flow.close();
+});
 it('sends a compact generation reference for UUID-shaped platform and response IDs', async () => {
   const conversationId = '9b8a7c6d-5e4f-4321-9876-1234567890ab';
   const requestId = '12345678-1234-4234-8234-1234567890ab';

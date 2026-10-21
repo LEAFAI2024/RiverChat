@@ -35,6 +35,7 @@ export function createVoiceRequests({
   onError,
   timeoutMs,
   isNativeReady,
+  onRequestActive,
 }: {
   index: number;
   conversationId: string;
@@ -46,6 +47,7 @@ export function createVoiceRequests({
   onError: (error: Error) => void;
   timeoutMs: number;
   isNativeReady?: () => boolean;
+  onRequestActive?: (requestId: string | undefined, clearedRequestId?: string) => void;
 }) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30000)
     throw new Error('VOICE_REQUEST_TIMEOUT_INVALID');
@@ -212,7 +214,10 @@ export function createVoiceRequests({
         // Fence callbacks and free the slot synchronously, without waiting for
         // the old HTTP abort. Keep its pending start observer for exact cleanup.
         detachTurn?.();
-        if (current === owned) current = undefined;
+        if (current === owned) {
+          current = undefined;
+          onRequestActive?.(undefined, owned.id);
+        }
         cancellation = (async () => {
           try {
             // Off closes the Room concurrently; do not send terminal text into its disposed bridge.
@@ -246,6 +251,7 @@ export function createVoiceRequests({
       },
     };
     current = owned;
+    onRequestActive?.(owned.id);
     const submit = async () => {
       if (cancelled || !active || current !== owned) return;
       submitted = true;
@@ -262,7 +268,10 @@ export function createVoiceRequests({
         detachPending();
         const failure = error instanceof Error ? error : new Error('VOICE_SUBMISSION_FAILED');
         rejectStart(failure);
-        if (current === owned) current = undefined;
+        if (current === owned) {
+          current = undefined;
+          onRequestActive?.(undefined, owned.id);
+        }
         await bridge.reject(request.request_id, 'PLATFORM_ERROR');
         if (failure instanceof VoiceTurnError && failure.message === 'VOICE_SUBMISSION_REFUSED')
           return;
