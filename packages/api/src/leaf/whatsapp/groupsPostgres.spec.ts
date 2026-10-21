@@ -71,6 +71,8 @@ integration('WhatsApp groups and exact messages on real isolated PostgreSQL', ()
       ...Array.from({ length: 65 }, (_, i) => message(`${60000000000 + i}@s.whatsapp.net`)),
       ...Array.from({ length: 65 }, (_, i) => message(`${90000000000 + i}@lid`)),
       message('60111111111-1234567890@g.us'),
+    ]);
+    const legacy = [
       message('status@broadcast'),
       message('123@newsletter'),
       message('synthetic@g.us'),
@@ -78,7 +80,22 @@ integration('WhatsApp groups and exact messages on real isolated PostgreSQL', ()
       message('123@lid.extra'),
       message('arbitrary'),
       message('123@g.us\n'),
-    ]);
+    ];
+    // Preserve the legacy-read case without passing invalid IDs through new capture validation.
+    for (const entry of legacy) {
+      const values = [primary.tenantId, primary.riverUserId, primary.accountId, entry.chatId];
+      await pool.query(
+        `INSERT INTO leaf_whatsapp.chats (tenant_id,river_user_id,account_id,chat_id)
+         VALUES ($1,$2,$3,$4)`,
+        values,
+      );
+      await pool.query(
+        `INSERT INTO leaf_whatsapp.messages
+         (tenant_id,river_user_id,account_id,chat_id,message_id,source_timestamp,payload,removed)
+         VALUES ($1,$2,$3,$4,$5,$6::timestamptz,$7::jsonb,false)`,
+        [...values, entry.id, entry.timestamp, JSON.stringify(entry)],
+      );
+    }
   });
   afterAll(async () => {
     try {

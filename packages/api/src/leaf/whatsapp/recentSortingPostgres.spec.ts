@@ -4,6 +4,8 @@ import request from 'supertest';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, rmSync } from 'node:fs';
 import type { WhatsAppMessage, WhatsAppChat, WhatsAppPage } from 'librechat-data-provider';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import { FoundationError } from '../foundation/types';
@@ -39,6 +41,7 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
   const otherTenant = makeBinding({ tenantId: `${tenantId}-other`, riverUserId });
   const bindings = [primary, sibling, otherUser, otherTenant];
   const owned: WhatsAppBinding[] = [];
+  const sourceDirectories: string[] = [];
   let databaseVerified = false;
   let app: express.Express;
 
@@ -55,6 +58,48 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
     fromMe: false,
     text: 'Synthetic isolated recent sorting fixture',
   });
+  const seedLegacy = async (
+    binding: WhatsAppBinding,
+    accountId: string,
+    batch: {
+      messages: WhatsAppMessage[];
+      removals: Array<{ chatId: string; messageId: string }>;
+      sourceCursor: number;
+    },
+  ) => {
+    if (accountId !== binding.accountId) throw new Error('RECENT_TEST_ACCOUNT_MISMATCH');
+    const values = [binding.tenantId, binding.riverUserId, accountId];
+    await pool.query(
+      `INSERT INTO leaf_whatsapp.messages AS stored
+       (tenant_id,river_user_id,account_id,chat_id,message_id,removed)
+       SELECT $1,$2,$3,r."chatId",r."messageId",true
+       FROM jsonb_to_recordset($4::jsonb) AS r("chatId" text,"messageId" text)
+       ON CONFLICT (tenant_id,river_user_id,account_id,chat_id,message_id)
+       DO UPDATE SET removed=true,payload=NULL,source_timestamp=NULL`,
+      [...values, JSON.stringify(batch.removals)],
+    );
+    await pool.query(
+      `INSERT INTO leaf_whatsapp.chats (tenant_id,river_user_id,account_id,chat_id)
+       SELECT DISTINCT $1,$2,$3,m->>'chatId' FROM jsonb_array_elements($4::jsonb) m
+       ON CONFLICT (tenant_id,river_user_id,account_id,chat_id) DO NOTHING`,
+      [...values, JSON.stringify(batch.messages)],
+    );
+    await pool.query(
+      `INSERT INTO leaf_whatsapp.messages AS stored
+       (tenant_id,river_user_id,account_id,chat_id,message_id,source_timestamp,payload,removed)
+       SELECT $1,$2,$3,m->>'chatId',m->>'id',(m->>'timestamp')::timestamptz,m,false
+       FROM jsonb_array_elements($4::jsonb) m
+       ON CONFLICT (tenant_id,river_user_id,account_id,chat_id,message_id)
+       DO UPDATE SET source_timestamp=EXCLUDED.source_timestamp,payload=EXCLUDED.payload
+       WHERE NOT stored.removed`,
+      [...values, JSON.stringify(batch.messages)],
+    );
+    await pool.query(
+      `UPDATE leaf_whatsapp.accounts SET source_cursor=GREATEST(source_cursor,$4)
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3`,
+      [...values, batch.sourceCursor],
+    );
+  };
   const at = '2026-10-06T10:00:00.000000Z';
   const tiedIds = [
     ...Array.from({ length: 121 }, (_, i) => `tie-${String(i).padStart(3, '0')}`),
@@ -169,21 +214,29 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
     databaseVerified = true;
     await store.bootstrap();
     for (const binding of bindings) {
+      mkdirSync(binding.storePath);
+      sourceDirectories.push(binding.storePath);
+      const sourcePath = join(binding.storePath, 'wacli.db');
+      const source = new DatabaseSync(sourcePath);
+      source.exec(`CREATE TABLE contacts(jid TEXT PRIMARY KEY,phone TEXT,push_name TEXT,
+        full_name TEXT,first_name TEXT,business_name TEXT,system_name TEXT,updated_at INTEGER)`);
+      source.close();
       owned.push(binding);
       await store.ensureAccount(binding);
+      await store.claimSource(binding, binding.accountId, sourcePath);
     }
-    await store.capture(primary, primary.accountId, {
+    await seedLegacy(primary, primary.accountId, {
       messages: [...tied, ...sameChat, nextNewest, offset, noTitle, removed],
       removals: [],
       sourceCursor: 1,
     });
-    await store.capture(primary, primary.accountId, {
+    await seedLegacy(primary, primary.accountId, {
       messages: [],
       removals: [{ chatId: removed.chatId, messageId: removed.id }],
       sourceCursor: 2,
     });
     for (const binding of [sibling, otherUser, otherTenant]) {
-      await store.capture(binding, binding.accountId, {
+      await seedLegacy(binding, binding.accountId, {
         messages: Array.from({ length: 60 }, (_, i) =>
           message(
             `private-${i}`,
@@ -257,6 +310,8 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
       }
     } finally {
       await pool.end();
+      for (const directory of sourceDirectories)
+        rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -438,7 +493,7 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
       'Newest newly captured',
     );
     try {
-      await store.capture(primary, primary.accountId, {
+      await seedLegacy(primary, primary.accountId, {
         messages: [newMessage],
         removals: [],
         sourceCursor: 4,
@@ -452,7 +507,7 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
       expect((await store.messages(primary, primary.accountId, noTitle.chatId)).items[0]).toEqual(
         newMessage,
       );
-      await store.capture(primary, primary.accountId, {
+      await seedLegacy(primary, primary.accountId, {
         messages: [],
         removals: [{ chatId: noTitle.chatId, messageId: newMessage.id }],
         sourceCursor: 5,
@@ -462,7 +517,7 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
         { id: noTitle.chatId, lastMessageAt: noTitle.timestamp, mode: null },
       ]);
     } finally {
-      await store.capture(primary, primary.accountId, {
+      await seedLegacy(primary, primary.accountId, {
         messages: [],
         removals: [{ chatId: noTitle.chatId, messageId: newMessage.id }],
         sourceCursor: 5,
@@ -476,7 +531,7 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
     const updated = { ...original, timestamp: '2026-10-06T23:00:00.123456Z' };
     expect((await collect('Captured tie')).map(({ id }) => id)).toEqual(expectedTies);
     try {
-      await store.capture(primary, primary.accountId, {
+      await seedLegacy(primary, primary.accountId, {
         messages: [updated],
         removals: [],
         sourceCursor: 6,
@@ -497,7 +552,7 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
         updated,
       ]);
     } finally {
-      await store.capture(primary, primary.accountId, {
+      await seedLegacy(primary, primary.accountId, {
         messages: [original],
         removals: [],
         sourceCursor: 7,
@@ -515,7 +570,7 @@ integration('WhatsApp recent sorting: real isolated PostgreSQL and synthetic-aut
     const expected = [...messages].sort((a, b) =>
       Buffer.compare(Buffer.from(b.id), Buffer.from(a.id)),
     );
-    await store.capture(binding, binding.accountId, { messages, removals: [], sourceCursor: 1 });
+    await seedLegacy(binding, binding.accountId, { messages, removals: [], sourceCursor: 1 });
     expect((await store.messages(binding, binding.accountId, 'same-chat-ties')).items).toEqual(
       expected,
     );

@@ -86,8 +86,30 @@ integration('WhatsApp search: real isolated PostgreSQL and synthetic-auth HTTP',
     message('removed@g.us', 'RemovedTitle'),
   ];
   const expectedMatches = [...matching].reverse().map(({ chatId }) => chatId);
-  const capture = async (binding: WhatsAppBinding, messages: WhatsAppMessage[]) =>
-    store.capture(binding, binding.accountId, { messages, removals: [], sourceCursor: 1 });
+  const seedLegacyChats = async (binding: WhatsAppBinding, messages: WhatsAppMessage[]) => {
+    const values = [
+      binding.tenantId,
+      binding.riverUserId,
+      binding.accountId,
+      JSON.stringify(messages),
+    ];
+    await pool.query(
+      `INSERT INTO leaf_whatsapp.chats (tenant_id,river_user_id,account_id,chat_id)
+       SELECT DISTINCT $1,$2,$3,m->>'chatId' FROM jsonb_array_elements($4::jsonb) m
+       ON CONFLICT (tenant_id,river_user_id,account_id,chat_id) DO NOTHING`,
+      values,
+    );
+    await pool.query(
+      `INSERT INTO leaf_whatsapp.messages AS stored
+       (tenant_id,river_user_id,account_id,chat_id,message_id,source_timestamp,payload,removed)
+       SELECT $1,$2,$3,m->>'chatId',m->>'id',(m->>'timestamp')::timestamptz,m,false
+       FROM jsonb_array_elements($4::jsonb) m
+       ON CONFLICT (tenant_id,river_user_id,account_id,chat_id,message_id)
+       DO UPDATE SET source_timestamp=EXCLUDED.source_timestamp,payload=EXCLUDED.payload
+       WHERE NOT stored.removed`,
+      values,
+    );
+  };
   const read = (search?: string, cursor?: string, binding = primary) =>
     store.chats(binding, binding.accountId, cursor, search);
   const ids = (page: WhatsAppPage<WhatsAppChat>) => page.items.map(({ id }) => id);
@@ -128,17 +150,21 @@ integration('WhatsApp search: real isolated PostgreSQL and synthetic-auth HTTP',
       }
       owned.push(binding);
       await store.ensureAccount(binding);
+      await store.claimSource(binding, binding.accountId, join(binding.storePath, 'wacli.db'));
     }
-    await capture(primary, [...distractors, ...matching, ...special]);
-    await store.capture(primary, primary.accountId, {
-      messages: [
-        { ...message('renamed@g.us', 'CurrentTitle', '2026-10-06T12:00:00.000Z'), id: 'rename' },
-      ],
-      removals: [{ chatId: 'removed@g.us', messageId: 'synthetic-message-removed@g.us' }],
-      sourceCursor: 2,
-    });
+    // Search must still cover historical rows with IDs that current capture rejects.
+    await seedLegacyChats(primary, [...distractors, ...matching, ...special]);
+    await seedLegacyChats(primary, [
+      { ...message('renamed@g.us', 'CurrentTitle', '2026-10-06T12:00:00.000Z'), id: 'rename' },
+    ]);
+    await pool.query(
+      `UPDATE leaf_whatsapp.messages SET removed=true,payload=NULL,source_timestamp=NULL
+       WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
+         AND chat_id='removed@g.us' AND message_id='synthetic-message-removed@g.us'`,
+      [primary.tenantId, primary.riverUserId, primary.accountId],
+    );
     for (const binding of [sibling, otherUser, otherTenant]) {
-      await capture(binding, [
+      await seedLegacyChats(binding, [
         ...Array.from({ length: 60 }, (_, index) =>
           message(
             `foreign-${String(index).padStart(3, '0')}@g.us`,
