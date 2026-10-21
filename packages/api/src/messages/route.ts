@@ -42,7 +42,11 @@ export interface MessageListDeps {
       cursor: string | null;
       select: string;
     },
-  ) => Promise<{ messages: Message[]; nextCursor: string | null }>;
+  ) => Promise<{
+    messages: Message[];
+    nextCursor: string | null;
+    oppositeCursor?: string | null;
+  }>;
   searchMessages: (
     search: string,
     options: { filter: string; limit: number },
@@ -93,7 +97,11 @@ export function createMessageListHandler(deps: MessageListDeps) {
       const previewToolCalls = deps.prepareToolCallPreviews(req, {
         getAppConfig: deps.getAppConfig,
       });
-      let response: { messages: Message[]; nextCursor: string | null };
+      let response: {
+        messages: Message[];
+        nextCursor: string | null;
+        oppositeCursor?: string | null;
+      };
 
       if (typeof conversationId === 'string') {
         const ownershipRead = settled(deps.getConvoOwnership(user, conversationId));
@@ -111,7 +119,11 @@ export function createMessageListHandler(deps: MessageListDeps) {
         /** Reads remain user-scoped and never expose server-private fields. */
         let directRead: Promise<ReadResult<Message[]>> | null = null;
         let pageRead: Promise<
-          ReadResult<{ messages: Message[]; nextCursor: string | null }>
+          ReadResult<{
+            messages: Message[];
+            nextCursor: string | null;
+            oppositeCursor?: string | null;
+          }>
         > | null = null;
         if (typeof messageId === 'string') {
           directRead = settled(deps.getMessages({ conversationId, messageId, user }, deps.select));

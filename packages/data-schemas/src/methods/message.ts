@@ -942,7 +942,11 @@ export interface MessageMethods {
       cursor?: string | null;
       select?: string;
     },
-  ): Promise<{ messages: IMessage[]; nextCursor: string | null }>;
+  ): Promise<{
+    messages: IMessage[];
+    nextCursor: string | null;
+    oppositeCursor: string | null;
+  }>;
   searchMessages(
     query: string,
     searchOptions: SearchParams,
@@ -4135,7 +4139,11 @@ export function createMessageMethods(
       /** Projection for the page, e.g. `CLIENT_MESSAGE_SELECT` for client-facing reads. */
       select?: string;
     } = {},
-  ) {
+  ): Promise<{
+    messages: IMessage[];
+    nextCursor: string | null;
+    oppositeCursor: string | null;
+  }> {
     const Message = mongoose.models.Message as Model<IMessage>;
     const { sortField = 'createdAt', sortOrder = -1, limit = 25, cursor, select } = options;
     let queryFilter: FilterQuery<IMessage> = { ...filter };
@@ -4218,7 +4226,21 @@ export function createMessageMethods(
         }),
       ).toString('base64url')}`;
     }
-    return { messages, nextCursor };
+    let oppositeCursor: string | null = null;
+    const first = messages[0];
+    if (first) {
+      const cursorValue =
+        sortField === 'createdAt' ? first.createdAt : first[sortField as keyof IMessage];
+      oppositeCursor = `v1.${Buffer.from(
+        JSON.stringify({
+          field: sortField,
+          order: sortOrder === 1 ? -1 : 1,
+          value: String(cursorValue ?? ''),
+          id: first.messageId,
+        }),
+      ).toString('base64url')}`;
+    }
+    return { messages, nextCursor, oppositeCursor };
   }
 
   /**

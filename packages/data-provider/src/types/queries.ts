@@ -114,6 +114,8 @@ export type MessagesListParams = {
 export type MessagesListResponse = {
   messages: s.TMessage[];
   nextCursor: string | null;
+  /** Cursor to traverse from the first row in the opposite sort direction. */
+  oppositeCursor?: string | null;
 };
 
 /** Locates one tool-call part. `toolCallId` disambiguates when the part moved. */

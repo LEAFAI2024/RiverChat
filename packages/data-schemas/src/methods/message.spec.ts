@@ -4904,6 +4904,69 @@ describe('Message Operations', () => {
       },
     );
 
+    it('returns an opposite-direction cursor at the first row boundary', async () => {
+      const conversationId = uuidv4();
+      const timestamps = [1, 2, 3, 4, 5].map((day) => new Date(`2026-01-0${day}T12:00:00.000Z`));
+      await Message.collection.insertMany(
+        timestamps.map((createdAt) => ({
+          messageId: uuidv4(),
+          conversationId,
+          user: 'user123',
+          text: createdAt.toISOString(),
+          createdAt,
+          updatedAt: createdAt,
+        })),
+      );
+
+      const newestPage = await getMessagesByCursor(
+        { conversationId, user: 'user123' },
+        { sortField: 'createdAt', sortOrder: -1, limit: 2 },
+      );
+      expect(newestPage.messages.map((message) => message.text)).toEqual([
+        timestamps[4].toISOString(),
+        timestamps[3].toISOString(),
+      ]);
+      expect(newestPage.nextCursor).toBeTruthy();
+      expect(newestPage.oppositeCursor).toBeTruthy();
+
+      const olderPage = await getMessagesByCursor(
+        { conversationId, user: 'user123' },
+        {
+          sortField: 'createdAt',
+          sortOrder: -1,
+          limit: 2,
+          cursor: newestPage.nextCursor,
+        },
+      );
+      expect(olderPage.messages.map((message) => message.text)).toEqual([
+        timestamps[2].toISOString(),
+        timestamps[1].toISOString(),
+      ]);
+
+      const newerPage = await getMessagesByCursor(
+        { conversationId, user: 'user123' },
+        {
+          sortField: 'createdAt',
+          sortOrder: 1,
+          limit: 2,
+          cursor: olderPage.oppositeCursor,
+        },
+      );
+      expect(newerPage.messages.map((message) => message.text)).toEqual([
+        timestamps[3].toISOString(),
+        timestamps[4].toISOString(),
+      ]);
+      expect(newerPage.nextCursor).toBeNull();
+    });
+
+    it('returns a null opposite cursor for an empty page', async () => {
+      const result = await getMessagesByCursor(
+        { conversationId: uuidv4(), user: 'user123' },
+        { limit: 20 },
+      );
+      expect(result).toEqual({ messages: [], nextCursor: null, oppositeCursor: null });
+    });
+
     it('accepts a timestamp-only cursor from the previous API version', async () => {
       const conversationId = uuidv4();
       const newer = new Date('2026-01-02T00:00:00.000Z');

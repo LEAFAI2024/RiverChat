@@ -663,6 +663,24 @@ describe('message route conversation ownership filters', () => {
     });
   });
 
+  it('returns the opposite-direction cursor for a conversation page', async () => {
+    getConvoOwnership.mockResolvedValue({ user: authenticatedUserId });
+    getMessagesByCursor.mockResolvedValue({
+      messages: [{ messageId: 'message-1', conversationId: 'convo-1' }],
+      nextCursor: 'older-cursor',
+      oppositeCursor: 'newer-cursor',
+    });
+
+    const response = await request(app).get('/api/messages?conversationId=convo-1&pageSize=20');
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      messages: [{ messageId: 'message-1', conversationId: 'convo-1' }],
+      nextCursor: 'older-cursor',
+      oppositeCursor: 'newer-cursor',
+    });
+  });
+
   it('fails when message-history policy cannot be resolved', async () => {
     require('~/server/services/Config').getAppConfig.mockRejectedValue(new Error('private config'));
     getConvoOwnership.mockResolvedValue({ user: authenticatedUserId });
