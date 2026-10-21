@@ -7,7 +7,16 @@ import { cn } from '~/utils';
 
 type IconButtonVariantProps = {
   variant?:
-    'default' | 'primary' | 'secondary' | 'ghost' | 'row-action' | 'destructive' | 'submit' | null;
+    | 'default'
+    | 'primary'
+    | 'secondary'
+    | 'ghost'
+    | 'row-action'
+    | 'destructive'
+    | 'submit'
+    | 'voice-connecting'
+    | 'voice-listening'
+    | null;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'theme' | null;
   shape?: 'round' | 'square' | 'control' | 'theme' | 'composer' | 'inset' | null;
 };
@@ -36,6 +45,10 @@ const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string
           'hover:bg-surface-inverted-hover hover:active:bg-surface-inverted-pressed',
           composerSubmitClasses(),
         ),
+        'voice-connecting':
+          'bg-status-error-strong text-text-on-status hover:bg-status-error-strong motion-safe:animate-pulse',
+        'voice-listening':
+          'bg-status-success-strong text-text-on-status hover:bg-status-success-strong',
       },
       size: {
         xs: 'size-6',
@@ -65,8 +78,7 @@ const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string
 );
 
 export interface IconButtonProps
-  extends
-    Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label'>,
+  extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'aria-label'>,
     IconButtonVariantProps {
   label: string;
 }

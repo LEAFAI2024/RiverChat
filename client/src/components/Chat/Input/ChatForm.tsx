@@ -59,7 +59,6 @@ import {
   PendingToolApprovalPanel,
 } from '~/components/Chat/approval/Review';
 import { LeafComposerScopeRecovery } from '~/data-provider/Leaf/composer-provider';
-import NaturalVoiceButton, { NaturalVoiceWaveform } from '~/voice/Button';
 import { NaturalVoiceProvider, useNaturalVoice } from '~/voice/Provider';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
@@ -82,6 +81,7 @@ import CodeWorkspaceMenu from './CodeWorkspaceMenu';
 import useSteering from '~/hooks/Chat/useSteering';
 import CodeApprovalMenu from './CodeApprovalMenu';
 import WorkSelectionTray from '../Selection/Tray';
+import NaturalVoiceButton from '~/voice/Button';
 import TextareaHeader from './TextareaHeader';
 import PromptsCommand from './PromptsCommand';
 import { submitFromComposer } from './submit';
@@ -761,13 +761,6 @@ const ChatForm = memo(function ChatForm({
 
     return (
       <>
-        {naturalVoice?.active && (
-          <NaturalVoiceWaveform
-            active={naturalVoice.active}
-            listening={naturalVoice.listening}
-            conversationId={conversationId}
-          />
-        )}
         {(naturalVoice?.active || composerActionState.showVoiceStart) && (
           <NaturalVoiceButton conversationId={conversationId} />
         )}

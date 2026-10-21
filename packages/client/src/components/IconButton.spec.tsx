@@ -82,4 +82,30 @@ describe('IconButton', () => {
       'hover:bg-surface-inverted-hover',
     );
   });
+
+  it('provides distinct connection and listening treatments for voice controls', () => {
+    render(
+      <>
+        <IconButton label="Connecting" variant="voice-connecting">
+          connecting
+        </IconButton>
+        <IconButton label="Listening" variant="voice-listening">
+          listening
+        </IconButton>
+      </>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Connecting' })).toHaveClass(
+      'bg-status-error-strong',
+      'text-text-on-status',
+      'motion-safe:animate-pulse',
+    );
+    expect(screen.getByRole('button', { name: 'Listening' })).toHaveClass(
+      'bg-status-success-strong',
+      'text-text-on-status',
+    );
+    expect(screen.getByRole('button', { name: 'Listening' })).not.toHaveClass(
+      'motion-safe:animate-pulse',
+    );
+  });
 });

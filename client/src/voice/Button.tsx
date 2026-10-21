@@ -6,27 +6,22 @@ import { useNaturalVoice } from './Provider';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
-export function NaturalVoiceWaveform({
-  active,
+function VoiceWaveformIcon({
   listening,
-  conversationId,
+  recordingTest,
 }: {
-  active: boolean;
   listening: boolean;
-  conversationId?: string | null;
+  recordingTest: boolean;
 }) {
   const level = useVoiceAudioLevel();
-  if (!active) return null;
   const baseHeights = [4, 7, 10, 7, 4];
-  const recordingTest = isVoiceRecordingTestConversation(conversationId);
-  const waveformColor = recordingTest ? 'text-status-info' : 'text-status-error';
-
   return (
-    <div
+    <span
       className={cn(
-        'flex h-5 w-10 items-center justify-center gap-1',
-        listening ? 'text-status-success' : waveformColor,
-        !recordingTest && !listening && 'motion-safe:animate-pulse',
+        'flex size-5 items-center justify-center gap-0.5',
+        recordingTest && !listening && 'text-status-info',
+        recordingTest && listening && 'text-status-success motion-safe:animate-pulse',
+        !recordingTest && 'text-text-on-status',
       )}
       aria-hidden="true"
       data-testid="natural-voice-waveform"
@@ -35,15 +30,15 @@ export function NaturalVoiceWaveform({
         <span
           key={index}
           className={cn(
-            'w-1 rounded-full bg-current',
-            recordingTest && listening && 'motion-safe:animate-bounce',
-            recordingTest && listening && (index === 1 || index === 3) && 'motion-safe:delay-75',
-            recordingTest && listening && index === 2 && 'motion-safe:delay-150',
+            'w-0.5 rounded-full bg-current',
+            listening && 'motion-safe:animate-bounce',
+            listening && (index === 1 || index === 3) && 'motion-safe:delay-75',
+            listening && index === 2 && 'motion-safe:delay-150',
           )}
-          style={{ height: `${Math.max(2, Math.round(height * (0.45 + level * 1.4)))}px` }}
+          style={{ height: `${Math.max(4, Math.round(height * (0.65 + level)))}px` }}
         />
       ))}
-    </div>
+    </span>
   );
 }
 
@@ -53,6 +48,10 @@ export default function NaturalVoiceButton({ conversationId }: { conversationId?
   if (!voice || (!voice.active && !voice.available)) return null;
   const label = localize(voice.active ? 'com_ui_voice_end' : 'com_ui_voice_start');
   const recordingTest = isVoiceRecordingTestConversation(conversationId);
+  let buttonVariant: 'voice-connecting' | 'voice-listening' | undefined;
+  if (!recordingTest && voice.active) {
+    buttonVariant = voice.listening ? 'voice-listening' : 'voice-connecting';
+  }
   const iconState = cn(
     recordingTest &&
       voice.listening &&
@@ -68,8 +67,13 @@ export default function NaturalVoiceButton({ conversationId }: { conversationId?
       aria-label={label}
       aria-pressed={voice.listening}
       title={voice.active ? voice.status : undefined}
+      variant={buttonVariant}
     >
-      <AudioLines className={cn('icon-lg', iconState)} aria-hidden="true" />
+      {voice.active ? (
+        <VoiceWaveformIcon listening={voice.listening} recordingTest={recordingTest} />
+      ) : (
+        <AudioLines className={cn('icon-lg', iconState)} aria-hidden="true" />
+      )}
     </IconButton>
   );
 }
