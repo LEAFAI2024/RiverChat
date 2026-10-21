@@ -47,11 +47,12 @@ function fixture() {
   const claimWorkHandoff = jest.fn();
   const cancelWorkHandoff = jest.fn();
   const updateWorkHandoff = jest.fn();
+  const saveWorkHandoffDraft = jest.fn();
+  const verifyWorkHandoffDraft = jest.fn(async () => true);
   const get = jest.fn(async () => detail);
   const findRecipient = jest.fn(async () => ({ tenantId: 'team-one', provider: 'leaf' }));
   const canUseAgent = jest.fn(async () => true);
   const canReceiveWork = jest.fn(async () => true);
-  const verifyResult = jest.fn(async () => true);
   const service = new WorkHandoffService({
     store: {
       createWorkHandoff,
@@ -61,11 +62,11 @@ function fixture() {
       cancelWorkHandoff,
       updateWorkHandoff,
     },
+    drafts: { saveWorkHandoffDraft, verifyWorkHandoffDraft },
     workOrders: { get },
     findRecipient,
     canUseAgent,
     canReceiveWork,
-    verifyResult,
     leaseMs: 60_000,
   } as WorkHandoffServiceDependencies);
   return {
@@ -80,7 +81,8 @@ function fixture() {
     findRecipient,
     canUseAgent,
     canReceiveWork,
-    verifyResult,
+    saveWorkHandoffDraft,
+    verifyWorkHandoffDraft,
   };
 }
 
@@ -240,7 +242,7 @@ it('does not expose an absent recipient record or claim it', async () => {
 });
 
 const claimToken = 'ebeea6dc-2037-4110-b1b4-8b22b2073120';
-const resultRef = 'handoff-artifact:supervisor-draft:1';
+const resultRef = 'draft:d98c5958-33e8-4498-8a3c-6f22ed95e88d';
 
 async function runningFixture() {
   const f = fixture();
@@ -260,6 +262,67 @@ async function runningFixture() {
   return { ...f, running };
 }
 
+const draftInput = {
+  id: 'd98c5958-33e8-4498-8a3c-6f22ed95e88d',
+  handoffId: input.id,
+  revision: 1,
+  claimToken,
+  content: 'Equipment replaced; testing pending. Supervisor draft only; do not notify residents.',
+};
+
+it('saves a draft only through the authorized recipient and current Work Order source', async () => {
+  const f = await runningFixture();
+  const saved = { ...draftInput, sourceVersion: f.running.sourceVersion, committed: true };
+  f.saveWorkHandoffDraft.mockResolvedValue(saved);
+  await expect(f.service.saveDraft(recipient, draftInput)).resolves.toBe(saved);
+  expect(f.get).toHaveBeenLastCalledWith(recipient, '764', '1164');
+  expect(f.saveWorkHandoffDraft).toHaveBeenCalledWith({
+    recipient: { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+    input: draftInput,
+  });
+});
+
+it('blocks invalid, unauthorized and changed-source drafts before storage', async () => {
+  const f = await runningFixture();
+  await expect(f.service.saveDraft(recipient, { ...draftInput, content: '' })).rejects.toThrow(
+    'INVALID_WORK_HANDOFF_DRAFT',
+  );
+  await expect(
+    f.service.saveDraft(recipient, { ...draftInput, sourceVersion: 'forged' }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_DRAFT');
+  f.canUseAgent.mockResolvedValueOnce(false);
+  await expect(f.service.saveDraft(recipient, draftInput)).rejects.toThrow(
+    'WORK_HANDOFF_AGENT_NOT_AUTHORIZED',
+  );
+  f.get.mockResolvedValueOnce({ ...detail, order: { ...detail.order, status: 'completed' } });
+  await expect(f.service.saveDraft(recipient, draftInput)).rejects.toThrow(
+    'WORK_HANDOFF_SOURCE_CHANGED',
+  );
+  expect(f.saveWorkHandoffDraft).not.toHaveBeenCalled();
+});
+
+it('allows only the store to recover an exact draft retry after cancellation', async () => {
+  const f = await runningFixture();
+  const cancelled = { ...f.running, status: 'cancelled', revision: 2 } as WorkHandoffRecord;
+  f.getReceivedWorkHandoff.mockResolvedValue(cancelled);
+  const saved = { ...draftInput, sourceVersion: f.running.sourceVersion, committed: true };
+  f.saveWorkHandoffDraft.mockResolvedValueOnce(saved);
+  await expect(f.service.saveDraft(recipient, draftInput)).resolves.toBe(saved);
+  f.saveWorkHandoffDraft.mockRejectedValueOnce(new Error('WORK_HANDOFF_CLAIM_NOT_CURRENT'));
+  await expect(
+    f.service.saveDraft(recipient, { ...draftInput, id: '1797c971-a43c-45f2-a274-3d486587af6e' }),
+  ).rejects.toThrow('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+  expect(f.saveWorkHandoffDraft).toHaveBeenCalledTimes(2);
+});
+
+it('does not turn draft storage failure into a saved response', async () => {
+  const f = await runningFixture();
+  f.saveWorkHandoffDraft.mockRejectedValueOnce(new Error('WORK_HANDOFF_CLAIM_NOT_CURRENT'));
+  await expect(f.service.saveDraft(recipient, draftInput)).rejects.toThrow(
+    'WORK_HANDOFF_CLAIM_NOT_CURRENT',
+  );
+});
+
 it('records completion only after verifying an owner-scoped saved result and current source', async () => {
   const f = await runningFixture();
   await expect(
@@ -267,11 +330,11 @@ it('records completion only after verifying an owner-scoped saved result and cur
   ).resolves.toMatchObject({
     status: 'updated',
   });
-  expect(f.verifyResult).toHaveBeenCalledWith(
-    { tenantId: recipient.tenantId, userId: recipient.riverUserId },
-    f.running,
+  expect(f.verifyWorkHandoffDraft).toHaveBeenCalledWith({
+    recipient: { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+    handoff: f.running,
     resultRef,
-  );
+  });
   expect(f.get).toHaveBeenCalledTimes(3);
   expect(f.updateWorkHandoff).toHaveBeenCalledWith({
     recipient: { tenantId: recipient.tenantId, userId: recipient.riverUserId },
@@ -289,17 +352,26 @@ it('refuses missing result, unverified result, and verifier failure without writ
     'INVALID_WORK_HANDOFF_COMPLETION',
   );
   await expect(
+    f.service.complete(recipient, input.id, 1, claimToken, 'unverified:result'),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_COMPLETION');
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, null)).rejects.toThrow(
+    'INVALID_WORK_HANDOFF_COMPLETION',
+  );
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, 42)).rejects.toThrow(
+    'INVALID_WORK_HANDOFF_COMPLETION',
+  );
+  await expect(
     f.service.complete(recipient, input.id, 1, 'not-a-claim', resultRef),
   ).rejects.toThrow('INVALID_WORK_HANDOFF_COMPLETION');
-  f.verifyResult.mockResolvedValueOnce(false);
+  f.verifyWorkHandoffDraft.mockResolvedValueOnce(false);
   await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
     'WORK_HANDOFF_RESULT_UNVERIFIED',
   );
-  f.verifyResult.mockResolvedValueOnce({ ok: false } as never);
+  f.verifyWorkHandoffDraft.mockResolvedValueOnce({ ok: false } as never);
   await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
     'WORK_HANDOFF_RESULT_UNVERIFIED',
   );
-  f.verifyResult.mockRejectedValueOnce(new Error('artifact store unavailable'));
+  f.verifyWorkHandoffDraft.mockRejectedValueOnce(new Error('artifact store unavailable'));
   await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
     'artifact store unavailable',
   );
@@ -331,7 +403,7 @@ it('refuses completion when recipient agent access is revoked after result verif
   await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
     'WORK_HANDOFF_AGENT_NOT_AUTHORIZED',
   );
-  expect(f.verifyResult).toHaveBeenCalledTimes(1);
+  expect(f.verifyWorkHandoffDraft).toHaveBeenCalledTimes(1);
   expect(f.updateWorkHandoff).not.toHaveBeenCalled();
 });
 
