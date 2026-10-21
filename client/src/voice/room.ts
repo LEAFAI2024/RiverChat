@@ -241,12 +241,18 @@ export function createVoiceRoom(
       mark('room.dispose_start');
       if (room) snapshotMicrophoneSender('before_close', room);
       closed = true;
-      const failures: unknown[] = [];
-      const attempt = (cleanup: () => void) => {
+      const failures: Array<{ stage: string; error: unknown }> = [];
+      const attempt = (stage: string, cleanup: () => void) => {
         try {
           cleanup();
         } catch (error) {
-          failures.push(error);
+          failures.push({ stage, error });
+          mark(
+            `room.cleanup.${stage}.failed`,
+            voiceFailureDetails('cleanup', error).error_code,
+            undefined,
+            true,
+          );
         }
       };
       const unsubscribe = unsubscribeTranscriptions;
@@ -267,46 +273,75 @@ export function createVoiceRoom(
       const speakersHandler = activeSpeakersHandler;
       const activeRoom = room;
       if (activeRoom && speakersHandler)
-        attempt(() => {
+        attempt('active_speakers_listener_remove', () => {
           activeRoom.off(RoomEvent.ActiveSpeakersChanged, speakersHandler);
           if (activeSpeakersHandler === speakersHandler) activeSpeakersHandler = undefined;
         });
-      attempt(() => activeRoom?.off(RoomEvent.ParticipantConnected, participantConnected));
-      attempt(() => activeRoom?.off(RoomEvent.ParticipantDisconnected, participantDisconnected));
+      attempt('participant_connected_listener_remove', () =>
+        activeRoom?.off(RoomEvent.ParticipantConnected, participantConnected),
+      );
+      attempt('participant_disconnected_listener_remove', () =>
+        activeRoom?.off(RoomEvent.ParticipantDisconnected, participantDisconnected),
+      );
       const level = audioLevel;
-      attempt(() => {
+      attempt('audio_level_dispose', () => {
         level?.dispose();
         if (audioLevel === level) audioLevel = undefined;
       });
-      const results = await Promise.allSettled([
-        Promise.resolve()
-          .then(() => unsubscribe?.())
-          .then(() => {
-            if (unsubscribeTranscriptions === unsubscribe) unsubscribeTranscriptions = undefined;
+      const cleanupOperations: Array<[string, Promise<unknown>]> = [
+        [
+          'transcription_unsubscribe',
+          Promise.resolve()
+            .then(() => unsubscribe?.())
+            .then(() => {
+              if (unsubscribeTranscriptions === unsubscribe) unsubscribeTranscriptions = undefined;
+            }),
+        ],
+        ['media_dispose', Promise.resolve().then(() => media?.dispose())],
+        ['bridge_dispose', Promise.resolve().then(() => bridge?.dispose())],
+        [
+          'room_disconnect',
+          Promise.resolve().then(() => (activeRoom ? disconnectRoom(activeRoom) : undefined)),
+        ],
+        ['recording_dispose', Promise.resolve().then(() => recording?.dispose())],
+        [
+          'stream_reader_abort',
+          Promise.resolve().then(async () => {
+            if (!opening) return;
+            const reason = new DOMException('Voice room closed', 'AbortError');
+            try {
+              await opening.reader.readAll({ signal: AbortSignal.abort(reason) });
+            } catch (error) {
+              if (error !== reason) throw error;
+            }
           }),
-        Promise.resolve().then(() => media?.dispose()),
-        Promise.resolve().then(() => bridge?.dispose()),
-        Promise.resolve().then(() => (activeRoom ? disconnectRoom(activeRoom) : undefined)),
-        Promise.resolve().then(() => recording?.dispose()),
-        Promise.resolve().then(async () => {
-          if (!opening) return;
-          const reason = new DOMException('Voice room closed', 'AbortError');
-          try {
-            await opening.reader.readAll({ signal: AbortSignal.abort(reason) });
-          } catch (error) {
-            if (error !== reason) throw error;
-          }
-        }),
-      ]);
+        ],
+      ];
+      const results = await Promise.allSettled(cleanupOperations.map(([, operation]) => operation));
+      results.forEach((result, index) => {
+        if (result.status !== 'rejected') return;
+        const cleanup = cleanupOperations[index];
+        if (!cleanup) return;
+        const [stage] = cleanup;
+        failures.push({ stage, error: result.reason });
+        mark(
+          `room.cleanup.${stage}.failed`,
+          voiceFailureDetails('cleanup', result.reason).error_code,
+          undefined,
+          true,
+        );
+      });
       await benchmarkCleanup;
       for (const event of playbackEvents)
-        attempt(() => audio.removeEventListener(event, playbackEvent));
-      failures.push(
-        ...results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : [])),
-      );
+        attempt(`playback_listener_${event}_remove`, () =>
+          audio.removeEventListener(event, playbackEvent),
+        );
       if (failures.length) {
         mark('room.dispose_failed', 'VOICE_ROOM_CLEANUP_FAILED', undefined, true);
-        throw new AggregateError(failures, 'VOICE_ROOM_CLEANUP_FAILED');
+        throw new AggregateError(
+          failures.map(({ error }) => error),
+          'VOICE_ROOM_CLEANUP_FAILED',
+        );
       }
       mark('room.dispose_complete', undefined, undefined, true);
     })();
