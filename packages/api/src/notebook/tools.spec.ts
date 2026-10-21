@@ -30,7 +30,7 @@ it('uses real tool invocation to save and find the owner note', async () => {
     }),
   );
   await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () => {
-    const tools = createNotebookTools(owner, 'test-conversation', authorize);
+    const tools = createNotebookTools(owner, 'test-conversation', authorize, 'tenant-a');
     const saved = JSON.parse(
       await tools[0].invoke({ title: '[Test] Chat note', content: 'Request the report tomorrow.' }),
     );
@@ -43,7 +43,7 @@ it('uses real tool invocation to save and find the owner note', async () => {
     const found = JSON.parse(await tools[1].invoke({ query: 'report' }));
     expect(found.items.map((item: { id: string }) => item.id)).toEqual([saved.note.id]);
     const otherOwner = new mongoose.Types.ObjectId().toString();
-    const other = createNotebookTools(otherOwner, 'other-chat', authorize);
+    const other = createNotebookTools(otherOwner, 'other-chat', authorize, 'tenant-a');
     const otherResult = await tenantStorage.run(
       { tenantId: 'tenant-a', userId: otherOwner },
       async () => JSON.parse(await other[1].invoke({ query: 'report' })),
@@ -52,8 +52,8 @@ it('uses real tool invocation to save and find the owner note', async () => {
   });
 });
 it('does not install tools without authenticated identity and conversation', () => {
-  expect(createNotebookTools('', 'test')).toHaveLength(0);
-  expect(createNotebookTools(owner, '')).toHaveLength(0);
+  expect(createNotebookTools('', 'test', authorize, 'tenant-a')).toHaveLength(0);
+  expect(createNotebookTools(owner, '', authorize, 'tenant-a')).toHaveLength(0);
 });
 it('does not claim a saved note when the database write fails', async () => {
   const model = createModels(mongoose).Notebook;
@@ -64,7 +64,7 @@ it('does not claim a saved note when the database write fails', async () => {
   try {
     const result = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
       JSON.parse(
-        await createNotebookTools(owner, 'failure-test', authorize)[0].invoke({
+        await createNotebookTools(owner, 'failure-test', authorize, 'tenant-a')[0].invoke({
           title: '[Test] Failed write',
           content: 'This must not be recorded.',
         }),
@@ -102,7 +102,7 @@ it('saves and searches only the authenticated owner tenantless notes', async () 
       source: { kind: 'manual', reference: 'test:other-owner' },
     });
   });
-  const tools = createNotebookTools(owner, 'tenantless-chat', authorize);
+  const tools = createNotebookTools(owner, 'tenantless-chat', authorize, undefined);
   const { saved, searched } = await tenantStorage.run({ userId: owner }, async () => ({
     saved: JSON.parse(
       await tools[0].invoke({ title: '[Test] Tenantless', content: 'Tenantless isolation probe' }),
@@ -122,7 +122,7 @@ it('does not search when the authenticated owner differs from the captured chat 
   const model = createModels(mongoose).Notebook;
   const read = jest.spyOn(model, 'find');
   const otherOwner = new mongoose.Types.ObjectId().toString();
-  const tools = createNotebookTools(owner, 'owner-mismatch-chat', authorize);
+  const tools = createNotebookTools(owner, 'owner-mismatch-chat', authorize, 'tenant-a');
   const result = await tenantStorage.run({ tenantId: 'tenant-a', userId: otherOwner }, async () =>
     JSON.parse(await tools[1].invoke({ query: 'report' })),
   );
@@ -136,20 +136,16 @@ it('does not search when the authenticated owner differs from the captured chat 
   read.mockRestore();
 });
 
-it.each([
-  ['missing authenticated owner', { tenantId: 'tenant-a' }],
-  [
-    'a different authenticated owner',
-    { tenantId: 'tenant-a', userId: new mongoose.Types.ObjectId().toString() },
-  ],
-])('does not save a note with %s', async (_label, context) => {
+it('does not save a note under a different ambient authenticated owner', async () => {
   const model = createModels(mongoose).Notebook;
   const write = jest.spyOn(model, 'create');
-  const tools = createNotebookTools(owner, 'owner-bound-write', authorize);
-  const result = await tenantStorage.run(context, async () =>
-    JSON.parse(
-      await tools[0].invoke({ title: '[Test] Owner bound', content: 'Must not be written.' }),
-    ),
+  const tools = createNotebookTools(owner, 'owner-bound-write', authorize, 'tenant-a');
+  const result = await tenantStorage.run(
+    { tenantId: 'tenant-a', userId: new mongoose.Types.ObjectId().toString() },
+    async () =>
+      JSON.parse(
+        await tools[0].invoke({ title: '[Test] Owner bound', content: 'Must not be written.' }),
+      ),
   );
 
   expect(result).toMatchObject({ success: false, write_allowed: false });
@@ -157,15 +153,34 @@ it.each([
   expect(write).not.toHaveBeenCalled();
 });
 
-it('fails closed when chat search has no authenticated request owner', async () => {
+it('restores the authenticated request scope for deferred note save and search', async () => {
+  const tools = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    createNotebookTools(owner, 'deferred-chat', authorize, 'tenant-a'),
+  );
+  const saved = JSON.parse(
+    await tools[0].invoke({ title: '[Test] Deferred note', content: 'Deferred notebook probe' }),
+  );
+  const found = JSON.parse(await tools[1].invoke({ query: 'Deferred notebook probe' }));
+
+  expect(saved.success).toBe(true);
+  expect(found.items.map((item: { id: string }) => item.id)).toContain(saved.note.id);
+  const stored = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    createModels(mongoose).Notebook.findOne({ id: saved.note.id }).exec(),
+  );
+  expect(stored?.tenantId).toBe('tenant-a');
+});
+
+it('rejects a deferred tool invoked under another tenant before database access', async () => {
   const model = createModels(mongoose).Notebook;
   const read = jest.spyOn(model, 'find');
-  const tools = createNotebookTools(owner, 'missing-owner-chat', authorize);
-  const result = JSON.parse(await tools[1].invoke({ query: 'report' }));
+  const tools = createNotebookTools(owner, 'tenant-mismatch-chat', authorize, 'tenant-a');
+  const result = await tenantStorage.run({ tenantId: 'tenant-b', userId: owner }, async () =>
+    JSON.parse(await tools[1].invoke({ query: 'report' })),
+  );
 
   expect(result).toMatchObject({
     success: false,
-    error: 'NOTEBOOK_OWNER_MISMATCH',
+    error: 'NOTEBOOK_TENANT_MISMATCH',
     write_allowed: false,
   });
   expect(read).not.toHaveBeenCalled();
@@ -176,7 +191,7 @@ it('fails closed for the system tenant before notebook reads or writes', async (
   const model = createModels(mongoose).Notebook;
   const read = jest.spyOn(model, 'find');
   const write = jest.spyOn(model, 'create');
-  const tools = createNotebookTools(owner, 'system-tenant-chat', authorize);
+  const tools = createNotebookTools(owner, 'system-tenant-chat', authorize, SYSTEM_TENANT_ID);
   const results = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID, userId: owner }, async () =>
     Promise.all([
       tools[0].invoke({ title: '[Test] System tenant', content: 'Must not be written.' }),

@@ -2,16 +2,16 @@ import express from 'express';
 import request from 'supertest';
 import type { Request, Response, RequestHandler } from 'express';
 import type { IUser, IRole } from '@librechat/data-schemas';
+import { notebookModel, saveNotebookNote } from '../../notebook/handlers';
+import { createLeafWorkAssistantTools } from '../work/assistant-tools';
+import { createWhatsAppRuntime } from '../whatsapp/runtime';
+import { createNotebookTools } from '../../notebook/tools';
 import { registerShutdownTask } from '../../app/shutdown';
+import { getLeafFeatureAuthorizer } from './permissions';
 import { createLeafRuntime } from '../login/runtime';
-import { LeafWorkStore } from '../work/store';
 import { LeafWorkService } from '../work/service';
 import { LeafRemoteClient } from '../mcp/tools';
-import { createWhatsAppRuntime } from '../whatsapp/runtime';
-import { createLeafWorkAssistantTools } from '../work/assistant-tools';
-import { createNotebookTools } from '../../notebook/tools';
-import { notebookModel, saveNotebookNote } from '../../notebook/handlers';
-import { getLeafFeatureAuthorizer } from './permissions';
+import { LeafWorkStore } from '../work/store';
 
 jest.mock('pg', () => ({ Pool: jest.fn(() => ({ on: jest.fn(), end: jest.fn() })) }));
 jest.mock('../../app/shutdown', () => ({ registerShutdownTask: jest.fn() }));
@@ -289,7 +289,7 @@ it('Notebook save/search tools deny before database services with the request-bo
   const { runtime, getRoleByName } = setup({});
   const res = response();
   await runtime.addConversationWorkContext(chatRequest(), res, 'chat');
-  const tools = createNotebookTools(user.id, 'test-chat', getLeafFeatureAuthorizer(res));
+  const tools = createNotebookTools(user.id, 'test-chat', getLeafFeatureAuthorizer(res), undefined);
   const saved = JSON.parse(await tools[0].invoke({ title: 'Test', content: 'Do not write' }));
   const found = JSON.parse(await tools[1].invoke({ query: 'Test' }));
   expect(saved).toMatchObject({ success: false, error: 'LEAF_FEATURE_DENIED' });
@@ -300,7 +300,7 @@ it('Notebook save/search tools deny before database services with the request-bo
 });
 
 it('Notebook tools without a runtime binding fail closed before business services', async () => {
-  const tools = createNotebookTools(user.id, 'test-chat');
+  const tools = createNotebookTools(user.id, 'test-chat', undefined, undefined);
   expect(
     JSON.parse(await tools[0].invoke({ title: 'Test', content: 'No authority' })),
   ).toMatchObject({ success: false, error: 'LEAF_ROLE_LOOKUP_UNAVAILABLE' });

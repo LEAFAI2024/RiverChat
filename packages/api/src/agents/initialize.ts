@@ -2348,6 +2348,7 @@ export async function initializeAgent(
       req.user.id,
       conversationId ?? '',
       getLeafFeatureAuthorizer(res),
+      req.user.tenantId,
     );
     const workTools: StructuredToolInterface[] =
       typeof res.locals?.leafWorkToolPort === 'function'

@@ -2,7 +2,13 @@ import { z } from 'zod';
 import mongoose from 'mongoose';
 import { tool } from '@librechat/agents/langchain/tools';
 import { notebookInputSchema, PermissionTypes } from 'librechat-data-provider';
-import { getTenantId, getUserId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import {
+  getTenantId,
+  getUserId,
+  logger,
+  SYSTEM_TENANT_ID,
+  tenantStorage,
+} from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { LeafFeatureAuthorizer } from '../leaf/features/permissions';
 import { notebookModel, saveNotebookNote, serializeNotebook } from './handlers';
@@ -11,7 +17,8 @@ import { LeafFeatureError } from '../leaf/features/permissions';
 export function createNotebookTools(
   user: string,
   conversationId: string,
-  authorize?: LeafFeatureAuthorizer,
+  authorize: LeafFeatureAuthorizer | undefined,
+  tenantId: string | undefined,
 ): StructuredToolInterface[] {
   if (!mongoose.isObjectIdOrHexString(user) || !conversationId || conversationId === 'new')
     return [];
@@ -22,25 +29,39 @@ export function createNotebookTools(
     }
     return tenantId;
   };
+  const runAsRequestOwner = async <T>(operation: () => Promise<T>): Promise<T> => {
+    const ambient = tenantStorage.getStore();
+    if (ambient?.userId && ambient.userId.toLowerCase() !== user.toLowerCase()) {
+      throw new LeafFeatureError('NOTEBOOK_OWNER_MISMATCH', 403);
+    }
+    if (
+      ambient?.tenantId &&
+      ambient.tenantId !== SYSTEM_TENANT_ID &&
+      ambient.tenantId !== tenantId
+    ) {
+      throw new LeafFeatureError('NOTEBOOK_TENANT_MISMATCH', 403);
+    }
+    return tenantStorage.run({ ...ambient, userId: user, tenantId }, operation);
+  };
   return [
     tool(
       async (input) => {
         try {
-          if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
-          await authorize(PermissionTypes.LEAF_NOTEBOOK, 'CREATE');
-          notebookTenant();
-          const authenticatedUser = getUserId();
-          if (!authenticatedUser) throw new LeafFeatureError('AUTH_REQUIRED', 401);
-          if (authenticatedUser.toLowerCase() !== user.toLowerCase())
-            throw new LeafFeatureError('NOTEBOOK_OWNER_MISMATCH', 403);
-          const item = await saveNotebookNote(authenticatedUser, input, {
-            kind: 'chat',
-            reference: `conversation:${conversationId}`,
-          });
-          return JSON.stringify({
-            success: true,
-            note: item,
-            url: `/notebook?note=${encodeURIComponent(item.id)}`,
+          return await runAsRequestOwner(async () => {
+            if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+            await authorize(PermissionTypes.LEAF_NOTEBOOK, 'CREATE');
+            notebookTenant();
+            const authenticatedUser = getUserId();
+            if (!authenticatedUser) throw new LeafFeatureError('AUTH_REQUIRED', 401);
+            const item = await saveNotebookNote(authenticatedUser, input, {
+              kind: 'chat',
+              reference: `conversation:${conversationId}`,
+            });
+            return JSON.stringify({
+              success: true,
+              note: item,
+              url: `/notebook?note=${encodeURIComponent(item.id)}`,
+            });
           });
         } catch (error) {
           if (error instanceof LeafFeatureError)
@@ -59,32 +80,32 @@ export function createNotebookTools(
     tool(
       async ({ query }) => {
         try {
-          if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
-          await authorize(PermissionTypes.LEAF_NOTEBOOK, 'READ');
-          const authenticatedUser = getUserId();
-          if (!authenticatedUser || authenticatedUser.toLowerCase() !== user.toLowerCase()) {
-            throw new LeafFeatureError('NOTEBOOK_OWNER_MISMATCH', 403);
-          }
-          const tenantId = notebookTenant();
-          const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const rows = await notebookModel()
-            .find({
-              user,
-              tenantId: tenantId ?? { $exists: false },
-              archived: false,
-              kind: 'note',
-              $or: [
-                { title: { $regex: literal, $options: 'i' } },
-                { content: { $regex: literal, $options: 'i' } },
-              ],
-            })
-            .sort({ _id: -1 })
-            .limit(11)
-            .exec();
-          return JSON.stringify({
-            success: true,
-            items: rows.slice(0, 10).map(serializeNotebook),
-            hasMore: rows.length > 10,
+          return await runAsRequestOwner(async () => {
+            if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
+            await authorize(PermissionTypes.LEAF_NOTEBOOK, 'READ');
+            const authenticatedUser = getUserId();
+            if (!authenticatedUser) throw new LeafFeatureError('AUTH_REQUIRED', 401);
+            const currentTenantId = notebookTenant();
+            const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const rows = await notebookModel()
+              .find({
+                user,
+                tenantId: currentTenantId ?? { $exists: false },
+                archived: false,
+                kind: 'note',
+                $or: [
+                  { title: { $regex: literal, $options: 'i' } },
+                  { content: { $regex: literal, $options: 'i' } },
+                ],
+              })
+              .sort({ _id: -1 })
+              .limit(11)
+              .exec();
+            return JSON.stringify({
+              success: true,
+              items: rows.slice(0, 10).map(serializeNotebook),
+              hasMore: rows.length > 10,
+            });
           });
         } catch (error) {
           if (error instanceof LeafFeatureError)
