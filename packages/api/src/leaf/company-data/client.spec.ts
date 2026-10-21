@@ -42,6 +42,7 @@ describe('LeafCompanyFormClient', () => {
         { group_id: '764', thread_id: 'other-thread', form_id: 'other', title: 'Other Form' },
       ],
       [{ group_id: 764, thread_id: 'hours-thread', form_id: 'hours-form', fields: [] }],
+      [{ group_id: 764, thread_id: 'vendor-thread', form_id: 'vendor-form', fields: [] }],
       [
         {
           group_id: '764',
@@ -55,7 +56,6 @@ describe('LeafCompanyFormClient', () => {
           data: { opening: '09:00', closing: '18:00' },
         },
       ],
-      [{ group_id: 764, thread_id: 'vendor-thread', form_id: 'vendor-form', fields: [] }],
       [
         {
           group_id: '764',
@@ -94,11 +94,11 @@ describe('LeafCompanyFormClient', () => {
     expect(calls.map(({ name }) => name)).toEqual([
       'sop_smartio_list_forms',
       'sop_smartio_get_form',
-      'sop_smartio_list_submissions',
       'sop_smartio_get_form',
       'sop_smartio_list_submissions',
+      'sop_smartio_list_submissions',
     ]);
-    expect(calls[2].args).toMatchObject({ group_id: '764', include_data: true, limit: 200 });
+    expect(calls[3].args).toMatchObject({ group_id: '764', include_data: true, limit: 200 });
   });
 
   test('does not treat a capped submission list as a complete snapshot', async () => {
