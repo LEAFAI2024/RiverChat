@@ -3976,6 +3976,7 @@
   "com_ui_wait_for_tool_steps": "Wait for tool steps instead",
   "com_ui_x_selected": "{{0}} selected",
   "com_ui_leaf_composer_recovery_failed": "Your drafts could not be restored. They have been retained. Please retry.",
+  "com_ui_leaf_composer_restoring": "Restoring this tab’s draft. The other saved version is being kept.",
   "com_ui_leaf_composer_loading": "Preparing your workspace",
   "com_ui_whatsapp_media_preview_unsupported": "Automatic previews are not supported in this browser. Use the attachment action below.",
   "com_ui_whatsapp_media_open_image": "View image",

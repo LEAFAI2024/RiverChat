@@ -180,7 +180,7 @@ export class LeafComposerStore {
         owner.tenantId,
         owner.riverUserId,
         hash(composerTargetKey(record)),
-        JSON.stringify({ room: record.room, slot: record.slot }),
+        JSON.stringify(canonicalComposerTarget(record)),
         record.revision,
         JSON.stringify(record.state),
       ],
@@ -245,6 +245,7 @@ export class LeafComposerStore {
       if (prior.revision !== input.expectedRevision)
         throw new FoundationError('COMPOSER_REVISION_CONFLICT');
       const record = {
+        ...(input.clientId ? { clientId: input.clientId } : {}),
         room: input.room,
         slot: input.slot,
         revision: prior.revision + 1,

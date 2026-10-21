@@ -1,7 +1,7 @@
 import type { LeafContext, LeafDraft } from 'librechat-data-provider';
 import { lockRefresh } from './lifecycle';
 
-export type CachedLeafContext = Omit<LeafContext, 'cacheKey'>;
+export type CachedLeafContext = Omit<LeafContext, 'cacheKey'> & { composerTabId?: string };
 export interface PendingDraft {
   requestId: string;
   draft: LeafDraft;

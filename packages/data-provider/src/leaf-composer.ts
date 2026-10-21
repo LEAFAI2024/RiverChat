@@ -107,9 +107,17 @@ export const composerTargetSchema: z.ZodObject<
   {
     room: typeof composerRoomSchema;
     slot: typeof composerSlotSchema;
+    clientId: z.ZodOptional<z.ZodString>;
   },
   'strict'
-> = z.object({ room: composerRoomSchema, slot: composerSlotSchema }).strict();
+> = z
+  .object({
+    room: composerRoomSchema,
+    slot: composerSlotSchema,
+    /** Isolates simultaneous browser tabs; it is not an authorization identity. */
+    clientId: z.string().min(1).max(128).optional(),
+  })
+  .strict();
 export type LeafComposerTarget = z.infer<typeof composerTargetSchema>;
 export const composerMutationSchema: z.ZodObject<
   typeof composerTargetSchema.shape & {
@@ -175,6 +183,7 @@ export type LeafComposerAcknowledgement = z.infer<typeof composerAcknowledgement
 export const canonicalComposerTarget = (target: LeafComposerTarget): LeafComposerTarget => ({
   room: { type: target.room.type, groupIds: [...target.room.groupIds].sort() },
   slot: target.slot,
+  ...(target.clientId ? { clientId: target.clientId } : {}),
 });
 export const composerTargetKey = (target: LeafComposerTarget): string =>
   JSON.stringify(canonicalComposerTarget(target));

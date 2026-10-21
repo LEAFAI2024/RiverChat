@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { LeafComposerRecord } from '../../../../packages/data-provider/src/leaf-composer';
+import { canonicalComposerTarget } from '../../../../packages/data-provider/src/leaf-composer';
 import type { CachedLeafContext } from './cache';
 import {
   LeafComposerProvider,
@@ -19,7 +20,7 @@ import {
 import { composerTransport, nativeComposer, captureNativeComposerLease } from './native-composer';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { useLeafConversationRoom } from './hooks';
-import { getComposerDraftId, getDraft } from '~/utils/drafts';
+import { getBrowserTabId, getComposerDraftId, getDraft } from '~/utils/drafts';
 import { leafCache } from './cache';
 
 jest.mock('@librechat/client', () => ({
@@ -72,6 +73,7 @@ const view = (): CachedLeafContext => ({
     },
   ],
 });
+const tabCacheName = `composer-v1:${getBrowserTabId()}`;
 
 function Composer({
   conversationId = 'new',
@@ -159,7 +161,19 @@ describe('composer hydration failure visibility at the provider boundary', () =>
       config: { headers: new AxiosHeaders() },
       data: { error_code: 'COMPOSER_REVISION_CONFLICT' },
     });
-    const save = jest.spyOn(composerTransport, 'save').mockRejectedValue(conflict);
+    const save = jest.spyOn(composerTransport, 'save').mockImplementation(async (input) => {
+      if (!input.clientId) throw conflict;
+      return {
+        operationId: input.operationId,
+        records: [
+          {
+            ...canonicalComposerTarget(input),
+            revision: input.expectedRevision + 1,
+            state: input.state,
+          },
+        ],
+      };
+    });
     const move = jest.spyOn(composerTransport, 'move');
     return { envelope, cloud, list, save, move };
   }
@@ -176,119 +190,78 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     };
   }
 
-  test.each(
-    [
-      { name: 'idle-only', kinds: ['new'] as const },
-      { name: 'pending-only', kinds: ['pending'] as const },
-      { name: 'both', kinds: ['new', 'pending'] as const },
-    ].flatMap((scenario) =>
-      (
-        [
-          { choice: 'cloud', index: 0 },
-          { choice: 'local', index: 1 },
-        ] as const
-      ).map((selection) => ({ ...scenario, ...selection })),
-    ),
-  )(
-    '$name idle recovery requires explicit $choice choices for room 1 pane $index only',
-    async ({ kinds, choice, index }) => {
-      const context = view();
-      context.groups.push({ ...context.groups[0], groupId: '2' });
-      const selected = kinds.map((kind) => scopeRecord({ kind, index }));
-      const foreign = [
-        scopeRecord({ kind: 'new', index }, '2'),
-        scopeRecord({ kind: 'pending', index }, '2'),
-        scopeRecord({ kind: 'new', index: 1 - index }),
-        scopeRecord({ kind: 'pending', index: 1 - index }),
-      ];
-      const { envelope, cloud, list, save, move } = await retainScopeConflicts([
-        ...selected,
-        ...foreign,
-      ]);
-      const fixture = render(
-        <QueryClientProvider client={client}>
-          <LeafComposerProvider context={context}>
-            <LeafComposerScopeRecovery conversationId="new" index={index} isSubmitting={false} />
-            <Composer index={index} />
-          </LeafComposerProvider>
-        </QueryClientProvider>,
+  test.each([
+    { name: 'idle-only', kinds: ['new'] as const },
+    { name: 'pending-only', kinds: ['pending'] as const },
+    { name: 'both', kinds: ['new', 'pending'] as const },
+  ])('$name conflicts auto-restore only the matching room and pane', async ({ kinds }) => {
+    const index = 0;
+    const context = view();
+    context.groups.push({ ...context.groups[0], groupId: '2' });
+    const selected = kinds.map((kind) => scopeRecord({ kind, index }));
+    const foreign = [
+      scopeRecord({ kind: 'new', index }, '2'),
+      scopeRecord({ kind: 'pending', index }, '2'),
+      scopeRecord({ kind: 'new', index: 1 - index }),
+      scopeRecord({ kind: 'pending', index: 1 - index }),
+    ];
+    const { envelope, cloud, list, save, move } = await retainScopeConflicts([
+      ...selected,
+      ...foreign,
+    ]);
+    const fixture = render(
+      <QueryClientProvider client={client}>
+        <LeafComposerProvider context={context}>
+          <LeafComposerScopeRecovery conversationId="new" index={index} isSubmitting={false} />
+          <Composer index={index} />
+        </LeafComposerProvider>
+      </QueryClientProvider>,
+    );
+    try {
+      await waitFor(() =>
+        expect(nativeComposer.getConflicts()).toHaveLength(
+          envelope.operations.length - selected.length,
+        ),
       );
-      try {
-        await waitFor(() =>
-          expect(
-            screen.getAllByRole('button', { name: 'com_ui_agent_version_restore' }),
-          ).toHaveLength(selected.length),
-        );
-        expect(screen.getAllByRole('button', { name: 'com_nav_save_drafts' })).toHaveLength(
-          selected.length,
-        );
-        expect(nativeComposer.getConflicts()).toHaveLength(envelope.operations.length);
-        expect(list).toHaveBeenCalledTimes(1);
-        expect(save).toHaveBeenCalledTimes(envelope.operations.length);
-        expect(move).not.toHaveBeenCalled();
-        expect(await leafCache.read('composer-test', 'composer-v1')).toEqual({
-          ...envelope,
-          revisionConflicts: envelope.operations.map((operation) => operation.input.operationId),
-        });
-        for (const record of envelope.records) {
-          expect(() => nativeComposer.capture(record)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
+      await waitFor(() =>
+        expect(save).toHaveBeenCalledTimes(envelope.operations.length + selected.length),
+      );
+      expect(screen.queryByRole('button', { name: 'com_ui_agent_version_restore' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'com_nav_save_drafts' })).toBeNull();
+      expect(list).toHaveBeenCalledTimes(1 + selected.length);
+      expect(save).toHaveBeenCalledTimes(envelope.operations.length + selected.length);
+      expect(move).not.toHaveBeenCalled();
+      const remaining = envelope.operations.slice(selected.length);
+      const retained = await leafCache.read<
+        typeof envelope & {
+          revisionConflicts: string[];
+          recoveries: { id: string; choice: string; cloud: LeafComposerRecord[] }[];
         }
-        if (kinds.some((kind) => kind === 'new')) {
-          expect(screen.getByLabelText('Composer')).toBeDisabled();
-        } else {
-          await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
-        }
-
-        const buttonName =
-          choice === 'cloud' ? 'com_ui_agent_version_restore' : 'com_nav_save_drafts';
-        for (let at = 0; at < selected.length; at++) {
-          const operationId = envelope.operations[at].input.operationId;
-          const button = screen.getAllByRole('button', { name: buttonName })[0];
-          await waitFor(() => expect(button).toBeEnabled());
-          fireEvent.click(button);
-          await waitFor(() =>
-            expect(nativeComposer.getConflicts().some((entry) => entry.id === operationId)).toBe(
-              false,
-            ),
-          );
-          const lease = nativeComposer.capture(selected[at]);
-          expect(nativeComposer.isCurrent(lease)).toBe(true);
-          expect(nativeComposer.read(lease)).toEqual(
-            choice === 'cloud' ? cloud[at].state : selected[at].state,
-          );
-          for (const record of foreign) {
-            expect(() => nativeComposer.capture(record)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
-          }
-        }
-        await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
-        await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
-        expect(nativeComposer.getConflicts().map((entry) => entry.id)).toEqual(
-          envelope.operations
-            .slice(selected.length)
-            .map((operation) => operation.input.operationId),
-        );
-        const retained = await leafCache.read<
-          typeof envelope & { recoveries: { id: string; choice: string }[] }
-        >('composer-test', 'composer-v1');
-        expect(retained?.operations).toEqual(envelope.operations);
-        expect(
-          retained?.recoveries.map(({ id, choice: retainedChoice }) => ({
-            id,
-            choice: retainedChoice,
-          })),
-        ).toEqual(
-          envelope.operations.slice(0, selected.length).map((operation) => ({
-            id: operation.input.operationId,
-            choice,
-          })),
-        );
-        expect(save).toHaveBeenCalledTimes(envelope.operations.length);
-        expect(move).not.toHaveBeenCalled();
-      } finally {
-        fixture.unmount();
+      >('composer-test', tabCacheName);
+      expect(retained?.revisionConflicts).toEqual(remaining.map((op) => op.input.operationId));
+      expect(retained?.recoveries.map(({ id, choice }) => ({ id, choice }))).toEqual(
+        envelope.operations.slice(0, selected.length).map((op) => ({
+          id: op.input.operationId,
+          choice: 'local',
+        })),
+      );
+      for (let at = 0; at < selected.length; at++) {
+        const lease = nativeComposer.capture(selected[at]);
+        expect(nativeComposer.isCurrent(lease)).toBe(true);
+        expect(nativeComposer.read(lease)).toEqual(selected[at].state);
+        expect(retained?.recoveries[at].cloud).toContainEqual(cloud[at]);
       }
-    },
-  );
+      await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
+      expect(nativeComposer.getConflicts().map((entry) => entry.id)).toEqual(
+        envelope.operations.slice(selected.length).map((operation) => operation.input.operationId),
+      );
+      expect(retained?.operations).toEqual(envelope.operations);
+      expect(save).toHaveBeenCalledTimes(envelope.operations.length + selected.length);
+      expect(move).not.toHaveBeenCalled();
+    } finally {
+      fixture.unmount();
+    }
+  });
 
   test.each(['conversation', 'conversation-new-pane', 'answer-mode', 'submitting'] as const)(
     '%s recovery does not expose or unlock sibling idle/pending conflicts',
@@ -333,24 +306,24 @@ describe('composer hydration failure visibility at the provider boundary', () =>
         </QueryClientProvider>,
       );
       try {
-        await waitFor(() =>
-          expect(
-            screen.getByRole('button', { name: 'com_ui_agent_version_restore' }),
-          ).toBeEnabled(),
-        );
-        expect(screen.getAllByRole('button')).toHaveLength(2);
-        expect(() => nativeComposer.capture(selected)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
-        fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_version_restore' }));
-        await waitFor(() => expect(screen.queryByRole('button')).toBeNull());
+        await waitFor(() => expect(nativeComposer.getConflicts()).toHaveLength(siblings.length));
+        expect(screen.queryByRole('button', { name: 'com_ui_agent_version_restore' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'com_nav_save_drafts' })).toBeNull();
         expect(nativeComposer.isCurrent(nativeComposer.capture(selected))).toBe(true);
+        expect(nativeComposer.read(nativeComposer.capture(selected))).toEqual(selected.state);
         for (const record of siblings) {
           expect(() => nativeComposer.capture(record)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
         }
         expect(nativeComposer.getConflicts().map((entry) => entry.id)).toEqual(
           envelope.operations.slice(1).map((operation) => operation.input.operationId),
         );
-        expect(save).toHaveBeenCalledTimes(envelope.operations.length);
+        await waitFor(() => expect(save).toHaveBeenCalledTimes(envelope.operations.length + 1));
         expect(move).not.toHaveBeenCalled();
+        const cached = await leafCache.read<{
+          recoveries: { choice: string; cloud: LeafComposerRecord[] }[];
+        }>('composer-test', tabCacheName);
+        expect(cached?.recoveries[0].choice).toBe('local');
+        expect(cached?.recoveries[0].cloud[0].state.text).toContain('Cloud');
       } finally {
         fixture.unmount();
       }
@@ -519,14 +492,18 @@ describe('composer hydration failure visibility at the provider boundary', () =>
         expect(screen.getByLabelText('Direct draft')).toHaveValue(b.state.text);
         const lease = captureNativeComposerLease('new');
         if (!lease) throw new Error('Expected B lease');
-        const ciphertext = localStorage.getItem('leaf:v1:other-composer-account:composer-v1');
+        const ciphertext = localStorage.getItem(
+          `leaf:v1:other-composer-account:${tabCacheName}`,
+        );
         expect(ciphertext).not.toBeNull();
         await act(async () => finish([a]));
         expect(screen.getByLabelText('Composer')).toBeEnabled();
         expect(screen.getByLabelText('Direct draft')).toHaveValue(b.state.text);
         expect(nativeComposer.isCurrent(lease)).toBe(true);
         expect(nativeComposer.read(lease).text).toBe(b.state.text);
-        expect(localStorage.getItem('leaf:v1:other-composer-account:composer-v1')).toBe(ciphertext);
+        expect(
+          localStorage.getItem(`leaf:v1:other-composer-account:${tabCacheName}`),
+        ).toBe(ciphertext);
         expect(localStorage.getItem('leaf:v1:composer-test:composer-v1')).toBeNull();
         expect(save).not.toHaveBeenCalled();
         expect(move).not.toHaveBeenCalled();
@@ -943,7 +920,7 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     fixture.unmount();
   });
 
-  test('a replay conflict needs an explicit cloud choice and retains every original operation and candidate', async () => {
+  test('a replay conflict restores this draft automatically, retains the cloud version, and offers no choice', async () => {
     const record: LeafComposerRecord = {
       room: { type: 'single', groupIds: ['1'] },
       slot: { kind: 'new', index: 0 },
@@ -975,7 +952,19 @@ describe('composer hydration failure visibility at the provider boundary', () =>
       config: { headers: new AxiosHeaders() },
       data: { error_code: 'COMPOSER_REVISION_CONFLICT' },
     });
-    const save = jest.spyOn(composerTransport, 'save').mockRejectedValue(conflict);
+    const save = jest.spyOn(composerTransport, 'save').mockImplementation(async (input) => {
+      if (!input.clientId) throw conflict;
+      return {
+        operationId: input.operationId,
+        records: [
+          {
+            ...canonicalComposerTarget(input),
+            revision: input.expectedRevision + 1,
+            state: input.state,
+          },
+        ],
+      };
+    });
     const fixture = mount(false, false);
     await waitFor(() => expect(nativeComposer.getStatus()).toBe('conflict'));
     expect(screen.queryByRole('alert')).toBeNull();
@@ -991,47 +980,30 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     showScope(1);
     expect(screen.queryByRole('alert')).toBeNull();
     showScope(0);
-    await waitFor(() => expect(screen.getByRole('alert')).toBeVisible());
-    expect(screen.getAllByRole('alert')).toHaveLength(1);
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_composer_conflict');
-    expect(screen.getByLabelText('Composer')).toBeDisabled();
-    expect(nativeComposer.getStatus()).toBe('conflict');
-    expect(await leafCache.read('composer-test', 'composer-v1')).toEqual({
-      ...envelope,
-      revisionConflicts: [envelope.operations[0].input.operationId],
-    });
-    const otherId = crypto.randomUUID();
-    jest.spyOn(dataService, 'getLeafConversationRoom').mockResolvedValue(view().room!);
-    fixture.rerender(
-      <QueryClientProvider client={client}>
-        <LeafComposerProvider context={view()}>
-          <LeafComposerStatus criticalOnly />
-          <LeafComposerScopeRecovery conversationId={otherId} index={0} isSubmitting={false} />
-          <Composer conversationId={otherId} />
-        </LeafComposerProvider>
-      </QueryClientProvider>,
-    );
-    await waitFor(() => expect(screen.getByLabelText(otherId)).toBeEnabled());
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_composer_conflict');
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(await leafCache.read('composer-test', 'composer-v1')).toEqual({
-      ...envelope,
-      revisionConflicts: [envelope.operations[0].input.operationId],
-    });
-    showScope(0);
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'com_ui_agent_version_restore' })).toBeEnabled(),
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_version_restore' }));
     await waitFor(() => expect(screen.getByLabelText('Composer')).toBeEnabled());
-    expect(save).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('button', { name: 'com_ui_agent_version_restore' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'com_nav_save_drafts' })).toBeNull();
+    expect(save).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('alert')).toBeNull();
     const retained = await leafCache.read<
-      typeof envelope & { recoveries: { candidates: LeafComposerRecord[]; choice: string }[] }
-    >('composer-test', 'composer-v1');
+      typeof envelope & {
+        recoveries: {
+          candidates: LeafComposerRecord[];
+          cloud: LeafComposerRecord[];
+          local: LeafComposerRecord[];
+          choice: string;
+        }[];
+      }
+    >('composer-test', tabCacheName);
     expect(retained?.operations).toEqual(envelope.operations);
     expect(retained?.recoveries[0].candidates).toEqual(envelope.records);
-    expect(retained?.recoveries[0].choice).toBe('cloud');
+    expect(retained?.recoveries[0].cloud[0].revision).toBe(2);
+    expect(retained?.recoveries[0].local[0]).toMatchObject(envelope.records[0]);
+    expect(retained?.recoveries[0].local[0].clientId).toBe(getBrowserTabId());
+    expect(retained?.recoveries[0].choice).toBe('local');
+    const lease = captureNativeComposerLease(getComposerDraftId(0, 'new', false));
+    expect(lease && nativeComposer.read(lease).text).toBe('Synthetic retained draft');
     fixture.unmount();
   });
 

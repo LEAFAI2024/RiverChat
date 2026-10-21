@@ -375,7 +375,7 @@ describe('hydrated native composer persistence with real AES cache and session r
     const edited = { ...state, text: 'Synthetic local branch edit' };
     await controller.write(lease, edited);
     expect(controller.read(lease)).toEqual(edited);
-    expect(controller.getStatus()).toBe('local');
+    expect(controller.getStatus()).toBe('cloud-confirmed');
     await expect(
       controller.move(
         lease,
@@ -607,6 +607,87 @@ describe('hydrated native composer persistence with real AES cache and session r
     await expect(controller.write(delayed, state)).rejects.toThrow('LEAF_COMPOSER_RETIRED');
     expect(controller.read(controller.capture(target)).text).toBe('');
     expect(fixture.save).toHaveBeenCalledTimes(1);
+  });
+  test('separate tabs can save the same room and composer without revision conflicts', async () => {
+    await login();
+    const fixture = serverFixture();
+    const first = new LeafComposerController(cache, fixture.transport);
+    const second = new LeafComposerController(cache, fixture.transport);
+    await first.initialize({ ...context('A'), composerTabId: 'tab-one' });
+    await second.initialize({ ...context('A'), composerTabId: 'tab-two' });
+    const firstTarget = { ...target, clientId: 'tab-one' };
+    const secondTarget = { ...target, clientId: 'tab-two' };
+    expect(composerTargetKey(first.capture(target).target)).not.toBe(
+      composerTargetKey(second.capture(target).target),
+    );
+    await first.write(first.capture(target), { ...state, text: 'Draft from first tab' });
+    await second.write(second.capture(target), { ...state, text: 'Draft from second tab' });
+    expect(fixture.save).toHaveBeenCalledTimes(2);
+    expect(fixture.save.mock.calls.map(([input]) => input.clientId).sort()).toEqual([
+      firstTarget.clientId,
+      secondTarget.clientId,
+    ]);
+    expect(first.read(first.capture(target)).text).toBe('Draft from first tab');
+    expect(second.read(second.capture(target)).text).toBe('Draft from second tab');
+    expect(
+      composerTargetKey({ ...firstTarget, room: { type: 'single', groupIds: ['2'] } }),
+    ).not.toBe(composerTargetKey(firstTarget));
+  });
+  test('a tab-scoped composer starts from the existing shared draft without reusing its revision', async () => {
+    await login();
+    const fixture = serverFixture();
+    const shared: LeafComposerRecord = {
+      ...target,
+      revision: 7,
+      state: { text: 'Existing shared draft', files: { fileIds: [], pendingPastes: {} } },
+    };
+    fixture.transport.list = jest.fn(async () => [shared]);
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize({ ...context('A'), composerTabId: 'tab-one' });
+    expect(controller.read(controller.capture(target)).text).toBe('Existing shared draft');
+    await controller.write(controller.capture(target), {
+      text: 'Updated in this tab',
+      files: { fileIds: [], pendingPastes: {} },
+    });
+    expect(fixture.save.mock.calls[0][0]).toMatchObject({ clientId: 'tab-one', expectedRevision: 0 });
+    expect(controller.read(controller.capture(target)).text).toBe('Updated in this tab');
+  });
+  test('automatic local recovery advances the isolated tab draft from the observed cloud revision', async () => {
+    await login();
+    const scoped = { ...target, clientId: 'tab-one' };
+    const candidate: LeafComposerRecord = { ...scoped, revision: 1, state };
+    const operation = {
+      kind: 'save' as const,
+      input: { ...scoped, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+    };
+    const cloud: LeafComposerRecord = {
+      ...scoped,
+      revision: 2,
+      state: { ...state, text: 'Concurrent saved version' },
+    };
+    await cache.write('A', 'composer-v1:tab-one', {
+      version: 1,
+      records: [candidate],
+      operations: [operation],
+    });
+    const fixture = serverFixture();
+    fixture.transport.list = jest.fn(async () => [cloud]);
+    fixture.save.mockRejectedValueOnce(rejection());
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize({ ...context('A'), composerTabId: 'tab-one' });
+    expect(controller.getStatus()).toBe('conflict');
+
+    await controller.recoverConflict(operation.input.operationId, 'local');
+
+    expect(fixture.save).toHaveBeenCalledTimes(2);
+    expect(fixture.save.mock.calls[1][0]).toMatchObject({
+      clientId: 'tab-one',
+      expectedRevision: 2,
+      state,
+    });
+    expect(controller.read(controller.capture(target))).toEqual(state);
+    expect(controller.getStatus()).toBe('local');
+    expect(controller.getConflicts()).toEqual([]);
   });
   test('old deferred A acknowledgement cannot publish into B or a later A lifetime', async () => {
     await login();

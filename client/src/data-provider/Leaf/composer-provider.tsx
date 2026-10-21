@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -30,7 +31,7 @@ import {
   composerSlotSchema,
   composerTargetSchema,
 } from '../../../../packages/data-provider/src/leaf-composer';
-import { getNewConversationDraftId, getPendingDraftId } from '~/utils/drafts';
+import { getBrowserTabId, getNewConversationDraftId, getPendingDraftId } from '~/utils/drafts';
 import { captureLeafSession, isLeafSessionCurrent } from './session';
 import useLocalize from '~/hooks/useLocalize';
 import { currentContext } from './context';
@@ -115,7 +116,12 @@ export function LeafComposerStatus({
     owner?.ready &&
     leafCache.isUnlocked(owner.context.accountId) &&
     isLeafSessionCurrent(captureLeafSession(owner.context.accountId)) &&
-    leafCache.hasPreserved(owner.context.accountId, 'composer-v1');
+    (leafCache.hasPreserved(
+      owner.context.accountId,
+      owner.context.composerTabId ? `composer-v1:${owner.context.composerTabId}` : 'composer-v1',
+    ) ||
+      (owner.context.composerTabId &&
+        leafCache.hasPreserved(owner.context.accountId, 'composer-v1')));
   const showStatus = !criticalOnly || status !== 'cloud-confirmed';
   if (!showStatus && !preserved) return null;
   return (
@@ -134,6 +140,8 @@ export function LeafComposerProvider({
   children: ReactNode;
 }) {
   const queryClient = useQueryClient();
+  const [composerTabId] = useState(() => getBrowserTabId());
+  const scopedContext = useMemo(() => ({ ...context, composerTabId }), [context, composerTabId]);
   const save = useMutation(composerTransport.save, { networkMode: 'always' });
   const move = useMutation(composerTransport.move, { networkMode: 'always' });
   const [readyAccount, setReadyAccount] = useState<string | null>(null);
@@ -141,7 +149,7 @@ export function LeafComposerProvider({
   const [error, setError] = useState<Error | null>(null);
   useEffect(() => {
     let mounted = true;
-    configureNativeComposer('leaf', context);
+    configureNativeComposer('leaf', scopedContext);
     nativeComposer.setTransport({
       list: () =>
         queryClient.fetchQuery(['leafComposer', context.accountId], composerTransport.list, {
@@ -155,7 +163,7 @@ export function LeafComposerProvider({
     });
     setReadyAccount(null);
     setError(null);
-    void nativeComposer.initialize(context).then(
+    void nativeComposer.initialize(scopedContext).then(
       () => {
         if (mounted) setReadyAccount(context.accountId);
       },
@@ -169,10 +177,10 @@ export function LeafComposerProvider({
     };
     // Ordinary context rotations update the admitted scope without restarting hydration.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [context.accountId]);
+  }, [context.accountId, composerTabId]);
   useEffect(() => {
-    if (nativeComposer.getStatus() !== 'locked') updateNativeComposerContext(context);
-  }, [context, ready]);
+    if (nativeComposer.getStatus() !== 'locked') updateNativeComposerContext(scopedContext);
+  }, [scopedContext, ready]);
   useEffect(() => {
     const reconnect = () => {
       if (ready)
@@ -191,7 +199,7 @@ export function LeafComposerProvider({
         throw new Error('LEAF_COMPOSER_RETIRED');
     };
     assertOwner();
-    let room = currentContext(context).room;
+    let room = currentContext(scopedContext).room;
     const pane = resolveNativeComposerPane(id);
     const ask = id.startsWith('ask-answer:');
     const existing = pane || ask ? conversationId : id;
@@ -223,7 +231,7 @@ export function LeafComposerProvider({
       );
     }
     assertOwner();
-    const view = currentContext({ ...context, room });
+    const view = currentContext({ ...scopedContext, room });
     if (!view.room || view.room.state !== 'READY') throw new Error('LEAF_COMPOSER_SCOPE_MISSING');
     let input: unknown = { kind: 'conversation', id };
     if (pane) input = pane;
@@ -237,6 +245,7 @@ export function LeafComposerProvider({
     const target: LeafComposerTarget = {
       room: { type: view.room.type, groupIds: view.room.groupIds },
       slot,
+      clientId: composerTabId,
     };
     return bindNativeComposer(id, target);
   };
@@ -245,7 +254,7 @@ export function LeafComposerProvider({
     if (!isLeafSessionCurrent(session)) return;
     setReadyAccount(null);
     setError(null);
-    void nativeComposer.initialize(context).then(
+    void nativeComposer.initialize(scopedContext).then(
       () => {
         if (isLeafSessionCurrent(session)) setReadyAccount(context.accountId);
       },
@@ -255,10 +264,60 @@ export function LeafComposerProvider({
     );
   };
   return (
-    <OwnerContext.Provider value={{ context, resolve, ready, error, retry }}>
+    <OwnerContext.Provider value={{ context: scopedContext, resolve, ready, error, retry }}>
       {/* Descendants can read native drafts synchronously before their ready hooks run. */}
       {ready ? children : <LeafComposerStatus />}
     </OwnerContext.Provider>
+  );
+}
+
+function AutomaticComposerConflictRecovery({
+  conflictId,
+  accountId,
+}: {
+  conflictId: string;
+  accountId: string;
+}) {
+  const localize = useLocalize();
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const attempted = useRef(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const recover = async () => {
+    const session = captureLeafSession(accountId);
+    if (!isLeafSessionCurrent(session)) return;
+    setPending(true);
+    setFailed(false);
+    try {
+      await nativeComposer.recoverConflict(conflictId, 'local');
+    } catch {
+      if (active.current && isLeafSessionCurrent(session)) setFailed(true);
+    } finally {
+      if (active.current && isLeafSessionCurrent(session)) setPending(false);
+    }
+  };
+  useEffect(() => {
+    if (attempted.current) return;
+    attempted.current = true;
+    void recover();
+    // This automatic attempt belongs to one immutable conflict id.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conflictId]);
+  if (pending) return <p role="status">{localize('com_ui_leaf_composer_restoring')}</p>;
+  if (!failed) return null;
+  return (
+    <div>
+      <p>{localize('com_ui_leaf_composer_recovery_failed')}</p>
+      <Button variant="outline" size="sm" onClick={() => void recover()}>
+        {localize('com_ui_leaf_retry')}
+      </Button>
+    </div>
   );
 }
 
@@ -278,7 +337,6 @@ export function LeafComposerScopeRecovery({
   const localize = useLocalize();
   const conflicts = useSyncExternalStore(nativeComposer.subscribe, nativeComposer.getConflicts);
   const [pending, setPending] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
   let id = conversationId;
   if (conversationId === Constants.NEW_CONVO) id = getNewConversationDraftId(index);
   if (isSubmitting) id = getPendingDraftId(index);
@@ -287,10 +345,9 @@ export function LeafComposerScopeRecovery({
   const existing = pane || id.startsWith('ask-answer:') ? conversationId : id;
   const bindingKey = [QueryKeys.leafConversationRoom, owner?.context.accountId, existing];
   const bindingQuery = useQuery<LeafRoom | null>(bindingKey, { enabled: false });
-  if (!owner) return null;
-  if (!owner.ready && owner.error) return <LeafComposerStatus criticalOnly />;
+  if (owner && !owner.ready && owner.error) return <LeafComposerStatus criticalOnly />;
   const needsBinding = !!existing && existing !== Constants.NEW_CONVO;
-  const room = needsBinding ? bindingQuery.data : owner.context.room;
+  const room = needsBinding ? bindingQuery.data : owner?.context.room;
   if (owner.ready && needsBinding && (bindingQuery.isError || (bindingQuery.isSuccess && !room))) {
     const session = captureLeafSession(owner.context.accountId);
     const current = isLeafSessionCurrent(session) && leafCache.isUnlocked(owner.context.accountId);
@@ -328,25 +385,36 @@ export function LeafComposerScopeRecovery({
       </div>
     );
   }
-  if (!room || currentContext({ ...owner.context, room }).room?.state !== 'READY') return null;
+  const usableRoom =
+    owner && room && currentContext({ ...owner.context, room }).room?.state === 'READY'
+      ? room
+      : null;
   const slot = composerSlotSchema.safeParse(
     pane ??
       (id.startsWith('ask-answer:')
         ? { kind: 'ask-answer', conversationId: existing, actionId: id.slice('ask-answer:'.length) }
         : { kind: 'conversation', id }),
   );
-  if (!slot.success) return null;
-  const scope = canonicalComposerTarget({
-    room: { type: room.type, groupIds: room.groupIds },
-    slot: slot.data,
-  });
-  const recoveryScopes = new Set([JSON.stringify(scope)]);
-  if (pane?.kind === 'new' && existing === Constants.NEW_CONVO) {
+  const scope =
+    usableRoom && slot.success
+      ? canonicalComposerTarget({
+          room: { type: usableRoom.type, groupIds: usableRoom.groupIds },
+          slot: slot.data,
+          ...(owner?.context.composerTabId ? { clientId: owner.context.composerTabId } : {}),
+        })
+      : null;
+  const recoveryScopes = new Set(scope ? [JSON.stringify(scope)] : []);
+  if (scope?.clientId) {
+    const legacyScope = { room: scope.room, slot: scope.slot };
+    recoveryScopes.add(JSON.stringify(canonicalComposerTarget(legacyScope)));
+  }
+  if (scope && pane?.kind === 'new' && existing === Constants.NEW_CONVO) {
     recoveryScopes.add(
       JSON.stringify(
         canonicalComposerTarget({
           room: scope.room,
           slot: { kind: 'pending', index: pane.index },
+          ...(scope.clientId ? { clientId: scope.clientId } : {}),
         }),
       ),
     );
@@ -356,47 +424,16 @@ export function LeafComposerScopeRecovery({
       recoveryScopes.has(JSON.stringify(canonicalComposerTarget(target))),
     ),
   );
-  if (!selected.length) return null;
-  const recover = async (id: string, choice: 'cloud' | 'local') => {
-    const session = captureLeafSession(owner.context.accountId);
-    if (!isLeafSessionCurrent(session)) return;
-    setPending(id);
-    setFailed(false);
-    try {
-      await nativeComposer.recoverConflict(id, choice);
-    } catch {
-      if (isLeafSessionCurrent(session)) setFailed(true);
-    } finally {
-      if (isLeafSessionCurrent(session)) setPending(null);
-    }
-  };
+  if (!owner || !selected.length) return null;
   return (
     <div role="alert" className="text-text-primary max-h-40 overflow-y-auto px-5 py-2 text-sm">
       <p>{localize('com_ui_leaf_composer_conflict')}</p>
-      <p>{localize('com_ui_leaf_composer_preserved')}</p>
-      {failed && <p>{localize('com_ui_leaf_composer_recovery_failed')}</p>}
       {selected.map((conflict) => (
         <div key={conflict.id} className="border-border-light mt-3 border-t pt-3">
-          <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!owner.ready || pending !== null}
-              title={localize('com_ui_leaf_composer_saved')}
-              onClick={() => void recover(conflict.id, 'cloud')}
-            >
-              {localize('com_ui_agent_version_restore')}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!owner.ready || pending !== null}
-              title={localize('com_ui_leaf_composer_local')}
-              onClick={() => void recover(conflict.id, 'local')}
-            >
-              {localize('com_nav_save_drafts')}
-            </Button>
-          </div>
+          <AutomaticComposerConflictRecovery
+            conflictId={conflict.id}
+            accountId={owner.context.accountId}
+          />
         </div>
       ))}
     </div>
@@ -473,6 +510,7 @@ export function useNativeComposerScope(
     const target = composerTargetSchema.safeParse({
       room: { type: admitted.type, groupIds: admitted.groupIds },
       slot: slot.data,
+      ...(owner.context.composerTabId ? { clientId: owner.context.composerTabId } : {}),
     });
     if (!target.success) return false;
     return (

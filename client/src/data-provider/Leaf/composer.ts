@@ -72,6 +72,9 @@ const emptyState = (): LeafComposerState => ({
   text: '',
   files: { fileIds: [], pendingPastes: {} },
 });
+const LEGACY_CACHE_NAME = 'composer-v1';
+const composerCacheName = (tabId?: string): string =>
+  tabId ? `${LEGACY_CACHE_NAME}:${tabId}` : LEGACY_CACHE_NAME;
 const operationTargets = (operation: Operation): LeafComposerTarget[] =>
   operation.kind === 'save' ? [operation.input] : [operation.input.from, operation.input.to];
 
@@ -80,6 +83,7 @@ export class LeafComposerController {
   private accountId: string | null = null;
   private session: LeafSessionLifetime | null = null;
   private context: CachedLeafContext | null = null;
+  private cacheName = LEGACY_CACHE_NAME;
   private lifetime = 0;
   private leaseVersion = 0;
   private hydrated = false;
@@ -130,6 +134,7 @@ export class LeafComposerController {
     this.accountId = null;
     this.session = null;
     this.context = null;
+    this.cacheName = LEGACY_CACHE_NAME;
     this.records.clear();
     this.cloudRecords.clear();
     this.operations = [];
@@ -180,10 +185,14 @@ export class LeafComposerController {
   capture(target: LeafComposerTarget): ComposerLease {
     this.assertLifetime(this.lifetime);
     if (!this.hydrated || !this.session) throw new Error('LEAF_COMPOSER_NOT_HYDRATED');
-    const canonical = canonicalComposerTarget(target);
+    const canonical = canonicalComposerTarget({
+      ...target,
+      ...(this.context?.composerTabId ? { clientId: this.context.composerTabId } : {}),
+    });
     this.authorize(canonical);
     if (this.blockedTargets.has(composerTargetKey(canonical)))
       throw new Error('LEAF_COMPOSER_REVISION_CONFLICT');
+    this.ensureTargetRecord(canonical);
     return {
       session: { ...this.session },
       target: canonical,
@@ -219,9 +228,29 @@ export class LeafComposerController {
 
   read(lease: ComposerLease): LeafComposerState {
     if (!this.isCurrent(lease)) throw new Error('LEAF_COMPOSER_RETIRED');
+    const record = this.ensureTargetRecord(lease.target);
     return structuredClone(
-      this.records.get(composerTargetKey(lease.target))?.state ?? emptyState(),
+      record.state,
     );
+  }
+
+  private ensureTargetRecord(target: LeafComposerTarget): LeafComposerRecord {
+    const key = composerTargetKey(target);
+    const existing = this.records.get(key);
+    if (existing) return existing;
+    const legacyTarget = { room: target.room, slot: target.slot };
+    const legacy = target.clientId
+      ? this.records.get(composerTargetKey(legacyTarget)) ??
+        this.cloudRecords.get(composerTargetKey(legacyTarget))
+      : undefined;
+    const record: LeafComposerRecord = {
+      ...canonicalComposerTarget(target),
+      // A tab-scoped row is new even when seeded from an older shared draft.
+      revision: 0,
+      state: structuredClone(legacy?.state ?? emptyState()),
+    };
+    this.records.set(key, record);
+    return record;
   }
 
   private apply(operation: Operation): void {
@@ -248,6 +277,13 @@ export class LeafComposerController {
     }
   }
 
+  private hasUnpublishedLocalRecovery(): boolean {
+    return this.recoveries.some(
+      (recovery) =>
+        recovery.choice === 'local' && recovery.local.some((record) => !record.clientId),
+    );
+  }
+
   private async persist(lifetime: number): Promise<void> {
     this.assertLifetime(lifetime);
     const envelope = envelopeSchema.parse({
@@ -265,7 +301,7 @@ export class LeafComposerController {
     });
     const accountId = this.accountId!;
     try {
-      await this.cache.write(accountId, 'composer-v1', envelope);
+      await this.cache.write(accountId, this.cacheName, envelope);
     } catch (error) {
       // Ordinary context refresh rotates AES key handles, not the authenticated
       // lifetime. Retry that interrupted encryption only after the new key is ready.
@@ -291,7 +327,7 @@ export class LeafComposerController {
           this.contextWaiters.add(ready);
         });
       this.assertLifetime(lifetime);
-      await this.cache.write(accountId, 'composer-v1', envelope);
+      await this.cache.write(accountId, this.cacheName, envelope);
     }
     this.assertLifetime(lifetime);
   }
@@ -337,25 +373,26 @@ export class LeafComposerController {
     this.accountId = context.accountId;
     this.session = captureLeafSession(context.accountId);
     this.context = context;
+    this.cacheName = composerCacheName(context.composerTabId);
     const lifetime = this.lifetime;
     this.notify('loading');
     try {
       this.assertLifetime(lifetime);
-      let raw: unknown;
-      let unreadable = false;
-      try {
-        raw = await this.cache.read<unknown>(context.accountId, 'composer-v1');
-      } catch (error) {
-        if (
-          typeof error === 'object' &&
-          error !== null &&
-          'name' in error &&
-          error.name === 'OperationError'
-        ) {
-          // A rotated/lost key cannot decrypt old local drafts. Do not discard or overwrite them.
-          unreadable = true;
-          raw = null;
-        } else {
+      let unreadableName: string | null = null;
+      const readCache = async (name: string): Promise<unknown | null> => {
+        try {
+          return await this.cache.read<unknown>(context.accountId, name);
+        } catch (error) {
+          if (
+            typeof error === 'object' &&
+            error !== null &&
+            'name' in error &&
+            error.name === 'OperationError'
+          ) {
+            // Retain ciphertext and report it only after the server snapshot has loaded.
+            unreadableName = name;
+            return null;
+          }
           if (!(error instanceof Error) || error.message !== 'LEAF_CACHE_LOCKED') throw error;
           this.assertLifetime(lifetime);
           if (!this.cache.isUnlocked(context.accountId))
@@ -372,9 +409,12 @@ export class LeafComposerController {
               this.contextWaiters.add(ready);
             });
           this.assertLifetime(lifetime);
-          raw = await this.cache.read<unknown>(context.accountId, 'composer-v1');
+          return this.cache.read<unknown>(context.accountId, name);
         }
-      }
+      };
+      let raw = await readCache(this.cacheName);
+      if (raw === null && unreadableName === null && this.cacheName !== LEGACY_CACHE_NAME)
+        raw = await readCache(LEGACY_CACHE_NAME);
       this.assertLifetime(lifetime);
       const cached = raw === null ? null : envelopeSchema.parse(raw);
       let cloud: LeafComposerRecord[] | null = null;
@@ -419,7 +459,7 @@ export class LeafComposerController {
               if (!candidate) throw new Error('LEAF_COMPOSER_CANDIDATE_MISSING');
               this.records.set(composerTargetKey(target), candidate);
             }
-      if (unreadable) this.cache.preserveUnreadable(context.accountId, 'composer-v1');
+      if (unreadableName) this.cache.preserveUnreadable(context.accountId, unreadableName);
       for (const id of cached?.revisionConflicts ?? []) {
         const operation = this.operations.find((entry) => entry.input.operationId === id);
         if (!operation) throw new Error('LEAF_COMPOSER_CONFLICT_INVALID');
@@ -432,7 +472,7 @@ export class LeafComposerController {
       if (cloud === null) status = 'local';
       else if (this.operations.some((op) => !this.resolvedOperations.has(op.input.operationId)))
         status = 'pending';
-      else if (this.recoveries.some((recovery) => recovery.choice === 'local')) status = 'local';
+      else if (this.hasUnpublishedLocalRecovery()) status = 'local';
       if (this.conflicts.length) status = 'conflict';
       this.notify(status, this.conflicts.length ? this.conflictError : null);
       if (
@@ -471,7 +511,12 @@ export class LeafComposerController {
           (record) => composerTargetKey(record) === composerTargetKey(lease.target),
         ),
     );
-    if (local) {
+    const isolatedFromLegacy =
+      local &&
+      !local.candidates.some(
+        (record) => composerTargetKey(record) === composerTargetKey(lease.target),
+      );
+    if (local && !isolatedFromLegacy && !this.context?.composerTabId) {
       const record = {
         ...this.records.get(composerTargetKey(lease.target))!,
         state: composerStateSchema.parse(state),
@@ -501,13 +546,20 @@ export class LeafComposerController {
     const input = composerMutationSchema.parse({
       ...lease.target,
       state: composerStateSchema.parse(state),
-      expectedRevision: this.records.get(composerTargetKey(lease.target))?.revision ?? 0,
+      expectedRevision: this.ensureTargetRecord(lease.target).revision,
       operationId: crypto.randomUUID(),
     });
     if (this.operations.length >= 1000) throw new Error('LEAF_COMPOSER_OUTBOX_FULL');
     const operation: Operation = { kind: 'save', input };
     this.operations.push(operation);
     this.apply(operation);
+    for (const recovery of this.recoveries)
+      if (recovery.choice === 'local')
+        recovery.local = recovery.local.map((record) =>
+          composerTargetKey(record) === composerTargetKey(lease.target)
+            ? this.records.get(composerTargetKey(lease.target))!
+            : record,
+        );
     if (terminal) this.slotEpochs.set(composerTargetKey(lease.target), lease.slotEpoch + 1);
     if (terminal) this.leaseVersion += 1;
     this.notify('pending');
@@ -524,10 +576,12 @@ export class LeafComposerController {
       this.recoveries.some(
         (recovery) =>
           recovery.choice === 'local' &&
-          recovery.local.some((record) =>
-            [composerTargetKey(from.target), composerTargetKey(to.target)].includes(
-              composerTargetKey(record),
-            ),
+          recovery.local.some(
+            (record) =>
+              !record.clientId &&
+              [composerTargetKey(from.target), composerTargetKey(to.target)].includes(
+                composerTargetKey(record),
+              ),
           ),
       )
     )
@@ -541,11 +595,11 @@ export class LeafComposerController {
       operationId: crypto.randomUUID(),
       from: {
         ...from.target,
-        expectedRevision: this.records.get(composerTargetKey(from.target))?.revision ?? 0,
+        expectedRevision: this.ensureTargetRecord(from.target).revision,
       },
       to: {
         ...to.target,
-        expectedRevision: this.records.get(composerTargetKey(to.target))?.revision ?? 0,
+        expectedRevision: this.ensureTargetRecord(to.target).revision,
       },
     });
     if (this.operations.length >= 1000) throw new Error('LEAF_COMPOSER_OUTBOX_FULL');
@@ -612,7 +666,13 @@ export class LeafComposerController {
       ...this.conflicts,
       { id: operation.input.operationId, targets: [...targets.values()] },
     ];
-    for (const key of targets.keys()) this.blockedTargets.add(key);
+    for (const [key, target] of targets) {
+      this.blockedTargets.add(key);
+      if (!target.clientId && this.context?.composerTabId)
+        this.blockedTargets.add(
+          composerTargetKey({ ...target, clientId: this.context.composerTabId }),
+        );
+    }
     this.conflictError = error;
     this.leaseVersion += 1;
     this.notify('conflict', error);
@@ -620,10 +680,13 @@ export class LeafComposerController {
 
   async recoverConflict(id: string, choice: 'cloud' | 'local'): Promise<void> {
     const lifetime = this.lifetime;
-    return this.schedule(async () => {
+    let migrationQueued = false;
+    await this.schedule(async () => {
       this.assertLifetime(lifetime);
       if (!this.hydrated || !this.accountId || !this.cache.isUnlocked(this.accountId))
         throw new Error('LEAF_COMPOSER_NOT_HYDRATED');
+      const context = this.context;
+      if (!context) throw new Error('LEAF_COMPOSER_NOT_HYDRATED');
       const conflict = this.conflicts.find((entry) => entry.id === id);
       if (!conflict) throw new Error('LEAF_COMPOSER_CONFLICT_MISSING');
       for (const target of conflict.targets) this.authorize(target);
@@ -634,6 +697,9 @@ export class LeafComposerController {
       this.assertLifetime(lifetime);
       for (const target of conflict.targets) this.authorize(target);
       const keys = new Set(conflict.targets.map(composerTargetKey));
+      if (context.composerTabId)
+        for (const target of conflict.targets)
+          keys.add(composerTargetKey({ ...target, clientId: context.composerTabId }));
       const candidates = conflict.targets.map((target) => {
         const record = this.records.get(composerTargetKey(target));
         if (!record) throw new Error('LEAF_COMPOSER_CANDIDATE_MISSING');
@@ -653,25 +719,64 @@ export class LeafComposerController {
             operationTargets(operation).some((target) => keys.has(composerTargetKey(target))),
         )
         .map((operation) => operation.input.operationId);
+      const local = candidates.map((record) => {
+        if (record.clientId || !this.context?.composerTabId) return record;
+        return {
+          ...canonicalComposerTarget({ ...record, clientId: this.context.composerTabId }),
+          revision: 0,
+          state: record.state,
+        };
+      });
       const recovery = recoverySchema.parse({
         id,
         choice,
         operationIds,
         candidates,
         cloud: current,
-        local: candidates,
+        local,
       });
+      const migrated = choice === 'local' && context.composerTabId ? local : [];
+      if (this.operations.length + migrated.length > 1000)
+        throw new Error('LEAF_COMPOSER_OUTBOX_FULL');
       this.recoveries.push(recovery);
       for (const operationId of operationIds) this.resolvedOperations.add(operationId);
-      for (const record of choice === 'cloud' ? current : candidates)
+      for (const record of choice === 'cloud' ? current : local)
         this.records.set(composerTargetKey(record), record);
+      const migrationOperations = migrated.map((record, index): Operation => ({
+        kind: 'save',
+        input: composerMutationSchema.parse({
+          ...record,
+          // New tab-specific records start at zero; an already isolated record
+          // advances from the server version observed during conflict recovery.
+          expectedRevision: candidates[index].clientId ? current[index].revision : 0,
+          operationId: crypto.randomUUID(),
+          state: record.state,
+        }),
+      }));
+      if (migrationOperations.length) {
+        this.operations.push(...migrationOperations);
+        for (const operation of migrationOperations) this.apply(operation);
+        const migratedKeys = new Set(migrated.map(composerTargetKey));
+        recovery.local = recovery.local.map((record) =>
+          migratedKeys.has(composerTargetKey(record))
+            ? this.records.get(composerTargetKey(record))!
+            : record,
+        );
+        migrationQueued = true;
+      }
       try {
         await this.persist(lifetime);
       } catch (error) {
         if (this.lifetime === lifetime) {
           this.recoveries.pop();
           for (const operationId of operationIds) this.resolvedOperations.delete(operationId);
-          for (const record of candidates) this.records.set(composerTargetKey(record), record);
+          const migrationIds = new Set(
+            migrationOperations.map((operation) => operation.input.operationId),
+          );
+          this.operations = this.operations.filter(
+            (operation) => !migrationIds.has(operation.input.operationId),
+          );
+          for (const record of local) this.records.set(composerTargetKey(record), record);
         }
         throw error;
       }
@@ -679,11 +784,12 @@ export class LeafComposerController {
       for (const record of current) this.cloudRecords.set(composerTargetKey(record), record);
       this.conflicts = this.conflicts.filter((entry) => entry.id !== id);
       this.leaseVersion += 1;
-      let status: ComposerStatus = 'cloud-confirmed';
-      if (this.recoveries.some((entry) => entry.choice === 'local')) status = 'local';
+      let status: ComposerStatus = migrationQueued ? 'pending' : 'cloud-confirmed';
+      if (!migrationQueued && this.hasUnpublishedLocalRecovery()) status = 'local';
       if (this.conflicts.length) status = 'conflict';
       this.notify(status, this.conflicts.length ? this.conflictError : null);
     }, lifetime);
+    if (migrationQueued) await this.replay();
   }
 
   private async drain(lifetime: number, requiredTargets?: LeafComposerTarget[]): Promise<void> {
@@ -776,7 +882,7 @@ export class LeafComposerController {
         throw this.conflictError;
     } else
       this.notify(
-        this.recoveries.some((entry) => entry.choice === 'local') ? 'local' : 'cloud-confirmed',
+        this.hasUnpublishedLocalRecovery() ? 'local' : 'cloud-confirmed',
       );
   }
 }
