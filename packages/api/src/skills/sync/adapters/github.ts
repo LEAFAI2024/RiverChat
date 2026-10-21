@@ -6,6 +6,7 @@ import type {
   AssertNotCancelled,
   RepoTreeEntryType,
   FetchTreeEntriesParams,
+  SkillSyncFetch,
 } from './types';
 import { normalizeRepoPath } from '../path';
 import { SkillSyncError } from '../errors';
@@ -15,7 +16,7 @@ const GITHUB_API_BASE = 'https://api.github.com';
 export const GITHUB_FINE_GRAINED_TOKEN_RECOMMENDATION =
   'Use a GitHub fine-grained personal access token scoped to the selected repository with read-only Contents and Metadata permissions.';
 
-type FetchFn = typeof fetch;
+type FetchFn = SkillSyncFetch;
 
 type GitHubTreeEntry = {
   path: string;

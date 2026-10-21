@@ -31,6 +31,7 @@ import type {
   RepoTreeEntry,
   GitRepoAdapter,
   AssertNotCancelled,
+  SkillSyncFetch,
 } from './adapters/types';
 import type { GitHubRepoAdapterConfig } from './adapters/github';
 import type { SkillBlobReservation } from '../reservation';
@@ -82,7 +83,7 @@ const SYNC_FINGERPRINT_VERSION = 1;
 export { GITHUB_FINE_GRAINED_TOKEN_RECOMMENDATION };
 export type { GitHubRepoAdapterConfig };
 
-type FetchFn = (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
+type FetchFn = SkillSyncFetch;
 const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
 
 function createRunFetchFn(fetchFn: FetchFn, signal?: AbortSignal): FetchFn {
@@ -528,12 +529,14 @@ function escapeDiagnosticControlCharacters(value: string): string {
   let escaped = '';
   for (const character of value) {
     const codePoint = character.charCodeAt(0);
-    if (!(
-      (codePoint >= 0 && codePoint <= 0x1f) ||
-      (codePoint >= 0x7f && codePoint <= 0x9f) ||
-      codePoint === 0x2028 ||
-      codePoint === 0x2029
-    )) {
+    if (
+      !(
+        (codePoint >= 0 && codePoint <= 0x1f) ||
+        (codePoint >= 0x7f && codePoint <= 0x9f) ||
+        codePoint === 0x2028 ||
+        codePoint === 0x2029
+      )
+    ) {
       escaped += character;
       continue;
     }
@@ -2043,7 +2046,8 @@ async function syncSource(params: {
         };
         let fileCounts: SyncSkillFilesResult;
         let staleConflictCleanup:
-          Awaited<ReturnType<typeof deleteNameConflictingStaleSkill>> | undefined;
+          | Awaited<ReturnType<typeof deleteNameConflictingStaleSkill>>
+          | undefined;
         try {
           fileCounts = await syncSkillFiles({
             deps,

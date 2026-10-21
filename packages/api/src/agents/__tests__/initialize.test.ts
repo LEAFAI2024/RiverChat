@@ -514,7 +514,7 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
       const existingDefinition = {
         name: 'ordinary_tool',
         description: 'An already loaded provider tool',
-        parameters: { type: 'object', properties: {} },
+        parameters: { type: 'object' as const, properties: {} },
       };
       const existingRegistry: LCToolRegistry = new Map([
         [existingDefinition.name, existingDefinition],

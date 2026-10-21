@@ -1,16 +1,14 @@
-import { LeafWorkClient, taskSourceContractUnavailableCode } from './client';
+import { LeafWorkClient } from './client';
 
-describe('current LEAF Task source capability', () => {
-  test('reports the missing Group-scoped inventory contract without making a live request', async () => {
+describe('LeafWorkClient input validation', () => {
+  test('rejects an invalid Group identifier before making a request', async () => {
     const fetchImpl = jest.fn(async () => new Response(null, { status: 200 }));
     const client = new LeafWorkClient(
       'https://kpidashboard.leaf.com.my/pms/mcp/ai-tools',
       fetchImpl,
     );
 
-    await expect(client.listTaskIds('764', null)).rejects.toMatchObject({
-      code: taskSourceContractUnavailableCode,
-    });
+    await expect(client.listTaskIds('0', null)).rejects.toMatchObject({ code: 'INVALID_WORK_ID' });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

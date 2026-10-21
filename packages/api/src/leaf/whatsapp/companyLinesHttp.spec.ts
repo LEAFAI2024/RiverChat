@@ -73,7 +73,7 @@ describe('company-line WhatsApp reads', () => {
     id: chatId,
     title: 'Facilities group',
     lastMessageAt: page.items[0].timestamp,
-    mode: null as const,
+    mode: null,
   }));
   const readMessages = jest.fn(async () => page);
   const listContacts = jest.fn(async () => contactPage);

@@ -73,7 +73,7 @@ describe('OAuth browser binding cookie paths', () => {
             sameSite: 'lax',
           }),
         );
-        const req = { cookies: { oauth_csrf: token } } as Request;
+        const req = { cookies: { oauth_csrf: token } } as unknown as Request;
         expect(validateOAuthCsrf(req, res, flowId, cookiePath)).toBe(true);
         expect(res.clearCookie).toHaveBeenCalledWith('oauth_csrf', {
           path: `${basePath}${cookiePath}`,

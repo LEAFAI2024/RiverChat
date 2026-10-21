@@ -45,6 +45,9 @@ export type RepoCommit = {
  */
 export type AssertNotCancelled = () => void;
 
+/** The fetch call shape used by adapters; global fetch's static helpers are not required. */
+export type SkillSyncFetch = (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
+
 export type FetchTreeEntriesParams = {
   /** Repository-root-relative directory to list, or `''` for the whole repository. */
   pathPrefix: string;

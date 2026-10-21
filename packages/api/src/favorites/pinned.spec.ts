@@ -1,3 +1,4 @@
+import { AUTH_USER_DOC_CACHE_GENERATION_KEY } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { AuthUserDocCacheStore } from '~/auth/userDocCache';
@@ -47,9 +48,10 @@ const makeAuthUserDocCacheStore = () => {
     get: async <T>(key: string) => values.get(key) as T | undefined,
     set: async (key: string, value: unknown) => {
       values.set(key, value);
+      return true;
     },
     delete: async (key: string) => {
-      values.delete(key);
+      return values.delete(key);
     },
   };
   return store;
@@ -132,11 +134,18 @@ describe('createPinnedOrderHandlers', () => {
 
     it('invalidates cached auth user state after persisting a new order', async () => {
       const store = makeAuthUserDocCacheStore();
-      await setCachedAuthUserDoc(store, 'auth-user-doc-key', {
-        id: 'user-1',
-        pinnedOrder: ['convo:stale'],
-      });
-      expect(await getCachedAuthUserDoc(store, 'auth-user-doc-key')).toEqual(
+      const generation = 'generation-1';
+      await store.set(AUTH_USER_DOC_CACHE_GENERATION_KEY, generation);
+      await setCachedAuthUserDoc(
+        store,
+        'auth-user-doc-key',
+        {
+          id: 'user-1',
+          pinnedOrder: ['convo:stale'],
+        },
+        generation,
+      );
+      expect(await getCachedAuthUserDoc(store, 'auth-user-doc-key', generation)).toEqual(
         expect.objectContaining({ pinnedOrder: ['convo:stale'] }),
       );
 
@@ -150,7 +159,7 @@ describe('createPinnedOrderHandlers', () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body).toEqual(['convo:fresh']);
-      expect(await getCachedAuthUserDoc(store, 'auth-user-doc-key')).toBeUndefined();
+      expect(await getCachedAuthUserDoc(store, 'auth-user-doc-key', generation)).toBeUndefined();
     });
 
     /* `updateUser` returns a document without the deselected field, so the
