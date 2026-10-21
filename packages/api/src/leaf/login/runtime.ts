@@ -11,6 +11,7 @@ import type {
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
+import type { WorkHandoffServiceDependencies } from '../handoff/service';
 import type { LeafFeatureDependencies } from '../features/permissions';
 import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CommunityToolPort } from '../work/community-tools';
@@ -52,6 +53,7 @@ import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
+import { createWorkHandoffRuntimeService } from '../handoff/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
@@ -182,6 +184,7 @@ export interface LeafRuntimeOptions
   findOwnedComposerFiles?: ComposerFileLookup;
   detectWhatsAppUploadType?: WhatsAppUploadTypeDetector;
   whatsappCompanyLineAdmin?: WhatsAppCompanyLineAdminRuntimeOptions;
+  handoff?: Omit<WorkHandoffServiceDependencies, 'workOrders' | 'canReceiveWork'>;
 }
 
 export function requiredLeafAccessSecret(env: Record<string, string | undefined>): string {
@@ -1208,6 +1211,20 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       reportFailure: options.reportFailure,
     }),
   );
+  const workOrders = new WorkOrderService(
+    options.env.LEAF_WORK_MCP_URL
+      ? new LeafRemoteClient(
+          options.env.LEAF_WORK_MCP_URL,
+          'https://doc.leaf.com.my/api/ai/sop/mcp',
+          () => undefined,
+        )
+      : null,
+    foundation,
+    bridge,
+  );
+  const handoffs = options.handoff
+    ? createWorkHandoffRuntimeService(options.handoff, workOrders, foundation)
+    : undefined;
   router.use(
     createLeafRouter({
       ...options,
@@ -1219,17 +1236,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       foundation,
       work,
       workStore,
-      workOrders: new WorkOrderService(
-        options.env.LEAF_WORK_MCP_URL
-          ? new LeafRemoteClient(
-              options.env.LEAF_WORK_MCP_URL,
-              'https://doc.leaf.com.my/api/ai/sop/mcp',
-              () => undefined,
-            )
-          : null,
-        foundation,
-        bridge,
-      ),
+      workOrders,
+      handoffs,
       getReadiness: initialization.getReadiness,
       publicOrigin: publicOrigin.origin,
       secureCookies: publicOrigin.protocol === 'https:',
