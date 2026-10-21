@@ -9,6 +9,7 @@ export { createAdminAuditLogHandlers } from './auditLog';
 export { createAdminUsageHandlers } from './usage';
 export { createAdminCodeEnvironmentHandlers } from './code';
 export { createAdminContextHandler } from './diagnostics';
+export { createAdminErrorLogHandlers } from './errorLogs';
 export { buildAuditContext } from './context';
 export { cascadeStep, runCascade } from './cascade';
 export {

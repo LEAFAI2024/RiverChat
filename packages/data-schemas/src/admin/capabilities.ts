@@ -25,6 +25,7 @@ export const SystemCapabilities = {
   MANAGE_CONFIGS: 'manage:configs',
   ASSIGN_CONFIGS: 'assign:configs',
   READ_USAGE: 'read:usage',
+  READ_ERROR_LOGS: 'read:error_logs',
   READ_INSIGHTS: 'read:insights',
   READ_AGENTS: 'read:agents',
   MANAGE_AGENTS: 'manage:agents',
@@ -266,6 +267,7 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
     capabilities: [
       SystemCapabilities.ACCESS_ADMIN,
       SystemCapabilities.READ_USAGE,
+      SystemCapabilities.READ_ERROR_LOGS,
       SystemCapabilities.READ_INSIGHTS,
       SystemCapabilities.READ_AUDIT_LOG,
     ],
