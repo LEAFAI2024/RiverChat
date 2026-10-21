@@ -1,0 +1,179 @@
+import { z } from 'zod';
+import { createHash } from 'node:crypto';
+import { WorkHandoffConflictError } from '@librechat/data-schemas';
+import type { WorkHandoffMethods, WorkHandoffRecord } from '@librechat/data-schemas';
+import type { WorkOrderDetailResponse } from 'librechat-data-provider';
+import type { AuthContext } from '../foundation/types';
+import { FoundationError } from '../foundation/types';
+
+const objectId = z.string().regex(/^[a-f\d]{24}$/);
+const positiveId = z
+  .string()
+  .regex(/^[1-9]\d*$/)
+  .refine((value) => Number.isSafeInteger(Number(value)));
+const agentId = z.string().min(1).max(256).regex(/^\S+$/);
+const createInput = z
+  .object({
+    id: z.string().uuid(),
+    recipientUserId: objectId,
+    senderAgentId: agentId,
+    recipientAgentId: agentId,
+    groupId: positiveId,
+    workOrderId: positiveId,
+    instruction: z.string().trim().min(1).max(8000),
+  })
+  .strict();
+
+export interface WorkHandoffServiceDependencies {
+  store: Pick<
+    WorkHandoffMethods,
+    | 'createWorkHandoff'
+    | 'getReceivedWorkHandoff'
+    | 'getSentWorkHandoff'
+    | 'claimWorkHandoff'
+    | 'cancelWorkHandoff'
+  >;
+  workOrders: {
+    get: (
+      owner: AuthContext,
+      groupId: string,
+      workOrderId: string,
+    ) => Promise<WorkOrderDetailResponse>;
+  };
+  findRecipient: (userId: string) => Promise<{ tenantId?: string; provider: string } | null>;
+  canUseAgent: (actor: { tenantId: string; userId: string }, agentId: string) => Promise<boolean>;
+  canReceiveWork: (
+    recipient: { tenantId: string; userId: string },
+    groupId: string,
+    workOrderId: string,
+  ) => Promise<boolean>;
+  leaseMs: number;
+}
+
+/** Work Order content is authoritative; observation time is not a source revision. */
+function sourceVersion(detail: WorkOrderDetailResponse): string {
+  if (detail.completeness !== 'full' || !detail.order) {
+    throw new FoundationError('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+  }
+  return createHash('sha256').update(JSON.stringify(detail.order)).digest('hex');
+}
+
+function matchesRequest(record: WorkHandoffRecord, input: z.infer<typeof createInput>): boolean {
+  return (
+    record.recipientUserId === input.recipientUserId &&
+    record.senderAgentId === input.senderAgentId &&
+    record.recipientAgentId === input.recipientAgentId &&
+    record.groupId === input.groupId &&
+    record.workOrderId === input.workOrderId &&
+    record.instruction === input.instruction
+  );
+}
+
+export class WorkHandoffService {
+  constructor(private readonly deps: WorkHandoffServiceDependencies) {
+    if (!Number.isSafeInteger(deps.leaseMs) || deps.leaseMs < 1000) {
+      throw new Error('INVALID_WORK_HANDOFF_LEASE');
+    }
+  }
+
+  async create(sender: AuthContext, body: unknown): Promise<WorkHandoffRecord> {
+    const parsed = createInput.safeParse(body);
+    if (!parsed.success) throw new FoundationError('INVALID_WORK_HANDOFF_INPUT');
+    const input = parsed.data;
+    if (sender.riverUserId === input.recipientUserId)
+      throw new FoundationError('WORK_HANDOFF_SAME_USER');
+    const recipient = await this.deps.findRecipient(input.recipientUserId);
+    if (!recipient || recipient.provider !== 'leaf' || recipient.tenantId !== sender.tenantId) {
+      throw new FoundationError('WORK_HANDOFF_RECIPIENT_NOT_AVAILABLE');
+    }
+    if (
+      !(await this.deps.canUseAgent(
+        { tenantId: sender.tenantId, userId: sender.riverUserId },
+        input.senderAgentId,
+      )) ||
+      !(await this.deps.canUseAgent(
+        { tenantId: sender.tenantId, userId: input.recipientUserId },
+        input.recipientAgentId,
+      ))
+    ) {
+      throw new FoundationError('WORK_HANDOFF_AGENT_NOT_AUTHORIZED');
+    }
+    if (
+      !(await this.deps.canReceiveWork(
+        { tenantId: sender.tenantId, userId: input.recipientUserId },
+        input.groupId,
+        input.workOrderId,
+      ))
+    )
+      throw new FoundationError('WORK_HANDOFF_RECIPIENT_NOT_AUTHORIZED');
+    const actor = { tenantId: sender.tenantId, userId: sender.riverUserId };
+    const existing = await this.deps.store.getSentWorkHandoff({ sender: actor, id: input.id });
+    if (existing) {
+      if (!matchesRequest(existing, input)) throw new FoundationError('WORK_HANDOFF_CONFLICT');
+      await this.deps.workOrders.get(sender, input.groupId, input.workOrderId);
+      return existing;
+    }
+    const detail = await this.deps.workOrders.get(sender, input.groupId, input.workOrderId);
+    try {
+      return await this.deps.store.createWorkHandoff({
+        sender: actor,
+        input: { ...input, sourceVersion: sourceVersion(detail) },
+      });
+    } catch (error) {
+      if (!(error instanceof WorkHandoffConflictError)) throw error;
+      const concurrent = await this.deps.store.getSentWorkHandoff({ sender: actor, id: input.id });
+      if (!concurrent || !matchesRequest(concurrent, input))
+        throw new FoundationError('WORK_HANDOFF_CONFLICT');
+      await this.deps.workOrders.get(sender, input.groupId, input.workOrderId);
+      return concurrent;
+    }
+  }
+
+  private async readAuthorized(recipient: AuthContext, id: string) {
+    if (!z.string().uuid().safeParse(id).success)
+      throw new FoundationError('INVALID_WORK_HANDOFF_ID');
+    const record = await this.deps.store.getReceivedWorkHandoff({
+      recipient: { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+      id,
+    });
+    if (!record) throw new FoundationError('WORK_HANDOFF_NOT_FOUND');
+    if (!record.workOrderId) throw new FoundationError('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+    if (
+      !(await this.deps.canUseAgent(
+        { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+        record.recipientAgentId,
+      ))
+    )
+      throw new FoundationError('WORK_HANDOFF_AGENT_NOT_AUTHORIZED');
+    const detail = await this.deps.workOrders.get(recipient, record.groupId, record.workOrderId);
+    return { record, detail };
+  }
+
+  async read(recipient: AuthContext, id: string): Promise<WorkHandoffRecord> {
+    return (await this.readAuthorized(recipient, id)).record;
+  }
+
+  async claim(recipient: AuthContext, id: string, revision: number) {
+    if (!Number.isSafeInteger(revision) || revision < 0)
+      throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
+    const { record, detail } = await this.readAuthorized(recipient, id);
+    if (sourceVersion(detail) !== record.sourceVersion)
+      throw new FoundationError('WORK_HANDOFF_SOURCE_CHANGED');
+    return this.deps.store.claimWorkHandoff({
+      recipient: { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+      id,
+      revision,
+      leaseMs: this.deps.leaseMs,
+    });
+  }
+
+  async cancel(sender: AuthContext, id: string, revision: number) {
+    if (!z.string().uuid().safeParse(id).success || !Number.isSafeInteger(revision) || revision < 0)
+      throw new FoundationError('INVALID_WORK_HANDOFF_CANCELLATION');
+    return this.deps.store.cancelWorkHandoff({
+      sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+      id,
+      revision,
+    });
+  }
+}

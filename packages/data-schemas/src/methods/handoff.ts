@@ -37,6 +37,14 @@ export interface WorkHandoffMethods {
     recipient: WorkHandoffActor;
     cursor?: string;
   }) => Promise<{ records: WorkHandoffRecord[]; nextCursor?: string }>;
+  getReceivedWorkHandoff: (params: {
+    recipient: WorkHandoffActor;
+    id: string;
+  }) => Promise<WorkHandoffRecord | null>;
+  getSentWorkHandoff: (params: {
+    sender: WorkHandoffActor;
+    id: string;
+  }) => Promise<WorkHandoffRecord | null>;
   claimWorkHandoff: (params: {
     recipient: WorkHandoffActor;
     id: string;
@@ -313,6 +321,22 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
   return {
     createWorkHandoff,
     listReceivedWorkHandoffs,
+    getReceivedWorkHandoff: async ({ recipient, id }) => {
+      requireActor(recipient);
+      if (!/^\S{1,256}$/.test(id)) throw new Error('INVALID_WORK_HANDOFF_ID');
+      const row = await model()
+        .findOne({ tenantId: recipient.tenantId, recipientUser: recipient.userId, id })
+        .exec();
+      return row ? toRecord(row) : null;
+    },
+    getSentWorkHandoff: async ({ sender, id }) => {
+      requireActor(sender);
+      if (!/^\S{1,256}$/.test(id)) throw new Error('INVALID_WORK_HANDOFF_ID');
+      const row = await model()
+        .findOne({ tenantId: sender.tenantId, senderUser: sender.userId, id })
+        .exec();
+      return row ? toRecord(row) : null;
+    },
     claimWorkHandoff,
     renewWorkHandoffClaim: async ({ recipient, id, revision, claimToken, leaseMs }) => {
       requireActor(recipient);

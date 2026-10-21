@@ -53,6 +53,31 @@ it('persists one exact handoff across retries and refuses changed input under th
 
 it('shows the work only to its exact recipient and tenant', async () => {
   await methods.createWorkHandoff({ sender, input });
+  await expect(methods.getSentWorkHandoff({ sender, id: input.id })).resolves.toMatchObject({
+    id: input.id,
+  });
+  await expect(
+    methods.getSentWorkHandoff({ sender: { ...sender, userId: otherUserId }, id: input.id }),
+  ).resolves.toBeNull();
+  await expect(
+    methods.getSentWorkHandoff({ sender: { ...sender, tenantId: 'team-two' }, id: input.id }),
+  ).resolves.toBeNull();
+  await expect(methods.getReceivedWorkHandoff({ recipient, id: input.id })).resolves.toMatchObject({
+    id: input.id,
+    instruction: input.instruction,
+  });
+  await expect(
+    methods.getReceivedWorkHandoff({
+      recipient: { ...recipient, userId: otherUserId },
+      id: input.id,
+    }),
+  ).resolves.toBeNull();
+  await expect(
+    methods.getReceivedWorkHandoff({
+      recipient: { ...recipient, tenantId: 'team-two' },
+      id: input.id,
+    }),
+  ).resolves.toBeNull();
   await expect(methods.listReceivedWorkHandoffs({ recipient })).resolves.toMatchObject({
     records: [expect.objectContaining({ id: input.id })],
   });
