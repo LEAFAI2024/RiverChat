@@ -54,8 +54,8 @@ jest.mock('@librechat/api', () => {
   return {
     sendMessageListError: jest.requireActual('../../../../packages/api/src/messages/list.ts')
       .sendMessageListError,
-    resolveMessagePageSize: jest.requireActual('../../../../packages/api/src/messages/list.ts')
-      .resolveMessagePageSize,
+    createMessageListHandler: jest.requireActual('../../../../packages/api/src/messages/route.ts')
+      .createMessageListHandler,
     getAppConfigOptionsFromUser: (user) => ({ userId: user?.id }),
     prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
     createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),

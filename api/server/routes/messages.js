@@ -34,8 +34,7 @@ const {
   createToolCallPartHandler,
   rejectToolCallPreviewWrites,
   withMessageToolCallPreviews,
-  sendMessageListError,
-  resolveMessagePageSize,
+  createMessageListHandler,
   getAppConfigOptionsFromUser,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -175,193 +174,25 @@ async function rejectSubagentThreadWrite(req, res, conversationId) {
   return true;
 }
 
-router.get('/', async (req, res) => {
-  try {
-    const user = req.user.id ?? '';
-    const {
-      cursor = null,
-      sortBy = 'updatedAt',
-      sortDirection = 'desc',
-      pageSize: pageSizeRaw,
-      conversationId,
-      messageId,
-      search,
-    } = req.query;
-    const parsedPageSize = parseInt(pageSizeRaw, 10);
-    let pageSize = Number.isFinite(parsedPageSize) && parsedPageSize > 0 ? parsedPageSize : 25;
-    if (conversationId && !leafHistory.permits(req, res, conversationId)) return;
-
-    let response;
-    const sortField = ['endpoint', 'createdAt', 'updatedAt'].includes(sortBy)
-      ? sortBy
-      : 'createdAt';
-    const sortOrder = sortDirection === 'asc' ? 1 : -1;
-
-    let scopedMessageRead;
-    const previewToolCalls = prepareToolCallPreviews(req, toolCallPreviewDeps);
-    if (typeof conversationId === 'string') {
-      const ownershipRead = Promise.resolve(db.getConvoOwnership(user, conversationId)).then(
-        (value) => ({ ok: true, value }),
-        (error) => ({ ok: false, error }),
-      );
-      const pageSizeResult = !messageId
-        ? await resolveMessagePageSize(
-            pageSizeRaw,
-            getAppConfigOptionsFromUser(req.user),
-            getAppConfig,
-          ).then(
-            (value) => ({ ok: true, value }),
-            (error) => ({ ok: false, error }),
-          )
-        : null;
-      if (pageSizeResult?.ok) pageSize = pageSizeResult.value;
-      /** Client-facing reads never expose server-private fields such as `contextMeta`. */
-      let messageRead;
-      if (messageId) {
-        messageRead = db.getMessages({ conversationId, messageId, user }, CLIENT_MESSAGE_SELECT);
-      } else if (pageSizeResult?.ok) {
-        messageRead = db.getMessagesByCursor(
-          { conversationId, user },
-          { sortField, sortOrder, limit: pageSize, cursor, select: CLIENT_MESSAGE_SELECT },
-        );
-      } else {
-        messageRead = Promise.resolve(null);
-      }
-      scopedMessageRead = Promise.resolve(messageRead).then(
-        (value) => ({ ok: true, value }),
-        (error) => ({ ok: false, error }),
-      );
-
-      const ownershipResult = await ownershipRead;
-      if (!ownershipResult.ok) {
-        throw ownershipResult.error;
-      }
-      const conversation = ownershipResult.value;
-      const canReadActiveJob =
-        conversation == null &&
-        !messageId &&
-        (await canReadActiveJobConversation(req, conversationId));
-      if ((!conversation && !canReadActiveJob) || conversation?.subagentThread != null) {
-        return res.status(404).json({ error: 'Conversation not found' });
-      }
-      if (pageSizeResult && !pageSizeResult.ok) {
-        if (!(await leafHistory.verify(req, res))) return;
-        throw pageSizeResult.error;
-      }
-    } else if (conversationId) {
-      return res.status(404).json({ error: 'Conversation not found' });
-    }
-
-    if (conversationId && messageId) {
-      const messageResult = await scopedMessageRead;
-      if (!messageResult.ok) {
-        throw messageResult.error;
-      }
-      const messages = messageResult.value;
-      response = {
-        messages: await previewToolCalls(messages?.length ? [messages[0]] : []),
-        nextCursor: null,
-      };
-    } else if (conversationId) {
-      const messageResult = await scopedMessageRead;
-      if (!messageResult.ok) {
-        throw messageResult.error;
-      }
-      response = {
-        ...messageResult.value,
-        messages: await previewToolCalls(messageResult.value.messages),
-      };
-    } else if (search) {
-      const searchResults = await db.searchMessages(
-        search,
-        {
-          filter: `user = "${user}"`,
-          limit: Math.min(pageSize, MEILI_SEARCH_LIMIT),
-        },
-        true,
-      );
-
-      const messages = searchResults.hits || [];
-
-      const result = await db.getConvosQueried(
-        req.user.id,
-        messages,
-        cursor,
-        pageSize,
-        leafHistory.ids(res),
-      );
-
-      const messageIds = [];
-      const cleanedMessages = [];
-      for (let i = 0; i < messages.length; i++) {
-        let message = messages[i];
-        if (result.convoMap[message.conversationId]) {
-          messageIds.push(message.messageId);
-          cleanedMessages.push(message);
-        }
-      }
-
-      const dbMessages = await db.getMessages(
-        {
-          user,
-          messageId: { $in: messageIds },
-          ...(leafHistory.ids(res) !== undefined && {
-            conversationId: { $in: Object.keys(result.convoMap) },
-          }),
-        },
-        CLIENT_MESSAGE_SELECT,
-      );
-
-      const dbMessageMap = {};
-      for (const dbMessage of dbMessages) {
-        dbMessageMap[dbMessage.messageId] = dbMessage;
-      }
-
-      const activeMessages = [];
-      for (const message of cleanedMessages) {
-        const convo = result.convoMap[message.conversationId];
-        const dbMessage = dbMessageMap[message.messageId];
-        if (
-          leafHistory.ids(res) !== undefined &&
-          (!dbMessage || dbMessage.conversationId !== message.conversationId)
-        ) {
-          continue;
-        }
-        /** Search may hydrate server-private fields; only a public projection leaves. */
-        const publicHit = stripPrivateMessageFields(message);
-
-        activeMessages.push({
-          ...publicHit,
-          title: convo.title,
-          conversationId: message.conversationId,
-          model: convo.model,
-          isCreatedByUser: dbMessage?.isCreatedByUser,
-          endpoint: dbMessage?.endpoint,
-          iconURL: dbMessage?.iconURL,
-        });
-      }
-
-      if (
-        leafHistory.ids(res) !== undefined &&
-        result.nextCursor !== null &&
-        typeof result.nextCursor !== 'string'
-      ) {
-        throw new Error('Invalid authorized search cursor');
-      }
-      response = {
-        messages: activeMessages,
-        nextCursor: leafHistory.ids(res) === undefined ? null : result.nextCursor,
-      };
-    } else {
-      response = { messages: [], nextCursor: null };
-    }
-
-    if (!(await leafHistory.verify(req, res))) return;
-    res.status(200).json(response);
-  } catch (error) {
-    return sendMessageListError(res, error, (label, cause) => logger.error(label, cause));
-  }
-});
+router.get(
+  '/',
+  createMessageListHandler({
+    getAppConfig,
+    getAppConfigOptionsFromUser,
+    getConvoOwnership: db.getConvoOwnership,
+    getMessages: db.getMessages,
+    getMessagesByCursor: db.getMessagesByCursor,
+    searchMessages: db.searchMessages,
+    getConvosQueried: db.getConvosQueried,
+    canReadActiveJobConversation,
+    prepareToolCallPreviews,
+    stripPrivateMessageFields,
+    leafHistory,
+    select: CLIENT_MESSAGE_SELECT,
+    searchLimit: MEILI_SEARCH_LIMIT,
+    logError: (label, cause) => logger.error(label, cause),
+  }),
+);
 
 /**
  * Creates a new branch message from a specific agent's content within a parallel response message.
