@@ -576,6 +576,7 @@ it('records room disposal failure after the room has been marked closed', async 
   );
   expect(mediaEvents).toContain('room.dispose_start');
   expect(mediaEvents).toContain('room.dispose_failed');
+  expect(mediaEvents).toContain('room.cleanup.active_speakers_listener_remove.failed');
 });
 it('registers one official transcription listener on the existing room and removes it on Off', async () => {
   const { voice, room, connect } = setup({ update: jest.fn(), fail: jest.fn() });
@@ -917,12 +918,16 @@ it('retains the failed terminal room disposal event after marking the room close
   const { voice, disconnect } = setup();
   const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
   await voice.ports.connect(grant, context, new AbortController().signal);
-  disconnect.mockRejectedValue(new Error('NETWORK_FAILED'));
+  disconnect.mockRejectedValue(new Error('VOICE_ROOM_DISCONNECT_FAILED'));
   await expect(voice.ports.disposeMedia()).rejects.toThrow('VOICE_ROOM_CLEANUP_FAILED');
   const events = info.mock.calls
     .filter(([label]) => label === '[NaturalVoice] Media event')
-    .map(([, entry]) => JSON.parse(String(entry)).event);
-  expect(events).toContain('room.dispose_failed');
+    .map(([, entry]) => JSON.parse(String(entry)) as { event: string; error_code?: string });
+  expect(events.map(({ event }) => event)).toContain('room.dispose_failed');
+  expect(events).toContainEqual(expect.objectContaining({
+    event: 'room.cleanup.room_disconnect.failed',
+    error_code: 'VOICE_ROOM_DISCONNECT_FAILED',
+  }));
 });
 it('reports only the local microphone level and clears the meter when the room closes', async () => {
   const { voice, room } = setup();
