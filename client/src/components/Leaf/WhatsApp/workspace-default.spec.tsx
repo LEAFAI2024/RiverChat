@@ -6,7 +6,7 @@ import { I18nextProvider } from 'react-i18next';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   WhatsAppAccountsResponse,
   WhatsAppAccount,
@@ -24,6 +24,7 @@ jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
   default: () => ({ setSidebarOpen: jest.fn() }),
 }));
+jest.mock('~/components/Chat/Selection/ApprovalHistory', () => () => null);
 jest.mock('../../Nav/Settings/index', () => ({ SettingsDialog: () => null }), {
   virtual: true,
 });
@@ -143,6 +144,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   sessionStorage.clear();
+  localStorage.removeItem('leaf-whatsapp-list-width:user-A');
   beginLeafSession('user-A');
   jest.spyOn(axios, 'post').mockImplementation(async (url) => {
     if ([personal, second].some((account) => url === `${accountUrl(account.id)}/sync`))
@@ -593,8 +595,20 @@ test('selected inbox spans both left rows and the compact account toolbar occupi
   expect(main).toHaveClass(
     'grid',
     'grid-rows-[auto_minmax(0,1fr)]',
-    'md:grid-cols-[18rem_minmax(0,1fr)]',
+    'md:grid-cols-[var(--whatsapp-list-width)_minmax(0,1fr)]',
   );
+  expect(main.style.getPropertyValue('--whatsapp-list-width')).toBe('352px');
+  const separator = screen.getByRole('separator', { name: 'Resize WhatsApp chat list' });
+  fireEvent.keyDown(separator, { key: 'ArrowRight' });
+  expect(main.style.getPropertyValue('--whatsapp-list-width')).toBe('376px');
+  expect(separator).toHaveAttribute('aria-valuenow', '376');
+  Object.defineProperty(separator, 'setPointerCapture', { value: jest.fn() });
+  Object.defineProperty(separator, 'releasePointerCapture', { value: jest.fn() });
+  fireEvent(separator, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  fireEvent(separator, new MouseEvent('pointermove', { bubbles: true, clientX: 410 }));
+  fireEvent(separator, new MouseEvent('pointerup', { bubbles: true }));
+  expect(main.style.getPropertyValue('--whatsapp-list-width')).toBe('410px');
+  expect(localStorage.getItem('leaf-whatsapp-list-width:user-A')).toBe('410');
   expect(main.children).toHaveLength(2);
   expect(main.firstElementChild).toBe(header);
   expect(main.lastElementChild).toBe(inbox);

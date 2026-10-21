@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { isAxiosError } from 'axios';
 import { Menu, RefreshCw, Settings2, X } from 'lucide-react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
@@ -137,14 +138,27 @@ function Inbox({
   mediaEnabled,
   requestedChatId,
   clearContactLink,
+  listWidth,
+  listMin,
+  listMax,
+  resizeList,
+  adjustListWidth,
+  saveListWidth,
 }: {
   userId: string;
   account: WhatsAppAccount;
   mediaEnabled: boolean;
   requestedChatId?: string;
   clearContactLink: () => void;
+  listWidth: number;
+  listMin: number;
+  listMax: number;
+  resizeList: (clientX: number) => void;
+  adjustListWidth: (delta: number) => void;
+  saveListWidth: () => void;
 }) {
   const localize = useLocalize();
+  const dragging = useRef(false);
   const [selectedChat, setChat] = useState<WhatsAppChat>();
   const contactChat = useContactChat(userId, account.id, requestedChatId, account.kind);
   const chat = requestedChatId ? contactChat.data : selectedChat;
@@ -175,7 +189,7 @@ function Inbox({
     <>
       <div className="contents">
         <div
-          className={`${chat || requestedChatId ? 'hidden md:flex' : 'flex'} md:border-border-light min-h-0 min-w-0 flex-col overflow-hidden md:col-start-1 md:row-span-2 md:row-start-1 md:border-r`}
+          className={`${chat || requestedChatId ? 'hidden md:flex' : 'flex'} md:border-border-light relative min-h-0 min-w-0 flex-col overflow-hidden md:col-start-1 md:row-span-2 md:row-start-1 md:border-r`}
         >
           <h1 className="hidden shrink-0 px-3 py-2 text-sm font-semibold md:block">
             {localize('com_ui_whatsapp_title')}
@@ -194,6 +208,41 @@ function Inbox({
               setChat(undefined);
             }}
             live={live}
+          />
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={localize('com_ui_whatsapp_resize_chats')}
+            aria-valuenow={listWidth}
+            aria-valuemin={listMin}
+            aria-valuemax={listMax}
+            tabIndex={0}
+            className="hover:bg-border-medium active:bg-border-heavy absolute top-0 right-0 hidden h-full w-1.5 cursor-col-resize touch-none md:block"
+            onPointerDown={(event) => {
+              if (event.button > 0) return;
+              dragging.current = true;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              event.preventDefault();
+            }}
+            onPointerMove={(event) => {
+              if (dragging.current) resizeList(event.clientX);
+            }}
+            onPointerUp={(event) => {
+              if (!dragging.current) return;
+              dragging.current = false;
+              event.currentTarget.releasePointerCapture(event.pointerId);
+              saveListWidth();
+            }}
+            onPointerCancel={() => {
+              dragging.current = false;
+              saveListWidth();
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+              event.preventDefault();
+              adjustListWidth(event.key === 'ArrowLeft' ? -24 : 24);
+              saveListWidth();
+            }}
           />
         </div>
         <div
@@ -254,6 +303,43 @@ function AccountWorkspace({ userId }: { userId: string }) {
   const [accountId, setAccountId] = useState('');
   const [userSelectedAccount, setUserSelectedAccount] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const main = useRef<HTMLElement>(null);
+  const listWidthKey = `leaf-whatsapp-list-width:${userId}`;
+  const [listWidth, setListWidth] = useState(() => {
+    try {
+      const stored = Number(window.localStorage.getItem(listWidthKey));
+      return Number.isFinite(stored) && stored >= 288 ? stored : 352;
+    } catch {
+      return 352;
+    }
+  });
+  const latestListWidth = useRef(listWidth);
+  const [mainWidth, setMainWidth] = useState(0);
+  useEffect(() => {
+    if (!main.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => setMainWidth(entry.contentRect.width));
+    observer.observe(main.current);
+    return () => observer.disconnect();
+  }, []);
+  const listMin = 288;
+  const listMax = mainWidth ? Math.max(listMin, Math.min(640, mainWidth - 320)) : 640;
+  const visibleListWidth = Math.max(listMin, Math.min(listWidth, listMax));
+  latestListWidth.current = visibleListWidth;
+  const resizeList = (clientXOrDelta: number, relative = false) => {
+    if (!Number.isFinite(clientXOrDelta)) return;
+    const left = main.current?.getBoundingClientRect().left ?? 0;
+    const next = relative ? latestListWidth.current + clientXOrDelta : clientXOrDelta - left;
+    const width = Math.max(listMin, Math.min(next, listMax));
+    latestListWidth.current = width;
+    setListWidth(width);
+  };
+  const saveListWidth = () => {
+    try {
+      window.localStorage.setItem(listWidthKey, String(latestListWidth.current));
+    } catch {
+      // Resizing still works when browser storage is unavailable.
+    }
+  };
   const { setSidebarOpen } = useSidebarToggle();
   useEffect(() => {
     if (!accounts.active || !accounts.data || accounts.isError) return;
@@ -335,22 +421,20 @@ function AccountWorkspace({ userId }: { userId: string }) {
     accounts.data?.accounts.filter(
       (account) => account.kind === 'company' && account.assignedToCurrentUser,
     ).length ?? 0;
-  const selectorLabel =
-    companyAccountCount === 0
-      ? 'com_ui_whatsapp_account'
-      : personalAccountCount === 0 && assignedCompanyAccountCount > 0
-        ? 'com_ui_whatsapp_assigned_company_number'
-        : personalAccountCount > 0
-          ? 'com_ui_whatsapp_account_selector'
-          : 'com_ui_whatsapp_company_number';
-  const selectorPlaceholder =
-    companyAccountCount === 0
-      ? 'com_ui_whatsapp_select_account'
-      : personalAccountCount === 0
-        ? assignedCompanyAccountCount > 0
-          ? 'com_ui_whatsapp_select_company_number'
-          : 'com_ui_whatsapp_select_admin_company_number'
-        : 'com_ui_whatsapp_select_any_account';
+  let selectorLabel: Parameters<typeof localize>[0] = 'com_ui_whatsapp_account';
+  let selectorPlaceholder: Parameters<typeof localize>[0] = 'com_ui_whatsapp_select_account';
+  if (companyAccountCount > 0) {
+    if (personalAccountCount > 0) {
+      selectorLabel = 'com_ui_whatsapp_account_selector';
+      selectorPlaceholder = 'com_ui_whatsapp_select_any_account';
+    } else if (assignedCompanyAccountCount > 0) {
+      selectorLabel = 'com_ui_whatsapp_assigned_company_number';
+      selectorPlaceholder = 'com_ui_whatsapp_select_company_number';
+    } else {
+      selectorLabel = 'com_ui_whatsapp_company_number';
+      selectorPlaceholder = 'com_ui_whatsapp_select_admin_company_number';
+    }
+  }
   const firstAccount = accounts.data?.accounts[0];
   const showAccountSelector =
     (accounts.data?.accounts.length ?? 0) > 1 ||
@@ -359,7 +443,13 @@ function AccountWorkspace({ userId }: { userId: string }) {
   const displaySettings = selected?.kind === 'personal' && showSettings;
   return (
     <main
-      className={`bg-surface-primary text-text-primary h-full min-w-0 flex-1 overflow-hidden ${selected && !displaySettings ? 'grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[18rem_minmax(0,1fr)]' : 'flex flex-col'}`}
+      ref={main}
+      style={
+        selected && !displaySettings
+          ? ({ '--whatsapp-list-width': `${visibleListWidth}px` } as CSSProperties)
+          : undefined
+      }
+      className={`bg-surface-primary text-text-primary h-full min-w-0 flex-1 overflow-hidden ${selected && !displaySettings ? 'grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] md:grid-cols-[var(--whatsapp-list-width)_minmax(0,1fr)]' : 'flex flex-col'}`}
     >
       <header
         className={`border-border-light relative flex min-w-0 shrink-0 items-center gap-2 border-b px-3 py-1 ${selected && !displaySettings ? 'md:col-start-2' : ''}`}
@@ -408,23 +498,26 @@ function AccountWorkspace({ userId }: { userId: string }) {
                     <SelectValue placeholder={localize(selectorPlaceholder)} />
                   </SelectTrigger>
                   <SelectContent>
-                    {accounts.data.accounts.map((account) => (
-                      <SelectItem key={account.id} value={account.id}>
-                        {account.kind === 'company'
-                          ? account.assignedToCurrentUser
-                            ? localize('com_ui_whatsapp_company_assigned_option', {
-                                phoneNumber: account.phoneNumber,
-                                label: account.label,
-                              })
-                            : localize('com_ui_whatsapp_company_admin_option', {
-                                phoneNumber: account.phoneNumber,
-                                label: account.label,
-                              })
-                          : localize('com_ui_whatsapp_personal_archive_option', {
-                              label: account.label,
-                            })}
-                      </SelectItem>
-                    ))}
+                    {accounts.data.accounts.map((account) => {
+                      let label: string;
+                      if (account.kind === 'company') {
+                        label = localize(
+                          account.assignedToCurrentUser
+                            ? 'com_ui_whatsapp_company_assigned_option'
+                            : 'com_ui_whatsapp_company_admin_option',
+                          { phoneNumber: account.phoneNumber, label: account.label },
+                        );
+                      } else {
+                        label = localize('com_ui_whatsapp_personal_archive_option', {
+                          label: account.label,
+                        });
+                      }
+                      return (
+                        <SelectItem key={account.id} value={account.id}>
+                          {label}
+                        </SelectItem>
+                      );
+                    })}
                   </SelectContent>
                 </Select>
               </>
@@ -495,6 +588,12 @@ function AccountWorkspace({ userId }: { userId: string }) {
           clearContactLink={() => {
             if (location.search) navigate('/whatsapp', { replace: true });
           }}
+          listWidth={visibleListWidth}
+          listMin={listMin}
+          listMax={listMax}
+          resizeList={(value) => resizeList(value, false)}
+          adjustListWidth={(delta) => resizeList(delta, true)}
+          saveListWidth={saveListWidth}
         />
       )}
     </main>

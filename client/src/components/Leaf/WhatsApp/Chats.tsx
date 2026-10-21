@@ -223,7 +223,7 @@ export default function Chats({
           )}
         </div>
         <div
-          className="flex items-center gap-1 px-3 pb-1"
+          className="flex flex-wrap items-center gap-1 px-3 pb-1"
           role="group"
           aria-label={localize('com_ui_whatsapp_chat_filter')}
         >
