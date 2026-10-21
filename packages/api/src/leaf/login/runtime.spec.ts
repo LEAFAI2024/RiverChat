@@ -3,9 +3,9 @@ import express from 'express';
 import cookieParser from 'cookie-parser';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { PermissionTypes } from 'librechat-data-provider';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer, connect } from 'node:net';
+import { PermissionTypes, roleDefaults, SystemRoles } from 'librechat-data-provider';
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Request, Response } from 'express';
@@ -29,6 +29,7 @@ import { workOrderAssigneeReadPermission } from '../workorders/permissions';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
+import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WhatsAppSummaryStore } from '../whatsapp/summary';
@@ -187,6 +188,10 @@ interface WorkRuntimeFixture {
   sessionContext: jest.SpyInstance;
   createScope: jest.SpyInstance;
   syncGroup: jest.SpyInstance;
+  companySyncGroup: jest.SpyInstance;
+  companySyncDueGroups: jest.SpyInstance;
+  authorizeCompanyGroup: jest.SpyInstance;
+  roleLookup: jest.Mock;
   executeSql: jest.SpyInstance;
   databaseQueries: string[];
   workOperationOrder: string[];
@@ -211,6 +216,12 @@ async function createWorkRuntimeFixture(
     lastCompletedAt?: string | null;
     dailySyncError?: Error;
     dailySyncFailures?: string[];
+    wikiReadAllowed?: boolean;
+    wikiSyncEnabled?: boolean;
+    companyFormSyncError?: Error;
+    companyRefreshResult?: 'completed' | 'partial' | 'failed' | 'skipped';
+    companyRefreshError?: Error;
+    workSourceEnabled?: boolean;
   } = {},
 ): Promise<WorkRuntimeFixture> {
   const restore: Array<() => void> = [];
@@ -264,6 +275,59 @@ async function createWorkRuntimeFixture(
       if (options.queryRefreshError) throw options.queryRefreshError;
       return options.systemSyncResult ?? 'completed';
     }),
+  );
+  track(jest.spyOn(LeafCompanyFormSync.prototype, 'bootstrap').mockResolvedValue(undefined));
+  const companySyncDueGroups = track(
+    jest
+      .spyOn(LeafCompanyFormSync.prototype, 'syncDueGroups')
+      .mockImplementation(() =>
+        options.companyFormSyncError
+          ? Promise.reject(options.companyFormSyncError)
+          : Promise.resolve(),
+      ),
+  );
+  const companySyncGroup = track(
+    jest.spyOn(LeafCompanyFormSync.prototype, 'syncGroup').mockImplementation(async () => {
+      if (options.companyRefreshError) throw options.companyRefreshError;
+      return options.companyRefreshResult ?? 'completed';
+    }),
+  );
+  const companyFormDefinitions = [
+    {
+      groupId: '901',
+      threadId: 'hours-thread',
+      formId: 'hours-form',
+      title: 'Business Operating Hours Form',
+      kind: 'business_operating_hours' as const,
+      submissionCount: 0,
+      schemaJson: '{"fields":[]}',
+      sourceReadAt: '2026-10-20T10:00:00.000Z',
+    },
+  ];
+  track(
+    jest
+      .spyOn(LeafCompanyFormSync.prototype, 'withAuthorizedGroupRead')
+      .mockImplementation(async (_owner, _groupId, read) => read({} as never)),
+  );
+  track(
+    jest.spyOn(LeafCompanyFormSync.prototype, 'exportForSql').mockResolvedValue({
+      forms: companyFormDefinitions,
+      rows: [],
+      sourceCompleteness: 'complete',
+    }),
+  );
+  track(
+    jest.spyOn(LeafCompanyFormSync.prototype, 'syncStatus').mockResolvedValue({
+      lastAttemptStatus: 'completed',
+      lastAttemptAt: '2026-10-20T10:00:00.000Z',
+      lastCompletedAt: '2026-10-20T10:00:05.000Z',
+      sourceCompleteness: 'complete',
+      formCount: 1,
+      submissionCount: 0,
+    }),
+  );
+  const authorizeCompanyGroup = track(
+    jest.spyOn(LeafCompanyFormSync.prototype, 'authorizeGroup').mockResolvedValue(undefined),
   );
   track(
     jest.spyOn(LeafLoginBridge.prototype, 'daily').mockImplementation(async () => {
@@ -372,10 +436,35 @@ async function createWorkRuntimeFixture(
     LEAF_LOGIN_API_BASE: 'http://127.0.0.1:1/api/',
     LEAF_LOGIN_APP_SECRET: 'unit-test-secret',
     LEAF_WORK_ASSISTANT_TOOLS: 'true',
-    LEAF_WORK_MCP_URL: 'https://example.invalid/pms/mcp/ai-tools',
+    ...(options.workSourceEnabled === false
+      ? {}
+      : { LEAF_WORK_MCP_URL: 'https://example.invalid/pms/mcp/ai-tools' }),
+    ...(options.wikiSyncEnabled ? { AI_SOP_MCP_TOKEN: 'unit-test-wiki-token' } : {}),
     ...(options.companyLinesEnabled ? { LEAF_WHATSAPP_COMPANY_LINES_ENABLED: 'true' } : {}),
   };
   const reportFailure = options.reportFailure ?? jest.fn();
+  const userRole = structuredClone(roleDefaults[SystemRoles.USER]);
+  if (options.whatsAppReadAllowed === false) {
+    userRole.permissions[PermissionTypes.LEAF_WHATSAPP] = {
+      USE: false,
+      READ: false,
+      CREATE: false,
+      UPDATE: false,
+      DELETE: false,
+    };
+  }
+  if (options.wikiReadAllowed === true) {
+    userRole.permissions[PermissionTypes.LEAF_WIKI] = {
+      USE: true,
+      READ: true,
+      CREATE: false,
+      UPDATE: false,
+      DELETE: false,
+    };
+  }
+  const roleLookup = jest.fn(async (roleName: string) =>
+    roleName === SystemRoles.USER ? userRole : null,
+  );
   const runtime = createLeafRuntime({
     env,
     isLeafUser: (request) =>
@@ -397,26 +486,7 @@ async function createWorkRuntimeFixture(
     updateNativeUser: async () => undefined,
     invalidateNativeUser: async () => undefined,
     issueNativeSession: async () => undefined,
-    getRoleByName: async () =>
-      ({
-        name: 'USER',
-        permissions: {
-          [PermissionTypes.LEAF_WHATSAPP]: {
-            USE: options.whatsAppReadAllowed === true,
-            READ: options.whatsAppReadAllowed === true,
-            CREATE: false,
-            UPDATE: false,
-            DELETE: false,
-          },
-          [PermissionTypes.LEAF_WORK_ORDERS]: {
-            USE: true,
-            READ: true,
-            CREATE: false,
-            UPDATE: false,
-            DELETE: false,
-          },
-        },
-      }) as never,
+    getRoleByName: roleLookup as never,
     reportFailure,
   });
 
@@ -459,6 +529,10 @@ async function createWorkRuntimeFixture(
     sessionContext,
     createScope,
     syncGroup,
+    companySyncGroup,
+    companySyncDueGroups,
+    authorizeCompanyGroup,
+    roleLookup,
     executeSql,
     databaseQueries,
     workOperationOrder,
@@ -1046,6 +1120,145 @@ describe('authenticated runtime work SQL identity and assignment permission', ()
             request.permission.featureCode === workOrderAssigneeReadPermission.featureCode,
         ),
       ).toHaveLength(2);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+});
+
+describe('authenticated Wiki company-data SQL access', () => {
+  const input: Parameters<LeafWorkToolPort>[0] = {
+    sql: 'SELECT COUNT(*) AS total FROM company_profiles',
+    sources: ['company_data'],
+    groupId: '901',
+  };
+
+  const invoke = async (
+    fixture: WorkRuntimeFixture,
+    args: Parameters<LeafWorkToolPort>[0] = input,
+  ): Promise<unknown> => {
+    const port = fixture.response.locals.leafWorkToolPort as LeafWorkToolPort | undefined;
+    if (!port) throw new Error('RUNTIME_COMPANY_DATA_SQL_PORT_NOT_INSTALLED');
+    return port(args);
+  };
+
+  it('reads the local company snapshot with explicit role Wiki read and no PMS connection', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      wikiReadAllowed: true,
+      workSourceEnabled: false,
+    });
+    try {
+      const result = (await invoke(fixture)) as {
+        sourceCompleteness: string;
+        sync: { freshnessStatus: string; sourceSync: Record<string, unknown> };
+      };
+      expect(fixture.companySyncGroup).not.toHaveBeenCalled();
+      expect(fixture.roleLookup).toHaveBeenCalledWith(SystemRoles.USER);
+      expect(fixture.authorizeCompanyGroup).toHaveBeenCalledWith(
+        expect.objectContaining({ leafUserId: '00061' }),
+        '901',
+      );
+      expect(fixture.executeSql).toHaveBeenCalledWith(
+        input.sql,
+        input.sources,
+        [],
+        '00061',
+        false,
+        expect.arrayContaining([expect.objectContaining({ formId: 'hours-form' })]),
+        [],
+        '901',
+      );
+      expect(result).toMatchObject({
+        sourceCompleteness: 'complete',
+        sync: {
+          refreshStatus: 'not_requested',
+          freshnessStatus: 'local_snapshot',
+          sourceSync: {
+            companyData: {
+              sourceCompleteness: 'complete',
+              syncStatusAvailable: true,
+            },
+          },
+        },
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('refreshes Wiki data only when requested and reports the per-source result', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      wikiReadAllowed: true,
+      workSourceEnabled: false,
+    });
+    try {
+      const result = (await invoke(fixture, { ...input, refresh: true })) as {
+        sync: {
+          refreshStatus: string;
+          freshnessStatus: string;
+          sourceSync: Record<string, unknown>;
+        };
+      };
+      expect(fixture.companySyncGroup).toHaveBeenCalledWith('901');
+      expect(result.sync).toMatchObject({
+        refreshStatus: 'completed',
+        freshnessStatus: 'current',
+        sourceSync: { companyData: { refreshStatus: 'completed' } },
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('keeps the local company snapshot queryable when an explicit Wiki refresh fails', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      wikiReadAllowed: true,
+      workSourceEnabled: false,
+      companyRefreshResult: 'failed',
+    });
+    try {
+      const result = (await invoke(fixture, { ...input, refresh: true })) as {
+        sync: {
+          refreshStatus: string;
+          freshnessStatus: string;
+          sourceSync: Record<string, unknown>;
+        };
+      };
+      expect(fixture.executeSql).toHaveBeenCalledTimes(1);
+      expect(result.sync).toMatchObject({
+        refreshStatus: 'failed',
+        freshnessStatus: 'unverified',
+        sourceSync: { companyData: { refreshStatus: 'failed' } },
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('denies company data without LEAF_WIKI read permission before querying SQL', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      workSourceEnabled: false,
+    });
+    try {
+      await expect(invoke(fixture)).rejects.toMatchObject({ code: 'LEAF_FEATURE_DENIED' });
+      expect(fixture.roleLookup).toHaveBeenCalledWith(SystemRoles.USER);
+      expect(fixture.executeSql).not.toHaveBeenCalled();
+      expect(fixture.authorizeCompanyGroup).not.toHaveBeenCalled();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  it('runs the periodic Wiki mirror sync only when its credential is configured', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false, {
+      wikiReadAllowed: true,
+      wikiSyncEnabled: true,
+      workSourceEnabled: false,
+    });
+    try {
+      await invoke(fixture);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(fixture.companySyncDueGroups).toHaveBeenCalled();
     } finally {
       await fixture.dispose();
     }

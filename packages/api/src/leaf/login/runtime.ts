@@ -2,73 +2,25 @@ import { Pool } from 'pg';
 import { Router } from 'express';
 import { PermissionTypes } from 'librechat-data-provider';
 import type { Request, RequestHandler, Response } from 'express';
-import type { AuthContext, VerifiedIdentity } from '../foundation/types';
-import type { LeafHttpOptions } from './http';
-import type { LeafHistory } from './history';
-import { FoundationError } from '../foundation/types';
-import { LeafFoundation } from '../foundation/service';
-import { AccessRightClient } from '../foundation/client';
-import { registerShutdownTask } from '../../app/shutdown';
-import { LeafLoginClient } from './client';
-import { LeafLoginBridge } from './bridge';
-import { createLeafNativeUserProvisioner } from './provision';
-import type { NativeLeafUser } from './provision';
-import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
-import { LeafDraftStore } from './drafts';
-import { LeafConversationStore } from './conversations';
-import { allowLeafGeneration } from './guards';
-import { createLeafHistory } from './history';
-import { LeafComposerStore } from './composer';
-import type { ComposerFileLookup } from './composer';
-import { LeafWorkClient } from '../work/client';
-import { LeafWorkService } from '../work/service';
-import type { LeafWorkAssistantSummary } from '../work/service';
-import { LeafWorkStore } from '../work/store';
-import { LeafSystemWorkSync } from '../work/system-sync';
-import { WorkOrderService } from '../workorders/service';
-import {
-  workOrderAssigneeReadPermission,
-  workOrderReadPermission,
-} from '../workorders/permissions';
-import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
-import type { LeafWorkToolPort } from '../work/assistant-tools';
-import { executeAuthorizedWorkSql } from '../work/sql';
-import { selectableWorkSqlReferences } from '../work/sql-references';
-import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
-import type { CommunityToolPort } from '../work/community-tools';
-import {
-  authorizeWikiRemoteTool,
-  createLeafRemoteTools,
-  LeafRemoteClient,
-  remoteDefinitions,
-} from '../mcp/tools';
-import type { RemotePort } from '../mcp/tools';
-import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import type {
   WhatsAppCompanyLineReadPort,
   WhatsAppReadInput,
   WhatsAppReadOperation,
   WhatsAppReadPort,
 } from '../whatsapp/assistant-tools';
-import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
-import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
-import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
-import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
-import {
-  listLegacyWhatsAppMigrationLedgerSnapshots,
-  persistLegacyWhatsAppMigrationLedgerSnapshot,
-} from '../whatsapp-company-lines/migration-store';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
-import { createContactsRouter } from '../contacts/http';
-import { VoiceSettingsStore } from '../../voice/settings';
-import { VoiceCredentialsStore } from '../../voice/credentials';
-import { VoiceAdmissionsStore } from '../../voice/admissions';
-import { createVoiceRouter } from '../../voice/http';
-import { createVoiceAdminRouter } from '../../voice/admin';
-import type { VoiceConversationIdentity } from '../../voice/http';
-import { createCommunityContactsRuntime } from '../contacts/runtime';
+import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { LeafFeatureDependencies } from '../features/permissions';
+import type { VoiceConversationIdentity } from '../../voice/http';
+import type { CommunityToolPort } from '../work/community-tools';
+import type { LeafWorkAssistantSummary } from '../work/service';
+import type { LeafWorkToolPort } from '../work/assistant-tools';
+import type { ComposerFileLookup } from './composer';
+import type { NativeLeafUser } from './provision';
+import type { RemotePort } from '../mcp/tools';
+import type { LeafHttpOptions } from './http';
+import type { LeafHistory } from './history';
 import {
   LeafFeatureError,
   sendLeafFeatureError,
@@ -78,6 +30,56 @@ import {
   authorizeLeafRemoteTool,
   createLeafRequestAuth,
 } from '../features/permissions';
+import {
+  listLegacyWhatsAppMigrationLedgerSnapshots,
+  persistLegacyWhatsAppMigrationLedgerSnapshot,
+} from '../whatsapp-company-lines/migration-store';
+import {
+  authorizeWikiRemoteTool,
+  createLeafRemoteTools,
+  LeafRemoteClient,
+  remoteDefinitions,
+} from '../mcp/tools';
+import {
+  workOrderAssigneeReadPermission,
+  workOrderReadPermission,
+} from '../workorders/permissions';
+import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
+import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
+import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
+import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
+import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
+import { selectableWorkSqlReferences } from '../work/sql-references';
+import { createCommunityContactsRuntime } from '../contacts/runtime';
+import { LeafCompanyFormSync } from '../company-data/system-sync';
+import { VoiceCredentialsStore } from '../../voice/credentials';
+import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
+import { LeafCompanyFormClient } from '../company-data/client';
+import { createLeafNativeUserProvisioner } from './provision';
+import { VoiceAdmissionsStore } from '../../voice/admissions';
+import { createWhatsAppRuntime } from '../whatsapp/runtime';
+import { createVoiceAdminRouter } from '../../voice/admin';
+import { registerShutdownTask } from '../../app/shutdown';
+import { VoiceSettingsStore } from '../../voice/settings';
+import { AccessRightClient } from '../foundation/client';
+import { LeafSystemWorkSync } from '../work/system-sync';
+import { WorkOrderService } from '../workorders/service';
+import { LeafConversationStore } from './conversations';
+import { createContactsRouter } from '../contacts/http';
+import { LeafFoundation } from '../foundation/service';
+import { executeAuthorizedWorkSql } from '../work/sql';
+import { FoundationError } from '../foundation/types';
+import { createVoiceRouter } from '../../voice/http';
+import { LeafWorkService } from '../work/service';
+import { LeafWorkClient } from '../work/client';
+import { allowLeafGeneration } from './guards';
+import { LeafComposerStore } from './composer';
+import { createLeafHistory } from './history';
+import { LeafWorkStore } from '../work/store';
+import { LeafLoginClient } from './client';
+import { LeafLoginBridge } from './bridge';
+import { LeafDraftStore } from './drafts';
 
 export type { NativeLeafUser } from './provision';
 
@@ -346,6 +348,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         new LeafWorkOrderMcpReader(options.env.LEAF_WORK_MCP_URL),
       )
     : null;
+  const companyForms = new LeafCompanyFormSync(
+    pool,
+    required('LEAF_TENANT_ID'),
+    new LeafCompanyFormClient(
+      options.env.LEAF_SOP_MCP_URL || 'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => options.env.AI_SOP_MCP_TOKEN,
+    ),
+  );
   const work = new LeafWorkService(
     workStore,
     options.env.LEAF_WORK_MCP_URL ? new LeafWorkClient(options.env.LEAF_WORK_MCP_URL) : null,
@@ -393,6 +403,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         await conversations.bootstrap();
         await composer.bootstrap();
         await workStore.bootstrap();
+        await companyForms.bootstrap();
         if (companyLineAdminEnabled) await bootstrapWhatsAppCompanyLineSchema(pool);
       });
       initializationState = 'ready';
@@ -511,6 +522,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   let systemWorkBootstrapped = false;
   let workSyncStopping = false;
   let workSyncPromise: Promise<void> | null = null;
+  let companyFormSyncRunning = false;
+  let companyFormSyncStopping = false;
+  let companyFormSyncPromise: Promise<void> | null = null;
   const syncSystemWork = () => {
     if (!systemWork || workSyncStopping || workSyncRunning || initializationState !== 'ready')
       return;
@@ -541,6 +555,36 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     },
     { phase: 'pre-drain', priority: 9 },
   );
+  const syncCompanyForms = () => {
+    if (
+      !options.env.AI_SOP_MCP_TOKEN?.trim() ||
+      companyFormSyncStopping ||
+      companyFormSyncRunning ||
+      initializationState !== 'ready'
+    )
+      return;
+    companyFormSyncRunning = true;
+    companyFormSyncPromise = companyForms
+      .syncDueGroups()
+      .catch(() => reportFailureSafely(options.reportFailure, 'LEAF_COMPANY_FORM_SYNC_FAILED'))
+      .finally(() => {
+        companyFormSyncRunning = false;
+        companyFormSyncPromise = null;
+      });
+  };
+  void ready.then(syncCompanyForms).catch(() => undefined);
+  const companyFormSyncTimer = setInterval(syncCompanyForms, 60_000);
+  companyFormSyncTimer.unref();
+  registerShutdownTask(
+    'leaf company form sync',
+    async () => {
+      companyFormSyncStopping = true;
+      clearInterval(companyFormSyncTimer);
+      companyForms.stop();
+      await companyFormSyncPromise;
+    },
+    { phase: 'pre-drain', priority: 8 },
+  );
   const timer = setInterval(() => {
     if (dailyRunning || initializationState !== 'ready') return;
     dailyRunning = true;
@@ -558,6 +602,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   registerShutdownTask('leaf access foundation', async () => {
     clearInterval(timer);
     clearInterval(workSyncTimer);
+    clearInterval(companyFormSyncTimer);
     await pool.end();
     await leasePool.end();
   });
@@ -707,7 +752,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const invoke: LeafWorkToolPort = async (input) => {
         for (const source of new Set(input.sources)) {
           await authorizeFeature(
-            source === 'tasks' ? PermissionTypes.LEAF_TASKS : PermissionTypes.LEAF_WORK_ORDERS,
+            source === 'tasks'
+              ? PermissionTypes.LEAF_TASKS
+              : source === 'work_orders'
+                ? PermissionTypes.LEAF_WORK_ORDERS
+                : PermissionTypes.LEAF_WIKI,
             'READ',
           );
         }
@@ -717,7 +766,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           throw new FoundationError('GROUP_NOT_AUTHORIZED');
         const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
         if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
-        if (!systemWork) throw new FoundationError('WORK_SYSTEM_STORE_UNAVAILABLE');
+        const workSources = input.sources.filter(
+          (source): source is 'tasks' | 'work_orders' => source !== 'company_data',
+        );
+        if (workSources.length > 0 && !systemWork)
+          throw new FoundationError('WORK_SYSTEM_STORE_UNAVAILABLE');
         const owner = await bridge.context(options.getNativeUserId(req), sessionId);
         let assigneeReadAllowed = false;
         if (input.sources.includes('work_orders')) {
@@ -740,49 +793,130 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         }
         let refreshStatus: 'not_requested' | 'completed' | 'partial' | 'failed' | 'skipped' =
           'not_requested';
+        const sourceRefreshStatuses: Record<
+          string,
+          'not_requested' | 'completed' | 'partial' | 'failed' | 'skipped'
+        > = {};
         if (input.refresh) {
-          try {
-            refreshStatus = await systemWork.syncGroup(input.groupId);
-          } catch {
-            refreshStatus = 'failed';
-            reportFailureSafely(options.reportFailure, 'LEAF_WORK_QUERY_REFRESH_FAILED');
+          if (workSources.length > 0 && systemWork) {
+            try {
+              const status = await systemWork.syncGroup(input.groupId);
+              sourceRefreshStatuses.work = status;
+            } catch {
+              sourceRefreshStatuses.work = 'failed';
+              reportFailureSafely(options.reportFailure, 'LEAF_WORK_QUERY_REFRESH_FAILED');
+            }
           }
+          if (input.sources.includes('company_data')) {
+            try {
+              sourceRefreshStatuses.company_data = await companyForms.syncGroup(input.groupId);
+            } catch {
+              sourceRefreshStatuses.company_data = 'failed';
+              reportFailureSafely(options.reportFailure, 'LEAF_COMPANY_FORM_QUERY_REFRESH_FAILED');
+            }
+          }
+          const statuses = Object.values(sourceRefreshStatuses);
+          refreshStatus = statuses.includes('failed')
+            ? 'failed'
+            : statuses.includes('partial')
+              ? 'partial'
+              : statuses.includes('skipped')
+                ? 'skipped'
+                : 'completed';
         }
-        const snapshot = await workStore.withAuthorizedGroupRead(
-          owner,
-          input.groupId,
-          async (db) => {
-            const [workSnapshot, syncStatusResult] = await Promise.all([
-              systemWork.exportForSql(input.groupId, input.sources, db, assigneeReadAllowed),
-              systemWork.syncStatus(input.groupId, db).then(
-                (status) => ({ status, available: true as const }),
-                () => {
-                  reportFailureSafely(options.reportFailure, 'LEAF_WORK_SYNC_STATUS_UNAVAILABLE');
-                  return { status: null, available: false as const };
-                },
-              ),
-            ]);
-            return {
-              ...workSnapshot,
-              syncStatus: syncStatusResult.status,
-              syncStatusAvailable: syncStatusResult.available,
-            };
-          },
+        const [workSnapshot, companySnapshot] = await Promise.all([
+          workSources.length > 0 && systemWork
+            ? workStore.withAuthorizedGroupRead(owner, input.groupId, async (db) => {
+                const [data, syncStatusResult] = await Promise.all([
+                  systemWork.exportForSql(input.groupId, workSources, db, assigneeReadAllowed),
+                  systemWork.syncStatus(input.groupId, db).then(
+                    (status) => ({ status, available: true as const }),
+                    () => {
+                      reportFailureSafely(
+                        options.reportFailure,
+                        'LEAF_WORK_SYNC_STATUS_UNAVAILABLE',
+                      );
+                      return { status: null, available: false as const };
+                    },
+                  ),
+                ]);
+                return {
+                  ...data,
+                  syncStatus: syncStatusResult.status,
+                  syncStatusAvailable: syncStatusResult.available,
+                };
+              })
+            : Promise.resolve({
+                rows: [],
+                sourceCompleteness: 'not_established' as const,
+                syncStatus: null,
+                syncStatusAvailable: false,
+              }),
+          input.sources.includes('company_data')
+            ? companyForms.withAuthorizedGroupRead(owner, input.groupId, async (db) => {
+                const [data, syncStatusResult] = await Promise.all([
+                  companyForms.exportForSql(input.groupId, db),
+                  companyForms.syncStatus(input.groupId, db).then(
+                    (status) => ({ status, available: true as const }),
+                    () => {
+                      reportFailureSafely(
+                        options.reportFailure,
+                        'LEAF_COMPANY_FORM_SYNC_STATUS_UNAVAILABLE',
+                      );
+                      return { status: null, available: false as const };
+                    },
+                  ),
+                ]);
+                return {
+                  ...data,
+                  syncStatus: syncStatusResult.status,
+                  syncStatusAvailable: syncStatusResult.available,
+                };
+              })
+            : Promise.resolve(null),
+        ]);
+        const workCompleteness = workSources.length > 0 ? workSnapshot.sourceCompleteness : null;
+        const companyCompleteness = companySnapshot?.sourceCompleteness ?? null;
+        const completeness = [workCompleteness, companyCompleteness].filter(
+          (value): value is 'complete' | 'not_established' => value !== null,
         );
-        const result = await executeAuthorizedWorkSql(
-          input.sql,
-          input.sources,
-          snapshot.rows,
-          owner.leafUserId,
-          assigneeReadAllowed,
-        );
+        const sourceCompleteness =
+          completeness.length > 0 && completeness.every((value) => value === 'complete')
+            ? 'complete'
+            : 'not_established';
+        const workRows = workSnapshot.rows;
+        const companyRows = companySnapshot?.rows ?? [];
+        const result = input.sources.includes('company_data')
+          ? await executeAuthorizedWorkSql(
+              input.sql,
+              input.sources,
+              workRows,
+              owner.leafUserId,
+              assigneeReadAllowed,
+              companySnapshot?.forms ?? [],
+              companyRows,
+              input.groupId,
+            )
+          : await executeAuthorizedWorkSql(
+              input.sql,
+              input.sources,
+              workRows,
+              owner.leafUserId,
+              assigneeReadAllowed,
+            );
         const currentOwner = await bridge.context(options.getNativeUserId(req), sessionId);
         if (currentOwner.leafUserId !== owner.leafUserId)
           throw new FoundationError('SESSION_INVALID');
-        await workStore.authorize(owner, input.groupId);
+        if (workSources.length > 0) await workStore.authorize(owner, input.groupId);
+        if (input.sources.includes('company_data'))
+          await companyForms.authorizeGroup(owner, input.groupId);
         for (const source of new Set(input.sources))
           await authorizeFeature(
-            source === 'tasks' ? PermissionTypes.LEAF_TASKS : PermissionTypes.LEAF_WORK_ORDERS,
+            source === 'tasks'
+              ? PermissionTypes.LEAF_TASKS
+              : source === 'work_orders'
+                ? PermissionTypes.LEAF_WORK_ORDERS
+                : PermissionTypes.LEAF_WIKI,
             'READ',
           );
         if (assigneeReadAllowed)
@@ -798,35 +932,66 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             permission: workOrderReadPermission,
           });
         let freshnessStatus: 'unverified' | 'local_snapshot' | 'current' = 'unverified';
-        if (snapshot.syncStatusAvailable && refreshStatus === 'not_requested')
+        const syncStatusAvailable =
+          (workSources.length === 0 || workSnapshot.syncStatusAvailable) &&
+          (!input.sources.includes('company_data') ||
+            companySnapshot?.syncStatusAvailable === true);
+        if (syncStatusAvailable && refreshStatus === 'not_requested')
           freshnessStatus = 'local_snapshot';
         else if (
-          snapshot.syncStatusAvailable &&
+          syncStatusAvailable &&
           refreshStatus === 'completed' &&
-          snapshot.sourceCompleteness === 'complete'
+          sourceCompleteness === 'complete'
         )
           freshnessStatus = 'current';
         return {
           scope: 'authorized_group_system_captures',
           groupId: input.groupId,
           sources: input.sources,
-          sourceCompleteness: snapshot.sourceCompleteness,
-          snapshotRows: snapshot.rows.length,
+          sourceCompleteness,
+          snapshotRows: workRows.length + companyRows.length,
           sync: {
             refreshRequested: input.refresh === true,
             refreshStatus,
             freshnessStatus,
-            lastAttemptStatus: snapshot.syncStatus?.lastAttemptStatus ?? null,
-            lastAttemptAt: snapshot.syncStatus?.lastAttemptAt ?? null,
-            lastCompletedAt: snapshot.syncStatus?.lastCompletedAt ?? null,
-            syncStatusAvailable: snapshot.syncStatusAvailable,
+            lastAttemptStatus:
+              workSnapshot.syncStatus?.lastAttemptStatus ??
+              companySnapshot?.syncStatus?.lastAttemptStatus ??
+              null,
+            lastAttemptAt:
+              workSnapshot.syncStatus?.lastAttemptAt ??
+              companySnapshot?.syncStatus?.lastAttemptAt ??
+              null,
+            lastCompletedAt:
+              workSnapshot.syncStatus?.lastCompletedAt ??
+              companySnapshot?.syncStatus?.lastCompletedAt ??
+              null,
+            syncStatusAvailable,
+            sourceSync: {
+              ...(workSources.length > 0
+                ? {
+                    work: {
+                      refreshStatus: sourceRefreshStatuses.work ?? 'not_requested',
+                      sourceCompleteness: workSnapshot.sourceCompleteness,
+                      syncStatus: workSnapshot.syncStatus,
+                      syncStatusAvailable: workSnapshot.syncStatusAvailable,
+                    },
+                  }
+                : {}),
+              ...(input.sources.includes('company_data')
+                ? {
+                    companyData: {
+                      refreshStatus: sourceRefreshStatuses.company_data ?? 'not_requested',
+                      sourceCompleteness: companySnapshot?.sourceCompleteness ?? 'not_established',
+                      syncStatus: companySnapshot?.syncStatus ?? null,
+                      syncStatusAvailable: companySnapshot?.syncStatusAvailable ?? false,
+                    },
+                  }
+                : {}),
+            },
           },
           ...result,
-          selectableReferences: selectableWorkSqlReferences(
-            result.rows,
-            snapshot.rows,
-            input.groupId,
-          ),
+          selectableReferences: selectableWorkSqlReferences(result.rows, workRows, input.groupId),
         };
       };
       res.locals.leafWorkToolPort = invoke;
