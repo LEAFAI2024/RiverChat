@@ -749,6 +749,71 @@ describe('useGetMessagesByConvoId', () => {
 });
 
 describe('useOlderMessages', () => {
+  it('does not let an earlier A request finish a newer A request after A-B-A navigation', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const cached = [message({ conversationId: 'first', messageId: 'recent' })];
+    queryClient.setQueryData([QueryKeys.messages, 'first'], cached);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'first'], 'cursor-first');
+    queryClient.setQueryData(
+      [QueryKeys.messages, 'second'],
+      [message({ conversationId: 'second', messageId: 'second-row' })],
+    );
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'second'], 'cursor-second');
+    const oldRequest = deferred<ReturnType<typeof page>>();
+    const newRequest = deferred<ReturnType<typeof page>>();
+    mockListMessages
+      .mockReturnValueOnce(oldRequest.promise)
+      .mockReturnValueOnce(newRequest.promise);
+    const { result, rerender, unmount } = renderHook(({ id }) => useOlderMessages(id), {
+      initialProps: { id: 'first' },
+      wrapper: createWrapper(queryClient, '/c/first'),
+    });
+
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    rerender({ id: 'second' });
+    rerender({ id: 'first' });
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    await act(async () => {
+      oldRequest.resolve(page([message({ conversationId: 'first', messageId: 'stale' })]));
+      await oldRequest.promise;
+    });
+    expect(result.current.completedOlderRequest).toBe(0);
+    expect(queryClient.getQueryData([QueryKeys.messages, 'first'])).toBe(cached);
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'first'])).toBe('cursor-first');
+
+    await act(async () => {
+      newRequest.resolve(page([message({ conversationId: 'first', messageId: 'older' })]));
+      await newRequest.promise;
+    });
+    await waitFor(() => expect(result.current.completedOlderRequest).toBe(1));
+    expect(
+      queryClient
+        .getQueryData<TMessage[]>([QueryKeys.messages, 'first'])
+        ?.map((item) => item.messageId),
+    ).toEqual(['older', 'recent']);
+    unmount();
+  });
+
+  it('reports a settled duplicate page even when another cursor remains', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const cached = [message({ messageId: 'recent' })];
+    queryClient.setQueryData([QueryKeys.messages, 'convo-id'], cached);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'cursor-1');
+    mockListMessages.mockResolvedValue(page([message({ messageId: 'recent' })], 'cursor-2'));
+    const { result, unmount } = renderHook(() => useOlderMessages('convo-id'), {
+      wrapper: createWrapper(queryClient, '/c/convo-id'),
+    });
+
+    expect(result.current.completedOlderRequest).toBe(0);
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    await waitFor(() => expect(result.current.completedOlderRequest).toBe(1));
+    expect(result.current.isLoadingOlder).toBe(false);
+    expect(result.current.hasOlder).toBe(true);
+    expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toEqual(cached);
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('cursor-2');
+    unmount();
+  });
+
   it('does not carry an older-page error into another conversation', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData([QueryKeys.messages, 'first'], [message({ messageId: 'first-row' })]);

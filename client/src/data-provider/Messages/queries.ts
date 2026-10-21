@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -132,9 +132,14 @@ export function mergeRecentMessagePage(
 
 export function useOlderMessages(conversationId: string) {
   const queryClient = useQueryClient();
+  const [completedOlderRequest, setCompletedOlderRequest] = useState(0);
   const activeConversationId = useRef(conversationId);
+  const latestOlderRequest = useRef(0);
   const isMounted = useRef(true);
-  activeConversationId.current = conversationId;
+  if (activeConversationId.current !== conversationId) {
+    activeConversationId.current = conversationId;
+    latestOlderRequest.current += 1;
+  }
   useLayoutEffect(() => {
     isMounted.current = true;
     return () => {
@@ -152,14 +157,20 @@ export function useOlderMessages(conversationId: string) {
     }: {
       conversationId: string;
       cursor: string;
+      requestId: number;
     }) =>
       dataService.listMessages(
         { conversationId: requestedId, pageSize: OLDER_MESSAGE_PAGE_SIZE, cursor: pageCursor },
         { toolPreviews: true },
       ),
     {
-      onSuccess: (page, { conversationId: requestedId, cursor: pageCursor }) => {
-        if (!isMounted.current || activeConversationId.current !== requestedId) return;
+      onSuccess: (page, { conversationId: requestedId, cursor: pageCursor, requestId }) => {
+        if (
+          !isMounted.current ||
+          activeConversationId.current !== requestedId ||
+          latestOlderRequest.current !== requestId
+        )
+          return;
         const requestedCursorKey = [QueryKeys.messagePageCursor, requestedId];
         if (queryClient.getQueryData<string | null>(requestedCursorKey) !== pageCursor) return;
         const messageKey = [QueryKeys.messages, requestedId];
@@ -170,6 +181,15 @@ export function useOlderMessages(conversationId: string) {
         queryClient.setQueryData<t.TMessage[]>(messageKey, [...older, ...current]);
         queryClient.setQueryData(requestedCursorKey, page.nextCursor);
       },
+      onSettled: (_page, _error, { conversationId: requestedId, requestId }) => {
+        if (
+          isMounted.current &&
+          activeConversationId.current === requestedId &&
+          latestOlderRequest.current === requestId
+        ) {
+          setCompletedOlderRequest((completed) => completed + 1);
+        }
+      },
     },
   );
   const resetMutation = mutation.reset;
@@ -179,10 +199,12 @@ export function useOlderMessages(conversationId: string) {
   return {
     hasOlder: typeof cursor === 'string' && cursor.length > 0,
     isLoadingOlder: mutation.isLoading,
+    completedOlderRequest,
     loadOlderError: mutation.isError,
     loadOlder: (): boolean => {
       if (typeof cursor === 'string' && cursor.length > 0 && !mutation.isLoading) {
-        mutation.mutate({ conversationId, cursor });
+        const requestId = ++latestOlderRequest.current;
+        mutation.mutate({ conversationId, cursor, requestId });
         return true;
       }
       return false;
