@@ -543,7 +543,7 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
       if (kind === 'send') {
         // Attachment proof stays in the local attempt ledger, never the send API body.
         const { attachmentProof: _attachmentProof, ...wireInput } = input;
-        response = await request.post(url, wireInput);
+        response = await request.post(`${url}?sendRecovery=prior-request-id-v1`, wireInput);
       } else response = await request.get(url);
       check();
       const result = sendStatus.parse(response);

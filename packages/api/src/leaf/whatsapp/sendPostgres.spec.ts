@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { z } from 'zod';
 import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
@@ -612,13 +613,28 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
       .set('Origin', 'http://localhost:33090')
       .send({ ...original, clientRequestId: randomUUID() })
       .expect(409);
-    expect(duplicate.body).toMatchObject({
+    const legacyDuplicateProof = z
+      .object({
+        success: z.literal(false),
+        write_allowed: z.literal(false),
+        error_code: z.literal('WHATSAPP_SEND_DUPLICATE_UNCERTAIN'),
+        manual_review_required: z.literal(true),
+      })
+      .strict();
+    expect(legacyDuplicateProof.safeParse(duplicate.body).success).toBe(true);
+    expect(duplicate.body).not.toHaveProperty('client_request_id');
+    const capableDuplicate = await request(httpApp())
+      .post(`/accounts/${account.accountId}/send?sendRecovery=prior-request-id-v1`)
+      .set('Origin', 'http://localhost:33090')
+      .send({ ...original, clientRequestId: randomUUID() })
+      .expect(409);
+    expect(capableDuplicate.body).toMatchObject({
       error_code: 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
       client_request_id: original.clientRequestId,
       write_allowed: false,
       manual_review_required: true,
     });
-    expect(duplicate.body).not.toHaveProperty('retry_allowed');
+    expect(capableDuplicate.body).not.toHaveProperty('retry_allowed');
     expect(senderCalls).toBe(1);
     const different = { ...input(), text: 'A genuinely different test message' };
     await expect(service.send(account, different, authorize, ready)).resolves.toMatchObject({

@@ -139,6 +139,7 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
           error_code: code,
           write_allowed: false,
           ...(code === 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN' &&
+          req.query.sendRecovery === 'prior-request-id-v1' &&
           error instanceof WhatsAppSendNotDispatchedError &&
           error.priorClientRequestId
             ? { client_request_id: error.priorClientRequestId }

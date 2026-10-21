@@ -338,6 +338,9 @@ test('a duplicate from another device exposes the authorized prior request for s
   await waitFor(() =>
     expect(hook.result.current.errorCode).toBe('WHATSAPP_SEND_DUPLICATE_UNCERTAIN'),
   );
+  expect(jest.mocked(axios.post).mock.calls[0][0]).toContain(
+    '/send?sendRecovery=prior-request-id-v1',
+  );
   expect(hook.result.current.unresolvedRequestId).toBe(priorRequestId);
   expect(storedSendLedgerRequestIds()).toEqual([priorRequestId]);
   jest.spyOn(axios, 'get').mockResolvedValueOnce({
@@ -647,7 +650,7 @@ test('exact GET uncertain proof permits one explicit different-text POST with a 
   expect(next.clientRequestId).toMatch(/^[0-9a-f-]{36}$/);
   expect(next.clientRequestId).not.toBe(original.clientRequestId);
   expect(axios.post).toHaveBeenLastCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal%2Fa/send',
+    '/api/auth/leaf/whatsapp/accounts/personal%2Fa/send?sendRecovery=prior-request-id-v1',
     JSON.stringify(next),
     expect.any(Object),
   );
