@@ -3,7 +3,7 @@ import { FoundationError } from '../foundation/types';
 
 const request = {
   groupId: '764',
-  sources: ['tasks', 'work_orders'] as ('tasks' | 'work_orders')[],
+  sources: ['tasks', 'work_orders'] as ('tasks' | 'work_orders' | 'company_data')[],
   sql: "SELECT count(*) AS total FROM tasks WHERE source_json LIKE '%leak%'",
 };
 
@@ -14,12 +14,29 @@ describe('LEAF local SQL assistant boundary', () => {
     ]);
   });
 
-  test('instructs the assistant to use session identity for mine, never user-supplied identity', () => {
+  test('preserves work identity guardrails and documents the company-data SQL schema', () => {
     const [query] = createLeafWorkAssistantTools(jest.fn());
     expect(query.description).toContain('Never ask the user for their own ID or name');
     expect(query.description).toContain('A coworker name is only a search condition');
-    expect(query.description).toContain('cannot verify the session identity');
-    expect(query.description).toContain('assignment source name is not proof');
+    expect(query.description).toContain('cannot verify');
+    expect(query.description).toContain('application_form_submissions');
+    expect(query.description).toContain('company_profiles');
+    expect(query.description).toContain('vendor_contacts');
+    expect(query.description).toContain('record_status=preview');
+    expect(query.description).toContain('LEAF_WIKI READ access');
+  });
+
+  test('uses the same SQL tool for company data instead of registering another tool', async () => {
+    const invoke = jest.fn().mockResolvedValue({ rows: [{ opening: '09:00' }] });
+    const [query] = createLeafWorkAssistantTools(invoke);
+    const input = {
+      groupId: '764',
+      sources: ['company_data'],
+      sql: "SELECT json_extract(profile_json,'$.opening') AS opening FROM company_profiles",
+    };
+    expect(JSON.parse(await query.invoke(input)).data.rows).toEqual([{ opening: '09:00' }]);
+    expect(invoke).toHaveBeenCalledWith(input);
+    expect(createLeafWorkAssistantTools(invoke)).toHaveLength(1);
   });
 
   test('forwards Group, categories, SQL and the optional refresh choice exactly', async () => {

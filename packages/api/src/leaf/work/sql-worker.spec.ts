@@ -1,5 +1,6 @@
-import { executeLocalWorkSql } from './sql-worker';
+import type { CompanyFormDefinition, CompanyFormSqlRow } from '../company-data/types';
 import type { WorkSqlRow } from './system-sync';
+import { executeLocalWorkSql } from './sql-worker';
 
 const task: WorkSqlRow = {
   source: 'tasks',
@@ -37,6 +38,72 @@ const order: WorkSqlRow = {
     },
   }),
 };
+const companyForms: CompanyFormDefinition[] = [
+  {
+    groupId: '764',
+    threadId: 'hours-thread',
+    formId: 'hours-form',
+    title: 'Business Operating Hours Form',
+    kind: 'business_operating_hours',
+    submissionCount: 2,
+    schemaJson: JSON.stringify({ fields: [{ key: 'opening', label: 'Opening time' }] }),
+    sourceReadAt: '2026-10-20T00:00:00.000Z',
+  },
+  {
+    groupId: '764',
+    threadId: 'vendor-thread',
+    formId: 'vendor-form',
+    title: 'Vendor Staff Registration Form',
+    kind: 'vendor_registration',
+    submissionCount: 1,
+    schemaJson: JSON.stringify({ fields: [{ key: 'contact', label: 'Contact person' }] }),
+    sourceReadAt: '2026-10-20T00:00:00.000Z',
+  },
+];
+const companyRows: CompanyFormSqlRow[] = [
+  {
+    groupId: '764',
+    threadId: 'hours-thread',
+    formId: 'hours-form',
+    submissionId: 'hours-real',
+    title: 'Business Operating Hours Form',
+    kind: 'business_operating_hours',
+    submittedAt: '2026-10-20T09:00:00.000Z',
+    source: 'staff-entry',
+    platform: 'web',
+    recordStatus: 'submitted',
+    dataJson: JSON.stringify({ opening: '09:00', closing: '18:00' }),
+    sourceReadAt: '2026-10-20T10:00:00.000Z',
+  },
+  {
+    groupId: '764',
+    threadId: 'hours-thread',
+    formId: 'hours-form',
+    submissionId: 'hours-preview',
+    title: 'Business Operating Hours Form',
+    kind: 'business_operating_hours',
+    submittedAt: '2026-10-20T09:30:00.000Z',
+    source: 'form-preview',
+    platform: 'form-preview',
+    recordStatus: 'preview',
+    dataJson: JSON.stringify({ opening: '00:00', closing: '23:59' }),
+    sourceReadAt: '2026-10-20T10:00:00.000Z',
+  },
+  {
+    groupId: '764',
+    threadId: 'vendor-thread',
+    formId: 'vendor-form',
+    submissionId: 'vendor-real',
+    title: 'Vendor Staff Registration Form',
+    kind: 'vendor_registration',
+    submittedAt: '2026-10-20T10:00:00.000Z',
+    source: 'staff-entry',
+    platform: 'web',
+    recordStatus: 'submitted',
+    dataJson: JSON.stringify({ contact: 'Alex' }),
+    sourceReadAt: '2026-10-20T10:00:00.000Z',
+  },
+];
 
 describe('isolated LEAF work SQL sandbox', () => {
   const base = {
@@ -331,5 +398,85 @@ describe('isolated LEAF work SQL sandbox', () => {
         sql: 'SELECT count(*) AS n FROM work_orders',
       }).rows,
     ).toEqual([{ n: 1 }]);
+  });
+
+  test('exposes Group-scoped application forms through the same SQL sandbox and excludes previews from business tables', () => {
+    const result = executeLocalWorkSql({
+      sql: `SELECT group_id,submission_id,json_extract(profile_json,'$.opening') AS opening
+        FROM company_profiles`,
+      sources: ['company_data'],
+      rows: [],
+      companyForms,
+      companyRows,
+      groupId: '764',
+      currentUserId: '27',
+      assigneeReadAllowed: false,
+    });
+
+    expect(result.rows).toEqual([
+      { group_id: '764', submission_id: 'hours-real', opening: '09:00' },
+    ]);
+    expect(
+      executeLocalWorkSql({
+        sql: `SELECT record_status,platform FROM application_form_submissions
+          WHERE record_status='preview'`,
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows,
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }).rows,
+    ).toEqual([{ record_status: 'preview', platform: 'form-preview' }]);
+    expect(
+      executeLocalWorkSql({
+        sql: `SELECT json_extract(schema_json,'$.fields[0].label') AS field_label
+          FROM application_form_definitions WHERE form_kind='business_operating_hours'`,
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows,
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }).rows,
+    ).toEqual([{ field_label: 'Opening time' }]);
+  });
+
+  test('company form rows cannot cross the authorized Group or be read without the company_data source', () => {
+    expect(() =>
+      executeLocalWorkSql({
+        sql: 'SELECT * FROM company_profiles',
+        sources: ['tasks'],
+        rows: [task],
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }),
+    ).toThrow();
+    expect(() =>
+      executeLocalWorkSql({
+        sql: 'SELECT * FROM company_profiles',
+        sources: ['company_data'],
+        rows: [],
+        companyForms: [{ ...companyForms[0], groupId: '765' }],
+        companyRows: [],
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }),
+    ).toThrow('invalid company snapshot');
+    expect(() =>
+      executeLocalWorkSql({
+        sql: 'SELECT * FROM company_profiles',
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows: [{ ...companyRows[0], groupId: '765' }],
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }),
+    ).toThrow('invalid company snapshot');
   });
 });

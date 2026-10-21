@@ -1,11 +1,15 @@
-import { parentPort, workerData } from 'node:worker_threads';
 import { constants, DatabaseSync } from 'node:sqlite';
+import { parentPort, workerData } from 'node:worker_threads';
+import type { CompanyFormDefinition, CompanyFormSqlRow } from '../company-data/types';
 import type { WorkSqlRow } from './system-sync';
 
 interface WorkSqlRequest {
   sql: string;
-  sources: ('tasks' | 'work_orders')[];
+  sources: ('tasks' | 'work_orders' | 'company_data')[];
   rows: WorkSqlRow[];
+  groupId?: string;
+  companyForms?: CompanyFormDefinition[];
+  companyRows?: CompanyFormSqlRow[];
   currentUserId: string;
   assigneeReadAllowed: boolean;
 }
@@ -41,6 +45,12 @@ const allowedFunctions = new Set([
   'upper',
 ]);
 
+function isPreview(source: string | null, platform: string | null): boolean {
+  return [source, platform].some(
+    (value) => value?.normalize('NFKC').trim().toLowerCase() === 'form-preview',
+  );
+}
+
 export function executeLocalWorkSql(request: WorkSqlRequest): {
   rows: object[];
   truncated: boolean;
@@ -55,6 +65,7 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
   try {
     db.enableDefensive(true);
     for (const source of request.sources) {
+      if (source === 'company_data') continue;
       if (source !== 'tasks' && source !== 'work_orders') throw new Error('invalid source');
       db.exec(`CREATE TABLE ${source} (
         id INTEGER NOT NULL, group_id TEXT NOT NULL, house_id INTEGER,
@@ -74,8 +85,40 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         work_order_id INTEGER NOT NULL, group_id TEXT NOT NULL,
         name TEXT NOT NULL, is_current_user INTEGER NOT NULL
       )`);
+    if (request.sources.includes('company_data')) {
+      if (
+        !request.groupId ||
+        !/^[1-9]\d*$/.test(request.groupId) ||
+        !Array.isArray(request.companyForms) ||
+        !Array.isArray(request.companyRows)
+      )
+        throw new Error('invalid company snapshot');
+      db.exec(`CREATE TABLE application_form_definitions (
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        title TEXT NOT NULL, form_kind TEXT NOT NULL, submission_count INTEGER NOT NULL,
+        source_read_at TEXT NOT NULL, schema_json TEXT NOT NULL
+      )`);
+      db.exec(`CREATE TABLE application_form_submissions (
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        submission_id TEXT NOT NULL, form_title TEXT NOT NULL, form_kind TEXT NOT NULL,
+        submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
+        record_status TEXT NOT NULL, source_read_at TEXT NOT NULL, data_json TEXT NOT NULL
+      )`);
+      db.exec(`CREATE TABLE company_profiles (
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        submission_id TEXT NOT NULL, form_title TEXT NOT NULL,
+        submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
+        source_read_at TEXT NOT NULL, profile_json TEXT NOT NULL
+      )`);
+      db.exec(`CREATE TABLE vendor_contacts (
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        submission_id TEXT NOT NULL, form_title TEXT NOT NULL,
+        submitted_at TEXT NOT NULL, source TEXT, platform TEXT,
+        source_read_at TEXT NOT NULL, contact_json TEXT NOT NULL
+      )`);
+    }
     const inserts = new Map(
-      request.sources.map((source) => [
+      request.sources.filter((source) => source !== 'company_data').map((source) => [
         source,
         db.prepare(`INSERT INTO ${source}
           (id,group_id,house_id,subtask_id,entry_date,title,status,source_read_at,source_json,assignment_complete)
@@ -91,6 +134,120 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
       ? db.prepare(`INSERT INTO subtasks
           (id,task_id,work_order_id,group_id,status,source_json) VALUES (?,?,?,?,?,?)`)
       : null;
+    if (request.sources.includes('company_data')) {
+      const definitions = db.prepare(`INSERT INTO application_form_definitions
+        (group_id,thread_id,form_id,title,form_kind,submission_count,source_read_at,schema_json)
+        VALUES (?,?,?,?,?,?,?,?)`);
+      const submissions = db.prepare(`INSERT INTO application_form_submissions
+        (group_id,thread_id,form_id,submission_id,form_title,form_kind,submitted_at,
+         source,platform,record_status,source_read_at,data_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+      const profiles = db.prepare(`INSERT INTO company_profiles
+        (group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
+         source_read_at,profile_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`);
+      const contacts = db.prepare(`INSERT INTO vendor_contacts
+        (group_id,thread_id,form_id,submission_id,form_title,submitted_at,source,platform,
+         source_read_at,contact_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`);
+      const formByKey = new Map<string, CompanyFormDefinition>();
+      for (const form of request.companyForms ?? []) {
+        const formKey = `${form.threadId}\u0000${form.formId}`;
+        let schema: unknown;
+        try {
+          schema = JSON.parse(form.schemaJson) as unknown;
+        } catch {
+          throw new Error('invalid company snapshot');
+        }
+        if (
+          form.groupId !== request.groupId ||
+          !form.threadId.trim() ||
+          !form.formId.trim() ||
+          !form.title.trim() ||
+          !['business_operating_hours', 'vendor_registration'].includes(form.kind) ||
+          !Number.isSafeInteger(form.submissionCount) ||
+          form.submissionCount < 0 ||
+          !Number.isFinite(Date.parse(form.sourceReadAt)) ||
+          schema === null ||
+          typeof schema !== 'object' ||
+          Array.isArray(schema) ||
+          formByKey.has(formKey)
+        )
+          throw new Error('invalid company snapshot');
+        formByKey.set(formKey, form);
+        definitions.run(
+          form.groupId,
+          form.threadId,
+          form.formId,
+          form.title,
+          form.kind,
+          form.submissionCount,
+          form.sourceReadAt,
+          form.schemaJson,
+        );
+      }
+      const submissionKeys = new Set<string>();
+      for (const row of request.companyRows ?? []) {
+        const formKey = `${row.threadId}\u0000${row.formId}`;
+        const form = formByKey.get(formKey);
+        const submissionKey = `${formKey}\u0000${row.submissionId}`;
+        let data: unknown;
+        try {
+          data = JSON.parse(row.dataJson) as unknown;
+        } catch {
+          throw new Error('invalid company snapshot');
+        }
+        if (
+          !form ||
+          row.groupId !== request.groupId ||
+          form.kind !== row.kind ||
+          form.title !== row.title ||
+          !row.submissionId.trim() ||
+          !row.title.trim() ||
+          !Number.isFinite(Date.parse(row.submittedAt)) ||
+          !Number.isFinite(Date.parse(row.sourceReadAt)) ||
+          !['submitted', 'preview'].includes(row.recordStatus) ||
+          (row.source !== null && typeof row.source !== 'string') ||
+          (row.platform !== null && typeof row.platform !== 'string') ||
+          isPreview(row.source, row.platform) !== (row.recordStatus === 'preview') ||
+          data === null ||
+          typeof data !== 'object' ||
+          Array.isArray(data) ||
+          submissionKeys.has(submissionKey)
+        )
+          throw new Error('invalid company snapshot');
+        submissionKeys.add(submissionKey);
+        submissions.run(
+          row.groupId,
+          row.threadId,
+          row.formId,
+          row.submissionId,
+          row.title,
+          row.kind,
+          row.submittedAt,
+          row.source,
+          row.platform,
+          row.recordStatus,
+          row.sourceReadAt,
+          row.dataJson,
+        );
+        if (row.recordStatus === 'submitted') {
+          const target = row.kind === 'business_operating_hours' ? profiles : contacts;
+          target.run(
+            row.groupId,
+            row.threadId,
+            row.formId,
+            row.submissionId,
+            row.title,
+            row.submittedAt,
+            row.source,
+            row.platform,
+            row.sourceReadAt,
+            row.dataJson,
+          );
+        }
+      }
+    }
     for (const row of request.rows) {
       const insert = inserts.get(row.source);
       if (!insert) throw new Error('invalid snapshot');
@@ -200,11 +357,14 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
           return constants.SQLITE_OK;
       if (action === constants.SQLITE_READ)
         return (database === 'main' || (database == null && functionName === '')) &&
-          (request.sources.includes(table as 'tasks' | 'work_orders') ||
+          ((table === 'tasks' && request.sources.includes('tasks')) ||
+            (table === 'work_orders' && request.sources.includes('work_orders')) ||
             (table === 'subtasks' && request.sources.includes('tasks')) ||
             (table === 'work_order_assignees' &&
               request.assigneeReadAllowed &&
-              request.sources.includes('work_orders')))
+              request.sources.includes('work_orders')) ||
+            (['application_form_definitions', 'application_form_submissions', 'company_profiles', 'vendor_contacts'].includes(table) &&
+              request.sources.includes('company_data')))
           ? constants.SQLITE_OK
           : constants.SQLITE_DENY;
       if (action === constants.SQLITE_FUNCTION)

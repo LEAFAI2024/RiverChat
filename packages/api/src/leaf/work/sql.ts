@@ -1,7 +1,8 @@
-import { Worker } from 'node:worker_threads';
 import { join } from 'node:path';
-import { FoundationError } from '../foundation/types';
+import { Worker } from 'node:worker_threads';
+import type { CompanyFormDefinition, CompanyFormSqlRow } from '../company-data/types';
 import type { WorkSqlRow } from './system-sync';
+import { FoundationError } from '../foundation/types';
 
 interface SqlWorkerSuccess {
   success: true;
@@ -17,10 +18,13 @@ interface SqlWorkerFailure {
 
 export async function executeAuthorizedWorkSql(
   sql: string,
-  sources: ('tasks' | 'work_orders')[],
+  sources: ('tasks' | 'work_orders' | 'company_data')[],
   rows: WorkSqlRow[],
   currentUserId: string,
   assigneeReadAllowed: boolean,
+  companyForms: CompanyFormDefinition[] = [],
+  companyRows: CompanyFormSqlRow[] = [],
+  groupId?: string,
 ): Promise<{
   rows: object[];
   truncated: boolean;
@@ -30,13 +34,25 @@ export async function executeAuthorizedWorkSql(
     sql.length < 1 ||
     sql.length > 4000 ||
     sources.length < 1 ||
-    sources.length > 2 ||
+    sources.length > 3 ||
+    new Set(sources).size !== sources.length ||
     !/^0*[1-9][0-9]*$/.test(currentUserId) ||
-    !Number.isSafeInteger(Number(currentUserId))
+    !Number.isSafeInteger(Number(currentUserId)) ||
+    (sources.includes('company_data') &&
+      (typeof groupId !== 'string' || !/^[1-9]\d*$/.test(groupId)))
   )
     throw new FoundationError('INVALID_WORK_SQL');
   const worker = new Worker(join(__dirname, 'leaf', 'work', 'sql-worker.cjs'), {
-    workerData: { sql, sources, rows, currentUserId, assigneeReadAllowed },
+    workerData: {
+      sql,
+      sources,
+      rows,
+      currentUserId,
+      assigneeReadAllowed,
+      companyForms,
+      companyRows,
+      groupId,
+    },
     resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 },
   });
   return new Promise((resolve, reject) => {

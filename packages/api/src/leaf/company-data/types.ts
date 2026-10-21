@@ -1,0 +1,37 @@
+export type CompanyFormKind = 'business_operating_hours' | 'vendor_registration';
+
+export interface CompanyFormDefinition {
+  groupId: string;
+  threadId: string;
+  formId: string;
+  title: string;
+  kind: CompanyFormKind;
+  submissionCount: number;
+  schemaJson: string;
+  sourceReadAt: string;
+}
+
+export interface CompanyFormSubmission {
+  groupId: string;
+  threadId: string;
+  formId: string;
+  submissionId: string;
+  title: string;
+  kind: CompanyFormKind;
+  submittedAt: string;
+  source: string | null;
+  platform: string | null;
+  recordStatus: 'submitted' | 'preview';
+  dataJson: string;
+  sourceReadAt: string;
+}
+
+export interface CompanyFormSnapshot {
+  groupId: string;
+  forms: CompanyFormDefinition[];
+  submissions: CompanyFormSubmission[];
+  sourceCompleteness: 'complete' | 'not_established';
+  observedAt: string;
+}
+
+export interface CompanyFormSqlRow extends CompanyFormSubmission {}
