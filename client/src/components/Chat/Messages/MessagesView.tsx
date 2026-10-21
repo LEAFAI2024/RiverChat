@@ -39,11 +39,13 @@ function MessagesViewContent({
   const fontSize = useAtomValue(fontSizeAtom);
   const { screenshotTargetRef } = useScreenshot();
   const [currentEditId, setCurrentEditId] = useState<number | string | null>(-1);
+  const [isPrepending, setIsPrepending] = useState(false);
   const beforePrepend = useRef<{
     height: number;
-    top: number;
     firstId?: string;
     conversationId?: string;
+    completedOlderRequest: number;
+    anchor?: { element: HTMLElement; documentOffset: number };
   } | null>(null);
 
   const {
@@ -65,11 +67,35 @@ function MessagesViewContent({
     if (!snapshot || !scrollable) return;
     if (snapshot.conversationId !== messages?.[0]?.conversationId) {
       beforePrepend.current = null;
+      setIsPrepending(false);
       return;
     }
     if (snapshot.firstId === messages?.[0]?.messageId) return;
-    scrollable.scrollTop = snapshot.top + scrollable.scrollHeight - snapshot.height;
+    if (snapshot.firstId && !messages?.some((message) => message.messageId === snapshot.firstId)) {
+      beforePrepend.current = null;
+      setIsPrepending(false);
+      return;
+    }
+    if (snapshot.anchor) {
+      const original = snapshot.anchor.element;
+      const replacement = original.id ? document.getElementById(original.id) : null;
+      let liveAnchor: HTMLElement | null = null;
+      if (original.isConnected && scrollable.contains(original)) {
+        liveAnchor = original;
+      } else if (replacement && scrollable.contains(replacement)) {
+        liveAnchor = replacement;
+      }
+      if (liveAnchor) {
+        const offset = liveAnchor.getBoundingClientRect().top + scrollable.scrollTop;
+        scrollable.scrollTop += offset - snapshot.anchor.documentOffset;
+      } else {
+        scrollable.scrollTop += scrollable.scrollHeight - snapshot.height;
+      }
+    } else {
+      scrollable.scrollTop += scrollable.scrollHeight - snapshot.height;
+    }
     beforePrepend.current = null;
+    setIsPrepending(false);
   }, [messages, scrollableRef]);
 
   useEffect(() => {
@@ -79,18 +105,42 @@ function MessagesViewContent({
         beforePrepend.current.conversationId !== messages?.[0]?.conversationId)
     ) {
       beforePrepend.current = null;
+      setIsPrepending(false);
     }
   }, [messages, olderMessages?.loadOlderError]);
 
+  useEffect(() => {
+    const snapshot = beforePrepend.current;
+    if (
+      isPrepending &&
+      snapshot &&
+      (olderMessages?.completedOlderRequest ?? 0) > snapshot.completedOlderRequest &&
+      snapshot.firstId === messages?.[0]?.messageId
+    ) {
+      beforePrepend.current = null;
+      setIsPrepending(false);
+    }
+  }, [isPrepending, messages, olderMessages?.completedOlderRequest]);
+
   const loadOlder = () => {
     const scrollable = scrollableRef.current;
-    if (!scrollable || !olderMessages?.loadOlder()) return;
+    if (!scrollable || mountWindow != null || !olderMessages?.loadOlder()) return;
+    const viewport = scrollable.getBoundingClientRect();
+    let anchor: { element: HTMLElement; documentOffset: number } | undefined;
+    for (const element of scrollable.querySelectorAll<HTMLElement>('.message-render[id]')) {
+      const row = element.getBoundingClientRect();
+      if (row.bottom <= viewport.top || row.top >= viewport.bottom) continue;
+      anchor = { element, documentOffset: row.top + scrollable.scrollTop };
+      break;
+    }
     beforePrepend.current = {
       height: scrollable.scrollHeight,
-      top: scrollable.scrollTop,
       firstId: messages?.[0]?.messageId,
       conversationId: messages?.[0]?.conversationId ?? undefined,
+      completedOlderRequest: olderMessages.completedOlderRequest ?? 0,
+      anchor,
     };
+    setIsPrepending(true);
   };
 
   const fileMap = useFileMapContext();
@@ -187,7 +237,7 @@ function MessagesViewContent({
               /** The mount hook pins the anchor row itself (document-space
                *  measurement); native scroll anchoring reacting to the same
                *  insertions would double-correct. */
-              overflowAnchor: mountWindow != null ? 'none' : undefined,
+              overflowAnchor: mountWindow != null || isPrepending ? 'none' : undefined,
             }}
           >
             <div ref={contentRef} className="flex flex-col pt-14 pb-9">
@@ -196,7 +246,7 @@ function MessagesViewContent({
                   <Button
                     variant="outline"
                     onClick={loadOlder}
-                    disabled={olderMessages.isLoadingOlder}
+                    disabled={olderMessages.isLoadingOlder || isPrepending || mountWindow != null}
                   >
                     {localize('com_ui_load_older_messages')}
                   </Button>
@@ -309,6 +359,7 @@ export default function MessagesView({
 type OlderMessages = {
   hasOlder: boolean;
   isLoadingOlder: boolean;
+  completedOlderRequest?: number;
   loadOlderError: boolean;
   loadOlder: () => boolean;
 };
