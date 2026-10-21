@@ -41,6 +41,10 @@ function ChatRow({
   const localize = useLocalize();
   const preferences = useWhatsAppPreferences(userId, accountId, chat.id);
   const state = chat.preferences;
+  const summaryChange =
+    preferences.variables && 'dailySummaryEnabled' in preferences.variables
+      ? preferences.variables.dailySummaryEnabled
+      : undefined;
   return (
     <li>
       <div className="flex items-center gap-1">
@@ -123,10 +127,10 @@ function ChatRow({
           />
         </Button>
       </div>
-      {preferences.isSuccess && preferences.variables?.dailySummaryEnabled !== undefined && (
+      {preferences.isSuccess && summaryChange !== undefined && (
         <p role="status" className="text-text-secondary px-2 text-xs">
           {localize(
-            preferences.data?.dailySummaryEnabled
+            summaryChange
               ? 'com_ui_whatsapp_summary_chat_included'
               : 'com_ui_whatsapp_summary_chat_excluded',
           )}
