@@ -91,12 +91,19 @@ function ChatView({
   index = 0,
   project,
   messagesQuery,
+  olderMessages,
   routePending = false,
 }: {
   index?: number;
   project?: TChatProject;
   messagesQuery: Pick<QueryObserverResult<TMessage[]>, 'data' | 'isLoading' | 'isFetching'> &
     Partial<Pick<QueryObserverResult<TMessage[]>, 'isError' | 'refetch'>>;
+  olderMessages?: {
+    hasOlder: boolean;
+    isLoadingOlder: boolean;
+    loadOlderError: boolean;
+    loadOlder: () => boolean;
+  };
   /** The route is loading another conversation, or failed to. */
   routePending?: boolean;
 }) {
@@ -204,13 +211,19 @@ function ChatView({
           >
             {messageReadError}
           </div>
-          <MessagesView messagesTree={messagesTree} messages={messages} />
+          <MessagesView
+            messagesTree={messagesTree}
+            messages={messages}
+            olderMessages={olderMessages}
+          />
         </>
       );
   } else if (isLoading && conversationId !== Constants.NEW_CONVO) {
     content = <LoadingSpinner />;
   } else if (!isLandingPage) {
-    content = <MessagesView messagesTree={messagesTree} messages={messages} />;
+    content = (
+      <MessagesView messagesTree={messagesTree} messages={messages} olderMessages={olderMessages} />
+    );
   } else {
     content = <Landing centerFormOnLanding={centerFormOnLanding} />;
   }

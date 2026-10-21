@@ -1,10 +1,11 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 
 let mockMessagesKey = 'convo-1';
 let mockMaximizeChatSpace = false;
 let mockFlatThread = false;
+const mockScrollableRef = { current: null as HTMLDivElement | null };
 
 jest.mock('jotai', () => ({
   ...jest.requireActual('jotai'),
@@ -20,7 +21,7 @@ jest.mock('~/hooks', () => ({
   useMessageScrolling: () => ({
     conversation: { conversationId: 'convo-1' },
     contentRef: { current: null },
-    scrollableRef: { current: null },
+    scrollableRef: mockScrollableRef,
     messagesEndRef: { current: null },
     handleSmoothToRef: jest.fn(),
     debouncedHandleScroll: jest.fn(),
@@ -111,6 +112,94 @@ describe('MessagesView pending steers', () => {
     mockMessagesKey = 'convo-1';
     mockMaximizeChatSpace = false;
     mockFlatThread = false;
+    mockScrollableRef.current = null;
+  });
+
+  it('shows older-page retry and preserves scroll position only after a prepend', () => {
+    const loadOlder = jest.fn(() => true);
+    const olderMessages = {
+      hasOlder: true,
+      isLoadingOlder: false,
+      loadOlderError: false,
+      loadOlder,
+    };
+    const { rerender } = render(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    const scrollable = mockScrollableRef.current;
+    expect(scrollable).not.toBeNull();
+    if (!scrollable) return;
+    let height = 500;
+    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, get: () => height });
+    scrollable.scrollTop = 120;
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_load_older_messages' }));
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+
+    height = 540;
+    rerender(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={[...messageTree]}
+        olderMessages={olderMessages}
+      />,
+    );
+    expect(scrollable.scrollTop).toBe(120);
+
+    height = 700;
+    const withOlder = [
+      { messageId: 'old', conversationId: 'convo-1' },
+      ...messageTree,
+    ] as TMessage[];
+    rerender(
+      <MessagesView messagesTree={withOlder} messages={withOlder} olderMessages={olderMessages} />,
+    );
+    expect(scrollable.scrollTop).toBe(320);
+    rerender(
+      <MessagesView
+        messagesTree={withOlder}
+        messages={withOlder}
+        olderMessages={{ ...olderMessages, loadOlderError: true }}
+      />,
+    );
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_load_older_messages_error');
+  });
+
+  it('does not apply an old scroll snapshot to a different conversation', () => {
+    const olderMessages = {
+      hasOlder: true,
+      isLoadingOlder: false,
+      loadOlderError: false,
+      loadOlder: jest.fn(() => true),
+    };
+    const { rerender } = render(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    const scrollable = mockScrollableRef.current;
+    expect(scrollable).not.toBeNull();
+    if (!scrollable) return;
+    let height = 500;
+    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, get: () => height });
+    scrollable.scrollTop = 120;
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_load_older_messages' }));
+
+    height = 700;
+    const anotherConversation = [{ messageId: 'other', conversationId: 'convo-2' }] as TMessage[];
+    rerender(
+      <MessagesView
+        messagesTree={anotherConversation}
+        messages={anotherConversation}
+        olderMessages={olderMessages}
+      />,
+    );
+    expect(scrollable.scrollTop).toBe(120);
   });
 
   it('keeps the failed-steer surface mounted in the recursive renderer', () => {

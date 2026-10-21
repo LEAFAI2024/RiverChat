@@ -7,8 +7,11 @@ import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
   getStableMessages,
+  fetchRecentConversationMessages,
+  mergeRecentMessagePage,
   shouldPreserveMessagesOnNotFound,
   useGetMessagesByConvoId,
+  useOlderMessages,
 } from '../queries';
 import { clearMessagesCache, logger } from '~/utils';
 
@@ -19,6 +22,7 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       getMessagesByConvoId: jest.fn(),
+      listMessages: jest.fn(),
     },
   };
 });
@@ -46,6 +50,12 @@ const message = (overrides: Partial<TMessage>): TMessage =>
     updatedAt: '2026-05-21T12:00:00.000Z',
     ...overrides,
   }) as TMessage;
+
+const mockListMessages = jest.mocked(dataService.listMessages);
+const page = (messages: TMessage[], nextCursor: string | null = null) => ({
+  messages: [...messages].reverse(),
+  nextCursor,
+});
 
 function createWrapper(queryClient: QueryClient, initialEntry: string) {
   return function Wrapper({ children }: { children: ReactNode }) {
@@ -237,6 +247,33 @@ describe('getStableMessages', () => {
   });
 });
 
+describe('mergeRecentMessagePage', () => {
+  it('keeps already loaded older rows and replaces overlapping reply content', () => {
+    const result = mergeRecentMessagePage(
+      [message({ messageId: 'recent', text: 'updated' })],
+      [message({ messageId: 'old' }), message({ messageId: 'recent', text: 'stale' })],
+      ['recent'],
+    );
+    expect(result.keptOlder).toBe(true);
+    expect(result.messages.map((item) => item.messageId)).toEqual(['old', 'recent']);
+    expect(result.messages[1].text).toBe('updated');
+  });
+
+  it('does not restore a deleted row from the previous recent page', () => {
+    const result = mergeRecentMessagePage(
+      [message({ messageId: 'A' }), message({ messageId: 'B' })],
+      [
+        message({ messageId: 'older' }),
+        message({ messageId: 'deleted' }),
+        message({ messageId: 'A' }),
+        message({ messageId: 'B' }),
+      ],
+      ['deleted', 'A', 'B'],
+    );
+    expect(result.messages.map((item) => item.messageId)).toEqual(['older', 'A', 'B']);
+  });
+});
+
 describe('shouldPreserveMessagesOnNotFound', () => {
   it('keeps cache when a transient 404 races with a pending assistant tail', () => {
     const currentMessages = [
@@ -317,6 +354,85 @@ describe('shouldPreserveMessagesOnNotFound', () => {
 });
 
 describe('useGetMessagesByConvoId', () => {
+  it('loads only the newest page and records the older cursor after a fresh session', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const newest = [message({ messageId: 'older' }), message({ messageId: 'newest' })];
+    mockListMessages.mockResolvedValue(page(newest, 'cursor-1'));
+
+    const { result, unmount } = renderHook(() => useGetMessagesByConvoId('convo-id'), {
+      wrapper: createWrapper(queryClient, '/c/convo-id'),
+    });
+
+    await waitFor(() => expect(result.current.data).toEqual(newest));
+    expect(mockListMessages).toHaveBeenCalledWith(
+      { conversationId: 'convo-id', pageSize: 40 },
+      { toolPreviews: true },
+    );
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('cursor-1');
+    expect(queryClient.getQueryData([QueryKeys.messageRecentIds, 'convo-id'])).toEqual([
+      'older',
+      'newest',
+    ]);
+    unmount();
+  });
+
+  it('retains loaded older messages and their cursor after a fresh reply refetch', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const cached = [message({ messageId: 'old' }), message({ messageId: 'recent' })];
+    queryClient.setQueryData([QueryKeys.messages, 'convo-id'], cached);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'older-cursor');
+    queryClient.setQueryData([QueryKeys.messageRecentIds, 'convo-id'], ['recent']);
+    mockListMessages.mockResolvedValue(
+      page([message({ messageId: 'recent', text: 'updated' })], 'new-cursor'),
+    );
+
+    const { result, unmount } = renderHook(
+      () => useGetMessagesByConvoId('convo-id', { enabled: false }),
+      { wrapper: createWrapper(queryClient, '/c/convo-id') },
+    );
+    let refetchData: TMessage[] | undefined;
+    await act(async () => {
+      refetchData = (await result.current.refetch()).data;
+    });
+
+    expect(mockListMessages).toHaveBeenCalledWith(
+      { conversationId: 'convo-id', pageSize: 40 },
+      { toolPreviews: true },
+    );
+    expect(refetchData?.[1].text).toBe('updated');
+    expect(refetchData?.map((item) => item.messageId)).toEqual(['old', 'recent']);
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe(
+      'older-cursor',
+    );
+    unmount();
+  });
+
+  it('keeps the recent-page boundary past cache expiry while the chat remains open', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const cached = [message({ messageId: 'old' }), message({ messageId: 'recent' })];
+    queryClient.setQueryData([QueryKeys.messages, 'convo-id'], cached);
+    queryClient.setQueryData([QueryKeys.messageRecentIds, 'convo-id'], ['recent']);
+    mockListMessages.mockResolvedValue(page([message({ messageId: 'recent' })], 'new-cursor'));
+
+    const { result, unmount } = renderHook(
+      () => useGetMessagesByConvoId('convo-id', { enabled: false }),
+      { wrapper: createWrapper(queryClient, '/c/convo-id') },
+    );
+    try {
+      jest.useFakeTimers();
+      act(() => jest.advanceTimersByTime(5 * 60 * 1000 + 1));
+    } finally {
+      jest.useRealTimers();
+    }
+
+    expect(queryClient.getQueryData([QueryKeys.messageRecentIds, 'convo-id'])).toEqual(['recent']);
+    await act(async () => {
+      await result.current.refetch();
+    });
+    expect(result.current.data?.map((item) => item.messageId)).toEqual(['old', 'recent']);
+    unmount();
+  });
+
   it('observes optimistic new-chat messages without requesting them from the API', async () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -330,7 +446,7 @@ describe('useGetMessagesByConvoId', () => {
     await waitFor(() => {
       expect(result.current.data).toEqual([]);
     });
-    expect(dataService.getMessagesByConvoId).not.toHaveBeenCalled();
+    expect(mockListMessages).not.toHaveBeenCalled();
 
     act(() => {
       queryClient.setQueryData([QueryKeys.messages, Constants.NEW_CONVO], optimisticMessages);
@@ -344,7 +460,7 @@ describe('useGetMessagesByConvoId', () => {
       await result.current.refetch();
     });
     expect(result.current.data).toEqual(optimisticMessages);
-    expect(dataService.getMessagesByConvoId).not.toHaveBeenCalled();
+    expect(mockListMessages).not.toHaveBeenCalled();
 
     unmount();
   });
@@ -355,10 +471,7 @@ describe('useGetMessagesByConvoId', () => {
       defaultOptions: { queries: { retry: false } },
     });
     const serverMessages = [message({ messageId: 'persisted-1' })];
-    const mockGetMessagesByConvoId = dataService.getMessagesByConvoId as jest.MockedFunction<
-      typeof dataService.getMessagesByConvoId
-    >;
-    mockGetMessagesByConvoId.mockResolvedValue(serverMessages);
+    mockListMessages.mockResolvedValue(page(serverMessages));
     queryClient.setQueryData([QueryKeys.messages, conversationId], []);
 
     clearMessagesCache(queryClient, conversationId);
@@ -371,8 +484,11 @@ describe('useGetMessagesByConvoId', () => {
     await waitFor(() => {
       expect(result.current.data).toEqual(serverMessages);
     });
-    expect(mockGetMessagesByConvoId).toHaveBeenCalledTimes(1);
-    expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+    expect(mockListMessages).toHaveBeenCalledTimes(1);
+    expect(mockListMessages).toHaveBeenCalledWith(
+      { conversationId, pageSize: 40 },
+      { toolPreviews: true },
+    );
 
     unmount();
   });
@@ -382,22 +498,22 @@ describe('useGetMessagesByConvoId', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const request = deferred<TMessage[]>();
+    const request = deferred<ReturnType<typeof page>>();
     const serverMessages = [message({ messageId: 'persisted-1' })];
     const interveningMessages = [
       message({ messageId: 'intervening-user', createdAt: undefined, updatedAt: undefined }),
     ];
-    const mockGetMessagesByConvoId = dataService.getMessagesByConvoId as jest.MockedFunction<
-      typeof dataService.getMessagesByConvoId
-    >;
-    mockGetMessagesByConvoId.mockReturnValue(request.promise);
+    mockListMessages.mockReturnValue(request.promise);
 
     const { result, unmount } = renderHook(() => useGetMessagesByConvoId(conversationId), {
       wrapper: createWrapper(queryClient, `/c/${conversationId}`),
     });
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockListMessages).toHaveBeenCalledWith(
+        { conversationId, pageSize: 40 },
+        { toolPreviews: true },
+      );
     });
 
     act(() => {
@@ -405,7 +521,7 @@ describe('useGetMessagesByConvoId', () => {
     });
 
     await act(async () => {
-      request.resolve(serverMessages);
+      request.resolve(page(serverMessages));
       await request.promise;
     });
 
@@ -422,7 +538,7 @@ describe('useGetMessagesByConvoId', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const request = deferred<TMessage[]>();
+    const request = deferred<ReturnType<typeof page>>();
     const cachedMessages = [message({ messageId: 'persisted-1' })];
     const staleServerMessages = [message({ messageId: 'persisted-1', text: 'stale' })];
     const concurrentMessages = [
@@ -430,10 +546,7 @@ describe('useGetMessagesByConvoId', () => {
       message({ messageId: 'new-user', createdAt: undefined, updatedAt: undefined }),
     ];
     queryClient.setQueryData([QueryKeys.messages, conversationId], cachedMessages);
-    const mockGetMessagesByConvoId = dataService.getMessagesByConvoId as jest.MockedFunction<
-      typeof dataService.getMessagesByConvoId
-    >;
-    mockGetMessagesByConvoId.mockReturnValue(request.promise);
+    mockListMessages.mockReturnValue(request.promise);
 
     const { result, unmount } = renderHook(
       () => useGetMessagesByConvoId(conversationId, { enabled: false }),
@@ -443,7 +556,10 @@ describe('useGetMessagesByConvoId', () => {
     const refetchPromise = result.current.refetch();
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockListMessages).toHaveBeenCalledWith(
+        { conversationId, pageSize: 40 },
+        { toolPreviews: true },
+      );
     });
 
     act(() => {
@@ -452,7 +568,7 @@ describe('useGetMessagesByConvoId', () => {
 
     let refetchData: TMessage[] | undefined;
     await act(async () => {
-      request.resolve(staleServerMessages);
+      request.resolve(page(staleServerMessages));
       refetchData = (await refetchPromise).data;
     });
 
@@ -472,10 +588,7 @@ describe('useGetMessagesByConvoId', () => {
     const cachedMessages = [message({ messageId: 'persisted-1', text: 'cached' })];
     const freshServerMessages = [message({ messageId: 'persisted-1', text: 'fresh' })];
     queryClient.setQueryData([QueryKeys.messages, conversationId], cachedMessages);
-    const mockGetMessagesByConvoId = dataService.getMessagesByConvoId as jest.MockedFunction<
-      typeof dataService.getMessagesByConvoId
-    >;
-    mockGetMessagesByConvoId.mockResolvedValue(freshServerMessages);
+    mockListMessages.mockResolvedValue(page(freshServerMessages));
 
     const { result, unmount } = renderHook(
       () => useGetMessagesByConvoId(conversationId, { enabled: false }),
@@ -500,17 +613,14 @@ describe('useGetMessagesByConvoId', () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
-    const request = deferred<TMessage[]>();
+    const request = deferred<ReturnType<typeof page>>();
     const cachedMessages = [message({ messageId: 'persisted-1' })];
     const concurrentMessages = [
       ...cachedMessages,
       message({ messageId: 'new-user', createdAt: undefined, updatedAt: undefined }),
     ];
     queryClient.setQueryData([QueryKeys.messages, conversationId], cachedMessages);
-    const mockGetMessagesByConvoId = dataService.getMessagesByConvoId as jest.MockedFunction<
-      typeof dataService.getMessagesByConvoId
-    >;
-    mockGetMessagesByConvoId.mockReturnValue(request.promise);
+    mockListMessages.mockReturnValue(request.promise);
 
     const { result, unmount } = renderHook(
       () => useGetMessagesByConvoId(conversationId, { enabled: false }),
@@ -520,7 +630,10 @@ describe('useGetMessagesByConvoId', () => {
     const refetchPromise = result.current.refetch();
 
     await waitFor(() => {
-      expect(mockGetMessagesByConvoId).toHaveBeenCalledWith(conversationId, { toolPreviews: true });
+      expect(mockListMessages).toHaveBeenCalledWith(
+        { conversationId, pageSize: 40 },
+        { toolPreviews: true },
+      );
     });
 
     act(() => {
@@ -562,10 +675,7 @@ describe('useGetMessagesByConvoId', () => {
     queryClient.setQueryData([QueryKeys.messages, conversationId], currentMessages);
     queryClient.setQueryData([QueryKeys.activeJobs], { activeJobIds: [conversationId] });
 
-    const mockGetMessagesByConvoId = dataService.getMessagesByConvoId as jest.MockedFunction<
-      typeof dataService.getMessagesByConvoId
-    >;
-    mockGetMessagesByConvoId.mockResolvedValue(serverMessages);
+    mockListMessages.mockResolvedValue(page(serverMessages));
 
     const { result, unmount } = renderHook(
       () => useGetMessagesByConvoId(conversationId, undefined, { isStreaming: false }),
@@ -579,9 +689,10 @@ describe('useGetMessagesByConvoId', () => {
     await waitFor(() => {
       expect(result.current.data).toBe(currentMessages);
     });
-    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(conversationId, {
-      toolPreviews: true,
-    });
+    expect(mockListMessages).toHaveBeenCalledWith(
+      { conversationId, pageSize: 40 },
+      { toolPreviews: true },
+    );
     expect(queryClient.getQueryData([QueryKeys.messages, conversationId])).toBe(currentMessages);
 
     unmount();
@@ -608,10 +719,7 @@ describe('useGetMessagesByConvoId', () => {
     });
     queryClient.setQueryData([QueryKeys.messages, conversationId], currentMessages);
 
-    const mockGetMessagesByConvoId = dataService.getMessagesByConvoId as jest.MockedFunction<
-      typeof dataService.getMessagesByConvoId
-    >;
-    mockGetMessagesByConvoId.mockRejectedValueOnce({ status: 404 });
+    mockListMessages.mockRejectedValueOnce({ status: 404 });
 
     const { result, unmount } = renderHook(
       () => useGetMessagesByConvoId(conversationId, { enabled: false }, { isStreaming: true }),
@@ -625,9 +733,10 @@ describe('useGetMessagesByConvoId', () => {
     await waitFor(() => {
       expect(result.current.data).toBe(currentMessages);
     });
-    expect(dataService.getMessagesByConvoId).toHaveBeenCalledWith(conversationId, {
-      toolPreviews: true,
-    });
+    expect(mockListMessages).toHaveBeenCalledWith(
+      { conversationId, pageSize: 40 },
+      { toolPreviews: true },
+    );
     expect(queryClient.getQueryData([QueryKeys.messages, conversationId])).toBe(currentMessages);
     expect(logger.warn).toHaveBeenCalledWith(
       'messages',
@@ -635,6 +744,108 @@ describe('useGetMessagesByConvoId', () => {
       currentMessages,
     );
 
+    unmount();
+  });
+});
+
+describe('useOlderMessages', () => {
+  it('does not carry an older-page error into another conversation', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData([QueryKeys.messages, 'first'], [message({ messageId: 'first-row' })]);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'first'], 'cursor-first');
+    queryClient.setQueryData(
+      [QueryKeys.messages, 'second'],
+      [message({ messageId: 'second-row' })],
+    );
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'second'], 'cursor-second');
+    mockListMessages.mockRejectedValue(new Error('failed'));
+    const { result, rerender, unmount } = renderHook(({ id }) => useOlderMessages(id), {
+      initialProps: { id: 'first' },
+      wrapper: createWrapper(queryClient, '/c/first'),
+    });
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    await waitFor(() => expect(result.current.loadOlderError).toBe(true));
+    rerender({ id: 'second' });
+    await waitFor(() => expect(result.current.loadOlderError).toBe(false));
+    expect(result.current.hasOlder).toBe(true);
+    unmount();
+  });
+
+  it('records a cursor when a resumed stream initializes the message cache', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const recent = [message({ messageId: 'latest' })];
+    mockListMessages.mockResolvedValue(page(recent, 'cursor-1'));
+    await expect(fetchRecentConversationMessages('convo-id', queryClient)).resolves.toEqual(recent);
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('cursor-1');
+    expect(queryClient.getQueryData([QueryKeys.messageRecentIds, 'convo-id'])).toEqual(['latest']);
+  });
+
+  it('does not apply a stale older page after the cursor changes', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const cached = [message({ messageId: 'recent' })];
+    queryClient.setQueryData([QueryKeys.messages, 'convo-id'], cached);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'cursor-1');
+    const request = deferred<ReturnType<typeof page>>();
+    mockListMessages.mockReturnValue(request.promise);
+    const { result, unmount } = renderHook(() => useOlderMessages('convo-id'), {
+      wrapper: createWrapper(queryClient, '/c/convo-id'),
+    });
+
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    act(() => queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'new-cursor'));
+    await act(async () => {
+      request.resolve(page([message({ messageId: 'stale' })]));
+      await request.promise;
+    });
+    expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toBe(cached);
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('new-cursor');
+    unmount();
+  });
+
+  it('prepends an older page once and advances the cursor', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData([QueryKeys.messages, 'convo-id'], [message({ messageId: 'recent' })]);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'cursor-1');
+    mockListMessages.mockResolvedValue(
+      page([message({ messageId: 'old' }), message({ messageId: 'recent' })], 'cursor-2'),
+    );
+    const { result, unmount } = renderHook(() => useOlderMessages('convo-id'), {
+      wrapper: createWrapper(queryClient, '/c/convo-id'),
+    });
+
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    await waitFor(() => expect(result.current.isLoadingOlder).toBe(false));
+    expect(mockListMessages).toHaveBeenCalledWith(
+      { conversationId: 'convo-id', pageSize: 20, cursor: 'cursor-1' },
+      { toolPreviews: true },
+    );
+    expect(
+      queryClient
+        .getQueryData<TMessage[]>([QueryKeys.messages, 'convo-id'])
+        ?.map((item) => item.messageId),
+    ).toEqual(['old', 'recent']);
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('cursor-2');
+    unmount();
+  });
+
+  it('keeps the cursor and shows a retry after a failed older-page read', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData([QueryKeys.messages, 'convo-id'], [message({ messageId: 'recent' })]);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'cursor-1');
+    mockListMessages.mockRejectedValueOnce(new Error('unavailable'));
+    mockListMessages.mockResolvedValueOnce(page([message({ messageId: 'old' })]));
+    const { result, unmount } = renderHook(() => useOlderMessages('convo-id'), {
+      wrapper: createWrapper(queryClient, '/c/convo-id'),
+    });
+
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    await waitFor(() => expect(result.current.loadOlderError).toBe(true));
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('cursor-1');
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    await waitFor(() =>
+      expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBeNull(),
+    );
+    expect(result.current.loadOlderError).toBe(false);
     unmount();
   });
 });

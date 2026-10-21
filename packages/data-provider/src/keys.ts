@@ -1,4 +1,6 @@
 export enum QueryKeys {
+  messagePageCursor = 'messagePageCursor',
+  messageRecentIds = 'messageRecentIds',
   workOrders = 'workOrders',
   notebook = 'notebook',
   todos = 'todos',

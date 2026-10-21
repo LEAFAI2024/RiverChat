@@ -49,11 +49,15 @@ describe('clearMessagesCache', () => {
     const conversationId = 'conversation-1';
     const messages = [makeMessage({ conversationId })];
     queryClient.setQueryData([QueryKeys.messages, conversationId], messages);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, conversationId], 'cursor');
+    queryClient.setQueryData([QueryKeys.messageRecentIds, conversationId], ['msg-1']);
     queryClient.setQueryData([QueryKeys.messages, Constants.NEW_CONVO], messages);
 
     clearMessagesCache(queryClient, conversationId);
 
     expect(queryClient.getQueryData([QueryKeys.messages, conversationId])).toBeUndefined();
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, conversationId])).toBeUndefined();
+    expect(queryClient.getQueryData([QueryKeys.messageRecentIds, conversationId])).toBeUndefined();
     expect(queryClient.getQueryData([QueryKeys.messages, Constants.NEW_CONVO])).toEqual([]);
   });
 });
@@ -64,6 +68,8 @@ describe('clearDeletedConversationMessagesCache', () => {
     const conversationId = 'conversation-1';
     const messages = [makeMessage({ conversationId })];
     queryClient.setQueryData([QueryKeys.messages, conversationId], messages);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, conversationId], 'cursor');
+    queryClient.setQueryData([QueryKeys.messageRecentIds, conversationId], ['msg-1']);
     queryClient.setQueryData(
       [QueryKeys.messages, Constants.NEW_CONVO],
       messages.map((message) => ({ ...message })),
@@ -72,6 +78,8 @@ describe('clearDeletedConversationMessagesCache', () => {
     clearDeletedConversationMessagesCache(queryClient, conversationId);
 
     expect(queryClient.getQueryData([QueryKeys.messages, conversationId])).toBeUndefined();
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, conversationId])).toBeUndefined();
+    expect(queryClient.getQueryData([QueryKeys.messageRecentIds, conversationId])).toBeUndefined();
     expect(queryClient.getQueryData([QueryKeys.messages, Constants.NEW_CONVO])).toEqual([]);
   });
 

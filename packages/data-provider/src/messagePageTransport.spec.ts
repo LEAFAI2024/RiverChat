@@ -36,6 +36,14 @@ it('propagates a failed page read without returning a previous page as success',
   expect(get).toHaveBeenCalledTimes(1);
 });
 
+it('requests bounded tool-call previews for paged chat reads', async () => {
+  get.mockResolvedValue({ messages: [], nextCursor: null });
+  await listMessages({ conversationId: 'convo/one', pageSize: 40 }, { toolPreviews: true });
+  expect(get).toHaveBeenCalledWith(
+    '/api/messages?conversationId=convo%2Fone&pageSize=40&toolPreviews=1',
+  );
+});
+
 it('keeps the existing full-conversation caller on its original endpoint', async () => {
   get.mockResolvedValue([]);
   await getMessagesByConvoId('convo');

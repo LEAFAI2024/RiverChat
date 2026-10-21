@@ -112,7 +112,7 @@ import {
   useGetStartupConfig,
   queueTitleGeneration,
   streamStatusQueryKey,
-  fetchConversationMessages,
+  fetchRecentConversationMessages,
 } from '~/data-provider';
 import {
   recoveryDispositionsFamily,
@@ -258,7 +258,7 @@ export default function useResumableSSE(
           queryKey: [QueryKeys.messages, conversationId],
           ...(fallback === true && {
             // The first stream can finish before CREATED mounts the saved-chat query.
-            queryFn: () => fetchConversationMessages(conversationId),
+            queryFn: () => fetchRecentConversationMessages(conversationId, queryClient),
           }),
         }),
       refreshConversation: (conversationId) =>

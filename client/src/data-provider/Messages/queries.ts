@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { UseQueryOptions, QueryObserverResult, QueryClient } from '@tanstack/react-query';
 import type * as t from 'librechat-data-provider';
 import {
@@ -89,6 +89,97 @@ export function fetchConversationMessages(conversationId: string): Promise<t.TMe
   return dataService.getMessagesByConvoId(conversationId, { toolPreviews: true });
 }
 
+const RECENT_MESSAGE_PAGE_SIZE = 40;
+const OLDER_MESSAGE_PAGE_SIZE = 20;
+
+export async function fetchRecentConversationMessages(
+  conversationId: string,
+  queryClient?: QueryClient,
+): Promise<t.TMessage[]> {
+  const page = await dataService.listMessages(
+    { conversationId, pageSize: RECENT_MESSAGE_PAGE_SIZE },
+    { toolPreviews: true },
+  );
+  queryClient?.setQueryData([QueryKeys.messagePageCursor, conversationId], page.nextCursor);
+  queryClient?.setQueryData(
+    [QueryKeys.messageRecentIds, conversationId],
+    page.messages.map((message) => message.messageId),
+  );
+  return page.messages.reverse();
+}
+
+export function mergeRecentMessagePage(
+  recent: t.TMessage[],
+  current: t.TMessage[] | undefined,
+  previousRecentIds: string[] | undefined,
+): { messages: t.TMessage[]; keptOlder: boolean } {
+  if (!current?.length || !recent.length || !previousRecentIds?.length) {
+    return { messages: recent, keptOlder: false };
+  }
+  const firstRecentIndex = current.findIndex((item) => item.messageId === recent[0].messageId);
+  if (firstRecentIndex <= 0) return { messages: recent, keptOlder: false };
+  // Only preserve rows loaded by older-page navigation. A row from the previous recent page
+  // that disappeared on the server must not be resurrected from the cache after deletion.
+  const priorRecent = new Set(previousRecentIds);
+  const older = current
+    .slice(0, firstRecentIndex)
+    .filter((item) => !priorRecent.has(item.messageId));
+  return {
+    messages: [...older, ...recent],
+    keptOlder: older.length > 0,
+  };
+}
+
+export function useOlderMessages(conversationId: string) {
+  const queryClient = useQueryClient();
+  const cursorKey = [QueryKeys.messagePageCursor, conversationId];
+  const { data: cursor } = useQuery<string | null>(cursorKey, () => Promise.resolve(null), {
+    enabled: false,
+  });
+  const mutation = useMutation(
+    async ({
+      conversationId: requestedId,
+      cursor: pageCursor,
+    }: {
+      conversationId: string;
+      cursor: string;
+    }) =>
+      dataService.listMessages(
+        { conversationId: requestedId, pageSize: OLDER_MESSAGE_PAGE_SIZE, cursor: pageCursor },
+        { toolPreviews: true },
+      ),
+    {
+      onSuccess: (page, { conversationId: requestedId, cursor: pageCursor }) => {
+        const requestedCursorKey = [QueryKeys.messagePageCursor, requestedId];
+        if (queryClient.getQueryData<string | null>(requestedCursorKey) !== pageCursor) return;
+        const messageKey = [QueryKeys.messages, requestedId];
+        const current = queryClient.getQueryData<t.TMessage[]>(messageKey);
+        if (!current?.length) return;
+        const present = new Set(current.map((message) => message.messageId));
+        const older = page.messages.reverse().filter((message) => !present.has(message.messageId));
+        queryClient.setQueryData<t.TMessage[]>(messageKey, [...older, ...current]);
+        queryClient.setQueryData(requestedCursorKey, page.nextCursor);
+      },
+    },
+  );
+  const resetMutation = mutation.reset;
+  useEffect(() => {
+    resetMutation();
+  }, [conversationId, resetMutation]);
+  return {
+    hasOlder: typeof cursor === 'string' && cursor.length > 0,
+    isLoadingOlder: mutation.isLoading,
+    loadOlderError: mutation.isError,
+    loadOlder: (): boolean => {
+      if (typeof cursor === 'string' && cursor.length > 0 && !mutation.isLoading) {
+        mutation.mutate({ conversationId, cursor });
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
 /**
  * The stored content of one tool-call part, for a preview the reader opened. Kept under its own
  * key and never merged into `[messages, id]`, so a refetch of the conversation cannot drop it and
@@ -143,6 +234,12 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
   const isStreaming = options?.isStreaming === true;
   const isStreamingRef = useRef(isStreaming);
 
+  // Keep the page boundary alive for as long as the message cache has an active reader.
+  // Otherwise React Query collects this unobserved metadata while the chat stays open.
+  useQuery<string[]>([QueryKeys.messageRecentIds, id], () => Promise.resolve([]), {
+    enabled: false,
+  });
+
   useLayoutEffect(() => {
     isStreamingRef.current = isStreaming;
   }, [isStreaming]);
@@ -163,8 +260,14 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
         findConvoInAllQueries(queryClient, id)?.lastResponseAt,
       );
       let result: t.TMessage[];
+      let nextCursor: string | null;
       try {
-        result = await fetchConversationMessages(id);
+        const page = await dataService.listMessages(
+          { conversationId: id, pageSize: RECENT_MESSAGE_PAGE_SIZE },
+          { toolPreviews: true },
+        );
+        result = page.messages.reverse();
+        nextCursor = page.nextCursor;
       } catch (error) {
         const currentMessages = queryClient.getQueryData<t.TMessage[]>(queryKey);
         if (
@@ -209,9 +312,14 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
         return currentMessages;
       }
 
+      const mergedPage = mergeRecentMessagePage(
+        result,
+        currentMessages,
+        queryClient.getQueryData<string[]>([QueryKeys.messageRecentIds, id]),
+      );
       const stableMessages = getStableMessages({
         pathname: location.pathname,
-        result,
+        result: mergedPage.messages,
         currentMessages,
         isStreaming: isStreamingRef.current || hasActiveJob(queryClient, id),
       });
@@ -225,7 +333,17 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
         );
       }
 
-      completeMessagesReplyFetch(queryClient, id, request, stableMessages === result);
+      const acceptedServerResult = stableMessages === mergedPage.messages;
+      completeMessagesReplyFetch(queryClient, id, request, acceptedServerResult);
+      if (acceptedServerResult && !mergedPage.keptOlder) {
+        queryClient.setQueryData([QueryKeys.messagePageCursor, id], nextCursor);
+      }
+      if (acceptedServerResult) {
+        queryClient.setQueryData(
+          [QueryKeys.messageRecentIds, id],
+          result.map((message) => message.messageId),
+        );
+      }
       return stableMessages;
     },
     {

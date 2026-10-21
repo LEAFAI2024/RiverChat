@@ -1,5 +1,6 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { useAtomValue } from 'jotai';
+import { Button } from '@librechat/client';
 import { Constants } from 'librechat-data-provider';
 import { useIsSubmitting } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
@@ -28,14 +29,22 @@ import { cn } from '~/utils';
 function MessagesViewContent({
   messagesTree: _messagesTree,
   messages,
+  olderMessages,
 }: {
   messagesTree?: TMessage[] | null;
   messages?: TMessage[] | null;
+  olderMessages?: OlderMessages;
 }) {
   const localize = useLocalize();
   const fontSize = useAtomValue(fontSizeAtom);
   const { screenshotTargetRef } = useScreenshot();
   const [currentEditId, setCurrentEditId] = useState<number | string | null>(-1);
+  const beforePrepend = useRef<{
+    height: number;
+    top: number;
+    firstId?: string;
+    conversationId?: string;
+  } | null>(null);
 
   const {
     conversation,
@@ -48,8 +57,42 @@ function MessagesViewContent({
   } = useMessageScrolling(_messagesTree);
 
   useScrollbarGutter(scrollableRef);
-
   const { conversationId } = conversation ?? {};
+
+  useLayoutEffect(() => {
+    const snapshot = beforePrepend.current;
+    const scrollable = scrollableRef.current;
+    if (!snapshot || !scrollable) return;
+    if (snapshot.conversationId !== messages?.[0]?.conversationId) {
+      beforePrepend.current = null;
+      return;
+    }
+    if (snapshot.firstId === messages?.[0]?.messageId) return;
+    scrollable.scrollTop = snapshot.top + scrollable.scrollHeight - snapshot.height;
+    beforePrepend.current = null;
+  }, [messages, scrollableRef]);
+
+  useEffect(() => {
+    if (
+      olderMessages?.loadOlderError ||
+      (beforePrepend.current &&
+        beforePrepend.current.conversationId !== messages?.[0]?.conversationId)
+    ) {
+      beforePrepend.current = null;
+    }
+  }, [messages, olderMessages?.loadOlderError]);
+
+  const loadOlder = () => {
+    const scrollable = scrollableRef.current;
+    if (!scrollable || !olderMessages?.loadOlder()) return;
+    beforePrepend.current = {
+      height: scrollable.scrollHeight,
+      top: scrollable.scrollTop,
+      firstId: messages?.[0]?.messageId,
+      conversationId: messages?.[0]?.conversationId ?? undefined,
+    };
+  };
+
   const fileMap = useFileMapContext();
   const threadRows = useThreadRows(FLAT_THREAD ? messages : null, conversationId, fileMap);
   const { index, latestMessageId, latestMessageDepth, messagesKey } = useChatContext();
@@ -148,6 +191,20 @@ function MessagesViewContent({
             }}
           >
             <div ref={contentRef} className="flex flex-col pt-14 pb-9">
+              {(olderMessages?.hasOlder || olderMessages?.loadOlderError) && (
+                <div className="flex flex-col items-center gap-2 pb-4">
+                  <Button
+                    variant="outline"
+                    onClick={loadOlder}
+                    disabled={olderMessages.isLoadingOlder}
+                  >
+                    {localize('com_ui_load_older_messages')}
+                  </Button>
+                  {olderMessages.loadOlderError && (
+                    <p role="alert">{localize('com_ui_load_older_messages_error')}</p>
+                  )}
+                </div>
+              )}
               {(_messagesTree && _messagesTree.length == 0) || _messagesTree === null ? (
                 <div
                   className={cn(
@@ -230,15 +287,28 @@ function MessagesViewContent({
 export default function MessagesView({
   messagesTree,
   messages,
+  olderMessages,
 }: {
   messagesTree?: TMessage[] | null;
   messages?: TMessage[] | null;
+  olderMessages?: OlderMessages;
 }) {
   return (
     <MessagesViewProvider>
       <MessagePartsHostProvider host={appMessagePartsHost}>
-        <MessagesViewContent messagesTree={messagesTree} messages={messages} />
+        <MessagesViewContent
+          messagesTree={messagesTree}
+          messages={messages}
+          olderMessages={olderMessages}
+        />
       </MessagePartsHostProvider>
     </MessagesViewProvider>
   );
 }
+
+type OlderMessages = {
+  hasOlder: boolean;
+  isLoadingOlder: boolean;
+  loadOlderError: boolean;
+  loadOlder: () => boolean;
+};

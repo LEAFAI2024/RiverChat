@@ -1238,8 +1238,12 @@ export function genTitle(payload: m.TGenTitleRequest): Promise<m.TGenTitleRespon
   return request.get(endpoints.genTitle(payload.conversationId));
 }
 
-export const listMessages = (params?: q.MessagesListParams): Promise<q.MessagesListResponse> => {
-  return request.get(endpoints.messagesList(params));
+export const listMessages = (
+  params?: q.MessagesListParams,
+  options?: { toolPreviews?: boolean },
+): Promise<q.MessagesListResponse> => {
+  const url = endpoints.messagesList(params);
+  return request.get(options?.toolPreviews === true ? withToolCallPreviews(url) : url);
 };
 
 export function updateMessage(payload: t.TUpdateMessageRequest): Promise<unknown> {

@@ -412,6 +412,8 @@ export const clearMessagesCache = (
   // An absent existing-conversation cache means its history must load before sending.
   if (convoId !== Constants.NEW_CONVO) {
     queryClient.removeQueries([QueryKeys.messages, convoId], { exact: true });
+    queryClient.removeQueries([QueryKeys.messagePageCursor, convoId], { exact: true });
+    queryClient.removeQueries([QueryKeys.messageRecentIds, convoId], { exact: true });
   }
 
   queryClient.setQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO], []);
@@ -447,6 +449,8 @@ export const clearDeletedConversationMessagesCache = (
   const newConversationAliasesDeleted = newConversationCacheAliases(queryClient, conversationId);
 
   queryClient.removeQueries([QueryKeys.messages, conversationId], { exact: true });
+  queryClient.removeQueries([QueryKeys.messagePageCursor, conversationId], { exact: true });
+  queryClient.removeQueries([QueryKeys.messageRecentIds, conversationId], { exact: true });
 
   if (!newConversationAliasesDeleted) {
     return;

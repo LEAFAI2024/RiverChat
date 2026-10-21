@@ -4485,5 +4485,7 @@
   "com_ui_voice_recording_required": "Select a recording before starting the internal voice test.",
   "com_ui_voice_output_start": "Record received audio",
   "com_ui_voice_output_stop": "Finish audio recording",
-  "com_ui_voice_output_download": "Download received audio"
+  "com_ui_voice_output_download": "Download received audio",
+  "com_ui_load_older_messages": "Load older messages",
+  "com_ui_load_older_messages_error": "Older messages could not be loaded. Try again."
 }

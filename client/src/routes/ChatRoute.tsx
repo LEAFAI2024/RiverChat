@@ -36,6 +36,7 @@ import {
   useListAgentsQuery,
   useProjectQuery,
   useGetMessagesByConvoId,
+  useOlderMessages,
 } from '~/data-provider';
 import {
   useAssistantListMap,
@@ -85,6 +86,7 @@ export default function ChatRoute() {
     },
     { isStreaming: isSubmitting },
   );
+  const olderMessages = useOlderMessages(conversationId);
   const projectIdParam = searchParams.get('projectId');
   const chatProjectId = isValidChatProjectId(projectIdParam) ? projectIdParam : null;
   useIdChangeEffect(conversationId);
@@ -488,6 +490,7 @@ export default function ChatRoute() {
           <ChatView
             index={index}
             messagesQuery={messagesQuery}
+            olderMessages={olderMessages}
             project={verifiedChatProjectId ? projectQuery.data : undefined}
             routePending={routeState.pending}
           />
