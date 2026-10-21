@@ -108,6 +108,7 @@ let currentTrack: { stop: jest.Mock };
 let originalRequestAnimationFrame: typeof window.requestAnimationFrame;
 let originalCancelAnimationFrame: typeof window.cancelAnimationFrame;
 let frameId = 0;
+let pendingAnimationFrame: FrameRequestCallback | null;
 
 function setup({ autoSendText = -1 }: { autoSendText?: number } = {}) {
   const setText = jest.fn();
@@ -149,6 +150,7 @@ describe('useSpeechToTextExternal', () => {
     FakeMediaRecorder.supportedType = 'audio/webm';
     FakeAudioContext.instances = [];
     frameId = 0;
+    pendingAnimationFrame = null;
 
     const { stream, track } = makeStream();
     currentTrack = track;
@@ -164,10 +166,9 @@ describe('useSpeechToTextExternal', () => {
     originalRequestAnimationFrame = window.requestAnimationFrame;
     originalCancelAnimationFrame = window.cancelAnimationFrame;
     mockCancelAnimationFrame = jest.fn();
-    /* The loop is registered but never run: what matters here is that the id it
-       leaves behind is the one the teardown cancels. */
-    window.requestAnimationFrame = jest.fn(() => {
+    window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
       frameId += 1;
+      pendingAnimationFrame = callback;
       return frameId;
     }) as unknown as typeof window.requestAnimationFrame;
     window.cancelAnimationFrame = mockCancelAnimationFrame;
@@ -328,6 +329,33 @@ describe('useSpeechToTextExternal', () => {
     expect(FakeAudioContext.instances[0].close).toHaveBeenCalled();
     /* The take was dropped, not transcribed: nothing is left to submit into. */
     expect(mockProcessAudio).not.toHaveBeenCalled();
+  });
+
+  it('keeps recording through a three-second pause and auto-stops after sustained silence', async () => {
+    jest.useFakeTimers({ doNotFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    const { result } = setup();
+    await start(result.current.externalStartRecording);
+
+    const recorder = FakeMediaRecorder.instances[0];
+    act(() => recorder.emitData(new Blob(['spoken words'], { type: 'audio/webm' })));
+    const silenceStart = Date.now();
+
+    await act(async () => {
+      jest.setSystemTime(silenceStart + 3_000);
+      pendingAnimationFrame?.(performance.now());
+    });
+
+    expect(recorder.state).toBe('recording');
+    expect(currentTrack.stop).not.toHaveBeenCalled();
+
+    await act(async () => {
+      jest.setSystemTime(silenceStart + 8_001);
+      pendingAnimationFrame?.(performance.now());
+    });
+
+    expect(recorder.state).toBe('inactive');
+    expect(currentTrack.stop).toHaveBeenCalledTimes(1);
+    expect(mockProcessAudio).toHaveBeenCalledTimes(1);
   });
 
   it('stops a microphone stream that arrives after the composer is gone', async () => {

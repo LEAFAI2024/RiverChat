@@ -4,6 +4,8 @@ import { useToastContext } from '@librechat/client';
 import { useSpeechToTextMutation } from '~/data-provider';
 import store from '~/store';
 
+const SILENCE_STOP_THRESHOLD_MS = 8_000;
+
 export const getBestSupportedMimeType = (
   isTypeSupported: (type: string) => boolean = (type) =>
     typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type),
@@ -184,7 +186,7 @@ const useSpeechToTextExternal = (
       }
 
       const timeSinceLastSound = Date.now() - lastSoundTime;
-      const isOverSilenceThreshold = timeSinceLastSound > 3000;
+      const isOverSilenceThreshold = timeSinceLastSound > SILENCE_STOP_THRESHOLD_MS;
 
       if (isOverSilenceThreshold) {
         stopRecording();
