@@ -123,3 +123,35 @@ manifest宣告`assets/index.CBO2malA.js`的SHA256為`f6418089e904c52fb49258390be
 - **其他場景維持原標籤**：Voice連續對話/掛斷重連、WhatsApp發送/備份及各模組使用者驗收，沒有新收據就不升級。既有測試阻塞也不憑新commit自動清除。
 
 此更新在以`613ac81f4`為基準的文檔專用臨時worktree完成，僅修改本帳本。Typecheck與功能測試不適用此次純文檔差異；文檔檢查不等於上述候選已可部署。正式服務與跨owner程式仍由新統籌安排。
+
+## E07 WhatsApp備份候選交付：尚未部署或還原驗收
+
+2026-10-21新統籌（來源同E06）直接回報：E06文檔已納入更新後候選`c702e0a55ed95771d35058e1e1c1cc9b2914d13c`，其中新增WhatsApp backup交付。**這是候選整合證據，不是正式部署收據**；E06的`613ac81f4`保留為當時歷史快照。
+
+### 提交與路徑
+
+本窗口唯讀Git確認backup來源commit `ef5615902da13e14f26b5f6e22cbda86a685be78`存在，parent為`613ac81f4420a928b72cde08d894b0e26f3b0a58`，且是上述`c702e0a55`候選的祖先。該交付僅四檔：
+
+- `infrastructure/runtime/whatsapp-backup.md`
+- `scripts/backup-whatsapp-runtime.test.cjs`
+- `scripts/native-whatsapp-backup.cjs`
+- `scripts/native-whatsapp-backup.ps1`
+
+交付說明為原子發布WhatsApp備份資料：兩份來源樹一起staging、驗證後以目錄rename發布；未完整run沒有有效manifest，不應還原。此處只核對Git範圍與交付說明，不宣稱本窗口已驗證檔案系統中斷、writer排他或還原行為。
+
+### 驗證來源歸屬
+
+| 證據提供者 | 回報結果 | 本窗口的核對／限制 |
+|---|---|---|
+| Backup owner，經新統籌轉述 | 三套focused測試56/56；ESLint、Prettier、PowerShell AST、JS syntax、diff check通過 | 本窗口未重跑；未收到三套命令、逐套結果收據與hash，不把56加到既有測試計數 |
+| 新統籌整合端 | 整合後diff check與node syntax通過 | 僅候選整合檢查，不是正式運行或使用者驗收 |
+| 本文檔窗口 | 唯讀確認commit、parent、四檔範圍、候選包含backup提交及E06文字 | 此批只更新帳本，沒有執行備份、鎖定writer、建立/啟動容器或還原資料 |
+
+### 仍阻塞／待補證據
+
+1. 候選仍未部署、未切正式服務、未做live writer fence／restore／使用者驗收；不能將`c702e0a55`或`ef5615902`稱為正式運行版本。
+2. 仍需唯一服務owner提供已授權的正式writer fence證據、對應run/manifest/hash、隔離還原結果與使用者驗收；此帳本不觸發這些操作。
+3. 需要候選測試命令與原始結果、實際部署時的source/image manifest、啟用時間及rollback點，才能補足版本與驗收鏈；E01舊image與E05前端來源不能代替。
+4. E06其餘缺項不因backup候選合入自動解除：AccessRight/MCP live、Task同步時效、Tencent gate、Voice與其他模組驗收仍維持原有未確認／阻塞標籤。
+
+本批在精確`c702e0a55`基準的任務專用臨時worktree只追加E07；純文檔typecheck/功能測試不適用。本窗口交付提交不代表候選已發布。
