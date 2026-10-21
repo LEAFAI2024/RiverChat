@@ -24,6 +24,7 @@ export interface WorkHandoffRecord {
   instruction: string;
   status: WorkHandoffStatus;
   resultRef?: string;
+  lastDraftId?: string;
   waitingReason?: 'data' | 'approval' | 'external_receipt';
   waitingRef?: string;
   createdAt: Date;
@@ -44,6 +45,7 @@ export interface IWorkHandoff {
   instruction: string;
   status: WorkHandoffStatus;
   resultRef?: string;
+  lastDraftId?: string;
   waitingReason?: 'data' | 'approval' | 'external_receipt';
   waitingRef?: string;
   claimToken?: string;

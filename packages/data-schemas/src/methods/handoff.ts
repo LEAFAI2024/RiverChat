@@ -459,6 +459,11 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
       if (to === 'completed' && (!resultRef || !/^\S{1,256}$/.test(resultRef))) {
         throw new Error('WORK_HANDOFF_RESULT_REQUIRED');
       }
+      const draftId =
+        to === 'completed' && resultRef?.startsWith('draft:') ? resultRef.slice(6) : null;
+      if (draftId !== null && !/^[a-f\d-]{36}$/.test(draftId)) {
+        throw new Error('INVALID_WORK_HANDOFF_DRAFT_REFERENCE');
+      }
       if (to === 'waiting' && (!waitingReason || !waitingRef || !/^\S{1,256}$/.test(waitingRef))) {
         throw new Error('WORK_HANDOFF_WAITING_REASON_REQUIRED');
       }
@@ -471,6 +476,7 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
             status: 'running',
             claimToken,
             claimExpiresAt: { $gt: new Date() },
+            ...(draftId !== null ? { lastDraftId: draftId } : {}),
           },
           {
             $set: {
