@@ -1,5 +1,13 @@
 # RC-V1-BUILD-001 implementation record
 
+## 2026-10-22 — P0 quality recheck (documentation-only batch)
+
+- Separate managed worktree `v1-p0-audit`, branch `codex/v1-p0-quality-audit-20261022`, based on clean candidate `a4a8f246f74a6158a7f4a6bac29393def7a341b4`. No shared checkout, Tencent source, production data or running configuration was modified. The unfinished P2 paged-UI worktree is excluded from this batch and is not an integration candidate.
+- Added `docs/riverchat/v1/p0-quality-audit-20261022.md`; original proposal unchanged. It distinguishes reusable code from wired behavior, records actual development-runtime versions and an idle resource snapshot, and lists missing source provenance, test fixture/performance baseline, Daily Log search, To-Do wake producer and Tencent migration decisions.
+- An independent read-only quality review checked the P0 record against the proposal and source. It agreed that P0 is a partial inventory, not an accepted baseline, and identified missing dependency/runtime inventory, migration mapping and measured performance. A second review corrected an over-specific To-Do implementation claim. The new audit records these gaps without treating code presence or a mock as end-to-end success.
+- Verification for this documentation-only batch: targeted source inspection and read-only `git`, `node` and `docker` commands listed in the audit; staged `git diff --check` and scoped Prettier of the new audit were run before commit, and all repository paths named in its evidence table resolved. Existing `progress.md` formatting was not rewritten. No feature, browser, customer-data or live-memory integration tests. No production deployment is authorized.
+- Next: preserve the Tencent private-memory gate, complete reproducible synthetic baseline evidence, then resume the independently scoped P2 UI batch. Do not label P0 or V1 accepted merely because this audit is committed.
+
 ## 2026-10-21 — P0 baseline
 
 - Source proposal: `RC-V1-BUILD-001.md` in this directory; copied from the supplied 476-line attachment. Only line endings and three Markdown hard-break trailing spaces were normalized for repository whitespace checks; the proposal wording is unchanged.
