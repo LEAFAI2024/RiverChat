@@ -61,3 +61,16 @@ test('invalid history cursor fails before database access', async () => {
   ).rejects.toThrow('WHATSAPP_APPROVAL_INPUT_INVALID');
   expect(pool.connect).not.toHaveBeenCalled();
 });
+
+test('unscoped history preserves each conversation and authorizes the owner', async () => {
+  const { service, query, rows } = fixture();
+  rows[0].conversation_id = 'second-conversation';
+  const authorize = jest.fn(async () => {});
+  const result = await service.approvalHistory(owner, undefined, undefined, authorize);
+  expect(result.items[0].conversationId).toBe('second-conversation');
+  expect(result.items[1].conversationId).toBe('fixture-conversation');
+  expect(authorize).toHaveBeenCalledTimes(2);
+  const select = query.mock.calls.find(([sql]) => sql.includes('SELECT r.account_id'));
+  expect(select?.[1]).toEqual([owner.tenantId, owner.riverUserId, null, null, null]);
+  expect(select?.[0]).toContain('a.source_account_ref=r.source_account_ref');
+});

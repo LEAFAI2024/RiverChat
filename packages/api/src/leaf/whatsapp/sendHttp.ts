@@ -1,14 +1,14 @@
 import { z } from 'zod';
 import { Router } from 'express';
+import type { WhatsAppSendResult } from 'librechat-data-provider';
 import type { Request, RequestHandler } from 'express';
 import type { Pool, PoolClient } from 'pg';
-import type { WhatsAppSendResult } from 'librechat-data-provider';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { WhatsAppSendProvider } from './sendProvider';
 import type { WhatsAppUploads } from './uploads';
 import { whatsappApprovalInputSchema, whatsappSendInputSchema } from './sendProvider';
-import { FoundationError } from '../foundation/types';
 import { WhatsAppManualSend, WhatsAppSendNotDispatchedError } from './send';
+import { FoundationError } from '../foundation/types';
 
 export interface WhatsAppSendHttpOptions {
   pool: Pool;
@@ -181,7 +181,7 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
     handle(async (req) => {
       const parsed = z
         .object({
-          conversationId: whatsappApprovalInputSchema.shape.conversationId,
+          conversationId: whatsappApprovalInputSchema.shape.conversationId.optional(),
           cursor: z.string().min(1).max(256).optional(),
         })
         .strict()

@@ -2,18 +2,18 @@ import { Pool } from 'pg';
 import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
-import { MongoMemoryServer } from 'mongodb-memory-server';
-import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { WhatsAppSendRequest } from 'librechat-data-provider';
-import type { WhatsAppBinding } from './types';
+import type { PoolClient } from 'pg';
 import type { WhatsAppSendAcknowledgement } from './sendProvider';
+import type { WhatsAppSendHttpOptions } from './sendHttp';
+import type { WhatsAppBinding } from './types';
+import { WhatsAppManualSend, WhatsAppSendNotDispatchedError } from './send';
 import { FoundationError } from '../foundation/types';
 import { createWhatsAppSendRouter } from './sendHttp';
-import type { WhatsAppSendHttpOptions } from './sendHttp';
-import { WhatsAppManualSend, WhatsAppSendNotDispatchedError } from './send';
 import { WhatsAppStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
@@ -350,6 +350,42 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
       .query({ conversationId });
     expect(other.status).toBe(200);
     expect(other.body).toEqual({ items: [], nextCursor: null });
+    const secondConversationId = `conversation-history-${randomUUID()}`;
+    await pool.query(
+      `INSERT INTO leaf_whatsapp.approved_replies
+       (tenant_id,river_user_id,account_id,approval_id,conversation_id,
+        assistant_message_id,text,recipients,work_references,source_account_ref)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::text[],'[]'::jsonb,$9)`,
+      [
+        account.tenantId,
+        account.riverUserId,
+        account.accountId,
+        randomUUID(),
+        secondConversationId,
+        'answer-other-conversation',
+        'Fixture approval',
+        [chatId],
+        account.storePath,
+      ],
+    );
+    const globalFirst = await request(app).get('/approved-replies');
+    expect(globalFirst.status).toBe(200);
+    expect(globalFirst.body.items).toHaveLength(25);
+    expect(globalFirst.body.items[0].conversationId).toBe(secondConversationId);
+    expect(globalFirst.body.nextCursor).toEqual(expect.any(String));
+    const globalSecond = await request(app)
+      .get('/approved-replies')
+      .query({ cursor: globalFirst.body.nextCursor });
+    expect(globalSecond.status).toBe(200);
+    expect(globalSecond.body.items).toHaveLength(3);
+    expect(globalSecond.body.nextCursor).toBeNull();
+    const otherGlobal = await request(
+      httpApp({
+        context: async () => ({ tenantId: account.tenantId, riverUserId: 'different-owner' }),
+      }),
+    ).get('/approved-replies');
+    expect(otherGlobal.status).toBe(200);
+    expect(otherGlobal.body).toEqual({ items: [], nextCursor: null });
     expect(senderCalls).toBe(0);
   });
   test('recovered approval marks an aged dispatch fence uncertain without resending', async () => {

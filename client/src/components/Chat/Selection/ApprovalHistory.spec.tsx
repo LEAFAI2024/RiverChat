@@ -1,7 +1,7 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import i18n from 'i18next';
 import { request } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { formatDisplayDateTime } from '~/utils/date';
 import ApprovalHistory from './ApprovalHistory';
@@ -17,14 +17,20 @@ jest.mock('~/hooks/useLocalize', () => ({
 jest.mock('./ReplySheet', () => ({
   __esModule: true,
   default: ({
+    conversationId,
     messageId,
     draft,
     recoveredFromStorage,
   }: {
+    conversationId: string;
     messageId: string;
     draft: string;
     recoveredFromStorage: boolean;
-  }) => <div data-testid="recovered-reply">{`${messageId}:${draft}:${recoveredFromStorage}`}</div>,
+  }) => (
+    <div data-testid="recovered-reply" data-conversation={conversationId}>
+      {`${messageId}:${draft}:${recoveredFromStorage}`}
+    </div>
+  ),
 }));
 
 const accountId = '9f5036fd-0e12-4d36-8dce-8ef9a761e299';
@@ -38,11 +44,11 @@ const item = {
   createdAt: '2026-10-14T08:00:00.000Z',
 };
 
-function mount(userId = 'owner-1') {
+function mount(userId = 'owner-1', scope?: { conversationId?: string }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <ApprovalHistory userId={userId} conversationId="convo-1" />
+      <ApprovalHistory userId={userId} conversationId={scope ? scope.conversationId : 'convo-1'} />
     </QueryClientProvider>,
   );
 }
@@ -52,6 +58,27 @@ beforeEach(() => {
   jest.spyOn(request, 'get').mockReset();
 });
 afterEach(() => jest.restoreAllMocks());
+
+test('WhatsApp page history lists the owner’s approvals across conversations', async () => {
+  (request.get as jest.Mock).mockResolvedValue({
+    items: [{ ...item, conversationId: 'other-conversation' }],
+    nextCursor: null,
+  });
+  mount('owner-1', {});
+  fireEvent.click(screen.getByText('com_ui_leaf_approved_replies'));
+  await waitFor(() =>
+    expect(screen.getByText('com_ui_leaf_review_approved_reply')).toBeInTheDocument(),
+  );
+  expect(request.get).toHaveBeenCalledWith(
+    '/api/auth/leaf/whatsapp/approved-replies',
+    expect.objectContaining({ signal: expect.anything() }),
+  );
+  fireEvent.click(screen.getByText('com_ui_leaf_review_approved_reply'));
+  expect(screen.getByTestId('recovered-reply')).toHaveAttribute(
+    'data-conversation',
+    'other-conversation',
+  );
+});
 
 test('opens a durable approval from server history without staging a new send', async () => {
   (request.get as jest.Mock).mockResolvedValue({ items: [item], nextCursor: null });

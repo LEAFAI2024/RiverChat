@@ -200,6 +200,9 @@ export class WhatsAppManualSend {
       await client.query(`CREATE INDEX IF NOT EXISTS approved_replies_owner_conversation_history
         ON leaf_whatsapp.approved_replies
         (tenant_id,river_user_id,conversation_id,created_at DESC,approval_id DESC)`);
+      await client.query(`CREATE INDEX IF NOT EXISTS approved_replies_owner_history
+        ON leaf_whatsapp.approved_replies
+        (tenant_id,river_user_id,created_at DESC,approval_id DESC)`);
       await client.query(`CREATE TABLE IF NOT EXISTS leaf_whatsapp.manual_sends (
         tenant_id text NOT NULL, river_user_id text NOT NULL, account_id text NOT NULL,
         client_request_id uuid NOT NULL, chat_id text NOT NULL, input_hash text NOT NULL,
@@ -325,7 +328,7 @@ export class WhatsAppManualSend {
 
   async approvalHistory(
     owner: WhatsAppOwner,
-    conversationId: string,
+    conversationId: string | undefined,
     cursor: string | undefined,
     authorize: WhatsAppSendAuthorize,
   ): Promise<WhatsAppApprovalHistoryPage> {
@@ -361,14 +364,15 @@ export class WhatsAppManualSend {
          JOIN leaf_whatsapp.accounts a
            ON a.tenant_id=r.tenant_id AND a.river_user_id=r.river_user_id
           AND a.account_id=r.account_id AND a.source_account_ref=r.source_account_ref
-         WHERE r.tenant_id=$1 AND r.river_user_id=$2 AND r.conversation_id=$3
+         WHERE r.tenant_id=$1 AND r.river_user_id=$2
+           AND ($3::text IS NULL OR r.conversation_id=$3)
            AND ($4::timestamptz IS NULL OR
                 (r.created_at,r.approval_id)<($4::timestamptz,$5::uuid))
          ORDER BY r.created_at DESC,r.approval_id DESC LIMIT 26`,
         [
           owner.tenantId,
           owner.riverUserId,
-          conversationId,
+          conversationId ?? null,
           before?.createdAt ?? null,
           before?.approvalId ?? null,
         ],

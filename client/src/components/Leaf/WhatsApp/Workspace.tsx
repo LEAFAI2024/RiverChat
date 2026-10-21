@@ -21,6 +21,7 @@ import {
 } from '~/data-provider/Leaf/whatsapp';
 import { parseContactChatLink, useContactChat } from '~/data-provider/Leaf/contactChat';
 import { useWhatsAppConnection } from '~/data-provider/Leaf/whatsappConnection';
+import ApprovalHistory from '~/components/Chat/Selection/ApprovalHistory';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
@@ -380,6 +381,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
             {localize('com_ui_whatsapp_title')}
           </span>
         )}
+        <ApprovalHistory userId={userId} />
         {accounts.data && !accounts.isError && accounts.data.accounts.length > 0 && (
           <div className="ml-auto flex min-w-0 items-center gap-1">
             {showAccountSelector ? (

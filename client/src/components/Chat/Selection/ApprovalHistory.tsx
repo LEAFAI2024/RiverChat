@@ -41,7 +41,7 @@ export default function ApprovalHistory({
   conversationId,
 }: {
   userId: string;
-  conversationId: string;
+  conversationId?: string;
 }) {
   const localize = useLocalize();
   const access = useFeatureAccess(PermissionTypes.LEAF_WHATSAPP, true);
@@ -50,23 +50,28 @@ export default function ApprovalHistory({
   const query = useInfiniteQuery<HistoryPage, Error>(
     ['leaf-whatsapp-approval-history', userId, conversationId],
     async ({ pageParam, signal }) => {
-      const params = new URLSearchParams({ conversationId });
+      const params = new URLSearchParams();
+      if (conversationId) params.set('conversationId', conversationId);
       if (pageParam) params.set('cursor', String(pageParam));
-      const raw = await request.get(`${whatsappBase()}/approved-replies?${params}`, { signal });
+      const queryString = params.toString();
+      const raw = await request.get(
+        `${whatsappBase()}/approved-replies${queryString ? `?${queryString}` : ''}`,
+        { signal },
+      );
       const page = historyPageSchema.parse(raw);
-      if (page.items.some((item) => item.conversationId !== conversationId))
+      if (conversationId && page.items.some((item) => item.conversationId !== conversationId))
         throw new Error('WHATSAPP_APPROVAL_RESPONSE_INVALID');
       return page;
     },
     {
-      enabled: open && !!userId && !!conversationId && conversationId !== 'new' && access,
+      enabled: open && !!userId && conversationId !== 'new' && access,
       retry: false,
       cacheTime: 0,
       refetchOnWindowFocus: false,
       getNextPageParam: (page) => page.nextCursor ?? undefined,
     },
   );
-  if (!access || !userId || !conversationId || conversationId === 'new') return null;
+  if (!access || !userId || conversationId === 'new') return null;
   const items = query.data?.pages.flatMap((page) => page.items) ?? [];
   return (
     <>
@@ -146,7 +151,7 @@ export default function ApprovalHistory({
         <ReplySheet
           key={selected.approvalId}
           userId={userId}
-          conversationId={conversationId}
+          conversationId={selected.conversationId}
           messageId={selected.assistantMessageId}
           draft=""
           recoveredFromStorage
