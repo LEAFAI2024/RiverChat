@@ -34,6 +34,9 @@ const combineTranscriptParts = (
   if (draft.toLocaleLowerCase().startsWith(committed.toLocaleLowerCase())) {
     return draft;
   }
+  if (committed.toLocaleLowerCase().startsWith(draft.toLocaleLowerCase())) {
+    return committed;
+  }
 
   const endsWithCjk = CJK_CHARACTER.test(committed.slice(-1));
   const startsWithCjkOrPunctuation =

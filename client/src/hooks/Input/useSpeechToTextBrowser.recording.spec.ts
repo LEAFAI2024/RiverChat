@@ -72,7 +72,7 @@ describe('browser speech recognition', () => {
     expect(mockStop).not.toHaveBeenCalled();
   });
 
-  it('passes the disabled continuous-dictation preference through unchanged', () => {
+  it('keeps browser recognition continuous when silence auto-transcription is disabled', () => {
     mockAutoTranscribeAudio = false;
     const { result } = renderHook(() =>
       useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
@@ -80,7 +80,7 @@ describe('browser speech recognition', () => {
 
     act(() => result.current.startRecording());
 
-    expect(mockStart).toHaveBeenCalledWith({ language: 'zh-TW', continuous: false });
+    expect(mockStart).toHaveBeenCalledWith({ language: 'zh-TW', continuous: true });
   });
 
   it('reports unsupported browsers without starting recognition', () => {
