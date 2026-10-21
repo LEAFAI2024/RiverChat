@@ -247,6 +247,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     if (bootstrapAbort.current && requestIdentity.current !== bootstrapIdentity) {
       bootstrapAbort.current.abort();
       clearVoiceBootstrap();
+      setEnabled(false);
       setState('failed');
       const message = localize('com_ui_voice_context_changed');
       setStatus(message);
@@ -491,6 +492,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     } catch {
       if (!controller.signal.aborted) {
         clearVoiceBootstrap();
+        setEnabled(false);
         setState('failed');
         const message = localize('com_ui_voice_prepare_failed');
         setStatus(message);
@@ -530,6 +532,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     if (!expiresAt) return;
     if (boundRoom.error || (boundRoom.data && boundRoom.data.state !== 'READY')) {
       clearVoiceBootstrap();
+      setEnabled(false);
       setState('failed');
       const message = localize('com_ui_voice_group_unverified');
       setStatus(message);
@@ -540,6 +543,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       () => {
         if (pendingVoiceBootstrap(id)) {
           clearVoiceBootstrap();
+          setEnabled(false);
           setState('failed');
           const message = localize('com_ui_voice_group_timeout');
           setStatus(message);
@@ -595,8 +599,13 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     },
     toggleConversation: () => {
       if (session.current) void end();
-      else if (context) void start();
-      else if (canBootstrap) void bootstrap();
+      else if (context) {
+        setEnabled(true);
+        void start();
+      } else if (canBootstrap) {
+        setEnabled(true);
+        void bootstrap();
+      }
     },
   };
   useLayoutEffect(() => {

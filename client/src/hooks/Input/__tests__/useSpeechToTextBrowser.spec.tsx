@@ -15,9 +15,11 @@ const mockStartListening = jest.fn();
 const mockResetTranscript = jest.fn();
 let mockListening = false;
 let mockFinalTranscript = '';
+let mockInterimTranscript = '';
 /** Delivers a recognizer result the way the library does: a reducer update that
  *  reaches the consumer only on React's next commit. */
 let mockDeliverFinal: (transcript: string) => void = () => undefined;
+let mockDeliverInterim: (transcript: string) => void = () => undefined;
 
 jest.mock('react-speech-recognition', () => {
   const { useState } = jest.requireActual<typeof import('react')>('react');
@@ -30,14 +32,17 @@ jest.mock('react-speech-recognition', () => {
     },
     useSpeechRecognition: () => {
       const [finalTranscript, setFinalTranscript] = useState(mockFinalTranscript);
+      const [interimTranscript, setInterimTranscript] = useState(mockInterimTranscript);
       mockDeliverFinal = setFinalTranscript;
+      mockDeliverInterim = setInterimTranscript;
       return {
         listening: mockListening,
         finalTranscript,
-        interimTranscript: '',
+        interimTranscript,
         resetTranscript: () => {
           mockResetTranscript();
           setFinalTranscript('');
+          setInterimTranscript('');
         },
         isMicrophoneAvailable: true,
         browserSupportsSpeechRecognition: true,
@@ -56,7 +61,7 @@ jest.mock('recoil', () => ({
 }));
 jest.mock('~/store', () => ({
   __esModule: true,
-  default: { languageSTT: 'language', autoTranscribeAudio: 'continuous' },
+  default: { languageSTT: 'language' },
 }));
 
 jest.mock('librechat-data-provider/react-query', () => ({
@@ -94,6 +99,7 @@ describe('useSpeechToTextBrowser', () => {
     jest.clearAllMocks();
     jest.useFakeTimers();
     mockFinalTranscript = '';
+    mockInterimTranscript = '';
     mockListening = false;
   });
 
@@ -109,6 +115,43 @@ describe('useSpeechToTextBrowser', () => {
       jest.advanceTimersByTime(AUTO_SEND_SECONDS * 1000);
     });
     expect(onTranscriptionComplete).toHaveBeenCalledWith('the words that landed', undefined);
+  });
+
+  it('keeps the finalized words visible alongside the current interim words', () => {
+    const { result, rerender, setText } = setup();
+
+    act(() => result.current.startRecording(23));
+    mockListening = true;
+    rerender();
+
+    act(() => mockDeliverFinal('the first committed words'));
+    act(() => mockDeliverInterim('and the next phrase'));
+
+    expect(setText).toHaveBeenLastCalledWith('the first committed words and the next phrase', 23);
+  });
+
+  it('auto-sends finalized and current interim words together', () => {
+    const { result, rerender, onTranscriptionComplete } = setup();
+
+    act(() => result.current.startRecording(24));
+    mockListening = true;
+    rerender();
+    act(() => mockDeliverFinal('the complete sentence'));
+    act(() => mockDeliverInterim('with the final phrase'));
+    act(() => jest.advanceTimersByTime(AUTO_SEND_SECONDS * 1000));
+
+    expect(onTranscriptionComplete).toHaveBeenCalledWith(
+      'the complete sentence with the final phrase',
+      24,
+    );
+  });
+
+  it('starts browser recognition in English continuous mode independent of silence auto-stop', () => {
+    const { result } = setup();
+
+    act(() => result.current.startRecording(25));
+
+    expect(mockStartListening).toHaveBeenCalledWith({ language: 'en-US', continuous: true });
   });
 
   /* The take is cancelled after the transcript arrived but before the delay

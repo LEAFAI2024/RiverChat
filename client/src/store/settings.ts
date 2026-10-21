@@ -113,7 +113,9 @@ const localStorageAtoms = {
   engineSTT: atomWithLocalStorage('engineSTT', 'browser', (engine) =>
     normalizeSavedSpeechEngine(engine, LEGACY_EXTERNAL_STT_ENGINES),
   ),
-  languageSTT: atomWithLocalStorage('languageSTT', ''),
+  languageSTT: atomWithLocalStorage('languageSTT', 'en-US', (language) =>
+    language.trim() ? language : 'en-US',
+  ),
   autoTranscribeAudio: atomWithLocalStorage('autoTranscribeAudio', false),
   decibelValue: atomWithLocalStorage('decibelValue', -45),
   autoSendText: atomWithLocalStorage('autoSendText', -1),

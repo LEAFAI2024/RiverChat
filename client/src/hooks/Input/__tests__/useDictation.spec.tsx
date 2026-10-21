@@ -173,6 +173,21 @@ describe('useDictation', () => {
     expect(ask).toHaveBeenCalledWith({ text: 'final words' });
   });
 
+  it('preserves typed composer text while later speech recognition results settle', async () => {
+    const { result, rerender, methods, currentText } = setup();
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+
+    act(() => mockSetTextCallback('hello'));
+    act(() => methods.setValue('text', 'hello typed'));
+    act(() => result.current.noteManualEdit('hello typed'));
+    act(() => mockSetTextCallback('hello world'));
+    await settle(rerender);
+
+    expect(currentText()).toBe('hello typed world');
+  });
+
   it('owns the Shift+Alt+L shortcut through the dictation lifecycle', () => {
     const { result, rerender } = setup();
 

@@ -68,6 +68,7 @@ import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import AskUserQuestionPopover from './AskUserQuestionPopover';
 import useComposerItems from '~/hooks/Input/useComposerItems';
 import useAttachTarget from '~/hooks/Input/useAttachTarget';
+import { getComposerActionState } from './Composer/actions';
 import { withSelectedReferences } from '../Selection/work';
 import Hints, { composerHintId } from './Composer/Hints';
 import PastedTextDialog from './Files/PastedTextDialog';
@@ -180,6 +181,7 @@ const ChatForm = memo(function ChatForm({
 }: ChatFormProps) {
   const submitButtonRef = useRef<HTMLButtonElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
+  const noteDictationEditRef = useRef<((text: string) => void) | null>(null);
   /** The palette anchors to the whole composer, not to its own button, so it
    *  spans the composer width and sits flush above it. */
   const composerBoxRef = useRef<HTMLDivElement>(null);
@@ -544,13 +546,16 @@ const ChatForm = memo(function ChatForm({
   const { ref, ...registerProps } = methods.register('text', {
     required: submittableFileCount === 0,
     onChange: useCallback(
-      (e: React.ChangeEvent<HTMLTextAreaElement>) =>
-        methods.setValue('text', e.target.value, { shouldValidate: true }),
+      (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+        noteDictationEditRef.current?.(e.target.value);
+        methods.setValue('text', e.target.value, { shouldValidate: true });
+      },
       [methods],
     ),
   });
 
   const textValue = useWatch({ control: methods.control, name: 'text' });
+  const hasComposerDraft = (textValue?.trim() ?? '') !== '' || submittableFileCount > 0;
 
   /** The composer commits once per keystroke for the row count and the send
    *  button; a second commit for a row count that did not move (or that no
@@ -579,6 +584,10 @@ const ChatForm = memo(function ChatForm({
   const attachTarget = useAttachTarget(conversation, disableInputs);
   const hasPromptsAccess = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
+    permission: Permissions.USE,
+  });
+  const hasVoiceAccess = useHasAccess({
+    permissionType: PermissionTypes.LEAF_VOICE,
     permission: Permissions.USE,
   });
   const slashCommandEnabled = useRecoilValue(store.slashCommand);
@@ -628,7 +637,19 @@ const ChatForm = memo(function ChatForm({
     speechToText: SpeechToText,
     index,
   });
-  const dictationBusy = dictation.active || dictation.transcribing;
+  noteDictationEditRef.current = dictation.noteManualEdit;
+  const dictationBusy = dictation.active || dictation.starting || dictation.transcribing;
+  const composerActionState = getComposerActionState({
+    hasDraft: hasComposerDraft,
+    hasVoiceAccess,
+    voiceAvailable: naturalVoice?.available === true,
+    voiceActive: naturalVoice?.active === true,
+    voiceBusy: naturalVoice?.busy === true,
+    isSubmitting,
+    composerLocked: answerMode.composerLocked,
+    speechEnabled: SpeechToText,
+    dictationBusy,
+  });
   const setNativeBusy = naturalVoice?.setNativeBusy;
   useEffect(() => {
     setNativeBusy?.(dictationBusy);
@@ -708,28 +729,35 @@ const ChatForm = memo(function ChatForm({
   /* Gated on the slot having something to show rather than on `showStopButton`:
      that flag only flips once the start POST installs the generation epoch, and
      until then Enter already queues while this slot still offered the ordinary
-     send button, disabled. The slot decides for itself between the during-run
-     control, Stop, and nothing, so an empty one falls through to send. */
+     send button, disabled. Voice start/end and Send share this slot, so an empty
+     composer can show voice controls without also showing Send. */
   const actionSlot = useMemo(() => {
-    const messageAction =
-      isSubmitting && !answerMode.composerAnswers && duringRunSlot != null
-        ? duringRunSlot
-        : endpoint && (
-            <SendButton
-              ref={submitButtonRef}
-              control={methods.control}
-              fileCount={submittableFileCount}
-              disabled={
-                filesLoading ||
-                isPreparingFromUrl ||
-                disableInputs ||
-                !codeWorkspace.canSubmit ||
-                isNotAppendable ||
-                answerMode.composerLocked ||
-                (isSubmitting && !answerMode.composerAnswers)
-              }
-            />
-          );
+    let messageAction: React.ReactNode = null;
+    if (
+      isSubmitting &&
+      !answerMode.composerAnswers &&
+      submittableFileCount === 0 &&
+      duringRunSlot != null
+    ) {
+      messageAction = duringRunSlot;
+    } else if (composerActionState.showSend && endpoint) {
+      messageAction = (
+        <SendButton
+          ref={submitButtonRef}
+          control={methods.control}
+          fileCount={submittableFileCount}
+          disabled={
+            filesLoading ||
+            isPreparingFromUrl ||
+            disableInputs ||
+            !codeWorkspace.canSubmit ||
+            isNotAppendable ||
+            answerMode.composerLocked ||
+            (isSubmitting && !answerMode.composerAnswers)
+          }
+        />
+      );
+    }
 
     return (
       <>
@@ -740,12 +768,15 @@ const ChatForm = memo(function ChatForm({
             conversationId={conversationId}
           />
         )}
-        <NaturalVoiceButton conversationId={conversationId} />
+        {(naturalVoice?.active || composerActionState.showVoiceStart) && (
+          <NaturalVoiceButton conversationId={conversationId} />
+        )}
         {messageAction}
       </>
     );
   }, [
     naturalVoice,
+    composerActionState,
     conversationId,
     codeWorkspace.canSubmit,
     isPreparingFromUrl,
@@ -899,7 +930,7 @@ const ChatForm = memo(function ChatForm({
               data-testid="composer-context-rail"
               className={cn(
                 'mx-4 -mb-3 flex min-w-0 flex-wrap items-center gap-1.5 rounded-t-2xl',
-                'border-border-light bg-surface-secondary border px-2 pb-5 pt-2',
+                'border-border-light bg-surface-secondary border px-2 pt-2 pb-5',
                 isRTL && 'flex-row-reverse',
               )}
             >
@@ -953,7 +984,7 @@ const ChatForm = memo(function ChatForm({
                    squared off at the bottom (`rounded-t-theme-surface-lg`) and no disclaimer
                    follows it — so the action row is the last thing in it, with no
                    band of padding under the buttons. */
-                'relative flex w-full grow flex-col overflow-hidden rounded-t-theme-surface-lg sm:rounded-theme-surface-lg',
+                'rounded-t-theme-surface-lg sm:rounded-theme-surface-lg relative flex w-full grow flex-col overflow-hidden',
                 composerSurfaceClasses(),
                 isTextAreaFocused ? composerSurfaceShadow.focused : composerSurfaceShadow.blurred,
                 /* Temporary-chat accent is a ChatForm-only override, not part of
@@ -1073,7 +1104,7 @@ const ChatForm = memo(function ChatForm({
                     {/* Sits over the fade scrim in the corner of the input
                         rather than in its own column beside it, so a long draft
                         does not push an orphaned control off to the side. */}
-                    <div className="absolute bottom-1 right-2 z-10">
+                    <div className="absolute right-2 bottom-1 z-10">
                       <CollapseChat
                         isCollapsed={isCollapsed}
                         isScrollable={isMoreThanThreeRows}
@@ -1130,7 +1161,7 @@ const ChatForm = memo(function ChatForm({
                   anchorRef={composerBoxRef}
                   showTools={showTools}
                   isSubmitting={isSubmitting}
-                  showSpeech={SpeechToText && !naturalVoice?.enabled && !naturalVoice?.active}
+                  showSpeech={composerActionState.showNativeMic}
                   speechDisabled={speechDisabled}
                   dictation={dictation}
                   approvalSlot={

@@ -1,10 +1,10 @@
 import { AudioLines } from 'lucide-react';
 import { IconButton } from '@librechat/client';
+import { isVoiceRecordingTestConversation } from './mode';
+import { useVoiceAudioLevel } from './audioLevel';
+import { useNaturalVoice } from './Provider';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
-import { useNaturalVoice } from './Provider';
-import { useVoiceAudioLevel } from './audioLevel';
-import { isVoiceRecordingTestConversation } from './mode';
 
 export function NaturalVoiceWaveform({
   active,
@@ -50,7 +50,7 @@ export function NaturalVoiceWaveform({
 export default function NaturalVoiceButton({ conversationId }: { conversationId?: string | null }) {
   const voice = useNaturalVoice();
   const localize = useLocalize();
-  if (!voice || (!voice.enabled && !voice.active)) return null;
+  if (!voice || (!voice.active && !voice.available)) return null;
   const label = localize(voice.active ? 'com_ui_voice_end' : 'com_ui_voice_start');
   const recordingTest = isVoiceRecordingTestConversation(conversationId);
   const iconState = cn(
@@ -64,20 +64,10 @@ export default function NaturalVoiceButton({ conversationId }: { conversationId?
     <IconButton
       label={label}
       onClick={voice.toggleConversation}
-      disabled={voice.busy}
+      disabled={voice.busy || (!voice.active && !voice.available)}
       aria-label={label}
       aria-pressed={voice.listening}
       title={voice.active ? voice.status : undefined}
-      className={
-        recordingTest
-          ? undefined
-          : cn(
-              voice.active &&
-                (voice.listening
-                  ? 'bg-status-success-strong text-text-on-status hover:bg-status-success-strong'
-                  : 'bg-status-error-strong text-text-on-status hover:bg-status-error-strong motion-safe:animate-pulse'),
-            )
-      }
     >
       <AudioLines className={cn('icon-lg', iconState)} aria-hidden="true" />
     </IconButton>

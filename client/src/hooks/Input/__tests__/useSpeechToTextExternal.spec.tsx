@@ -188,6 +188,80 @@ describe('useSpeechToTextExternal', () => {
     expect(FakeMediaRecorder.instances[0].mimeType).toBe('audio/mp4');
   });
 
+  it('does not request the microphone twice while permission is pending', async () => {
+    const { stream } = makeStream();
+    let grantPermission: (stream: MediaStream) => void = () => undefined;
+    mockGetUserMedia.mockImplementation(
+      () =>
+        new Promise<MediaStream>((resolve) => {
+          grantPermission = resolve;
+        }),
+    );
+
+    const { result } = setup();
+    act(() => {
+      result.current.externalStartRecording();
+      result.current.externalStartRecording();
+    });
+
+    expect(mockGetUserMedia).toHaveBeenCalledTimes(1);
+    expect(result.current.isLoading).toBe(true);
+    expect(FakeMediaRecorder.instances).toHaveLength(0);
+
+    await act(async () => {
+      grantPermission(stream);
+      await Promise.resolve();
+    });
+
+    expect(FakeMediaRecorder.instances).toHaveLength(1);
+    expect(result.current.isListening).toBe(true);
+    expect(result.current.isLoading).toBe(false);
+  });
+
+  it('cancels a pending permission request and releases a stream granted afterward', async () => {
+    const { stream, track } = makeStream();
+    let grantPermission: (stream: MediaStream) => void = () => undefined;
+    mockGetUserMedia.mockImplementation(
+      () =>
+        new Promise<MediaStream>((resolve) => {
+          grantPermission = resolve;
+        }),
+    );
+
+    const { result } = setup();
+    act(() => result.current.externalStartRecording());
+    expect(result.current.isStarting).toBe(true);
+
+    act(() => result.current.externalAbortRecording());
+    expect(result.current.isStarting).toBe(false);
+
+    await act(async () => {
+      grantPermission(stream);
+      await Promise.resolve();
+    });
+
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(FakeMediaRecorder.instances).toHaveLength(0);
+    expect(mockProcessAudio).not.toHaveBeenCalled();
+  });
+
+  it('releases the pending-start lock after permission is denied', async () => {
+    mockGetUserMedia
+      .mockRejectedValueOnce(new Error('permission denied'))
+      .mockImplementationOnce(() => Promise.resolve(makeStream().stream));
+
+    const { result } = setup();
+    await start(result.current.externalStartRecording);
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.isListening).toBe(false);
+
+    await start(result.current.externalStartRecording);
+
+    expect(mockGetUserMedia).toHaveBeenCalledTimes(2);
+    expect(result.current.isListening).toBe(true);
+  });
+
   /* A webview can expose `getUserMedia` without `MediaRecorder`. Asking for the
      microphone first left a live capture behind a UI with no Stop control,
      because construction throws before `isListening` ever turns on. */

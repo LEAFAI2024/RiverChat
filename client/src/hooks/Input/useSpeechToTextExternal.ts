@@ -55,13 +55,17 @@ const useSpeechToTextExternal = (
   /** Guards the async permission request: a stream that resolves after unmount
    *  would otherwise hold the microphone open with nothing left to stop it. */
   const isMountedRef = useRef(true);
+  /** Invalidates a permission request when the user cancels or the hook unmounts. */
+  const startAttemptIdRef = useRef(0);
   /** The type the recorder was actually constructed with. `handleStop` runs
    *  from a listener registered at start, so state read there is a render
    *  behind and could pack the blob as a format the audio is not in. */
   const audioMimeTypeRef = useRef<string>('');
   const recordingTakeIdRef = useRef<number | undefined>(undefined);
   const [isListening, setIsListening] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
   const [isRequestBeingMade, setIsRequestBeingMade] = useState(false);
+  const isStartingRef = useRef(false);
 
   const [minDecibels] = useRecoilState(store.decibelValue);
   const [languageSTT] = useRecoilState<string>(store.languageSTT);
@@ -88,19 +92,14 @@ const useSpeechToTextExternal = (
     }
   };
 
-  const getMicrophonePermission = async () => {
+  const getMicrophonePermission = async (): Promise<MediaStream | null> => {
     try {
-      const streamData = await navigator.mediaDevices.getUserMedia({
+      return await navigator.mediaDevices.getUserMedia({
         audio: true,
         video: false,
       });
-      if (!isMountedRef.current) {
-        streamData?.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      audioStream.current = streamData ?? null;
     } catch {
-      audioStream.current = null;
+      return null;
     }
   };
 
@@ -205,58 +204,81 @@ const useSpeechToTextExternal = (
   };
 
   const startRecording = async (takeId?: number) => {
-    recordingTakeIdRef.current = takeId;
+    if (isStartingRef.current || isListening || mediaRecorderRef.current?.state === 'recording') {
+      return;
+    }
+
     if (isRequestBeingMade) {
       showToast({ message: 'A request is already being made. Please wait.', status: 'warning' });
       return;
     }
 
-    /* Checked before the microphone is requested, and here rather than in
-       `externalStartRecording`, so every caller — the mic button, the dictation
-       shortcut, an auto-start — is covered. A webview that exposes
-       `getUserMedia` without `MediaRecorder` would otherwise hold a live
-       capture that no Stop control can reach: construction throws after
-       permission is granted, `isListening` stays false, and the tracks run
-       until the composer unmounts. */
-    if (typeof MediaRecorder === 'undefined') {
-      showToast({ message: 'MediaRecorder is not supported in this browser', status: 'error' });
-      return;
-    }
+    isStartingRef.current = true;
+    setIsStarting(true);
+    const attemptId = ++startAttemptIdRef.current;
+    recordingTakeIdRef.current = takeId;
 
-    if (!audioStream.current) {
-      await getMicrophonePermission();
-    }
-
-    if (audioStream.current) {
-      try {
-        audioChunksRef.current = [];
-        abortedRef.current = false;
-        const bestMimeType = getBestSupportedMimeType();
-        audioMimeTypeRef.current = bestMimeType;
-
-        mediaRecorderRef.current = new MediaRecorder(audioStream.current, {
-          mimeType: bestMimeType,
-        });
-        mediaRecorderRef.current.addEventListener('dataavailable', (event: BlobEvent) => {
-          audioChunksRef.current.push(event.data);
-        });
-        mediaRecorderRef.current.addEventListener('stop', handleStop);
-        mediaRecorderRef.current.start(100);
-        if (!audioContextRef.current && autoTranscribeAudio && speechToText) {
-          monitorSilence(audioStream.current, stopRecording);
-        }
-        setIsListening(true);
-      } catch (error) {
-        /* The recorder never started, so nothing else will release the stream:
-           `stopRecording` returns early without a recorder and unmount cleanup
-           is the only other path. Leaving it open keeps the microphone light on
-           behind a UI that offers no way to stop it. */
-        releaseAudioStream();
-        cleanup();
-        showToast({ message: `Error starting recording: ${error}`, status: 'error' });
+    try {
+      /* Checked before the microphone is requested, and here rather than in
+         `externalStartRecording`, so every caller — the mic button, the dictation
+         shortcut, an auto-start — is covered. A webview that exposes
+         `getUserMedia` without `MediaRecorder` would otherwise hold a live
+         capture that no Stop control can reach: construction throws after
+         permission is granted, `isListening` stays false, and the tracks run
+         until the composer unmounts. */
+      if (typeof MediaRecorder === 'undefined') {
+        showToast({ message: 'MediaRecorder is not supported in this browser', status: 'error' });
+        return;
       }
-    } else {
-      showToast({ message: 'Microphone permission not granted', status: 'error' });
+
+      let stream = audioStream.current;
+      if (!stream) {
+        stream = await getMicrophonePermission();
+        if (!isMountedRef.current || startAttemptIdRef.current !== attemptId) {
+          stream?.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        audioStream.current = stream;
+      }
+
+      if (stream) {
+        try {
+          audioChunksRef.current = [];
+          abortedRef.current = false;
+          const bestMimeType = getBestSupportedMimeType();
+          audioMimeTypeRef.current = bestMimeType;
+
+          mediaRecorderRef.current = new MediaRecorder(stream, {
+            mimeType: bestMimeType,
+          });
+          mediaRecorderRef.current.addEventListener('dataavailable', (event: BlobEvent) => {
+            audioChunksRef.current.push(event.data);
+          });
+          mediaRecorderRef.current.addEventListener('stop', handleStop);
+          mediaRecorderRef.current.start(100);
+          if (!audioContextRef.current && autoTranscribeAudio && speechToText) {
+            monitorSilence(stream, stopRecording);
+          }
+          setIsListening(true);
+        } catch (error) {
+          /* The recorder never started, so nothing else will release the stream:
+             `stopRecording` returns early without a recorder and unmount cleanup
+             is the only other path. Leaving it open keeps the microphone light on
+             behind a UI that offers no way to stop it. */
+          releaseAudioStream();
+          cleanup();
+          showToast({ message: `Error starting recording: ${error}`, status: 'error' });
+        }
+      } else if (isMountedRef.current && startAttemptIdRef.current === attemptId) {
+        showToast({ message: 'Microphone permission not granted', status: 'error' });
+      }
+    } finally {
+      if (startAttemptIdRef.current === attemptId) {
+        isStartingRef.current = false;
+      }
+      if (isMountedRef.current && startAttemptIdRef.current === attemptId) {
+        setIsStarting(false);
+      }
     }
   };
 
@@ -292,7 +314,7 @@ const useSpeechToTextExternal = (
     }
   };
   const externalStartRecording = (takeId?: number) => {
-    if (isListening) {
+    if (isListening || isStartingRef.current || mediaRecorderRef.current?.state === 'recording') {
       showToast({ message: 'Already listening. Please stop recording first.', status: 'warning' });
       return;
     }
@@ -318,6 +340,8 @@ const useSpeechToTextExternal = (
    * is what stops a discarded take from spending a transcription request.
    */
   const externalAbortRecording = () => {
+    startAttemptIdRef.current += 1;
+    isStartingRef.current = false;
     abortedRef.current = true;
     audioChunksRef.current = [];
 
@@ -336,6 +360,9 @@ const useSpeechToTextExternal = (
     closeAudioContext();
 
     setIsListening(false);
+    if (isMountedRef.current) {
+      setIsStarting(false);
+    }
   };
 
   /* Navigating away mid-take ends neither path above: the recorder keeps
@@ -346,6 +373,8 @@ const useSpeechToTextExternal = (
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      startAttemptIdRef.current += 1;
+      isStartingRef.current = false;
 
       if (autoSendTimerRef.current) {
         clearTimeout(autoSendTimerRef.current);
@@ -382,7 +411,8 @@ const useSpeechToTextExternal = (
     externalStopRecording,
     externalAbortRecording,
     externalStartRecording,
-    isLoading: isProcessing,
+    isLoading: isStarting || isProcessing,
+    isStarting,
   };
 };
 

@@ -305,7 +305,6 @@ const ToolsDropdown = ({
     render: (props) => <NaturalVoiceOption {...props} />,
   };
   const visibleItems = voiceOnly ? [voiceItem] : [...dropdownItems, ...additionalItems, voiceItem];
-
   const menuTrigger = (
     <TooltipAnchor
       render={
@@ -341,7 +340,7 @@ const ToolsDropdown = ({
       preserveTabOrder={false}
       unmountOnHide={true}
       trigger={menuTrigger}
-      items={visibleItems}
+      items={dropdownItems}
       iconClassName="mr-0"
     />
   );

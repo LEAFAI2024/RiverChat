@@ -15,6 +15,7 @@ type StopMode = 'compose' | 'send' | 'cancel';
 
 export interface Dictation {
   active: boolean;
+  starting: boolean;
   transcribing: boolean;
   /** The composer is free, but a discarded external request still owns STT. */
   startDisabled: boolean;
@@ -26,6 +27,8 @@ export interface Dictation {
   stopToComposer: () => void;
   /** Transcribe and send in one action. */
   stopAndSend: () => void;
+  /** Preserve text manually entered while the recognizer updates the draft. */
+  noteManualEdit: (text: string) => void;
 }
 
 /**
@@ -79,6 +82,9 @@ export default function useDictation({
   const autoSendEnabled = autoSendText > -1;
 
   const existingTextRef = useRef<string>('');
+  const latestTranscriptRef = useRef('');
+  const displayedTranscriptRef = useRef('');
+  const manualEditRef = useRef(false);
   const takeIdRef = useRef(0);
   const isSubmittingRef = useRef(isSubmitting);
   isSubmittingRef.current = isSubmitting;
@@ -148,16 +154,27 @@ export default function useDictation({
       }
       const mode = modeRef.current;
 
+      if (mode === 'cancel') {
+        reset({ text: existingTextRef.current });
+        return;
+      }
+
       if (text) {
         heardRef.current = true;
       }
 
-      if (mode === 'cancel') {
-        /* The draft stays on the ref until a take is actually spent: an
-           external transcription already in flight cannot be recalled, and
-           clearing it at cancel time left this reset wiping the very draft the
-           cancel had just put back. */
-        reset({ text: existingTextRef.current });
+      latestTranscriptRef.current = text;
+
+      if (manualEditRef.current) {
+        const draft = getValues('text') || '';
+        const delta = getTranscriptDelta(displayedTranscriptRef.current, text);
+        const nextDraft = appendTranscript(draft, delta);
+        displayedTranscriptRef.current = text;
+        if (mode === 'send') {
+          submit(nextDraft);
+        } else {
+          setValue('text', nextDraft, { shouldValidate: true });
+        }
         return;
       }
 
@@ -177,7 +194,7 @@ export default function useDictation({
 
       submit(finalText);
     },
-    [autoSendEnabled, reset, setValue, submit, speechToTextEndpoint],
+    [autoSendEnabled, getValues, reset, setValue, submit, speechToTextEndpoint],
   );
 
   const setText = useCallback(
@@ -185,12 +202,17 @@ export default function useDictation({
       if (takeId != null && takeId !== takeIdRef.current) {
         return;
       }
+      latestTranscriptRef.current = text;
       if (modeRef.current === 'cancel') {
+        return;
+      }
+      if (manualEditRef.current) {
         return;
       }
       if (text) {
         heardRef.current = true;
       }
+      displayedTranscriptRef.current = text;
       setValue('text', existingTextRef.current ? `${existingTextRef.current} ${text}` : text, {
         shouldValidate: true,
       });
@@ -199,19 +221,32 @@ export default function useDictation({
   );
 
   const [settling, setSettling] = useState(false);
-  const onTranscriptionSettled = useCallback((takeId?: number) => {
-    if (takeId == null || takeId === takeIdRef.current) {
-      setSettling(false);
-    }
-  }, []);
-  const { isListening, isLoading, startRecording, stopRecording, abortRecording } = useSpeechToText(
-    setText,
-    onTranscriptionComplete,
-    onTranscriptionSettled,
-    autoSendText,
+  const onTranscriptionSettled = useCallback(
+    (takeId?: number) => {
+      if (takeId == null || takeId === takeIdRef.current) {
+        if (manualEditRef.current && latestTranscriptRef.current) {
+          const draft = getValues('text') || '';
+          const delta = getTranscriptDelta(
+            displayedTranscriptRef.current,
+            latestTranscriptRef.current,
+          );
+          if (delta) {
+            setValue('text', appendTranscript(draft, delta), { shouldValidate: true });
+          }
+          displayedTranscriptRef.current = latestTranscriptRef.current;
+        }
+        setSettling(false);
+      }
+    },
+    [getValues, setValue],
   );
+  const { isListening, isLoading, isStarting, startRecording, stopRecording, abortRecording } =
+    useSpeechToText(setText, onTranscriptionComplete, onTranscriptionSettled, autoSendText);
 
   const active = isListening === true;
+  const starting = isStarting === true;
+  const captureStartedRef = useRef(false);
+  captureStartedRef.current = active || starting || settling;
 
   /* Bridges the gap between the recorder being told to stop and the upload
      starting: `isListening` clears synchronously, while the recorder's own
@@ -261,9 +296,13 @@ export default function useDictation({
     modeRef.current = 'compose';
     spentRef.current = false;
     heardRef.current = false;
+    manualEditRef.current = false;
+    latestTranscriptRef.current = '';
+    displayedTranscriptRef.current = '';
     setDiscarded(false);
     setPendingSend(false);
     existingTextRef.current = getValues('text') || '';
+    captureStartedRef.current = true;
     startRecording(takeId);
   }, [disabled, getValues, isLoading, settling, startRecording]);
 
@@ -289,6 +328,7 @@ export default function useDictation({
   /* A real abort, not a stop that throws the result away. The token invalidates
      callbacks from this take even if an external request settles later. */
   const cancel = useCallback(() => {
+    const draftAtCancel = getValues('text') || '';
     takeIdRef.current += 1;
     modeRef.current = 'cancel';
     spentRef.current = true;
@@ -296,8 +336,20 @@ export default function useDictation({
     setSettling(false);
     setPendingSend(false);
     abortRecording();
-    reset({ text: existingTextRef.current });
-  }, [abortRecording, reset]);
+    reset({ text: manualEditRef.current ? draftAtCancel : existingTextRef.current });
+    manualEditRef.current = false;
+    latestTranscriptRef.current = '';
+    displayedTranscriptRef.current = '';
+  }, [abortRecording, getValues, reset]);
+
+  const noteManualEdit = useCallback(
+    (_text: string) => {
+      if (captureStartedRef.current || activeRef.current || isStarting === true || settling) {
+        manualEditRef.current = true;
+      }
+    },
+    [isStarting, settling],
+  );
 
   const stopToComposer = useCallback(() => stopWith('compose'), [stopWith]);
   const stopAndSend = useCallback(() => stopWith('send'), [stopWith]);
@@ -332,16 +384,19 @@ export default function useDictation({
   return useMemo(
     () => ({
       active,
-      transcribing: !discarded && (isLoading === true || settling),
+      starting,
+      transcribing: !discarded && ((isLoading === true && !starting) || settling),
       startDisabled: disabled || isLoading === true || settling,
       elapsed,
       start,
       cancel,
       stopToComposer,
       stopAndSend,
+      noteManualEdit,
     }),
     [
       active,
+      starting,
       discarded,
       disabled,
       isLoading,
@@ -351,6 +406,34 @@ export default function useDictation({
       cancel,
       stopToComposer,
       stopAndSend,
+      noteManualEdit,
     ],
   );
+}
+
+function getTranscriptDelta(previous: string, next: string): string {
+  if (next.startsWith(previous)) return next.slice(previous.length);
+  let sharedPrefixLength = 0;
+  while (
+    sharedPrefixLength < previous.length &&
+    sharedPrefixLength < next.length &&
+    previous[sharedPrefixLength] === next[sharedPrefixLength]
+  ) {
+    sharedPrefixLength += 1;
+  }
+  return next.slice(sharedPrefixLength);
+}
+
+function appendTranscript(draft: string, transcript: string): string {
+  if (!transcript) return draft;
+  if (!draft) return transcript;
+  const lastDraftCharacter = draft.slice(-1);
+  const firstTranscriptCharacter = transcript.slice(0, 1);
+  const hasCjk = /[\u2E80-\u2FFF\u3000-\u30FF\u3100-\u31FF\u3400-\u9FFF\uF900-\uFAFF]/u;
+  const needsSpace =
+    !hasCjk.test(lastDraftCharacter) &&
+    !hasCjk.test(firstTranscriptCharacter) &&
+    /[\p{L}\p{N}]$/u.test(draft) &&
+    /^[\p{L}\p{N}]/u.test(transcript);
+  return `${draft}${needsSpace ? ' ' : ''}${transcript}`;
 }

@@ -246,6 +246,7 @@ function Controls() {
       <button onClick={voice?.toggle}>Toggle</button>
       <button onClick={() => voice?.setNativeBusy(true)}>Native busy</button>
       <output>{voice?.active ? 'Waveform mode' : 'Microphone mode'}</output>
+      <output data-testid="voice-enabled">{String(voice?.enabled)}</output>
       {mockRecordingTest && <output>{voice?.status}</output>}
     </>
   );
@@ -502,6 +503,19 @@ it('persists a new chat on explicit click before routing, without opening the mi
   );
   expect(mockMicrophone).not.toHaveBeenCalled();
 });
+it('clears the temporary enabled state when new-chat voice bootstrap fails', async () => {
+  mockConversation.conversationId = 'new';
+  mockBootstrap.mockRejectedValueOnce(new Error('bootstrap failed'));
+  render(
+    <NaturalVoiceProvider index={36}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+
+  expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
+  fireEvent.click(screen.getByRole('button', { name: 'Start voice conversation' }));
+  await waitFor(() => expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false'));
+});
 it('bootstraps the configured OpenAI model without inventing an Agent', async () => {
   mockConversation.conversationId = 'new';
   mockConversation.endpoint = 'openAI';
@@ -612,16 +626,12 @@ it('returns to the original microphone when End closes the voice session', async
   const toggle = screen.getByRole('switch', { name: 'Natural Voice Conversation' });
   expect(toggle).toHaveAttribute('aria-checked', 'true');
   expect(end).toHaveAttribute('aria-pressed', 'true');
-  expect(end).toHaveClass('bg-status-success-strong', 'text-text-on-status');
-  expect(end).not.toHaveClass('motion-safe:animate-pulse');
   fireEvent.click(end);
   await waitFor(() => {
     expect(toggle).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByText('Microphone mode')).toBeVisible();
   });
-  expect(
-    screen.queryByRole('button', { name: 'Start voice conversation' }),
-  ).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Start voice conversation' })).toBeVisible();
 });
 
 it.each(['server', 'media'])(
@@ -653,7 +663,7 @@ it.each(['server', 'media'])(
     expect(mockMicrophone).toHaveBeenCalledTimes(1);
   },
 );
-it('connects sibling Settings to the sole primary owner and removes it when ChatForm unmounts', async () => {
+it('manages voice access outside user settings and removes the start control when ChatForm unmounts', async () => {
   const tree = (withChat: boolean) => (
     <>
       <aside>
@@ -669,11 +679,11 @@ it('connects sibling Settings to the sole primary owner and removes it when Chat
     </>
   );
   const view = render(tree(true));
-  const control = screen.getByRole('switch', { name: 'Natural Voice Conversation' });
-  expect(control).toBeEnabled();
-  expect(control).toHaveAttribute('aria-checked', 'false');
-  fireEvent.click(control);
-  await waitFor(() => expect(control).toHaveAttribute('aria-checked', 'true'));
+  expect(screen.getByText(mockTranslations.com_ui_voice_engine_locked)).toBeVisible();
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+  const start = screen.getByRole('button', { name: 'Start voice conversation' });
+  expect(start).toBeEnabled();
+  fireEvent.click(start);
   await waitFor(() =>
     expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
       'aria-pressed',
@@ -685,13 +695,14 @@ it('connects sibling Settings to the sole primary owner and removes it when Chat
     'aria-pressed',
     'true',
   );
-  fireEvent.click(control);
-  await waitFor(() => expect(control).toHaveAttribute('aria-checked', 'false'));
+  fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeVisible(),
+  );
   expect(mockClose).toHaveBeenCalledWith('session');
   view.rerender(tree(false));
-  expect(control).toBeDisabled();
-  expect(control).toHaveAttribute('aria-checked', 'false');
-  fireEvent.click(control);
+  expect(screen.queryByRole('button', { name: 'Start voice conversation' })).toBeNull();
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   expect(mockCreate).toHaveBeenCalledTimes(1);
 });
 it('does not auto-start and uses one explicitly started session until End', async () => {

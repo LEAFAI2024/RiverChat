@@ -19,6 +19,29 @@ type SpeechRecognitionModule = Partial<SpeechRecognitionController> & {
   default?: Partial<SpeechRecognitionController>;
 };
 type PendingCapture = { generation: number; takeId?: number };
+const CJK_CHARACTER = /[\u2E80-\u2FFF\u3000-\u30FF\u3100-\u31FF\u3400-\u9FFF\uF900-\uFAFF]/u;
+const STARTS_WITH_PUNCTUATION_OR_SYMBOL = /^[\p{P}\p{S}]/u;
+
+const combineTranscriptParts = (
+  finalTranscript: string | null,
+  interimTranscript: string | null,
+) => {
+  const committed = finalTranscript?.trim() ?? '';
+  const draft = interimTranscript?.trim() ?? '';
+  if (!committed) return draft;
+  if (!draft) return committed;
+
+  if (draft.toLocaleLowerCase().startsWith(committed.toLocaleLowerCase())) {
+    return draft;
+  }
+
+  const endsWithCjk = CJK_CHARACTER.test(committed.slice(-1));
+  const startsWithCjkOrPunctuation =
+    CJK_CHARACTER.test(draft.slice(0, 1)) || STARTS_WITH_PUNCTUATION_OR_SYMBOL.test(draft);
+  const separator = endsWithCjk || startsWithCjkOrPunctuation ? '' : ' ';
+
+  return `${committed}${separator}${draft}`;
+};
 
 const hasSpeechRecognitionController = (
   controller?: Partial<SpeechRecognitionController>,
@@ -42,8 +65,7 @@ const useSpeechToTextBrowser = (
   const { data: speechConfig } = useGetCustomConfigSpeechQuery({ enabled: true });
   const sttExternal = Boolean(speechConfig?.sttExternal);
 
-  const lastTranscript = useRef<string | null>(null);
-  const lastInterim = useRef<string | null>(null);
+  const lastDisplayedTranscript = useRef<string | null>(null);
   const activeTakeIdRef = useRef<number | undefined>(undefined);
   const ownsRecordingRef = useRef(false);
   const pendingCaptureRef = useRef<PendingCapture | null>(null);
@@ -55,7 +77,6 @@ const useSpeechToTextBrowser = (
   const timeoutRef = useRef<NodeJS.Timeout | null>();
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
   const [languageSTT] = useRecoilState<string>(store.languageSTT);
-  const [autoTranscribeAudio] = useRecoilState<boolean>(store.autoTranscribeAudio);
 
   const {
     listening,
@@ -107,19 +128,19 @@ const useSpeechToTextBrowser = (
   useEffect(() => {
     if (
       discardTranscriptUntilCaptureRef.current ||
-      interimTranscript == null ||
-      interimTranscript === ''
+      (finalTranscript == null && interimTranscript == null)
     ) {
       return;
     }
 
-    if (lastInterim.current === interimTranscript) {
+    const transcript = combineTranscriptParts(finalTranscript, interimTranscript);
+    if (transcript === '' || lastDisplayedTranscript.current === transcript) {
       return;
     }
 
-    setText(interimTranscript, activeTakeIdRef.current);
-    lastInterim.current = interimTranscript;
-  }, [setText, interimTranscript]);
+    setText(transcript, activeTakeIdRef.current);
+    lastDisplayedTranscript.current = transcript;
+  }, [setText, finalTranscript, interimTranscript]);
 
   useEffect(() => {
     if (
@@ -130,36 +151,32 @@ const useSpeechToTextBrowser = (
       return;
     }
 
-    if (lastTranscript.current === finalTranscript) {
+    if (autoSendText < 0) {
       return;
     }
 
     const takeId = activeTakeIdRef.current;
     const captureGeneration = captureGenerationRef.current;
-    setText(finalTranscript, takeId);
-    lastTranscript.current = finalTranscript;
-    if (autoSendText > -1 && finalTranscript.length > 0) {
-      timeoutRef.current = setTimeout(() => {
-        if (
-          captureGenerationRef.current !== captureGeneration ||
-          discardTranscriptUntilCaptureRef.current
-        ) {
-          return;
-        }
-        onTranscriptionComplete(finalTranscript, takeId);
-        resetTranscript();
-        lastTranscript.current = null;
-        lastInterim.current = null;
-        timeoutRef.current = null;
-      }, autoSendText * 1000);
-    }
+    const transcript = combineTranscriptParts(finalTranscript, interimTranscript);
+    timeoutRef.current = setTimeout(() => {
+      if (
+        captureGenerationRef.current !== captureGeneration ||
+        discardTranscriptUntilCaptureRef.current
+      ) {
+        return;
+      }
+      onTranscriptionComplete(transcript, takeId);
+      resetTranscript();
+      lastDisplayedTranscript.current = null;
+      timeoutRef.current = null;
+    }, autoSendText * 1000);
 
     return () => {
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
       }
     };
-  }, [setText, onTranscriptionComplete, resetTranscript, finalTranscript, autoSendText]);
+  }, [autoSendText, finalTranscript, interimTranscript, onTranscriptionComplete, resetTranscript]);
 
   /**
    * The recognizer's final result lands in `useSpeechRecognition`'s reducer before
@@ -204,14 +221,13 @@ const useSpeechToTextBrowser = (
     setPendingCapture(null);
     discardTranscriptUntilCaptureRef.current = false;
     activeTakeIdRef.current = pendingCapture.takeId;
-    lastTranscript.current = null;
-    lastInterim.current = null;
+    lastDisplayedTranscript.current = null;
     ownsRecordingRef.current = true;
 
     try {
       const starting = SpeechRecognition.startListening({
         language: languageSTT,
-        continuous: autoTranscribeAudio,
+        continuous: true,
       });
       if (starting != null) {
         const startCompletion = Promise.resolve(starting);
@@ -241,7 +257,7 @@ const useSpeechToTextBrowser = (
       discardTranscriptUntilCaptureRef.current = true;
       console.error('[SpeechToText] Browser recognizer start failed');
     }
-  }, [autoTranscribeAudio, finalTranscript, interimTranscript, languageSTT, pendingCapture]);
+  }, [finalTranscript, interimTranscript, languageSTT, pendingCapture]);
 
   const startRecording = useCallback(
     (takeId?: number) => {
@@ -288,8 +304,7 @@ const useSpeechToTextBrowser = (
       setPendingCapture(nextCapture);
       discardTranscriptUntilCaptureRef.current = true;
       activeTakeIdRef.current = undefined;
-      lastTranscript.current = null;
-      lastInterim.current = null;
+      lastDisplayedTranscript.current = null;
 
       if (abortCompletionRef.current == null) resetTranscript();
     },
@@ -336,8 +351,7 @@ const useSpeechToTextBrowser = (
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
-    lastTranscript.current = null;
-    lastInterim.current = null;
+    lastDisplayedTranscript.current = null;
     ownsRecordingRef.current = false;
     discardTranscriptUntilCaptureRef.current = true;
     activeTakeIdRef.current = undefined;
@@ -393,6 +407,7 @@ const useSpeechToTextBrowser = (
   return {
     isListening,
     isLoading: false,
+    isStarting: false,
     startRecording,
     stopRecording,
     abortRecording: abortListening,

@@ -36,6 +36,11 @@ describe('preference defaults with nothing persisted', () => {
     expect(readRecoil(settings.clientImageResize)).toBe(true);
   });
 
+  it('defaults speech recognition to English without automatic silence stopping', () => {
+    expect(readRecoil(settings.languageSTT)).toBe('en-US');
+    expect(readRecoil(settings.autoTranscribeAudio)).toBe(false);
+  });
+
   it('scrolls to the latest message on chat open', () => {
     expect(readAutoScroll()).toBe(true);
   });
@@ -69,5 +74,20 @@ describe('persisted preferences', () => {
     localStorage.setItem('autoScroll', JSON.stringify(false));
 
     expect(readAutoScroll()).toBe(false);
+  });
+
+  it('keeps an explicitly saved speech language and recognition mode', () => {
+    localStorage.setItem('languageSTT', JSON.stringify('zh-TW'));
+    localStorage.setItem('autoTranscribeAudio', JSON.stringify(false));
+
+    expect(readRecoil(settings.languageSTT)).toBe('zh-TW');
+    expect(readRecoil(settings.autoTranscribeAudio)).toBe(false);
+  });
+
+  it('migrates the old empty speech-language default to English', () => {
+    localStorage.setItem('languageSTT', JSON.stringify(''));
+
+    expect(readRecoil(settings.languageSTT)).toBe('en-US');
+    expect(localStorage.getItem('languageSTT')).toBe(JSON.stringify('en-US'));
   });
 });

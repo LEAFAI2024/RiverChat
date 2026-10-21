@@ -1,6 +1,6 @@
 import React, { memo, useMemo, useState, useCallback } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Mic, Plus, Check, Square, ChevronDown } from 'lucide-react';
+import { Mic, Plus, Check, Square, ChevronDown, X } from 'lucide-react';
 import { IconButton, TooltipAnchor, SendIcon } from '@librechat/client';
 import type { TConversation, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { PaletteEntry, PaletteMode } from '~/hooks/Input/usePaletteEntries';
@@ -321,7 +321,22 @@ function Bar({
       chipsFitInline(packedEntries, widths, rowWidth - plusWidth - controlsWidth - CHIP_GAP * 2),
     [packedEntries, widths, rowWidth, plusWidth, controlsWidth],
   );
-  const dictating = dictation.active || dictation.transcribing;
+  const dictating = dictation.active || dictation.starting || dictation.transcribing;
+  let dictationButtonLabel = localize('com_ui_use_micrphone');
+  let dictationButtonAction = dictation.start;
+  let dictationButtonIcon = <Mic className="size-5" aria-hidden="true" />;
+  if (dictation.starting) {
+    dictationButtonLabel = localize('com_ui_cancel');
+    dictationButtonAction = dictation.cancel;
+    dictationButtonIcon = <X className="size-4" aria-hidden="true" />;
+  } else if (dictation.transcribing) {
+    dictationButtonLabel = localize('com_ui_stop');
+    dictationButtonAction = dictation.stopToComposer;
+  } else if (dictation.active) {
+    dictationButtonLabel = localize('com_ui_stop');
+    dictationButtonAction = dictation.stopToComposer;
+    dictationButtonIcon = <Square className="size-4 fill-current" aria-hidden="true" />;
+  }
 
   /* Spoken rather than shown: the recording state is otherwise carried only by
      two buttons quietly changing their names, which a reader will not re-read
@@ -330,6 +345,8 @@ function Bar({
   let dictationStatus = '';
   if (dictation.transcribing) {
     dictationStatus = localize('com_ui_transcribing');
+  } else if (dictation.starting) {
+    dictationStatus = localize('com_ui_microphone_requesting');
   } else if (dictating) {
     dictationStatus = localize('com_ui_listening');
   }
@@ -535,8 +552,8 @@ function Bar({
           </span>
           {showSpeech && (
             <RoundButton
-              label={dictating ? localize('com_ui_stop') : localize('com_ui_use_micrphone')}
-              onClick={dictating ? dictation.stopToComposer : dictation.start}
+              label={dictationButtonLabel}
+              onClick={dictationButtonAction}
               /* Once the take is handed to the transcriber there is nothing left
                  to stop, and pressing either of these again would only rewrite
                  how a take that has already been committed gets spent. Cancel,
@@ -547,11 +564,7 @@ function Bar({
                 (!dictating && (speechDisabled || dictation.startDisabled))
               }
             >
-              {dictating ? (
-                <Square className="size-4 fill-current" aria-hidden="true" />
-              ) : (
-                <Mic className="size-5" aria-hidden="true" />
-              )}
+              {dictationButtonIcon}
             </RoundButton>
           )}
           {dictating ? (

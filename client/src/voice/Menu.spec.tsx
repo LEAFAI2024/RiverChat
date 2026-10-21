@@ -13,27 +13,16 @@ jest.mock('~/hooks', () => ({
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => ({ data: {} }) }));
 jest.mock('~/Providers', () => ({ useBadgeRowContext: () => ({}) }));
 
-describe('Natural voice composer menu', () => {
-  it('opens the real dropdown in voice-only mode without exposing Skills', async () => {
-    render(
-      <main>
-        <ToolsDropdown voiceOnly />
-      </main>,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Tools Options' }));
-    expect(await screen.findByText('Natural Voice Conversation')).toBeVisible();
-    expect(screen.getByRole('switch')).toBeDisabled();
-    expect(screen.queryByTestId('tools-menu-skills')).not.toBeInTheDocument();
-  });
-
-  it('retains existing Skills alongside the unavailable voice entry', async () => {
+describe('composer tools menu', () => {
+  it('keeps Live Voice out of the user tools menu while retaining ordinary tools', async () => {
     render(
       <main>
         <ToolsDropdown />
       </main>,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Tools Options' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
     expect(await screen.findByTestId('tools-menu-skills')).toBeVisible();
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByText('Natural Voice Conversation')).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   });
 });
