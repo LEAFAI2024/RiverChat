@@ -16,6 +16,7 @@ import { createWhatsAppRouter } from './http';
 import { createWhatsAppRuntime } from './runtime';
 import { ownedWhatsAppBinding } from './bindings';
 import { FoundationError } from '../foundation/types';
+import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { captureWhatsAppSource } from './capture';
 import { whatsappMediaFilename } from './media';
 import { WhatsAppStore } from './store';
@@ -64,6 +65,7 @@ integration('original WhatsApp media HTTP fences in isolated PostgreSQL', () => 
     if (check.rows[0]?.db !== 'leaf_foundation_test' || check.rows[0]?.role !== 'leaf_test')
       throw new Error('MEDIA_TEST_REQUIRES_ISOLATED_DATABASE');
     await store.bootstrap();
+    await bootstrapWhatsAppCompanyLineSchema(pool);
     image = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#ffffff' } })
       .jpeg()
       .toBuffer();

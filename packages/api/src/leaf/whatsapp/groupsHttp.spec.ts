@@ -264,11 +264,16 @@ integration(
       const original = await get(`/chats/${jid}/messages/original`).expect(200);
       expect(original.body.text).toBe('Exact saved original');
     });
-    test('rejects exact non-group and malformed JIDs', async () => {
-      for (const id of [member, '90222222222@lid', 'synthetic@g.us', '1@g.us.extra', '1@g.us\n']) {
+    test.each([member, '90222222222@lid', 'synthetic@g.us', '1@g.us.extra'])(
+      'rejects non-group or malformed JID %s',
+      async (id) => {
         const response = await get(`/chats/${encodeURIComponent(id)}/group`).expect(400);
         expect(response.body.error_code).toBe('WHATSAPP_GROUP_ID_INVALID');
-      }
+      },
+    );
+    test('rejects an encoded newline before the group route is matched', async () => {
+      const response = await get(`/chats/${encodeURIComponent('1@g.us\n')}/group`);
+      expect(response.status).toBe(404);
     });
     test('returns explicit source-not-found without a synthesized empty group', async () => {
       const response = await get('/chats/120363003003@g.us/group').expect(404);

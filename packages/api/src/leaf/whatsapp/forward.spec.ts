@@ -106,7 +106,7 @@ describe('forward exact retained SQLite source evidence', () => {
   test.each([
     { ...original(), chatId: targetChat },
     { ...original(), id: 'other' },
-    { ...original(), senderId: 'other@lid' },
+    { ...original(), senderId: '90000000001@lid' },
     { ...original(), fromMe: true },
     { ...original(), text: 'edited' },
   ])('rejects captured/source mismatch %#', (captured) => {

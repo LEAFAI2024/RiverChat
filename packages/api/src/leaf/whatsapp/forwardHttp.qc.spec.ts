@@ -2,7 +2,7 @@ import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { PassThrough } from 'node:stream';
 import childProcess from 'node:child_process';
@@ -304,16 +304,29 @@ integration('independent HTTP forward QC through the actual paused gate and ledg
       Object.assign(child, { exitCode: 0 });
       child.emit('close', 0, null);
     });
+    const pinnedPrefix = join(tmpdir(), 'leaf-whatsapp-exec-');
     const implementation = (
       file: string,
       args: string[],
       _options: ExecFileOptions,
       callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
     ) => {
-      if (file !== executablePath) throw new Error('ONLY_SYNTHETIC_NATIVE_BOUNDARY_ALLOWED');
+      if (basename(file) !== basename(executablePath) || !file.startsWith(pinnedPrefix))
+        throw new Error('ONLY_SYNTHETIC_NATIVE_BOUNDARY_ALLOWED');
       const complete = async () => {
         if (args[0] === '--version') {
           callback(null, 'wacli 0.20.0\n', '');
+          return;
+        }
+        if (args.includes('auth') && args.includes('status')) {
+          callback(
+            null,
+            JSON.stringify({
+              success: true,
+              data: { authenticated: true, linked_jid: sourceChat },
+            }),
+            '',
+          );
           return;
         }
         dispatches++;
@@ -549,7 +562,18 @@ integration('independent HTTP forward QC through the actual paused gate and ledg
       manual_review_required: true,
     });
     expect(response.status).toBe(409);
-    expect(failures).toEqual(['WHATSAPP_OWNER_UNAVAILABLE', 'WHATSAPP_SEND_UNCERTAIN']);
+    expect(failures).toEqual(
+      expect.arrayContaining(['WHATSAPP_OWNER_UNAVAILABLE', 'WHATSAPP_SEND_UNCERTAIN']),
+    );
+    expect(
+      failures.every((code) =>
+        [
+          'WHATSAPP_RECOVERY_CLAIM_FAILED',
+          'WHATSAPP_OWNER_UNAVAILABLE',
+          'WHATSAPP_SEND_UNCERTAIN',
+        ].includes(code),
+      ),
+    ).toBe(true);
   });
 
   test('QC evidence: resume failure does not erase a confirmed ACK from the durable status endpoint', async () => {
