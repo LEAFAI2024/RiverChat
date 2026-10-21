@@ -802,6 +802,58 @@ describe('useOlderMessages', () => {
     unmount();
   });
 
+  it('does not populate an inactive conversation after navigation', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const firstMessages = [message({ conversationId: 'first', messageId: 'first-row' })];
+    queryClient.setQueryData([QueryKeys.messages, 'first'], firstMessages);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'first'], 'cursor-first');
+    queryClient.setQueryData(
+      [QueryKeys.messages, 'second'],
+      [message({ conversationId: 'second', messageId: 'second-row' })],
+    );
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'second'], 'cursor-second');
+    const request = deferred<ReturnType<typeof page>>();
+    mockListMessages.mockReturnValue(request.promise);
+    const { result, rerender, unmount } = renderHook(({ id }) => useOlderMessages(id), {
+      initialProps: { id: 'first' },
+      wrapper: createWrapper(queryClient, '/c/first'),
+    });
+
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    rerender({ id: 'second' });
+    await act(async () => {
+      request.resolve(page([message({ conversationId: 'first', messageId: 'older-first' })]));
+      await request.promise;
+    });
+
+    expect(queryClient.getQueryData([QueryKeys.messages, 'first'])).toBe(firstMessages);
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'first'])).toBe('cursor-first');
+    expect(result.current.hasOlder).toBe(true);
+    unmount();
+  });
+
+  it('does not populate a conversation after the chat view unmounts', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const cached = [message({ messageId: 'recent' })];
+    queryClient.setQueryData([QueryKeys.messages, 'convo-id'], cached);
+    queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'cursor-1');
+    const request = deferred<ReturnType<typeof page>>();
+    mockListMessages.mockReturnValue(request.promise);
+    const { result, unmount } = renderHook(() => useOlderMessages('convo-id'), {
+      wrapper: createWrapper(queryClient, '/c/convo-id'),
+    });
+
+    act(() => expect(result.current.loadOlder()).toBe(true));
+    unmount();
+    await act(async () => {
+      request.resolve(page([message({ messageId: 'older' })]));
+      await request.promise;
+    });
+
+    expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toBe(cached);
+    expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('cursor-1');
+  });
+
   it('prepends an older page once and advances the cursor', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData([QueryKeys.messages, 'convo-id'], [message({ messageId: 'recent' })]);

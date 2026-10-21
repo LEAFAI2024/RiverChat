@@ -132,6 +132,15 @@ export function mergeRecentMessagePage(
 
 export function useOlderMessages(conversationId: string) {
   const queryClient = useQueryClient();
+  const activeConversationId = useRef(conversationId);
+  const isMounted = useRef(true);
+  activeConversationId.current = conversationId;
+  useLayoutEffect(() => {
+    isMounted.current = true;
+    return () => {
+      isMounted.current = false;
+    };
+  }, []);
   const cursorKey = [QueryKeys.messagePageCursor, conversationId];
   const { data: cursor } = useQuery<string | null>(cursorKey, () => Promise.resolve(null), {
     enabled: false,
@@ -150,6 +159,7 @@ export function useOlderMessages(conversationId: string) {
       ),
     {
       onSuccess: (page, { conversationId: requestedId, cursor: pageCursor }) => {
+        if (!isMounted.current || activeConversationId.current !== requestedId) return;
         const requestedCursorKey = [QueryKeys.messagePageCursor, requestedId];
         if (queryClient.getQueryData<string | null>(requestedCursorKey) !== pageCursor) return;
         const messageKey = [QueryKeys.messages, requestedId];
