@@ -32,6 +32,8 @@ this directory, not a `.codex-temp` checkout. Apply `riverchat-features.patch`
 first, then `url-configuration.patch`, `voice-settings.patch`, and finally
 `whatsapp-company-lines.patch`, `whatsapp-company-line-inventory-review.patch`,
 and `graceful-shutdown.patch`.
+
+The WhatsApp inventory-review patch is pinned to LF by .gitattributes. Keep it LF-terminated when applying to the pinned source checkout with core.autocrlf=false; patch-file line endings are separate from target file blob hashes.
 The inventory-review patch adds a GET-only, read-only view of saved legacy inventory gaps; it
 does not trigger a new inventory write. The URL patch removes the old local API default
 and the server-to-browser URL fallback. The voice patch adds an administrator
