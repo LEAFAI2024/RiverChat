@@ -7,12 +7,13 @@ const groupId = '764';
 
 function setup() {
   let leafUserId: string | null = '202';
+  let crossTenantCollision = false;
   const queries: Array<{ statement: string; values?: readonly unknown[] }> = [];
   const connection = {
     query: jest.fn(async (statement: string, values?: readonly unknown[]) => {
       queries.push({ statement, values });
       if (statement.includes('SELECT i.leaf_user_id FROM leaf_foundation.identities')) {
-        return { rows: leafUserId ? [{ leaf_user_id: leafUserId }] : [] };
+        return { rows: leafUserId && !crossTenantCollision ? [{ leaf_user_id: leafUserId }] : [] };
       }
       return { rows: [] };
     }),
@@ -33,6 +34,9 @@ function setup() {
     setLeafUserId: (value: string | null) => {
       leafUserId = value;
     },
+    setCrossTenantCollision: (value: boolean) => {
+      crossTenantCollision = value;
+    },
   };
 }
 
@@ -51,12 +55,22 @@ describe('offline recipient Group read verification', () => {
       [recipient.tenantId, recipient.userId, groupId],
     ]);
     expect(identityQueries[0].statement).toContain('m.revoked_at IS NULL');
+    expect(identityQueries[0].statement).toContain('other.tenant_id<>i.tenant_id');
     expect(f.getUserAccess).toHaveBeenCalledWith('202', groupId);
   });
 
   it('denies a missing or revoked membership before contacting Access Right', async () => {
     const f = setup();
     f.setLeafUserId(null);
+    await expect(
+      f.foundation.verifyUserGroupRead(recipient, groupId, workOrderReadPermission),
+    ).resolves.toBe(false);
+    expect(f.getUserAccess).not.toHaveBeenCalled();
+  });
+
+  it('denies an observed cross-tenant LEAF identity collision before contacting Access Right', async () => {
+    const f = setup();
+    f.setCrossTenantCollision(true);
     await expect(
       f.foundation.verifyUserGroupRead(recipient, groupId, workOrderReadPermission),
     ).resolves.toBe(false);

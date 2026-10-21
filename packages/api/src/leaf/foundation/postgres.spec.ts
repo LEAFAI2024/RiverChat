@@ -23,6 +23,7 @@ integration('durable PostgreSQL foundation', () => {
     max: 6,
   });
   const tenant = `foundation-test-${randomUUID()}`;
+  const collisionTenant = `foundation-test-${randomUUID()}`;
   let time = new Date('2026-09-28T00:00:00Z');
   const context: AuthContext = {
     tenantId: tenant,
@@ -69,7 +70,10 @@ integration('durable PostgreSQL foundation', () => {
       'sessions',
       'identities',
     ]) {
-      await pool.query(`DELETE FROM leaf_foundation.${table} WHERE tenant_id=$1`, [tenant]);
+      await pool.query(`DELETE FROM leaf_foundation.${table} WHERE tenant_id IN ($1,$2)`, [
+        tenant,
+        collisionTenant,
+      ]);
     }
     await pool.end();
   });
@@ -118,6 +122,16 @@ integration('durable PostgreSQL foundation', () => {
     await expect(service.verifyUserGroupRead(actor, '2', workOrderReadPermission)).resolves.toBe(
       false,
     );
+    await service.bindSession(
+      { ...recipient, tenantId: collisionTenant, sessionId: randomUUID() },
+      recipientIdentity,
+      new Date('2027-01-01'),
+    );
+    remote.mockClear();
+    await expect(service.verifyUserGroupRead(actor, '1', workOrderReadPermission)).resolves.toBe(
+      false,
+    );
+    expect(remote).not.toHaveBeenCalled();
     await service.bindSession(
       recipient,
       { ...recipientIdentity, memberships: [] },

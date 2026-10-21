@@ -423,7 +423,11 @@ export class LeafFoundation {
           `SELECT i.leaf_user_id FROM leaf_foundation.identities i
           JOIN leaf_foundation.memberships m USING (tenant_id,river_user_id)
           WHERE i.tenant_id=$1 AND i.river_user_id=$2 AND m.group_id=$3
-            AND m.revoked_at IS NULL`,
+            AND m.revoked_at IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM leaf_foundation.identities other
+              WHERE other.leaf_user_id=i.leaf_user_id AND other.tenant_id<>i.tenant_id
+            )`,
           [recipient.tenantId, recipient.userId, groupId],
         );
         if (result.rows.length > 1) throw new FoundationError('AMBIGUOUS_IDENTITY');
