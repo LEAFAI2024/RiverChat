@@ -13,7 +13,7 @@ export type VoiceSessionEvent = {
   event: string;
   timestamp: string;
   elapsed_ms: number;
-  request_id: string;
+  request_id?: string;
   voice_session_id?: string;
   duration_ms?: number;
   error_code?: string;
@@ -95,12 +95,17 @@ export function createVoiceSession(
   const abort = new AbortController();
   const requestId = crypto.randomUUID();
   const sessionStarted = performance.now();
-  const record = (event: string, fields: Partial<VoiceSessionEvent> = {}, persist = true) => {
+  const record = (
+    event: string,
+    fields: Partial<VoiceSessionEvent> = {},
+    persist = true,
+    includeSessionRequestId = true,
+  ) => {
     const entry: VoiceSessionEvent = {
       event,
       timestamp: new Date().toISOString(),
       elapsed_ms: performance.now() - sessionStarted,
-      request_id: requestId,
+      ...(includeSessionRequestId ? { request_id: requestId } : {}),
       ...(admission ? { voice_session_id: admission.sessionId } : {}),
       ...fields,
     };
@@ -313,14 +318,19 @@ export function createVoiceSession(
         )
           ? metadata.requestId
           : undefined;
-      record(`failure.${phase}`, {
-        failure_phase: phase,
-        error_code: safeCode,
-        failure_scope: metadata.scope,
-        session_state: metadata.sessionState,
-        notice_decision: metadata.noticeDecision,
-        ...(requestId ? { request_id: requestId } : {}),
-      });
+      record(
+        `failure.${phase}`,
+        {
+          failure_phase: phase,
+          error_code: safeCode,
+          failure_scope: metadata.scope,
+          session_state: metadata.sessionState,
+          notice_decision: metadata.noticeDecision,
+          ...(requestId ? { request_id: requestId } : {}),
+        },
+        true,
+        metadata.scope !== 'turn' || requestId !== undefined,
+      );
     },
     updateContext,
     getState: () => state,

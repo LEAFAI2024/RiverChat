@@ -36,6 +36,54 @@ function setup() {
   return { ports, session: createVoiceSession(context, ports, 1000) };
 }
 
+it('does not mislabel the admission request as a turn failure request', async () => {
+  const events: VoiceSessionEvent[] = [];
+  const ports: SessionPorts = {
+    create: jest.fn((_context, _signal, requestId) =>
+      Promise.resolve({
+        sessionId: 'sid',
+        requestId,
+        contextRef: 'conversation',
+        expiresAt: Date.now() + 60000,
+      }),
+    ),
+    join: jest.fn().mockResolvedValue({
+      sessionId: 'sid',
+      contextRef: 'conversation',
+      serverUrl: 'ws://127.0.0.1:17884',
+      token: 'test-only',
+    }),
+    close: jest.fn().mockResolvedValue(undefined),
+    connect: jest.fn().mockResolvedValue(undefined),
+    ready: jest.fn().mockResolvedValue(undefined),
+    startMicrophone: jest.fn().mockResolvedValue(undefined),
+    stopNative: jest.fn().mockResolvedValue(undefined),
+    disposeMedia: jest.fn().mockResolvedValue(undefined),
+  };
+  const session = createVoiceSession(context, ports, 1000, (event) => events.push(event));
+  await session.start();
+
+  session.recordFailure('native', 'VOICE_UNCLASSIFIED_ERROR', {
+    scope: 'turn',
+    sessionState: 'ready',
+    noticeDecision: 'shown_keep_session',
+    requestId: 'turn-1',
+  });
+
+  const failure = JSON.parse(JSON.stringify(events.at(-1))) as VoiceSessionEvent;
+  expect(failure.event).toBe('failure.native');
+  expect(failure).not.toHaveProperty('request_id');
+
+  const turnRequestId = '33333333-3333-4333-8333-333333333333';
+  session.recordFailure('native', 'VOICE_UNCLASSIFIED_ERROR', {
+    scope: 'turn',
+    sessionState: 'ready',
+    noticeDecision: 'shown_keep_session',
+    requestId: turnRequestId,
+  });
+  expect(events.at(-1)?.request_id).toBe(turnRequestId);
+});
+
 it('finishes final media disposal before flushing diagnostics and closing admission', async () => {
   const { session, ports } = setup();
   await session.start();
