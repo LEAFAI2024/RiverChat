@@ -543,19 +543,210 @@ describe('setupOpenId', () => {
     // Act
     await validate(tokenset);
 
-    // Assert – updateUser should be called and the user object updated
-    expect(updateUser).toHaveBeenCalledWith(
+    // Verified identity migration is persisted separately from best-effort profile refresh.
+    expect(updateUser).toHaveBeenNthCalledWith(1, existingUser._id, {
+      provider: 'openid',
+      openidId: userinfo.sub,
+      openidIssuer: 'https://fake-issuer.com',
+    });
+    expect(updateUser).toHaveBeenNthCalledWith(
+      2,
       existingUser._id,
       expect.objectContaining({
-        provider: 'openid',
-        openidId: userinfo.sub,
-        openidIssuer: 'https://fake-issuer.com',
         username: userinfo.preferred_username,
         name: `${userinfo.given_name} ${userinfo.family_name}`,
       }),
     );
   });
 
+  it('fails login closed when a required verified identity migration is not persisted', async () => {
+    const existingUser = {
+      _id: 'existingUserId',
+      provider: 'openid',
+      email: tokenset.claims().email,
+      openidId: '',
+      username: 'existing-user',
+      role: 'USER',
+    };
+    findUser.mockImplementation(async (query) =>
+      query.openidId === tokenset.claims().sub || query.email === tokenset.claims().email
+        ? existingUser
+        : null,
+    );
+    updateUser.mockResolvedValue(null);
+
+    await expect(validate(tokenset)).rejects.toThrow(
+      'Could not persist the verified OpenID identity migration',
+    );
+    expect(updateUsersRoleByIds).not.toHaveBeenCalled();
+  });
+
+  it('allows an existing verified account to log in when profile update throws', async () => {
+    const existingUser = {
+      _id: 'existingUserId',
+      provider: 'openid',
+      openidId: tokenset.claims().sub,
+      openidIssuer: 'https://fake-issuer.com',
+      email: tokenset.claims().email,
+      username: 'saved-name',
+      name: 'Saved Name',
+      role: 'USER',
+    };
+    findUser.mockImplementation(async (query) =>
+      query._id === existingUser._id ||
+      query.openidId === existingUser.openidId ||
+      query.email === existingUser.email
+        ? existingUser
+        : null,
+    );
+    updateUser.mockRejectedValue(new Error('sensitive profile payload'));
+    jwtDecode.mockReturnValue({ roles: ['requiredRole'], permissions: ['not-admin'] });
+
+    const { user } = await validate(tokenset);
+
+    expect(user).toMatchObject({
+      _id: existingUser._id,
+      email: existingUser.email,
+      username: existingUser.username,
+      name: existingUser.name,
+      role: existingUser.role,
+    });
+    expect(require('@librechat/data-schemas').logger.error).toHaveBeenCalledWith(
+      '[openidStrategy] OpenID profile refresh failed',
+      expect.objectContaining({
+        code: 'OPENID_PROFILE_SYNC_FAILED',
+        stage: 'user_update',
+        outcome: 'threw',
+      }),
+    );
+    const serializedLogs = JSON.stringify(
+      require('@librechat/data-schemas').logger.error.mock.calls,
+    );
+    expect(serializedLogs).not.toContain('sensitive profile payload');
+  });
+
+  it('allows an existing verified account to log in when profile update returns null', async () => {
+    const existingUser = {
+      _id: 'existingUserId',
+      provider: 'openid',
+      openidId: tokenset.claims().sub,
+      openidIssuer: 'https://fake-issuer.com',
+      email: tokenset.claims().email,
+      username: 'saved-name',
+      role: 'USER',
+    };
+    findUser.mockImplementation(async (query) =>
+      query._id === existingUser._id ||
+      query.openidId === existingUser.openidId ||
+      query.email === existingUser.email
+        ? existingUser
+        : null,
+    );
+    updateUser.mockResolvedValue(null);
+    jwtDecode.mockReturnValue({ roles: ['requiredRole'], permissions: ['not-admin'] });
+
+    const { user } = await validate(tokenset);
+
+    expect(user).toMatchObject({ _id: existingUser._id, username: existingUser.username });
+    expect(require('@librechat/data-schemas').logger.error).toHaveBeenCalledWith(
+      '[openidStrategy] OpenID profile refresh failed',
+      expect.objectContaining({ outcome: 'empty_result' }),
+    );
+  });
+
+  it('rejects profile fallback when the reread shows a different tenant or SSO identity', async () => {
+    const existingUser = {
+      _id: 'existingUserId',
+      provider: 'openid',
+      openidId: tokenset.claims().sub,
+      openidIssuer: 'https://fake-issuer.com',
+      email: tokenset.claims().email,
+      role: 'USER',
+    };
+    const changedUser = {
+      ...existingUser,
+      tenantId: 'different-tenant',
+      openidId: 'different-subject',
+    };
+    findUser.mockImplementation(async (query) => {
+      if (query._id === existingUser._id) {
+        return changedUser;
+      }
+      if (query.openidId === existingUser.openidId || query.email === existingUser.email) {
+        return existingUser;
+      }
+      return null;
+    });
+    updateUser.mockRejectedValue(new Error('temporary profile write failure'));
+    jwtDecode.mockReturnValue({ roles: ['requiredRole'], permissions: ['not-admin'] });
+
+    const result = await validate(tokenset);
+    expect(result.user).toBe(false);
+    expect(result.details.message).toBe(ErrorTypes.AUTH_FAILED);
+  });
+
+  it('fails closed when the profile refresh snapshot cannot be reread', async () => {
+    const existingUser = {
+      _id: 'existingUserId',
+      provider: 'openid',
+      openidId: tokenset.claims().sub,
+      openidIssuer: 'https://fake-issuer.com',
+      email: tokenset.claims().email,
+      role: 'USER',
+    };
+    findUser.mockImplementation(async (query) => {
+      if (query._id === existingUser._id) {
+        throw new Error('sensitive snapshot read failure');
+      }
+      if (query.openidId === existingUser.openidId || query.email === existingUser.email) {
+        return existingUser;
+      }
+      return null;
+    });
+    updateUser.mockRejectedValue(new Error('sensitive profile write failure'));
+    jwtDecode.mockReturnValue({ roles: ['requiredRole'], permissions: ['not-admin'] });
+
+    const result = await validate(tokenset);
+    expect(result.user).toBe(false);
+    expect(result.details.message).toBe(ErrorTypes.AUTH_FAILED);
+    expect(require('@librechat/data-schemas').logger.error).toHaveBeenCalledWith(
+      '[openidStrategy] OpenID profile refresh failed',
+      expect.objectContaining({ stage: 'auth_snapshot_reread', outcome: 'threw' }),
+    );
+    expect(
+      JSON.stringify(require('@librechat/data-schemas').logger.error.mock.calls),
+    ).not.toContain('sensitive snapshot read failure');
+  });
+
+  it('fails closed when the profile refresh snapshot no longer exists', async () => {
+    const existingUser = {
+      _id: 'existingUserId',
+      provider: 'openid',
+      openidId: tokenset.claims().sub,
+      openidIssuer: 'https://fake-issuer.com',
+      email: tokenset.claims().email,
+      role: 'USER',
+    };
+    findUser.mockImplementation(async (query) => {
+      if (query._id === existingUser._id) {
+        return null;
+      }
+      if (query.openidId === existingUser.openidId || query.email === existingUser.email) {
+        return existingUser;
+      }
+      return null;
+    });
+    updateUser.mockResolvedValue(null);
+    jwtDecode.mockReturnValue({ roles: ['requiredRole'], permissions: ['not-admin'] });
+
+    const result = await validate(tokenset);
+    expect(result.user).toBe(false);
+    expect(result.details.message).toBe(ErrorTypes.AUTH_FAILED);
+    expect(require('@librechat/data-schemas').logger.error).toHaveBeenCalledWith(
+      '[openidStrategy] OpenID profile refresh failed',
+      expect.objectContaining({ stage: 'auth_snapshot_reread', outcome: 'missing' }),
+    );
+  });
   it('should block login when email exists with different provider', async () => {
     // Arrange – simulate that a user exists with same email but different provider
     const existingUser = {
@@ -640,7 +831,7 @@ describe('setupOpenId', () => {
       expect(createUserIfAbsent).toHaveBeenCalledTimes(1);
       expect(updateUser).toHaveBeenCalledWith(
         'winnerUserId',
-        expect.objectContaining({ openidId: tokenset.claims().sub }),
+        expect.objectContaining({ username: tokenset.claims().preferred_username }),
       );
       expect(user).toEqual(
         expect.objectContaining({ _id: 'winnerUserId', email: tokenset.claims().email }),
@@ -1760,6 +1951,46 @@ describe('setupOpenId', () => {
       expect(require('@librechat/data-schemas').runAsSystem).toHaveBeenCalledTimes(1);
     });
 
+    it('uses an explicit null snapshot for an existing account with no persisted role', async () => {
+      delete process.env.OPENID_ADMIN_ROLE;
+      delete process.env.OPENID_ADMIN_ROLE_PARAMETER_PATH;
+      delete process.env.OPENID_ADMIN_ROLE_TOKEN_KIND;
+      const existingUser = {
+        _id: 'existingUserId',
+        provider: 'openid',
+        openidId: tokenset.claims().sub,
+        openidIssuer: 'https://fake-issuer.com',
+        email: tokenset.claims().email,
+        username: 'existing-user',
+      };
+      findUser.mockImplementation(async (query) =>
+        query.openidId === existingUser.openidId ||
+        query.email === existingUser.email ||
+        query._id === existingUser._id
+          ? existingUser
+          : null,
+      );
+      jwtDecode.mockReturnValue({ roles: ['requiredRole', 'STANDARD-USER'] });
+
+      const { user } = await validate(tokenset);
+
+      expect(user.role).toBe('STANDARD-USER');
+      expect(updateUsersRoleByIds).toHaveBeenCalledWith(['existingUserId'], 'STANDARD-USER', {
+        expectedCurrentRole: null,
+      });
+    });
+
+    it('fails login closed when the authorization-critical role CAS fails', async () => {
+      updateUsersRoleByIds.mockRejectedValue(new Error('role compare-and-set failed'));
+      jwtDecode.mockReturnValue({
+        roles: ['requiredRole', 'STANDARD-USER'],
+        permissions: ['not-admin'],
+      });
+
+      await expect(validate(tokenset)).rejects.toThrow('role compare-and-set failed');
+      expect(updateUser).not.toHaveBeenCalled();
+    });
+
     it('does not run when disabled', async () => {
       delete process.env.OPENID_ROLE_SYNC_ENABLED;
       jwtDecode.mockReturnValue({
@@ -2041,18 +2272,57 @@ describe('setupOpenId', () => {
       });
     });
 
-    it('does not authorize a role change when the existing role is unavailable for compare-and-set', async () => {
-      createUserIfAbsent.mockImplementationOnce(async (userData) => ({
-        ok: true,
-        value: { _id: 'newUserId', ...userData },
-      }));
+    it('uses null compare-and-set when the verified existing account has no persisted role', async () => {
+      const existingUser = {
+        _id: 'existingUserId',
+        provider: 'openid',
+        openidId: tokenset.claims().sub,
+        openidIssuer: 'https://fake-issuer.com',
+        email: tokenset.claims().email,
+      };
+      findUser.mockImplementation(async (query) =>
+        query.openidId === existingUser.openidId ||
+        query.email === existingUser.email ||
+        query._id === existingUser._id
+          ? existingUser
+          : null,
+      );
+      jwtDecode.mockReturnValue({
+        roles: ['requiredRole', 'STANDARD-USER'],
+        permissions: ['not-admin'],
+      });
+
+      const { user } = await validate(tokenset);
+
+      expect(user.role).toBe('STANDARD-USER');
+      expect(updateUsersRoleByIds).toHaveBeenCalledWith(['existingUserId'], 'STANDARD-USER', {
+        expectedCurrentRole: null,
+      });
+    });
+
+    it('rejects a role change when the loaded role field is present but unknown', async () => {
+      const existingUser = {
+        _id: 'existingUserId',
+        provider: 'openid',
+        openidId: tokenset.claims().sub,
+        openidIssuer: 'https://fake-issuer.com',
+        email: tokenset.claims().email,
+        role: undefined,
+      };
+      findUser.mockImplementation(async (query) =>
+        query.openidId === existingUser.openidId ||
+        query.email === existingUser.email ||
+        query._id === existingUser._id
+          ? existingUser
+          : null,
+      );
       jwtDecode.mockReturnValue({
         roles: ['requiredRole', 'STANDARD-USER'],
         permissions: ['not-admin'],
       });
 
       await expect(validate(tokenset)).rejects.toThrow(
-        'Cannot safely synchronize OpenID role without the current persisted role',
+        'Cannot safely synchronize OpenID role when the persisted role is unknown',
       );
       expect(updateUsersRoleByIds).not.toHaveBeenCalled();
     });

@@ -13,6 +13,8 @@ const {
   findOpenIDUser,
   getOpenIdEmail,
   getOpenIdIssuer,
+  normalizeOpenIdIssuer,
+  getSafeErrorMetadata,
   createOpenIDUser,
   getBalanceConfig,
   selectOpenIdRole,
@@ -265,19 +267,12 @@ const resizeIdentityProviderAvatar = async (url, userId, config, accessToken, su
     return '';
   }
 
-  try {
-    const fetchOptions = await getOpenIDAvatarFetchOptions(url, config, accessToken, sub);
-    const avatarParams = { userId, input: url };
-    if (fetchOptions) {
-      avatarParams.fetchOptions = fetchOptions;
-    }
-    return await resizeAvatar(avatarParams);
-  } catch (error) {
-    logger.error(
-      `[openidStrategy] resizeIdentityProviderAvatar: Error processing avatar at URL "${url}": ${error}`,
-    );
-    return '';
+  const fetchOptions = await getOpenIDAvatarFetchOptions(url, config, accessToken, sub);
+  const avatarParams = { userId, input: url };
+  if (fetchOptions) {
+    avatarParams.fetchOptions = fetchOptions;
   }
+  return resizeAvatar(avatarParams);
 };
 
 /**
@@ -561,7 +556,10 @@ async function applyOpenIdRoleSync({
 }
 
 async function persistOpenIdRoleChange(user, newRole, expectedCurrentRole) {
-  if (typeof expectedCurrentRole !== 'string' || expectedCurrentRole.length === 0) {
+  if (
+    expectedCurrentRole !== null &&
+    (typeof expectedCurrentRole !== 'string' || expectedCurrentRole.length === 0)
+  ) {
     throw new Error('Cannot safely synchronize OpenID role without the current persisted role');
   }
 
@@ -574,6 +572,112 @@ async function persistOpenIdRoleChange(user, newRole, expectedCurrentRole) {
   }
 
   await runAsSystem(async () => await updateRole());
+}
+
+async function persistOpenIdIdentity(user, profile) {
+  if (typeof profile.openidId !== 'string' || profile.openidId.length === 0) {
+    throw new Error('Cannot persist an OpenID identity migration without a verified subject');
+  }
+  const identityUpdate = {
+    provider: 'openid',
+    openidId: profile.openidId,
+    ...(profile.openidIssuer && { openidIssuer: profile.openidIssuer }),
+    ...(profile.idOnTheSource && { idOnTheSource: profile.idOnTheSource }),
+  };
+  const updatedUser = await updateUser(user._id, identityUpdate);
+  if (
+    updatedUser == null ||
+    typeof updatedUser !== 'object' ||
+    String(updatedUser._id) !== String(user._id)
+  ) {
+    throw new Error('Could not persist the verified OpenID identity migration');
+  }
+
+  return { ...user, ...identityUpdate };
+}
+
+function logOpenIdProfileSyncFailure(user, stage, error, outcome) {
+  logger.error('[openidStrategy] OpenID profile refresh failed', {
+    code: 'OPENID_PROFILE_SYNC_FAILED',
+    stage,
+    outcome,
+    userId: String(user._id),
+    ...(error != null && getSafeErrorMetadata(error)),
+  });
+}
+
+function samePersistedAuthSnapshot(currentUser, expectedUser, expectedRole) {
+  return (
+    currentUser != null &&
+    String(currentUser._id) === String(expectedUser._id) &&
+    currentUser.tenantId === expectedUser.tenantId &&
+    currentUser.provider === expectedUser.provider &&
+    currentUser.openidId === expectedUser.openidId &&
+    currentUser.openidIssuer === expectedUser.openidIssuer &&
+    currentUser.idOnTheSource === expectedUser.idOnTheSource &&
+    (currentUser.role ?? null) === (expectedRole ?? null)
+  );
+}
+
+async function refreshOpenIdProfile(user, profile, expectedRole) {
+  const profileUpdate = {
+    username: profile.username,
+    email: profile.email,
+    emailVerified: profile.emailVerified,
+    name: profile.name,
+    avatar: profile.avatar,
+  };
+  let updatedUser;
+  let updateError;
+  let updateThrew = false;
+  try {
+    updatedUser = await updateUser(user._id, profileUpdate);
+  } catch (error) {
+    updateError = error;
+    updateThrew = true;
+  }
+
+  const validUpdateResult =
+    updatedUser != null &&
+    typeof updatedUser === 'object' &&
+    String(updatedUser._id) === String(user._id);
+  if (!validUpdateResult) {
+    let outcome = 'invalid_result';
+    if (updateThrew) {
+      outcome = 'threw';
+    } else if (updatedUser === null) {
+      outcome = 'empty_result';
+    } else if (updatedUser === undefined) {
+      outcome = 'missing_result';
+    }
+    logOpenIdProfileSyncFailure(user, 'user_update', updateError, outcome);
+
+    let currentUser;
+    try {
+      currentUser = await findUser({ _id: user._id });
+    } catch (error) {
+      logOpenIdProfileSyncFailure(user, 'auth_snapshot_reread', error, 'threw');
+      throw new Error(ErrorTypes.AUTH_FAILED);
+    }
+    if (currentUser == null) {
+      logOpenIdProfileSyncFailure(user, 'auth_snapshot_reread', null, 'missing');
+      throw new Error(ErrorTypes.AUTH_FAILED);
+    }
+    if (!samePersistedAuthSnapshot(currentUser, user, expectedRole)) {
+      logOpenIdProfileSyncFailure(user, 'auth_snapshot_reread', null, 'snapshot_changed');
+      throw new Error(ErrorTypes.AUTH_FAILED);
+    }
+    return currentUser;
+  }
+
+  return {
+    ...user,
+    username: updatedUser.username ?? profileUpdate.username,
+    email: updatedUser.email ?? profileUpdate.email,
+    emailVerified: updatedUser.emailVerified ?? profileUpdate.emailVerified,
+    name: updatedUser.name ?? profileUpdate.name,
+    avatar: updatedUser.avatar ?? profileUpdate.avatar,
+  };
 }
 
 /**
@@ -705,7 +809,7 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
   }
 
   const profile = {
-    openidId: userinfo.sub,
+    openidId: claims.sub || userinfo.sub,
     openidIssuer,
     username,
     name: fullName,
@@ -714,6 +818,19 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     idOnTheSource: userinfo.oid,
   };
 
+  const verifiedIssuer = normalizeOpenIdIssuer(profile.openidIssuer);
+  const storedIssuer = normalizeOpenIdIssuer(user?.openidIssuer);
+  if (
+    user &&
+    ((user.provider && user.provider !== 'openid') ||
+      (user.openidId && user.openidId !== profile.openidId) ||
+      (storedIssuer && storedIssuer !== verifiedIssuer) ||
+      (user.idOnTheSource && profile.idOnTheSource && user.idOnTheSource !== profile.idOnTheSource))
+  ) {
+    throw new Error(ErrorTypes.AUTH_FAILED);
+  }
+
+  let authenticatedUserSnapshot;
   if (!user) {
     ({ user, appConfig } = await createOpenIDUser({
       lookup,
@@ -724,7 +841,18 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
       createUserIfAbsent,
       findBalanceByUser,
     }));
+    authenticatedUserSnapshot = { ...user };
   } else {
+    const identityNeedsPersistence =
+      result.migration ||
+      !user.provider ||
+      !user.openidId ||
+      (!user.openidIssuer && profile.openidIssuer) ||
+      (!user.idOnTheSource && profile.idOnTheSource);
+    if (identityNeedsPersistence) {
+      user = await persistOpenIdIdentity(user, profile);
+    }
+    authenticatedUserSnapshot = { ...user };
     user = applyOpenIDProfile(user, profile);
   }
 
@@ -814,36 +942,50 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     }
 
     const userId = user._id.toString();
-    const imageBuffer = await resizeIdentityProviderAvatar(
-      imageUrl,
-      userId,
-      openidConfig,
-      tokenset.access_token,
-      userinfo.sub,
-    );
-    if (imageBuffer) {
-      const fileStrategy = getAvatarFileStrategy(appConfig, process.env.CDN_PROVIDER);
-      const { saveBuffer } = getStrategyFunctions(fileStrategy);
-      const imagePath = await saveBuffer(
-        getAvatarSaveParams(fileStrategy, {
-          fileName,
-          userId,
-          buffer: imageBuffer,
-          tenantId: user.tenantId,
-        }),
+    try {
+      const imageBuffer = await resizeIdentityProviderAvatar(
+        imageUrl,
+        userId,
+        openidConfig,
+        tokenset.access_token,
+        userinfo.sub,
       );
-      user.avatar = imagePath ?? '';
+      if (imageBuffer) {
+        const fileStrategy = getAvatarFileStrategy(appConfig, process.env.CDN_PROVIDER);
+        const { saveBuffer } = getStrategyFunctions(fileStrategy);
+        const imagePath = await saveBuffer(
+          getAvatarSaveParams(fileStrategy, {
+            fileName,
+            userId,
+            buffer: imageBuffer,
+            tenantId: user.tenantId,
+          }),
+        );
+        user.avatar = imagePath ?? user.avatar;
+      }
+    } catch (error) {
+      logOpenIdProfileSyncFailure(user, 'avatar_refresh', error, 'threw');
     }
   }
 
   const roleAfterClaims = user.role;
-  const { role: _role, ...userUpdateData } = user;
-  user = await updateUser(user._id, userUpdateData);
-
+  const avatarAfterRefresh = user.avatar;
   if (roleAfterClaims !== roleBeforeClaims) {
-    await persistOpenIdRoleChange(user, roleAfterClaims, roleBeforeClaims);
+    if (roleBeforeClaims === undefined && Object.hasOwn(authenticatedUserSnapshot, 'role')) {
+      throw new Error('Cannot safely synchronize OpenID role when the persisted role is unknown');
+    }
+    // findOpenIDUser uses the full findUser query (no projection), so an absent role property
+    // in this persisted snapshot proves the role field is absent and is safe to CAS as null.
+    await persistOpenIdRoleChange(
+      user,
+      roleAfterClaims,
+      roleBeforeClaims === undefined ? null : roleBeforeClaims,
+    );
   }
-  user.role = roleAfterClaims;
+  user = {
+    ...authenticatedUserSnapshot,
+    ...(roleAfterClaims !== undefined && { role: roleAfterClaims }),
+  };
   await recordIdpRoleChange({
     recordAuditEntry,
     userId: String(user._id),
@@ -852,6 +994,18 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     source: 'openid_login',
     tenantId: user.tenantId,
   });
+
+  user = await refreshOpenIdProfile(
+    user,
+    {
+      username: username || user.username,
+      email: profile.email,
+      emailVerified: profile.emailVerified,
+      name: profile.name,
+      avatar: avatarAfterRefresh,
+    },
+    roleAfterClaims,
+  );
 
   logger.info(`[openidStrategy] login success for user: ${user._id}`);
 
