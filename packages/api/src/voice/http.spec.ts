@@ -13,6 +13,7 @@ import { createVoiceRouter } from './http';
 const origin = 'http://127.0.0.1:33090';
 const conversationId = '906c17f1-c7ad-51d9-97ef-c1f40b9490d1';
 const voiceSessionId = '12345678-1234-4234-8234-123456789abc';
+const requestId = '87654321-4321-4321-8321-abcdefabcdef';
 const owner = {
   tenantId: 'tenant-1',
   riverUserId: 'river-1',
@@ -772,8 +773,9 @@ it('creates only for a verified conversation and never returns the admission tic
     .post('/voice/admission')
     .set('Origin', origin)
     .set('Cookie', 'leaf_bridge=session')
-    .send({ groupId: '764', conversationId });
+    .send({ groupId: '764', conversationId, request_id: requestId });
   expect(result.status).toBe(201);
+  expect(result.body.request_id).toBe(requestId);
   expect(result.body).not.toHaveProperty('admission_ticket');
   expect(result.headers['cache-control']).toBe('no-store');
   expect(admissions.save).toHaveBeenCalledWith(owner, expect.objectContaining({ groupId: '764' }));
@@ -783,8 +785,10 @@ it('creates only for a verified conversation and never returns the admission tic
       tenant_ref: owner.tenantId,
       context_ref: conversationId,
       browser_origin: origin,
+      request_id: requestId,
     }),
   );
+  expect(admissions.save).toHaveBeenCalledWith(owner, expect.objectContaining({ requestId }));
 });
 
 it('persists a cleanup-only record when admission persistence and compensating close both fail', async () => {
@@ -807,6 +811,23 @@ it('persists a cleanup-only record when admission persistence and compensating c
   expect(admissions.saveForCleanup).toHaveBeenCalledWith(
     owner,
     expect.objectContaining({ sessionId: voiceSessionId, groupId: '764' }),
+  );
+});
+
+it('generates a correlation ID for older clients that omit one', async () => {
+  const { app, engine } = setup();
+  const result = await request(app)
+    .post('/voice/admission')
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .send({ groupId: '764', conversationId });
+
+  expect(result.status).toBe(201);
+  expect(result.body.request_id).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+  );
+  expect(engine.create).toHaveBeenCalledWith(
+    expect.objectContaining({ request_id: result.body.request_id }),
   );
 });
 
@@ -1199,7 +1220,7 @@ it('reports Engine failures as unavailable without claiming admission success', 
     .post('/voice/admission')
     .set('Origin', origin)
     .set('Cookie', 'leaf_bridge=session')
-    .send({ groupId: '764', conversationId });
+    .send({ groupId: '764', conversationId, request_id: requestId });
   expect(result.status).toBe(503);
   expect(result.body).toMatchObject({
     success: false,
@@ -1207,11 +1228,16 @@ it('reports Engine failures as unavailable without claiming admission success', 
     write_allowed: false,
   });
   expect(JSON.stringify(result.body)).not.toContain('upstream private detail');
-  expect(reportFailure).toHaveBeenCalledWith('VOICE_SERVICE_UNAVAILABLE', {
-    subsystem: 'voice',
-    phase: 'engine-capabilities',
-    error_type: 'Error',
-  });
+  expect(reportFailure).toHaveBeenCalledWith(
+    'VOICE_SERVICE_UNAVAILABLE',
+    expect.objectContaining({
+      subsystem: 'voice',
+      phase: 'engine-capabilities',
+      request_id: requestId,
+      duration_ms: expect.any(Number),
+      error_type: 'Error',
+    }),
+  );
   expect(JSON.stringify(reportFailure.mock.calls)).not.toContain('upstream private detail');
   expect(admissions.save).not.toHaveBeenCalled();
 });
@@ -1224,15 +1250,20 @@ it('records the admission configuration phase without exposing thrown details', 
     .post('/voice/admission')
     .set('Origin', origin)
     .set('Cookie', 'leaf_bridge=session')
-    .send({ groupId: '764', conversationId })
+    .send({ groupId: '764', conversationId, request_id: requestId })
     .expect(503);
 
   expect(result.body.error_code).toBe('VOICE_SERVICE_UNAVAILABLE');
-  expect(reportFailure).toHaveBeenCalledWith('VOICE_SERVICE_UNAVAILABLE', {
-    subsystem: 'voice',
-    phase: 'engine-configuration',
-    error_type: 'Error',
-  });
+  expect(reportFailure).toHaveBeenCalledWith(
+    'VOICE_SERVICE_UNAVAILABLE',
+    expect.objectContaining({
+      subsystem: 'voice',
+      phase: 'engine-configuration',
+      request_id: requestId,
+      duration_ms: expect.any(Number),
+      error_type: 'Error',
+    }),
+  );
   expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(
     'private service credential detail',
   );

@@ -143,8 +143,9 @@ function setup(index: number) {
   const session = createVoiceSession(
     context,
     {
-      create: async () => ({
+      create: async (_context, _signal, requestId) => ({
         sessionId: 'session',
+        requestId,
         contextRef: 'conversation',
         expiresAt: Date.now() + 60000,
       }),

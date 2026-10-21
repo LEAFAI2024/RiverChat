@@ -86,6 +86,7 @@ const mockBootstrap = jest.fn();
 const mockArmBootstrap = jest.fn();
 const mockConsumeBootstrap = jest.fn(() => false);
 const mockCreate = jest.fn();
+const mockPersistVoiceEvent = jest.fn();
 const mockHoldRoomRefresh = jest.fn(
   (_queryClient: object, _accountId: string, _conversationId: string) => jest.fn(),
 );
@@ -109,6 +110,9 @@ const mockBridge = {
 jest.mock('./mode', () => ({
   isVoiceRecordingTestConversation: (conversationId?: string) =>
     mockRecordingTest && conversationId === mockConversation.conversationId,
+}));
+jest.mock('./journal', () => ({
+  persistVoiceEvent: (...args: unknown[]) => mockPersistVoiceEvent(...args),
 }));
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: null }),
@@ -233,6 +237,7 @@ jest.mock('./room', () => ({
           flushDiagnostics: mockFlushDiagnostics,
         },
         getBridge: () => mockBridge,
+        setActiveRequestId: jest.fn(),
       };
     },
   ),
@@ -267,8 +272,9 @@ beforeEach(() => {
   mockConversation.conversationId = '11111111-1111-4111-8111-111111111111';
   mockConversation.endpoint = 'agents';
   mockConversation.agent_id = 'agent';
-  mockCreate.mockImplementation(async (context) => ({
+  mockCreate.mockImplementation(async (context, _signal, requestId) => ({
     sessionId: 'session',
+    requestId,
     contextRef: context.conversationId,
     expiresAt: Date.now() + 60000,
   }));
@@ -739,7 +745,10 @@ it('settles startup when Room setup throws before a session can be created', asy
 
   fireEvent.click(screen.getByText('Toggle'));
 
-  expect(await screen.findByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_failed);
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(mockTranslations.com_ui_voice_failed);
+  expect(alert).not.toHaveTextContent('VOICE_UNCLASSIFIED_ERROR');
+  expect(alert).not.toHaveTextContent('private upstream payload');
   expect(screen.queryByText('Connecting', { selector: 'p[role="status"]' })).toBeNull();
   expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
   expect(mockCreate).not.toHaveBeenCalled();
@@ -927,7 +936,7 @@ it('keeps the failure notification visible for fifteen seconds', async () => {
     jest.useRealTimers();
   }
 });
-it('shows and logs a sanitized bridge error before closing the session', async () => {
+it('journals sanitized bridge failures before close without exposing raw details', async () => {
   const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
   render(
     <NaturalVoiceProvider index={38}>
@@ -942,19 +951,39 @@ it('shows and logs a sanitized bridge error before closing the session', async (
     ),
   );
 
-  act(() => mockHooks.onError(new Error('VOICE_TRANSPORT_FAILED')));
+  const privateDetail = 'private upstream payload';
+  act(() => mockHooks.onError(new Error(privateDetail)));
 
-  expect(await screen.findByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_failed);
-  expect(errorLog).toHaveBeenCalledWith(
-    '[NaturalVoice] Voice failed',
-    expect.stringContaining('"error_code":"VOICE_TRANSPORT_FAILED"'),
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(mockTranslations.com_ui_voice_failed);
+  expect(alert).not.toHaveTextContent('VOICE_UNCLASSIFIED_ERROR');
+  expect(alert).not.toHaveTextContent(privateDetail);
+  const failureCall = mockPersistVoiceEvent.mock.calls.find(
+    ([entry]) => (entry as { event?: string }).event === 'failure.bridge',
   );
+  expect(failureCall?.[0]).toMatchObject({
+    event: 'failure.bridge',
+    error_code: 'VOICE_UNCLASSIFIED_ERROR',
+    request_id: expect.any(String),
+    voice_session_id: 'session',
+    timestamp: expect.any(String),
+    elapsed_ms: expect.any(Number),
+  });
+  expect(JSON.stringify(errorLog.mock.calls)).not.toContain(privateDetail);
+  expect(JSON.stringify(mockPersistVoiceEvent.mock.calls)).not.toContain(privateDetail);
   await waitFor(() => {
     expect(mockClose).toHaveBeenCalledTimes(1);
     expect(
       screen.queryByRole('button', { name: 'End voice conversation' }),
     ).not.toBeInTheDocument();
   });
+  expect(failureCall).toBeDefined();
+  const failureIndex = mockPersistVoiceEvent.mock.calls.findIndex(
+    ([entry]) => (entry as { event?: string }).event === 'failure.bridge',
+  );
+  expect(mockPersistVoiceEvent.mock.invocationCallOrder[failureIndex]).toBeLessThan(
+    mockFlushDiagnostics.mock.invocationCallOrder[0],
+  );
   expect(screen.getByText('Microphone mode')).toBeVisible();
   errorLog.mockRestore();
 });

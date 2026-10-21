@@ -1,10 +1,25 @@
+import type { VoiceFailurePhase } from './diagnostics';
 import type { VoiceContext } from './binding';
 import { createVoiceBinding } from './binding';
 
-export type Admission = { sessionId: string; contextRef: string; expiresAt: number };
+export type Admission = {
+  sessionId: string;
+  requestId: string;
+  contextRef: string;
+  expiresAt: number;
+};
 export type JoinGrant = { sessionId: string; contextRef: string; serverUrl: string; token: string };
+export type VoiceSessionEvent = {
+  event: string;
+  timestamp: string;
+  elapsed_ms: number;
+  request_id: string;
+  voice_session_id?: string;
+  duration_ms?: number;
+  error_code?: string;
+};
 export type SessionPorts = {
-  create: (context: VoiceContext, signal: AbortSignal) => Promise<Admission>;
+  create: (context: VoiceContext, signal: AbortSignal, requestId: string) => Promise<Admission>;
   join: (sessionId: string, signal: AbortSignal) => Promise<JoinGrant>;
   close: (sessionId: string) => Promise<void>;
   connect: (grant: JoinGrant, context: VoiceContext, signal: AbortSignal) => Promise<void>;
@@ -50,6 +65,7 @@ export function createVoiceSession(
   context: VoiceContext,
   ports: SessionPorts,
   readyTimeoutMs: number,
+  onEvent?: (entry: VoiceSessionEvent) => void,
 ) {
   if (!Number.isSafeInteger(readyTimeoutMs) || readyTimeoutMs < 1 || readyTimeoutMs > 30000)
     throw new Error('VOICE_READY_TIMEOUT_INVALID');
@@ -62,6 +78,44 @@ export function createVoiceSession(
   let mediaReleased = false;
   let resourcesReleased = false;
   const abort = new AbortController();
+  const requestId = crypto.randomUUID();
+  const sessionStarted = performance.now();
+  const record = (event: string, fields: Partial<VoiceSessionEvent> = {}, persist = true) => {
+    const entry: VoiceSessionEvent = {
+      event,
+      timestamp: new Date().toISOString(),
+      elapsed_ms: performance.now() - sessionStarted,
+      request_id: requestId,
+      ...(admission ? { voice_session_id: admission.sessionId } : {}),
+      ...fields,
+    };
+    console.info('[NaturalVoice] Session event', JSON.stringify(entry));
+    if (admission && persist && !serverClosed) {
+      try {
+        onEvent?.(entry);
+      } catch {
+        console.warn('[NaturalVoice] Session journal callback failed', event);
+      }
+    }
+  };
+  const stage = async <T>(name: string, operation: () => Promise<T>): Promise<T> => {
+    const began = performance.now();
+    record(`${name}.start`);
+    try {
+      const value = await operation();
+      record(`${name}.complete`, { duration_ms: performance.now() - began });
+      return value;
+    } catch (error) {
+      record(`${name}.failed`, {
+        duration_ms: performance.now() - began,
+        error_code:
+          error instanceof Error && /^VOICE_[A-Z0-9_]{1,74}$/.test(error.message)
+            ? error.message
+            : 'VOICE_UNCLASSIFIED_ERROR',
+      });
+      throw error;
+    }
+  };
   const waitForStarting = (operation: Promise<void>) =>
     withTimeout(
       () =>
@@ -111,13 +165,15 @@ export function createVoiceSession(
   const binding = createVoiceBinding(context, async () => {
     mediaReleased = false;
     resourcesReleased = false;
-    const [native] = await Promise.allSettled([stopNative()]);
-    const [media] = await Promise.allSettled([disposeMedia()]);
+    record('session.close_start');
+    const [native] = await Promise.allSettled([stage('native.stop', stopNative)]);
+    const [media] = await Promise.allSettled([stage('media.dispose', disposeMedia)]);
     // A late create/join/connect must settle before final cleanup and server close.
     const pendingStart = starting;
     const startup = pendingStart ? await Promise.allSettled([waitForStarting(pendingStart)]) : [];
-    const finalMedia = await Promise.allSettled([disposeMedia()]);
+    const finalMedia = await Promise.allSettled([stage('media.final_dispose', disposeMedia)]);
     mediaReleased = media.status === 'fulfilled' && finalMedia[0].status === 'fulfilled';
+    record('journal.flush_start');
     const diagnostics = await Promise.allSettled([flushDiagnostics()]);
     const server = await Promise.allSettled([closeServerOnce()]);
     resourcesReleased =
@@ -130,9 +186,11 @@ export function createVoiceSession(
     );
     if (failures.length) {
       state = 'failed';
+      record('session.close_failed', { error_code: 'VOICE_SESSION_CLEANUP_FAILED' }, false);
       throw new AggregateError(failures, 'VOICE_SESSION_CLEANUP_FAILED');
     }
     state = 'closed';
+    record('session.close_complete', {}, false);
   });
 
   const assertStarting = () => {
@@ -151,8 +209,13 @@ export function createVoiceSession(
   const start = () => {
     if (state !== 'off') return Promise.reject(new Error('VOICE_SESSION_ALREADY_STARTED'));
     state = 'starting';
+    record('session.start');
     starting = (async () => {
-      admission = await ports.create(binding.context, abort.signal);
+      admission = await stage('admission.create', () =>
+        ports.create(binding.context, abort.signal, requestId),
+      );
+      if (admission.requestId !== requestId) throw new Error('VOICE_ADMISSION_REQUEST_ID_MISMATCH');
+      record('admission.bound');
       if (state !== 'starting') {
         await closeServerOnce();
         throw new Error('VOICE_SESSION_ENDED');
@@ -165,11 +228,13 @@ export function createVoiceSession(
         admission.expiresAt <= Date.now()
       )
         throw new Error('VOICE_ADMISSION_INVALID');
-      const grant = await ports.join(admission.sessionId, abort.signal);
+      const grant = await stage('admission.join', () =>
+        ports.join(admission!.sessionId, abort.signal),
+      );
       assertStarting();
       if (grant.sessionId !== admission.sessionId || grant.contextRef !== context.conversationId)
         throw new Error('VOICE_JOIN_CONTEXT_MISMATCH');
-      await ports.connect(grant, binding.context, abort.signal);
+      await stage('room.connect', () => ports.connect(grant, binding.context, abort.signal));
       assertStarting();
       await new Promise<void>((resolve, reject) => {
         const finish = (error?: Error) => {
@@ -186,14 +251,15 @@ export function createVoiceSession(
           return;
         }
         Promise.resolve()
-          .then(() => ports.ready(abort.signal))
+          .then(() => stage('room.ready', () => ports.ready(abort.signal)))
           .then(() => finish(), finish);
       });
       assertStarting();
       if (admission.expiresAt <= Date.now()) throw new Error('VOICE_ADMISSION_EXPIRED');
-      await ports.startMicrophone(abort.signal);
+      await stage('microphone.start', () => ports.startMicrophone(abort.signal));
       assertStarting();
       state = 'ready';
+      record('session.ready');
     })();
     // Cleanup is outside starting to avoid awaiting our own unresolved promise.
     return starting.catch(async (error: Error) => {
@@ -217,6 +283,12 @@ export function createVoiceSession(
   return {
     start,
     close,
+    recordFailure: (phase: VoiceFailurePhase, errorCode: string) => {
+      const safeCode = /^([A-Z][A-Z0-9_]{0,79})$/.test(errorCode)
+        ? errorCode
+        : 'VOICE_UNCLASSIFIED_ERROR';
+      record(`failure.${phase}`, { error_code: safeCode });
+    },
     updateContext,
     getState: () => state,
     isMediaReleased: () => mediaReleased,

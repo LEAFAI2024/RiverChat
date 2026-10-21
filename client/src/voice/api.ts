@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { apiBaseUrl, request } from 'librechat-data-provider';
-import type { VoiceContext } from './binding';
 import type { Admission, JoinGrant, SessionPorts } from './session';
+import type { VoiceContext } from './binding';
 
 const id = z.string().uuid();
 const admission = z
@@ -50,12 +50,17 @@ export function createVoiceApi(timeoutMs: number): Pick<SessionPorts, 'create' |
     throw new Error('VOICE_HTTP_TIMEOUT_INVALID');
   const base = `${apiBaseUrl()}/api/auth/leaf/voice/admission`;
   return {
-    async create(context: VoiceContext, signal: AbortSignal): Promise<Admission> {
+    async create(
+      context: VoiceContext,
+      signal: AbortSignal,
+      requestId: string,
+    ): Promise<Admission> {
       if (!/^[1-9]\d*$/.test(context.groupId) || !id.safeParse(context.conversationId).success)
         throw new Error('VOICE_ADMISSION_REQUEST_INVALID');
+      if (!id.safeParse(requestId).success) throw new Error('VOICE_ADMISSION_REQUEST_INVALID');
       const raw = await request.post(
         base,
-        { groupId: context.groupId, conversationId: context.conversationId },
+        { groupId: context.groupId, conversationId: context.conversationId, request_id: requestId },
         { signal, timeout: timeoutMs },
       );
       const parsed = admission.safeParse(raw);
@@ -64,11 +69,13 @@ export function createVoiceApi(timeoutMs: number): Pick<SessionPorts, 'create' |
       if (
         value.state !== 'prepared' ||
         value.expired ||
+        value.request_id !== requestId ||
         value.context_ref !== context.conversationId
       )
         throw new Error('VOICE_ADMISSION_RESPONSE_INVALID');
       return {
         sessionId: value.voice_session_id,
+        requestId: value.request_id,
         contextRef: value.context_ref,
         expiresAt: Date.parse(value.expires_at),
       };

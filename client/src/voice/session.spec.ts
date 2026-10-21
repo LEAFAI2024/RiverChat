@@ -1,4 +1,4 @@
-import type { SessionPorts } from './session';
+import type { SessionPorts, VoiceSessionEvent } from './session';
 import { createVoiceSession } from './session';
 
 const context = {
@@ -11,11 +11,14 @@ const context = {
 };
 function setup() {
   const ports: SessionPorts = {
-    create: jest.fn().mockResolvedValue({
-      sessionId: 'sid',
-      contextRef: 'conversation',
-      expiresAt: Date.now() + 60000,
-    }),
+    create: jest.fn((_context, _signal, requestId) =>
+      Promise.resolve({
+        sessionId: 'sid',
+        requestId,
+        contextRef: 'conversation',
+        expiresAt: Date.now() + 60000,
+      }),
+    ),
     join: jest.fn().mockResolvedValue({
       sessionId: 'sid',
       contextRef: 'conversation',
@@ -219,20 +222,76 @@ it('does not acquire admission or microphone until an explicit start', async () 
   await session.close();
   expect(ports.close).toHaveBeenCalledTimes(1);
 });
+it('journals startup stages with one request ID, session ID, and monotonic durations', async () => {
+  const { ports } = setup();
+  const events: VoiceSessionEvent[] = [];
+  const session = createVoiceSession(context, ports, 1000, (entry) => events.push(entry));
+
+  await session.start();
+
+  expect(new Set(events.map((entry) => entry.request_id)).size).toBe(1);
+  expect(events.every((entry) => entry.voice_session_id === 'sid')).toBe(true);
+  for (const stage of [
+    'admission.bound',
+    'admission.join.start',
+    'admission.join.complete',
+    'room.connect.start',
+    'room.connect.complete',
+    'room.ready.start',
+    'room.ready.complete',
+    'microphone.start.start',
+    'microphone.start.complete',
+  ]) {
+    expect(events.some((entry) => entry.event === stage)).toBe(true);
+  }
+  for (const entry of events) {
+    expect(Number.isFinite(entry.elapsed_ms)).toBe(true);
+    expect(entry.elapsed_ms).toBeGreaterThanOrEqual(0);
+    if (entry.duration_ms !== undefined) expect(entry.duration_ms).toBeGreaterThanOrEqual(0);
+  }
+  await session.close();
+});
+it('records a safe stage failure without raw exception text', async () => {
+  const { ports } = setup();
+  const events: VoiceSessionEvent[] = [];
+  ports.join = jest.fn().mockRejectedValue(new Error('sensitive provider payload'));
+  const session = createVoiceSession(context, ports, 1000, (entry) => events.push(entry));
+
+  await expect(session.start()).rejects.toThrow('sensitive provider payload');
+
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      event: 'admission.join.failed',
+      request_id: expect.any(String),
+      voice_session_id: 'sid',
+      error_code: 'VOICE_UNCLASSIFIED_ERROR',
+      duration_ms: expect.any(Number),
+    }),
+  );
+  expect(JSON.stringify(events)).not.toContain('sensitive provider payload');
+});
 it('closes a late admission when End occurs during create, without joining or opening microphone', async () => {
   const { session, ports } = setup();
   let resolve!: (value: Awaited<ReturnType<SessionPorts['create']>>) => void;
-  ports.create = () =>
-    new Promise((done) => {
+  let requestId = '';
+  ports.create = (_context, _signal, id) => {
+    requestId = id;
+    return new Promise((done) => {
       resolve = done;
     });
+  };
   const start = session.start();
   const rejected = start.then(
     () => 'unexpected success',
     (error: Error) => error.message,
   );
   const close = session.close();
-  resolve({ sessionId: 'late', contextRef: 'conversation', expiresAt: Date.now() + 60000 });
+  resolve({
+    sessionId: 'late',
+    requestId,
+    contextRef: 'conversation',
+    expiresAt: Date.now() + 60000,
+  });
   expect(await rejected).toBe('VOICE_SESSION_ENDED');
   await close;
   expect(ports.join).not.toHaveBeenCalled();
@@ -242,7 +301,11 @@ it('closes a late admission when End occurs during create, without joining or op
 it('bounds End during a stalled create and closes an admission that arrives after cleanup timed out', async () => {
   const { session, ports } = setup();
   let resolve!: (value: Awaited<ReturnType<SessionPorts['create']>>) => void;
-  ports.create = () => new Promise((done) => (resolve = done));
+  let requestId = '';
+  ports.create = (_context, _signal, id) => {
+    requestId = id;
+    return new Promise((done) => (resolve = done));
+  };
   jest.useFakeTimers();
   try {
     const start = session.start().then(
@@ -265,7 +328,12 @@ it('bounds End during a stalled create and closes an admission that arrives afte
     expect(ports.join).not.toHaveBeenCalled();
     expect(ports.close).not.toHaveBeenCalled();
 
-    resolve({ sessionId: 'late', contextRef: 'conversation', expiresAt: Date.now() + 60000 });
+    resolve({
+      sessionId: 'late',
+      requestId,
+      contextRef: 'conversation',
+      expiresAt: Date.now() + 60000,
+    });
     await expect(start).resolves.toBe('VOICE_SESSION_ENDED');
     expect(ports.close).toHaveBeenCalledTimes(1);
     expect(ports.close).toHaveBeenCalledWith('late');

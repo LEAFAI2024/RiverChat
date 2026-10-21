@@ -19,6 +19,7 @@ const createBody = z
   .object({
     groupId: z.string().regex(/^[1-9]\d*$/),
     conversationId: z.string().uuid(),
+    request_id: z.string().uuid().optional(),
   })
   .strict();
 
@@ -127,19 +128,30 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
     return identity;
   }
 
-  function sendFailure(res: Parameters<RequestHandler>[1], error: unknown, phase?: string): void {
+  function sendFailure(
+    res: Parameters<RequestHandler>[1],
+    error: unknown,
+    phase?: string,
+    diagnostic?: Pick<LeafFailureDiagnostic, 'request_id' | 'duration_ms'>,
+  ): void {
     const code = error instanceof FoundationError ? error.code : 'VOICE_SERVICE_UNAVAILABLE';
-    if (error instanceof FoundationError || !phase) {
-      options.reportFailure(code);
-    } else {
-      const metadata = getSafeErrorMetadata(error);
-      options.reportFailure(code, {
-        subsystem: 'voice',
-        phase,
-        error_type: metadata.type,
-        ...(metadata.status !== undefined ? { upstream_status: metadata.status } : {}),
-      });
-    }
+    const metadata = error instanceof FoundationError ? undefined : getSafeErrorMetadata(error);
+    options.reportFailure(
+      code,
+      phase
+        ? {
+            subsystem: 'voice',
+            phase,
+            ...diagnostic,
+            ...(metadata
+              ? {
+                  error_type: metadata.type,
+                  ...(metadata.status !== undefined ? { upstream_status: metadata.status } : {}),
+                }
+              : {}),
+          }
+        : undefined,
+    );
     let status = 403;
     if (code === 'SESSION_INVALID') status = 401;
     else if (
@@ -272,28 +284,41 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
 
   router.post('/admission', async (req, res) => {
     let phase = 'origin-validation';
+    let phaseStartedAt = performance.now();
+    const enterPhase = (next: string) => {
+      phase = next;
+      phaseStartedAt = performance.now();
+    };
+    let requestId =
+      req.body &&
+      typeof req.body.request_id === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        req.body.request_id,
+      )
+        ? req.body.request_id
+        : undefined;
     try {
       requireOrigin(req);
-      phase = 'request-validation';
+      enterPhase('request-validation');
       const input = createBody.safeParse(req.body);
       if (!input.success) throw new FoundationError('VOICE_ADMISSION_REQUEST_INVALID');
-      phase = 'session-resolution';
+      enterPhase('session-resolution');
       const principal = await owner(req);
-      phase = 'conversation-authorization';
+      enterPhase('conversation-authorization');
       const identity = await assertConversation(
         req,
         principal,
         input.data.conversationId,
         input.data.groupId,
       );
-      phase = 'engine-configuration';
+      enterPhase('engine-configuration');
       const engine = await options.credentials.client(principal.tenantId);
-      phase = 'engine-capabilities';
+      enterPhase('engine-capabilities');
       const capabilities = await engine.capabilities();
       if (!capabilities.media_join_available)
         throw new FoundationError('VOICE_ENGINE_NOT_AVAILABLE');
-      const requestId = randomUUID();
-      phase = 'engine-admission-create';
+      requestId ??= randomUUID();
+      enterPhase('engine-admission-create');
       const created = await engine.create({
         contract_version: '1',
         request_id: requestId,
@@ -303,7 +328,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
         browser_origin: options.publicOrigin,
         language: 'en',
       });
-      phase = 'admission-binding-save';
+      enterPhase('admission-binding-save');
       try {
         await options.admissions.save(principal, {
           sessionId: created.voice_session_id,
@@ -349,7 +374,10 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
         context_ref: input.data.conversationId,
       });
     } catch (error) {
-      sendFailure(res, error, phase);
+      sendFailure(res, error, phase, {
+        ...(requestId ? { request_id: requestId } : {}),
+        duration_ms: performance.now() - phaseStartedAt,
+      });
     }
   });
 

@@ -41,6 +41,7 @@ import { useAuthContext } from '~/hooks/AuthContext';
 import { createVoiceRequests } from './requests';
 import { logVoiceFailure } from './diagnostics';
 import { createVoiceSession } from './session';
+import { persistVoiceEvent } from './journal';
 import { VoiceOutputCapture } from './Output';
 import { createVoiceRoom } from './room';
 import { globalAudioId } from '~/common';
@@ -320,7 +321,8 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
           );
           return;
         }
-        logVoiceFailure(phase, error);
+        const details = logVoiceFailure(phase, error);
+        session.current?.recordFailure(details.phase, details.error_code);
         // Identified turn outcomes stay local to that request. Unscoped errors
         // and room/transport failures still close the session below.
         notifyFailure(localize('com_ui_voice_failed'));
@@ -329,7 +331,8 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       if (reportingFailure) return;
       reportingFailure = true;
       setEnabled(false);
-      logVoiceFailure(phase, error);
+      const details = logVoiceFailure(phase, error);
+      session.current?.recordFailure(details.phase, details.error_code);
       const message = localize('com_ui_voice_failed');
       setState('failed');
       setStatus(message);
@@ -425,6 +428,14 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
           stopNative: requests.close,
         },
         OPERATION_TIMEOUT_MS,
+        (entry) => {
+          if (!entry.voice_session_id) return;
+          persistVoiceEvent({
+            ...entry,
+            voice_session_id: entry.voice_session_id,
+            conversation_id: context.conversationId,
+          });
+        },
       );
       session.current = owned;
       await owned.start();

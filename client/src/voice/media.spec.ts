@@ -335,8 +335,9 @@ it('runs SDK track removal and both session cleanup sweeps without synchronous d
   const session = createVoiceSession(
     context,
     {
-      create: async () => ({
+      create: async (_context, _signal, requestId) => ({
         sessionId: 'session',
+        requestId,
         contextRef: 'conversation',
         expiresAt: Date.now() + 60000,
       }),
