@@ -2,6 +2,8 @@
 
 更新日期：2026-10-20（Asia/Singapore）。此帳本記錄收到的有界證據，補充各模組2026-10-17的源碼盤點。**局部驗收通過不等於整個模組已驗收。** 本窗口只讀Git/協調窗口回報，沒有操作Docker、服務、正式DB、模型、麥克風或真實消息。
 
+後續更新：2026-10-21，見E06。下列E01–E05的映像/測試/同步均保留為當時快照，不當作目前正式服務已重新核實。
+
 ## 證據來源與分類
 
 | 編號 | 來源 | 可證明與限制 |
@@ -92,3 +94,32 @@ Tasks舊故障根因由統籌確認為前端拒絕合法house_id=0/complaint_id=
 manifest宣告`assets/index.CBO2malA.js`的SHA256為`f6418089e904c52fb49258390bead1c3a463f0953d351db2209b0b31a829657c`，與E01統籌回報的正式asset一致。這是manifest宣告值比對，不是本窗口重新hash所有bundle或檢查image內asset。
 
 2026-10-20來源owner已更正provenance部署段落，本窗口重新實算上述新hash並讀取更正內容。現在明確區分：standalone Task candidate `1f82998c...`未直接部署；依統籌回報，後續正式`22335bd1...`是繼承此Task dist的另一個overlay。該證據目錄沒有後續overlay的image/release pin/啟用時間，**仍不能作正式部署證明**。更正前資料依owner回報保留於provenance-history；本窗口未另核歷史副本。此次是來源文件修正，不是部署或測試重新通過，也未重建/逐檔核390份bundle，bee150等價限制不變。正式image及Chrome結果仍以E01/E02有界運行回報為準；完整正式overlay manifest、原始Chrome/HTTP/ledger收據仍待統籌補齊。
+
+## E06 新統籌交接：整合候選不是正式部署
+
+2026-10-21由新統籌「BB Liver Chat 總管 - NEW」（chat ID `01a15e2f-9143-7170-87bb-dc52b4eef68b`）直接提供有界回報。本窗口只唯讀核對Git，不執行候選程式或正式服務操作。
+
+| 層次 | 已確認事項 | 仍未確認事項 |
+|---|---|---|
+| 整合候選 | `codex/batch-integration-recovery-20261021`在回報時到`613ac81f4420a928b72cde08d894b0e26f3b0a58`；本窗口核對commit存在及be303是其祖先 | 分支後續可能移動；不能以此SHA或其parent聲稱已部署 |
+| 正式版本 | 新統籌表示最近使用者/舊窗口回報仍為`be303f9941ddd7589a0fbdbc0e648406e0128212` | 本輪未獨立驗證正式source、API/web/admin digest、啟用時間或健康；不是新的production receipt |
+| 部署/使用者驗收 | 新統籌明確表示本輪候選尚未部署、未切正式服務、未做使用者功能驗收 | 需正式版本與操作收據後才可更動部署驗收狀態 |
+
+候選新增內容如下，僅確認Git及統籌報告中的交付範圍；不把commit主旨當作行為已驗收：
+
+| 來源commit | 交付範圍 | 狀態與限制 |
+|---|---|---|
+| `c530505ed` | Voice live caption overlay removal | 已在該候選；不是正式語音體驗驗收 |
+| `be2eab1c1` | request-memory cache按user分區；候選有merge `a50acec0d` | 已在候選；不是跨使用者隔離已通過正式驗收 |
+| `ea2b44f98` | Tencent isolation/deletion gate證據文件 | 新統籌記錄source validation為blocked release gate；沒有連接私人資料，不代表Tencent整合已完成 |
+| `cdf35a427` | OpenID snapshot重新讀取失敗時fail-closed | 已在候選；本輪沒有重跑測試、登入或拒絕情境 |
+
+### 目前缺項與阻塞分類
+
+- **部署證據待補**：新API/web/admin及相關元件digest、source/overlay/shared/frontend manifest、啟用時間與rollback point；E01舊快照不補足這些缺項。
+- **資料時效待補**：Tasks指定項刷新及目前同步ledger的runId/時間/total/captured/failed/sourceCompleteness。10/19的425 Tasks/120工單快照不升級為10/21最新結果。
+- **授權實測待補**：AccessRight刷新、Group/角色失權拒絕，以及MCP工具註冊/調用/批准的live證據。本輪無新可引用production測試。
+- **候選release gate仍阻擋**：Tencent來源驗證/隔離刪除gate依新統籌仍blocked；不自行連接私人資料或將測試文件存在改寫成通過。
+- **其他場景維持原標籤**：Voice連續對話/掛斷重連、WhatsApp發送/備份及各模組使用者驗收，沒有新收據就不升級。既有測試阻塞也不憑新commit自動清除。
+
+此更新在以`613ac81f4`為基準的文檔專用臨時worktree完成，僅修改本帳本。Typecheck與功能測試不適用此次純文檔差異；文檔檢查不等於上述候選已可部署。正式服務與跨owner程式仍由新統籌安排。
