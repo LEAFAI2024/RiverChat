@@ -2,8 +2,9 @@ import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import type { AuthContext, MembershipVerifiedIdentity, VerifiedIdentity } from './types';
 import { LeafFoundation, MAX_CACHE_AGE_MS, FRESH_AGE_MS, payloadHash } from './service';
-import { FoundationError } from './types';
+import { workOrderReadPermission } from '../workorders/permissions';
 import { accessFixture } from './fixtures';
+import { FoundationError } from './types';
 
 /** Sole write target is the supervisor-owned disposable PostgreSQL test database. */
 const enabled = process.env.LEAF_FOUNDATION_PG_TEST === '1';
@@ -22,6 +23,7 @@ integration('durable PostgreSQL foundation', () => {
     max: 6,
   });
   const tenant = `foundation-test-${randomUUID()}`;
+  const collisionTenant = `foundation-test-${randomUUID()}`;
   let time = new Date('2026-09-28T00:00:00Z');
   const context: AuthContext = {
     tenantId: tenant,
@@ -68,7 +70,10 @@ integration('durable PostgreSQL foundation', () => {
       'sessions',
       'identities',
     ]) {
-      await pool.query(`DELETE FROM leaf_foundation.${table} WHERE tenant_id=$1`, [tenant]);
+      await pool.query(`DELETE FROM leaf_foundation.${table} WHERE tenant_id IN ($1,$2)`, [
+        tenant,
+        collisionTenant,
+      ]);
     }
     await pool.end();
   });
@@ -79,6 +84,62 @@ integration('durable PostgreSQL foundation', () => {
     await service.bindSession(context, identity, new Date('2027-01-01'));
     await service.refresh(context, 'login', { requestId: requestId() });
     remote.mockClear();
+  });
+
+  test('offline recipient checks exact tenant, user and Group with a fresh Access Right call', async () => {
+    const recipient: AuthContext = {
+      tenantId: tenant,
+      riverUserId: 'river-recipient',
+      leafUserId: '52',
+      sessionId: randomUUID(),
+    };
+    const recipientIdentity: MembershipVerifiedIdentity = {
+      leafUserId: recipient.leafUserId,
+      email: 'recipient@example.test',
+      name: 'Recipient',
+      memberships: [{ groupId: '1', name: 'One', roles: ['ROLE_COMMUNITY_MANAGER'] }],
+    };
+    await service.bindSession(recipient, recipientIdentity, new Date('2027-01-01'));
+    const actor = { tenantId: tenant, userId: recipient.riverUserId };
+    await expect(service.verifyUserGroupRead(actor, '1', workOrderReadPermission)).resolves.toBe(
+      true,
+    );
+    expect(remote).toHaveBeenCalledWith('52', '1');
+    await expect(
+      service.verifyUserGroupRead(
+        { ...actor, tenantId: 'other-tenant' },
+        '1',
+        workOrderReadPermission,
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      service.verifyUserGroupRead(
+        { ...actor, userId: 'unknown-user' },
+        '1',
+        workOrderReadPermission,
+      ),
+    ).resolves.toBe(false);
+    await expect(service.verifyUserGroupRead(actor, '2', workOrderReadPermission)).resolves.toBe(
+      false,
+    );
+    await service.bindSession(
+      { ...recipient, tenantId: collisionTenant, sessionId: randomUUID() },
+      recipientIdentity,
+      new Date('2027-01-01'),
+    );
+    remote.mockClear();
+    await expect(service.verifyUserGroupRead(actor, '1', workOrderReadPermission)).resolves.toBe(
+      false,
+    );
+    expect(remote).not.toHaveBeenCalled();
+    await service.bindSession(
+      recipient,
+      { ...recipientIdentity, memberships: [] },
+      new Date('2027-01-01'),
+    );
+    await expect(service.verifyUserGroupRead(actor, '1', workOrderReadPermission)).resolves.toBe(
+      false,
+    );
   });
 
   test('replicas share persistent snapshot and jsonb hash round trip', async () => {
