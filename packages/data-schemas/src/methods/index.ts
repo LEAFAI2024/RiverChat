@@ -166,6 +166,14 @@ import {
 import { createScheduleMethods, type ScheduleMethods } from './schedule';
 import { createNotebookMethods } from './notebook';
 import { createTodoMethods } from './todo';
+import { createWorkHandoffMethods } from './handoff';
+export type {
+  WorkHandoffActor,
+  WorkHandoffInput,
+  WorkHandoffMethods,
+  WorkHandoffTransition,
+} from './handoff';
+export { WorkHandoffConflictError } from './handoff';
 import {
   createAgentQueuedTurnMethods,
   AgentQueuedTurnCapacityError,
@@ -573,6 +581,7 @@ export function createMethods(
     ...agentQueuedTurnMethods,
     ...createNotebookMethods(mongoose),
     ...createTodoMethods(mongoose),
+    ...createWorkHandoffMethods(mongoose),
     ...createScheduleMethods(mongoose),
     ...createScheduleMCPConsentStorage(mongoose),
     /* Tier 5 */

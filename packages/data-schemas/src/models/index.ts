@@ -27,10 +27,12 @@ import { createToolFavoriteModel } from './favorite';
 import { createMCPServerModel } from './mcpServer';
 import { createAssistantModel } from './assistant';
 import { createSkillFileModel } from './skillFile';
+import { createWorkHandoffModel } from './handoff';
 import { createConversationModel } from './convo';
 import { createToolCallModel } from './toolCall';
 import { createAclEntryModel } from './aclEntry';
 import { createAuditLogModel } from './auditLog';
+import { createNotebookModel } from './notebook';
 import { createSessionModel } from './session';
 import { createPasskeyModel } from './passkey';
 import { createBalanceModel } from './balance';
@@ -48,9 +50,8 @@ import { createGroupModel } from './group';
 import { createUserModel } from './user';
 import { createRoleModel } from './role';
 import { createFileModel } from './file';
-import { createKeyModel } from './key';
 import { createTodoModel } from './todo';
-import { createNotebookModel } from './notebook';
+import { createKeyModel } from './key';
 import logger from '~/config/winston';
 
 /**
@@ -108,6 +109,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Schedule: ReturnType<typeof createScheduleModel>;
   ScheduleRun: ReturnType<typeof createScheduleRunModel>;
   Todo: ReturnType<typeof createTodoModel>;
+  WorkHandoff: ReturnType<typeof createWorkHandoffModel>;
   RefreshTokenBridge: ReturnType<typeof createRefreshTokenBridgeModel>;
   OpenIDRefreshFlight: ReturnType<typeof createOpenIDRefreshFlightModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
@@ -163,6 +165,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Schedule: createScheduleModel(mongoose),
     ScheduleRun: createScheduleRunModel(mongoose),
     Todo: createTodoModel(mongoose),
+    WorkHandoff: createWorkHandoffModel(mongoose),
     Notebook: createNotebookModel(mongoose),
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),
     OpenIDRefreshFlight: createOpenIDRefreshFlightModel(mongoose),

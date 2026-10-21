@@ -16,6 +16,14 @@ describe('createMethods notebook and todo registration', () => {
         listTodos: expect.any(Function),
         createTodo: expect.any(Function),
         updateTodo: expect.any(Function),
+        createWorkHandoff: expect.any(Function),
+        listReceivedWorkHandoffs: expect.any(Function),
+        claimWorkHandoff: expect.any(Function),
+        renewWorkHandoffClaim: expect.any(Function),
+        cancelWorkHandoff: expect.any(Function),
+        acknowledgeWorkHandoffCancellation: expect.any(Function),
+        escalateWorkHandoffCancellation: expect.any(Function),
+        updateWorkHandoff: expect.any(Function),
       }),
     );
   });

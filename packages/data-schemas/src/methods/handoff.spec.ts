@@ -1,0 +1,349 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createWorkHandoffMethods, WorkHandoffConflictError } from './handoff';
+import { createWorkHandoffModel } from '~/models/handoff';
+import { tenantStorage } from '~/config/tenantContext';
+
+let server: MongoMemoryServer;
+const WorkHandoff = createWorkHandoffModel(mongoose);
+const methods = createWorkHandoffMethods(mongoose);
+const senderUserId = new mongoose.Types.ObjectId().toString();
+const recipientUserId = new mongoose.Types.ObjectId().toString();
+const otherUserId = new mongoose.Types.ObjectId().toString();
+const sender = { tenantId: 'team-one', userId: senderUserId };
+const recipient = { tenantId: 'team-one', userId: recipientUserId };
+const input = {
+  id: 'handoff-test-1',
+  recipientUserId,
+  senderAgentId: 'work-agent',
+  recipientAgentId: 'service-agent',
+  groupId: '764',
+  workOrderId: '1164',
+  sourceVersion: 'work-order:1164:v7',
+  instruction: 'Prepare a supervisor report; do not contact residents.',
+};
+
+beforeAll(async () => {
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  await WorkHandoff.init();
+});
+
+afterEach(async () => {
+  await WorkHandoff.deleteMany({});
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+it('persists one exact handoff across retries and refuses changed input under the same ID', async () => {
+  const first = await methods.createWorkHandoff({ sender, input });
+  expect(first).toMatchObject({ id: input.id, status: 'pending', revision: 0 });
+  expect(await methods.createWorkHandoff({ sender, input })).toEqual(first);
+  await expect(
+    methods.createWorkHandoff({ sender, input: { ...input, instruction: 'Different work' } }),
+  ).rejects.toBeInstanceOf(WorkHandoffConflictError);
+  await expect(
+    methods.createWorkHandoff({ sender: { ...sender, userId: otherUserId }, input }),
+  ).rejects.toBeInstanceOf(WorkHandoffConflictError);
+  expect(await WorkHandoff.countDocuments({})).toBe(1);
+});
+
+it('shows the work only to its exact recipient and tenant', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await expect(methods.listReceivedWorkHandoffs({ recipient })).resolves.toMatchObject({
+    records: [expect.objectContaining({ id: input.id })],
+  });
+  await expect(
+    methods.listReceivedWorkHandoffs({ recipient: { ...recipient, userId: otherUserId } }),
+  ).resolves.toEqual({ records: [] });
+  await expect(
+    methods.listReceivedWorkHandoffs({ recipient: { ...recipient, tenantId: 'team-two' } }),
+  ).resolves.toEqual({ records: [] });
+});
+
+it('pages past 50 completed records to find older pending work', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await WorkHandoff.insertMany(
+    Array.from({ length: 50 }, (_, index) => ({
+      id: `handoff-completed-${index}`,
+      tenantId: sender.tenantId,
+      senderUser: sender.userId,
+      recipientUser: recipient.userId,
+      senderAgentId: input.senderAgentId,
+      recipientAgentId: input.recipientAgentId,
+      groupId: input.groupId,
+      workOrderId: input.workOrderId,
+      sourceVersion: input.sourceVersion,
+      instruction: input.instruction,
+      status: 'completed',
+      resultRef: `receipt:${index}`,
+    })),
+  );
+  const first = await methods.listReceivedWorkHandoffs({ recipient });
+  expect(first.records).toHaveLength(50);
+  expect(first.nextCursor).toMatch(/^[a-f\d]{24}$/);
+  const second = await methods.listReceivedWorkHandoffs({ recipient, cursor: first.nextCursor });
+  expect(second.records).toMatchObject([{ id: input.id, status: 'pending' }]);
+  expect(second.nextCursor).toBeUndefined();
+  await expect(methods.listReceivedWorkHandoffs({ recipient, cursor: 'invalid' })).rejects.toThrow(
+    'INVALID_WORK_HANDOFF_CURSOR',
+  );
+});
+
+it('rejects a handoff whose explicit tenant conflicts with the active tenant context', async () => {
+  await expect(
+    tenantStorage.run({ tenantId: 'team-two' }, async () =>
+      methods.createWorkHandoff({ sender, input }),
+    ),
+  ).rejects.toThrow('WORK_HANDOFF_TENANT_MISMATCH');
+  expect(await WorkHandoff.countDocuments({})).toBe(0);
+});
+
+it('claims once atomically, rejects stale retries and keeps pending cancellation separate', async () => {
+  const created = await methods.createWorkHandoff({ sender, input });
+  await expect(
+    methods.claimWorkHandoff({
+      recipient: { ...recipient, userId: otherUserId },
+      id: input.id,
+      revision: 0,
+      leaseMs: 60_000,
+    }),
+  ).resolves.toEqual({ status: 'not_found' });
+  const claimed = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 0,
+    leaseMs: 60_000,
+  });
+  expect(claimed).toMatchObject({ status: 'updated', record: { status: 'running', revision: 1 } });
+  await expect(
+    methods.claimWorkHandoff({
+      recipient,
+      id: input.id,
+      revision: created.revision,
+      leaseMs: 60_000,
+    }),
+  ).resolves.toEqual({ status: 'conflict' });
+  await expect(
+    methods.cancelWorkHandoff({ sender, id: input.id, revision: created.revision }),
+  ).resolves.toEqual({ status: 'conflict' });
+});
+
+it('allows sender cancellation before a recipient claim but never a later claim', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await expect(
+    methods.cancelWorkHandoff({ sender, id: input.id, revision: 0 }),
+  ).resolves.toMatchObject({
+    status: 'updated',
+    record: { status: 'cancelled', revision: 1 },
+  });
+  await expect(
+    methods.claimWorkHandoff({ recipient, id: input.id, revision: 0, leaseMs: 60_000 }),
+  ).resolves.toEqual({
+    status: 'conflict',
+  });
+});
+
+it('reclaims expired work with a new fence and rejects the former worker result', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const first = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 0,
+    leaseMs: 60_000,
+  });
+  if (first.status !== 'updated') throw new Error('Expected first claim');
+  await WorkHandoff.updateOne({ id: input.id }, { $set: { claimExpiresAt: new Date(0) } });
+  const second = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 1,
+    leaseMs: 60_000,
+  });
+  if (second.status !== 'updated') throw new Error('Expected reclaimed work');
+  expect(second.claimToken).not.toBe(first.claimToken);
+  await expect(
+    methods.updateWorkHandoff({
+      recipient,
+      id: input.id,
+      revision: second.record.revision,
+      claimToken: first.claimToken,
+      to: 'completed',
+      resultRef: 'receipt:old',
+    }),
+  ).resolves.toEqual({ status: 'conflict' });
+  await expect(
+    methods.updateWorkHandoff({
+      recipient,
+      id: input.id,
+      revision: second.record.revision,
+      claimToken: second.claimToken,
+      to: 'completed',
+      resultRef: 'receipt:new',
+    }),
+  ).resolves.toMatchObject({ status: 'updated', record: { status: 'completed' } });
+});
+
+it('records cancellation requested during active work and fences out completion', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const claim = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 0,
+    leaseMs: 60_000,
+  });
+  if (claim.status !== 'updated') throw new Error('Expected claim');
+  const cancelled = await methods.cancelWorkHandoff({ sender, id: input.id, revision: 1 });
+  expect(cancelled).toMatchObject({
+    status: 'updated',
+    record: { status: 'cancel_requested', revision: 2 },
+  });
+  await expect(
+    methods.updateWorkHandoff({
+      recipient,
+      id: input.id,
+      revision: 2,
+      claimToken: claim.claimToken,
+      to: 'completed',
+      resultRef: 'receipt:too-late',
+    }),
+  ).resolves.toEqual({ status: 'conflict' });
+  await expect(
+    methods.acknowledgeWorkHandoffCancellation({
+      recipient,
+      id: input.id,
+      revision: 2,
+      claimToken: claim.claimToken,
+    }),
+  ).resolves.toMatchObject({ status: 'updated', record: { status: 'cancelled', revision: 3 } });
+});
+
+it('escalates an unacknowledged expired cancellation without pretending it was undone', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await methods.claimWorkHandoff({ recipient, id: input.id, revision: 0, leaseMs: 60_000 });
+  await methods.cancelWorkHandoff({ sender, id: input.id, revision: 1 });
+  await expect(
+    methods.escalateWorkHandoffCancellation({ sender, id: input.id, revision: 2 }),
+  ).resolves.toEqual({ status: 'conflict' });
+  await WorkHandoff.updateOne({ id: input.id }, { $set: { claimExpiresAt: new Date(0) } });
+  await expect(
+    methods.escalateWorkHandoffCancellation({ sender, id: input.id, revision: 2 }),
+  ).resolves.toMatchObject({
+    status: 'updated',
+    record: { status: 'needs_attention', revision: 3 },
+  });
+});
+
+it('requires a waiting reason and blocks re-claim without release evidence', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const claim = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 0,
+    leaseMs: 60_000,
+  });
+  if (claim.status !== 'updated') throw new Error('Expected claim');
+  await expect(
+    methods.updateWorkHandoff({
+      recipient,
+      id: input.id,
+      revision: 1,
+      claimToken: claim.claimToken,
+      to: 'waiting',
+    }),
+  ).rejects.toThrow('WORK_HANDOFF_WAITING_REASON_REQUIRED');
+  await expect(
+    methods.updateWorkHandoff({
+      recipient,
+      id: input.id,
+      revision: 1,
+      claimToken: claim.claimToken,
+      to: 'waiting',
+      waitingReason: 'approval',
+      waitingRef: 'approval:supervisor-draft:1',
+    }),
+  ).resolves.toMatchObject({ status: 'updated', record: { status: 'waiting', revision: 2 } });
+  await expect(
+    methods.claimWorkHandoff({ recipient, id: input.id, revision: 2, leaseMs: 60_000 }),
+  ).resolves.toEqual({ status: 'conflict' });
+  await expect(
+    methods.cancelWorkHandoff({ sender, id: input.id, revision: 2 }),
+  ).resolves.toMatchObject({
+    status: 'updated',
+    record: { status: 'cancelled', revision: 3 },
+  });
+});
+
+it('renews only a live fenced claim and rejects old revisions', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const claim = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 0,
+    leaseMs: 60_000,
+  });
+  if (claim.status !== 'updated') throw new Error('Expected claim');
+  await expect(
+    methods.renewWorkHandoffClaim({
+      recipient,
+      id: input.id,
+      revision: 1,
+      claimToken: claim.claimToken,
+      leaseMs: 60_000,
+    }),
+  ).resolves.toMatchObject({ status: 'updated', record: { status: 'running', revision: 2 } });
+  await expect(
+    methods.renewWorkHandoffClaim({
+      recipient,
+      id: input.id,
+      revision: 1,
+      claimToken: claim.claimToken,
+      leaseMs: 60_000,
+    }),
+  ).resolves.toEqual({ status: 'conflict' });
+});
+
+it('requires a source work ID, version, tenant and completion reference before writing', async () => {
+  await expect(
+    methods.createWorkHandoff({ sender, input: { ...input, workOrderId: undefined } }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_INPUT');
+  await expect(
+    methods.createWorkHandoff({ sender, input: { ...input, sourceVersion: '' } }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_INPUT');
+  await expect(
+    methods.createWorkHandoff({ sender: { ...sender, tenantId: '' }, input }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_ACTOR');
+  expect(await WorkHandoff.countDocuments({})).toBe(0);
+
+  await methods.createWorkHandoff({ sender, input });
+  const claim = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 0,
+    leaseMs: 60_000,
+  });
+  if (claim.status !== 'updated') throw new Error('Expected a claimed handoff');
+  await expect(
+    methods.updateWorkHandoff({
+      recipient,
+      id: input.id,
+      revision: 1,
+      claimToken: claim.claimToken,
+      to: 'completed',
+    }),
+  ).rejects.toThrow('WORK_HANDOFF_RESULT_REQUIRED');
+  expect((await methods.listReceivedWorkHandoffs({ recipient })).records[0].status).toBe('running');
+  await expect(
+    methods.updateWorkHandoff({
+      recipient,
+      id: input.id,
+      revision: 1,
+      claimToken: claim.claimToken,
+      to: 'completed',
+      resultRef: 'work-order:1164:supervisor-report:1',
+    }),
+  ).resolves.toMatchObject({ status: 'updated', record: { status: 'completed', revision: 2 } });
+});
