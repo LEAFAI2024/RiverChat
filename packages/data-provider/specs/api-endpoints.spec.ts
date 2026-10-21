@@ -14,7 +14,36 @@ import {
   leafWorkOrder,
   leafWorkOrderReferences,
   leafTaskConversations,
+  messages,
+  messagesList,
 } from '../src/api-endpoints';
+
+describe('message list transport', () => {
+  it('keeps a conversation page on the cursor-enabled query route', () => {
+    expect(
+      messagesList({
+        conversationId: 'conversation/a b',
+        pageSize: 40,
+        sortBy: 'createdAt',
+        sortDirection: 'desc',
+        cursor: 'v1.a+/=',
+      }),
+    ).toBe(
+      '/api/messages?conversationId=conversation%2Fa%20b&pageSize=40&sortBy=createdAt&sortDirection=desc&cursor=v1.a%2B%2F%3D',
+    );
+    expect(messagesList({ conversationId: 'conversation/a b', pageSize: 20 })).toBe(
+      '/api/messages?conversationId=conversation%2Fa%20b&pageSize=20',
+    );
+  });
+
+  it('preserves exact-message and legacy conversation paths for existing callers', () => {
+    expect(messages({ conversationId: 'convo', messageId: 'message' })).toBe(
+      '/api/messages/convo/message',
+    );
+    expect(messages({ conversationId: 'convo' })).toBe('/api/messages/convo');
+    expect(messagesList()).toBe('/api/messages');
+  });
+});
 
 describe('buildLoginRedirectUrl', () => {
   afterEach(() => {

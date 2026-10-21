@@ -1239,7 +1239,7 @@ export function genTitle(payload: m.TGenTitleRequest): Promise<m.TGenTitleRespon
 }
 
 export const listMessages = (params?: q.MessagesListParams): Promise<q.MessagesListResponse> => {
-  return request.get(endpoints.messages(params ?? {}));
+  return request.get(endpoints.messagesList(params));
 };
 
 export function updateMessage(payload: t.TUpdateMessageRequest): Promise<unknown> {
