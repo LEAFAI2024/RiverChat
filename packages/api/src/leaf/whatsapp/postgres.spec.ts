@@ -1,5 +1,8 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   WhatsAppSettings,
   WhatsAppMessage,
@@ -53,7 +56,7 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
   };
   const message = (
     id: string,
-    chatId = 'chat',
+    chatId = '60111111111@s.whatsapp.net',
     timestamp = '2026-10-06T10:00:00Z',
   ): WhatsAppMessage => ({
     id,
@@ -182,24 +185,26 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       await expect(store.chats(forged, account.accountId)).rejects.toThrow(
         'WHATSAPP_ACCOUNT_NOT_FOUND',
       );
-      await expect(store.messages(forged, account.accountId, 'chat')).rejects.toThrow(
-        'WHATSAPP_ACCOUNT_NOT_FOUND',
-      );
+      await expect(
+        store.messages(forged, account.accountId, '60111111111@s.whatsapp.net'),
+      ).rejects.toThrow('WHATSAPP_ACCOUNT_NOT_FOUND');
       await expect(store.settings(forged, account.accountId, defaultSettings, 1)).rejects.toThrow(
         'WHATSAPP_ACCOUNT_NOT_FOUND',
       );
       await expect(
         store.capture(forged, account.accountId, {
           messages: [message('intruder')],
-          removals: [{ chatId: 'chat', messageId: 'private' }],
+          removals: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'private' }],
           sourceCursor: 2,
         }),
       ).rejects.toThrow('WHATSAPP_ACCOUNT_NOT_FOUND');
     }
-    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([
-      message('private'),
-    ]);
-    expect((await store.messages(another, another.accountId, 'chat')).items).toEqual([]);
+    expect(
+      (await store.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([message('private')]);
+    expect(
+      (await store.messages(another, another.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([]);
     await expect(store.account(account, `missing-${randomUUID()}`)).rejects.toThrow(
       'WHATSAPP_ACCOUNT_NOT_FOUND',
     );
@@ -249,7 +254,7 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     const original: WhatsAppMessage = {
       ...message('same'),
       timestamp: '2026-10-06T18:00:00.123456+08:00',
-      senderId: 'sender',
+      senderId: '60177777777@s.whatsapp.net',
       fromMe: true,
       chatTitle: 'Exact source title',
       text: '',
@@ -265,13 +270,20 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       removals: [],
       sourceCursor: 1,
     });
-    expect((await replica.messages(account, account.accountId, 'chat')).items).toEqual([original]);
+    expect(
+      (await replica.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([original]);
     expect((await store.chats(account, account.accountId)).items).toEqual([
-      { id: 'chat', title: original.chatTitle, lastMessageAt: original.timestamp, mode: null },
+      {
+        id: '60111111111@s.whatsapp.net',
+        title: original.chatTitle,
+        lastMessageAt: original.timestamp,
+        mode: null,
+      },
     ]);
     const replacement: WhatsAppMessage = {
       id: 'same',
-      chatId: 'chat',
+      chatId: '60111111111@s.whatsapp.net',
       timestamp: original.timestamp,
       fromMe: false,
     };
@@ -280,11 +292,11 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       removals: [],
       sourceCursor: 1,
     });
-    expect((await replica.messages(account, account.accountId, 'chat')).items).toEqual([
-      replacement,
-    ]);
+    expect(
+      (await replica.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([replacement]);
     expect((await store.chats(account, account.accountId)).items).toEqual([
-      { id: 'chat', lastMessageAt: replacement.timestamp, mode: null },
+      { id: '60111111111@s.whatsapp.net', lastMessageAt: replacement.timestamp, mode: null },
     ]);
     expect((await rowsFor(account)).rows).toHaveLength(1);
   });
@@ -299,16 +311,16 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     const invalid: WhatsAppSourceBatch = JSON.parse(
       JSON.stringify({
         messages: [message('valid'), { ...message('missing-from-me'), fromMe: undefined }],
-        removals: [{ chatId: 'chat', messageId: 'kept' }],
+        removals: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'kept' }],
         sourceCursor: 2,
       }),
     );
     await expect(store.capture(account, account.accountId, invalid)).rejects.toMatchObject({
       code: 'WHATSAPP_INVALID_SOURCE_BATCH',
     });
-    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([
-      message('kept'),
-    ]);
+    expect(
+      (await store.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([message('kept')]);
     expect(await sourceCursor(account)).toBe('1');
     expect((await rowsFor(account)).rows).toHaveLength(1);
   });
@@ -316,19 +328,19 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
   test('pages every message and chat beyond 50 with deterministic timestamp/ID ties and microsecond precision', async () => {
     const account = await createAccount();
     const tied = Array.from({ length: 121 }, (_, i) =>
-      message(`m-${String(i).padStart(3, '0')}`, 'ties'),
+      message(`m-${String(i).padStart(3, '0')}`, '60133333333@s.whatsapp.net'),
     );
     const precise = [
-      message('a', 'precise', '2026-10-06T10:00:00.123456Z'),
-      message('z', 'precise', '2026-10-06T10:00:00.123455Z'),
+      message('a', '60144444444@s.whatsapp.net', '2026-10-06T10:00:00.123456Z'),
+      message('z', '60144444444@s.whatsapp.net', '2026-10-06T10:00:00.123455Z'),
     ];
     const chats = Array.from({ length: 121 }, (_, i) =>
-      message('source', `c-${String(i).padStart(3, '0')}`),
+      message('source', `${120363000000 + i}@g.us`),
     );
     const microPage = Array.from({ length: 60 }, (_, i) =>
       message(
         `p-${String(59 - i).padStart(3, '0')}`,
-        'micro-page',
+        '60155555555@s.whatsapp.net',
         `2026-10-06T10:00:00.${String(123400 + i)}Z`,
       ),
     );
@@ -338,20 +350,27 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       sourceCursor: 1,
     });
     const messages = await collect((cursor) =>
-      store.messages(account, account.accountId, 'ties', cursor),
+      store.messages(account, account.accountId, '60133333333@s.whatsapp.net', cursor),
     );
     expect(messages).toEqual([...tied].reverse());
-    expect((await store.messages(account, account.accountId, 'precise')).items).toEqual(precise);
     expect(
-      await collect((cursor) => store.messages(account, account.accountId, 'micro-page', cursor)),
+      (await store.messages(account, account.accountId, '60144444444@s.whatsapp.net')).items,
+    ).toEqual(precise);
+    expect(
+      await collect((cursor) =>
+        store.messages(account, account.accountId, '60155555555@s.whatsapp.net', cursor),
+      ),
     ).toEqual([...microPage].reverse());
     const allChats = await collect<WhatsAppChat>((cursor) =>
       store.chats(account, account.accountId, cursor),
     );
     expect(allChats).toHaveLength(124);
-    expect(allChats.slice(0, 2).map(({ id }) => id)).toEqual(['micro-page', 'precise']);
+    expect(allChats.slice(0, 2).map(({ id }) => id)).toEqual([
+      '60155555555@s.whatsapp.net',
+      '60144444444@s.whatsapp.net',
+    ]);
     expect(allChats.slice(2).map(({ id }) => id)).toEqual([
-      'ties',
+      '60133333333@s.whatsapp.net',
       ...chats.map(({ chatId }) => chatId).reverse(),
     ]);
     expect(new Set(allChats.map(({ id }) => id)).size).toBe(124);
@@ -365,18 +384,18 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       removals: [],
       sourceCursor: 1,
     });
-    const first = await store.messages(account, account.accountId, 'chat');
+    const first = await store.messages(account, account.accountId, '60111111111@s.whatsapp.net');
     expect(first.nextCursor).not.toBeNull();
     if (first.nextCursor === null) throw new Error('TEST_EXPECTED_PAGE_CURSOR');
     const cursor = first.nextCursor;
-    await expect(store.messages(another, another.accountId, 'chat', cursor)).rejects.toThrow(
-      'WHATSAPP_CURSOR_INVALID',
-    );
+    await expect(
+      store.messages(another, another.accountId, '60111111111@s.whatsapp.net', cursor),
+    ).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
     await expect(
       store.messages(
         { ...account, riverUserId: 'river-test-b' },
         account.accountId,
-        'chat',
+        '60111111111@s.whatsapp.net',
         cursor,
       ),
     ).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
@@ -384,13 +403,13 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       store.messages(
         { ...account, tenantId: `${tenantId}-other` },
         account.accountId,
-        'chat',
+        '60111111111@s.whatsapp.net',
         cursor,
       ),
     ).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
-    await expect(store.messages(account, account.accountId, 'other-chat', cursor)).rejects.toThrow(
-      'WHATSAPP_CURSOR_INVALID',
-    );
+    await expect(
+      store.messages(account, account.accountId, '60166666666@s.whatsapp.net', cursor),
+    ).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
     await expect(store.chats(account, account.accountId, cursor)).rejects.toThrow(
       'WHATSAPP_CURSOR_INVALID',
     );
@@ -407,7 +426,7 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
         store.messages(
           account,
           account.accountId,
-          'chat',
+          '60111111111@s.whatsapp.net',
           Buffer.from(JSON.stringify(changed)).toString('base64url'),
         ),
       ).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
@@ -423,20 +442,22 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       sourceCursor: 1,
     });
     await store.capture(account, account.accountId, {
-      messages: [message('erase'), message('never-seen', 'other')],
+      messages: [message('erase'), message('never-seen', '60122222222@s.whatsapp.net')],
       removals: [
-        { chatId: 'chat', messageId: 'erase' },
-        { chatId: 'other', messageId: 'never-seen' },
+        { chatId: '60111111111@s.whatsapp.net', messageId: 'erase' },
+        { chatId: '60122222222@s.whatsapp.net', messageId: 'never-seen' },
       ],
       sourceCursor: 2,
     });
     await store.capture(account, account.accountId, {
-      messages: [message('erase'), message('never-seen', 'other')],
+      messages: [message('erase'), message('never-seen', '60122222222@s.whatsapp.net')],
       removals: [],
       sourceCursor: 3,
     });
     expect((await store.chats(account, account.accountId)).items).toEqual([]);
-    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([]);
+    expect(
+      (await store.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([]);
     expect((await rowsFor(account)).rows).toEqual([
       { message_id: 'erase', payload: null, removed: true, source_timestamp: null },
       { message_id: 'never-seen', payload: null, removed: true, source_timestamp: null },
@@ -447,14 +468,14 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       removals: [],
       sourceCursor: 1,
     });
-    expect((await store.messages(other, other.accountId, 'chat')).items).toEqual([
-      message('erase'),
-    ]);
+    expect(
+      (await store.messages(other, other.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([message('erase')]);
   });
 
   test('deleting the latest message recomputes chat timestamp from remaining exact source', async () => {
     const account = await createAccount();
-    const older = message('older', 'chat', '2026-10-06T09:00:00Z');
+    const older = message('older', '60111111111@s.whatsapp.net', '2026-10-06T09:00:00Z');
     await store.capture(account, account.accountId, {
       messages: [older, message('latest')],
       removals: [],
@@ -462,11 +483,11 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     });
     await store.capture(account, account.accountId, {
       messages: [],
-      removals: [{ chatId: 'chat', messageId: 'latest' }],
+      removals: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'latest' }],
       sourceCursor: 2,
     });
     expect((await store.chats(account, account.accountId)).items).toEqual([
-      { id: 'chat', mode: null, lastMessageAt: older.timestamp },
+      { id: '60111111111@s.whatsapp.net', mode: null, lastMessageAt: older.timestamp },
     ]);
   });
 
@@ -479,7 +500,7 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     });
     await store.capture(account, account.accountId, {
       messages: [],
-      removals: [{ chatId: 'chat', messageId: 'kept' }],
+      removals: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'kept' }],
       sourceCursor: 0,
     });
     expect(await sourceCursor(account)).toBe('10');
@@ -488,9 +509,9 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
       removals: [],
       sourceCursor: 2,
     });
-    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([
-      message('replayed'),
-    ]);
+    expect(
+      (await store.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([message('replayed')]);
     expect(await sourceCursor(account)).toBe('10');
     const results = await Promise.allSettled([
       store.capture(account, account.accountId, {
@@ -512,20 +533,28 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
   test('permanently claims canonical sources across replicas and different configured aliases', async () => {
     const first = await createAccount();
     const second = await createAccount({ riverUserId: 'river-test-b' });
-    const canonical = `/synthetic-canonical/${randomUUID()}/wacli.db`;
-    await store.claimSource(first, first.accountId, canonical);
-    await replica.claimSource(first, first.accountId, canonical);
-    await expect(replica.claimSource(second, second.accountId, canonical)).rejects.toMatchObject({
-      code: 'WHATSAPP_BINDING_CONFLICT',
-    });
-    await expect(
-      store.claimSource(first, first.accountId, `${canonical}-different`),
-    ).rejects.toMatchObject({ code: 'WHATSAPP_BINDING_CONFLICT' });
-    await expect(store.claimSource(second, first.accountId, canonical)).rejects.toMatchObject({
-      code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
-    });
-    expect((await store.chats(second, second.accountId)).items).toEqual([]);
-    expect(JSON.stringify(await store.accounts(first))).not.toContain(canonical);
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-source-claim-'));
+    const canonical = join(directory, 'wacli.db');
+    const different = join(directory, 'different.db');
+    writeFileSync(canonical, 'source');
+    writeFileSync(different, 'different source');
+    try {
+      await store.claimSource(first, first.accountId, canonical);
+      await replica.claimSource(first, first.accountId, canonical);
+      await expect(replica.claimSource(second, second.accountId, canonical)).rejects.toMatchObject({
+        code: 'WHATSAPP_BINDING_CONFLICT',
+      });
+      await expect(store.claimSource(first, first.accountId, different)).rejects.toMatchObject({
+        code: 'WHATSAPP_BINDING_CONFLICT',
+      });
+      await expect(store.claimSource(second, first.accountId, canonical)).rejects.toMatchObject({
+        code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
+      });
+      expect((await store.chats(second, second.accountId)).items).toEqual([]);
+      expect(JSON.stringify(await store.accounts(first))).not.toContain(canonical);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test('rolls back deletion, upserts and source cursor on a real database insertion failure', async () => {
@@ -538,14 +567,14 @@ integration('WhatsAppStore real isolated PostgreSQL persistence', () => {
     await expect(
       store.capture(account, account.accountId, {
         messages: [{ ...message('later'), text: '\ud800' }],
-        removals: [{ chatId: 'chat', messageId: 'kept' }],
+        removals: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'kept' }],
         sourceCursor: 2,
       }),
     ).rejects.toMatchObject({ code: '22P02' });
     expect(await sourceCursor(account)).toBe('1');
-    expect((await store.messages(account, account.accountId, 'chat')).items).toEqual([
-      message('kept'),
-    ]);
+    expect(
+      (await store.messages(account, account.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([message('kept')]);
     expect((await rowsFor(account)).rows).toHaveLength(1);
   });
 });

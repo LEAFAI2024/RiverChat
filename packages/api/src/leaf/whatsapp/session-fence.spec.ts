@@ -54,7 +54,7 @@ integration('WhatsApp batch fence with real LEAF session and logout transactions
     messages: [
       {
         id,
-        chatId: 'synthetic-chat',
+        chatId: '60188888888@s.whatsapp.net',
         timestamp: '2026-10-06T10:00:00Z',
         fromMe: false,
         text: 'Synthetic fence message',
@@ -120,7 +120,9 @@ integration('WhatsApp batch fence with real LEAF session and logout transactions
         bridge.authorizeWrite({ ...context, leafUserId: '74' }, client),
       ),
     ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
-    expect((await store.messages(context, accountId, 'synthetic-chat')).items).toEqual([]);
+    expect((await store.messages(context, accountId, '60188888888@s.whatsapp.net')).items).toEqual(
+      [],
+    );
   });
   test('validates context on the batch client when every other pool connection is occupied', async () => {
     const occupied = await Promise.all(Array.from({ length: 5 }, () => pool.connect()));
@@ -134,7 +136,9 @@ integration('WhatsApp batch fence with real LEAF session and logout transactions
       for (const client of occupied) client.release();
     }
     expect(
-      (await store.messages(context, accountId, 'synthetic-chat')).items.map(({ id }) => id),
+      (await store.messages(context, accountId, '60188888888@s.whatsapp.net')).items.map(
+        ({ id }) => id,
+      ),
     ).toEqual(['saturated-pool']);
   });
   test('reuses a caller-owned client for batches and real bridge context without releasing it', async () => {
@@ -186,7 +190,9 @@ integration('WhatsApp batch fence with real LEAF session and logout transactions
       ),
     ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
     expect(
-      (await store.messages(context, accountId, 'synthetic-chat')).items.map(({ id }) => id),
+      (await store.messages(context, accountId, '60188888888@s.whatsapp.net')).items.map(
+        ({ id }) => id,
+      ),
     ).toEqual(['supplied-b', 'supplied-a', 'saturated-pool', 'before-logout']);
     const cursor = await pool.query(
       'SELECT source_cursor FROM leaf_whatsapp.accounts WHERE account_id=$1',

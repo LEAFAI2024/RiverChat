@@ -1,6 +1,9 @@
 import { Pool } from 'pg';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { PoolClient } from 'pg';
 import type { WhatsAppMessage } from 'librechat-data-provider';
 import type { WhatsAppBinding } from './types';
@@ -30,7 +33,7 @@ integration('capture write suppression on disposable PostgreSQL', () => {
   };
   const message: WhatsAppMessage = {
     id: 'message',
-    chatId: 'chat',
+    chatId: '60111111111@s.whatsapp.net',
     timestamp: '2026-10-09T01:02:03.123456Z',
     fromMe: false,
     text: 'Explicit isolated test input',
@@ -148,8 +151,8 @@ integration('capture write suppression on disposable PostgreSQL', () => {
     await capture(binding, [message], 10);
     const live = await snapshot(binding);
     const removals = [
-      { chatId: 'chat', messageId: 'message' },
-      { chatId: 'chat', messageId: 'unseen' },
+      { chatId: '60111111111@s.whatsapp.net', messageId: 'message' },
+      { chatId: '60111111111@s.whatsapp.net', messageId: 'unseen' },
     ];
     const unseen = { ...message, id: 'unseen' };
     await store.capture(binding, binding.accountId, {
@@ -170,14 +173,26 @@ integration('capture write suppression on disposable PostgreSQL', () => {
     expect(await snapshot(binding)).toEqual(removed);
     await capture(binding, [{ ...message, text: 'Attempted resurrection' }, unseen], 0);
     expect(await snapshot(binding)).toEqual(removed);
-    expect((await store.messages(binding, binding.accountId, 'chat')).items).toEqual([]);
+    expect(
+      (await store.messages(binding, binding.accountId, '60111111111@s.whatsapp.net')).items,
+    ).toEqual([]);
     expect((await store.chats(binding, binding.accountId)).items).toEqual([]);
   });
 
   test('claimSource suppresses repeated writes while preserving conflicts, authorization and tenant isolation', async () => {
     const binding = await account();
     const other = await account();
-    const canonical = `/isolated-capture-qc/${randomUUID()}/wacli.db`;
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-capture-claim-'));
+    const source = (name: string) => {
+      const path = join(directory, name);
+      writeFileSync(path, name);
+      const resolved = realpathSync(path);
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    };
+    const canonical = source('wacli.db');
+    const conflicting = source('conflict.db');
+    const beforeDenied = source('before-denied.db');
+    const deniedCanonical = source('after-denied.db');
     const readClaim = async (client: Pool | PoolClient, target: WhatsAppBinding) => {
       const result = await client.query<{ xmin: string; canonical_source_ref: string | null }>(
         `SELECT xmin::text,canonical_source_ref FROM leaf_whatsapp.accounts
@@ -187,50 +202,53 @@ integration('capture write suppression on disposable PostgreSQL', () => {
       expect(result.rows).toHaveLength(1);
       return result.rows[0];
     };
-    const initial = await readClaim(pool, binding);
-    const otherInitial = await readClaim(pool, other);
-    expect(initial.canonical_source_ref).toBeNull();
-    const observed: Array<string | null> = [];
-    const authorize = async (client: PoolClient) => {
-      observed.push((await readClaim(client, binding)).canonical_source_ref);
-    };
-    await store.claimSource(binding, binding.accountId, canonical, authorize);
-    expect(observed).toEqual([null, canonical]);
-    const claimed = await readClaim(pool, binding);
-    expect(claimed.canonical_source_ref).toBe(canonical);
-    expect(claimed.xmin).not.toBe(initial.xmin);
-    observed.length = 0;
-    await store.claimSource(binding, binding.accountId, canonical, authorize);
-    expect(observed).toEqual([canonical, canonical]);
-    expect(await readClaim(pool, binding)).toEqual(claimed);
-    await expect(
-      store.claimSource(binding, binding.accountId, `${canonical}-conflict`),
-    ).rejects.toThrow('WHATSAPP_BINDING_CONFLICT');
-    await expect(store.claimSource(other, other.accountId, canonical)).rejects.toThrow(
-      'WHATSAPP_BINDING_CONFLICT',
-    );
-    await expect(
-      store.claimSource({ ...binding, tenantId: other.tenantId }, binding.accountId, canonical),
-    ).rejects.toThrow('WHATSAPP_ACCOUNT_NOT_FOUND');
-    await expect(
-      store.claimSource(other, other.accountId, `${canonical}-before-denied`, async () => {
-        throw new Error('QC_AUTHORIZATION_DENIED');
-      }),
-    ).rejects.toThrow('QC_AUTHORIZATION_DENIED');
-    let calls = 0;
-    const deniedCanonical = `${canonical}-after-denied`;
-    await expect(
-      store.claimSource(other, other.accountId, deniedCanonical, async (client) => {
-        calls += 1;
-        if (calls === 2) {
-          expect((await readClaim(client, other)).canonical_source_ref).toBe(deniedCanonical);
-          throw new Error('QC_AUTHORIZATION_REVOKED');
-        }
-      }),
-    ).rejects.toThrow('QC_AUTHORIZATION_REVOKED');
-    expect(calls).toBe(2);
-    expect(await readClaim(pool, binding)).toEqual(claimed);
-    expect(await readClaim(pool, other)).toEqual(otherInitial);
+    try {
+      const initial = await readClaim(pool, binding);
+      const otherInitial = await readClaim(pool, other);
+      expect(initial.canonical_source_ref).toBeNull();
+      const observed: Array<string | null> = [];
+      const authorize = async (client: PoolClient) => {
+        observed.push((await readClaim(client, binding)).canonical_source_ref);
+      };
+      await store.claimSource(binding, binding.accountId, canonical, authorize);
+      expect(observed).toEqual([null, canonical]);
+      const claimed = await readClaim(pool, binding);
+      expect(claimed.canonical_source_ref).toBe(canonical);
+      expect(claimed.xmin).not.toBe(initial.xmin);
+      observed.length = 0;
+      await store.claimSource(binding, binding.accountId, canonical, authorize);
+      expect(observed).toEqual([canonical, canonical]);
+      expect(await readClaim(pool, binding)).toEqual(claimed);
+      await expect(store.claimSource(binding, binding.accountId, conflicting)).rejects.toThrow(
+        'WHATSAPP_BINDING_CONFLICT',
+      );
+      await expect(store.claimSource(other, other.accountId, canonical)).rejects.toThrow(
+        'WHATSAPP_BINDING_CONFLICT',
+      );
+      await expect(
+        store.claimSource({ ...binding, tenantId: other.tenantId }, binding.accountId, canonical),
+      ).rejects.toThrow('WHATSAPP_ACCOUNT_NOT_FOUND');
+      await expect(
+        store.claimSource(other, other.accountId, beforeDenied, async () => {
+          throw new Error('QC_AUTHORIZATION_DENIED');
+        }),
+      ).rejects.toThrow('QC_AUTHORIZATION_DENIED');
+      let calls = 0;
+      await expect(
+        store.claimSource(other, other.accountId, deniedCanonical, async (client) => {
+          calls += 1;
+          if (calls === 2) {
+            expect((await readClaim(client, other)).canonical_source_ref).toBe(deniedCanonical);
+            throw new Error('QC_AUTHORIZATION_REVOKED');
+          }
+        }),
+      ).rejects.toThrow('QC_AUTHORIZATION_REVOKED');
+      expect(calls).toBe(2);
+      expect(await readClaim(pool, binding)).toEqual(claimed);
+      expect(await readClaim(pool, other)).toEqual(otherInitial);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test('cursor updates only on advancement and identical IDs remain tenant isolated', async () => {
@@ -251,7 +269,7 @@ integration('capture write suppression on disposable PostgreSQL', () => {
     expect(advanced.messages).toEqual(original.messages);
     await store.capture(first, first.accountId, {
       messages: [],
-      removals: [{ chatId: 'chat', messageId: 'message' }],
+      removals: [{ chatId: '60111111111@s.whatsapp.net', messageId: 'message' }],
       sourceCursor: 0,
     });
     expect((await snapshot(first)).account).toEqual(advanced.account);

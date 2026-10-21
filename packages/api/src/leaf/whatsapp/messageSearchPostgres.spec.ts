@@ -4,6 +4,8 @@ import request from 'supertest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync, rmSync } from 'node:fs';
 import type { WhatsAppPage, WhatsAppMessage, WhatsAppMessageQuery } from 'librechat-data-provider';
 import type { WhatsAppOwner, WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
@@ -39,7 +41,8 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
   const otherTenant = binding({ tenantId: `${tenantId}-other`, riverUserId });
   const bindings = [primary, sibling, otherUser, otherTenant];
   const owned: WhatsAppBinding[] = [];
-  const chatId = 'message-search@g.us';
+  const sourceDirectories: string[] = [];
+  const chatId = '120363901001@g.us';
   let verified = false;
   let revoked = false;
   let app: express.Express;
@@ -50,7 +53,7 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
     chatId,
     timestamp: '2026-10-07T00:00:00.000000Z',
     fromMe: false,
-    senderId: 'sender-a@lid',
+    senderId: '90111111111@lid',
     ...fields,
   });
   const matching = Array.from({ length: 1061 }, (_, index) =>
@@ -85,7 +88,7 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
       message(`type-${type}`, { media: { type, filename: 'typed attachment' } }),
     ),
     message('sender-b', {
-      senderId: 'sender-b@lid',
+      senderId: '90222222222@lid',
       text: 'sender-filter',
       media: { type: 'document' },
     }),
@@ -136,26 +139,34 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
     verified = true;
     await store.bootstrap();
     for (const account of bindings) {
+      mkdirSync(account.storePath);
+      sourceDirectories.push(account.storePath);
+      const sourcePath = join(account.storePath, 'wacli.db');
+      const source = new DatabaseSync(sourcePath);
+      source.exec(`CREATE TABLE contacts(jid TEXT PRIMARY KEY,phone TEXT,push_name TEXT,
+        full_name TEXT,first_name TEXT,business_name TEXT,system_name TEXT,updated_at INTEGER)`);
+      source.close();
       owned.push(account);
       await store.ensureAccount(account);
+      await store.claimSource(account, account.accountId, sourcePath);
       await store.capture(account, account.accountId, {
         messages:
           account === primary
             ? [
                 ...fixtures,
                 message('other-chat-only', {
-                  chatId: 'different@g.us',
+                  chatId: '120363901002@g.us',
                   text: 'other-chat-private',
                 }),
                 ...Array.from({ length: 121 }, (_, index) =>
                   message(`invalid-link-${index}`, {
-                    chatId: 'link-pages@g.us',
+                    chatId: '120363901003@g.us',
                     text: 'http://[broken]',
                   }),
                 ),
                 ...Array.from({ length: 65 }, (_, index) =>
                   message(`valid-link-${String(index).padStart(3, '0')}`, {
-                    chatId: 'link-pages@g.us',
+                    chatId: '120363901003@g.us',
                     timestamp: '2026-10-06T00:00:00Z',
                     text: 'https://example.org/report',
                   }),
@@ -234,6 +245,8 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
         }
     } finally {
       await pool.end();
+      for (const directory of sourceDirectories)
+        rmSync(directory, { recursive: true, force: true });
     }
   });
 
@@ -297,8 +310,8 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
   });
 
   test('paginates valid links beyond multiple pages of invalid URL candidates', async () => {
-    const first = await read({ type: 'link' }, undefined, primary, 'link-pages@g.us');
-    const second = await read({ type: 'link' }, next(first), primary, 'link-pages@g.us');
+    const first = await read({ type: 'link' }, undefined, primary, '120363901003@g.us');
+    const second = await read({ type: 'link' }, next(first), primary, '120363901003@g.us');
     expect([...ids(first), ...ids(second)]).toEqual(
       Array.from({ length: 65 }, (_, index) => `valid-link-${String(64 - index).padStart(3, '0')}`),
     );
@@ -311,7 +324,7 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
     expect(
       ids(
         await read({
-          senderId: 'sender-b@lid',
+          senderId: '90222222222@lid',
           search: 'sender-filter',
           type: 'document',
           after: '2026-10-06T00:00:00Z',
@@ -319,8 +332,8 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
         }),
       ),
     ).toEqual(['sender-b']);
-    expect(await read({ senderId: 'sender-unknown@lid' })).toEqual({ items: [], nextCursor: null });
-    expect(await read({ senderId: 'sender-b@lid', type: 'image' })).toEqual({
+    expect(await read({ senderId: '90333333333@lid' })).toEqual({ items: [], nextCursor: null });
+    expect(await read({ senderId: '90222222222@lid', type: 'image' })).toEqual({
       items: [],
       nextCursor: null,
     });
@@ -338,7 +351,7 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
   test('binds cursor to all filters and retains default old cursor compatibility', async () => {
     const query: WhatsAppMessageQuery = {
       search: 'needle 中文',
-      senderId: 'sender-a@lid',
+      senderId: '90111111111@lid',
       after: '2026-10-05T00:00:00Z',
       before: '2026-10-07T00:00:00Z',
     };
@@ -346,7 +359,7 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
     for (const changed of [
       undefined,
       { ...query, search: 'needle' },
-      { ...query, senderId: 'sender-b@lid' },
+      { ...query, senderId: '90222222222@lid' },
       { ...query, type: 'image' as const },
       { ...query, after: '2026-10-04T00:00:00Z' },
       { ...query, before: '2026-10-08T00:00:00Z' },
@@ -381,7 +394,7 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
       await expect(read({ search: 'Needle' }, cursor, account)).rejects.toThrow(
         'WHATSAPP_CURSOR_INVALID',
       );
-    await expect(read({ search: 'Needle' }, cursor, primary, 'different@g.us')).rejects.toThrow(
+    await expect(read({ search: 'Needle' }, cursor, primary, '120363901002@g.us')).rejects.toThrow(
       'WHATSAPP_CURSOR_INVALID',
     );
   });
@@ -391,11 +404,11 @@ integration('WhatsApp message content search with real isolated PostgreSQL', () 
       new URLSearchParams({
         search: '工程報價',
         type: 'document',
-        senderId: 'sender-a@lid',
+        senderId: '90111111111@lid',
       }).toString(),
     ).expect(200);
     expect(response.body).toEqual(
-      await read({ search: '工程報價', type: 'document', senderId: 'sender-a@lid' }),
+      await read({ search: '工程報價', type: 'document', senderId: '90111111111@lid' }),
     );
     expect(Object.keys(response.body).sort()).toEqual(['items', 'nextCursor']);
     expect(response.headers['cache-control']).toBe('no-store');

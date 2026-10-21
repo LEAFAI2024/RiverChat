@@ -31,7 +31,7 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
     id: string,
     timestamp = at,
     fromMe = false,
-    chatId = 'synthetic-chat',
+    chatId = '60188888888@s.whatsapp.net',
   ): WhatsAppMessage {
     return { id, timestamp, fromMe, chatId, text: 'Synthetic fixture', chatTitle: 'Needle' };
   }
@@ -53,7 +53,7 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
   const prefs = (
     input?: Parameters<WhatsAppStore['preferences']>[3],
     binding = primary,
-    chatId = 'synthetic-chat',
+    chatId = '60188888888@s.whatsapp.net',
   ) => store.preferences(binding, binding.accountId, chatId, input);
   const chats = (sort: 'newest' | 'oldest' = 'newest', cursor?: string, unread = false) =>
     store.preferredChats(
@@ -142,12 +142,16 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
     expect(pinned.readPosition).toEqual({ messageId: 'a', timestamp: at });
     await prefs({ readPosition: { messageId: 'historical-0', timestamp: '2026-10-06T00:00:00Z' } });
     expect(
-      await new WhatsAppStore(pool).preferences(primary, primary.accountId, 'synthetic-chat'),
+      await new WhatsAppStore(pool).preferences(
+        primary,
+        primary.accountId,
+        '60188888888@s.whatsapp.net',
+      ),
     ).toEqual(pinned);
     expect((await prefs({ readPosition: { messageId: 'b', timestamp: at } })).unreadCount).toBe(1);
     await store.capture(primary, primary.accountId, {
       messages: [],
-      removals: [{ chatId: 'synthetic-chat', messageId: 'c' }],
+      removals: [{ chatId: '60188888888@s.whatsapp.net', messageId: 'c' }],
       sourceCursor: 2,
     });
     expect((await prefs()).unreadCount).toBe(0);
@@ -166,7 +170,7 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
           'm',
           `2026-10-07T10:00:00.12345${i % 10}Z`,
           i === 150,
-          `chat-${String(i).padStart(3, '0')}`,
+          `${60190000000 + i}@s.whatsapp.net`,
         ),
       );
       await capture(messages);
@@ -222,7 +226,9 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
         readPosition: null,
       });
     await expect(
-      store.preferences(otherUser, primary.accountId, 'synthetic-chat', { pinned: true }),
+      store.preferences(otherUser, primary.accountId, '60188888888@s.whatsapp.net', {
+        pinned: true,
+      }),
     ).rejects.toThrow('WHATSAPP_ACCOUNT_NOT_FOUND');
     expect((await prefs({ pinned: false })).readPosition).toEqual({
       messageId: 'a',
@@ -233,11 +239,11 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
   test('base chat reads retain the exact original shape, chronology and cursor scope independently of pins', async () => {
     await capture(
       Array.from({ length: 65 }, (_, i) =>
-        message('a', at, false, `chat-${String(i).padStart(3, '0')}`),
+        message('a', at, false, `${60190000000 + i}@s.whatsapp.net`),
       ),
     );
     const before = await store.chats(primary, primary.accountId);
-    await prefs({ pinned: true }, primary, 'chat-000');
+    await prefs({ pinned: true }, primary, '60190000000@s.whatsapp.net');
     expect(await store.chats(primary, primary.accountId)).toEqual(before);
     expect(Object.keys(before.items[0]).sort()).toEqual(['id', 'lastMessageAt', 'mode', 'title']);
     if (before.nextCursor === null) throw new Error('TEST_REQUIRES_CURSOR');
@@ -255,7 +261,7 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
     );
     await expect(chats('newest', before.nextCursor)).rejects.toThrow('WHATSAPP_CURSOR_INVALID');
     const preferred = await chats();
-    expect(preferred.items[0].id).toBe('chat-000');
+    expect(preferred.items[0].id).toBe('60190000000@s.whatsapp.net');
     if (preferred.nextCursor === null) throw new Error('TEST_REQUIRES_CURSOR');
     await expect(store.chats(primary, primary.accountId, preferred.nextCursor)).rejects.toThrow(
       'WHATSAPP_CURSOR_INVALID',
@@ -265,12 +271,12 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
   test('unknown snapshot stays unknown rather than becoming zero or complete phone unread', async () => {
     const values = [primary.tenantId, primary.riverUserId, primary.accountId];
     await pool.query(
-      `INSERT INTO leaf_whatsapp.chats (tenant_id,river_user_id,account_id,chat_id) VALUES ($1,$2,$3,'synthetic-chat')`,
+      `INSERT INTO leaf_whatsapp.chats (tenant_id,river_user_id,account_id,chat_id) VALUES ($1,$2,$3,'60188888888@s.whatsapp.net')`,
       values,
     );
     await pool.query(
       `INSERT INTO leaf_whatsapp.messages (tenant_id,river_user_id,account_id,chat_id,message_id,source_timestamp,payload,removed)
-      VALUES ($1,$2,$3,'synthetic-chat','a',$4,$5::jsonb,false)`,
+      VALUES ($1,$2,$3,'60188888888@s.whatsapp.net','a',$4,$5::jsonb,false)`,
       [...values, at, JSON.stringify(message('a'))],
     );
     expect(await prefs()).toMatchObject({ unreadCount: null, unreadScope: 'captured_history' });
@@ -308,7 +314,7 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
       store.preferences(
         primary,
         primary.accountId,
-        'synthetic-chat',
+        '60188888888@s.whatsapp.net',
         { pinned: true },
         async () => {
           if (++checks === 2) throw new FoundationError('SESSION_INVALID');
@@ -350,7 +356,7 @@ integration('private preferences on isolated PostgreSQL and synthetic HTTP', () 
         reportFailure: () => undefined,
       }),
     );
-    const url = `/whatsapp/accounts/${primary.accountId}/chats/synthetic-chat/preferences`;
+    const url = `/whatsapp/accounts/${primary.accountId}/chats/60188888888@s.whatsapp.net/preferences`;
     const auth = (call: request.Test) =>
       call.set('x-test-owner', primary.riverUserId).set('Origin', 'http://synthetic.invalid');
     await request(app).patch(url).send({ pinned: true }).expect(401);

@@ -85,7 +85,7 @@ integration(
       ),
     );
     const microseconds = Array.from({ length: 60 }, (_, i) =>
-      timed(`micro-${String(59 - i).padStart(3, '0')}`, 123400 + i, 'all'),
+      timed(`${60100000000 + 59 - i}@s.whatsapp.net`, 123400 + i, 'direct'),
     );
     const direct = [
       ...Array.from({ length: 61 }, (_, i) =>
@@ -100,7 +100,7 @@ integration(
       fromMe: true,
       timestamp: '2026-10-07T18:00:00.123460+08:00',
     };
-    const noTitle = timed('without-title', 123399, 'all');
+    const noTitle = timed('60100000100@s.whatsapp.net', 123399, 'direct');
     delete noTitle.source.chatTitle;
     const fixtures = [
       ...groupTies,
@@ -108,7 +108,9 @@ integration(
       ...direct,
       latest,
       noTitle,
-      ...['Tie-A', 'Tie-a', 'tie-é', 'tie-中'].map((id) => timed(id, 123450, 'all')),
+      ...[60100000200, 60100000201, 60100000202, 60100000203].map((id) =>
+        timed(`${id}@s.whatsapp.net`, 123450, 'direct'),
+      ),
     ];
     const capture = (account: WhatsAppBinding, messages: WhatsAppMessage[]) =>
       store.capture(account, account.accountId, { messages, removals: [], sourceCursor: 1 });
@@ -190,6 +192,7 @@ integration(
         }
         owned.push(account);
         await store.ensureAccount(account);
+        await store.claimSource(account, account.accountId, join(account.storePath, 'wacli.db'));
       }
       await capture(primary, [
         ...fixtures.map((fixture) => fixture.source).reverse(),
@@ -200,11 +203,11 @@ integration(
           fromMe: false,
           chatTitle: 'Zulu historical',
         },
-        { ...timed('removed-chat', 123999, 'all').source, id: 'removed' },
+        { ...timed('60100000300@s.whatsapp.net', 123999, 'all').source, id: 'removed' },
       ]);
       await store.capture(primary, primary.accountId, {
         messages: [],
-        removals: [{ chatId: 'removed-chat', messageId: 'removed' }],
+        removals: [{ chatId: '60100000300@s.whatsapp.net', messageId: 'removed' }],
         sourceCursor: 2,
       });
       for (const account of [sibling, otherUser, otherTenant])
@@ -297,7 +300,7 @@ integration(
           lastMessageAt: latest.source.timestamp,
           title: latest.source.chatTitle,
         });
-        expect(items.some((item) => item.id === 'removed-chat')).toBe(false);
+        expect(items.some((item) => item.id === '60100000300@s.whatsapp.net')).toBe(false);
         const first = await read(sort);
         const cursor = JSON.parse(Buffer.from(requireCursor(first), 'base64url').toString()) as {
           at: string;
