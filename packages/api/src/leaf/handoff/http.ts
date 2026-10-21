@@ -1,0 +1,103 @@
+import { z } from 'zod';
+import { Router } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
+import type { AuthContext } from '../foundation/types';
+import type { WorkHandoffService } from './service';
+import { FoundationError } from '../foundation/types';
+
+const revision = z.object({ revision: z.number().int().nonnegative().safe() }).strict();
+const completion = revision
+  .extend({
+    claimToken: z.string().uuid(),
+    resultRef: z.string().regex(/^draft:[0-9a-f-]{36}$/i),
+  })
+  .strict();
+
+function transitionResult<T extends { status: 'updated' | 'not_found' | 'conflict' }>(
+  result: T,
+): Extract<T, { status: 'updated' }> {
+  if (result.status === 'not_found') throw new FoundationError('WORK_HANDOFF_NOT_FOUND');
+  if (result.status === 'conflict') throw new FoundationError('WORK_HANDOFF_CONFLICT');
+  return result as Extract<T, { status: 'updated' }>;
+}
+
+export function createWorkHandoffRouter(options: {
+  service: WorkHandoffService;
+  requireAuth: RequestHandler;
+  context: (req: Request) => Promise<AuthContext>;
+  handle: (run: (req: Request, res: Response) => Promise<void>) => RequestHandler;
+}): Router {
+  const router = Router();
+  router.use(options.requireAuth);
+  router.post(
+    '/',
+    options.handle(async (req, res) => {
+      res.status(201).json(await options.service.create(await options.context(req), req.body));
+    }),
+  );
+  router.get(
+    '/received/:id',
+    options.handle(async (req, res) => {
+      res.json(await options.service.read(await options.context(req), String(req.params.id)));
+    }),
+  );
+  router.post(
+    '/received/:id/claim',
+    options.handle(async (req, res) => {
+      const input = revision.safeParse(req.body);
+      if (!input.success) throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
+      res.json(
+        transitionResult(
+          await options.service.claim(
+            await options.context(req),
+            String(req.params.id),
+            input.data.revision,
+          ),
+        ),
+      );
+    }),
+  );
+  router.post(
+    '/received/:id/drafts',
+    options.handle(async (req, res) => {
+      if (!req.body || req.body.handoffId !== req.params.id)
+        throw new FoundationError('INVALID_WORK_HANDOFF_DRAFT');
+      res.status(201).json(await options.service.saveDraft(await options.context(req), req.body));
+    }),
+  );
+  router.post(
+    '/received/:id/complete',
+    options.handle(async (req, res) => {
+      const input = completion.safeParse(req.body);
+      if (!input.success) throw new FoundationError('INVALID_WORK_HANDOFF_COMPLETION');
+      res.json(
+        transitionResult(
+          await options.service.complete(
+            await options.context(req),
+            String(req.params.id),
+            input.data.revision,
+            input.data.claimToken,
+            input.data.resultRef,
+          ),
+        ),
+      );
+    }),
+  );
+  router.post(
+    '/sent/:id/cancel',
+    options.handle(async (req, res) => {
+      const input = revision.safeParse(req.body);
+      if (!input.success) throw new FoundationError('INVALID_WORK_HANDOFF_CANCELLATION');
+      res.json(
+        transitionResult(
+          await options.service.cancel(
+            await options.context(req),
+            String(req.params.id),
+            input.data.revision,
+          ),
+        ),
+      );
+    }),
+  );
+  return router;
+}

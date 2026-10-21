@@ -1,13 +1,19 @@
 import { z } from 'zod';
 import { Router } from 'express';
+import {
+  WorkHandoffClaimNotCurrentError,
+  WorkHandoffDraftConflictError,
+} from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
 import type { LeafWorkStore, WorkPageRequest } from '../work/store';
 import type { WorkOrderService } from '../workorders/service';
+import type { WorkHandoffService } from '../handoff/service';
 import type { LeafConversationStore } from './conversations';
 import type { LeafFoundation } from '../foundation/service';
 import type { LeafWorkService } from '../work/service';
 import type { LeafComposerStore } from './composer';
 import { createWorkOrderRouter } from '../workorders/http';
+import { createWorkHandoffRouter } from '../handoff/http';
 import { MAX_CACHE_AGE_MS } from '../foundation/service';
 import { draftSchema, LeafDraftStore } from './drafts';
 import { sendBoundedWorkJson } from '../work/response';
@@ -73,6 +79,7 @@ export interface LeafHttpOptions {
   work?: LeafWorkService;
   workStore?: LeafWorkStore;
   workOrders?: WorkOrderService;
+  handoffs?: WorkHandoffService;
   getOwnedConversation?: (riverUserId: string, conversationId: string) => Promise<boolean>;
   publicOrigin: string;
   secureCookies: boolean;
@@ -179,8 +186,13 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
       try {
         await run(req, res);
       } catch (error) {
-        const code = error instanceof FoundationError ? error.code : 'LEAF_INTEGRATION_FAILED';
-        if (!(error instanceof FoundationError)) {
+        const handoffClaimExpired = error instanceof WorkHandoffClaimNotCurrentError;
+        const handoffDraftConflict = error instanceof WorkHandoffDraftConflictError;
+        let code = 'LEAF_INTEGRATION_FAILED';
+        if (error instanceof FoundationError) code = error.code;
+        else if (handoffClaimExpired) code = 'WORK_HANDOFF_CLAIM_NOT_CURRENT';
+        else if (handoffDraftConflict) code = 'WORK_HANDOFF_DRAFT_ID_CONFLICT';
+        if (!(error instanceof FoundationError) && !handoffClaimExpired && !handoffDraftConflict) {
           const kind = error instanceof Error ? error.name : typeof error;
           logDiagnosticSafely(kind);
         }
@@ -211,6 +223,26 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
             )
               statusCode = 502;
             if (code === 'WORK_ORDER_SOURCE_UNAVAILABLE') statusCode = 503;
+          }
+          if (req.baseUrl.endsWith('/handoffs')) {
+            if (code === 'WORK_HANDOFF_NOT_FOUND') statusCode = 404;
+            else if (
+              code === 'WORK_HANDOFF_CONFLICT' ||
+              code === 'WORK_HANDOFF_SOURCE_CHANGED' ||
+              code === 'WORK_HANDOFF_CLAIM_NOT_CURRENT' ||
+              code === 'WORK_HANDOFF_DRAFT_ID_CONFLICT' ||
+              code === 'WORK_HANDOFF_RESULT_UNVERIFIED'
+            )
+              statusCode = 409;
+            else if (
+              code === 'WORK_HANDOFF_AGENT_NOT_AUTHORIZED' ||
+              code === 'WORK_HANDOFF_RECIPIENT_NOT_AUTHORIZED' ||
+              code === 'GROUP_NOT_AUTHORIZED' ||
+              code === 'LEAF_AUTHORIZATION_FAILED'
+            )
+              statusCode = 403;
+            else if (code === 'WORK_HANDOFF_SOURCE_UNAVAILABLE') statusCode = 503;
+            else if (!(error instanceof FoundationError)) statusCode = 500;
           }
           res.status(statusCode).json({
             success: false,
@@ -262,6 +294,17 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
       '/work-orders',
       createWorkOrderRouter({
         service: options.workOrders,
+        requireAuth: options.requireAuth,
+        context,
+        handle,
+      }),
+    );
+  }
+  if (options.handoffs) {
+    router.use(
+      '/handoffs',
+      createWorkHandoffRouter({
+        service: options.handoffs,
         requireAuth: options.requireAuth,
         context,
         handle,

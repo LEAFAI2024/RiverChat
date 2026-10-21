@@ -2,7 +2,11 @@ import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { WorkHandoffRecord } from '~/types/handoff';
-import { createWorkHandoffDraftMethods, WorkHandoffDraftConflictError } from './handoffDraft';
+import {
+  createWorkHandoffDraftMethods,
+  WorkHandoffClaimNotCurrentError,
+  WorkHandoffDraftConflictError,
+} from './handoffDraft';
 import { createWorkHandoffDraftModel } from '~/models/handoffDraft';
 import { createWorkHandoffModel } from '~/models/handoff';
 import { tenantStorage } from '~/config/tenantContext';
@@ -209,8 +213,8 @@ it('does not confirm an insert when cancellation interleaves before the claim fe
       await handoffs.cancelWorkHandoff({ sender, id: handoffId, revision: claim.record.revision });
       return created;
     });
-  await expect(drafts.saveWorkHandoffDraft({ recipient, input: draft })).rejects.toThrow(
-    'WORK_HANDOFF_CLAIM_NOT_CURRENT',
+  await expect(drafts.saveWorkHandoffDraft({ recipient, input: draft })).rejects.toBeInstanceOf(
+    WorkHandoffClaimNotCurrentError,
   );
   await expect(
     drafts.verifyWorkHandoffDraft({

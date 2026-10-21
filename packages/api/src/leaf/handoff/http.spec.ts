@@ -1,0 +1,198 @@
+import express from 'express';
+import request from 'supertest';
+import cookieParser from 'cookie-parser';
+import {
+  WorkHandoffClaimNotCurrentError,
+  WorkHandoffDraftConflictError,
+} from '@librechat/data-schemas';
+import type { LeafHttpOptions } from '../login/http';
+import type { WorkHandoffService } from './service';
+import { FoundationError } from '../foundation/types';
+import { createLeafRouter } from '../login/http';
+
+const owner = {
+  tenantId: 'tenant-one',
+  riverUserId: '507f1f77bcf86cd799439011',
+  leafUserId: '11',
+  sessionId: 'session-one',
+};
+const handoffId = '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39';
+const draftId = 'e2ef7357-5452-4011-8e9b-975905cc3224';
+const claimToken = '8247852a-9112-4363-93b9-d39f8da092a8';
+const origin = 'https://fixture.example';
+
+function setup() {
+  const service = {
+    create: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
+    read: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
+    claim: jest.fn(async () => ({
+      status: 'updated',
+      record: { id: handoffId, status: 'running' },
+      claimToken,
+    })),
+    saveDraft: jest.fn(async () => ({ id: draftId, committed: true })),
+    complete: jest.fn(async () => ({
+      status: 'updated',
+      record: { id: handoffId, status: 'completed' },
+    })),
+    cancel: jest.fn(async () => ({
+      status: 'updated',
+      record: { id: handoffId, status: 'cancelled' },
+    })),
+  };
+  const context = jest.fn(async (_nativeId: string, sessionId: string) => {
+    if (sessionId !== 'session-one') throw new FoundationError('SESSION_INVALID');
+    return owner;
+  });
+  const app = express();
+  app.use(express.json(), cookieParser());
+  app.use(
+    '/api/auth/leaf',
+    createLeafRouter({
+      conversations: {} as LeafHttpOptions['conversations'],
+      drafts: {} as LeafHttpOptions['drafts'],
+      bridge: { context } as unknown as LeafHttpOptions['bridge'],
+      foundation: {} as LeafHttpOptions['foundation'],
+      handoffs: service as unknown as WorkHandoffService,
+      publicOrigin: origin,
+      secureCookies: true,
+      ready: Promise.resolve(),
+      loginReady: Promise.resolve(),
+      requireAuth: (req, res, next) => {
+        if (req.get('Authorization') !== 'Unit native') return void res.sendStatus(401);
+        next();
+      },
+      loginLimiter: (_req, _res, next) => next(),
+      checkBan: (_req, _res, next) => next(),
+      getNativeUserId: () => 'native-one',
+      issueNativeSession: async () => {},
+      reportFailure: () => {},
+    }),
+  );
+  const api = (method: 'get' | 'post', path: string) =>
+    request(app)
+      [method](`/api/auth/leaf/handoffs${path}`)
+      .set('Origin', origin)
+      .set('Authorization', 'Unit native')
+      .set('Cookie', 'leaf_bridge=session-one');
+  return { app, api, service, context };
+}
+
+it('requires native auth, session cookie and same-origin write before dispatch', async () => {
+  const f = setup();
+  const payload = { id: handoffId };
+  expect(
+    (await request(f.app).post('/api/auth/leaf/handoffs/').set('Origin', origin).send(payload))
+      .status,
+  ).toBe(401);
+  expect(
+    (
+      await request(f.app)
+        .post('/api/auth/leaf/handoffs/')
+        .set('Origin', origin)
+        .set('Authorization', 'Unit native')
+        .send(payload)
+    ).status,
+  ).toBe(401);
+  expect(
+    (
+      await request(f.app)
+        .post('/api/auth/leaf/handoffs/')
+        .set('Origin', 'https://wrong.example')
+        .set('Authorization', 'Unit native')
+        .set('Cookie', 'leaf_bridge=session-one')
+        .send(payload)
+    ).status,
+  ).toBe(403);
+  expect(f.service.create).not.toHaveBeenCalled();
+});
+
+it('passes authenticated identity to create, recipient read and claim', async () => {
+  const f = setup();
+  const payload = { id: handoffId, recipientUserId: '507f191e810c19729de860ea' };
+  expect((await f.api('post', '/').send(payload)).status).toBe(201);
+  expect(f.service.create).toHaveBeenCalledWith(owner, payload);
+  const read = await f.api('get', `/received/${handoffId}`);
+  expect(read.status).toBe(200);
+  expect(f.service.read).toHaveBeenCalledWith(owner, handoffId);
+  const claimed = await f.api('post', `/received/${handoffId}/claim`).send({ revision: 0 });
+  expect(claimed.status).toBe(200);
+  expect(claimed.body.claimToken).toBe(claimToken);
+  expect(f.service.claim).toHaveBeenCalledWith(owner, handoffId, 0);
+});
+
+it('rejects mismatched draft IDs and malformed completion without a write', async () => {
+  const f = setup();
+  const badDraft = await f.api('post', `/received/${handoffId}/drafts`).send({
+    id: draftId,
+    handoffId: 'other',
+    revision: 1,
+    claimToken,
+    content: 'Draft',
+  });
+  expect(badDraft.status).toBe(400);
+  expect(badDraft.body.write_allowed).toBe(false);
+  expect(f.service.saveDraft).not.toHaveBeenCalled();
+  const badCompletion = await f.api('post', `/received/${handoffId}/complete`).send({
+    revision: 1,
+    claimToken,
+    resultRef: 'external-send:fiction',
+  });
+  expect(badCompletion.status).toBe(400);
+  expect(f.service.complete).not.toHaveBeenCalled();
+});
+
+it('saves a draft, completes only with a draft reference, and cancels as sender', async () => {
+  const f = setup();
+  const draft = { id: draftId, handoffId, revision: 1, claimToken, content: 'Supervisor draft' };
+  expect((await f.api('post', `/received/${handoffId}/drafts`).send(draft)).status).toBe(201);
+  expect(f.service.saveDraft).toHaveBeenCalledWith(owner, draft);
+  const done = await f.api('post', `/received/${handoffId}/complete`).send({
+    revision: 1,
+    claimToken,
+    resultRef: `draft:${draftId}`,
+  });
+  expect(done.status).toBe(200);
+  expect(f.service.complete).toHaveBeenCalledWith(
+    owner,
+    handoffId,
+    1,
+    claimToken,
+    `draft:${draftId}`,
+  );
+  const cancelled = await f.api('post', `/sent/${handoffId}/cancel`).send({ revision: 2 });
+  expect(cancelled.status).toBe(200);
+  expect(f.service.cancel).toHaveBeenCalledWith(owner, handoffId, 2);
+});
+
+it('maps conflicts and operational failures to non-success without leaking raw errors', async () => {
+  const f = setup();
+  f.service.claim.mockResolvedValueOnce({ status: 'conflict' } as never);
+  const conflict = await f.api('post', `/received/${handoffId}/claim`).send({ revision: 0 });
+  expect(conflict.status).toBe(409);
+  expect(conflict.body.error_code).toBe('WORK_HANDOFF_CONFLICT');
+  f.service.saveDraft.mockRejectedValueOnce(new WorkHandoffClaimNotCurrentError());
+  const stale = await f.api('post', `/received/${handoffId}/drafts`).send({
+    id: draftId,
+    handoffId,
+    revision: 1,
+    claimToken,
+    content: 'Stale draft',
+  });
+  expect(stale.status).toBe(409);
+  expect(stale.body.error_code).toBe('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+  f.service.saveDraft.mockRejectedValueOnce(new WorkHandoffDraftConflictError());
+  const reused = await f.api('post', `/received/${handoffId}/drafts`).send({
+    id: draftId,
+    handoffId,
+    revision: 1,
+    claimToken,
+    content: 'Different draft',
+  });
+  expect(reused.status).toBe(409);
+  expect(reused.body.error_code).toBe('WORK_HANDOFF_DRAFT_ID_CONFLICT');
+  f.service.read.mockRejectedValueOnce(new Error('secret provider payload'));
+  const failed = await f.api('get', `/received/${handoffId}`);
+  expect(failed.status).toBe(500);
+  expect(failed.text).not.toContain('secret provider payload');
+});
