@@ -1085,6 +1085,47 @@ describe('createMemoryProcessor read failure', () => {
 });
 
 describe('getRequestMemories caching', () => {
+  it('never reuses another user’s memory in the same request and agent partition', async () => {
+    const getFormattedMemories = jest.fn(
+      async ({ userId }: { userId: string | Types.ObjectId }) => ({
+        withKeys: userId.toString(),
+        withoutKeys: userId.toString(),
+        totalTokens: 1,
+      }),
+    );
+    const req = {};
+    const agentId = 'shared-agent';
+
+    const first = await getRequestMemories({
+      req,
+      userId: 'user-1',
+      agentId,
+      getFormattedMemories,
+    });
+    const second = await getRequestMemories({
+      req,
+      userId: 'user-2',
+      agentId,
+      getFormattedMemories,
+    });
+    const firstAgain = await getRequestMemories({
+      req,
+      userId: 'user-1',
+      agentId,
+      getFormattedMemories,
+    });
+
+    expect(first.withKeys).toBe('user-1');
+    expect(second.withKeys).toBe('user-2');
+    expect(firstAgain).toBe(first);
+    expect(getFormattedMemories).toHaveBeenCalledTimes(2);
+
+    invalidateRequestMemories(req, agentId);
+    await getRequestMemories({ req, userId: 'user-1', agentId, getFormattedMemories });
+    await getRequestMemories({ req, userId: 'user-2', agentId, getFormattedMemories });
+    expect(getFormattedMemories).toHaveBeenCalledTimes(4);
+  });
+
   it('memoizes per request, then re-fetches after invalidation', async () => {
     const getFormattedMemories = jest
       .fn()

@@ -550,7 +550,10 @@ export async function buildInlineMemoryContext({
  * the run's memory context load) share a single `getFormattedMemories` call
  * per partition instead of each re-fetching the same memories.
  */
-const requestMemoriesCache = new WeakMap<object, Map<string, Promise<FormattedMemoriesResult>>>();
+const requestMemoriesCache = new WeakMap<
+  object,
+  Map<string, Map<string, Promise<FormattedMemoriesResult>>>
+>();
 
 export function getRequestMemories({
   req,
@@ -569,23 +572,31 @@ export function getRequestMemories({
     partitions = new Map();
     requestMemoriesCache.set(req, partitions);
   }
+  const ownerKey = userId.toString();
+  let ownerPartitions = partitions.get(ownerKey);
+  if (!ownerPartitions) {
+    ownerPartitions = new Map();
+    partitions.set(ownerKey, ownerPartitions);
+  }
   const partitionKey = agentId ?? '';
-  let cached = partitions.get(partitionKey);
+  let cached = ownerPartitions.get(partitionKey);
   if (!cached) {
     cached = getFormattedMemories({ userId, agentId });
-    partitions.set(partitionKey, cached);
+    ownerPartitions.set(partitionKey, cached);
   }
   return cached;
 }
 
 /**
- * Drops the cached memories for a request partition so the next
+ * Drops the cached memories for a request partition across its owners so the next
  * {@link getRequestMemories} re-fetches. Inline `set_memory`/`delete_memory`
  * writes call this on success so a later tool round in the same response is
  * seeded with the post-write usage total instead of a stale pre-write one.
  */
 export function invalidateRequestMemories(req: object, agentId?: string): void {
-  requestMemoriesCache.get(req)?.delete(agentId ?? '');
+  for (const ownerPartitions of requestMemoriesCache.get(req)?.values() ?? []) {
+    ownerPartitions.delete(agentId ?? '');
+  }
 }
 
 /**
