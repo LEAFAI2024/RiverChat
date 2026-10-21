@@ -934,6 +934,7 @@ export interface MessageMethods {
       sortOrder?: 1 | -1;
       limit?: number;
       cursor?: string | null;
+      select?: string;
     },
   ): Promise<{ messages: IMessage[]; nextCursor: string | null }>;
   searchMessages(
@@ -4132,16 +4133,61 @@ export function createMessageMethods(
   ) {
     const Message = mongoose.models.Message as Model<IMessage>;
     const { sortField = 'createdAt', sortOrder = -1, limit = 25, cursor, select } = options;
-    const queryFilter = { ...filter };
-    if (cursor) {
-      queryFilter[sortField] = sortOrder === 1 ? { $gt: cursor } : { $lt: cursor };
+    let queryFilter: FilterQuery<IMessage> = { ...filter };
+    if (cursor && cursor.length > 1024) {
+      throw new Error('Invalid message cursor');
+    }
+    if (cursor?.startsWith('v1.')) {
+      const encoded = cursor.slice(3);
+      const decoded: {
+        field?: string;
+        order?: number;
+        value?: string;
+        id?: string;
+      } | null = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+      if (
+        decoded == null ||
+        decoded.field !== sortField ||
+        decoded.order !== sortOrder ||
+        typeof decoded.value !== 'string' ||
+        typeof decoded.id !== 'string' ||
+        decoded.id.length === 0 ||
+        decoded.id.length > 512
+      ) {
+        throw new Error('Invalid message cursor');
+      }
+      const value =
+        sortField === 'createdAt' || sortField === 'updatedAt'
+          ? new Date(decoded.value)
+          : decoded.value;
+      if (value instanceof Date && Number.isNaN(value.getTime())) {
+        throw new Error('Invalid message cursor');
+      }
+      const operator = sortOrder === 1 ? '$gt' : '$lt';
+      queryFilter = {
+        $and: [
+          filter,
+          {
+            $or: [
+              { [sortField]: { [operator]: value } },
+              { [sortField]: value, messageId: { [operator]: decoded.id } },
+            ],
+          },
+        ],
+      };
+    } else if (cursor) {
+      // Existing timestamp-only cursors remain readable during a rolling upgrade.
+      queryFilter[sortField] = {
+        [sortOrder === 1 ? '$gt' : '$lt']:
+          sortField === 'createdAt' || sortField === 'updatedAt' ? new Date(cursor) : cursor,
+      };
     }
     const query = Message.find(queryFilter);
     if (select) {
       query.select(select);
     }
     const messages = await query
-      .sort({ [sortField]: sortOrder })
+      .sort({ [sortField]: sortOrder, messageId: sortOrder })
       .limit(limit + 1)
       .lean<IMessage[]>();
 
@@ -4151,7 +4197,14 @@ export function createMessageMethods(
       const last = messages[messages.length - 1];
       const cursorValue =
         sortField === 'createdAt' ? last.createdAt : last[sortField as keyof IMessage];
-      nextCursor = String(cursorValue ?? '');
+      nextCursor = `v1.${Buffer.from(
+        JSON.stringify({
+          field: sortField,
+          order: sortOrder,
+          value: String(cursorValue ?? ''),
+          id: last.messageId,
+        }),
+      ).toString('base64url')}`;
     }
     return { messages, nextCursor };
   }

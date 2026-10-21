@@ -34,6 +34,7 @@ let mongoServer: InstanceType<typeof MongoMemoryServer>;
 let Message: mongoose.Model<IMessage>;
 let saveMessage: ReturnType<typeof createMessageMethods>['saveMessage'];
 let getMessages: ReturnType<typeof createMessageMethods>['getMessages'];
+let getMessagesByCursor: ReturnType<typeof createMessageMethods>['getMessagesByCursor'];
 let getMessagesForSubagentThreadView: ReturnType<
   typeof createMessageMethods
 >['getMessagesForSubagentThreadView'];
@@ -86,6 +87,7 @@ beforeAll(async () => {
   const methods = createMessageMethods(mongoose);
   saveMessage = methods.saveMessage;
   getMessages = methods.getMessages;
+  getMessagesByCursor = methods.getMessagesByCursor;
   getMessagesForSubagentThreadView = methods.getMessagesForSubagentThreadView;
   listSubagentTasksForThreads = methods.listSubagentTasksForThreads;
   updateMessage = methods.updateMessage;
@@ -4548,7 +4550,7 @@ describe('Message Operations', () => {
      * Simulates the pagination logic from api/server/routes/messages.js
      * This tests the exact query pattern used in the route
      */
-    const getMessagesByCursor = async ({
+    const simulatedRouteCursor = async ({
       conversationId,
       user,
       pageSize = 25,
@@ -4600,7 +4602,7 @@ describe('Message Operations', () => {
       }
 
       // Fetch first page (pageSize 25)
-      const page1 = await getMessagesByCursor({
+      const page1 = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
         pageSize: 25,
@@ -4610,7 +4612,7 @@ describe('Message Operations', () => {
       expect(page1.nextCursor).toBeTruthy();
 
       // Fetch second page using cursor
-      const page2 = await getMessagesByCursor({
+      const page2 = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
         pageSize: 25,
@@ -4648,7 +4650,7 @@ describe('Message Operations', () => {
       const item26 = messages[25];
 
       // Fetch first page with pageSize 25
-      const page1 = await getMessagesByCursor({
+      const page1 = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
         pageSize: 25,
@@ -4662,7 +4664,7 @@ describe('Message Operations', () => {
       expect(page1Ids).not.toContain(item26!.messageId);
 
       // Fetch second page
-      const page2 = await getMessagesByCursor({
+      const page2 = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
         pageSize: 25,
@@ -4694,7 +4696,7 @@ describe('Message Operations', () => {
         new Date('2026-01-03T00:00:00.000Z'),
       );
 
-      const result = await getMessagesByCursor({
+      const result = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
       });
@@ -4720,7 +4722,7 @@ describe('Message Operations', () => {
         new Date('2026-01-02T00:00:00.000Z'),
       );
 
-      const result = await getMessagesByCursor({
+      const result = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
         sortDirection: 'asc',
@@ -4735,7 +4737,7 @@ describe('Message Operations', () => {
     it('should handle empty conversation', async () => {
       const conversationId = uuidv4();
 
-      const result = await getMessagesByCursor({
+      const result = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
       });
@@ -4768,7 +4770,7 @@ describe('Message Operations', () => {
         updatedAt: createdAt,
       });
 
-      const result = await getMessagesByCursor({
+      const result = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
       });
@@ -4788,7 +4790,7 @@ describe('Message Operations', () => {
         await createMessageWithTimestamp(i, conversationId, createdAt);
       }
 
-      const result = await getMessagesByCursor({
+      const result = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
         pageSize: 25,
@@ -4813,7 +4815,7 @@ describe('Message Operations', () => {
       const allMessages: unknown[] = [];
 
       for (let page = 0; page < 5; page++) {
-        const result = await getMessagesByCursor({
+        const result = await simulatedRouteCursor({
           conversationId,
           user: 'user123',
           pageSize: 1,
@@ -4845,7 +4847,7 @@ describe('Message Operations', () => {
         messages.push(msg);
       }
 
-      const result = await getMessagesByCursor({
+      const result = await simulatedRouteCursor({
         conversationId,
         user: 'user123',
         pageSize: 10,
@@ -4853,6 +4855,103 @@ describe('Message Operations', () => {
 
       // All messages should be returned
       expect(result?.messages).toHaveLength(5);
+    });
+  });
+
+  describe('stored message cursor pagination', () => {
+    it.each([1, -1] as const)(
+      'does not skip equal-timestamp rows in sort order %i',
+      async (sortOrder) => {
+        const conversationId = uuidv4();
+        const createdAt = new Date('2026-01-01T12:00:00.000Z');
+        const ids = Array.from({ length: 5 }, () => uuidv4());
+        await Message.collection.insertMany(
+          ids.map((messageId) => ({
+            messageId,
+            conversationId,
+            user: 'user123',
+            text: messageId,
+            createdAt,
+            updatedAt: createdAt,
+          })),
+        );
+        await Message.collection.insertOne({
+          messageId: uuidv4(),
+          conversationId,
+          user: 'otherUser',
+          text: 'not visible',
+          createdAt,
+          updatedAt: createdAt,
+        });
+
+        const seen: string[] = [];
+        let cursor: string | null = null;
+        for (let page = 0; page < 3; page++) {
+          const result = await getMessagesByCursor(
+            { conversationId, user: 'user123' },
+            { sortField: 'createdAt', sortOrder, limit: 2, cursor, select: CLIENT_MESSAGE_SELECT },
+          );
+          expect(result.messages.every((message) => message._id == null)).toBe(true);
+          seen.push(...result.messages.map((message) => message.messageId));
+          cursor = result.nextCursor;
+          if (cursor == null) break;
+        }
+
+        expect(seen).toHaveLength(5);
+        expect(new Set(seen)).toEqual(new Set(ids));
+        expect(cursor).toBeNull();
+      },
+    );
+
+    it('accepts a timestamp-only cursor from the previous API version', async () => {
+      const conversationId = uuidv4();
+      const newer = new Date('2026-01-02T00:00:00.000Z');
+      const older = new Date('2026-01-01T00:00:00.000Z');
+      await Message.collection.insertMany(
+        [newer, older].map((createdAt) => ({
+          messageId: uuidv4(),
+          conversationId,
+          user: 'user123',
+          text: createdAt.toISOString(),
+          createdAt,
+          updatedAt: createdAt,
+        })),
+      );
+
+      const result = await getMessagesByCursor(
+        { conversationId, user: 'user123' },
+        { sortField: 'createdAt', cursor: newer.toISOString() },
+      );
+      expect(result.messages.map((message) => message.text)).toEqual([older.toISOString()]);
+    });
+
+    it('rejects a cursor for a different sort order or an oversized cursor', async () => {
+      const conversationId = uuidv4();
+      const createdAt = new Date('2026-01-01T12:00:00.000Z');
+      await Message.collection.insertMany(
+        [0, 1].map(() => ({
+          messageId: uuidv4(),
+          conversationId,
+          user: 'user123',
+          text: 'test',
+          createdAt,
+          updatedAt: createdAt,
+        })),
+      );
+      const page = await getMessagesByCursor({ conversationId, user: 'user123' }, { limit: 1 });
+      expect(page.nextCursor).toBeTruthy();
+      await expect(
+        getMessagesByCursor(
+          { conversationId, user: 'user123' },
+          { limit: 1, sortOrder: 1, cursor: page.nextCursor },
+        ),
+      ).rejects.toThrow('Invalid message cursor');
+      await expect(
+        getMessagesByCursor(
+          { conversationId, user: 'user123' },
+          { limit: 1, cursor: 'v1.' + 'a'.repeat(1024) },
+        ),
+      ).rejects.toThrow('Invalid message cursor');
     });
   });
 
