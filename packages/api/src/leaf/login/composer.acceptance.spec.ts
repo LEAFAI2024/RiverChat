@@ -162,6 +162,48 @@ integration('personal composer persistence in dedicated real PostgreSQL', () => 
     expect((await store.list(owner))[0].revision).toBe(1);
   });
 
+  it('keeps simultaneous browser-tab drafts independent while retaining same-tab revision checks', async () => {
+    const tabOne = { ...target, clientId: 'tab-one' };
+    const tabTwo = { ...target, clientId: 'tab-two' };
+    const [first, second] = await Promise.all([
+      store.save(owner, {
+        ...tabOne,
+        operationId: randomUUID(),
+        expectedRevision: 0,
+        state: { ...state, text: 'Synthetic tab one draft' },
+      }),
+      replica.save(owner, {
+        ...tabTwo,
+        operationId: randomUUID(),
+        expectedRevision: 0,
+        state: { ...state, text: 'Synthetic tab two draft' },
+      }),
+    ]);
+
+    expect(first.records[0]).toMatchObject({ clientId: 'tab-one', revision: 1 });
+    expect(second.records[0]).toMatchObject({ clientId: 'tab-two', revision: 1 });
+    expect(await store.list(owner)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          clientId: 'tab-one',
+          state: expect.objectContaining({ text: 'Synthetic tab one draft' }),
+        }),
+        expect.objectContaining({
+          clientId: 'tab-two',
+          state: expect.objectContaining({ text: 'Synthetic tab two draft' }),
+        }),
+      ]),
+    );
+    await expect(
+      store.save(owner, {
+        ...tabOne,
+        operationId: randomUUID(),
+        expectedRevision: 0,
+        state,
+      }),
+    ).rejects.toThrow('COMPOSER_REVISION_CONFLICT');
+  });
+
   it('moves pending to its owned immutable conversation atomically and clears source at a new revision', async () => {
     const pending: LeafComposerTarget = { room: target.room, slot: { kind: 'pending', index: 0 } };
     await save(state, pending);
