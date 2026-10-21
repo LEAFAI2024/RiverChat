@@ -86,7 +86,7 @@ export function LeafComposerStatus({
     return (
       <div
         role={owner.error ? 'alert' : 'status'}
-        className={`text-text-primary min-w-0 break-words text-sm ${className}`}
+        className={`text-text-primary min-w-0 text-sm break-words ${className}`}
       >
         {!owner.error && !locked ? (
           <span className="inline-flex items-center gap-2">
@@ -125,7 +125,7 @@ export function LeafComposerStatus({
   const showStatus = !criticalOnly || status !== 'cloud-confirmed';
   if (!showStatus && !preserved) return null;
   return (
-    <div className={`text-text-secondary min-w-0 break-words text-xs ${className}`}>
+    <div className={`text-text-secondary min-w-0 text-xs break-words ${className}`}>
       {preserved && <p role="alert">{localize('com_ui_leaf_composer_preserved')}</p>}
       {showStatus && <p role={failed ? 'alert' : 'status'}>{localize(statusKeys[status])}</p>}
     </div>
@@ -348,7 +348,7 @@ export function LeafComposerScopeRecovery({
   if (owner && !owner.ready && owner.error) return <LeafComposerStatus criticalOnly />;
   const needsBinding = !!existing && existing !== Constants.NEW_CONVO;
   const room = needsBinding ? bindingQuery.data : owner?.context.room;
-  if (owner.ready && needsBinding && (bindingQuery.isError || (bindingQuery.isSuccess && !room))) {
+  if (owner?.ready && needsBinding && (bindingQuery.isError || (bindingQuery.isSuccess && !room))) {
     const session = captureLeafSession(owner.context.accountId);
     const current = isLeafSessionCurrent(session) && leafCache.isUnlocked(owner.context.accountId);
     const retryBinding = async () => {
@@ -409,11 +409,15 @@ export function LeafComposerScopeRecovery({
     recoveryScopes.add(JSON.stringify(canonicalComposerTarget(legacyScope)));
   }
   if (scope && pane?.kind === 'new' && existing === Constants.NEW_CONVO) {
+    const pendingScope = {
+      room: scope.room,
+      slot: { kind: 'pending' as const, index: pane.index },
+    };
+    recoveryScopes.add(JSON.stringify(canonicalComposerTarget(pendingScope)));
     recoveryScopes.add(
       JSON.stringify(
         canonicalComposerTarget({
-          room: scope.room,
-          slot: { kind: 'pending', index: pane.index },
+          ...pendingScope,
           ...(scope.clientId ? { clientId: scope.clientId } : {}),
         }),
       ),

@@ -1,21 +1,21 @@
 import { webcrypto } from 'node:crypto';
-import { TextEncoder, TextDecoder } from 'node:util';
 import { serialize, deserialize } from 'node:v8';
 import { AxiosError, AxiosHeaders } from 'axios';
+import { TextEncoder, TextDecoder } from 'node:util';
 import type {
   LeafComposerRecord,
   LeafComposerTarget,
   LeafComposerMutation,
 } from '../../../../packages/data-provider/src/leaf-composer';
+import type { ComposerTransport } from './composer';
+import type { CachedLeafContext } from './cache';
 import {
   canonicalComposerTarget,
   composerTargetKey,
 } from '../../../../packages/data-provider/src/leaf-composer';
-import { LeafCache } from './cache';
-import type { CachedLeafContext } from './cache';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { LeafComposerController } from './composer';
-import type { ComposerTransport } from './composer';
+import { LeafCache } from './cache';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 Object.defineProperty(globalThis, 'TextEncoder', { value: TextEncoder });
@@ -375,7 +375,7 @@ describe('hydrated native composer persistence with real AES cache and session r
     const edited = { ...state, text: 'Synthetic local branch edit' };
     await controller.write(lease, edited);
     expect(controller.read(lease)).toEqual(edited);
-    expect(controller.getStatus()).toBe('cloud-confirmed');
+    expect(controller.getStatus()).toBe('local');
     await expect(
       controller.move(
         lease,
@@ -649,7 +649,10 @@ describe('hydrated native composer persistence with real AES cache and session r
       text: 'Updated in this tab',
       files: { fileIds: [], pendingPastes: {} },
     });
-    expect(fixture.save.mock.calls[0][0]).toMatchObject({ clientId: 'tab-one', expectedRevision: 0 });
+    expect(fixture.save.mock.calls[0][0]).toMatchObject({
+      clientId: 'tab-one',
+      expectedRevision: 0,
+    });
     expect(controller.read(controller.capture(target)).text).toBe('Updated in this tab');
   });
   test('automatic local recovery advances the isolated tab draft from the observed cloud revision', async () => {
@@ -686,7 +689,7 @@ describe('hydrated native composer persistence with real AES cache and session r
       state,
     });
     expect(controller.read(controller.capture(target))).toEqual(state);
-    expect(controller.getStatus()).toBe('local');
+    expect(controller.getStatus()).toBe('cloud-confirmed');
     expect(controller.getConflicts()).toEqual([]);
   });
   test('old deferred A acknowledgement cannot publish into B or a later A lifetime', async () => {

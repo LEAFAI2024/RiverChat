@@ -229,9 +229,7 @@ export class LeafComposerController {
   read(lease: ComposerLease): LeafComposerState {
     if (!this.isCurrent(lease)) throw new Error('LEAF_COMPOSER_RETIRED');
     const record = this.ensureTargetRecord(lease.target);
-    return structuredClone(
-      record.state,
-    );
+    return structuredClone(record.state);
   }
 
   private ensureTargetRecord(target: LeafComposerTarget): LeafComposerRecord {
@@ -240,8 +238,8 @@ export class LeafComposerController {
     if (existing) return existing;
     const legacyTarget = { room: target.room, slot: target.slot };
     const legacy = target.clientId
-      ? this.records.get(composerTargetKey(legacyTarget)) ??
-        this.cloudRecords.get(composerTargetKey(legacyTarget))
+      ? (this.records.get(composerTargetKey(legacyTarget)) ??
+        this.cloudRecords.get(composerTargetKey(legacyTarget)))
       : undefined;
     const record: LeafComposerRecord = {
       ...canonicalComposerTarget(target),
@@ -745,7 +743,7 @@ export class LeafComposerController {
       const migrationOperations = migrated.map((record, index): Operation => ({
         kind: 'save',
         input: composerMutationSchema.parse({
-          ...record,
+          ...canonicalComposerTarget(record),
           // New tab-specific records start at zero; an already isolated record
           // advances from the server version observed during conflict recovery.
           expectedRevision: candidates[index].clientId ? current[index].revision : 0,
@@ -880,9 +878,6 @@ export class LeafComposerController {
         requiredTargets.some((target) => this.blockedTargets.has(composerTargetKey(target)))
       )
         throw this.conflictError;
-    } else
-      this.notify(
-        this.hasUnpublishedLocalRecovery() ? 'local' : 'cloud-confirmed',
-      );
+    } else this.notify(this.hasUnpublishedLocalRecovery() ? 'local' : 'cloud-confirmed');
   }
 }

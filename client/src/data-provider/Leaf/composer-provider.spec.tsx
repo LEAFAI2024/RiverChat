@@ -8,7 +8,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { LeafComposerRecord } from '../../../../packages/data-provider/src/leaf-composer';
-import { canonicalComposerTarget } from '../../../../packages/data-provider/src/leaf-composer';
 import type { CachedLeafContext } from './cache';
 import {
   LeafComposerProvider,
@@ -18,9 +17,10 @@ import {
   useNativeComposerScope,
 } from './composer-provider';
 import { composerTransport, nativeComposer, captureNativeComposerLease } from './native-composer';
+import { canonicalComposerTarget } from '../../../../packages/data-provider/src/leaf-composer';
+import { getBrowserTabId, getComposerDraftId, getDraft } from '~/utils/drafts';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { useLeafConversationRoom } from './hooks';
-import { getBrowserTabId, getComposerDraftId, getDraft } from '~/utils/drafts';
 import { leafCache } from './cache';
 
 jest.mock('@librechat/client', () => ({
@@ -492,18 +492,16 @@ describe('composer hydration failure visibility at the provider boundary', () =>
         expect(screen.getByLabelText('Direct draft')).toHaveValue(b.state.text);
         const lease = captureNativeComposerLease('new');
         if (!lease) throw new Error('Expected B lease');
-        const ciphertext = localStorage.getItem(
-          `leaf:v1:other-composer-account:${tabCacheName}`,
-        );
+        const ciphertext = localStorage.getItem(`leaf:v1:other-composer-account:${tabCacheName}`);
         expect(ciphertext).not.toBeNull();
         await act(async () => finish([a]));
         expect(screen.getByLabelText('Composer')).toBeEnabled();
         expect(screen.getByLabelText('Direct draft')).toHaveValue(b.state.text);
         expect(nativeComposer.isCurrent(lease)).toBe(true);
         expect(nativeComposer.read(lease).text).toBe(b.state.text);
-        expect(
-          localStorage.getItem(`leaf:v1:other-composer-account:${tabCacheName}`),
-        ).toBe(ciphertext);
+        expect(localStorage.getItem(`leaf:v1:other-composer-account:${tabCacheName}`)).toBe(
+          ciphertext,
+        );
         expect(localStorage.getItem('leaf:v1:composer-test:composer-v1')).toBeNull();
         expect(save).not.toHaveBeenCalled();
         expect(move).not.toHaveBeenCalled();
