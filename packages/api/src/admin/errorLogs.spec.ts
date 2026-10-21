@@ -58,7 +58,7 @@ describe('createAdminErrorLogHandlers', () => {
     const res = createResponse();
 
     await handlers.getErrorLogs(
-      { query: { from: '2026-10-21', to: '2026-10-21' } } as unknown as ServerRequest,
+      { query: { from: '2026-10-21', to: '2026-10-21' } } as Pick<ServerRequest, 'query'>,
       res,
     );
 
@@ -93,7 +93,7 @@ describe('createAdminErrorLogHandlers', () => {
     await handlers.getErrorLogs(
       {
         query: { from: '2026-10-01', to: '2026-10-22', secret: 'unexpected' },
-      } as unknown as ServerRequest,
+      } as Pick<ServerRequest, 'query'>,
       res,
     );
 
@@ -109,7 +109,7 @@ describe('createAdminErrorLogHandlers', () => {
     const res = createResponse();
 
     await handlers.getErrorLogs(
-      { query: { from: '2026-10-21', to: '2026-10-21' } } as unknown as ServerRequest,
+      { query: { from: '2026-10-21', to: '2026-10-21' } } as Pick<ServerRequest, 'query'>,
       res,
     );
 
