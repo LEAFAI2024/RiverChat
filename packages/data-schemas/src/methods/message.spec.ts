@@ -12,6 +12,7 @@ import type { AppConfig, IMessage } from '..';
 import {
   createMessageMethods,
   CLIENT_MESSAGE_SELECT,
+  InvalidMessageCursorError,
   SUBAGENT_MESSAGE_ACTIVITY_ITEM_LIMIT,
   SUBAGENT_TRANSCRIPT_PAGE_LIMIT,
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
@@ -4952,6 +4953,18 @@ describe('Message Operations', () => {
           { limit: 1, cursor: 'v1.' + 'a'.repeat(1024) },
         ),
       ).rejects.toThrow('Invalid message cursor');
+      await expect(
+        getMessagesByCursor(
+          { conversationId, user: 'user123' },
+          { limit: 1, cursor: 'v1.not-json' },
+        ),
+      ).rejects.toBeInstanceOf(InvalidMessageCursorError);
+      await expect(
+        getMessagesByCursor(
+          { conversationId, user: 'user123' },
+          { limit: 1, cursor: 'not-a-date' },
+        ),
+      ).rejects.toBeInstanceOf(InvalidMessageCursorError);
     });
   });
 

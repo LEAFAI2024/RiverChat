@@ -91,6 +91,7 @@ import { createConversationImportMethods, type ConversationImportMethods } from 
 import {
   createMessageMethods,
   CLIENT_MESSAGE_SELECT,
+  InvalidMessageCursorError,
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
   type MessageMethods,
   type ParentSubagentTaskRecord,
@@ -244,7 +245,7 @@ export {
 };
 export { tokenValues, cacheTokenValues, premiumTokenValues, defaultRate, createTxMethods };
 export { permissionBitSupersets, PERM_BITS_WRITE_ATTEMPTS };
-export { CLIENT_MESSAGE_SELECT, SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT };
+export { CLIENT_MESSAGE_SELECT, InvalidMessageCursorError, SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT };
 export {
   partitionIssues,
   validateSkillName,

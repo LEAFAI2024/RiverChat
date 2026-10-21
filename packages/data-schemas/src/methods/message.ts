@@ -19,6 +19,12 @@ import logger from '~/config/winston';
 /** Simple UUID v4 regex to replace zod validation */
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_STORED_USER_SUBMITTED_PATHS = 256;
+export class InvalidMessageCursorError extends Error {
+  constructor() {
+    super('Invalid message cursor');
+    this.name = 'InvalidMessageCursorError';
+  }
+}
 const MAX_NORMALIZED_USER_SUBMITTED_PATHS = MAX_STORED_USER_SUBMITTED_PATHS + 1;
 const MAX_STORED_USER_SUBMITTED_FIELD_PATHS = MAX_NORMALIZED_USER_SUBMITTED_PATHS;
 const MAX_USER_SUBMITTED_PATH_LENGTH = 2048;
@@ -2188,8 +2194,7 @@ export function createMessageMethods(
       const terminal = task?.status === 'completed' || task?.status === 'error';
       const wakeupEligible = kind !== 'wakeup' || task?.completionWakeup === true;
       const resultClaim = task?.resultClaim as
-        | { kind?: unknown; claimId?: unknown; batchId?: unknown }
-        | undefined;
+        { kind?: unknown; claimId?: unknown; batchId?: unknown } | undefined;
       const replay =
         resultClaim?.kind === kind &&
         resultClaim.claimId === claimId &&
@@ -4135,16 +4140,21 @@ export function createMessageMethods(
     const { sortField = 'createdAt', sortOrder = -1, limit = 25, cursor, select } = options;
     let queryFilter: FilterQuery<IMessage> = { ...filter };
     if (cursor && cursor.length > 1024) {
-      throw new Error('Invalid message cursor');
+      throw new InvalidMessageCursorError();
     }
     if (cursor?.startsWith('v1.')) {
       const encoded = cursor.slice(3);
-      const decoded: {
+      let decoded: {
         field?: string;
         order?: number;
         value?: string;
         id?: string;
-      } | null = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+      } | null;
+      try {
+        decoded = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+      } catch {
+        throw new InvalidMessageCursorError();
+      }
       if (
         decoded == null ||
         decoded.field !== sortField ||
@@ -4154,14 +4164,14 @@ export function createMessageMethods(
         decoded.id.length === 0 ||
         decoded.id.length > 512
       ) {
-        throw new Error('Invalid message cursor');
+        throw new InvalidMessageCursorError();
       }
       const value =
         sortField === 'createdAt' || sortField === 'updatedAt'
           ? new Date(decoded.value)
           : decoded.value;
       if (value instanceof Date && Number.isNaN(value.getTime())) {
-        throw new Error('Invalid message cursor');
+        throw new InvalidMessageCursorError();
       }
       const operator = sortOrder === 1 ? '$gt' : '$lt';
       queryFilter = {
@@ -4177,10 +4187,12 @@ export function createMessageMethods(
       };
     } else if (cursor) {
       // Existing timestamp-only cursors remain readable during a rolling upgrade.
-      queryFilter[sortField] = {
-        [sortOrder === 1 ? '$gt' : '$lt']:
-          sortField === 'createdAt' || sortField === 'updatedAt' ? new Date(cursor) : cursor,
-      };
+      const legacyDate =
+        sortField === 'createdAt' || sortField === 'updatedAt' ? new Date(cursor) : null;
+      if (legacyDate != null && Number.isNaN(legacyDate.getTime())) {
+        throw new InvalidMessageCursorError();
+      }
+      queryFilter[sortField] = { [sortOrder === 1 ? '$gt' : '$lt']: legacyDate ?? cursor };
     }
     const query = Message.find(queryFilter);
     if (select) {

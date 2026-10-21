@@ -52,6 +52,8 @@ jest.mock('@librechat/api', () => {
   };
 
   return {
+    sendMessageListError: jest.requireActual('../../../../packages/api/src/messages/list.ts')
+      .sendMessageListError,
     prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
     createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     rejectToolCallPreviewWrites: (_req, _res, next) => next(),
@@ -137,6 +139,7 @@ jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({}));
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
+  InvalidMessageCursorError: class InvalidMessageCursorError extends Error {},
   logger: {
     debug: jest.fn(),
     info: jest.fn(),
@@ -594,6 +597,29 @@ describe('message route conversation ownership filters', () => {
       { conversationId: 'convo-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
     );
+  });
+
+  it('returns a safe client error for an invalid owned-conversation cursor', async () => {
+    const { InvalidMessageCursorError, logger } = require('@librechat/data-schemas');
+    getConvoOwnership.mockResolvedValue({ user: authenticatedUserId });
+    getMessagesByCursor.mockRejectedValue(new InvalidMessageCursorError());
+
+    const response = await request(app).get('/api/messages?conversationId=convo-1&cursor=v1.bad');
+
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: 'INVALID_MESSAGE_CURSOR' });
+    expect(logger.error).not.toHaveBeenCalledWith('Error fetching messages:', expect.anything());
+  });
+
+  it('does not disclose unexpected message-read errors as cursor errors', async () => {
+    getConvoOwnership.mockResolvedValue({ user: authenticatedUserId });
+    getMessagesByCursor.mockRejectedValue(new Error('private database detail'));
+
+    const response = await request(app).get('/api/messages?conversationId=convo-1');
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'Internal server error' });
+    expect(JSON.stringify(response.body)).not.toContain('private database detail');
   });
 
   it.each([

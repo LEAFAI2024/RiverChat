@@ -34,6 +34,7 @@ const {
   createToolCallPartHandler,
   rejectToolCallPreviewWrites,
   withMessageToolCallPreviews,
+  sendMessageListError,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
 const { getAppConfig } = require('~/server/services/Config');
@@ -329,8 +330,7 @@ router.get('/', async (req, res) => {
     if (!(await leafHistory.verify(req, res))) return;
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Error fetching messages:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendMessageListError(res, error, (label, cause) => logger.error(label, cause));
   }
 });
 
