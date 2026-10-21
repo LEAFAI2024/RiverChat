@@ -206,7 +206,11 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
     setWriteError(false);
     setFormOpen(true);
   };
-  const entries = query.isSuccess ? query.data?.pages.flatMap((page) => page.items) : undefined;
+  const verifyingDaily = kind === 'daily_log' && query.isFetching && !query.isFetchingNextPage;
+  const entries =
+    query.isSuccess && !verifyingDaily
+      ? query.data?.pages.flatMap((page) => page.items)
+      : undefined;
   const requestedNoteLocated = entries?.some((item) => item.id === requestedNote) === true;
   useEffect(() => {
     if (!requestedNoteLocated) return;
@@ -306,7 +310,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                 aria-label={localize('com_ui_notebook_entries')}
               >
                 {kind === 'note' && categoryPath !== undefined && (
-                  <h2 className="break-words text-sm font-medium">
+                  <h2 className="text-sm font-medium break-words">
                     {categoryPath.length
                       ? categoryPath.join(' / ')
                       : localize('com_ui_notebook_unfiled')}
@@ -429,7 +433,9 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                 )}
                 {busy && <p role="status">{localize('com_ui_saving')}</p>}
                 {archiveError && <p role="alert">{localize('com_ui_notebook_archive_error')}</p>}
-                {query.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
+                {(query.isLoading || verifyingDaily) && (
+                  <p role="status">{localize('com_ui_loading')}</p>
+                )}
                 {query.isError && (
                   <div role="alert" className="space-y-2">
                     <p>{localize('com_ui_notebook_read_error')}</p>
@@ -467,7 +473,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                             <Button
                               variant="hyperlink"
                               size="bare"
-                              className="min-w-0 max-w-full whitespace-normal break-words"
+                              className="max-w-full min-w-0 break-words whitespace-normal"
                               aria-expanded={expanded === item.id}
                               aria-controls={`notebook-details-${item.id}`}
                               onClick={() =>
@@ -550,7 +556,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                       </div>
                       {expanded === item.id && (
                         <div id={`notebook-details-${item.id}`} className="space-y-2 py-3">
-                          <p className="text-text-secondary whitespace-pre-wrap break-words">
+                          <p className="text-text-secondary break-words whitespace-pre-wrap">
                             {item.content}
                           </p>
                           <dl className="text-text-secondary flex flex-wrap gap-x-6 gap-y-2 text-sm">

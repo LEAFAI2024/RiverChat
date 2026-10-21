@@ -1,8 +1,8 @@
 import { useLayoutEffect } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
 import {
   dataService,
   NOTEBOOK_DAILY_SELECTION,
@@ -547,6 +547,41 @@ it('hides cached entries after a failed refresh and restores them after retry', 
   getNotebook.mockResolvedValueOnce({ items: [item] });
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
   expect(await screen.findByText(item.title)).toBeInTheDocument();
+});
+
+it('does not show a cached Daily Log while its sources are being revalidated', async () => {
+  const daily: NotebookItem = {
+    ...item,
+    id: 'daily-one',
+    kind: 'daily_log',
+    title: 'Old copied activity',
+    source: { kind: 'activity', reference: 'activity-one' },
+  };
+  let rejectRead!: (reason: Error) => void;
+  let dailyReads = 0;
+  getNotebook.mockImplementation((kind) => {
+    if (kind === 'note') return Promise.resolve({ items: [item] });
+    dailyReads += 1;
+    if (dailyReads === 1) return Promise.resolve({ items: [daily] });
+    if (dailyReads === 2) return new Promise((_, reject) => (rejectRead = reject));
+    return Promise.resolve({ items: [] });
+  });
+  setup();
+  await screen.findByText(item.title);
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  expect(await screen.findByText(daily.title)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_notes' }));
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  await waitFor(() => expect(dailyReads).toBe(2));
+  expect(screen.queryByText(daily.title)).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_loading')).toBeInTheDocument();
+
+  await act(async () => rejectRead(new Error('DAILY_LOG_SOURCE_REVOKED')));
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_notebook_read_error');
+  expect(screen.queryByText(daily.title)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  expect(await screen.findByText('com_ui_notebook_empty_daily')).toBeInTheDocument();
+  expect(dailyReads).toBe(3);
 });
 
 it('keeps Daily Log content immutable while allowing archive and delete', async () => {

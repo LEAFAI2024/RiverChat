@@ -35,7 +35,7 @@ export function useNotebook(
     {
       enabled: !!userId,
       getNextPageParam: (page) => page.nextCursor,
-      staleTime: 30000,
+      staleTime: kind === 'daily_log' ? 0 : 30000,
     },
   );
   const categories = useQuery(
