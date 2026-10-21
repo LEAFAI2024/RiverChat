@@ -48,7 +48,7 @@ function oggWithPacket(packet: Buffer): Buffer {
 const opusPacket = (header: number[], payloadLength = 0): Buffer =>
   Buffer.concat([Buffer.from(header), Buffer.alloc(payloadLength)]);
 
-const fileTypeModule = require.resolve('../../../../../api/node_modules/file-type/index.js');
+const fileTypeModule = join(process.cwd(), '../../node_modules/file-type/index.js');
 const detectFileType: WhatsAppUploadTypeDetector = async (path) => {
   const stdout = await new Promise<string>((resolve, reject) => {
     execFile(
