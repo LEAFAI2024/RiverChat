@@ -252,6 +252,18 @@ export function createVoiceRoom(
       const unsubscribe = unsubscribeTranscriptions;
       const opening = openingStream;
       openingStream = undefined;
+      // This probe is optional. Journal its failure before continuing, but never let
+      // its cleanup status change the outcome of required room/session resources.
+      const benchmarkCleanup = Promise.resolve()
+        .then(() => benchmark?.dispose())
+        .catch((error: unknown) => {
+          mark(
+            'benchmark.dispose_failed',
+            voiceFailureDetails('cleanup', error).error_code,
+            undefined,
+            true,
+          );
+        });
       const speakersHandler = activeSpeakersHandler;
       const activeRoom = room;
       if (activeRoom && speakersHandler)
@@ -276,7 +288,6 @@ export function createVoiceRoom(
         Promise.resolve().then(() => bridge?.dispose()),
         Promise.resolve().then(() => (activeRoom ? disconnectRoom(activeRoom) : undefined)),
         Promise.resolve().then(() => recording?.dispose()),
-        Promise.resolve().then(() => benchmark?.dispose()),
         Promise.resolve().then(async () => {
           if (!opening) return;
           const reason = new DOMException('Voice room closed', 'AbortError');
@@ -287,6 +298,7 @@ export function createVoiceRoom(
           }
         }),
       ]);
+      await benchmarkCleanup;
       for (const event of playbackEvents)
         attempt(() => audio.removeEventListener(event, playbackEvent));
       failures.push(

@@ -428,7 +428,7 @@ it.each([false, true])(
   },
 );
 
-it('benchmark close rejection propagates through real Room and Session, retaining original error and failed release', async () => {
+it('benchmark close rejection is diagnostic-only through real Room and Session cleanup', async () => {
   const originalContext = window.AudioContext;
   const originalStream = window.MediaStream;
   const cause = new DOMException('AudioContext close rejected', 'InvalidStateError');
@@ -460,43 +460,40 @@ it('benchmark close rejection propagates through real Room and Session, retainin
     const first = test.session.close();
     expect(test.session.close()).toBe(first);
     let settled = false;
-    const observed = first.catch((error: AggregateError) => {
+    const observed = first.then(() => {
       settled = true;
-      return error;
     });
     await settle();
     expect(settled).toBe(false);
     expect(test.session.isMediaReleased()).toBe(false);
     rejectClose(cause);
-    const failure = await observed;
-    expect(failure).toBeInstanceOf(AggregateError);
-    if (!(failure instanceof AggregateError)) throw new Error('TEST_CLEANUP_DID_NOT_FAIL');
-    expect(failure.message).toBe('VOICE_SESSION_CLEANUP_FAILED');
-    expect(failure.errors).toHaveLength(2);
-    for (const roomError of failure.errors) {
-      expect(roomError).toBeInstanceOf(AggregateError);
-      expect(roomError.errors).toContain(cause);
-    }
+    await observed;
     expect(close).toHaveBeenCalledTimes(1);
     expect(test.disconnect).toHaveBeenCalledTimes(1);
     expect(test.serverClose).toHaveBeenCalledTimes(1);
-    expect(test.session.getState()).toBe('failed');
-    expect(test.session.isMediaReleased()).toBe(false);
+    expect(test.session.getState()).toBe('closed');
+    expect(test.session.isMediaReleased()).toBe(true);
+    expect(
+      info.mock.calls.some(
+        ([, value]) =>
+          typeof value === 'string' &&
+          value.includes('benchmark.close_failed') &&
+          value.includes('VOICE_BENCHMARK_CLOSE_FAILED'),
+      ),
+    ).toBe(true);
+    expect(
+      info.mock.calls.some(
+        ([, value]) =>
+          typeof value === 'string' &&
+          value.includes('benchmark.dispose_failed') &&
+          value.includes('VOICE_UNCLASSIFIED_ERROR'),
+      ),
+    ).toBe(true);
     expect(
       info.mock.calls.some(
         ([, value]) => typeof value === 'string' && value.includes('room.dispose_complete'),
       ),
-    ).toBe(false);
-    await expect(test.session.close()).rejects.toMatchObject({
-      message: 'VOICE_SESSION_CLEANUP_FAILED',
-      errors: expect.arrayContaining([
-        expect.objectContaining({
-          message: 'VOICE_ROOM_CLEANUP_FAILED',
-          errors: expect.arrayContaining([cause]),
-        }),
-      ]),
-    });
-    expect(test.disconnect).toHaveBeenCalledTimes(1);
+    ).toBe(true);
   } finally {
     Object.defineProperty(window, 'AudioContext', { configurable: true, value: originalContext });
     Object.defineProperty(window, 'MediaStream', { configurable: true, value: originalStream });
