@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
+import { NOTEBOOK_DAILY_SELECTION } from 'librechat-data-provider';
 import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { INotebook, IMessage, IConversation } from '@librechat/data-schemas';
-import { NOTEBOOK_DAILY_SELECTION } from 'librechat-data-provider';
 import type { NotebookItem } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 
@@ -132,6 +132,90 @@ export function verifyDailyLogRecord(
   return provenance;
 }
 
+/** A saved snapshot is not authoritative after any of its source records changes or disappears. */
+export async function verifyDailyLogSources(
+  rows: readonly INotebook[],
+  models: DailyLogModels,
+  ownerId: string,
+  tenantId: string | undefined,
+  now: Date = new Date(),
+): Promise<void> {
+  const sources = rows.flatMap((row) => verifyDailyLogRecord(row).sources);
+  if (!sources.length) return;
+  const notes = sources.filter((source) => source.kind === 'note');
+  const messages = sources.filter((source) => source.kind === 'message');
+  const scope = { user: ownerId, tenantId: tenantId ?? { $exists: false } };
+  const unexpired = { $or: [{ expiredAt: null }, { expiredAt: { $gt: now } }] };
+  let currentNotes: INotebook[];
+  let currentMessages: IMessage[];
+  let conversations: IConversation[];
+  try {
+    [currentNotes, currentMessages, conversations] = await Promise.all([
+      models.Notebook.find({
+        ...scope,
+        kind: 'note',
+        archived: false,
+        id: { $in: notes.map((source) => source.id) },
+      })
+        .select('id title content source createdAt updatedAt __v')
+        .exec(),
+      models.Message.find({
+        ...scope,
+        ...unexpired,
+        messageId: { $in: messages.map((source) => source.messageId) },
+        isTemporary: { $ne: true },
+        unfinished: { $ne: true },
+        error: { $ne: true },
+        'subagentTask.status': { $nin: ['running', 'error', 'cancelled'] },
+      })
+        .select('messageId conversationId text isCreatedByUser createdAt updatedAt')
+        .exec(),
+      models.Conversation.find({
+        ...scope,
+        ...unexpired,
+        isTemporary: { $ne: true },
+        conversationId: { $in: messages.map((source) => source.conversationId) },
+      })
+        .select('conversationId')
+        .exec(),
+    ]);
+  } catch (cause) {
+    throw new DailyLogError('DAILY_LOG_SOURCE_READ_FAILED', { cause });
+  }
+  const noteById = new Map(currentNotes.map((note) => [note.id, note]));
+  const messageById = new Map(
+    currentMessages.map((message) => [`${message.conversationId}\0${message.messageId}`, message]),
+  );
+  const accessibleConversations = new Set(conversations.map((row) => row.conversationId));
+  for (const source of sources) {
+    if (source.kind === 'note') {
+      const note = noteById.get(source.id);
+      if (
+        !note ||
+        note.__v !== source.revision ||
+        note.createdAt?.toISOString() !== source.createdAt ||
+        note.updatedAt?.toISOString() !== source.updatedAt ||
+        note.source.kind !== source.source.kind ||
+        note.source.reference !== source.source.reference ||
+        digest(JSON.stringify([note.title, note.content])) !== source.sha256
+      )
+        throw new DailyLogError('DAILY_LOG_SOURCE_REVOKED');
+      continue;
+    }
+    const message = messageById.get(`${source.conversationId}\0${source.messageId}`);
+    if (
+      !accessibleConversations.has(source.conversationId) ||
+      !message ||
+      message.createdAt?.toISOString() !== source.createdAt ||
+      message.updatedAt?.toISOString() !== source.updatedAt ||
+      (message.isCreatedByUser ? 'user' : 'assistant') !== source.role ||
+      !message.text ||
+      digest(message.text) !== source.sha256
+    )
+      throw new DailyLogError('DAILY_LOG_SOURCE_REVOKED');
+  }
+}
+
 function localDay(date: Date, timezone: string): string {
   const parts = new Intl.DateTimeFormat('en', {
     timeZone: timezone,
@@ -168,15 +252,19 @@ function validate(input: DailyLogInput, now: Date) {
   return { timezone, tenantId, midnight };
 }
 
-function persisted(
+async function persisted(
   row: INotebook,
   input: DailyLogInput,
   timezone: string,
   status: 'created' | 'existing',
-): DailyLogResult {
+  models: DailyLogModels,
+  tenantId: string | undefined,
+  now: Date,
+): Promise<DailyLogResult> {
   const provenance = verifyDailyLogRecord(row);
   if (provenance.day !== input.day || provenance.timezone !== timezone)
     throw new DailyLogError('DAILY_LOG_ID_CONFLICT');
+  await verifyDailyLogSources([row], models, input.ownerId.toLowerCase(), tenantId, now);
   return {
     status,
     provenance,
@@ -229,7 +317,7 @@ export async function generateDailyLog(
     )
       throw new DailyLogError('DAILY_LOG_INDEX_REQUIRED');
     const existing = await models.Notebook.findOne(key).exec();
-    if (existing) return persisted(existing, input, timezone, 'existing');
+    if (existing) return persisted(existing, input, timezone, 'existing', models, tenantId, now);
   } catch (cause) {
     if (cause instanceof DailyLogError) throw cause;
     throw new DailyLogError('DAILY_LOG_READ_FAILED', { cause });
@@ -356,11 +444,12 @@ export async function generateDailyLog(
       content,
       source: { kind: 'activity', reference: JSON.stringify(provenance) },
     });
-    return persisted(row, input, timezone, 'created');
+    return await persisted(row, input, timezone, 'created', models, tenantId, now);
   } catch (cause) {
     if (cause instanceof mongoose.mongo.MongoServerError && cause.code === 11000) {
       const existing = await models.Notebook.findOne(key).exec();
-      if (existing) return persisted(existing, input, timezone, 'existing');
+      if (existing)
+        return await persisted(existing, input, timezone, 'existing', models, tenantId, now);
     }
     if (cause instanceof DailyLogError) throw cause;
     throw new DailyLogError('DAILY_LOG_WRITE_FAILED', { cause });

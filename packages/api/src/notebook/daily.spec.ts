@@ -1,9 +1,9 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, tenantStorage, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import { DailyLogError, generateDailyLog, DAILY_LOG_SOURCE_LIMIT } from './daily';
 import type { IMessage } from '@librechat/data-schemas';
 import type { DailyLogInput, DailyLogModels } from './daily';
+import { DailyLogError, generateDailyLog, DAILY_LOG_SOURCE_LIMIT } from './daily';
 
 let mongo: MongoMemoryServer;
 let models: DailyLogModels;
@@ -236,6 +236,38 @@ it('concurrent calls create exactly one immutable journal and retries return its
   expect(retry.provenance).toEqual(first.provenance);
   expect(await models.Notebook.countDocuments({ kind: 'daily_log' })).toBe(1);
 });
+
+it.each(['edited', 'deleted', 'archived'])(
+  'rejects replay of a journal after its source note is %s',
+  async (change) => {
+    const source = await note();
+    expect((await generate()).status).toBe('created');
+    if (change === 'deleted') await source.deleteOne();
+    else {
+      if (change === 'edited') source.content = 'Corrected source';
+      else source.archived = true;
+      await source.save();
+    }
+    await expect(generate()).rejects.toMatchObject({ code: 'DAILY_LOG_SOURCE_REVOKED' });
+  },
+);
+
+it.each(['edited', 'deleted', 'conversation deleted'])(
+  'rejects replay of a journal after its source message is %s',
+  async (change) => {
+    await conversation();
+    const source = await message();
+    expect((await generate()).status).toBe('created');
+    if (change === 'deleted') await source.deleteOne();
+    else if (change === 'conversation deleted')
+      await models.Conversation.deleteOne({ conversationId: 'owned-chat' });
+    else {
+      source.text = 'Corrected message';
+      await source.save();
+    }
+    await expect(generate()).rejects.toMatchObject({ code: 'DAILY_LOG_SOURCE_REVOKED' });
+  },
+);
 
 it('does not replace or unarchive an existing journal', async () => {
   await note();

@@ -152,6 +152,30 @@ it('serves the actual route with created, existing and empty response contracts'
   expect(listed.body.items[0].id).toBe(first.body.item.id);
 });
 
+it('does not return journal source text after the source note is deleted', async () => {
+  await note();
+  const created = await request(app)
+    .post(endpoint)
+    .set('x-fixture-owner', owner)
+    .send(body)
+    .expect(201);
+  expect(created.body.item.content).toContain('Please collect the report');
+  await models.Notebook.deleteOne({ user: owner, id: 'fixture-note' });
+
+  const listed = await request(app)
+    .get('/api/notebook?kind=daily_log')
+    .set('x-fixture-owner', owner)
+    .expect(409);
+  expect(listed.body).toEqual({ error: 'DAILY_LOG_SOURCE_REVOKED' });
+  expect(JSON.stringify(listed.body)).not.toContain('Please collect the report');
+  const replay = await request(app)
+    .post(endpoint)
+    .set('x-fixture-owner', owner)
+    .send(body)
+    .expect(409);
+  expect(replay.body).toEqual({ error: 'DAILY_LOG_SOURCE_REVOKED' });
+});
+
 it('uses authenticated owner only, ignoring forged owner query/header values', async () => {
   await note('owned');
   await note('foreign', other);

@@ -23,7 +23,7 @@ import type { Request, Response, RequestHandler } from 'express';
 import type { INotebook } from '@librechat/data-schemas';
 import type { Model, FilterQuery } from 'mongoose';
 import type { DailyLogModels } from './daily';
-import { DailyLogError, generateDailyLog, verifyDailyLogRecord } from './daily';
+import { DailyLogError, generateDailyLog, verifyDailyLogSources } from './daily';
 
 type AuthenticatedRequest = Request & { user?: { id?: string } };
 
@@ -45,6 +45,7 @@ const dailyErrorStatuses = new Map<string, number>([
   ['DAILY_LOG_INDEX_REQUIRED', 503],
   ['DAILY_LOG_ID_CONFLICT', 409],
   ['DAILY_LOG_PROVENANCE_INVALID', 409],
+  ['DAILY_LOG_SOURCE_REVOKED', 409],
   ['INVALID_DAILY_LOG_CLOCK', 500],
   ['DAILY_LOG_READ_FAILED', 500],
   ['DAILY_LOG_SOURCE_READ_FAILED', 500],
@@ -184,10 +185,20 @@ export function createNotebookHandlers(
         .sort({ _id: -1 })
         .limit(51)
         .exec();
-      const items = rows.slice(0, 50).map((row) => {
-        if (row.kind === 'daily_log') verifyDailyLogRecord(row);
-        return serializeNotebook(row);
-      });
+      if (kind === 'daily_log') {
+        const sourceModels = sources ?? createModels(mongoose);
+        await verifyDailyLogSources(
+          rows.slice(0, 50),
+          {
+            Notebook: model,
+            Message: sourceModels.Message,
+            Conversation: sourceModels.Conversation,
+          },
+          user,
+          getTenantId(),
+        );
+      }
+      const items = rows.slice(0, 50).map(serializeNotebook);
       res.json(
         notebookPageSchema.parse({
           items,
@@ -197,7 +208,9 @@ export function createNotebookHandlers(
     } catch (error) {
       logger.error('[notebook] read failed', error);
       res
-        .status(500)
+        .status(
+          error instanceof DailyLogError && error.code === 'DAILY_LOG_SOURCE_REVOKED' ? 409 : 500,
+        )
         .json({ error: error instanceof DailyLogError ? error.code : 'NOTE_READ_FAILED' });
     }
   };
