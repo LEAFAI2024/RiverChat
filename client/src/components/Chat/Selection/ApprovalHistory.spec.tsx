@@ -66,6 +66,8 @@ test('WhatsApp page history lists the owner’s approvals across conversations',
   });
   mount('owner-1', {});
   fireEvent.click(screen.getByText('com_ui_leaf_approved_replies'));
+  expect(screen.getByText('com_ui_leaf_approved_replies_all_description')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_leaf_approved_replies_description')).not.toBeInTheDocument();
   await waitFor(() =>
     expect(screen.getByText('com_ui_leaf_review_approved_reply')).toBeInTheDocument(),
   );
@@ -85,6 +87,7 @@ test('opens a durable approval from server history without staging a new send', 
   mount();
   expect(request.get).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('com_ui_leaf_approved_replies'));
+  expect(screen.getByText('com_ui_leaf_approved_replies_description')).toBeInTheDocument();
   await waitFor(() =>
     expect(screen.getByText('com_ui_leaf_review_approved_reply')).toBeInTheDocument(),
   );
@@ -93,6 +96,22 @@ test('opens a durable approval from server history without staging a new send', 
   expect(request.get).toHaveBeenCalledWith(
     '/api/auth/leaf/whatsapp/approved-replies?conversationId=convo-1',
     expect.objectContaining({ signal: expect.anything() }),
+  );
+});
+
+test('global and conversation history show the matching empty copy', async () => {
+  (request.get as jest.Mock).mockResolvedValue({ items: [], nextCursor: null });
+  const global = mount('owner-1', {});
+  fireEvent.click(screen.getByText('com_ui_leaf_approved_replies'));
+  await waitFor(() =>
+    expect(screen.getByText('com_ui_leaf_approved_replies_all_empty')).toBeInTheDocument(),
+  );
+  global.unmount();
+
+  mount();
+  fireEvent.click(screen.getByText('com_ui_leaf_approved_replies'));
+  await waitFor(() =>
+    expect(screen.getByText('com_ui_leaf_approved_replies_empty')).toBeInTheDocument(),
   );
 });
 

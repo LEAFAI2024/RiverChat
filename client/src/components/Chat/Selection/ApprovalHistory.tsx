@@ -88,7 +88,11 @@ export default function ApprovalHistory({
               </Button>
             </div>
             <DialogDescription>
-              {localize('com_ui_leaf_approved_replies_description')}
+              {localize(
+                conversationId
+                  ? 'com_ui_leaf_approved_replies_description'
+                  : 'com_ui_leaf_approved_replies_all_description',
+              )}
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 px-6 pb-4 text-sm">
@@ -107,7 +111,13 @@ export default function ApprovalHistory({
               </div>
             )}
             {!query.isLoading && !query.isError && items.length === 0 && (
-              <p>{localize('com_ui_leaf_approved_replies_empty')}</p>
+              <p>
+                {localize(
+                  conversationId
+                    ? 'com_ui_leaf_approved_replies_empty'
+                    : 'com_ui_leaf_approved_replies_all_empty',
+                )}
+              </p>
             )}
             {items.map((item) => (
               <div key={item.approvalId} className="border-border-light space-y-1 border-t pt-2">
