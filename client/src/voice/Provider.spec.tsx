@@ -790,8 +790,8 @@ it('announces connecting, listening, speaking, and ending without changing the c
     ).not.toBeInTheDocument(),
   );
 });
-it('keeps live captions in a bounded viewport overlay instead of expanding chat layout', async () => {
-  const { container } = render(
+it('does not render live transcription captions in the chat UI', async () => {
+  render(
     <NaturalVoiceProvider index={46}>
       <Controls />
     </NaturalVoiceProvider>,
@@ -806,11 +806,9 @@ it('keeps live captions in a bounded viewport overlay instead of expanding chat 
       final: false,
     }),
   );
-  const caption = screen.getByText('Heard: bounded caption text');
-  const overlay = caption.parentElement;
-  expect(overlay).toHaveClass('fixed', 'top-20', 'max-h-24', 'overflow-y-auto');
-  expect(container).not.toContainElement(caption);
-  expect(document.body).toContainElement(caption);
+  expect(screen.queryByText(/Heard: bounded caption text/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Spoken reply:/)).not.toBeInTheDocument();
+  expect(document.body.querySelector('.fixed.top-20')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
   await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
 });
@@ -1314,7 +1312,7 @@ it('uses real native ask, Recoil and history events to hand off a fast cancellat
     await Promise.resolve();
   });
   expect(mockNativeSubmissions).toHaveBeenCalledTimes(1);
-  expect(screen.getByText('Heard: heard while the previous request is busy')).toBeVisible();
+  expect(screen.queryByText('Heard: heard while the previous request is busy')).toBeNull();
   expect(mockBridge.reject).not.toHaveBeenCalled();
   await act(async () => acknowledgeNativeVoiceStart(index, conversationId, first.request_id, 123));
   expect(mockAbortStream).toHaveBeenCalledWith({ conversationId, generationCreatedAt: 123 });

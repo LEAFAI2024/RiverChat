@@ -17,7 +17,6 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import { VoiceTurnError } from '@leaf/voice-text-bridge';
 import type { ReactNode } from 'react';
 import type { VoiceFailurePhase } from './diagnostics';
-import type { VoiceCaption } from './transcription';
 import type { VoiceControls } from './controls';
 import type { VoiceContext } from './binding';
 import {
@@ -133,8 +132,6 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
   const [status, setStatus] = useState('Off');
   const [failureNotice, setFailureNotice] = useState<{ id: number; message: string }>();
   const failureSequence = useRef(0);
-  const [captions, setCaptions] = useState<Partial<Record<VoiceCaption['role'], VoiceCaption>>>({});
-  const [captionFailed, setCaptionFailed] = useState(false);
   const [nativeBusy, setNativeBusyState] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [mediaReleased, setMediaReleased] = useState(false);
@@ -306,8 +303,6 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       return;
     }
     setFailureNotice(undefined);
-    setCaptions({});
-    setCaptionFailed(false);
     setMediaReleased(false);
     setState('starting');
     setStatus(localize('com_ui_voice_connecting'));
@@ -385,12 +380,9 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         undefined,
         (phase, error) => fail(error, phase),
         {
-          update: (caption) => {
-            setCaptions((current) => ({ ...current, [caption.role]: caption }));
-          },
+          update: () => undefined,
           fail: (error) => {
             logVoiceFailure('transcription', error);
-            setCaptionFailed(true);
           },
         },
         recordingTest ? recordingFile : undefined,
@@ -664,27 +656,6 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
           <VoiceOutputCapture audio={audio} ready={state === 'ready'} />
         </div>
       )}
-      {enabled &&
-        (captions.user || captions.assistant || captionFailed) &&
-        createPortal(
-          <div
-            className="border-border-light bg-surface-primary text-text-secondary pointer-events-none fixed inset-x-4 top-20 z-40 max-h-24 min-w-0 overflow-y-auto rounded-md border px-3 py-2 text-sm shadow-md sm:left-auto sm:w-80"
-            aria-live="polite"
-          >
-            {captions.user && (
-              <p className="break-words">
-                {localize('com_ui_voice_caption_user')}: {captions.user.text}
-              </p>
-            )}
-            {captions.assistant && (
-              <p className="break-words">
-                {localize('com_ui_voice_caption_assistant')}: {captions.assistant.text}
-              </p>
-            )}
-            {captionFailed && <p role="alert">{localize('com_ui_voice_caption_failed')}</p>}
-          </div>,
-          document.body,
-        )}
       {children}
       {/* The native chat renders the streamed answer as the accessible text transcript. */}
       {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
