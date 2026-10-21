@@ -176,6 +176,7 @@ const duplicateProof = z
     write_allowed: z.literal(false),
     error_code: z.literal('WHATSAPP_SEND_DUPLICATE_UNCERTAIN'),
     manual_review_required: z.literal(true),
+    client_request_id: z.string().uuid().optional(),
   })
   .strict();
 const sendStatus = z.discriminatedUnion('status', [
@@ -235,6 +236,10 @@ function sendLedgerRequestKey(ledgerKey: string, clientRequestId: string): strin
   return `${ledgerKey}:request:${clientRequestId}`;
 }
 
+function sendLedgerReviewedKey(ledgerKey: string, clientRequestId: string): string {
+  return `${ledgerKey}:reviewed:${clientRequestId}`;
+}
+
 function readSendLedger(userId: string, accountId: string, chatId: string): SendLedger {
   try {
     if (typeof window === 'undefined')
@@ -262,8 +267,24 @@ function readSendLedger(userId: string, accountId: string, chatId: string): Send
     const requestIds = new Set(legacyRequestIds);
     const reviewedRequestIds: string[] = [];
     const requestKeyPrefix = `${key}:request:`;
+    const reviewedKeyPrefix = `${key}:reviewed:`;
     for (let index = 0; index < window.localStorage.length; index += 1) {
       const storedKey = window.localStorage.key(index);
+      if (storedKey?.startsWith(reviewedKeyPrefix)) {
+        const requestId = storedKey.slice(reviewedKeyPrefix.length);
+        if (
+          !z.string().uuid().safeParse(requestId).success ||
+          window.localStorage.getItem(storedKey) !== '1'
+        )
+          return {
+            requestIds: [],
+            reviewedRequestIds: [],
+            legacyRequestIds,
+            errorCode: 'WHATSAPP_SEND_LEDGER_INVALID',
+          };
+        reviewedRequestIds.push(requestId);
+        continue;
+      }
       if (!storedKey?.startsWith(requestKeyPrefix)) continue;
       const requestId = storedKey.slice(requestKeyPrefix.length);
       const parsedId = z.string().uuid().safeParse(requestId);
@@ -306,6 +327,18 @@ function writeSendLedgerRequest(
     sendLedgerRequestKey(sendLedgerKey(userId, accountId, chatId), clientRequestId),
     status,
   );
+}
+
+function markSendLedgerReviewed(
+  userId: string,
+  accountId: string,
+  chatId: string,
+  clientRequestId: string,
+): void {
+  if (typeof window === 'undefined') throw new Error('WHATSAPP_SEND_LEDGER_UNAVAILABLE');
+  const key = sendLedgerKey(userId, accountId, chatId);
+  window.localStorage.setItem(sendLedgerRequestKey(key, clientRequestId), 'resolved');
+  window.localStorage.setItem(sendLedgerReviewedKey(key, clientRequestId), '1');
 }
 
 function addSendLedgerRequest(
@@ -558,7 +591,7 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
         attempt.legacyPriorId &&
         attempt.current?.clientRequestId === result.clientRequestId
       ) {
-        writeSendLedgerRequest(userId, accountId, chatId, attempt.legacyPriorId, 'reviewed');
+        markSendLedgerReviewed(userId, accountId, chatId, attempt.legacyPriorId);
         attempt.legacyPriorId = undefined;
       }
       if (result.status === 'sent' || result.status === 'rejected')
@@ -599,9 +632,15 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
           return;
         if (!isAxiosError(error)) return;
         const response = error.response?.data;
-        if (!retryProof.safeParse(response).success && !duplicateProof.safeParse(response).success)
-          return;
+        const duplicate = duplicateProof.safeParse(response);
+        if (!retryProof.safeParse(response).success && !duplicate.success) return;
         try {
+          if (
+            duplicate.success &&
+            duplicate.data.client_request_id &&
+            duplicate.data.client_request_id !== variables.input.clientRequestId
+          )
+            addSendLedgerRequest(userId, accountId, chatId, duplicate.data.client_request_id);
           removeSendLedgerRequest(userId, accountId, chatId, variables.input.clientRequestId);
         } catch {
           return;

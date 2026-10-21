@@ -614,6 +614,7 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
       .expect(409);
     expect(duplicate.body).toMatchObject({
       error_code: 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+      client_request_id: original.clientRequestId,
       write_allowed: false,
       manual_review_required: true,
     });

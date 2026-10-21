@@ -252,8 +252,20 @@ test('a reloaded uncertain request permits one explicit new send after exact GET
   expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
   expect(storedSendLedgerEntries()).toContainEqual({
     key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
-    raw: 'reviewed',
+    raw: 'resolved',
   });
+  expect(storedSendLedgerEntries()).toContainEqual({
+    key: `${legacySendLedgerKey()}:reviewed:${original.clientRequestId}`,
+    raw: '1',
+  });
+  const legacyParser = storedSendLedgerEntries()
+    .filter(({ key }) => key.startsWith(`${legacySendLedgerKey()}:request:`))
+    .every(
+      ({ key, raw }) =>
+        /^[0-9a-f-]{36}$/i.test(key.slice(`${legacySendLedgerKey()}:request:`.length)) &&
+        (raw === 'pending' || raw === 'resolved'),
+    );
+  expect(legacyParser).toBe(true);
 });
 
 test('a new send recovered as sent also reviews its reloaded uncertain predecessor', async () => {
@@ -295,8 +307,50 @@ test('a new send recovered as sent also reviews its reloaded uncertain predecess
   expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
   expect(storedSendLedgerEntries()).toContainEqual({
     key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
-    raw: 'reviewed',
+    raw: 'resolved',
   });
+  expect(storedSendLedgerEntries()).toContainEqual({
+    key: `${legacySendLedgerKey()}:reviewed:${original.clientRequestId}`,
+    raw: '1',
+  });
+});
+
+test('a duplicate from another device exposes the authorized prior request for status checks', async () => {
+  const priorRequestId = webcrypto.randomUUID();
+  const config = { headers: new AxiosHeaders() };
+  jest.spyOn(axios, 'post').mockRejectedValue(
+    new AxiosError('DUPLICATE', 'ERR_BAD_REQUEST', config, undefined, {
+      data: {
+        success: false,
+        write_allowed: false,
+        error_code: 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+        manual_review_required: true,
+        client_request_id: priorRequestId,
+      },
+      status: 409,
+      statusText: 'Conflict',
+      headers: new AxiosHeaders(),
+      config,
+    }),
+  );
+  const hook = mount();
+  act(() => hook.result.current.send('Same content on another device'));
+  await waitFor(() =>
+    expect(hook.result.current.errorCode).toBe('WHATSAPP_SEND_DUPLICATE_UNCERTAIN'),
+  );
+  expect(hook.result.current.unresolvedRequestId).toBe(priorRequestId);
+  expect(storedSendLedgerRequestIds()).toEqual([priorRequestId]);
+  jest.spyOn(axios, 'get').mockResolvedValueOnce({
+    data: {
+      accountId: owner.accountId,
+      chatId: owner.chatId,
+      clientRequestId: priorRequestId,
+      status: 'uncertain',
+    },
+  });
+  act(() => hook.result.current.recover());
+  await waitFor(() => expect(axios.get).toHaveBeenCalledTimes(1));
+  expect(jest.mocked(axios.get).mock.calls[0][0]).toContain(priorRequestId);
 });
 
 test('a duplicate-content rejection keeps the earlier request available for status checks', async () => {

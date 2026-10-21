@@ -29,7 +29,10 @@ export type { WhatsAppSendAuthorize } from './contracts';
 
 /** Only thrown where control flow proves this request has not been accepted for dispatch. */
 export class WhatsAppSendNotDispatchedError extends FoundationError {
-  constructor(code: string) {
+  constructor(
+    code: string,
+    readonly priorClientRequestId?: string,
+  ) {
     super(code);
   }
 }
@@ -600,7 +603,10 @@ export class WhatsAppManualSend {
           [...values, input.chatId, hash, input.clientRequestId],
         );
         if (unresolvedDuplicate.rowCount)
-          throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+          throw new WhatsAppSendNotDispatchedError(
+            'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
+            unresolvedDuplicate.rows[0].client_request_id,
+          );
       }
       const claim = await client.query(
         `INSERT INTO leaf_whatsapp.manual_sends
