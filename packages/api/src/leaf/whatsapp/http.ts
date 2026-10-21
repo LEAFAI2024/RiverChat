@@ -129,6 +129,7 @@ function statusFor(code: string): number {
     case 'WHATSAPP_REVISION_CONFLICT':
     case 'WHATSAPP_SYNC_RUNNING':
     case 'WHATSAPP_BINDING_CONFLICT':
+    case 'WHATSAPP_SOURCE_UNCLAIMED':
       return 409;
     case 'WHATSAPP_ACCOUNT_QUARANTINED':
     case 'WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY':
