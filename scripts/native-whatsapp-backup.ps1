@@ -770,7 +770,7 @@ function Invoke-NativeBackup {param([string]$PlanPath,[string]$PlanSha256,[switc
         $handles.Add([IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read))
       }}
     }
-    $destination=Join-Path $archive 'data';[void](New-Item -ItemType Directory -Path $destination)
+    $destination=Join-Path $archive 'data'
     $request.mode='copy';$request.destination=$destination
     $copied=Invoke-NativeWorker $plan $request
     $afterHardlinks=Get-NativeHardlinkInventory $release.data

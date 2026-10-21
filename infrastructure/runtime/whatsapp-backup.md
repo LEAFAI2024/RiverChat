@@ -238,6 +238,15 @@ Explicit backup creates a fresh private run; never replaces an existing run:
 & .\scripts\backup-whatsapp-runtime.ps1 -PlanPath <absolute-reviewed-private-plan> -PlanSha256 <exact-plan-sha256> -ExecuteBackup
 ```
 
+The native worker stages `whatsapp` and `whatsapp-uploads` together beside the
+new run's `data` directory, verifies both copies, then publishes `data` with
+one directory rename. An interrupted copy before that rename leaves no
+published `data`; after it, both trees exist. An incomplete run has no valid
+manifest and must not be restored. The writer-fenced next backup may remove
+only a verified orphan staging directory under its exclusive backup lock;
+prior completed runs are never replaced. The isolated restore still copies
+into its disposable `/app/data` mount and rolls back a failed partial publish.
+
 Using its returned native run and manifest hash, check the archive without
 containers or SQLite opens:
 

@@ -19,12 +19,7 @@ function encodedPwsh(code) {
 function ps(code) {
   return execFileSync(
     'pwsh.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-EncodedCommand',
-      encodedPwsh(code),
-    ],
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encodedPwsh(code)],
     { stdio: 'pipe', encoding: 'utf8', windowsHide: true, timeout: 20000 },
   );
 }
@@ -61,9 +56,10 @@ function fixture(t) {
   const id = '00000000-0000-4000-8000-000000000001',
     upload = '00000000-0000-4000-8000-000000000002';
   const sourceDir = path.join(root, 'source'),
-    archive = path.join(root, 'archive'),
+    archiveParent = path.join(root, 'archive'),
+    archive = path.join(archiveParent, 'data'),
     restored = path.join(root, 'restored');
-  for (const dir of [sourceDir, archive, restored]) fs.mkdirSync(dir);
+  for (const dir of [sourceDir, archiveParent, restored]) fs.mkdirSync(dir);
   const store = path.join(sourceDir, 'whatsapp', id);
   fs.mkdirSync(store, { recursive: true });
   const uploads = path.join(sourceDir, 'whatsapp-uploads', upload);
@@ -134,6 +130,7 @@ function fixture(t) {
   return {
     root,
     sourceDir,
+    archiveParent,
     archive,
     restored,
     id,
@@ -164,6 +161,57 @@ function assertNoTransactionTemps(destination) {
     fs.readdirSync(destination).filter((name) => name.startsWith('.native-whatsapp-transaction-')),
     [],
   );
+}
+function transactionParent(input) {
+  return input.mode === 'copy' ? path.dirname(input.destination) : input.destination;
+}
+async function terminateAtPublish(input, marker, stage) {
+  const script = `
+    const fs = require('node:fs');
+    const worker = require(${JSON.stringify(path.join(__dirname, 'native-whatsapp-backup.cjs'))});
+    const rename = fs.renameSync;
+    fs.renameSync = (source, destination) => {
+      if (destination === process.env.BACKUP_PUBLISH_TARGET && process.env.BACKUP_CRASH_STAGE === 'before') {
+        fs.writeFileSync(process.env.BACKUP_TEST_MARKER, 'ready');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      }
+      const result = rename(source, destination);
+      if (destination === process.env.BACKUP_PUBLISH_TARGET && process.env.BACKUP_CRASH_STAGE === 'after') {
+        fs.writeFileSync(process.env.BACKUP_TEST_MARKER, 'ready');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      }
+      return result;
+    };
+    worker.run(JSON.parse(fs.readFileSync(0, 'utf8')));
+  `;
+  const child = spawn(process.execPath, ['-e', script], {
+    env: {
+      ...process.env,
+      BACKUP_PUBLISH_TARGET: input.destination,
+      BACKUP_CRASH_STAGE: stage,
+      BACKUP_TEST_MARKER: marker,
+    },
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  child.stdin.end(JSON.stringify(input));
+  try {
+    const deadline = Date.now() + 10000;
+    while (!fs.existsSync(marker)) {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        await closed;
+        throw Error(`worker exited before publish marker: ${stderr}`);
+      }
+      if (Date.now() >= deadline) throw Error(`worker did not reach publish marker: ${stderr}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
 }
 test('all three PowerShell files parse without execution', () => {
   for (const filename of [
@@ -239,7 +287,7 @@ test('active leases, mismatched intent/scope/path, missing fields and foreign DB
         }),
       /NATIVE_BACKUP_/,
     );
-    assert.deepEqual(fs.readdirSync(f.archive), []);
+    assert.equal(fs.existsSync(f.archive), false);
   }
 });
 test('corrupt SQLite, wrong media hash and missing live upload fail restoration', (t) => {
@@ -311,7 +359,7 @@ test('copy and restore enforce the combined storage limit before writing either 
       }),
     /COMBINED_LIMIT/,
   );
-  assert.deepEqual(fs.readdirSync(f.archive), []);
+  assert.equal(fs.existsSync(f.archive), false);
   assert.ok(storeBytes < totalBytes && uploadBytes < totalBytes);
   assert.throws(
     () =>
@@ -324,7 +372,7 @@ test('copy and restore enforce the combined storage limit before writing either 
       }),
     /COMBINED_LIMIT/,
   );
-  assert.deepEqual(fs.readdirSync(f.archive), []);
+  assert.equal(fs.existsSync(f.archive), false);
 
   const copied = worker.run({ ...f, mode: 'copy', source: f.sourceDir, destination: f.archive });
   assert.throws(
@@ -360,7 +408,7 @@ test('copy and restore reject either pre-existing target without changing the de
       input = transferInput(f, mode),
       sourceBefore = worker.tree(input.source, f),
       preserved = path.join(input.destination, 'whatsapp-uploads', 'external.txt');
-    fs.mkdirSync(path.dirname(preserved));
+    fs.mkdirSync(path.dirname(preserved), { recursive: true });
     fs.writeFileSync(preserved, 'pre-existing destination data');
     const destinationBefore = worker.tree(input.destination, f);
 
@@ -368,7 +416,7 @@ test('copy and restore reject either pre-existing target without changing the de
     assert.equal(fs.existsSync(path.join(input.destination, 'whatsapp')), false);
     assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
     assert.deepEqual(worker.tree(input.source, f), sourceBefore);
-    assertNoTransactionTemps(input.destination);
+    assertNoTransactionTemps(transactionParent(input));
   }
 });
 test('copy and restore clean their transaction after the second-tree copy fails', (t) => {
@@ -376,9 +424,10 @@ test('copy and restore clean their transaction after the second-tree copy fails'
     const f = fixture(t),
       input = transferInput(f, mode),
       sourceBefore = worker.tree(input.source, f),
-      keep = path.join(input.destination, 'keep.txt');
+      parent = transactionParent(input),
+      keep = path.join(parent, 'keep.txt');
     fs.writeFileSync(keep, 'unrelated destination data');
-    const destinationBefore = worker.tree(input.destination, f),
+    const destinationBefore = worker.tree(parent, f),
       originalCopy = fs.cpSync;
     let calls = 0;
     fs.cpSync = function (...args) {
@@ -394,9 +443,9 @@ test('copy and restore clean their transaction after the second-tree copy fails'
     }
 
     assert.equal(calls, 2);
-    assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
+    assert.deepEqual(worker.tree(parent, f), destinationBefore);
     assert.deepEqual(worker.tree(input.source, f), sourceBefore);
-    assertNoTransactionTemps(input.destination);
+    assertNoTransactionTemps(transactionParent(input));
   }
 });
 test('copy and restore clean staged data after second-tree verification fails', (t) => {
@@ -404,9 +453,10 @@ test('copy and restore clean staged data after second-tree verification fails', 
     const f = fixture(t),
       input = transferInput(f, mode),
       sourceBefore = worker.tree(input.source, f),
-      keep = path.join(input.destination, 'keep.txt');
+      parent = transactionParent(input),
+      keep = path.join(parent, 'keep.txt');
     fs.writeFileSync(keep, 'unrelated destination data');
-    const destinationBefore = worker.tree(input.destination, f),
+    const destinationBefore = worker.tree(parent, f),
       originalCopy = fs.cpSync;
     let calls = 0;
     fs.cpSync = function (...args) {
@@ -423,36 +473,123 @@ test('copy and restore clean staged data after second-tree verification fails', 
     }
 
     assert.equal(calls, 2);
-    assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
+    assert.deepEqual(worker.tree(parent, f), destinationBefore);
     assert.deepEqual(worker.tree(input.source, f), sourceBefore);
-    assertNoTransactionTemps(input.destination);
+    assertNoTransactionTemps(transactionParent(input));
   }
 });
-test('copy and restore roll back the first published tree if the second publish fails', (t) => {
+test('copy stays unpublished on rename failure and restore rolls back a partial publish', (t) => {
   for (const mode of ['copy', 'restore']) {
     const f = fixture(t),
       input = transferInput(f, mode),
       sourceBefore = worker.tree(input.source, f),
-      keep = path.join(input.destination, 'keep.txt');
+      parent = transactionParent(input),
+      keep = path.join(parent, 'keep.txt'),
+      failAt = mode === 'copy' ? 1 : 2;
     fs.writeFileSync(keep, 'unrelated destination data');
-    const destinationBefore = worker.tree(input.destination, f),
+    const destinationBefore = worker.tree(parent, f),
       originalRename = fs.renameSync;
     let calls = 0;
     fs.renameSync = function (...args) {
       calls++;
-      if (calls === 2) throw Error('INJECTED_SECOND_TREE_PUBLISH_FAILURE');
+      if (calls === failAt) throw Error('INJECTED_PUBLISH_FAILURE');
       return originalRename.apply(this, args);
     };
     try {
-      assert.throws(() => worker.run(input), /INJECTED_SECOND_TREE_PUBLISH_FAILURE/);
+      assert.throws(() => worker.run(input), /INJECTED_PUBLISH_FAILURE/);
     } finally {
       fs.renameSync = originalRename;
     }
 
-    assert.equal(calls, 2);
-    assert.deepEqual(worker.tree(input.destination, f), destinationBefore);
+    assert.equal(calls, failAt);
+    assert.deepEqual(worker.tree(parent, f), destinationBefore);
     assert.deepEqual(worker.tree(input.source, f), sourceBefore);
-    assertNoTransactionTemps(input.destination);
+    assertNoTransactionTemps(transactionParent(input));
+  }
+});
+test('staging cleanup failure is explicit and leaves a prior backup untouched', (t) => {
+  const f = fixture(t),
+    input = transferInput(f, 'copy'),
+    prior = path.join(f.archiveParent, 'prior-usable-run'),
+    originalCopy = fs.cpSync,
+    originalRemove = fs.rmSync;
+  fs.mkdirSync(prior);
+  fs.writeFileSync(path.join(prior, 'manifest.json'), 'previous verified backup');
+  let copies = 0;
+  fs.cpSync = function (...args) {
+    copies++;
+    if (copies === 2) throw Error('INJECTED_COPY_FAILURE');
+    return originalCopy.apply(this, args);
+  };
+  fs.rmSync = function (target, ...args) {
+    if (path.basename(target).startsWith('.native-whatsapp-transaction-'))
+      throw Error('INJECTED_STAGING_CLEANUP_FAILURE');
+    return originalRemove.call(this, target, ...args);
+  };
+  try {
+    assert.throws(() => worker.run(input), /TRANSACTION_CLEANUP_FAILED/);
+  } finally {
+    fs.cpSync = originalCopy;
+    fs.rmSync = originalRemove;
+  }
+  assert.equal(fs.existsSync(f.archive), false);
+  assert.equal(
+    fs.readFileSync(path.join(prior, 'manifest.json'), 'utf8'),
+    'previous verified backup',
+  );
+});
+test('restore rollback failure is explicit and preserves the source archive', (t) => {
+  const f = fixture(t),
+    input = transferInput(f, 'restore'),
+    archiveBefore = worker.tree(f.archive, f),
+    originalRename = fs.renameSync,
+    originalRemove = fs.rmSync;
+  let renames = 0;
+  fs.renameSync = function (...args) {
+    renames++;
+    if (renames === 2) throw Error('INJECTED_RESTORE_PUBLISH_FAILURE');
+    return originalRename.apply(this, args);
+  };
+  fs.rmSync = function (target, ...args) {
+    if (target === path.join(f.restored, 'whatsapp')) throw Error('INJECTED_ROLLBACK_FAILURE');
+    return originalRemove.call(this, target, ...args);
+  };
+  try {
+    assert.throws(() => worker.run(input), /ROLLBACK_FAILED/);
+  } finally {
+    fs.renameSync = originalRename;
+    fs.rmSync = originalRemove;
+  }
+  assert.deepEqual(worker.tree(f.archive, f), archiveBefore);
+  assert.equal(fs.existsSync(path.join(f.restored, 'whatsapp')), true);
+});
+test('process termination around copy publish leaves no archive data or both trees', async (t) => {
+  for (const stage of ['before', 'after']) {
+    const f = fixture(t),
+      input = transferInput(f, 'copy'),
+      marker = path.join(f.root, `publish-${stage}.marker`),
+      prior = path.join(f.archiveParent, 'prior-usable-run');
+    fs.mkdirSync(prior);
+    fs.writeFileSync(path.join(prior, 'manifest.json'), 'previous verified backup');
+    await terminateAtPublish(input, marker, stage);
+    assert.equal(
+      fs.readFileSync(path.join(prior, 'manifest.json'), 'utf8'),
+      'previous verified backup',
+    );
+    if (stage === 'before') {
+      assert.equal(fs.existsSync(f.archive), false);
+      const staging = fs
+        .readdirSync(f.archiveParent)
+        .filter((name) => name.startsWith('.native-whatsapp-transaction-'));
+      assert.equal(staging.length, 1);
+      assert.deepEqual(fs.readdirSync(path.join(f.archiveParent, staging[0])).sort(), [
+        'whatsapp',
+        'whatsapp-uploads',
+      ]);
+    } else {
+      assert.deepEqual(fs.readdirSync(f.archive).sort(), ['whatsapp', 'whatsapp-uploads']);
+      assertNoTransactionTemps(f.archiveParent);
+    }
   }
 });
 test('orphan cleanup refuses to delete a transaction beside published archive data', (t) => {
@@ -478,10 +615,7 @@ test('orphan cleanup refuses to delete a transaction beside published archive da
     /NATIVE_BACKUP_TRANSACTION_NOT_ORPHAN/,
   );
   assert.equal(fs.readFileSync(path.join(published, 'marker'), 'utf8'), 'published backup data');
-  assert.equal(
-    fs.readFileSync(path.join(archive, 'manifest.json'), 'utf8'),
-    'published manifest',
-  );
+  assert.equal(fs.readFileSync(path.join(archive, 'manifest.json'), 'utf8'), 'published manifest');
   assert.equal(
     fs.readFileSync(path.join(transaction, 'whatsapp', 'partial'), 'utf8'),
     'unpublished staged bytes',
@@ -518,10 +652,7 @@ test('active backup lease protects an empty transaction until its owner exits', 
     }
     assert.equal(fs.readFileSync(ready, 'utf8'), 'held');
     assert.equal(fs.readdirSync(p.transaction).length, 0);
-    assert.throws(
-      () => ps(`Enter-NativeBackupLock '${rootArg}'`),
-      /NATIVE_BACKUP_LOCK_BUSY/,
-    );
+    assert.throws(() => ps(`Enter-NativeBackupLock '${rootArg}'`), /NATIVE_BACKUP_LOCK_BUSY/);
     assert.throws(
       () => ps(`Remove-NativeBackupTransactionOrphans '${rootArg}' 100 1048576 $null`),
       /NATIVE_BACKUP_LOCK_REQUIRED/,
@@ -620,10 +751,7 @@ test('orphan cleanup rejects reparse points and entry or byte limit overflow', (
   fs.mkdirSync(external);
   fs.writeFileSync(path.join(external, 'marker'), 'outside data');
   fs.symlinkSync(external, junction, 'junction');
-  assert.throws(
-    () => removePrivateOrphan(j.backupRoot),
-    /NATIVE_BACKUP_TRANSACTION_REPARSE/,
-  );
+  assert.throws(() => removePrivateOrphan(j.backupRoot), /NATIVE_BACKUP_TRANSACTION_REPARSE/);
   assert.equal(fs.readFileSync(path.join(external, 'marker'), 'utf8'), 'outside data');
   assert.equal(fs.lstatSync(junction).isSymbolicLink(), true);
 

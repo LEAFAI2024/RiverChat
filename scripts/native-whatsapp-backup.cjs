@@ -218,6 +218,29 @@ function assertTargetsAbsent(targets) {
     if (pathExists(target)) fail('DESTINATION_EXISTS');
   }
 }
+function copyTreesAtomically(destination, rootNames, prepare) {
+  const parent = path.dirname(destination);
+  safeRoot(parent);
+  assertTargetsAbsent([destination]);
+  const staging = fs.mkdtempSync(path.join(parent, '.native-whatsapp-transaction-'));
+  const roots = rootNames.map((name) => path.join(staging, name));
+  try {
+    const expected = prepare(staging, roots);
+    if (!Array.isArray(expected) || expected.length !== rootNames.length)
+      fail('TRANSACTION_INVALID');
+    equal(fs.readdirSync(staging).sort(), [...rootNames].sort(), 'TRANSACTION_INVALID');
+    assertTargetsAbsent([destination]);
+    fs.renameSync(staging, destination);
+    return expected;
+  } catch (error) {
+    try {
+      if (pathExists(staging)) fs.rmSync(staging, { recursive: true, force: false });
+    } catch {
+      fail('TRANSACTION_CLEANUP_FAILED');
+    }
+    throw error;
+  }
+}
 function sameDirectoryIdentity(filename, expected) {
   try {
     const current = fs.lstatSync(filename);
@@ -423,24 +446,24 @@ function run(input) {
   }
   if (input.mode === 'copy') {
     safeRoot(input.source);
-    safeRoot(input.destination);
+    if (
+      !path.isAbsolute(input.destination) ||
+      path.resolve(input.destination) !== input.destination
+    )
+      fail('ROOT_INVALID');
+    safeRoot(path.dirname(input.destination));
     const storeSource = path.join(input.source, 'whatsapp'),
       uploadSource = path.join(input.source, 'whatsapp-uploads');
     const stores = tree(storeSource, input, true),
       uploads = tree(uploadSource, input, true);
     assertCombinedLimits(stores, uploads, input);
-    copyTreesTransaction(
-      input.destination,
-      ['whatsapp', 'whatsapp-uploads'],
-      input,
-      (_, stagedRoots) => {
-        copyTree(storeSource, stagedRoots[0], input, true, stores);
-        copyTree(uploadSource, stagedRoots[1], input, true, uploads);
-        equal(tree(storeSource, input, true), stores, 'SOURCE_CHANGED');
-        equal(tree(uploadSource, input, true), uploads, 'SOURCE_CHANGED');
-        return [stores, uploads];
-      },
-    );
+    copyTreesAtomically(input.destination, ['whatsapp', 'whatsapp-uploads'], (_, stagedRoots) => {
+      copyTree(storeSource, stagedRoots[0], input, true, stores);
+      copyTree(uploadSource, stagedRoots[1], input, true, uploads);
+      equal(tree(storeSource, input, true), stores, 'SOURCE_CHANGED');
+      equal(tree(uploadSource, input, true), uploads, 'SOURCE_CHANGED');
+      return [stores, uploads];
+    });
     return { success: true, stores, uploads };
   }
   safeRoot(input.source);
