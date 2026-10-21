@@ -4,6 +4,7 @@ import { WorkHandoffConflictError } from '@librechat/data-schemas';
 import type {
   WorkHandoffDraftMethods,
   WorkHandoffMethods,
+  WorkHandoffDraftRecord,
   WorkHandoffRecord,
 } from '@librechat/data-schemas';
 import type { WorkOrderDetailResponse } from 'librechat-data-provider';
@@ -171,7 +172,11 @@ export class WorkHandoffService {
     return (await this.readAuthorized(recipient, id)).record;
   }
 
-  async claim(recipient: AuthContext, id: string, revision: number) {
+  async claim(
+    recipient: AuthContext,
+    id: string,
+    revision: number,
+  ): Promise<Awaited<ReturnType<WorkHandoffMethods['claimWorkHandoff']>>> {
     if (!Number.isSafeInteger(revision) || revision < 0)
       throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
     const { record, detail } = await this.readAuthorized(recipient, id);
@@ -185,7 +190,7 @@ export class WorkHandoffService {
     });
   }
 
-  async saveDraft(recipient: AuthContext, body: unknown) {
+  async saveDraft(recipient: AuthContext, body: unknown): Promise<WorkHandoffDraftRecord> {
     const parsed = draftInput.safeParse(body);
     if (!parsed.success) throw new FoundationError('INVALID_WORK_HANDOFF_DRAFT');
     const input = parsed.data;
@@ -205,7 +210,7 @@ export class WorkHandoffService {
     revision: number,
     claimToken: string,
     resultRef: unknown,
-  ) {
+  ): Promise<Awaited<ReturnType<WorkHandoffMethods['updateWorkHandoff']>>> {
     if (
       !Number.isSafeInteger(revision) ||
       revision < 0 ||
@@ -243,7 +248,11 @@ export class WorkHandoffService {
     });
   }
 
-  async cancel(sender: AuthContext, id: string, revision: number) {
+  async cancel(
+    sender: AuthContext,
+    id: string,
+    revision: number,
+  ): Promise<Awaited<ReturnType<WorkHandoffMethods['cancelWorkHandoff']>>> {
     if (!z.string().uuid().safeParse(id).success || !Number.isSafeInteger(revision) || revision < 0)
       throw new FoundationError('INVALID_WORK_HANDOFF_CANCELLATION');
     return this.deps.store.cancelWorkHandoff({

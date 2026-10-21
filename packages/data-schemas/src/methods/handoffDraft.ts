@@ -50,6 +50,13 @@ export class WorkHandoffDraftConflictError extends Error {
   }
 }
 
+export class WorkHandoffClaimNotCurrentError extends Error {
+  constructor() {
+    super('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+    this.name = 'WorkHandoffClaimNotCurrentError';
+  }
+}
+
 function requireRecipient(recipient: WorkHandoffActor): void {
   if (!actorSchema.safeParse(recipient).success) throw new Error('INVALID_WORK_HANDOFF_ACTOR');
   const ambient = currentTenantScope();
@@ -107,7 +114,7 @@ export function createWorkHandoffDraftMethods(
         id: checked.handoffId,
       };
       const handoff = await handoffs().findOne(handoffScope).exec();
-      if (!handoff || !handoff.workOrderId) throw new Error('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+      if (!handoff || !handoff.workOrderId) throw new WorkHandoffClaimNotCurrentError();
       const confirm = async (): Promise<WorkHandoffDraftRecord> => {
         const confirmed = await drafts()
           .findOneAndUpdate(
@@ -140,7 +147,7 @@ export function createWorkHandoffDraftMethods(
         const current = await handoffs().findOne(handoffScope).exec();
         if (current?.lastDraftId === checked.id) return confirm();
         await drafts().deleteOne({ ...scope, recipientUser: recipient.userId, committed: false });
-        throw new Error('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+        throw new WorkHandoffClaimNotCurrentError();
       };
       const recover = async (
         row: IWorkHandoffDraftDocument,
@@ -161,7 +168,7 @@ export function createWorkHandoffDraftMethods(
           !handoff.claimExpiresAt ||
           handoff.claimExpiresAt <= new Date()
         )
-          throw new Error('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+          throw new WorkHandoffClaimNotCurrentError();
         return mark();
       };
       const existing = await drafts().findOne(scope).exec();
@@ -173,7 +180,7 @@ export function createWorkHandoffDraftMethods(
         !handoff.claimExpiresAt ||
         handoff.claimExpiresAt <= new Date()
       )
-        throw new Error('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+        throw new WorkHandoffClaimNotCurrentError();
       try {
         await drafts().create({
           ...scope,
@@ -190,7 +197,7 @@ export function createWorkHandoffDraftMethods(
         const concurrent = await drafts().findOne(scope).exec();
         if (!concurrent) throw error;
         const currentHandoff = await handoffs().findOne(handoffScope).exec();
-        if (!currentHandoff) throw new Error('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+        if (!currentHandoff) throw new WorkHandoffClaimNotCurrentError();
         if (!matches(concurrent, recipient, checked, currentHandoff))
           throw new WorkHandoffDraftConflictError();
         if (concurrent.committed) return toRecord(concurrent);

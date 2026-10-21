@@ -176,7 +176,7 @@ export type {
 } from './handoff';
 export { WorkHandoffConflictError } from './handoff';
 export type { WorkHandoffDraftMethods } from './handoffDraft';
-export { WorkHandoffDraftConflictError } from './handoffDraft';
+export { WorkHandoffClaimNotCurrentError, WorkHandoffDraftConflictError } from './handoffDraft';
 import {
   createAgentQueuedTurnMethods,
   AgentQueuedTurnCapacityError,
