@@ -732,8 +732,11 @@ describe('runtime failure reporting cannot interrupt authentication responses', 
       const fixture = await createWorkRuntimeFixture(() => false, { ...options, reportFailure });
 
       try {
-        expect(intervalCallbacks.length).toBeGreaterThanOrEqual(2);
-        intervalCallbacks[1]!();
+        const dailyTimerCallback = intervalCallbacks.find((callback) =>
+          callback.toString().includes('bridge.daily()'),
+        );
+        expect(dailyTimerCallback).toBeDefined();
+        dailyTimerCallback?.();
         await new Promise<void>((resolve) => setImmediate(resolve));
 
         expect(reportFailure).toHaveBeenCalledWith(failureCode);
