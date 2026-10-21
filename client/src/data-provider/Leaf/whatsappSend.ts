@@ -212,13 +212,18 @@ type UncertainAttempt = {
   input: SendAttempt;
   result: WhatsAppSendStatus & { status: 'uncertain' };
 };
-type SendLedger = { requestIds: string[]; legacyRequestIds: string[]; errorCode?: string };
+type SendLedger = {
+  requestIds: string[];
+  reviewedRequestIds: string[];
+  legacyRequestIds: string[];
+  errorCode?: string;
+};
 type SendRecoveryInput = Pick<WhatsAppSendRequest, 'chatId' | 'clientRequestId'>;
 
 const sendLedgerSchema = z
   .object({ version: z.literal(1), requestIds: z.array(z.string().uuid()) })
   .strict();
-const sendLedgerRequestStatusSchema = z.enum(['pending', 'resolved']);
+const sendLedgerRequestStatusSchema = z.enum(['pending', 'resolved', 'reviewed']);
 
 function sendLedgerKey(userId: string, accountId: string, chatId: string): string {
   return `leaf:whatsapp:send-ledger:v1:${[userId, accountId, chatId]
@@ -235,6 +240,7 @@ function readSendLedger(userId: string, accountId: string, chatId: string): Send
     if (typeof window === 'undefined')
       return {
         requestIds: [],
+        reviewedRequestIds: [],
         legacyRequestIds: [],
         errorCode: 'WHATSAPP_SEND_LEDGER_UNAVAILABLE',
       };
@@ -246,6 +252,7 @@ function readSendLedger(userId: string, accountId: string, chatId: string): Send
       if (!parsed.success || new Set(parsed.data.requestIds).size !== parsed.data.requestIds.length)
         return {
           requestIds: [],
+          reviewedRequestIds: [],
           legacyRequestIds: [],
           errorCode: 'WHATSAPP_SEND_LEDGER_INVALID',
         };
@@ -253,6 +260,7 @@ function readSendLedger(userId: string, accountId: string, chatId: string): Send
     }
 
     const requestIds = new Set(legacyRequestIds);
+    const reviewedRequestIds: string[] = [];
     const requestKeyPrefix = `${key}:request:`;
     for (let index = 0; index < window.localStorage.length; index += 1) {
       const storedKey = window.localStorage.key(index);
@@ -265,16 +273,21 @@ function readSendLedger(userId: string, accountId: string, chatId: string): Send
       if (!parsedId.success || !parsedStatus.success)
         return {
           requestIds: [],
+          reviewedRequestIds: [],
           legacyRequestIds,
           errorCode: 'WHATSAPP_SEND_LEDGER_INVALID',
         };
       if (parsedStatus.data === 'pending') requestIds.add(requestId);
-      else requestIds.delete(requestId);
+      else {
+        requestIds.delete(requestId);
+        if (parsedStatus.data === 'reviewed') reviewedRequestIds.push(requestId);
+      }
     }
-    return { requestIds: [...requestIds], legacyRequestIds };
+    return { requestIds: [...requestIds], reviewedRequestIds, legacyRequestIds };
   } catch {
     return {
       requestIds: [],
+      reviewedRequestIds: [],
       legacyRequestIds: [],
       errorCode: 'WHATSAPP_SEND_LEDGER_UNAVAILABLE',
     };
@@ -436,6 +449,7 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
     current?: SendAttempt;
     inFlight?: string;
     lastRecoveredId?: string;
+    legacyPriorId?: string;
     retired: boolean;
     proof?: WhatsAppSendStatus;
   }>(
@@ -539,6 +553,14 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
         ]);
         check();
       }
+      if (
+        result.status === 'sent' &&
+        attempt.legacyPriorId &&
+        attempt.current?.clientRequestId === result.clientRequestId
+      ) {
+        writeSendLedgerRequest(userId, accountId, chatId, attempt.legacyPriorId, 'reviewed');
+        attempt.legacyPriorId = undefined;
+      }
       if (result.status === 'sent' || result.status === 'rejected')
         removeSendLedgerRequest(userId, accountId, chatId, result.clientRequestId);
       if (
@@ -559,7 +581,11 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
           !attempt.retired &&
           isLeafSessionCurrent(value.session) &&
           attempt.inFlight === variables.input.clientRequestId &&
-          attempt.current?.clientRequestId === value.result.clientRequestId
+          (attempt.current?.clientRequestId === value.result.clientRequestId ||
+            (!attempt.current &&
+              readSendLedger(userId, accountId, chatId).requestIds.includes(
+                value.result.clientRequestId,
+              )))
         )
           attempt.proof = value.result;
       },
@@ -656,11 +682,16 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
     const history = queryClient.getQueryData<UncertainAttempt[]>(historyKey) ?? [];
     const currentIdentity = attempt.current && requestIdentity(attempt.current);
     const cachedIdentity = cached && requestIdentity(cached);
+    const recoveredLegacy =
+      !attempt.current &&
+      !cached &&
+      ledger.requestIds.length === 1 &&
+      ledger.requestIds[0] === data?.clientRequestId;
     return (
       scope.active &&
       isLeafSessionCurrent(session) &&
       !ledger.errorCode &&
-      !hasUnrestoredLedgerEntry &&
+      (!hasUnrestoredLedgerEntry || recoveredLegacy) &&
       !attempt.retired &&
       currentAttempt.current === attempt &&
       !options.forward &&
@@ -670,21 +701,22 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
       mutation.variables?.kind === 'recover' &&
       data?.status === 'uncertain' &&
       attempt.proof === data &&
-      data.clientRequestId === attempt.current?.clientRequestId &&
-      data.clientRequestId === cached?.clientRequestId &&
-      !!cached &&
-      !!currentIdentity &&
-      !!cachedIdentity &&
+      (recoveredLegacy ||
+        (data.clientRequestId === attempt.current?.clientRequestId &&
+          data.clientRequestId === cached?.clientRequestId &&
+          !!cached &&
+          !!currentIdentity &&
+          !!cachedIdentity &&
+          cachedIdentity === currentIdentity &&
+          requestIdentity(cached, false) === requestIdentity(attempt.current, false))) &&
       history.every(({ input }) => !!requestIdentity(input)) &&
-      cachedIdentity === currentIdentity &&
-      requestIdentity(cached, false) === requestIdentity(attempt.current, false) &&
       available() &&
       (!options.attachment ||
         (!!proof &&
           (!attempt.current?.attachment || !!attempt.current.attachmentProof) &&
           !history.some(({ input }) => input.attachment && !input.attachmentProof))) &&
       !!content &&
-      content !== requestIdentity(attempt.current) &&
+      (!attempt.current || content !== requestIdentity(attempt.current)) &&
       !history.some(({ input }) => requestIdentity(input) === content)
     );
   };
@@ -702,6 +734,7 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
       ? (recoveryRequestId ?? attempt.current?.clientRequestId)
       : undefined,
     uncertainHistory: scope.active ? uncertainHistory : [],
+    reviewedRequestIds: scope.active ? ledger.reviewedRequestIds : [],
     canSendNew,
     archiveError: data?.status === 'sent' ? mutation.data?.archiveError : undefined,
     acknowledgedText: acknowledgedInput?.text,
@@ -773,7 +806,9 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
     },
     sendNew: (text: string, options: WhatsAppSendOptions = {}) => {
       check();
-      if (!canSendNew(text, options) || !attempt.current || data?.status !== 'uncertain') return;
+      if (!canSendNew(text, options) || data?.status !== 'uncertain') return;
+      const previousAttempt = attempt.current;
+      const legacyRequestId = previousAttempt ? undefined : data.clientRequestId;
       const proof = attachmentProof(options);
       const next = {
         ...contentSchema.parse({ text, ...options }),
@@ -787,14 +822,17 @@ export function useWhatsAppSend(userId: string, accountId: string, chatId: strin
         return;
       }
       attempt.proof = undefined;
-      const previous: UncertainAttempt = {
-        input: attempt.current,
-        result: { ...data, status: 'uncertain' },
-      };
-      queryClient.setQueryData<UncertainAttempt[]>(historyKey, (history = []) => [
-        ...history,
-        previous,
-      ]);
+      attempt.legacyPriorId = legacyRequestId;
+      if (previousAttempt) {
+        const previous: UncertainAttempt = {
+          input: previousAttempt,
+          result: { ...data, status: 'uncertain' },
+        };
+        queryClient.setQueryData<UncertainAttempt[]>(historyKey, (history = []) => [
+          ...history,
+          previous,
+        ]);
+      }
       attempt.current = next;
       queryClient.setQueryData(attemptKey, next);
       attempt.inFlight = next.clientRequestId;

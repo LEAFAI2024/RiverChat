@@ -260,17 +260,21 @@ export function Composer({
       action = send.recover;
       actionLabel = localize('com_ui_whatsapp_send_check');
     }
-  } else if (send.unresolved) {
-    feedback = localize('com_ui_whatsapp_send_uncertain_compact');
-    alert = true;
-    action = send.recover;
-    actionLabel = localize('com_ui_whatsapp_send_check');
   } else if (send.data?.status === 'sent') {
     feedback = localize('com_ui_whatsapp_send_ack');
     if (send.archiveError) feedback = localize('com_ui_whatsapp_send_capture_failed');
     if (send.data.providerHistory === 'failed')
       feedback = localize('com_ui_whatsapp_send_history_failed');
     alert = send.data.providerHistory === 'failed' || !!send.archiveError;
+    if (send.unresolvedRequestId) {
+      action = send.recover;
+      actionLabel = localize('com_ui_whatsapp_send_check');
+    }
+  } else if (send.unresolved) {
+    feedback = localize('com_ui_whatsapp_send_uncertain_compact');
+    alert = true;
+    action = send.recover;
+    actionLabel = localize('com_ui_whatsapp_send_check');
   } else if (send.data?.status === 'rejected') {
     feedback = localize('com_ui_whatsapp_send_rejected');
     alert = true;
@@ -464,7 +468,7 @@ export function Composer({
           {localize('com_ui_whatsapp_upload_confirm')}
         </Button>
       )}
-      {(canSendNew || send.uncertainHistory.length > 0) && (
+      {(canSendNew || send.uncertainHistory.length > 0 || send.reviewedRequestIds.length > 0) && (
         <p role="alert" className="text-text-secondary text-xs leading-4">
           {localize('com_ui_whatsapp_send_previous_uncertain')}
         </p>

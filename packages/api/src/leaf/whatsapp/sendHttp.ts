@@ -57,6 +57,7 @@ function statusFor(code: string): number {
   if (
     [
       'WHATSAPP_SEND_UNCERTAIN',
+      'WHATSAPP_SEND_DUPLICATE_UNCERTAIN',
       'WHATSAPP_SEND_IN_PROGRESS',
       'WHATSAPP_SEND_REJECTED',
       'WHATSAPP_SEND_IDEMPOTENCY_CONFLICT',

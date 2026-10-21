@@ -579,10 +579,15 @@ integration('manual-send durable fencing in real isolated PostgreSQL', () => {
     expect(senderCalls).toBe(0);
     expect(await ledgerCount()).toBe(0);
   });
-  test('ordinary manual sends retain independent request-ID behavior', async () => {
+  test('different-content manual sends retain independent request-ID behavior', async () => {
     const [first, second] = await Promise.all([
       service.send(account, input(), authorize, ready),
-      new WhatsAppManualSend(pool, provider).send(account, input(), authorize, ready),
+      new WhatsAppManualSend(pool, provider).send(
+        account,
+        { ...input(), text: 'Separate content' },
+        authorize,
+        ready,
+      ),
     ]);
     expect(first.status).toBe('sent');
     expect(second.status).toBe('sent');

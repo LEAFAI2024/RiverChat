@@ -587,6 +587,21 @@ export class WhatsAppManualSend {
         }
       }
       await authorize(client);
+      if (!input.approvedReply) {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+          JSON.stringify(['manual-send-content', ...values, hash]),
+        ]);
+        const unresolvedDuplicate = await client.query<{ client_request_id: string }>(
+          `SELECT client_request_id FROM leaf_whatsapp.manual_sends
+           WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
+             AND chat_id=$4 AND input_hash=$5 AND client_request_id<>$6
+             AND state IN ('uncertain','dispatching')
+           LIMIT 1`,
+          [...values, input.chatId, hash, input.clientRequestId],
+        );
+        if (unresolvedDuplicate.rowCount)
+          throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_DUPLICATE_UNCERTAIN');
+      }
       const claim = await client.query(
         `INSERT INTO leaf_whatsapp.manual_sends
         (tenant_id,river_user_id,account_id,client_request_id,chat_id,input_hash,source_account_ref,

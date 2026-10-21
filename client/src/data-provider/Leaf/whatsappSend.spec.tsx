@@ -106,7 +106,7 @@ function storedSendLedgerRequestIds() {
     if (requestMarker >= 0) {
       const requestId = key.slice(requestMarker + ':request:'.length);
       if (raw === 'pending') requestIds.add(requestId);
-      else if (raw === 'resolved') requestIds.delete(requestId);
+      else if (raw === 'resolved' || raw === 'reviewed') requestIds.delete(requestId);
       continue;
     }
     if (raw === null) continue;
@@ -249,6 +249,7 @@ test('a reloaded uncertain request permits one explicit new send after exact GET
   expect(next.clientRequestId).not.toBe(original.clientRequestId);
   expect(next.text).toBe(nextText);
   expect(storedSendLedgerRequestIds()).toEqual([]);
+  expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
   expect(storedSendLedgerEntries()).toContainEqual({
     key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
     raw: 'reviewed',
@@ -291,6 +292,7 @@ test('a new send recovered as sent also reviews its reloaded uncertain predecess
   act(() => restored.result.current.recover());
   await waitFor(() => expect(restored.result.current.data?.status).toBe('sent'));
   expect(storedSendLedgerRequestIds()).toEqual([]);
+  expect(restored.result.current.reviewedRequestIds).toEqual([original.clientRequestId]);
   expect(storedSendLedgerEntries()).toContainEqual({
     key: `${legacySendLedgerKey()}:request:${original.clientRequestId}`,
     raw: 'reviewed',
