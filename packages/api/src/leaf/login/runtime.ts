@@ -481,7 +481,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   }
   const initialization = createLeafInitializationReadiness(ready, () => whatsapp.start());
   const whatsappStartup = initialization.ready;
-  void whatsappStartup.catch(() => reportBootstrapFailure('WHATSAPP_STARTUP_FAILED'));
+  void whatsappStartup.catch((error: unknown) =>
+    reportBootstrapFailure(
+      error instanceof FoundationError &&
+        /^WHATSAPP_STARTUP_(SCHEMA|STORE|SUMMARY|UPLOADS|WORKER|RECOVERY)_FAILED$/.test(error.code)
+        ? error.code
+        : 'WHATSAPP_STARTUP_FAILED',
+    ),
+  );
   const authorizeWhatsAppTranscription = async (req: Request, accountId: string) => {
     await createLeafFeatureAuthorizer(req, options)(PermissionTypes.LEAF_WHATSAPP, 'READ');
     await ready;
