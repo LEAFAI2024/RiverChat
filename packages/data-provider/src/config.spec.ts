@@ -487,6 +487,21 @@ describe('Chat Projects config', () => {
   });
 });
 
+describe('message history page config', () => {
+  it('defaults to a bounded page and validates overrides', () => {
+    expect(configSchema.parse({ version: '1.0' }).messageHistory).toEqual({ maxPageSize: 100 });
+    expect(
+      configSchema.parse({ version: '1.0', messageHistory: { maxPageSize: 40 } }).messageHistory,
+    ).toEqual({ maxPageSize: 40 });
+    expect(
+      configSchema.safeParse({ version: '1.0', messageHistory: { maxPageSize: 0 } }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({ version: '1.0', messageHistory: { maxPageSize: 1001 } }).success,
+    ).toBe(false);
+  });
+});
+
 describe('scheduled MCP preflight config', () => {
   it('bounds the separate readiness admission pool', () => {
     expect(

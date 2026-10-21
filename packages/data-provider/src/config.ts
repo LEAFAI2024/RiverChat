@@ -4048,6 +4048,13 @@ export const conversationListConfigSchema = z.object({
 
 export type TConversationListConfig = z.infer<typeof conversationListConfigSchema>;
 
+/** Maximum number of stored messages returned by one conversation-history page. */
+export const messageHistoryConfigSchema = z
+  .object({ maxPageSize: z.number().int().min(1).max(1_000).default(100) })
+  .strict();
+
+export type TMessageHistoryConfig = z.infer<typeof messageHistoryConfigSchema>;
+
 /**
  * Bounded previews of settled tool calls on conversation loads. A client that asks for them
  * receives the start and end of each long output and argument string, without subagent
@@ -4154,6 +4161,7 @@ export const configSchema = z.object({
   conversationList: conversationListConfigSchema.default(() =>
     conversationListConfigSchema.parse({}),
   ),
+  messageHistory: messageHistoryConfigSchema.default(() => messageHistoryConfigSchema.parse({})),
   toolCallPreviews: toolCallPreviewsConfigSchema.default(() =>
     toolCallPreviewsConfigSchema.parse({}),
   ),

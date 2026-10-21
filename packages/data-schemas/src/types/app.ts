@@ -16,6 +16,7 @@ import type {
   TAnthropicEndpoint,
   SummarizationConfig,
   TConversationListConfig,
+  TMessageHistoryConfig,
   TToolCallPreviewsConfig,
   SkillSyncConfig,
   FiltersConfig,
@@ -130,6 +131,8 @@ export interface AppConfig {
   credentials?: TCredentialsConfig;
   /** Validation limits for the conversation list's filter facets */
   conversationList?: TConversationListConfig;
+  /** Maximum number of stored messages per conversation-history page. */
+  messageHistory?: TMessageHistoryConfig;
   /** Bounds for the tool-call previews sent on conversation loads */
   toolCallPreviews?: TToolCallPreviewsConfig;
   /** Processed model specifications */

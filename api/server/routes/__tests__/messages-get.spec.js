@@ -54,6 +54,9 @@ jest.mock('@librechat/api', () => {
   return {
     sendMessageListError: jest.requireActual('../../../../packages/api/src/messages/list.ts')
       .sendMessageListError,
+    resolveMessagePageSize: jest.requireActual('../../../../packages/api/src/messages/list.ts')
+      .resolveMessagePageSize,
+    getAppConfigOptionsFromUser: (user) => ({ userId: user?.id }),
     prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
     createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     rejectToolCallPreviewWrites: (_req, _res, next) => next(),
@@ -276,6 +279,9 @@ describe('message route conversation ownership filters', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    require('~/server/services/Config').getAppConfig.mockResolvedValue({
+      messageHistory: { maxPageSize: 100 },
+    });
     canReadActiveJobConversation.mockResolvedValue(false);
     prepareMessageRequestValidation.mockImplementation((req, res, next) => {
       req.messageRequestValidation = {
@@ -609,6 +615,64 @@ describe('message route conversation ownership filters', () => {
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: 'INVALID_MESSAGE_CURSOR' });
     expect(logger.error).not.toHaveBeenCalledWith('Error fetching messages:', expect.anything());
+  });
+
+  it.each(['0', '-1', '12abc', '101', '99999999999999999999'])(
+    'rejects invalid conversation pageSize %s before reading messages',
+    async (pageSize) => {
+      getConvoOwnership.mockResolvedValue({ user: authenticatedUserId });
+
+      const response = await request(app).get(
+        `/api/messages?conversationId=convo-1&pageSize=${pageSize}`,
+      );
+
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({ error: 'INVALID_MESSAGE_PAGE_SIZE' });
+      expect(getMessagesByCursor).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not reveal page-size errors for an unowned conversation', async () => {
+    getConvoOwnership.mockResolvedValue(null);
+
+    const response = await request(app).get('/api/messages?conversationId=other&pageSize=101');
+
+    expect(response.status).toBe(404);
+    expect(response.body).toEqual({ error: 'Conversation not found' });
+    expect(getMessagesByCursor).not.toHaveBeenCalled();
+  });
+
+  it('uses a configured maximum for owner-scoped message pages', async () => {
+    require('~/server/services/Config').getAppConfig.mockResolvedValue({
+      messageHistory: { maxPageSize: 40 },
+    });
+    getConvoOwnership.mockResolvedValue({ user: authenticatedUserId });
+    getMessagesByCursor.mockResolvedValue({ messages: [], nextCursor: null });
+
+    const response = await request(app).get('/api/messages?conversationId=convo-1&pageSize=40');
+
+    expect(response.status).toBe(200);
+    expect(getMessagesByCursor).toHaveBeenCalledWith(
+      { conversationId: 'convo-1', user: authenticatedUserId },
+      expect.objectContaining({ limit: 40 }),
+    );
+    expect(require('~/server/services/Config').getAppConfig).toHaveBeenCalledWith({
+      userId: authenticatedUserId,
+      skipRuntimeAugmentation: true,
+      failClosed: true,
+    });
+  });
+
+  it('fails when message-history policy cannot be resolved', async () => {
+    require('~/server/services/Config').getAppConfig.mockRejectedValue(new Error('private config'));
+    getConvoOwnership.mockResolvedValue({ user: authenticatedUserId });
+
+    const response = await request(app).get('/api/messages?conversationId=convo-1');
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ error: 'Internal server error' });
+    expect(getMessagesByCursor).not.toHaveBeenCalled();
+    expect(JSON.stringify(response.body)).not.toContain('private config');
   });
 
   it('does not disclose unexpected message-read errors as cursor errors', async () => {

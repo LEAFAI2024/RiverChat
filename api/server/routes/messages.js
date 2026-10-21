@@ -35,6 +35,8 @@ const {
   rejectToolCallPreviewWrites,
   withMessageToolCallPreviews,
   sendMessageListError,
+  resolveMessagePageSize,
+  getAppConfigOptionsFromUser,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
 const { getAppConfig } = require('~/server/services/Config');
@@ -186,7 +188,7 @@ router.get('/', async (req, res) => {
       search,
     } = req.query;
     const parsedPageSize = parseInt(pageSizeRaw, 10);
-    const pageSize = Number.isFinite(parsedPageSize) && parsedPageSize > 0 ? parsedPageSize : 25;
+    let pageSize = Number.isFinite(parsedPageSize) && parsedPageSize > 0 ? parsedPageSize : 25;
     if (conversationId && !leafHistory.permits(req, res, conversationId)) return;
 
     let response;
@@ -198,26 +200,53 @@ router.get('/', async (req, res) => {
     let scopedMessageRead;
     const previewToolCalls = prepareToolCallPreviews(req, toolCallPreviewDeps);
     if (typeof conversationId === 'string') {
-      const ownershipRead = db.getConvoOwnership(user, conversationId);
+      const ownershipRead = Promise.resolve(db.getConvoOwnership(user, conversationId)).then(
+        (value) => ({ ok: true, value }),
+        (error) => ({ ok: false, error }),
+      );
+      const pageSizeResult = !messageId
+        ? await resolveMessagePageSize(
+            pageSizeRaw,
+            getAppConfigOptionsFromUser(req.user),
+            getAppConfig,
+          ).then(
+            (value) => ({ ok: true, value }),
+            (error) => ({ ok: false, error }),
+          )
+        : null;
+      if (pageSizeResult?.ok) pageSize = pageSizeResult.value;
       /** Client-facing reads never expose server-private fields such as `contextMeta`. */
-      const messageRead = messageId
-        ? db.getMessages({ conversationId, messageId, user }, CLIENT_MESSAGE_SELECT)
-        : db.getMessagesByCursor(
-            { conversationId, user },
-            { sortField, sortOrder, limit: pageSize, cursor, select: CLIENT_MESSAGE_SELECT },
-          );
+      let messageRead;
+      if (messageId) {
+        messageRead = db.getMessages({ conversationId, messageId, user }, CLIENT_MESSAGE_SELECT);
+      } else if (pageSizeResult?.ok) {
+        messageRead = db.getMessagesByCursor(
+          { conversationId, user },
+          { sortField, sortOrder, limit: pageSize, cursor, select: CLIENT_MESSAGE_SELECT },
+        );
+      } else {
+        messageRead = Promise.resolve(null);
+      }
       scopedMessageRead = Promise.resolve(messageRead).then(
         (value) => ({ ok: true, value }),
         (error) => ({ ok: false, error }),
       );
 
-      const conversation = await ownershipRead;
+      const ownershipResult = await ownershipRead;
+      if (!ownershipResult.ok) {
+        throw ownershipResult.error;
+      }
+      const conversation = ownershipResult.value;
       const canReadActiveJob =
         conversation == null &&
         !messageId &&
         (await canReadActiveJobConversation(req, conversationId));
       if ((!conversation && !canReadActiveJob) || conversation?.subagentThread != null) {
         return res.status(404).json({ error: 'Conversation not found' });
+      }
+      if (pageSizeResult && !pageSizeResult.ok) {
+        if (!(await leafHistory.verify(req, res))) return;
+        throw pageSizeResult.error;
       }
     } else if (conversationId) {
       return res.status(404).json({ error: 'Conversation not found' });

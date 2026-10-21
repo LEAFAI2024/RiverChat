@@ -4,7 +4,12 @@ import {
   defaultAssistantsVersion,
 } from 'librechat-data-provider';
 import type { DeepPartial, TCustomConfig } from 'librechat-data-provider';
-import { AppService, loadFiltersConfig, loadSummarizationConfig } from './service';
+import {
+  AppService,
+  loadFiltersConfig,
+  loadMessageHistoryConfig,
+  loadSummarizationConfig,
+} from './service';
 import logger from '~/config/winston';
 
 jest.mock('~/config/winston', () => ({
@@ -16,6 +21,21 @@ jest.mock('~/config/winston', () => ({
     debug: jest.fn(),
   },
 }));
+
+describe('loadMessageHistoryConfig', () => {
+  it('uses the bounded default and accepts an operator limit', () => {
+    expect(loadMessageHistoryConfig({})).toEqual({ maxPageSize: 100 });
+    expect(loadMessageHistoryConfig({ messageHistory: { maxPageSize: 40 } })).toEqual({
+      maxPageSize: 40,
+    });
+  });
+
+  it('fails closed when the configured limit is invalid', () => {
+    expect(() => loadMessageHistoryConfig({ messageHistory: { maxPageSize: 0 } })).toThrow(
+      'Invalid messageHistory config',
+    );
+  });
+});
 
 describe('loadSummarizationConfig', () => {
   const warnSpy = logger.warn as jest.Mock;

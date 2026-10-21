@@ -5,6 +5,7 @@ import {
   configSchema,
   filtersConfigSchema,
   conversationListConfigSchema,
+  messageHistoryConfigSchema,
   toolCallPreviewsConfigSchema,
   hasActiveFiltersConfig,
   getConfigDefaults,
@@ -106,6 +107,19 @@ export function loadConversationListConfig(
   }
   logger.warn('[AppService] Invalid conversationList config', parsed.error.flatten());
   return conversationListConfigSchema.parse({});
+}
+
+/** An invalid policy must not lift the bounded history-page limit. */
+export function loadMessageHistoryConfig(
+  config: DeepPartial<TCustomConfig>,
+): NonNullable<AppConfig['messageHistory']> {
+  const parsed = messageHistoryConfigSchema.safeParse(
+    config.messageHistory === undefined ? {} : config.messageHistory,
+  );
+  if (!parsed.success) {
+    throw new Error('Invalid messageHistory config');
+  }
+  return parsed.data;
 }
 
 /** Resolves the tool-call preview bounds; an invalid block keeps the defaults. */
@@ -239,6 +253,7 @@ export const AppService = async (params?: {
     secureImageLinks: config.secureImageLinks !== false,
     credentials: { writeFormat: config.credentials?.writeFormat ?? 'v3' },
     conversationList: loadConversationListConfig(config),
+    messageHistory: loadMessageHistoryConfig(config),
     toolCallPreviews: loadToolCallPreviewsConfig(config),
   };
 
