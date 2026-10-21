@@ -74,7 +74,10 @@ jest.mock('../Input/ChatForm', () => ({
   },
 }));
 jest.mock('../Input/ConversationStarters', () => ({ __esModule: true, default: () => <div /> }));
-jest.mock('../Selection/ApprovalHistory', () => ({ __esModule: true, default: () => <div /> }));
+jest.mock('../Selection/ApprovalHistory', () => ({
+  __esModule: true,
+  default: () => <button>Approved WhatsApp replies</button>,
+}));
 
 const emptyMessagesQuery = { data: undefined, isLoading: false, isFetching: false };
 const ChatViewHarness = (props: Partial<React.ComponentProps<typeof ChatView>>) => (
@@ -113,6 +116,7 @@ describe('ChatView page heading', () => {
     render(<ChatView messagesQuery={{ data: undefined, isLoading: false, isFetching: false }} />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'Deploy checklist' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approved WhatsApp replies' })).not.toBeInTheDocument();
   });
 
   test('falls back to the localized heading when a title is blank', () => {

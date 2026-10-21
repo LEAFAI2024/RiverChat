@@ -38,7 +38,6 @@ import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { composerLiftFamily } from './Input/Composer/state';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { GroupSwitch, WorkPanel } from '~/components/Leaf';
-import ApprovalHistory from './Selection/ApprovalHistory';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { AskAnswerHostProvider } from './ask/state';
 import MessagesView from './Messages/MessagesView';
@@ -264,17 +263,6 @@ function ChatView({
                           {index === 0 && (
                             <GroupSwitch workOpen={workOpen} onWorkOpenChange={setWorkOpen} />
                           )}
-                          {index === 0 &&
-                            !isLandingPage &&
-                            !isSubagentThreadReadOnly &&
-                            conversationId && (
-                              <div className="flex justify-end px-4 py-1">
-                                <ApprovalHistory
-                                  userId={user?.id ?? ''}
-                                  conversationId={conversationId}
-                                />
-                              </div>
-                            )}
                           {!isLandingPage && chatProjectId && (
                             <ProjectBadge projectId={chatProjectId} />
                           )}
