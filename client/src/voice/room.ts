@@ -47,14 +47,22 @@ export function createVoiceRoom(
     | undefined;
   let disposingMedia: Promise<void> | undefined;
   const disconnectingRooms = new WeakMap<Room, Promise<void>>();
+  const disconnectedRooms = new WeakSet<Room>();
   const disconnectRoom = (target: Room) => {
+    if (disconnectedRooms.has(target)) return Promise.resolve();
     const existing = disconnectingRooms.get(target);
     if (existing) return existing;
     const operation = Promise.resolve().then(() => target.disconnect(true));
     disconnectingRooms.set(target, operation);
-    void operation.then(undefined, () => {
-      if (disconnectingRooms.get(target) === operation) disconnectingRooms.delete(target);
-    });
+    void operation.then(
+      () => {
+        disconnectedRooms.add(target);
+        if (disconnectingRooms.get(target) === operation) disconnectingRooms.delete(target);
+      },
+      () => {
+        if (disconnectingRooms.get(target) === operation) disconnectingRooms.delete(target);
+      },
+    );
     return operation;
   };
   const participantConnected = (participant: RemoteParticipant) => {

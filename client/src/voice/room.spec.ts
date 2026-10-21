@@ -399,7 +399,7 @@ it('registers one official transcription listener on the existing room and remov
   await voice.ports.disposeMedia();
   expect(unregister.mock.calls.filter(([topic]) => topic === 'lk.transcription')).toHaveLength(1);
 });
-it('still disconnects the room when removing its transcription listener fails', async () => {
+it('retries listener removal without repeating a successful room disconnect', async () => {
   const { voice, room, disconnect } = setup({ update: jest.fn(), fail: jest.fn() });
   await voice.ports.connect(grant, context, new AbortController().signal);
   const originalUnregister = room.unregisterTextStreamHandler;
@@ -469,6 +469,35 @@ it('shares an in-flight room disposal instead of disconnecting the same Room twi
   finishDisconnect();
   await first;
   expect(voice.getBridge()).toBeUndefined();
+});
+it('does not disconnect a room again when a timed-out connect settles after disposal', async () => {
+  jest.useFakeTimers();
+  try {
+    const { voice, connect, disconnect } = setup();
+    const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+    let complete!: () => void;
+    connect.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+    const starting = voice.ports.connect(grant, context, new AbortController().signal);
+    const timedOut = starting.catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(1000);
+    await expect(timedOut).resolves.toMatchObject({ message: 'VOICE_ROOM_OPERATION_TIMEOUT' });
+    expect(
+      info.mock.calls.some(
+        ([, entry]) => typeof entry === 'string' && entry.includes('room.connect_timeout'),
+      ),
+    ).toBe(true);
+    await voice.ports.disposeMedia();
+    complete();
+    for (let index = 0; index < 12; index++) await Promise.resolve();
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 it('an aborted connection releases its exact Room even when connect settles late', async () => {
   const onFailure = jest.fn();
@@ -672,6 +701,36 @@ it('still disconnects a late microphone room when disabling capture fails', asyn
   finishDisconnect();
   await cleanup;
   await expect(startingMicrophone).rejects.toThrow('VOICE_ROOM_OPERATION_ABORTED');
+});
+it('retries a room disconnect only after the previous disconnect failed', async () => {
+  const { voice, disconnect } = setup();
+  await voice.ports.connect(grant, context, new AbortController().signal);
+  disconnect.mockRejectedValueOnce(new Error('NETWORK_FAILED')).mockResolvedValueOnce(undefined);
+  await expect(voice.ports.disposeMedia()).rejects.toThrow('VOICE_ROOM_CLEANUP_FAILED');
+  await voice.ports.disposeMedia();
+  expect(disconnect).toHaveBeenCalledTimes(2);
+});
+it('retains terminal room disposal events after marking the room closed', async () => {
+  const { voice } = setup();
+  const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+  await voice.ports.connect(grant, context, new AbortController().signal);
+  await voice.ports.disposeMedia();
+  const events = info.mock.calls
+    .filter(([label]) => label === '[NaturalVoice] Media event')
+    .map(([, entry]) => JSON.parse(String(entry)).event);
+  expect(events).toContain('room.dispose_start');
+  expect(events).toContain('room.dispose_complete');
+});
+it('retains the failed terminal room disposal event after marking the room closed', async () => {
+  const { voice, disconnect } = setup();
+  const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+  await voice.ports.connect(grant, context, new AbortController().signal);
+  disconnect.mockRejectedValue(new Error('NETWORK_FAILED'));
+  await expect(voice.ports.disposeMedia()).rejects.toThrow('VOICE_ROOM_CLEANUP_FAILED');
+  const events = info.mock.calls
+    .filter(([label]) => label === '[NaturalVoice] Media event')
+    .map(([, entry]) => JSON.parse(String(entry)).event);
+  expect(events).toContain('room.dispose_failed');
 });
 it('reports only the local microphone level and clears the meter when the room closes', async () => {
   const { voice, room } = setup();

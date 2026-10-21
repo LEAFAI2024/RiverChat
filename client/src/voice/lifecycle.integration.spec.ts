@@ -496,6 +496,7 @@ it('benchmark close rejection propagates through real Room and Session, retainin
         }),
       ]),
     });
+    expect(test.disconnect).toHaveBeenCalledTimes(1);
   } finally {
     Object.defineProperty(window, 'AudioContext', { configurable: true, value: originalContext });
     Object.defineProperty(window, 'MediaStream', { configurable: true, value: originalStream });

@@ -70,6 +70,7 @@ it('sends metadata out of the speech path with keepalive and checks storage ackn
   expect(post.mock.calls[0][2]).toMatchObject({
     adapter: 'fetch',
     fetchOptions: { keepalive: true },
+    timeout: 30000,
   });
   expect(savedJournal()).toMatchObject({ version: 2, events: [], failures: {} });
 
