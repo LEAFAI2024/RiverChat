@@ -93,9 +93,15 @@ ENV DEPLOYMENT_PLUGIN_DATA_DIR=/app/data/plugins-empty
 ARG BUILD_COMMIT=
 ARG BUILD_BRANCH=
 ARG BUILD_DATE=
+ARG BUILD_SHUTDOWN_SOURCE_SHA256=
 ENV BUILD_COMMIT=${BUILD_COMMIT}
 ENV BUILD_BRANCH=${BUILD_BRANCH}
 ENV BUILD_DATE=${BUILD_DATE}
+LABEL org.opencontainers.image.revision=${BUILD_COMMIT} \
+      org.opencontainers.image.ref.name=${BUILD_BRANCH} \
+      org.opencontainers.image.created=${BUILD_DATE} \
+      org.leaf.runtime.cooperative-shutdown=v1 \
+      org.leaf.runtime.shutdown-git-blob-sha256=${BUILD_SHUTDOWN_SOURCE_SHA256}
 
 # Node API setup
 EXPOSE 33080
