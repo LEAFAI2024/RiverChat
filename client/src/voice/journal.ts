@@ -58,6 +58,10 @@ function isQueuedEntry(value: unknown): value is QueuedEntry {
     'bridge_callback_initiated',
     'native_already_stopping',
     'error_code',
+    'failure_phase',
+    'failure_scope',
+    'session_state',
+    'notice_decision',
     'playback_allowed',
     'audio_paused',
     'audio_muted',
@@ -103,6 +107,40 @@ function isQueuedEntry(value: unknown): value is QueuedEntry {
     optional(
       'error_code',
       (candidate) => typeof candidate === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(candidate),
+    ) &&
+    optional(
+      'failure_scope',
+      (candidate) => candidate === 'turn' || candidate === 'session' || candidate === 'unscoped',
+    ) &&
+    optional(
+      'failure_phase',
+      (candidate) =>
+        candidate === 'bridge' ||
+        candidate === 'cleanup' ||
+        candidate === 'media' ||
+        candidate === 'native' ||
+        candidate === 'room' ||
+        candidate === 'session' ||
+        candidate === 'transcription',
+    ) &&
+    optional(
+      'session_state',
+      (candidate) =>
+        candidate === 'off' ||
+        candidate === 'starting' ||
+        candidate === 'ready' ||
+        candidate === 'closing' ||
+        candidate === 'closed' ||
+        candidate === 'failed',
+    ) &&
+    optional(
+      'notice_decision',
+      (candidate) =>
+        candidate === 'ignored_cancel' ||
+        candidate === 'shown_keep_session' ||
+        candidate === 'shown_close_session' ||
+        candidate === 'shown_no_session' ||
+        candidate === 'suppressed_duplicate',
     ) &&
     optional('playback_allowed', (candidate) => typeof candidate === 'boolean') &&
     optional('audio_paused', (candidate) => typeof candidate === 'boolean') &&
