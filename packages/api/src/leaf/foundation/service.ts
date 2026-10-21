@@ -1,17 +1,18 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { AccessClient } from './client';
-import type { AccessPayload } from './permissions';
 import type {
   IdentityFence,
   AuthContext,
   Membership,
   RefreshReason,
   RoomRequest,
+  PermissionRequest,
   ScopeRequest,
   SqlConnection,
   SqlPool,
   VerifiedIdentity,
 } from './types';
+import type { AccessPayload } from './permissions';
+import type { AccessClient } from './client';
 import { FoundationError, requireId, validateContext } from './types';
 import { hasPermission, parseAccess } from './permissions';
 import { bootstrapSQL } from './migration';
@@ -392,6 +393,51 @@ export class LeafFoundation {
     );
     const now = this.now();
     return rows.rows.map((row) => snapshotGroup(row, context.leafUserId, now, this.cacheMaxAgeMs));
+  }
+
+  /** Verify an offline recipient's current Group read right without borrowing the sender's session. */
+  async verifyUserGroupRead(
+    recipient: { tenantId: string; userId: string },
+    groupId: string,
+    permission: PermissionRequest,
+  ): Promise<boolean> {
+    requireId(recipient.tenantId);
+    requireId(recipient.userId);
+    requireId(groupId);
+    if (
+      !permission ||
+      permission.capability !== 'read' ||
+      typeof permission.moduleCode !== 'string' ||
+      !permission.moduleCode ||
+      permission.moduleCode.trim() !== permission.moduleCode ||
+      (permission.featureCode !== undefined &&
+        (typeof permission.featureCode !== 'string' ||
+          !permission.featureCode ||
+          permission.featureCode.trim() !== permission.featureCode))
+    ) {
+      throw new FoundationError('INVALID_PERMISSION');
+    }
+    const lookup = async (): Promise<string | null> =>
+      this.readOnlyTransaction(async (connection) => {
+        const result = await connection.query<{ leaf_user_id: string }>(
+          `SELECT i.leaf_user_id FROM leaf_foundation.identities i
+          JOIN leaf_foundation.memberships m USING (tenant_id,river_user_id)
+          WHERE i.tenant_id=$1 AND i.river_user_id=$2 AND m.group_id=$3
+            AND m.revoked_at IS NULL`,
+          [recipient.tenantId, recipient.userId, groupId],
+        );
+        if (result.rows.length > 1) throw new FoundationError('AMBIGUOUS_IDENTITY');
+        return result.rows[0]?.leaf_user_id ?? null;
+      });
+    const leafUserId = await lookup();
+    if (!leafUserId) return false;
+    const payload = parseAccess(
+      await this.options.accessClient.getUserAccess(leafUserId, groupId),
+      leafUserId,
+      groupId,
+    );
+    if (!hasPermission(payload, permission)) return false;
+    return (await lookup()) === leafUserId;
   }
 
   async listGroups(context: AuthContext): Promise<GroupState[]> {
