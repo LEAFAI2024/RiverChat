@@ -1,7 +1,11 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { WorkHandoffConflictError } from '@librechat/data-schemas';
-import type { WorkHandoffMethods, WorkHandoffRecord } from '@librechat/data-schemas';
+import type {
+  WorkHandoffDraftMethods,
+  WorkHandoffMethods,
+  WorkHandoffRecord,
+} from '@librechat/data-schemas';
 import type { WorkOrderDetailResponse } from 'librechat-data-provider';
 import type { AuthContext } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
@@ -23,6 +27,18 @@ const createInput = z
     instruction: z.string().trim().min(1).max(8000),
   })
   .strict();
+const draftInput = z
+  .object({
+    id: z.string().uuid(),
+    handoffId: z.string().uuid(),
+    revision: z.number().int().nonnegative().safe(),
+    claimToken: z.string().uuid(),
+    content: z
+      .string()
+      .max(16000)
+      .refine((value) => value.trim().length > 0),
+  })
+  .strict();
 
 export interface WorkHandoffServiceDependencies {
   store: Pick<
@@ -34,6 +50,7 @@ export interface WorkHandoffServiceDependencies {
     | 'cancelWorkHandoff'
     | 'updateWorkHandoff'
   >;
+  drafts: Pick<WorkHandoffDraftMethods, 'saveWorkHandoffDraft' | 'verifyWorkHandoffDraft'>;
   workOrders: {
     get: (
       owner: AuthContext,
@@ -47,11 +64,6 @@ export interface WorkHandoffServiceDependencies {
     recipient: { tenantId: string; userId: string },
     groupId: string,
     workOrderId: string,
-  ) => Promise<boolean>;
-  verifyResult: (
-    actor: { tenantId: string; userId: string },
-    record: WorkHandoffRecord,
-    resultRef: string,
   ) => Promise<boolean>;
   leaseMs: number;
 }
@@ -173,19 +185,34 @@ export class WorkHandoffService {
     });
   }
 
+  async saveDraft(recipient: AuthContext, body: unknown) {
+    const parsed = draftInput.safeParse(body);
+    if (!parsed.success) throw new FoundationError('INVALID_WORK_HANDOFF_DRAFT');
+    const input = parsed.data;
+    const { record, detail } = await this.readAuthorized(recipient, input.handoffId);
+    if (sourceVersion(detail) !== record.sourceVersion)
+      throw new FoundationError('WORK_HANDOFF_SOURCE_CHANGED');
+    return this.deps.drafts.saveWorkHandoffDraft({
+      recipient: { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+      input,
+    });
+  }
+
   /** A saved work product, not a claimed external send, is required for completion. */
   async complete(
     recipient: AuthContext,
     id: string,
     revision: number,
     claimToken: string,
-    resultRef: string,
+    resultRef: unknown,
   ) {
     if (
       !Number.isSafeInteger(revision) ||
       revision < 0 ||
       !z.string().uuid().safeParse(claimToken).success ||
-      !/^\S{1,256}$/.test(resultRef)
+      typeof resultRef !== 'string' ||
+      !resultRef.startsWith('draft:') ||
+      !z.string().uuid().safeParse(resultRef.slice(6)).success
     ) {
       throw new FoundationError('INVALID_WORK_HANDOFF_COMPLETION');
     }
@@ -195,7 +222,13 @@ export class WorkHandoffService {
     if (sourceVersion(detail) !== record.sourceVersion)
       throw new FoundationError('WORK_HANDOFF_SOURCE_CHANGED');
     const actor = { tenantId: recipient.tenantId, userId: recipient.riverUserId };
-    if ((await this.deps.verifyResult(actor, record, resultRef)) !== true)
+    if (
+      (await this.deps.drafts.verifyWorkHandoffDraft({
+        recipient: actor,
+        handoff: record,
+        resultRef,
+      })) !== true
+    )
       throw new FoundationError('WORK_HANDOFF_RESULT_UNVERIFIED');
     const refreshed = await this.readAuthorized(recipient, id);
     if (sourceVersion(refreshed.detail) !== record.sourceVersion)
