@@ -16,7 +16,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { VoiceTurnError } from '@leaf/voice-text-bridge';
 import type { ReactNode } from 'react';
-import type { VoiceFailurePhase } from './diagnostics';
+import type { VoiceFailureContext, VoiceFailurePhase } from './diagnostics';
 import type { VoiceControls } from './controls';
 import type { VoiceContext } from './binding';
 import {
@@ -309,35 +309,90 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     setStatus(localize('com_ui_voice_connecting'));
     let reportingFailure = false;
     const fail = (error: unknown, phase: VoiceFailurePhase = 'session') => {
-      if (
-        error instanceof VoiceTurnError &&
-        error.scope === 'turn' &&
-        error.requestId.trim().length > 0
-      ) {
+      const ownedSession = session.current;
+      const sessionState = ownedSession?.getState() ?? 'off';
+      const isTurnError = error instanceof VoiceTurnError && error.scope === 'turn';
+      const hasTurnRequestId = isTurnError && error.requestId.trim().length > 0;
+      const safeTurnRequestId =
+        hasTurnRequestId &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          error.requestId,
+        )
+          ? error.requestId
+          : undefined;
+      let failureScope: VoiceFailureContext['failure_scope'] = 'session';
+      if (isTurnError) failureScope = hasTurnRequestId ? 'turn' : 'unscoped';
+      if (isTurnError && hasTurnRequestId) {
         if (error.message === 'VOICE_TURN_CANCELLED') {
+          const context: VoiceFailureContext = {
+            failure_scope: 'turn',
+            session_state: sessionState,
+            notice_decision: 'ignored_cancel',
+            ...(safeTurnRequestId ? { request_id: safeTurnRequestId } : {}),
+          };
+          const details = logVoiceFailure(phase, error, context);
+          ownedSession?.recordFailure(details.phase, details.error_code, {
+            scope: 'turn',
+            sessionState,
+            noticeDecision: 'ignored_cancel',
+            requestId: safeTurnRequestId,
+          });
           console.info(
             '[NaturalVoice] Turn cancelled',
-            JSON.stringify({ request_id: error.requestId, generation_ref: error.generationRef }),
+            JSON.stringify({ ...context, generation_ref: error.generationRef }),
           );
           return;
         }
-        const details = logVoiceFailure(phase, error);
-        session.current?.recordFailure(details.phase, details.error_code);
+        const context: VoiceFailureContext = {
+          failure_scope: 'turn',
+          session_state: sessionState,
+          notice_decision: 'shown_keep_session',
+          ...(safeTurnRequestId ? { request_id: safeTurnRequestId } : {}),
+        };
+        const details = logVoiceFailure(phase, error, context);
+        ownedSession?.recordFailure(details.phase, details.error_code, {
+          scope: 'turn',
+          sessionState,
+          noticeDecision: 'shown_keep_session',
+          requestId: safeTurnRequestId,
+        });
         // Identified turn outcomes stay local to that request. Unscoped errors
         // and room/transport failures still close the session below.
         notifyFailure(localize('com_ui_voice_failed'));
         return;
       }
-      if (reportingFailure) return;
+      if (reportingFailure) {
+        const details = logVoiceFailure(phase, error, {
+          failure_scope: failureScope,
+          session_state: sessionState,
+          notice_decision: 'suppressed_duplicate',
+        });
+        ownedSession?.recordFailure(details.phase, details.error_code, {
+          scope: failureScope,
+          sessionState,
+          noticeDecision: 'suppressed_duplicate',
+        });
+        return;
+      }
       reportingFailure = true;
       setEnabled(false);
-      const details = logVoiceFailure(phase, error);
-      session.current?.recordFailure(details.phase, details.error_code);
+      const noticeDecision = ownedSession ? 'shown_close_session' : 'shown_no_session';
+      const context: VoiceFailureContext = {
+        failure_scope: failureScope,
+        session_state: sessionState,
+        notice_decision: noticeDecision,
+      };
+      const details = logVoiceFailure(phase, error, context);
+      ownedSession?.recordFailure(details.phase, details.error_code, {
+        scope: failureScope,
+        sessionState,
+        noticeDecision,
+      });
       const message = localize('com_ui_voice_failed');
       setState('failed');
       setStatus(message);
       notifyFailure(message);
-      const owned = session.current;
+      const owned = ownedSession;
       if (!owned) {
         setEnabled(false);
         return;

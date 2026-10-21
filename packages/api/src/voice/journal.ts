@@ -24,6 +24,15 @@ export interface VoiceJournalEvent {
   bridge_callback_initiated?: boolean;
   native_already_stopping?: boolean;
   error_code?: string;
+  failure_phase?: 'bridge' | 'cleanup' | 'media' | 'native' | 'room' | 'session' | 'transcription';
+  failure_scope?: 'turn' | 'session' | 'unscoped';
+  session_state?: 'off' | 'starting' | 'ready' | 'closing' | 'closed' | 'failed';
+  notice_decision?:
+    | 'ignored_cancel'
+    | 'shown_keep_session'
+    | 'shown_close_session'
+    | 'shown_no_session'
+    | 'suppressed_duplicate';
   playback_allowed?: boolean;
   audio_paused?: boolean;
   audio_muted?: boolean;
@@ -52,6 +61,20 @@ export const voiceJournalEvent: z.ZodType<VoiceJournalEvent> = z
     error_code: z
       .string()
       .regex(/^[A-Z][A-Z0-9_]{0,79}$/)
+      .optional(),
+    failure_phase: z
+      .enum(['bridge', 'cleanup', 'media', 'native', 'room', 'session', 'transcription'])
+      .optional(),
+    failure_scope: z.enum(['turn', 'session', 'unscoped']).optional(),
+    session_state: z.enum(['off', 'starting', 'ready', 'closing', 'closed', 'failed']).optional(),
+    notice_decision: z
+      .enum([
+        'ignored_cancel',
+        'shown_keep_session',
+        'shown_close_session',
+        'shown_no_session',
+        'suppressed_duplicate',
+      ])
       .optional(),
     playback_allowed: z.boolean().optional(),
     audio_paused: z.boolean().optional(),

@@ -17,6 +17,21 @@ export type VoiceSessionEvent = {
   voice_session_id?: string;
   duration_ms?: number;
   error_code?: string;
+  failure_phase?: VoiceFailurePhase;
+  failure_scope?: 'turn' | 'session' | 'unscoped';
+  session_state?: 'off' | 'starting' | 'ready' | 'closing' | 'closed' | 'failed';
+  notice_decision?:
+    | 'ignored_cancel'
+    | 'shown_keep_session'
+    | 'shown_close_session'
+    | 'shown_no_session'
+    | 'suppressed_duplicate';
+};
+export type VoiceFailureMetadata = {
+  scope: NonNullable<VoiceSessionEvent['failure_scope']>;
+  sessionState: NonNullable<VoiceSessionEvent['session_state']>;
+  noticeDecision: NonNullable<VoiceSessionEvent['notice_decision']>;
+  requestId?: string;
 };
 export type SessionPorts = {
   create: (context: VoiceContext, signal: AbortSignal, requestId: string) => Promise<Admission>;
@@ -283,11 +298,29 @@ export function createVoiceSession(
   return {
     start,
     close,
-    recordFailure: (phase: VoiceFailurePhase, errorCode: string) => {
+    recordFailure: (
+      phase: VoiceFailurePhase,
+      errorCode: string,
+      metadata: VoiceFailureMetadata,
+    ) => {
       const safeCode = /^([A-Z][A-Z0-9_]{0,79})$/.test(errorCode)
         ? errorCode
         : 'VOICE_UNCLASSIFIED_ERROR';
-      record(`failure.${phase}`, { error_code: safeCode });
+      const requestId =
+        metadata.requestId &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          metadata.requestId,
+        )
+          ? metadata.requestId
+          : undefined;
+      record(`failure.${phase}`, {
+        failure_phase: phase,
+        error_code: safeCode,
+        failure_scope: metadata.scope,
+        session_state: metadata.sessionState,
+        notice_decision: metadata.noticeDecision,
+        ...(requestId ? { request_id: requestId } : {}),
+      });
     },
     updateContext,
     getState: () => state,

@@ -64,6 +64,39 @@ it('preserves callback provenance without claiming an Engine cancellation cause'
   ).toBe(false);
 });
 
+it('accepts bounded failure correlation metadata and rejects unknown diagnostic values', () => {
+  const correlatedFailure = {
+    ...event,
+    event: 'failure.bridge',
+    failure_phase: 'bridge',
+    request_id: 'd7a83972-a2ad-493e-9d8e-392a0f2f4920',
+    error_code: 'VOICE_TURN_CANCELLED',
+    failure_scope: 'turn',
+    session_state: 'closing',
+    notice_decision: 'ignored_cancel',
+  };
+  const parsed = voiceJournalBatch.parse({
+    conversation_id: conversationId,
+    events: [correlatedFailure],
+  });
+  expect(parsed.events[0]).toEqual(correlatedFailure);
+  expect(
+    voiceJournalBatch.parse({
+      conversation_id: conversationId,
+      events: [{ ...correlatedFailure, session_state: 'off', notice_decision: 'shown_no_session' }],
+    }).events[0].notice_decision,
+  ).toBe('shown_no_session');
+  for (const invalid of [
+    { ...correlatedFailure, failure_scope: 'request-body' },
+    { ...correlatedFailure, failure_phase: 'route-handler' },
+    { ...correlatedFailure, session_state: 'connecting' },
+    { ...correlatedFailure, notice_decision: 'show-stack' },
+  ])
+    expect(
+      voiceJournalBatch.safeParse({ conversation_id: conversationId, events: [invalid] }).success,
+    ).toBe(false);
+});
+
 it('rejects raw speech, missing timestamps, nonfinite times and oversized batches', () => {
   expect(
     voiceJournalBatch.safeParse({ conversation_id: conversationId, events: [event] }).success,

@@ -917,6 +917,25 @@ it('shows admission failure without opening the microphone', async () => {
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(mockMicrophone).not.toHaveBeenCalled();
 });
+it('records a failure notice that has no owned session to close', async () => {
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  jest.mocked(createVoiceRoom).mockImplementationOnce(() => {
+    throw new Error('private setup detail');
+  });
+  render(
+    <NaturalVoiceProvider index={48}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  expect(await screen.findByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_failed);
+  const failureLog = errorLog.mock.calls.find(([label]) => label === '[NaturalVoice] Voice failed');
+  expect(failureLog?.[1]).toContain('"notice_decision":"shown_no_session"');
+  expect(failureLog?.[1]).toContain('"failure_scope":"session"');
+  expect(failureLog?.[1]).not.toContain('private setup detail');
+  expect(mockClose).not.toHaveBeenCalled();
+  errorLog.mockRestore();
+});
 it('keeps the failure notification visible for fifteen seconds', async () => {
   mockCreate.mockRejectedValue(new Error('VOICE_SESSION_NOT_READY'));
   render(
@@ -963,7 +982,11 @@ it('journals sanitized bridge failures before close without exposing raw details
   );
   expect(failureCall?.[0]).toMatchObject({
     event: 'failure.bridge',
+    failure_phase: 'bridge',
     error_code: 'VOICE_UNCLASSIFIED_ERROR',
+    failure_scope: 'session',
+    session_state: 'ready',
+    notice_decision: 'shown_close_session',
     request_id: expect.any(String),
     voice_session_id: 'session',
     timestamp: expect.any(String),
@@ -987,6 +1010,55 @@ it('journals sanitized bridge failures before close without exposing raw details
   expect(screen.getByText('Microphone mode')).toBeVisible();
   errorLog.mockRestore();
 });
+it('journals a correlated cancellation that arrives while session close is in progress', async () => {
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  let finishClose!: () => void;
+  mockClose.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finishClose = resolve;
+      }),
+  );
+  render(
+    <NaturalVoiceProvider index={47}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'End voice conversation' })).toBeVisible(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
+  await waitFor(() => expect(mockClose).toHaveBeenCalledWith('session'));
+
+  const turnRequestId = 'd7a83972-a2ad-493e-9d8e-392a0f2f4920';
+  act(() => mockHooks.onError(new VoiceTurnError('VOICE_TURN_CANCELLED', turnRequestId, 'ref')));
+
+  const failureCall = mockPersistVoiceEvent.mock.calls.find(
+    ([entry]) => (entry as { event?: string }).event === 'failure.bridge',
+  );
+  expect(failureCall?.[0]).toMatchObject({
+    event: 'failure.bridge',
+    failure_phase: 'bridge',
+    request_id: turnRequestId,
+    error_code: 'VOICE_TURN_CANCELLED',
+    failure_scope: 'turn',
+    session_state: 'closing',
+    notice_decision: 'ignored_cancel',
+    voice_session_id: 'session',
+  });
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(mockClose).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(errorLog.mock.calls)).not.toContain('transcript');
+
+  await act(async () => finishClose());
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('button', { name: 'End voice conversation' }),
+    ).not.toBeInTheDocument(),
+  );
+  errorLog.mockRestore();
+});
 it.each(['TERMINAL_TURN_REJECTED', 'VOICE_NATIVE_CANCELLATION_FAILED'])(
   'announces identified %s outside the controls menu and keeps the call active',
   async (code) => {
@@ -1003,6 +1075,16 @@ it.each(['TERMINAL_TURN_REJECTED', 'VOICE_NATIVE_CANCELLATION_FAILED'])(
     );
 
     act(() => mockHooks.onError(new VoiceTurnError(code, 'turn-1', 'ref-1')));
+
+    const failureCall = mockPersistVoiceEvent.mock.calls.find(
+      ([entry]) => (entry as { event?: string }).event === 'failure.bridge',
+    );
+    expect(failureCall?.[0]).toMatchObject({
+      failure_phase: 'bridge',
+      failure_scope: 'turn',
+      session_state: 'ready',
+      notice_decision: 'shown_keep_session',
+    });
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('Voice failed');

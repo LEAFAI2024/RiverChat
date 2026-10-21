@@ -3,6 +3,18 @@ import { isAxiosError } from 'axios';
 export type VoiceFailurePhase =
   'bridge' | 'cleanup' | 'media' | 'native' | 'room' | 'session' | 'transcription';
 
+export type VoiceFailureContext = {
+  failure_scope: 'turn' | 'session' | 'unscoped';
+  session_state: 'off' | 'starting' | 'ready' | 'closing' | 'closed' | 'failed';
+  notice_decision:
+    | 'ignored_cancel'
+    | 'shown_keep_session'
+    | 'shown_close_session'
+    | 'shown_no_session'
+    | 'suppressed_duplicate';
+  request_id?: string;
+};
+
 const SAFE_ERROR_CODE =
   /^(?:VOICE|LEAF|INVALID|PLATFORM|STALE|TERMINAL|ANSWER|TURN|SESSION|BRIDGE)_[A-Z0-9_]{1,63}$/;
 const SDK_ERROR_CODES = new Set([
@@ -32,7 +44,11 @@ export function voiceFailureDetails(phase: VoiceFailurePhase, error: unknown) {
   } as const;
 }
 
-export function logVoiceFailure(phase: VoiceFailurePhase, error: unknown) {
+export function logVoiceFailure(
+  phase: VoiceFailurePhase,
+  error: unknown,
+  context?: VoiceFailureContext,
+) {
   const details = voiceFailureDetails(phase, error);
   const origins =
     error instanceof Error
@@ -48,6 +64,7 @@ export function logVoiceFailure(phase: VoiceFailurePhase, error: unknown) {
     JSON.stringify({
       timestamp: new Date().toISOString(),
       ...details,
+      ...(context ?? {}),
       ...(error instanceof Error &&
       [
         'Error',
