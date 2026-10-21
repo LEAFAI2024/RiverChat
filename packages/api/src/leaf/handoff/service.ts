@@ -32,6 +32,7 @@ export interface WorkHandoffServiceDependencies {
     | 'getSentWorkHandoff'
     | 'claimWorkHandoff'
     | 'cancelWorkHandoff'
+    | 'updateWorkHandoff'
   >;
   workOrders: {
     get: (
@@ -46,6 +47,11 @@ export interface WorkHandoffServiceDependencies {
     recipient: { tenantId: string; userId: string },
     groupId: string,
     workOrderId: string,
+  ) => Promise<boolean>;
+  verifyResult: (
+    actor: { tenantId: string; userId: string },
+    record: WorkHandoffRecord,
+    resultRef: string,
   ) => Promise<boolean>;
   leaseMs: number;
 }
@@ -164,6 +170,43 @@ export class WorkHandoffService {
       id,
       revision,
       leaseMs: this.deps.leaseMs,
+    });
+  }
+
+  /** A saved work product, not a claimed external send, is required for completion. */
+  async complete(
+    recipient: AuthContext,
+    id: string,
+    revision: number,
+    claimToken: string,
+    resultRef: string,
+  ) {
+    if (
+      !Number.isSafeInteger(revision) ||
+      revision < 0 ||
+      !z.string().uuid().safeParse(claimToken).success ||
+      !/^\S{1,256}$/.test(resultRef)
+    ) {
+      throw new FoundationError('INVALID_WORK_HANDOFF_COMPLETION');
+    }
+    const { record, detail } = await this.readAuthorized(recipient, id);
+    if (record.status !== 'running' || record.revision !== revision)
+      throw new FoundationError('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+    if (sourceVersion(detail) !== record.sourceVersion)
+      throw new FoundationError('WORK_HANDOFF_SOURCE_CHANGED');
+    const actor = { tenantId: recipient.tenantId, userId: recipient.riverUserId };
+    if ((await this.deps.verifyResult(actor, record, resultRef)) !== true)
+      throw new FoundationError('WORK_HANDOFF_RESULT_UNVERIFIED');
+    const refreshed = await this.readAuthorized(recipient, id);
+    if (sourceVersion(refreshed.detail) !== record.sourceVersion)
+      throw new FoundationError('WORK_HANDOFF_SOURCE_CHANGED');
+    return this.deps.store.updateWorkHandoff({
+      recipient: actor,
+      id,
+      revision,
+      claimToken,
+      to: 'completed',
+      resultRef,
     });
   }
 

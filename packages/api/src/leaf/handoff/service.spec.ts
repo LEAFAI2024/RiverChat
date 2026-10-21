@@ -1,5 +1,5 @@
-import type { WorkOrderDetailResponse } from 'librechat-data-provider';
 import { WorkHandoffConflictError } from '@librechat/data-schemas';
+import type { WorkOrderDetailResponse } from 'librechat-data-provider';
 import type { WorkHandoffRecord } from '@librechat/data-schemas';
 import type { WorkHandoffServiceDependencies } from './service';
 import type { AuthContext } from '../foundation/types';
@@ -46,10 +46,12 @@ function fixture() {
   const getSentWorkHandoff = jest.fn();
   const claimWorkHandoff = jest.fn();
   const cancelWorkHandoff = jest.fn();
+  const updateWorkHandoff = jest.fn();
   const get = jest.fn(async () => detail);
   const findRecipient = jest.fn(async () => ({ tenantId: 'team-one', provider: 'leaf' }));
   const canUseAgent = jest.fn(async () => true);
   const canReceiveWork = jest.fn(async () => true);
+  const verifyResult = jest.fn(async () => true);
   const service = new WorkHandoffService({
     store: {
       createWorkHandoff,
@@ -57,11 +59,13 @@ function fixture() {
       getSentWorkHandoff,
       claimWorkHandoff,
       cancelWorkHandoff,
+      updateWorkHandoff,
     },
     workOrders: { get },
     findRecipient,
     canUseAgent,
     canReceiveWork,
+    verifyResult,
     leaseMs: 60_000,
   } as WorkHandoffServiceDependencies);
   return {
@@ -71,10 +75,12 @@ function fixture() {
     getSentWorkHandoff,
     claimWorkHandoff,
     cancelWorkHandoff,
+    updateWorkHandoff,
     get,
     findRecipient,
     canUseAgent,
     canReceiveWork,
+    verifyResult,
   };
 }
 
@@ -231,4 +237,113 @@ it('does not expose an absent recipient record or claim it', async () => {
   await expect(f.service.claim(recipient, input.id, 0)).rejects.toThrow('WORK_HANDOFF_NOT_FOUND');
   expect(f.get).not.toHaveBeenCalled();
   expect(f.claimWorkHandoff).not.toHaveBeenCalled();
+});
+
+const claimToken = 'ebeea6dc-2037-4110-b1b4-8b22b2073120';
+const resultRef = 'handoff-artifact:supervisor-draft:1';
+
+async function runningFixture() {
+  const f = fixture();
+  f.createWorkHandoff.mockImplementation(async ({ input: data }) => ({
+    ...data,
+    senderUserId: sender.riverUserId,
+    status: 'pending',
+    revision: 0,
+  }));
+  const created = await f.service.create(sender, input);
+  const running = { ...created, status: 'running', revision: 1 } as WorkHandoffRecord;
+  f.getReceivedWorkHandoff.mockResolvedValue(running);
+  f.updateWorkHandoff.mockResolvedValue({
+    status: 'updated',
+    record: { ...running, status: 'completed', revision: 2, resultRef },
+  });
+  return { ...f, running };
+}
+
+it('records completion only after verifying an owner-scoped saved result and current source', async () => {
+  const f = await runningFixture();
+  await expect(
+    f.service.complete(recipient, input.id, 1, claimToken, resultRef),
+  ).resolves.toMatchObject({
+    status: 'updated',
+  });
+  expect(f.verifyResult).toHaveBeenCalledWith(
+    { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+    f.running,
+    resultRef,
+  );
+  expect(f.get).toHaveBeenCalledTimes(3);
+  expect(f.updateWorkHandoff).toHaveBeenCalledWith({
+    recipient: { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+    id: input.id,
+    revision: 1,
+    claimToken,
+    to: 'completed',
+    resultRef,
+  });
+});
+
+it('refuses missing result, unverified result, and verifier failure without writing completion', async () => {
+  const f = await runningFixture();
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, '')).rejects.toThrow(
+    'INVALID_WORK_HANDOFF_COMPLETION',
+  );
+  await expect(
+    f.service.complete(recipient, input.id, 1, 'not-a-claim', resultRef),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_COMPLETION');
+  f.verifyResult.mockResolvedValueOnce(false);
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
+    'WORK_HANDOFF_RESULT_UNVERIFIED',
+  );
+  f.verifyResult.mockResolvedValueOnce({ ok: false } as never);
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
+    'WORK_HANDOFF_RESULT_UNVERIFIED',
+  );
+  f.verifyResult.mockRejectedValueOnce(new Error('artifact store unavailable'));
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
+    'artifact store unavailable',
+  );
+  expect(f.updateWorkHandoff).not.toHaveBeenCalled();
+});
+
+it('refuses stale claim, revoked source and changed source after result verification', async () => {
+  const f = await runningFixture();
+  await expect(f.service.complete(recipient, input.id, 0, claimToken, resultRef)).rejects.toThrow(
+    'WORK_HANDOFF_CLAIM_NOT_CURRENT',
+  );
+  f.get.mockRejectedValueOnce(new Error('GROUP_NOT_AUTHORIZED'));
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
+    'GROUP_NOT_AUTHORIZED',
+  );
+  f.get.mockResolvedValueOnce(detail).mockResolvedValueOnce({
+    ...detail,
+    order: { ...detail.order, status: 'completed' },
+  });
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
+    'WORK_HANDOFF_SOURCE_CHANGED',
+  );
+  expect(f.updateWorkHandoff).not.toHaveBeenCalled();
+});
+
+it('refuses completion when recipient agent access is revoked after result verification', async () => {
+  const f = await runningFixture();
+  f.canUseAgent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
+    'WORK_HANDOFF_AGENT_NOT_AUTHORIZED',
+  );
+  expect(f.verifyResult).toHaveBeenCalledTimes(1);
+  expect(f.updateWorkHandoff).not.toHaveBeenCalled();
+});
+
+it('does not overwrite a cancellation or a fenced claim conflict', async () => {
+  const f = await runningFixture();
+  f.getReceivedWorkHandoff.mockResolvedValueOnce({ ...f.running, status: 'cancel_requested' });
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).rejects.toThrow(
+    'WORK_HANDOFF_CLAIM_NOT_CURRENT',
+  );
+  f.updateWorkHandoff.mockResolvedValueOnce({ status: 'conflict' });
+  await expect(f.service.complete(recipient, input.id, 1, claimToken, resultRef)).resolves.toEqual({
+    status: 'conflict',
+  });
+  expect(f.updateWorkHandoff).toHaveBeenCalledTimes(1);
 });
