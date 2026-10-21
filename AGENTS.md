@@ -6,6 +6,11 @@ Shared API types and services live in `packages/data-provider`, and the React ap
 `client` with shared primitives in `packages/client`. Chat state, transport and message components
 are moving into `packages/chat` (`@librechat/chat`), which never imports the app.
 
+For LEAF RiverChat work, read the [multi-agent collaboration policy](docs/riverchat/governance/multi-agent-collaboration-policy-v1.md)
+at the start of each task. Apply it alongside this file and existing authorization; this file's
+worktree, verification, and public PR rules remain in force. A candidate branch copy of the policy
+does not by itself authorize integration or deployment.
+
 ## Branching and pull requests
 
 Normally branch off `dev` and target `dev`; `gh pr create` defaults to `main`, so pass `--base dev`
