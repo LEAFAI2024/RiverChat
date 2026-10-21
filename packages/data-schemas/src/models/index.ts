@@ -12,6 +12,7 @@ import { createSkillUploadIntentModel } from './skillUploadIntent';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
+import { createWorkHandoffDraftModel } from './handoffDraft';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
 import { createResourceLockModel } from './resourceLock';
@@ -110,6 +111,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ScheduleRun: ReturnType<typeof createScheduleRunModel>;
   Todo: ReturnType<typeof createTodoModel>;
   WorkHandoff: ReturnType<typeof createWorkHandoffModel>;
+  WorkHandoffDraft: ReturnType<typeof createWorkHandoffDraftModel>;
   RefreshTokenBridge: ReturnType<typeof createRefreshTokenBridgeModel>;
   OpenIDRefreshFlight: ReturnType<typeof createOpenIDRefreshFlightModel>;
   ResourceLock: ReturnType<typeof createResourceLockModel>;
@@ -166,6 +168,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ScheduleRun: createScheduleRunModel(mongoose),
     Todo: createTodoModel(mongoose),
     WorkHandoff: createWorkHandoffModel(mongoose),
+    WorkHandoffDraft: createWorkHandoffDraftModel(mongoose),
     Notebook: createNotebookModel(mongoose),
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),
     OpenIDRefreshFlight: createOpenIDRefreshFlightModel(mongoose),

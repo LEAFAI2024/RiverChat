@@ -166,7 +166,8 @@ import {
 import { createScheduleMethods, type ScheduleMethods } from './schedule';
 import { createNotebookMethods } from './notebook';
 import { createTodoMethods } from './todo';
-import { createWorkHandoffMethods } from './handoff';
+import { createWorkHandoffMethods, type WorkHandoffMethods } from './handoff';
+import { createWorkHandoffDraftMethods, type WorkHandoffDraftMethods } from './handoffDraft';
 export type {
   WorkHandoffActor,
   WorkHandoffInput,
@@ -174,6 +175,8 @@ export type {
   WorkHandoffTransition,
 } from './handoff';
 export { WorkHandoffConflictError } from './handoff';
+export type { WorkHandoffDraftMethods } from './handoffDraft';
+export { WorkHandoffDraftConflictError } from './handoffDraft';
 import {
   createAgentQueuedTurnMethods,
   AgentQueuedTurnCapacityError,
@@ -331,6 +334,8 @@ export type AllMethods = ToolApprovalGrantStorage &
   AgentQueuedTurnMethods &
   NotebookMethods &
   TodoMethods &
+  WorkHandoffMethods &
+  WorkHandoffDraftMethods &
   ScheduleMCPConsentStorage &
   ScheduleMethods &
   AgentMethods &
@@ -582,6 +587,7 @@ export function createMethods(
     ...createNotebookMethods(mongoose),
     ...createTodoMethods(mongoose),
     ...createWorkHandoffMethods(mongoose),
+    ...createWorkHandoffDraftMethods(mongoose),
     ...createScheduleMethods(mongoose),
     ...createScheduleMCPConsentStorage(mongoose),
     /* Tier 5 */

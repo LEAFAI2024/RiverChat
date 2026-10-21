@@ -41,6 +41,7 @@ const handoffSchema: Schema<IWorkHandoffDocument> = new Schema(
       ],
     },
     resultRef: { type: String, match: /^\S+$/, maxlength: 256 },
+    lastDraftId: { type: String, match: /^[a-f\d-]{36}$/ },
     waitingReason: { type: String, enum: ['data', 'approval', 'external_receipt'] },
     waitingRef: { type: String, match: /^\S+$/, maxlength: 256 },
     claimToken: { type: String, match: /^[a-f\d-]{36}$/ },

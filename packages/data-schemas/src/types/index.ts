@@ -42,6 +42,7 @@ export * from './queuedTurn';
 export * from './schedule';
 export * from './todo';
 export * from './handoff';
+export * from './handoffDraft';
 /* Access Control */
 export * from './accessRole';
 export * from './aclEntry';

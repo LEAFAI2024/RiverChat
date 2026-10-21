@@ -60,6 +60,7 @@ export {
   digestMCPAuthorityValue,
 } from './methods';
 export { WorkHandoffConflictError } from './methods';
+export { WorkHandoffDraftConflictError } from './methods';
 export { FAVORITE_ITEM_TYPES } from './types/favorite';
 export {
   AGENT_EVENT_ACTOR_SUMMARY_VERSION,
