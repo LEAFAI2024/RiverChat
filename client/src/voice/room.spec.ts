@@ -3,6 +3,8 @@ import { TrackInfo } from '@livekit/protocol';
 import { act, render, screen } from '@testing-library/react';
 import {
   ConnectionState,
+  LocalAudioTrack,
+  LocalTrackPublication,
   RemoteAudioTrack,
   RemoteTrackPublication,
   Room,
@@ -15,6 +17,7 @@ import type { VoiceCaptionPorts } from './transcription';
 import type { VoiceFailurePhase } from './diagnostics';
 import { useVoiceAudioLevel } from './audioLevel';
 import { createVoiceRoom } from './room';
+import * as journal from './journal';
 
 function AudioLevelProbe() {
   return createElement('output', { 'data-testid': 'audio-level' }, useVoiceAudioLevel());
@@ -62,6 +65,195 @@ function setup(
   };
 }
 afterEach(() => jest.restoreAllMocks());
+
+async function readyMicrophoneFixture() {
+  const fixture = setup();
+  const { room, voice } = fixture;
+  let handler!: TextStreamHandler;
+  jest.spyOn(room, 'registerTextStreamHandler').mockImplementation((topic, callback) => {
+    if (topic === 'leaf.voice.v1') handler = callback;
+  });
+  await voice.ports.connect(grant, context, new AbortController().signal);
+  Object.defineProperty(room, 'state', { configurable: true, value: ConnectionState.Connected });
+  jest.spyOn(room, 'canPlaybackAudio', 'get').mockReturnValue(true);
+  const participant = {
+    identity: 'agent',
+    isAgent: true,
+    audioTrackPublications: new Map(),
+  } as RemoteParticipant;
+  const remote = new RemoteAudioTrack(
+    { id: 'sender-stats-remote' } as MediaStreamTrack,
+    'sender-stats-remote',
+    {} as RTCRtpReceiver,
+  );
+  jest.spyOn(remote, 'attach').mockImplementation((element?: HTMLMediaElement) => {
+    if (!element) throw new Error('TEST_REQUIRES_AUDIO_ELEMENT');
+    return element;
+  });
+  jest.spyOn(remote, 'detach').mockImplementation((element: HTMLMediaElement) => element);
+  const publication = new RemoteTrackPublication(
+    Track.Kind.Audio,
+    new TrackInfo({ sid: 'sender-stats-remote' }),
+    true,
+  );
+  publication.track = remote;
+  participant.audioTrackPublications.set(publication.trackSid, publication);
+  room.remoteParticipants.set(participant.identity, participant);
+  const reader = {
+    withAbortSignal: () => reader,
+    async *[Symbol.asyncIterator]() {
+      yield JSON.stringify({
+        contract_version: '1',
+        voice_session_id: 'session',
+        type: 'session.ready',
+      });
+    },
+  };
+  handler(reader as unknown as TextStreamReader, { identity: 'agent' });
+  room.emit(RoomEvent.ParticipantConnected, participant);
+  for (let index = 0; index < 12; index++) await Promise.resolve();
+  room.emit(RoomEvent.TrackSubscribed, remote, publication, participant);
+  await voice.ports.ready(new AbortController().signal);
+  jest.spyOn(room.localParticipant, 'setMicrophoneEnabled').mockResolvedValue(undefined);
+  return fixture;
+}
+
+function senderPublication(read: LocalAudioTrack['getSenderStats'] | undefined) {
+  const track = Object.create(LocalAudioTrack.prototype) as LocalAudioTrack;
+  Object.defineProperty(track, 'getSenderStats', { value: read });
+  const publication = new LocalTrackPublication(
+    Track.Kind.Audio,
+    new TrackInfo({ sid: 'sender-stats-local' }),
+  );
+  publication.track = track;
+  return publication;
+}
+
+it('records bounded public microphone sender counters at ready and before close', async () => {
+  const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
+  const fixture = await readyMicrophoneFixture();
+  const stats = jest
+    .fn<ReturnType<LocalAudioTrack['getSenderStats']>, []>()
+    .mockResolvedValueOnce({
+      type: 'audio',
+      timestamp: 1,
+      bytesSent: 12,
+      packetsSent: 2,
+      streamId: 'DO_NOT_LOG_STREAM',
+    })
+    .mockResolvedValueOnce({ type: 'audio', timestamp: 2, bytesSent: 120, packetsSent: 20 });
+  jest
+    .spyOn(fixture.room.localParticipant, 'getTrackPublication')
+    .mockReturnValue(senderPublication(stats));
+
+  await fixture.voice.ports.startMicrophone(new AbortController().signal);
+  await fixture.voice.ports.disposeMedia();
+  await fixture.voice.ports.disposeMedia();
+
+  expect(stats).toHaveBeenCalledTimes(2);
+  expect(stats.mock.invocationCallOrder[1]).toBeLessThan(
+    fixture.disconnect.mock.invocationCallOrder[0],
+  );
+  expect(persist).toHaveBeenCalledWith(
+    expect.objectContaining({
+      event: 'microphone.sender_stats_ready',
+      bytes_sent: 12,
+      packets_sent: 2,
+    }),
+  );
+  expect(persist).toHaveBeenCalledWith(
+    expect.objectContaining({
+      event: 'microphone.sender_stats_before_close',
+      bytes_sent: 120,
+      packets_sent: 20,
+    }),
+  );
+  const snapshots = persist.mock.calls
+    .map(([event]) => event)
+    .filter((event) => event.event.startsWith('microphone.sender_stats_'));
+  expect(snapshots).toHaveLength(2);
+  expect(JSON.stringify(snapshots)).not.toContain('DO_NOT_LOG_STREAM');
+});
+
+it.each(['missing-track', 'missing-api', 'rejected', 'invalid-counters'] as const)(
+  'records unavailable sender stats without fabricated counters or leaking details: %s',
+  async (kind) => {
+    const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
+    const fixture = await readyMicrophoneFixture();
+    const stats = jest
+      .fn<ReturnType<LocalAudioTrack['getSenderStats']>, []>()
+      .mockImplementation(() => {
+        if (kind === 'rejected') return Promise.reject(new Error('PRIVATE_DEVICE_LABEL'));
+        if (kind === 'invalid-counters')
+          return Promise.resolve({ type: 'audio', timestamp: 1, bytesSent: -1, packetsSent: NaN });
+        return Promise.resolve(undefined);
+      });
+    jest
+      .spyOn(fixture.room.localParticipant, 'getTrackPublication')
+      .mockReturnValue(
+        kind === 'missing-track'
+          ? undefined
+          : senderPublication(kind === 'missing-api' ? undefined : stats),
+      );
+
+    await fixture.voice.ports.startMicrophone(new AbortController().signal);
+    await fixture.voice.ports.disposeMedia();
+    for (let index = 0; index < 8; index++) await Promise.resolve();
+
+    const snapshots = persist.mock.calls
+      .map(([event]) => event)
+      .filter((event) => event.event.startsWith('microphone.sender_stats_'));
+    expect(snapshots).toHaveLength(2);
+    for (const snapshot of snapshots) {
+      expect(snapshot.error_code).toBe('VOICE_MICROPHONE_SENDER_STATS_UNAVAILABLE');
+      expect(snapshot).not.toHaveProperty('bytes_sent');
+      expect(snapshot).not.toHaveProperty('packets_sent');
+    }
+    expect(JSON.stringify(snapshots)).not.toContain('PRIVATE_DEVICE_LABEL');
+    expect(fixture.hooks.onError).not.toHaveBeenCalled();
+  },
+);
+
+it('does not delay room cleanup for pending sender stats and keeps late results on their session', async () => {
+  const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
+  const fixture = await readyMicrophoneFixture();
+  let finish!: (value: Awaited<ReturnType<LocalAudioTrack['getSenderStats']>>) => void;
+  const stats = jest
+    .fn<ReturnType<LocalAudioTrack['getSenderStats']>, []>()
+    .mockResolvedValueOnce({ type: 'audio', timestamp: 1, bytesSent: 0 })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+  jest
+    .spyOn(fixture.room.localParticipant, 'getTrackPublication')
+    .mockReturnValue(senderPublication(stats));
+
+  await fixture.voice.ports.startMicrophone(new AbortController().signal);
+  const cleanup = fixture.voice.ports.disposeMedia();
+  await cleanup;
+
+  expect(fixture.disconnect).toHaveBeenCalledTimes(1);
+  expect(
+    persist.mock.calls.some(([event]) => event.event === 'microphone.sender_stats_before_close'),
+  ).toBe(false);
+
+  finish({ type: 'audio', timestamp: 2, packetsSent: 9 });
+  for (let index = 0; index < 8; index++) await Promise.resolve();
+
+  const lateSnapshot = persist.mock.calls
+    .map(([event]) => event)
+    .find((event) => event.event === 'microphone.sender_stats_before_close');
+  expect(lateSnapshot).toMatchObject({
+    voice_session_id: 'session',
+    conversation_id: 'conversation',
+    packets_sent: 9,
+  });
+  expect(lateSnapshot).not.toHaveProperty('bytes_sent');
+  expect(lateSnapshot).not.toHaveProperty('bytes');
+});
 it('observes official participant order only during recording tests and removes observers on Off', async () => {
   const fixture = setup(undefined, new File(['audio'], 'test.wav', { type: 'audio/wav' }));
   const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);

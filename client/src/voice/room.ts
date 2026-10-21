@@ -1,5 +1,5 @@
-import { Room, RoomEvent, Track } from 'livekit-client';
 import { VoiceTextBridge } from '@leaf/voice-text-bridge';
+import { LocalAudioTrack, Room, RoomEvent, Track } from 'livekit-client';
 import type { RemoteParticipant, TextStreamReader } from 'livekit-client';
 import type { Hooks } from '@leaf/voice-text-bridge';
 import type { VoiceCaptionPorts } from './transcription';
@@ -30,8 +30,7 @@ export function createVoiceRoom(
   let media: ReturnType<typeof createVoiceMedia> | undefined;
   let audioLevel: ReturnType<typeof createVoiceAudioLevelChannel> | undefined;
   let activeSpeakersHandler:
-    | ((speakers: Array<{ sid: string; audioLevel: number }>) => void)
-    | undefined;
+    ((speakers: Array<{ sid: string; audioLevel: number }>) => void) | undefined;
   let closed = false;
   let connectionSignal: AbortSignal | undefined;
   let unsubscribeTranscriptions: (() => void) | undefined;
@@ -43,9 +42,9 @@ export function createVoiceRoom(
   let benchmark: ReturnType<typeof createVoicePcmBenchmark> | undefined;
   let recordingDestination: MediaStreamAudioDestinationNode | undefined;
   let openingStream:
-    | { identity: string; reader: TextStreamReader; receive: () => void }
-    | undefined;
+    { identity: string; reader: TextStreamReader; receive: () => void } | undefined;
   let disposingMedia: Promise<void> | undefined;
+  const senderSnapshots = new Set<'ready' | 'before_close'>();
   const disconnectingRooms = new WeakMap<Room, Promise<void>>();
   const disconnectedRooms = new WeakSet<Room>();
   const disconnectRoom = (target: Room) => {
@@ -192,10 +191,55 @@ export function createVoiceRoom(
       if (signal.aborted) aborted();
       operation.then(() => finish(), finish);
     });
+  const snapshotMicrophoneSender = (stage: 'ready' | 'before_close', owned: Room) => {
+    if (!identity || recordingFile || senderSnapshots.has(stage)) return;
+    senderSnapshots.add(stage);
+    const owner = { ...identity };
+    let completed = false;
+    const emit = (counters?: { bytes_sent?: number; packets_sent?: number }) => {
+      if (completed) return;
+      completed = true;
+      const entry = {
+        ...owner,
+        event: `microphone.sender_stats_${stage}`,
+        timestamp: new Date().toISOString(),
+        elapsed_ms: performance.now() - began,
+        ...(counters ?? { error_code: 'VOICE_MICROPHONE_SENDER_STATS_UNAVAILABLE' }),
+      };
+      console.info('[NaturalVoice] Media event', JSON.stringify(entry));
+      persistVoiceEvent(entry);
+    };
+    try {
+      const track = owned.localParticipant.getTrackPublication(Track.Source.Microphone)?.track;
+      if (!(track instanceof LocalAudioTrack) || typeof track.getSenderStats !== 'function') {
+        emit();
+        return;
+      }
+      const stats = track.getSenderStats();
+      const operation = stats.then((value) => {
+        const validCounter = (counter: number | undefined): counter is number =>
+          counter !== undefined && Number.isSafeInteger(counter) && counter >= 0;
+        const bytes = value?.bytesSent;
+        const packets = value?.packetsSent;
+        if (!validCounter(bytes) && !validCounter(packets)) {
+          emit();
+          return;
+        }
+        emit({
+          ...(validCounter(bytes) ? { bytes_sent: bytes } : {}),
+          ...(validCounter(packets) ? { packets_sent: packets } : {}),
+        });
+      });
+      void bounded(operation, new AbortController().signal).catch(() => emit());
+    } catch {
+      emit();
+    }
+  };
   const disposeMedia = () => {
     if (disposingMedia) return disposingMedia;
     const operation = (async () => {
       mark('room.dispose_start');
+      if (room) snapshotMicrophoneSender('before_close', room);
       closed = true;
       const failures: unknown[] = [];
       const attempt = (cleanup: () => void) => {
@@ -457,6 +501,7 @@ export function createVoiceRoom(
         throw error;
       }
       mark('microphone.ready');
+      snapshotMicrophoneSender('ready', owned);
       benchmark?.attach(
         'input',
         owned.localParticipant.getTrackPublication(Track.Source.Microphone)?.track
