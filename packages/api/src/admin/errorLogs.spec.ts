@@ -43,7 +43,11 @@ describe('createAdminErrorLogHandlers', () => {
           request_id: 'req-123',
           stack: 'private stack',
         }),
-        JSON.stringify({ level: 'warn', timestamp: '2026-10-21T08:01:00.000Z', message: 'ignored' }),
+        JSON.stringify({
+          level: 'warn',
+          timestamp: '2026-10-21T08:01:00.000Z',
+          message: 'ignored',
+        }),
         '{malformed',
       ].join('\n'),
     );
@@ -53,7 +57,10 @@ describe('createAdminErrorLogHandlers', () => {
     });
     const res = createResponse();
 
-    await handlers.getErrorLogs({ query: { from: '2026-10-21', to: '2026-10-21' } } as ServerRequest, res);
+    await handlers.getErrorLogs(
+      { query: { from: '2026-10-21', to: '2026-10-21' } } as unknown as ServerRequest,
+      res,
+    );
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({
@@ -84,7 +91,9 @@ describe('createAdminErrorLogHandlers', () => {
     const res = createResponse();
 
     await handlers.getErrorLogs(
-      { query: { from: '2026-10-01', to: '2026-10-22', secret: 'unexpected' } } as ServerRequest,
+      {
+        query: { from: '2026-10-01', to: '2026-10-22', secret: 'unexpected' },
+      } as unknown as ServerRequest,
       res,
     );
 
@@ -99,7 +108,10 @@ describe('createAdminErrorLogHandlers', () => {
     });
     const res = createResponse();
 
-    await handlers.getErrorLogs({ query: { from: '2026-10-21', to: '2026-10-21' } } as ServerRequest, res);
+    await handlers.getErrorLogs(
+      { query: { from: '2026-10-21', to: '2026-10-21' } } as unknown as ServerRequest,
+      res,
+    );
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith(
