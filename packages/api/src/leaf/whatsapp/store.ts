@@ -558,8 +558,9 @@ export class WhatsAppStore {
     );
     const row = result.rows[0];
     if (!row) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    if (row.claimed_elsewhere) throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
     if (row.canonical_source_ref === null) throw new FoundationError('WHATSAPP_SOURCE_UNCLAIMED');
-    if (row.claimed_elsewhere || row.canonical_source_ref !== canonicalSource)
+    if (row.canonical_source_ref !== canonicalSource)
       throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
   }
 
