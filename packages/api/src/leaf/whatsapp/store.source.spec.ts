@@ -1,0 +1,181 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import type { WhatsAppMessage } from 'librechat-data-provider';
+import type { Pool } from 'pg';
+import type { WhatsAppBinding, WhatsAppSourceBatch, WhatsAppSourceStore } from './types';
+import { validateWhatsAppSourceBatch, WhatsAppStore } from './store';
+import { FoundationError } from '../foundation/types';
+import { readWhatsAppContacts } from './contacts';
+
+const owner = { tenantId: 'tenant', riverUserId: 'user' };
+const accountId = 'account';
+const directJid = '12025550123@s.whatsapp.net';
+
+function sourceBatch(message: WhatsAppMessage): WhatsAppSourceBatch {
+  return { messages: [message], removals: [], sourceCursor: 1 };
+}
+
+describe('WhatsApp source ownership and batch validation', () => {
+  test('rejects unclaimed sources before a store or contact read can proceed', async () => {
+    const query = jest.fn().mockResolvedValue({
+      rows: [{ canonical_source_ref: null, claimed_elsewhere: false }],
+      rowCount: 1,
+    });
+    const store = new WhatsAppStore({ query } as unknown as Pool);
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-unclaimed-'));
+    const sourcePath = join(directory, 'wacli.db');
+    writeFileSync(sourcePath, 'source');
+
+    try {
+      await expect(store.verifySource(owner, accountId, sourcePath)).rejects.toMatchObject({
+        code: 'WHATSAPP_SOURCE_UNCLAIMED',
+      });
+      expect(query).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('canonicalizes a symlink alias before checking source ownership', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-canonical-'));
+    const sourceDirectory = join(directory, 'source');
+    const aliasDirectory = join(directory, 'alias');
+    mkdirSync(sourceDirectory);
+    writeFileSync(join(sourceDirectory, 'wacli.db'), 'source');
+    symlinkSync(sourceDirectory, aliasDirectory, 'junction');
+    const sourcePath = join(sourceDirectory, 'wacli.db');
+    const canonicalPath = process.platform === 'win32' ? sourcePath.toLowerCase() : sourcePath;
+    const aliasPath = join(aliasDirectory, 'wacli.db');
+    const query = jest.fn().mockResolvedValue({
+      rows: [{ canonical_source_ref: canonicalPath, claimed_elsewhere: false }],
+      rowCount: 1,
+    });
+    const store = new WhatsAppStore({ query } as unknown as Pool);
+
+    try {
+      await expect(store.verifySource(owner, accountId, aliasPath)).resolves.toBeUndefined();
+      expect(query.mock.calls[0]?.[1]).toEqual([
+        owner.tenantId,
+        owner.riverUserId,
+        accountId,
+        canonicalPath,
+      ]);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects a second account claiming the same database through another symlink', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-claim-aliases-'));
+    const sourceDirectory = join(directory, 'source');
+    const firstAliasDirectory = join(directory, 'first-alias');
+    const secondAliasDirectory = join(directory, 'second-alias');
+    mkdirSync(sourceDirectory);
+    const sourcePath = join(sourceDirectory, 'wacli.db');
+    writeFileSync(sourcePath, 'source');
+    symlinkSync(sourceDirectory, firstAliasDirectory, 'junction');
+    symlinkSync(sourceDirectory, secondAliasDirectory, 'junction');
+    const firstAccountId = 'first-account';
+    const secondAccountId = 'second-account';
+    const claimedSources = new Map<string, string | null>([
+      [firstAccountId, null],
+      [secondAccountId, null],
+    ]);
+    const advisoryPaths: string[] = [];
+    let activeAccountId = '';
+    const client = {
+      query: jest.fn(async (sql: string, values?: unknown[]) => {
+        let rows: object[] = [];
+        if (sql.includes('pg_advisory_xact_lock')) {
+          advisoryPaths.push(String(values?.[0]));
+        } else if (sql.includes('SELECT canonical_source_ref FROM leaf_whatsapp.accounts')) {
+          activeAccountId = String(values?.[2]);
+          if (claimedSources.has(activeAccountId))
+            rows = [{ canonical_source_ref: claimedSources.get(activeAccountId) ?? null }];
+        } else if (sql.startsWith('SELECT account_id FROM leaf_whatsapp.accounts')) {
+          const existing = [...claimedSources].find(
+            ([id, source]) => id !== activeAccountId && source === values?.[0],
+          );
+          if (existing) rows = [{ account_id: existing[0] }];
+        } else if (sql.startsWith('UPDATE leaf_whatsapp.accounts SET canonical_source_ref')) {
+          claimedSources.set(activeAccountId, String(values?.[3]));
+        }
+        return { rows, rowCount: rows.length };
+      }),
+      release: jest.fn(),
+    };
+    const store = new WhatsAppStore({
+      connect: async () => client,
+    } as unknown as Pool);
+    const expectedCanonicalPath =
+      process.platform === 'win32'
+        ? realpathSync(sourcePath).toLowerCase()
+        : realpathSync(sourcePath);
+
+    try {
+      await store.claimSource(owner, firstAccountId, join(firstAliasDirectory, 'wacli.db'));
+      await expect(
+        store.claimSource(
+          { tenantId: 'other-tenant', riverUserId: 'other-user' },
+          secondAccountId,
+          join(secondAliasDirectory, 'wacli.db'),
+        ),
+      ).rejects.toMatchObject({ code: 'WHATSAPP_BINDING_CONFLICT' });
+      expect(advisoryPaths).toEqual([expectedCanonicalPath, expectedCanonicalPath]);
+      expect(claimedSources.get(firstAccountId)).toBe(expectedCanonicalPath);
+      expect(claimedSources.get(secondAccountId)).toBeNull();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('verifies source ownership before opening a contacts read', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-contact-read-'));
+    writeFileSync(join(directory, 'wacli.db'), 'not a SQLite database');
+    const binding: WhatsAppBinding = {
+      ...owner,
+      accountId,
+      label: 'Test account',
+      storePath: directory,
+      timeZone: 'UTC',
+    };
+    const verifySource = jest.fn(async () => {
+      throw new FoundationError('WHATSAPP_SOURCE_UNCLAIMED');
+    });
+
+    try {
+      await expect(
+        readWhatsAppContacts({ verifySource } as unknown as WhatsAppSourceStore, binding),
+      ).rejects.toMatchObject({ code: 'WHATSAPP_SOURCE_UNCLAIMED' });
+      expect(verifySource).toHaveBeenCalledWith(binding, accountId, expect.any(String));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('accepts known chat JIDs and rejects unknown chat, sender, and removal JIDs', () => {
+    const message: WhatsAppMessage = {
+      id: 'message-1',
+      chatId: '12025550123-67890@g.us',
+      senderId: directJid,
+      timestamp: '2026-10-11T12:30:00.000Z',
+      fromMe: false,
+      text: 'message',
+    };
+    expect(validateWhatsAppSourceBatch(sourceBatch(message)).messages).toHaveLength(1);
+    expect(() =>
+      validateWhatsAppSourceBatch(sourceBatch({ ...message, chatId: 'unknown@unsupported.test' })),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+    expect(() =>
+      validateWhatsAppSourceBatch(sourceBatch({ ...message, senderId: 'unknown@s.whatsapp.net' })),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+    expect(() =>
+      validateWhatsAppSourceBatch({
+        messages: [],
+        removals: [{ chatId: 'unknown@unsupported.test', messageId: 'removed-message' }],
+        sourceCursor: 1,
+      }),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+  });
+});

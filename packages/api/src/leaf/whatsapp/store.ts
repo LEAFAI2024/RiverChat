@@ -33,9 +33,14 @@ import {
   preferenceInputSchema,
   writePreference,
 } from './preferences';
-import { whatsappGroupJidPattern, whatsappDirectJidPattern } from './identifiers';
+import {
+  whatsappChatJidRegex,
+  whatsappDirectJidRegex,
+  whatsappGroupJidPattern,
+  whatsappDirectJidPattern,
+} from './identifiers';
 import { FoundationError } from '../foundation/types';
-import { canonicalWhatsAppSource } from './bindings';
+import { canonicalWhatsAppSource, canonicalWhatsAppSourcePath } from './bindings';
 
 const idSchema = z
   .string()
@@ -81,6 +86,8 @@ const timestampSchema = z
   .datetime({ offset: true })
   .refine((value) => Number.isFinite(Date.parse(value)));
 const sourceText = z.string().refine((value) => !value.includes('\0'));
+const chatJidSchema = idSchema.refine((value) => whatsappChatJidRegex.test(value));
+const directJidSchema = idSchema.refine((value) => whatsappDirectJidRegex.test(value));
 export function normalizeWhatsAppChatSearch(input: string | undefined): string {
   if (input === undefined) return '';
   const result = z
@@ -167,11 +174,14 @@ function hasHttpLink(message: WhatsAppMessage): boolean {
 const messageSchema = z
   .object({
     id: idSchema,
-    chatId: idSchema,
+    chatId: chatJidSchema,
     chatTitle: idSchema.optional(),
-    senderId: idSchema.optional(),
+    senderId: directJidSchema.optional(),
     senderName: sourceText.refine((value) => value.trim().length > 0).optional(),
-    replyTo: z.object({ messageId: idSchema, senderId: idSchema.optional() }).strict().optional(),
+    replyTo: z
+      .object({ messageId: idSchema, senderId: directJidSchema.optional() })
+      .strict()
+      .optional(),
     forwarded: z.boolean().optional(),
     timestamp: timestampSchema,
     fromMe: z.boolean(),
@@ -196,7 +206,7 @@ export function validateWhatsAppMessage(input: WhatsAppMessage): WhatsAppMessage
 const batchSchema = z
   .object({
     messages: z.array(messageSchema),
-    removals: z.array(z.object({ chatId: idSchema, messageId: idSchema }).strict()),
+    removals: z.array(z.object({ chatId: chatJidSchema, messageId: idSchema }).strict()),
     sourceCursor: z.number().int().nonnegative().safe(),
   })
   .strict()
@@ -430,14 +440,15 @@ export class WhatsAppStore {
     authorize?: (client: PoolClient) => Promise<void>,
   ): Promise<void> {
     const values = scopeValues(owner, id);
-    validate(
+    const sourcePath = validate(
       z.string().min(1).max(4096).refine(isAbsolute),
       canonical,
       'WHATSAPP_SOURCE_PATH_INVALID',
     );
+    const canonicalSource = canonicalWhatsAppSourcePath(sourcePath);
     await this.transaction(async (client) => {
       if (authorize) await authorize(client);
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [canonical]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [canonicalSource]);
       const account = await client.query<{ canonical_source_ref: string | null }>(
         `SELECT canonical_source_ref FROM leaf_whatsapp.accounts
          WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 FOR UPDATE`,
@@ -446,12 +457,12 @@ export class WhatsAppStore {
       if (!account.rows[0]) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
       if (
         account.rows[0].canonical_source_ref !== null &&
-        account.rows[0].canonical_source_ref !== canonical
+        account.rows[0].canonical_source_ref !== canonicalSource
       )
         throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
       const existing = await client.query<{ account_id: string }>(
         'SELECT account_id FROM leaf_whatsapp.accounts WHERE canonical_source_ref=$1',
-        [canonical],
+        [canonicalSource],
       );
       if (existing.rows[0] && existing.rows[0].account_id !== id)
         throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
@@ -459,7 +470,7 @@ export class WhatsAppStore {
         `UPDATE leaf_whatsapp.accounts SET canonical_source_ref=$4
          WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
            AND canonical_source_ref IS DISTINCT FROM $4`,
-        [...values, canonical],
+        [...values, canonicalSource],
       );
       if (authorize) await authorize(client);
     });
@@ -535,6 +546,7 @@ export class WhatsAppStore {
   }
 
   async verifySource(owner: WhatsAppOwner, id: string, canonical: string): Promise<void> {
+    const canonicalSource = canonicalWhatsAppSourcePath(canonical);
     const result = await this.pool.query<{
       canonical_source_ref: string | null;
       claimed_elsewhere: boolean;
@@ -542,14 +554,12 @@ export class WhatsAppStore {
       `SELECT a.canonical_source_ref, EXISTS (SELECT 1 FROM leaf_whatsapp.accounts other
          WHERE other.canonical_source_ref=$4 AND other.account_id<>a.account_id) AS claimed_elsewhere
        FROM leaf_whatsapp.accounts a WHERE a.tenant_id=$1 AND a.river_user_id=$2 AND a.account_id=$3`,
-      [...scopeValues(owner, id), canonical],
+      [...scopeValues(owner, id), canonicalSource],
     );
     const row = result.rows[0];
     if (!row) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-    if (
-      row.claimed_elsewhere ||
-      (row.canonical_source_ref !== null && row.canonical_source_ref !== canonical)
-    )
+    if (row.canonical_source_ref === null) throw new FoundationError('WHATSAPP_SOURCE_UNCLAIMED');
+    if (row.claimed_elsewhere || row.canonical_source_ref !== canonicalSource)
       throw new FoundationError('WHATSAPP_BINDING_CONFLICT');
   }
 

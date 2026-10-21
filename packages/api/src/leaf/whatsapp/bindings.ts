@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
@@ -54,9 +54,15 @@ export function parseWhatsAppBindings(input: string | undefined): WhatsAppBindin
 
 /** Capture resolves only the target; PostgreSQL permanently owns this reference. */
 export function canonicalWhatsAppSource(binding: WhatsAppBinding): string {
+  return canonicalWhatsAppSourcePath(join(binding.storePath, 'wacli.db'));
+}
+
+export function canonicalWhatsAppSourcePath(sourceFile: string): string {
+  if (!isAbsolute(sourceFile)) throw new FoundationError('WHATSAPP_SOURCE_PATH_INVALID');
   let canonical: string;
   try {
-    canonical = realpathSync(join(binding.storePath, 'wacli.db'));
+    canonical = realpathSync(sourceFile);
+    if (!statSync(canonical).isFile()) throw new FoundationError('WHATSAPP_SOURCE_UNAVAILABLE');
   } catch {
     throw new FoundationError('WHATSAPP_SOURCE_UNAVAILABLE');
   }
