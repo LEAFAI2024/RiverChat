@@ -78,6 +78,21 @@ integration('personal composer persistence in dedicated real PostgreSQL', () => 
     await foundation.bootstrap();
     await conversations.bootstrap();
     await store.bootstrap();
+    // The shared cleanup below revokes bridge sessions for every fixture tenant.
+    // Bootstrap that table before the HTTP test creates its first bridge session.
+    const schemaBridge = new implementation.LeafLoginBridge({
+      pool,
+      foundation,
+      tenantId: 'composer-acceptance-schema',
+      encryptionKey: Buffer.alloc(32, 5),
+      sessionTtlMs: 86400000,
+      loginClient: new implementation.LeafLoginClient({
+        baseUrl: 'http://127.0.0.1/synthetic-login/',
+        getAppSecret: () => 'synthetic-app-secret',
+      }),
+      provisionUser: async () => undefined,
+    });
+    await schemaBridge.bootstrap();
   });
   beforeEach(async () => {
     owner = {
@@ -368,8 +383,14 @@ integration('personal composer persistence in dedicated real PostgreSQL', () => 
     });
     await bridge.bootstrap();
     const a = await bridge.login('http-fixture@example.org', 'synthetic-password');
+    const aContext = await bridge.context(a.riverUserId, a.sessionId);
+    const aRefresh = await bridge.refresh(aContext, 'login', randomUUID());
+    if (!aRefresh.success) throw new Error('COMPOSER_HTTP_FIXTURE_REFRESH_FAILED');
     sourceId = '62';
     const b = await bridge.login('http-fixture@example.org', 'synthetic-password');
+    const bContext = await bridge.context(b.riverUserId, b.sessionId);
+    const bRefresh = await bridge.refresh(bContext, 'login', randomUUID());
+    if (!bRefresh.success) throw new Error('COMPOSER_HTTP_FIXTURE_REFRESH_FAILED');
     const origin = 'http://127.0.0.1';
     const app = express();
     app.use(express.json());
@@ -408,7 +429,9 @@ integration('personal composer persistence in dedicated real PostgreSQL', () => 
       .set('Origin', origin)
       .set('Cookie', cookie)
       .send(mutation);
-    expect(saved.status).toBe(200);
+    if (saved.status !== 200) {
+      throw new Error(`COMPOSER_HTTP_SAVE_FAILED:${String(saved.body.error_code ?? saved.status)}`);
+    }
     expect(saved.body.records[0]).toMatchObject({ revision: 1, state });
     const fetched = await request(app).get('/api/auth/leaf/composer').set('Cookie', cookie);
     expect(fetched.status).toBe(200);
