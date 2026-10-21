@@ -42,6 +42,28 @@ export type {
   PersistedLegacyWhatsAppMigrationLedgerSnapshot,
 } from './migration-store';
 export { inventoryLegacyWhatsAppSources } from './legacyInventory';
+export { fingerprintWhatsAppLegacyScope } from './fingerprints';
+export { fingerprintWhatsAppCompanyLineGeneration } from './targetFingerprint';
+export { compareWhatsAppCompanyLineFingerprints } from './targetComparison';
+export type { WhatsAppCompanyLineFingerprintComparison } from './targetComparison';
+export type {
+  WhatsAppCompanyLineFingerprintReceipt,
+  WhatsAppCompanyLineFingerprintScope,
+  WhatsAppCompanyLineTableFingerprint,
+} from './targetFingerprint';
+export { compareWhatsAppLegacyFingerprints } from './comparison';
+export type { WhatsAppLegacyFingerprintComparison } from './comparison';
+export type {
+  WhatsAppLegacyFingerprintScope,
+  WhatsAppLegacyTableFingerprint,
+  WhatsAppLegacyFingerprintReceipt,
+} from './fingerprints';
+export { inventoryWhatsAppOfflineSnapshot } from './snapshot';
+export type {
+  WhatsAppOfflineSnapshotInput,
+  WhatsAppOfflineSnapshotInventory,
+  WhatsAppOfflineTableInventory,
+} from './snapshot';
 export { WhatsAppCompanyLineStore } from './store';
 export { WhatsAppCompanyLineDataStore } from './line-data';
 export type {
