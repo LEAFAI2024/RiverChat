@@ -1,30 +1,12 @@
 import { useEffect, useId, useState } from 'react';
-import { Button, Input, Label, Switch } from '@librechat/client';
-import type { WhatsAppDailySummary, WhatsAppSummaryGeneration } from 'librechat-data-provider';
+import { Button, Label, Switch } from '@librechat/client';
+import type { WhatsAppDailySummary } from 'librechat-data-provider';
 import {
   useWhatsAppSummaries,
   useWhatsAppSummarySettings,
 } from '~/data-provider/Leaf/whatsappSummary';
 import useLocalize from '~/hooks/useLocalize';
 import Status from './Status';
-
-function dateInTimeZone(timeZone: string): string | undefined {
-  try {
-    const parts = new Intl.DateTimeFormat('en', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(new Date());
-    const year = parts.find((part) => part.type === 'year')?.value;
-    const month = parts.find((part) => part.type === 'month')?.value;
-    const day = parts.find((part) => part.type === 'day')?.value;
-    if (!year || !month || !day) return undefined;
-    return `${year}-${month}-${day}`;
-  } catch {
-    return undefined;
-  }
-}
 
 function SummaryCard({ summary }: { summary: WhatsAppDailySummary }) {
   const localize = useLocalize();
@@ -37,7 +19,7 @@ function SummaryCard({ summary }: { summary: WhatsAppDailySummary }) {
         </p>
       )}
       {summary.text ? (
-        <p className="whitespace-pre-wrap text-sm">{summary.text}</p>
+        <p className="text-sm whitespace-pre-wrap">{summary.text}</p>
       ) : (
         <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_summary_empty')}</p>
       )}
@@ -51,19 +33,7 @@ export default function DailySummary({ userId, accountId }: { userId: string; ac
   const settings = useWhatsAppSummarySettings(userId, accountId);
   const summaries = useWhatsAppSummaries(userId, accountId);
   const [enabled, setEnabled] = useState(false);
-  const [selectedDate, setSelectedDate] = useState('');
-  const [generation, setGeneration] = useState<WhatsAppSummaryGeneration>();
-  const today = settings.data ? dateInTimeZone(settings.data.timeZone) : undefined;
-  const date = selectedDate || today || '';
-  const savedForDate = summaries.data?.pages
-    .flatMap((page) => page.items)
-    .find((item) => item.date === date);
-  const generatedForDate =
-    generation && generation.outcome !== 'empty' && generation.summary.date === date
-      ? generation.summary
-      : undefined;
-  const visibleSummary = generatedForDate ?? savedForDate;
-  const emptyForDate = generation?.outcome === 'empty' && generation.date === date;
+  const savedSummaries = summaries.data?.pages.flatMap((page) => page.items) ?? [];
 
   useEffect(() => {
     if (settings.data) setEnabled(settings.data.enabled);
@@ -111,7 +81,7 @@ export default function DailySummary({ userId, accountId }: { userId: string; ac
         />
       </div>
       {settings.data?.lastError && (
-        <p role="alert" className="text-text-secondary break-words text-sm">
+        <p role="alert" className="text-text-secondary text-sm break-words">
           {settings.data.lastError}
         </p>
       )}
@@ -120,49 +90,14 @@ export default function DailySummary({ userId, accountId }: { userId: string; ac
         loading={settings.isLoading || summaries.isLoading}
       />
       <Status error={settings.save.error} loading={settings.save.isLoading} />
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="w-full space-y-2 sm:w-48">
-          <Label htmlFor={`${id}-date`}>{localize('com_ui_whatsapp_summary_date')}</Label>
-          <Input
-            id={`${id}-date`}
-            type="date"
-            value={date}
-            disabled={!today}
-            onChange={(event) => {
-              setSelectedDate(event.target.value);
-              setGeneration(undefined);
-            }}
-          />
-        </div>
-        <Button
-          onClick={() => {
-            setGeneration(undefined);
-            summaries.generate.mutate(date, { onSuccess: setGeneration });
-          }}
-          disabled={!date || !today || summaries.generate.isLoading}
-        >
-          {localize('com_ui_whatsapp_generate_summary')}
-        </Button>
-      </div>
       <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_summary_scope')}</p>
-      <Status error={summaries.generate.error} loading={summaries.generate.isLoading} />
-      {emptyForDate && (
-        <p role="status" className="text-text-secondary text-sm">
-          {localize('com_ui_whatsapp_summary_empty')}
-        </p>
-      )}
-      {visibleSummary && <SummaryCard summary={visibleSummary} />}
-      {summaries.data?.pages.flatMap((page) => page.items).filter((item) => item.date !== date)
-        .length ? (
+      {savedSummaries.length > 0 && (
         <div className="max-h-64 space-y-3 overflow-y-auto">
-          {summaries.data.pages
-            .flatMap((page) => page.items)
-            .filter((item) => item.date !== date)
-            .map((item) => (
-              <SummaryCard key={item.date} summary={item} />
-            ))}
+          {savedSummaries.map((item) => (
+            <SummaryCard key={item.date} summary={item} />
+          ))}
         </div>
-      ) : null}
+      )}
       {summaries.hasNextPage && (
         <Button
           variant="outline"

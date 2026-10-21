@@ -3,7 +3,7 @@ import axios from 'axios';
 import i18next from 'i18next';
 import userEvent from '@testing-library/user-event';
 import { I18nextProvider } from 'react-i18next';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
@@ -14,7 +14,6 @@ jest.mock('~/utils', () => jest.requireActual('../../../../../packages/client/sr
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Button'),
-  ...jest.requireActual('../../../../../packages/client/src/components/Input'),
   ...jest.requireActual('../../../../../packages/client/src/components/Label'),
   ...jest.requireActual('../../../../../packages/client/src/components/Switch'),
 }));
@@ -90,20 +89,6 @@ function setup() {
   );
 }
 
-function accountLocalToday() {
-  const parts = new Intl.DateTimeFormat('en', {
-    timeZone: initialSettings.timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
-  const year = parts.find((part) => part.type === 'year')?.value;
-  const month = parts.find((part) => part.type === 'month')?.value;
-  const day = parts.find((part) => part.type === 'day')?.value;
-  if (!year || !month || !day) throw new Error('ACCOUNT_LOCAL_DATE_INVALID');
-  return `${year}-${month}-${day}`;
-}
-
 test('summary schedule starts off and clearly scopes generation to opted-in chats', async () => {
   setup();
   const toggle = await screen.findByRole('switch', { name: 'Enable daily summaries' });
@@ -114,6 +99,8 @@ test('summary schedule starts off and clearly scopes generation to opted-in chat
       /Only chats you explicitly include are summarized; each chat is excluded by default/,
     ),
   ).toBeInTheDocument();
+  expect(screen.queryByLabelText('Summary date')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Generate summary' })).not.toBeInTheDocument();
 });
 
 test('enabling the schedule sends the account-scoped revision and remains opt-in', async () => {
@@ -139,23 +126,7 @@ test('enabling the schedule sends the account-scoped revision and remains opt-in
   );
 });
 
-test('manual generation uses the selected account-local date and shows the empty-source result', async () => {
-  const post = jest.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
-    const input = JSON.parse(body as string) as { date: string };
-    return { data: { outcome: 'empty', date: input.date, messageCount: 0 } };
-  });
-  setup();
-  const dateInput = (await screen.findByLabelText('Summary date')) as HTMLInputElement;
-  fireEvent.change(dateInput, { target: { value: '2026-10-08' } });
-  await userEvent.click(screen.getByRole('button', { name: 'Generate summary' }));
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  expect(JSON.parse(post.mock.calls[0][1] as string)).toEqual({ date: '2026-10-08' });
-  expect(await screen.findByRole('status')).toHaveTextContent(
-    'No captured messages were found for this date. No summary was generated.',
-  );
-});
-
-test('invalid account time zone surfaces a settings error instead of silently disabling generation', async () => {
+test('invalid account time zone surfaces a settings error', async () => {
   jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (String(url).endsWith('/summary-settings'))
       return { data: { ...initialSettings, timeZone: 'Not/AZone' } };
@@ -164,14 +135,11 @@ test('invalid account time zone surfaces a settings error instead of silently di
   });
   setup();
   expect(await screen.findByRole('alert')).toBeInTheDocument();
-  expect(screen.getByLabelText('Summary date')).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Generate summary' })).toBeDisabled();
 });
 
 test('invalid time zone in a summary payload reports an error without rendering or generating it', async () => {
   const invalidSummary = {
     ...savedSummary,
-    date: accountLocalToday(),
     timeZone: 'Not/AZone',
   };
   const post = jest.spyOn(axios, 'post');
@@ -187,27 +155,6 @@ test('invalid time zone in a summary payload reports an error without rendering 
   expect(post).not.toHaveBeenCalled();
 });
 
-test('invalid time zone in a generated summary reports an error without showing the summary', async () => {
-  const invalidSummary = {
-    ...savedSummary,
-    date: accountLocalToday(),
-    timeZone: 'Not/AZone',
-  };
-  const post = jest.spyOn(axios, 'post').mockResolvedValue({
-    data: { outcome: 'generated', summary: invalidSummary },
-  });
-  jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (String(url).endsWith('/summary-settings')) return { data: initialSettings };
-    if (String(url).endsWith('/summaries')) return { data: { items: [], nextCursor: null } };
-    throw new Error(`UNEXPECTED_DAILY_SUMMARY_GET:${String(url)}`);
-  });
-  setup();
-  await userEvent.click(await screen.findByRole('button', { name: 'Generate summary' }));
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  expect(await screen.findByRole('alert')).toBeInTheDocument();
-  expect(screen.queryByText(invalidSummary.text)).not.toBeInTheDocument();
-});
-
 test('saved summary shows its stale warning and content without presenting it as verified', async () => {
   jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (String(url).endsWith('/summary-settings')) return { data: initialSettings };
@@ -219,7 +166,7 @@ test('saved summary shows its stale warning and content without presenting it as
   expect(await screen.findByText(savedSummary.text)).toBeInTheDocument();
   expect(
     screen.getByText(
-      'Captured messages changed. Generate this summary again before relying on it.',
+      'Captured messages changed. Check the original messages before relying on this summary.',
     ),
   ).toBeInTheDocument();
 });

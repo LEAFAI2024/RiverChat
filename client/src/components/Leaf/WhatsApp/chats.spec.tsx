@@ -118,6 +118,7 @@ test('uses real primitives, displays exact unread/unknown, preserves server sect
   );
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
   expect(JSON.parse(patch.mock.calls[1][1] as string)).toEqual({ dailySummaryEnabled: true });
+  expect(await screen.findByRole('status')).toHaveTextContent('Included in daily summaries.');
   expect(select).not.toHaveBeenCalled();
   await userEvent.click(row);
   expect(select).toHaveBeenCalledWith(first);

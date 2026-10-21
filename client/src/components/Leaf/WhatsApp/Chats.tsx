@@ -123,6 +123,15 @@ function ChatRow({
           />
         </Button>
       </div>
+      {preferences.isSuccess && preferences.variables?.dailySummaryEnabled !== undefined && (
+        <p role="status" className="text-text-secondary px-2 text-xs">
+          {localize(
+            preferences.data?.dailySummaryEnabled
+              ? 'com_ui_whatsapp_summary_chat_included'
+              : 'com_ui_whatsapp_summary_chat_excluded',
+          )}
+        </p>
+      )}
       <Status error={preferences.error} />
     </li>
   );
@@ -182,7 +191,7 @@ export default function Chats({
       aria-label={localize('com_ui_whatsapp_chats')}
     >
       <div className="shrink-0">
-        <div className="mx-3 mb-1 mt-2 flex items-center gap-2">
+        <div className="mx-3 mt-2 mb-1 flex items-center gap-2">
           <Search aria-hidden="true" className="text-text-secondary size-4 shrink-0" />
           <Input
             ref={input}
