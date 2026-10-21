@@ -23,13 +23,18 @@ import { cn } from '~/utils';
 interface ToolsDropdownProps {
   disabled?: boolean;
   voiceOnly?: boolean;
+  additionalItems?: MenuItemProps[];
 }
 
 /** Ariakit portals to document.body by default, which puts the menu outside every landmark.
  *  Returning null falls back to that default. */
 const getMainLandmark = () => document.querySelector<HTMLElement>('main');
 
-const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
+const ToolsDropdown = ({
+  disabled,
+  voiceOnly = false,
+  additionalItems = [],
+}: ToolsDropdownProps) => {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const context = useBadgeRowContext();
@@ -299,7 +304,7 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
     hideOnClick: false,
     render: (props) => <NaturalVoiceOption {...props} />,
   };
-  const visibleItems = voiceOnly ? [voiceItem] : [...dropdownItems, voiceItem];
+  const visibleItems = voiceOnly ? [voiceItem] : [...dropdownItems, ...additionalItems, voiceItem];
 
   const menuTrigger = (
     <TooltipAnchor
@@ -309,7 +314,7 @@ const ToolsDropdown = ({ disabled, voiceOnly = false }: ToolsDropdownProps) => {
           id="tools-dropdown-button"
           aria-label={localize('com_ui_tools')}
           className={cn(
-            'hover:bg-surface-composer-hover focus-visible:ring-text-primary flex size-theme-control items-center justify-center rounded-theme-control-round p-1 transition-colors duration-theme-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-opacity-50',
+            'hover:bg-surface-composer-hover focus-visible:ring-text-primary size-theme-control rounded-theme-control-round duration-theme-fast focus-visible:ring-opacity-50 flex items-center justify-center p-1 transition-colors focus-visible:ring-2 focus-visible:outline-none',
             isPopoverActive && 'bg-surface-composer-hover',
           )}
         >

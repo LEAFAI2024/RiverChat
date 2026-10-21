@@ -195,6 +195,11 @@ function renderComposer({
 }
 
 const sendButton = () => screen.getByTestId('send-button');
+const attachmentMenu = async () => {
+  const menu = await screen.findByRole('menu');
+  expect(menu).toHaveAttribute('id', 'composer-attach-menu-0');
+  return menu;
+};
 const attach = (container: HTMLElement, file: File) =>
   userEvent.upload(container.querySelector('input[type="file"]') as HTMLInputElement, file);
 const image = () => new File(['image-bytes'], 'cat.png', { type: 'image/png' });
@@ -258,20 +263,18 @@ describe('ChatForm attachments', () => {
     await userEvent.click(icon as SVGElement);
 
     expect(focus).not.toHaveBeenCalled();
-    expect(await screen.findByRole('dialog', { name: 'Attach and tools' })).toBeInTheDocument();
+    expect(await attachmentMenu()).toBeInTheDocument();
   }, 20000);
 
   test('closes an open menu when the textarea is clicked', async () => {
     renderComposer();
     const textarea = await screen.findByTestId('text-input');
     await userEvent.click(screen.getByTestId('composer-palette-button'));
-    expect(await screen.findByRole('dialog', { name: 'Attach and tools' })).toBeInTheDocument();
+    expect(await attachmentMenu()).toBeInTheDocument();
 
     await userEvent.click(textarea);
 
-    await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Attach and tools' })).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
     expect(textarea).toHaveFocus();
   }, 20000);
 

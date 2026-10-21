@@ -3,8 +3,7 @@ import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import FavoriteItem from '../FavoriteItem';
 
-/** Renders the real MinimalIcon so the provider resolution is exercised, unlike
- *  FavoriteItem.spec.tsx which stubs it to assert layout. */
+/** Model favorites retain LEAF branding across provider configurations. */
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useFavorites: () => ({
@@ -29,19 +28,28 @@ const llamaModel: FavoriteModel = {
   endpoint: 'MetaLlama',
 };
 
-describe('FavoriteItem type="model" provider art', () => {
-  it('renders the art named by the endpoint iconURL', () => {
+describe('FavoriteItem type="model" LEAF art', () => {
+  it('keeps LEAF art with a named provider icon', () => {
     render(<FavoriteItem type="model" item={claudeModel} endpointsConfig={endpointsConfig} />);
-    expect(screen.getByRole('img', { name: 'Anthropic', hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
+      'src',
+      '/assets/leaf-chat-logo.jpg',
+    );
   });
 
-  it('renders an image iconURL as the art', () => {
+  it('keeps LEAF art with a custom provider image', () => {
     render(<FavoriteItem type="model" item={llamaModel} endpointsConfig={endpointsConfig} />);
-    expect(screen.getByAltText('MetaLlama Icon')).toHaveAttribute('src', '/assets/meta-llama.png');
+    expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
+      'src',
+      '/assets/leaf-chat-logo.jpg',
+    );
   });
 
-  it('falls back to the custom art when the endpoint resolves to no provider', () => {
+  it('keeps LEAF art without provider configuration', () => {
     render(<FavoriteItem type="model" item={claudeModel} />);
-    expect(screen.getByRole('img', { name: 'Custom', hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole('img', { hidden: true })).toHaveAttribute(
+      'src',
+      '/assets/leaf-chat-logo.jpg',
+    );
   });
 });

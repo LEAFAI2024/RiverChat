@@ -14,6 +14,7 @@ import type {
 import { getAgentAvatarUrl, getIconEndpoint, cn } from '~/utils';
 import ConvoIconURL from '~/components/Endpoints/ConvoIconURL';
 import MinimalIcon from '~/components/Endpoints/MinimalIcon';
+import LeafIcon from '~/components/LeafIcon';
 import { resolveProviderIcon } from '~/hooks/Endpoint';
 import { isImageURL } from '~/utils/icons';
 
@@ -26,6 +27,7 @@ export default function EndpointIcon({
   assistantMap,
   agentsMap,
   context,
+  leafBranding = false,
   size = 20,
 }: {
   conversation: TConversation | TPreset | null;
@@ -35,6 +37,7 @@ export default function EndpointIcon({
   assistantMap?: TAssistantsMap;
   agentsMap?: TAgentsMap;
   className?: string;
+  leafBranding?: boolean;
   size?: number;
 }) {
   const convoIconURL = conversation?.iconURL ?? '';
@@ -73,6 +76,10 @@ export default function EndpointIcon({
         agentName={agentName}
       />
     );
+  }
+
+  if (leafBranding) {
+    return <LeafIcon className={cn('rounded-md object-cover', className)} size={size} />;
   }
 
   return (

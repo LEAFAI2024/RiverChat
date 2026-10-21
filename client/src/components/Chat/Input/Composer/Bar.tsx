@@ -5,17 +5,18 @@ import { IconButton, TooltipAnchor, SendIcon } from '@librechat/client';
 import type { TConversation, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { PaletteEntry, PaletteMode } from '~/hooks/Input/usePaletteEntries';
 import type { Dictation } from '~/hooks/Input/useDictation';
-import type { ExtendedFile, FileSetter } from '~/common';
+import type { ExtendedFile, FileSetter, MenuItemProps } from '~/common';
 import usePaletteEntries from '~/hooks/Input/usePaletteEntries';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import useToolFavorites from '~/hooks/Input/useToolFavorites';
 import useElementSize from '~/hooks/Generic/useElementSize';
 import useChipPacking from '~/hooks/Input/useChipPacking';
 import { useBadgeRowContext } from '~/Providers';
+import ToolsDropdown from '../ToolsDropdown';
 import TokenUsage from '../TokenUsage';
 import { useLocalize } from '~/hooks';
 import Thinking from './Thinking';
-import Palette from './Palette';
+import Attach from './Attach';
 import { cn } from '~/utils';
 import Chip from './Chip';
 
@@ -230,7 +231,6 @@ function Bar({
   setFiles,
   setFilesLoading,
   canAttach,
-  anchorRef,
   showTools,
   isSubmitting,
   showSpeech,
@@ -269,6 +269,37 @@ function Bar({
   /* `usePaletteEntries` already returns nothing once `enabled` is false, so the
      gate lives in one place rather than being re-applied to its result here. */
   const entries = allEntries;
+  const additionalItems = useMemo<MenuItemProps[]>(
+    () =>
+      entries
+        .filter((entry) => entry.itemId === 'artifacts' || entry.section === 'mcp')
+        .map((entry) => ({
+          id: entry.key,
+          label: entry.label,
+          icon: entry.icon,
+          onClick: entry.onSelect,
+          hideOnClick: false,
+          subItems: entry.modes?.length
+            ? [
+                {
+                  id: `${entry.key}:toggle`,
+                  label: localize(entry.active ? 'com_ui_remove_var' : 'com_ui_select_var', {
+                    0: entry.label,
+                  }),
+                  onClick: entry.onSelect,
+                  hideOnClick: false,
+                },
+                ...entry.modes.map((mode) => ({
+                  id: mode.id,
+                  label: mode.label,
+                  onClick: mode.onSelect,
+                  hideOnClick: false,
+                })),
+              ]
+            : undefined,
+        })),
+    [entries, localize],
+  );
 
   /* Catalog skills are excluded: a picked skill is staged context for the next
      turn, so it belongs in the tray above the textarea with files and quotes.
@@ -402,10 +433,9 @@ function Bar({
       <div ref={rowRef} className={rowClass}>
         {/* Never unmounted, so its glyph can turn into the close mark rather
             than one icon being swapped for another. */}
-        <span ref={plusRef} className="shrink-0">
-          <Palette
+        <span ref={plusRef} className="inline-flex shrink-0 items-center gap-1.5">
+          <Attach
             index={index}
-            entries={entries}
             disabled={disabled}
             dictating={dictating}
             onOpened={onPaletteOpen}
@@ -421,7 +451,11 @@ function Bar({
             setFiles={setFiles}
             setFilesLoading={setFilesLoading}
             canAttach={canAttach}
-            anchorRef={anchorRef}
+          />
+          <ToolsDropdown
+            voiceOnly={!showTools}
+            disabled={disabled || dictating}
+            additionalItems={additionalItems}
           />
         </span>
         {/* A box rather than `contents` so it has something to move: the split

@@ -32,6 +32,7 @@ function ConversationEndpointIcon({
       endpointsConfig={endpointsConfig}
       assistantMap={assistantMap}
       agentsMap={agentsMap}
+      leafBranding={context === 'menu-item'}
       className={className}
       size={size}
       context={context}

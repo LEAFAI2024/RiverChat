@@ -4,8 +4,8 @@ import type { Agent, TModelSpec, TEndpointsConfig } from 'librechat-data-provide
 import type { FavoriteModel } from '~/store/favorites';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
 import UnpinButton from '~/components/Conversations/UnpinButton';
-import MinimalIcon from '~/components/Endpoints/MinimalIcon';
 import { useFavorites, useLocalize } from '~/hooks';
+import LeafIcon from '~/components/LeafIcon';
 import { renderAgentAvatar } from '~/utils';
 
 type Kwargs = {
@@ -106,13 +106,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
     }
     return (
       <div className="mr-2 h-5 w-5">
-        <MinimalIcon
-          endpoint={props.item.endpoint}
-          endpointsConfig={props.endpointsConfig}
-          model={props.item.model}
-          size={20}
-          isCreatedByUser={false}
-        />
+        <LeafIcon />
       </div>
     );
   };
