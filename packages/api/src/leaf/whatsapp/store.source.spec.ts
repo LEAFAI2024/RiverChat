@@ -242,4 +242,106 @@ describe('WhatsApp source ownership and batch validation', () => {
       }),
     ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
   });
+
+  test('accepts WhatsApp sender device and agent JIDs without relaxing message validation', () => {
+    const senderIds = [
+      '12025550123@s.whatsapp.net',
+      '12025550123:2@s.whatsapp.net',
+      '12025550123.1:2@s.whatsapp.net',
+      '12025550123.255:0@s.whatsapp.net',
+      '12025550123@c.us',
+      '12025550123@lid',
+      '12025550123@hosted',
+      '12025550123@hosted.lid',
+    ];
+    for (const senderId of senderIds) {
+      const validated = validateWhatsAppSourceBatch(
+        sourceBatch({
+          id: 'message-1',
+          chatId: directJid,
+          senderId,
+          replyTo: { messageId: 'reply-1', senderId },
+          timestamp: '2026-10-11T12:30:00.000Z',
+          fromMe: false,
+          text: 'message',
+        }),
+      ).messages[0];
+      expect(validated.senderId).toBe(senderId);
+      expect(validated.replyTo?.senderId).toBe(senderId);
+    }
+
+    const withoutSender = validateWhatsAppSourceBatch(
+      sourceBatch({
+        id: 'message-without-sender',
+        chatId: directJid,
+        timestamp: '2026-10-11T12:30:00.000Z',
+        fromMe: false,
+        text: 'message',
+      }),
+    );
+    expect(withoutSender.messages[0]).not.toHaveProperty('senderId');
+    expect(() =>
+      validateWhatsAppSourceBatch(
+        sourceBatch({
+          id: 'message-1',
+          chatId: '12025550123@c.us',
+          senderId: '12025550123@c.us',
+          timestamp: '2026-10-11T12:30:00.000Z',
+          fromMe: false,
+          text: 'message',
+        }),
+      ),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+
+    for (const senderId of [
+      '12025550123:0@s.whatsapp.net',
+      '12025550123.0:2@s.whatsapp.net',
+      '12025550123.256:2@s.whatsapp.net',
+      '12025550123:65536@s.whatsapp.net',
+      '12025550123:2@lid',
+      '12025550123.1:2@hosted',
+      '12025550123:2@unsupported.test',
+      '12025550123@s.whatsapp.net\n',
+    ]) {
+      expect(() =>
+        validateWhatsAppSourceBatch(
+          sourceBatch({
+            id: 'message-1',
+            chatId: directJid,
+            senderId,
+            timestamp: '2026-10-11T12:30:00.000Z',
+            fromMe: false,
+            text: 'message',
+          }),
+        ),
+      ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+    }
+
+    expect(() =>
+      validateWhatsAppSourceBatch(
+        sourceBatch({
+          id: 'message-1',
+          chatId: directJid,
+          senderId: '12025550123@s.whatsapp.net',
+          replyTo: { messageId: 'reply-1', senderId: '12025550123:2@lid' },
+          timestamp: '2026-10-11T12:30:00.000Z',
+          fromMe: false,
+          text: 'message',
+        }),
+      ),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+
+    expect(() =>
+      validateWhatsAppSourceBatch(
+        sourceBatch({
+          id: 'message-1',
+          chatId: directJid,
+          senderId: '12025550123.1:2@s.whatsapp.net',
+          timestamp: '2026-10-11T12:30:00.000Z',
+          fromMe: false,
+          text: 'invalid\0text',
+        }),
+      ),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+  });
 });

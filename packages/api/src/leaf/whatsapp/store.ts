@@ -35,9 +35,9 @@ import {
 } from './preferences';
 import {
   whatsappChatJidRegex,
-  whatsappDirectJidRegex,
   whatsappGroupJidPattern,
   whatsappDirectJidPattern,
+  whatsappSenderJidRegex,
 } from './identifiers';
 import { canonicalWhatsAppSource, canonicalWhatsAppSourcePath } from './bindings';
 import { FoundationError } from '../foundation/types';
@@ -87,7 +87,22 @@ const timestampSchema = z
   .refine((value) => Number.isFinite(Date.parse(value)));
 const sourceText = z.string().refine((value) => !value.includes('\0'));
 const chatJidSchema = idSchema.refine((value) => whatsappChatJidRegex.test(value));
-const directJidSchema = idSchema.refine((value) => whatsappDirectJidRegex.test(value));
+const senderJidSchema = idSchema.refine((value) => {
+  const match = whatsappSenderJidRegex.exec(value);
+  if (match === null || match[0] !== value) return false;
+
+  const [, agentText, deviceText, server] = match;
+  if (deviceText === undefined) return true;
+  if (server !== 's.whatsapp.net') return false;
+  if (agentText === undefined && deviceText === '0') return false;
+
+  const device = Number(deviceText);
+  if (!Number.isInteger(device) || device > 65535) return false;
+  if (agentText === undefined) return true;
+
+  const agent = Number(agentText);
+  return agent > 0 && agent <= 255;
+});
 export function normalizeWhatsAppChatSearch(input: string | undefined): string {
   if (input === undefined) return '';
   const result = z
@@ -176,10 +191,10 @@ const messageSchema = z
     id: idSchema,
     chatId: chatJidSchema,
     chatTitle: idSchema.optional(),
-    senderId: directJidSchema.optional(),
+    senderId: senderJidSchema.optional(),
     senderName: sourceText.refine((value) => value.trim().length > 0).optional(),
     replyTo: z
-      .object({ messageId: idSchema, senderId: directJidSchema.optional() })
+      .object({ messageId: idSchema, senderId: senderJidSchema.optional() })
       .strict()
       .optional(),
     forwarded: z.boolean().optional(),

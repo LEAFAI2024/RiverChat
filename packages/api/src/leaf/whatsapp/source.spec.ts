@@ -1,12 +1,12 @@
-import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync, renameSync, symlinkSync } from 'node:fs';
+import type { Pool } from 'pg';
 import type { WhatsAppSourceBatch } from './types';
+import type { WhatsAppStore } from './store';
 import { readWhatsAppSource, closeWhatsAppSourceReaders } from './source';
 import { captureWhatsAppSource } from './capture';
-import type { Pool } from 'pg';
-import type { WhatsAppStore } from './store';
 
 describe('read-only wacli companion source', () => {
   let directory: string;
@@ -599,13 +599,13 @@ describe('read-only wacli companion source', () => {
         1,
         '120363001001@g.us',
         'reply',
-        '60111111111@s.whatsapp.net',
+        '60111111111.1:2@s.whatsapp.net',
         1791252000,
         0,
         'Synthetic reply',
         'Synthetic sender',
         'original',
-        '90222222222@lid',
+        '90222222222.1:2@s.whatsapp.net',
         1,
       );
     const batches: WhatsAppSourceBatch[] = [];
@@ -614,7 +614,8 @@ describe('read-only wacli companion source', () => {
     });
     expect(batches[0].messages[0]).toMatchObject({
       senderName: 'Synthetic sender',
-      replyTo: { messageId: 'original', senderId: '90222222222@lid' },
+      senderId: '60111111111.1:2@s.whatsapp.net',
+      replyTo: { messageId: 'original', senderId: '90222222222.1:2@s.whatsapp.net' },
       forwarded: true,
     });
   });
