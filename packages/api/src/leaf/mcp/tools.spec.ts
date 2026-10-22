@@ -1202,6 +1202,22 @@ describe('PMS scope and ownership preflights', () => {
     expect(sent(fetchMock)[0]?.arguments).toMatchObject({ id_group: 764, ai_tasks_id: '17' });
   });
 
+  test('requires parent Task context for local Subtask ownership verification', () => {
+    const definition = remoteDefinitions.find((entry) => entry.remote === 'update_ai_subtask');
+    if (!definition) throw new Error('Missing update_ai_subtask tool definition');
+
+    const argumentsWithoutParent = { ai_subtasks_id: '21', status: 'inprogress' };
+    expect(
+      definition.schema.safeParse({ groupId: '764', arguments: argumentsWithoutParent }).success,
+    ).toBe(false);
+    expect(
+      definition.schema.safeParse({
+        groupId: '764',
+        arguments: { ...argumentsWithoutParent, parent_ai_tasks_id: '17' },
+      }).success,
+    ).toBe(true);
+  });
+
   test('preflights the parent relationship before updating a Subtask', async () => {
     const fetchMock = mockHttp(
       {

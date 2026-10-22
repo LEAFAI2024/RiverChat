@@ -16,10 +16,29 @@ import wikiCatalog from './wiki.json';
 import pmsCatalog from './pms.json';
 
 const validator = new Ajv({ strict: false, coerceTypes: false, useDefaults: false });
+const bridgeOnlyArguments: Readonly<Record<string, readonly string[]>> = {
+  update_ai_subtask: ['parent_ai_tasks_id'],
+};
+
+function pmsRpcInputSchema(name: string, schema: JsonSchemaType): JsonSchemaType {
+  const bridgeOnly = bridgeOnlyArguments[name];
+  if (!bridgeOnly) return schema;
+  const excluded = new Set(bridgeOnly);
+  return {
+    ...schema,
+    properties: Object.fromEntries(
+      Object.entries(schema.properties ?? {}).filter(([field]) => !excluded.has(field)),
+    ),
+    ...(schema.required
+      ? { required: schema.required.filter((field) => !excluded.has(field)) }
+      : {}),
+  };
+}
+
 const officialValidators = new Map(
   [...pmsCatalog, ...wikiCatalog].map((entry) => [
     entry.name,
-    validator.compile(entry.inputSchema),
+    validator.compile(pmsRpcInputSchema(entry.name, entry.inputSchema)),
   ]),
 );
 
@@ -438,6 +457,10 @@ export class LeafRemoteClient {
     name: string,
     args: RemoteInput['arguments'],
   ): Promise<SourceResult> {
+    if (
+      bridgeOnlyArguments[name]?.some((field) => Object.prototype.hasOwnProperty.call(args, field))
+    )
+      throw new FoundationError('MCP_ARGUMENTS_INVALID');
     const officialValidator = officialValidators.get(name);
     if (officialValidator && !officialValidator(args))
       throw new FoundationError('MCP_ARGUMENTS_INVALID');
