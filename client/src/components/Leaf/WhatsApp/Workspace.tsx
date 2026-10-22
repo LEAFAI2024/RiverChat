@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import { QRCodeSVG } from 'qrcode.react';
-import { Menu, RefreshCw, Settings2, X } from 'lucide-react';
+import { Menu, Settings2 } from 'lucide-react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Alert,
   Button,
   Label,
   Select,
@@ -14,11 +13,16 @@ import {
   SelectValue,
   TooltipAnchor,
 } from '@librechat/client';
-import type { WhatsAppAccount, WhatsAppChat } from 'librechat-data-provider';
+import type {
+  WhatsAppAccount,
+  WhatsAppChat,
+  WhatsAppConnectionState,
+} from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import {
   useWhatsAppConnection,
   useWhatsAppConnectionAction,
+  useWhatsAppFeatures,
 } from '~/data-provider/Leaf/whatsappConnection';
 import {
   useWhatsAppAccounts,
@@ -26,7 +30,6 @@ import {
   useWhatsAppSync,
 } from '~/data-provider/Leaf/whatsapp';
 import { parseContactChatLink, useContactChat } from '~/data-provider/Leaf/contactChat';
-import ApprovalHistory from '~/components/Chat/Selection/ApprovalHistory';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { isWhatsAppSessionInvalid } from './errors';
@@ -35,6 +38,19 @@ import Conversation from './Conversation';
 import Settings from './Settings';
 import Status from './Status';
 import Chats from './Chats';
+
+function isRetryableConnectionError(error: unknown): boolean {
+  return (
+    isAxiosError(error) &&
+    (error.response === undefined || error.response.status >= 500)
+  );
+}
+
+function needsWhatsAppConnectionRecovery(
+  connection: Pick<WhatsAppConnectionState, 'phase' | 'desiredRunning'>,
+): boolean {
+  return !connection.desiredRunning && ['idle', 'failed', 'expired'].includes(connection.phase);
+}
 
 // Keyed by account so pending requests and feedback cannot follow an account switch.
 function AccountActions({
@@ -51,7 +67,6 @@ function AccountActions({
   const localize = useLocalize();
   const sync = useWhatsAppSync(userId, account.id);
   const autoSyncStarted = useRef(false);
-  const [feedbackDismissed, setFeedbackDismissed] = useState(false);
   const { mutate } = sync;
   useEffect(() => {
     // Start after effect replay so the mutation observer remains subscribed.
@@ -65,21 +80,8 @@ function AccountActions({
       disposed = true;
     };
   }, [mutate]);
-  useEffect(() => {
-    if (sync.isLoading || sync.error || !sync.isSuccess || !sync.data) return;
-    const timer = window.setTimeout(() => setFeedbackDismissed(true), 3000);
-    return () => window.clearTimeout(timer);
-  }, [sync.isLoading, sync.error, sync.isSuccess, sync.data]);
-  const startSync = () => {
-    if (sync.isLoading) return;
-    setFeedbackDismissed(false);
-    sync.mutate();
-  };
   return (
     <>
-      {sync.isLoading && (
-        <RefreshCw aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
-      )}
       <TooltipAnchor
         description={localize('com_ui_whatsapp_settings')}
         render={
@@ -95,43 +97,14 @@ function AccountActions({
           </Button>
         }
       />
-      {sync.isLoading && (
-        <p role="status" className="sr-only">
-          {localize('com_ui_whatsapp_syncing')}
-        </p>
-      )}
-      {!sync.isLoading && !feedbackDismissed && (sync.error || (sync.isSuccess && sync.data)) && (
-        // Feedback floats below the toolbar; it never consumes inbox or composer height.
-        <div className="absolute inset-x-4 top-full z-20 mt-2 sm:left-auto sm:w-80">
-          <Alert
-            variant={sync.error ? 'neutral' : 'success'}
-            role={sync.error ? 'presentation' : 'status'}
-            elevation="raised"
-          >
-            <div className="flex items-start gap-2">
-              <div className="min-w-0 flex-1">
-                {sync.error ? (
-                  <Status error={sync.error} retry={startSync} purpose="sync" />
-                ) : (
-                  sync.data &&
-                  localize('com_ui_whatsapp_sync_result', {
-                    captured: sync.data.captured,
-                    reconciled: sync.data.reconciled,
-                  })
-                )}
-              </div>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                className="shrink-0"
-                aria-label={localize('com_ui_close')}
-                onClick={() => setFeedbackDismissed(true)}
-              >
-                <X aria-hidden="true" className="size-4" />
-              </Button>
-            </div>
-          </Alert>
-        </div>
+      {sync.error && (
+        <span role="status" className="text-text-secondary max-w-40 truncate text-xs">
+          {localize(
+            isWhatsAppSessionInvalid(sync.error)
+              ? 'com_ui_whatsapp_session_required'
+              : 'com_ui_whatsapp_history_sync_failed',
+          )}
+        </span>
       )}
     </>
   );
@@ -140,7 +113,6 @@ function AccountActions({
 function Inbox({
   userId,
   account,
-  connectionEnabled,
   mediaEnabled,
   requestedChatId,
   clearContactLink,
@@ -153,7 +125,6 @@ function Inbox({
 }: {
   userId: string;
   account: WhatsAppAccount;
-  connectionEnabled: boolean;
   mediaEnabled: boolean;
   requestedChatId?: string;
   clearContactLink: () => void;
@@ -167,71 +138,186 @@ function Inbox({
   const localize = useLocalize();
   const dragging = useRef(false);
   const [selectedChat, setChat] = useState<WhatsAppChat>();
+  const features = useWhatsAppFeatures(userId);
   const contactChat = useContactChat(userId, account.id, requestedChatId, account.kind);
   const chat = requestedChatId ? contactChat.data : selectedChat;
   const navigate = useNavigate();
   const missingChat =
     isAxiosError<{ error_code?: string }>(contactChat.error) &&
     contactChat.error.response?.data?.error_code === 'WHATSAPP_CHAT_NOT_FOUND';
-  const connection = useWhatsAppConnection(userId, account.id);
+  const connection = useWhatsAppConnection(
+    userId,
+    account.id,
+    features.data?.connections === true,
+  );
   const connectionAction = useWhatsAppConnectionAction(userId, account.id);
   const autoConnectStarted = useRef(false);
-  const { mutate: startConnection, isLoading: startingConnection } = connectionAction;
+  const autoConnectRetryTimer = useRef<number | undefined>(undefined);
+  const mounted = useRef(false);
+  const connectionActive = useRef(connection.active);
+  const currentAccountId = useRef(account.id);
+  connectionActive.current = connection.active;
+  currentAccountId.current = account.id;
+  const [autoConnectFailed, setAutoConnectFailed] = useState(false);
+  const [autoConnectSessionInvalid, setAutoConnectSessionInvalid] = useState(false);
+  const { mutate: startConnection } = connectionAction;
   const canConnect = account.kind === 'personal' || account.assignedToCurrentUser;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (autoConnectRetryTimer.current !== undefined)
+        window.clearTimeout(autoConnectRetryTimer.current);
+    };
+  }, []);
   useEffect(() => {
     const state = connection.data;
     if (
-      !connectionEnabled ||
+      features.data?.connections !== true ||
       !canConnect ||
       !connection.active ||
       connection.isLoading ||
       connection.isError ||
       !state ||
-      startingConnection ||
       autoConnectStarted.current
     )
       return;
 
-    const recoveryNeeded = ['idle', 'stopped', 'failed', 'expired'].includes(state.phase);
-    if (!recoveryNeeded) return;
+    if (!needsWhatsAppConnectionRecovery(state)) return;
 
     autoConnectStarted.current = true;
-    startConnection({ kind: 'start' });
+    const attempt = (number: number) => {
+      if (!mounted.current || !connectionActive.current || currentAccountId.current !== account.id)
+        return;
+      startConnection(
+        { kind: 'start' },
+        {
+          onSuccess: ({ result }) => {
+            if (
+              !mounted.current ||
+              !connectionActive.current ||
+              currentAccountId.current !== account.id
+            )
+              return;
+            if (needsWhatsAppConnectionRecovery(result.connection)) {
+              if (number === 1) {
+                autoConnectRetryTimer.current = window.setTimeout(() => {
+                  autoConnectRetryTimer.current = undefined;
+                  if (
+                    mounted.current &&
+                    connectionActive.current &&
+                    currentAccountId.current === account.id
+                  ) {
+                    void connection.refetch().then(({ data, error }) => {
+                      if (
+                        !mounted.current ||
+                        !connectionActive.current ||
+                        currentAccountId.current !== account.id
+                      )
+                        return;
+                      if (data && !needsWhatsAppConnectionRecovery(data)) {
+                        setAutoConnectFailed(false);
+                        setAutoConnectSessionInvalid(false);
+                        return;
+                      }
+                      if (!error && data && needsWhatsAppConnectionRecovery(data))
+                        attempt(2);
+                      else {
+                        if (error) autoConnectStarted.current = false;
+                        setAutoConnectFailed(true);
+                      }
+                    });
+                  }
+                }, 250);
+                return;
+              }
+              setAutoConnectFailed(true);
+              return;
+            }
+            setAutoConnectFailed(false);
+            setAutoConnectSessionInvalid(false);
+          },
+          onError: (error) => {
+            if (
+              !mounted.current ||
+              !connectionActive.current ||
+              currentAccountId.current !== account.id
+            )
+              return;
+            const sessionInvalid = isWhatsAppSessionInvalid(error);
+            if (number === 1 && !sessionInvalid && isRetryableConnectionError(error)) {
+              autoConnectRetryTimer.current = window.setTimeout(() => {
+                autoConnectRetryTimer.current = undefined;
+                if (
+                  mounted.current &&
+                  connectionActive.current &&
+                  currentAccountId.current === account.id
+                ) {
+                  void connection.refetch().then(({ data, error: statusError }) => {
+                    if (
+                      !mounted.current ||
+                      !connectionActive.current ||
+                      currentAccountId.current !== account.id
+                    )
+                      return;
+                    if (data && !needsWhatsAppConnectionRecovery(data)) {
+                      setAutoConnectFailed(false);
+                      setAutoConnectSessionInvalid(false);
+                      return;
+                    }
+                    if (!statusError && data && needsWhatsAppConnectionRecovery(data))
+                      attempt(2);
+                    else {
+                      if (statusError) autoConnectStarted.current = false;
+                      setAutoConnectFailed(true);
+                    }
+                  });
+                }
+              }, 250);
+              return;
+            }
+            setAutoConnectSessionInvalid(sessionInvalid);
+            setAutoConnectFailed(true);
+          },
+        },
+      );
+    };
+    attempt(1);
   }, [
     canConnect,
     connection.active,
     connection.data,
     connection.isError,
     connection.isLoading,
-    connectionEnabled,
+    connection.refetch,
+    features.data?.connections,
     startConnection,
-    startingConnection,
   ]);
+  useEffect(() => {
+    if (!connection.data || !['pairing', 'connected', 'reconnecting'].includes(connection.data.phase))
+      return;
+    setAutoConnectFailed(false);
+    setAutoConnectSessionInvalid(false);
+  }, [connection.data?.phase]);
   const live =
     connection.active &&
     !connection.isError &&
     connection.data?.verifiedConnected === true &&
     connection.data.desiredRunning === true;
-  const connectionFailure = connection.isError && (
-    <Alert variant="error" role="alert" className="shrink-0">
-      <p>
-        {localize(
-          isWhatsAppSessionInvalid(connection.error)
-            ? 'com_ui_whatsapp_session_required'
-            : 'com_ui_whatsapp_error',
-        )}
-      </p>
-      {!isWhatsAppSessionInvalid(connection.error) && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={connection.isFetching}
-          onClick={() => void connection.refetch()}
-        >
-          {localize('com_ui_whatsapp_retry')}
-        </Button>
+  const connectionFailure = (connection.isError || features.isError || autoConnectFailed) && (
+    <p role="status" className="text-text-secondary shrink-0 px-3 py-2 text-xs">
+      {localize(
+        autoConnectSessionInvalid ||
+        isWhatsAppSessionInvalid(connection.error) ||
+        isWhatsAppSessionInvalid(features.error)
+          ? 'com_ui_whatsapp_session_required'
+          : features.isError
+            ? 'com_ui_whatsapp_connection_status_unavailable'
+            : autoConnectFailed
+            ? 'com_ui_whatsapp_connect_failed'
+            : 'com_ui_whatsapp_connection_status_unavailable',
       )}
-    </Alert>
+    </p>
   );
   return (
     <>
@@ -242,7 +328,7 @@ function Inbox({
           <h1 className="hidden shrink-0 px-3 py-2 text-sm font-semibold md:block">
             {localize('com_ui_whatsapp_title')}
           </h1>
-          {!chat && connectionFailure}
+          {!chat && !requestedChatId && connectionFailure}
           <Chats
             userId={userId}
             accountId={account.id}
@@ -265,7 +351,7 @@ function Inbox({
             aria-valuemin={listMin}
             aria-valuemax={listMax}
             tabIndex={0}
-            className="hover:bg-border-medium active:bg-border-heavy absolute top-0 right-0 hidden h-full w-1.5 cursor-col-resize touch-none md:block"
+            className="hover:bg-border-medium active:bg-border-heavy absolute right-0 top-0 hidden h-full w-1.5 cursor-col-resize touch-none md:block"
             onPointerDown={(event) => {
               if (event.button > 0) return;
               dragging.current = true;
@@ -296,6 +382,7 @@ function Inbox({
         <div
           className={`${chat || requestedChatId ? 'flex' : 'hidden md:flex'} min-h-0 min-w-0 flex-col overflow-hidden md:col-start-2 md:row-start-2`}
         >
+          {(chat || requestedChatId) && connectionFailure}
           {connection.data?.phase === 'pairing' && connection.data.qrCode && (
             <section className="border-border-light flex shrink-0 items-center gap-4 border-b p-4">
               <div className="bg-surface-qr rounded-theme-control shrink-0 p-2">
@@ -309,7 +396,6 @@ function Inbox({
               <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_scan_qr')}</p>
             </section>
           )}
-          {chat && connectionFailure}
           {chat && (
             <div className="min-h-0 flex-1">
               <Conversation
@@ -402,6 +488,30 @@ function AccountWorkspace({ userId }: { userId: string }) {
     }
   };
   const { setSidebarOpen } = useSidebarToggle();
+  const assignedCompanyAccounts = useMemo(
+    () =>
+      accounts.data?.accounts.filter(
+        (item) => item.kind === 'company' && item.assignedToCurrentUser,
+      ) ?? [],
+    [accounts.data?.accounts],
+  );
+  const personalAccounts = useMemo(
+    () => accounts.data?.accounts.filter((item) => item.kind === 'personal') ?? [],
+    [accounts.data?.accounts],
+  );
+  const preferredAccount = accounts.data?.accounts.find(
+    (item) => item.id === accounts.data?.preferredAccountId,
+  );
+  const defaultAccounts = useMemo(() => {
+    if (assignedCompanyAccounts.length > 0) return assignedCompanyAccounts;
+    if (preferredAccount?.kind === 'personal') return [preferredAccount];
+    if (personalAccounts.length > 0) return personalAccounts;
+    return [];
+  }, [accounts.data?.accounts, assignedCompanyAccounts, personalAccounts, preferredAccount]);
+  const accountOptions =
+    defaultAccounts.length > 0
+      ? defaultAccounts
+      : (accounts.data?.accounts.filter((item) => item.kind === 'company') ?? []);
   useEffect(() => {
     if (!accounts.active || !accounts.data || accounts.isError) return;
     if (contactLink !== undefined) {
@@ -410,10 +520,11 @@ function AccountWorkspace({ userId }: { userId: string }) {
       else setAccountId('');
       return;
     }
-    if (userSelectedAccount && accounts.data.accounts.some((item) => item.id === accountId)) return;
-    const assignedCompanyAccounts = accounts.data.accounts.filter(
-      (item) => item.kind === 'company' && item.assignedToCurrentUser,
-    );
+    if (defaultAccounts.length === 0) {
+      setAccountId('');
+      return;
+    }
+    if (userSelectedAccount && defaultAccounts.some((item) => item.id === accountId)) return;
     if (assignedCompanyAccounts.length > 0) {
       if (assignedCompanyAccounts.some((item) => item.id === accountId)) return;
       if (
@@ -437,9 +548,6 @@ function AccountWorkspace({ userId }: { userId: string }) {
       else setAccountId('');
       return;
     }
-    const defaultAccounts = accounts.data.accounts.filter(
-      (item) => item.kind === 'personal' || item.assignedToCurrentUser,
-    );
     if (defaultAccounts.some((item) => item.id === accountId)) return;
     if (accountId) setAccountId('');
     if (
@@ -449,11 +557,14 @@ function AccountWorkspace({ userId }: { userId: string }) {
       setAccountId(accounts.data.preferredAccountId);
       return;
     }
+    if (defaultAccounts.length === 1) {
+      setAccountId(defaultAccounts[0].id);
+      return;
+    }
     try {
       const remembered = sessionStorage.getItem(preferenceKey);
       const candidate = defaultAccounts.find((account) => account.id === remembered);
       if (candidate) setAccountId(candidate.id);
-      else if (defaultAccounts.length === 1) setAccountId(defaultAccounts[0].id);
     } catch (error) {
       setPreferenceError(error instanceof Error ? error : new Error(String(error)));
     }
@@ -465,6 +576,8 @@ function AccountWorkspace({ userId }: { userId: string }) {
     preferenceKey,
     contactLink,
     userSelectedAccount,
+    assignedCompanyAccounts,
+    defaultAccounts,
   ]);
   // A remembered ID is only a preference, never authorization to sync an account.
   // Resolve a URL contact synchronously: effects run after a DOM commit and
@@ -474,14 +587,11 @@ function AccountWorkspace({ userId }: { userId: string }) {
     accounts.active && !accounts.isError
       ? accounts.data?.accounts.find((account) => account.id === effectiveAccountId)
       : undefined;
-  const companyAccountCount =
-    accounts.data?.accounts.filter((account) => account.kind === 'company').length ?? 0;
-  const personalAccountCount =
-    accounts.data?.accounts.filter((account) => account.kind === 'personal').length ?? 0;
-  const assignedCompanyAccountCount =
-    accounts.data?.accounts.filter(
-      (account) => account.kind === 'company' && account.assignedToCurrentUser,
-    ).length ?? 0;
+  const companyAccountCount = accountOptions.filter((account) => account.kind === 'company').length;
+  const personalAccountCount = accountOptions.filter(
+    (account) => account.kind === 'personal',
+  ).length;
+  const assignedCompanyAccountCount = assignedCompanyAccounts.length;
   let selectorLabel: Parameters<typeof localize>[0] = 'com_ui_whatsapp_account';
   let selectorPlaceholder: Parameters<typeof localize>[0] = 'com_ui_whatsapp_select_account';
   if (companyAccountCount > 0) {
@@ -496,10 +606,9 @@ function AccountWorkspace({ userId }: { userId: string }) {
       selectorPlaceholder = 'com_ui_whatsapp_select_admin_company_number';
     }
   }
-  const firstAccount = accounts.data?.accounts[0];
+  const firstAccount = accountOptions[0];
   const showAccountSelector =
-    (accounts.data?.accounts.length ?? 0) > 1 ||
-    firstAccount?.kind === 'personal' ||
+    accountOptions.length > 1 ||
     (firstAccount?.kind === 'company' && !firstAccount.assignedToCurrentUser);
   const displaySettings = selected?.kind === 'personal' && showSettings;
   return (
@@ -532,7 +641,6 @@ function AccountWorkspace({ userId }: { userId: string }) {
             {localize('com_ui_whatsapp_title')}
           </span>
         )}
-        <ApprovalHistory userId={userId} />
         {accounts.data && !accounts.isError && accounts.data.accounts.length > 0 && (
           <div className="ml-auto flex min-w-0 items-center gap-1">
             {showAccountSelector ? (
@@ -559,7 +667,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
                     <SelectValue placeholder={localize(selectorPlaceholder)} />
                   </SelectTrigger>
                   <SelectContent>
-                    {accounts.data.accounts.map((account) => {
+                    {accountOptions.map((account) => {
                       let label: string;
                       if (account.kind === 'company') {
                         label = localize(
@@ -582,13 +690,18 @@ function AccountWorkspace({ userId }: { userId: string }) {
                   </SelectContent>
                 </Select>
               </>
-            ) : (
-              selected?.kind === 'company' && (
-                <span className="text-text-secondary max-w-52 truncate text-sm">
-                  {selected.phoneNumber}
-                </span>
-              )
-            )}
+            ) : selected?.kind === 'personal' ? (
+              <span
+                className="text-text-secondary max-w-52 truncate text-sm"
+                title={selected.label}
+              >
+                {selected.label}
+              </span>
+            ) : selected?.kind === 'company' ? (
+              <span className="text-text-secondary max-w-52 truncate text-sm">
+                {selected.phoneNumber}
+              </span>
+            ) : null}
             {selected?.kind === 'personal' && (
               <AccountActions
                 key={selected.id}
@@ -644,7 +757,6 @@ function AccountWorkspace({ userId }: { userId: string }) {
           key={selected.id}
           userId={userId}
           account={selected}
-          connectionEnabled={accounts.data?.capabilities.manualSend === true}
           mediaEnabled={accounts.data?.capabilities.mediaRetrieval === true}
           requestedChatId={contactLink?.accountId === selected.id ? contactLink.chatId : undefined}
           clearContactLink={() => {

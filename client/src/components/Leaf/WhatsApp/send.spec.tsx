@@ -28,7 +28,6 @@ const base = `/api/auth/leaf/whatsapp/accounts/${accountId}`;
 const features = { connections: true, dailySummary: false, manualSend: true };
 const connected = { accountId, phase: 'connected', desiredRunning: true, verifiedConnected: true };
 const i18n = i18next.createInstance();
-const openSettings = jest.fn();
 const clients: QueryClient[] = [];
 
 beforeAll(async () => {
@@ -41,7 +40,6 @@ beforeAll(async () => {
 beforeEach(() => {
   jest.restoreAllMocks();
   beginLeafSession(userId);
-  openSettings.mockClear();
   jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (url.endsWith('/features')) return { data: features };
     if (url.endsWith('/connection')) return { data: { connection: connected } };
@@ -67,9 +65,7 @@ function mount(
     defaultOptions: { queries: { retry: false } },
     logger: { log: console.log, warn: console.warn, error: () => undefined },
   }),
-  children: ReactNode = (
-    <Composer userId={userId} accountId={accountId} chatId={chatId} openSettings={openSettings} />
-  ),
+  children: ReactNode = <Composer userId={userId} accountId={accountId} chatId={chatId} />,
 ) {
   clients.push(client);
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -127,14 +123,16 @@ function denied(data: object, status = 400) {
 }
 
 test.each(['features', 'connection'])(
-  '%s read failure blocks both Send and form submission without losing the draft',
+  '%s recovers from one transient read failure without losing the draft or showing Retry',
   async (endpoint) => {
     const get = jest.mocked(axios.get);
     const serve = get.getMockImplementation()!;
-    let failed = false;
+    let failNext = false;
     get.mockImplementation(async (url, config) => {
-      if (failed && url.endsWith(`/${endpoint}`))
+      if (failNext && url.endsWith(`/${endpoint}`)) {
+        failNext = false;
         throw denied({ error: 'PRIVATE_QUERY_DETAIL' }, 503);
+      }
       return serve(url, config);
     });
     const post = jest.spyOn(axios, 'post').mockRejectedValue(new Error('UNEXPECTED_SEND'));
@@ -143,24 +141,20 @@ test.each(['features', 'connection'])(
     await waitFor(() => expect(input).toBeEnabled());
     await userEvent.type(input, 'Keep this unsent draft');
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
-    failed = true;
+    failNext = true;
     await act(async () => {
       await client.refetchQueries({ predicate: (query) => query.queryKey.includes(endpoint) });
     });
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      translation.com_ui_whatsapp_send_service_unavailable,
-    );
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
     expect(input).toHaveValue('Keep this unsent draft');
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(translation.com_ui_whatsapp_send_service_unavailable),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByText(/Synthetic HTTP denial|PRIVATE_QUERY_DETAIL/),
     ).not.toBeInTheDocument();
     fireEvent.submit(input.closest('form')!);
-    expect(post).not.toHaveBeenCalled();
-    failed = false;
-    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
-    expect(input).toHaveValue('Keep this unsent draft');
     expect(post).not.toHaveBeenCalled();
   },
 );
@@ -517,7 +511,9 @@ test('uncertain response is checked using GET and same UUID without resending, i
   });
   const first = mount();
   await typeAndSend('One attempt');
-  expect(await screen.findByRole('alert')).toHaveTextContent('Send not confirmed');
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
+  ).toBeInTheDocument();
   first.unmount();
   mount(first.client);
   const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -551,7 +547,9 @@ test.each(['account', 'chat', 'request', 'shape'])(
     });
     mount();
     await typeAndSend();
-    expect(await screen.findByRole('alert')).toHaveTextContent('Send not confirmed');
+    expect(
+      await screen.findByText(translation.com_ui_whatsapp_send_uncertain_compact),
+    ).toBeInTheDocument();
     expect(post).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Sent. Delivery has not been confirmed.')).not.toBeInTheDocument();
   },
@@ -581,25 +579,32 @@ test.each(['history', 'capture'])(
   },
 );
 
-test('features failure is compact and never claims the connection is missing; Retry reads only', async () => {
-  const get = jest.spyOn(axios, 'get').mockRejectedValue(new Error('HTTP_404_FEATURES'));
+test('transient features read failure retries silently once without sending', async () => {
+  const get = jest.mocked(axios.get);
+  const serve = get.getMockImplementation()!;
+  let failFeatures = true;
+  get.mockImplementation(async (url, config) => {
+    if (failFeatures && url.endsWith('/features')) {
+      failFeatures = false;
+      throw denied({ error_code: 'WHATSAPP_SOURCE_UNAVAILABLE' }, 503);
+    }
+    return serve(url, config);
+  });
   const post = jest.spyOn(axios, 'post');
   mount();
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    translation.com_ui_whatsapp_send_service_unavailable,
-  );
+  const input = await screen.findByRole('textbox', { name: 'Message' });
+  await waitFor(() => expect(input).toBeEnabled());
+  await userEvent.type(input, 'Ready after feature retry');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
+  expect(get.mock.calls.filter(([url]) => String(url).endsWith('/features'))).toHaveLength(2);
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
   expect(
-    screen.queryByText(translation.com_ui_whatsapp_send_connection_required),
+    screen.queryByText(translation.com_ui_whatsapp_send_service_unavailable),
   ).not.toBeInTheDocument();
-  expect(screen.getAllByRole('alert')).toHaveLength(1);
-  expect(screen.queryByText('Details')).not.toBeInTheDocument();
-  expect(screen.queryByText('HTTP_404_FEATURES')).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   expect(post).not.toHaveBeenCalled();
 });
 
-test('only verified inactive connection disables input and opens real Connections action', async () => {
+test('inactive connection disables sending without asking the user to open Connections settings', async () => {
   jest.spyOn(axios, 'get').mockImplementation(async (url) => ({
     data: url.endsWith('/features')
       ? features
@@ -614,8 +619,12 @@ test('only verified inactive connection disables input and opens real Connection
   }));
   const post = jest.spyOn(axios, 'post');
   const view = mount();
-  await userEvent.click(await screen.findByRole('button', { name: 'Open Connections settings' }));
-  expect(openSettings).toHaveBeenCalledTimes(1);
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_send_connection_required),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole('button', { name: 'Open Connections settings' }),
+  ).not.toBeInTheDocument();
   const input = screen.getByRole('textbox');
   expect(input).toBeEnabled();
   await userEvent.type(input, 'Keep this draft until connected');
@@ -696,13 +705,12 @@ test('Composer blocks an older uncertain body after a different second attempt a
   expect(screen.queryByRole('button', { name: 'Send new message' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   expect(
-    screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
-  ).toBeInTheDocument();
-  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).not.toBeVisible();
-  await userEvent.click(
-    screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
-  );
-  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).toBeVisible();
+    screen.queryByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByText(translation.com_ui_whatsapp_send_previous_uncertain),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled();
   expect(post).toHaveBeenCalledTimes(2);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Third different message' } });
   expect(await screen.findByRole('button', { name: 'Send new message' })).toBeEnabled();
@@ -742,7 +750,9 @@ test('fresh Composer mount requires explicit GET proof and click for one differe
   const sendNew = await screen.findByRole('button', { name: 'Send new message' });
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled();
-  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).toBeInTheDocument();
+  expect(
+    screen.queryByText(translation.com_ui_whatsapp_send_previous_uncertain),
+  ).not.toBeInTheDocument();
   expect(screen.queryByText('ACK_UNKNOWN')).not.toBeInTheDocument();
   expect(get).toHaveBeenCalledWith(`${base}/sends/${original.clientRequestId}`, expect.any(Object));
   expect(post).toHaveBeenCalledTimes(1);
@@ -767,15 +777,19 @@ test('fresh Composer mount requires explicit GET proof and click for one differe
   ).toBeInTheDocument();
   expect(input).toHaveValue('');
   expect(
-    screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
-  ).toBeInTheDocument();
-  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).not.toBeVisible();
+    screen.queryByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByText(translation.com_ui_whatsapp_send_previous_uncertain),
+  ).not.toBeInTheDocument();
   fresh.unmount();
   mount(first.client);
   expect(
-    await screen.findByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
-  ).toBeInTheDocument();
-  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).not.toBeVisible();
+    screen.queryByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByText(translation.com_ui_whatsapp_send_previous_uncertain),
+  ).not.toBeInTheDocument();
   expect(screen.queryByText(translation.com_ui_whatsapp_send_ack)).not.toBeInTheDocument();
   expect(post).toHaveBeenCalledTimes(2);
 });
@@ -920,19 +934,10 @@ test('Composer scope change clears draft and proof; returning to the original ch
   await userEvent.click(await screen.findByRole('button', { name: 'Check send status' }));
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Different message' } });
   expect(await screen.findByRole('button', { name: 'Send new message' })).toBeEnabled();
-  view.rerender(
-    <Composer
-      userId={userId}
-      accountId={accountId}
-      chatId="other-chat"
-      openSettings={openSettings}
-    />,
-  );
+  view.rerender(<Composer userId={userId} accountId={accountId} chatId="other-chat" />);
   expect(screen.getByRole('textbox')).toHaveValue('');
   expect(screen.queryByRole('button', { name: 'Send new message' })).not.toBeInTheDocument();
-  view.rerender(
-    <Composer userId={userId} accountId={accountId} chatId={chatId} openSettings={openSettings} />,
-  );
+  view.rerender(<Composer userId={userId} accountId={accountId} chatId={chatId} />);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Different message' } });
   expect(screen.queryByRole('button', { name: 'Send new message' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled();
