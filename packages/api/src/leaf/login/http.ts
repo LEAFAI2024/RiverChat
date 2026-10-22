@@ -81,6 +81,9 @@ export interface LeafHttpOptions {
   workOrders?: WorkOrderService;
   handoffs?: WorkHandoffService | (() => Promise<WorkHandoffService>);
   handoffAdminControls?: (req: Request) => Parameters<WorkHandoffService['readAdministrative']>[2];
+  handoffAdminListControls?: (
+    req: Request,
+  ) => Parameters<WorkHandoffService['listAdministrative']>[2];
   getOwnedConversation?: (riverUserId: string, conversationId: string) => Promise<boolean>;
   publicOrigin: string;
   secureCookies: boolean;
@@ -326,6 +329,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
         context,
         handle,
         adminControls: options.handoffAdminControls,
+        adminListControls: options.handoffAdminListControls,
       }),
     );
   }

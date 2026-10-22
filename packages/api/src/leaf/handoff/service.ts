@@ -4,6 +4,7 @@ import { WorkHandoffConflictError } from '@librechat/data-schemas';
 import type {
   LeafCancelSentHandoffResult,
   LeafReceivedHandoffsPage,
+  LeafAdministrativeHandoffsPage,
   LeafSentHandoffDetail,
   LeafSentHandoffResult,
 } from 'librechat-data-provider';
@@ -54,6 +55,7 @@ export interface WorkHandoffServiceDependencies {
     | 'getReceivedWorkHandoff'
     | 'listReceivedWorkHandoffs'
     | 'listSentWorkHandoffs'
+    | 'listAdministrativeWorkHandoffs'
     | 'getSentWorkHandoff'
     | 'getScopedWorkHandoff'
     | 'claimWorkHandoff'
@@ -369,6 +371,71 @@ export class WorkHandoffService {
       recipientUserId: record.recipientUserId,
     });
     return record;
+  }
+
+  /** An admin list contains metadata only and must be durably audited before release. */
+  async listAdministrative(
+    actor: AuthContext,
+    scope: { groupId?: string; cursor?: string },
+    controls: {
+      authorize: (actor: AuthContext) => Promise<boolean>;
+      audit: (event: {
+        tenantId: string;
+        actorUserId: string;
+        groupId?: string;
+        resultCount: number;
+        handoffIds: string[];
+      }) => Promise<void>;
+    },
+  ): Promise<LeafAdministrativeHandoffsPage> {
+    if (scope.groupId !== undefined && !positiveId.safeParse(scope.groupId).success) {
+      throw new FoundationError('INVALID_WORK_HANDOFF_GROUP');
+    }
+    if (scope.cursor !== undefined && !objectId.safeParse(scope.cursor).success) {
+      throw new FoundationError('INVALID_WORK_HANDOFF_CURSOR');
+    }
+    if (!(await controls.authorize(actor))) throw new FoundationError('WORK_HANDOFF_NOT_FOUND');
+    const page = await this.deps.store.listAdministrativeWorkHandoffs({
+      actor: { tenantId: actor.tenantId, userId: actor.riverUserId },
+      ...scope,
+    });
+    if (
+      page.records.length > 50 ||
+      (page.nextCursor !== undefined && !objectId.safeParse(page.nextCursor).success)
+    ) {
+      throw new FoundationError('WORK_HANDOFF_RECORD_INVALID');
+    }
+    const records = page.records.map((record) => {
+      if (
+        !z.string().uuid().safeParse(record.id).success ||
+        !objectId.safeParse(record.senderUserId).success ||
+        !objectId.safeParse(record.recipientUserId).success ||
+        !positiveId.safeParse(record.groupId).success ||
+        !record.workOrderId ||
+        !positiveId.safeParse(record.workOrderId).success
+      ) {
+        throw new FoundationError('WORK_HANDOFF_RECORD_INVALID');
+      }
+      return {
+        id: record.id,
+        revision: record.revision,
+        senderUserId: record.senderUserId,
+        recipientUserId: record.recipientUserId,
+        groupId: record.groupId,
+        workOrderId: record.workOrderId,
+        status: record.status,
+        createdAt: record.createdAt.toISOString(),
+        updatedAt: record.updatedAt.toISOString(),
+      };
+    });
+    await controls.audit({
+      tenantId: actor.tenantId,
+      actorUserId: actor.riverUserId,
+      groupId: scope.groupId,
+      resultCount: records.length,
+      handoffIds: records.map(({ id }) => id),
+    });
+    return { records, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
   }
 
   async claim(

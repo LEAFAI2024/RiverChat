@@ -32,6 +32,20 @@ export interface WorkHandoffRecord {
   updatedAt: Date;
 }
 
+/** Metadata returned by privileged discovery; handoff instructions are never loaded. */
+export type WorkHandoffAdministrativeSummary = Pick<
+  WorkHandoffRecord,
+  | 'id'
+  | 'revision'
+  | 'senderUserId'
+  | 'recipientUserId'
+  | 'groupId'
+  | 'workOrderId'
+  | 'status'
+  | 'createdAt'
+  | 'updatedAt'
+>;
+
 export interface IWorkHandoff {
   id: string;
   tenantId: string;

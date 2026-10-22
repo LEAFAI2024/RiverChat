@@ -30,11 +30,34 @@ export function createWorkHandoffRouter(options: {
   context: (req: Request) => Promise<AuthContext>;
   handle: (run: (req: Request, res: Response) => Promise<void>) => RequestHandler;
   adminControls?: (req: Request) => Parameters<WorkHandoffService['readAdministrative']>[2];
+  adminListControls?: (req: Request) => Parameters<WorkHandoffService['listAdministrative']>[2];
 }): Router {
   const router = Router();
   const service = (): Promise<WorkHandoffService> =>
     typeof options.service === 'function' ? options.service() : Promise.resolve(options.service);
   router.use(options.requireAuth);
+  const getAdminListControls = options.adminListControls;
+  if (getAdminListControls) {
+    router.get(
+      '/admin',
+      options.handle(async (req, res) => {
+        const groupId = req.query.groupId;
+        const cursor = req.query.cursor;
+        if (
+          (groupId !== undefined && typeof groupId !== 'string') ||
+          (cursor !== undefined && typeof cursor !== 'string')
+        ) {
+          throw new FoundationError('INVALID_WORK_HANDOFF_SCOPE');
+        }
+        const actor = await options.context(req);
+        res.json(
+          await (
+            await service()
+          ).listAdministrative(actor, { groupId, cursor }, getAdminListControls(req)),
+        );
+      }),
+    );
+  }
   const getAdminControls = options.adminControls;
   if (getAdminControls) {
     router.get(

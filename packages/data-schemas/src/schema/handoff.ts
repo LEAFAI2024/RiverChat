@@ -69,5 +69,6 @@ handoffSchema.pre('validate', function () {
 handoffSchema.index({ tenantId: 1, id: 1 }, { unique: true });
 handoffSchema.index({ tenantId: 1, recipientUser: 1, status: 1, createdAt: -1 });
 handoffSchema.index({ tenantId: 1, senderUser: 1, groupId: 1, _id: -1 });
+handoffSchema.index({ tenantId: 1, _id: -1 });
 
 export default handoffSchema;

@@ -125,6 +125,8 @@ export const AUDIT_ACTIONS = [
   'audit.purged',
   /** Privileged read of a work handoff's full instruction. */
   'work_handoff.read',
+  /** Privileged tenant-scoped metadata discovery; no handoff body. */
+  'work_handoff.list',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -169,6 +171,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'audit.exported': 'audit',
   'audit.purged': 'audit',
   'work_handoff.read': 'handoff',
+  'work_handoff.list': 'handoff',
 };
 
 /** Result of the audited operation. Kept first-class instead of being encoded

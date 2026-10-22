@@ -24,11 +24,13 @@ const origin = 'https://fixture.example';
 function setup(
   resolveHandoffs?: () => Promise<WorkHandoffService>,
   adminControls?: LeafHttpOptions['handoffAdminControls'],
+  adminListControls?: LeafHttpOptions['handoffAdminListControls'],
 ) {
   const service = {
     create: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
     read: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
     readAdministrative: jest.fn(async () => ({ id: handoffId, instruction: 'Private handoff' })),
+    listAdministrative: jest.fn(async () => ({ records: [{ id: handoffId, status: 'pending' }] })),
     listReceived: jest.fn(async () => ({ records: [], nextCursor: undefined })),
     listSent: jest.fn(async () => ({ records: [], nextCursor: undefined })),
     claim: jest.fn(async () => ({
@@ -87,6 +89,7 @@ function setup(
       foundation: {} as LeafHttpOptions['foundation'],
       handoffs: resolveHandoffs ?? (service as unknown as WorkHandoffService),
       handoffAdminControls: adminControls,
+      handoffAdminListControls: adminListControls,
       publicOrigin: origin,
       secureCookies: true,
       ready: Promise.resolve(),
@@ -116,6 +119,30 @@ it('keeps the administrative full-read route absent unless controls are wired', 
   const response = await f.api('get', `/admin/${handoffId}?groupId=764&workOrderId=1164`);
   expect(response.status).toBe(404);
   expect(f.service.readAdministrative).not.toHaveBeenCalled();
+});
+
+it('keeps the admin list absent by default and routes scoped discovery when enabled', async () => {
+  const disabled = setup();
+  expect((await disabled.api('get', '/admin')).status).toBe(404);
+  expect(disabled.service.listAdministrative).not.toHaveBeenCalled();
+  const controls = { authorize: jest.fn(), audit: jest.fn() };
+  const enabled = setup(undefined, undefined, () => controls);
+  const response = await enabled.api('get', '/admin?groupId=764');
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ records: [{ id: handoffId, status: 'pending' }] });
+  expect(enabled.service.listAdministrative).toHaveBeenCalledWith(
+    owner,
+    { groupId: '764', cursor: undefined },
+    controls,
+  );
+  expect((await enabled.api('get', '/admin?cursor=a&cursor=b')).status).toBe(400);
+  expect(enabled.service.listAdministrative).toHaveBeenCalledTimes(1);
+  enabled.service.listAdministrative.mockRejectedValueOnce(
+    new FoundationError('WORK_HANDOFF_AUDIT_UNAVAILABLE'),
+  );
+  const failedAudit = await enabled.api('get', '/admin');
+  expect(failedAudit.status).toBe(503);
+  expect(JSON.stringify(failedAudit.body)).not.toContain(handoffId);
 });
 
 it('routes an exact administrative read through scoped controls before returning content', async () => {

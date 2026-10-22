@@ -46,6 +46,7 @@ function fixture() {
   const getReceivedWorkHandoff = jest.fn();
   const listReceivedWorkHandoffs = jest.fn();
   const listSentWorkHandoffs = jest.fn();
+  const listAdministrativeWorkHandoffs = jest.fn();
   const getSentWorkHandoff = jest.fn();
   const getScopedWorkHandoff = jest.fn();
   const claimWorkHandoff = jest.fn();
@@ -69,6 +70,7 @@ function fixture() {
       getReceivedWorkHandoff,
       listReceivedWorkHandoffs,
       listSentWorkHandoffs,
+      listAdministrativeWorkHandoffs,
       getSentWorkHandoff,
       getScopedWorkHandoff,
       claimWorkHandoff,
@@ -91,6 +93,7 @@ function fixture() {
     getReceivedWorkHandoff,
     listReceivedWorkHandoffs,
     listSentWorkHandoffs,
+    listAdministrativeWorkHandoffs,
     getSentWorkHandoff,
     getScopedWorkHandoff,
     claimWorkHandoff,
@@ -834,6 +837,81 @@ it('reads full cross-user handoff content only after admin authorization, source
     senderUserId: sender.riverUserId,
     recipientUserId: recipient.riverUserId,
   });
+});
+
+it('discovers tenant handoffs as audited metadata only, including an empty page', async () => {
+  const f = fixture();
+  const admin = { ...sender, riverUserId: '507f1f77bcf86cd799439099' };
+  const record = {
+    ...input,
+    revision: 2,
+    senderUserId: sender.riverUserId,
+    recipientUserId: recipient.riverUserId,
+    status: 'waiting',
+    createdAt: new Date('2026-10-20T00:00:00.000Z'),
+    updatedAt: new Date('2026-10-22T00:00:00.000Z'),
+  };
+  const authorize = jest.fn(async () => true);
+  const audit = jest.fn(async () => undefined);
+  f.listAdministrativeWorkHandoffs.mockResolvedValueOnce({ records: [record] });
+  const page = await f.service.listAdministrative(admin, { groupId: '764' }, { authorize, audit });
+  expect(page).toEqual({
+    records: [
+      {
+        id: input.id,
+        revision: 2,
+        senderUserId: sender.riverUserId,
+        recipientUserId: recipient.riverUserId,
+        groupId: '764',
+        workOrderId: '1164',
+        status: 'waiting',
+        createdAt: '2026-10-20T00:00:00.000Z',
+        updatedAt: '2026-10-22T00:00:00.000Z',
+      },
+    ],
+  });
+  expect(JSON.stringify(page)).not.toContain(input.instruction);
+  expect(f.listAdministrativeWorkHandoffs).toHaveBeenCalledWith({
+    actor: { tenantId: admin.tenantId, userId: admin.riverUserId },
+    groupId: '764',
+  });
+  expect(audit).toHaveBeenCalledWith({
+    tenantId: admin.tenantId,
+    actorUserId: admin.riverUserId,
+    groupId: '764',
+    resultCount: 1,
+    handoffIds: [input.id],
+  });
+  f.listAdministrativeWorkHandoffs.mockResolvedValueOnce({ records: [] });
+  await expect(f.service.listAdministrative(admin, {}, { authorize, audit })).resolves.toEqual({
+    records: [],
+  });
+  expect(audit).toHaveBeenCalledTimes(2);
+});
+
+it('never queries or returns an admin list on denial, invalid cursor or audit failure', async () => {
+  const f = fixture();
+  const audit = jest.fn(async () => undefined);
+  await expect(
+    f.service.listAdministrative(sender, {}, { authorize: async () => false, audit }),
+  ).rejects.toThrow('WORK_HANDOFF_NOT_FOUND');
+  await expect(
+    f.service.listAdministrative(sender, { cursor: 'bad' }, { authorize: async () => true, audit }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_CURSOR');
+  expect(f.listAdministrativeWorkHandoffs).not.toHaveBeenCalled();
+  f.listAdministrativeWorkHandoffs.mockResolvedValueOnce({ records: [] });
+  await expect(
+    f.service.listAdministrative(
+      sender,
+      {},
+      {
+        authorize: async () => true,
+        audit: async () => {
+          throw new Error('AUDIT_UNAVAILABLE');
+        },
+      },
+    ),
+  ).rejects.toThrow('AUDIT_UNAVAILABLE');
 });
 
 it('fails closed on denied admin access or a failed audit write', async () => {

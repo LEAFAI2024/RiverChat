@@ -2,7 +2,10 @@ import type { Request } from 'express';
 import type { AuditLogMethods } from '@librechat/data-schemas';
 import { SystemCapabilities } from '@librechat/data-schemas';
 import type { AuthContext } from '../foundation/types';
-import { createAdministrativeHandoffControls } from './admin';
+import {
+  createAdministrativeHandoffControls,
+  createAdministrativeHandoffListControls,
+} from './admin';
 
 const actor: AuthContext = {
   tenantId: 'tenant-one',
@@ -130,4 +133,22 @@ it('rejects a source capture for another Group or Work Order', async () => {
     'WORK_HANDOFF_SOURCE_UNAVAILABLE',
   );
   expect(f.recordAuditEntry).not.toHaveBeenCalled();
+});
+
+it('rechecks the tenant administrator grant for each discovery request', async () => {
+  const f = fixture();
+  const request = {
+    user: { id: actor.riverUserId, role: 'ADMIN', tenantId: actor.tenantId, provider: 'leaf' },
+  } as unknown as Request;
+  const controls = createAdministrativeHandoffListControls({
+    tenantId: actor.tenantId,
+    hasCapability: f.hasCapability,
+    audit: { recordAuditEntry: f.recordAuditEntry },
+  })(request);
+  await expect(controls.authorize(actor)).resolves.toBe(true);
+  f.hasCapability.mockResolvedValueOnce(false);
+  await expect(controls.authorize(actor)).resolves.toBe(false);
+  await expect(controls.authorize({ ...actor, tenantId: 'tenant-two' })).resolves.toBe(false);
+  expect(f.hasCapability).toHaveBeenCalledTimes(2);
+  expect(f.readExactForSystem).not.toHaveBeenCalled();
 });

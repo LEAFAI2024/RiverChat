@@ -12,6 +12,21 @@ export interface LeafReceivedHandoffsPage {
   nextCursor?: string;
 }
 export type LeafSentHandoffsPage = LeafReceivedHandoffsPage;
+/** Tenant administrator discovery only; full content requires the audited exact-read route. */
+export interface LeafAdministrativeHandoffsPage {
+  records: Array<{
+    id: string;
+    revision: number;
+    senderUserId: string;
+    recipientUserId: string;
+    groupId: string;
+    workOrderId: string;
+    status: string;
+    createdAt: string;
+    updatedAt: string;
+  }>;
+  nextCursor?: string;
+}
 export interface LeafSentHandoffDetail {
   id: string;
   revision: number;

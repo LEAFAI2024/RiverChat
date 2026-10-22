@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { Model } from 'mongoose';
-import type { IWorkHandoffDocument, WorkHandoffRecord, WorkHandoffStatus } from '~/types/handoff';
+import type {
+  IWorkHandoffDocument,
+  WorkHandoffAdministrativeSummary,
+  WorkHandoffRecord,
+  WorkHandoffStatus,
+} from '~/types/handoff';
 import { createWorkHandoffModel } from '~/models/handoff';
 import { currentTenantScope } from '~/tenant/policy';
 
@@ -45,6 +50,12 @@ export interface WorkHandoffMethods {
     groupId: string;
     workOrderOnly: true;
   }) => Promise<{ records: WorkHandoffRecord[]; nextCursor?: string }>;
+  /** Storage-only tenant scope; the caller must separately authorize the administrator. */
+  listAdministrativeWorkHandoffs: (params: {
+    actor: WorkHandoffActor;
+    cursor?: string;
+    groupId?: string;
+  }) => Promise<{ records: WorkHandoffAdministrativeSummary[]; nextCursor?: string }>;
   getReceivedWorkHandoff: (params: {
     recipient: WorkHandoffActor;
     id: string;
@@ -184,6 +195,20 @@ function toRecord(row: IWorkHandoffDocument): WorkHandoffRecord {
   };
 }
 
+function toAdministrativeSummary(row: IWorkHandoffDocument): WorkHandoffAdministrativeSummary {
+  return {
+    id: row.id,
+    revision: row.__v,
+    senderUserId: row.senderUser.toString(),
+    recipientUserId: row.recipientUser.toString(),
+    groupId: row.groupId,
+    ...(row.workOrderId ? { workOrderId: row.workOrderId } : {}),
+    status: row.status,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 function sameInput(
   record: WorkHandoffRecord,
   sender: WorkHandoffActor,
@@ -308,6 +333,36 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
     };
   }
 
+  async function listAdministrativeWorkHandoffs(params: {
+    actor: WorkHandoffActor;
+    cursor?: string;
+    groupId?: string;
+  }): Promise<{ records: WorkHandoffAdministrativeSummary[]; nextCursor?: string }> {
+    requireActor(params.actor);
+    if (params.groupId !== undefined && !/^[1-9]\d*$/.test(params.groupId)) {
+      throw new Error('INVALID_WORK_HANDOFF_GROUP');
+    }
+    if (params.cursor !== undefined && !/^[a-f\d]{24}$/.test(params.cursor)) {
+      throw new Error('INVALID_WORK_HANDOFF_CURSOR');
+    }
+    const rows = await model()
+      .find({
+        tenantId: params.actor.tenantId,
+        workOrderId: { $type: 'string' },
+        ...(params.groupId ? { groupId: params.groupId } : {}),
+        ...(params.cursor ? { _id: { $lt: params.cursor } } : {}),
+      })
+      .select('id __v senderUser recipientUser groupId workOrderId status createdAt updatedAt')
+      .sort({ _id: -1 })
+      .limit(51)
+      .exec();
+    const page = rows.slice(0, 50);
+    return {
+      records: page.map(toAdministrativeSummary),
+      ...(rows.length > 50 ? { nextCursor: page[49]._id.toString() } : {}),
+    };
+  }
+
   async function claimWorkHandoff(params: {
     recipient: WorkHandoffActor;
     id: string;
@@ -389,6 +444,7 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
     createWorkHandoff,
     listReceivedWorkHandoffs,
     listSentWorkHandoffs,
+    listAdministrativeWorkHandoffs,
     getReceivedWorkHandoff: async ({ recipient, id }) => {
       requireActor(recipient);
       if (!/^\S{1,256}$/.test(id)) throw new Error('INVALID_WORK_HANDOFF_ID');

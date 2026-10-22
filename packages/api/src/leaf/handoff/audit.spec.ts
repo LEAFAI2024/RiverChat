@@ -1,5 +1,8 @@
 import type { AuditLogMethods } from '@librechat/data-schemas';
-import { createAdministrativeHandoffReadAudit } from './audit';
+import {
+  createAdministrativeHandoffListAudit,
+  createAdministrativeHandoffReadAudit,
+} from './audit';
 
 const event = {
   tenantId: 'team-one',
@@ -52,6 +55,79 @@ it('writes a tenant-scoped audit event before acknowledging a privileged read', 
         recipientUserId: event.recipientUserId,
       },
     },
+    { failClosed: true },
+  );
+  expect(JSON.stringify(recordAuditEntry.mock.calls)).not.toContain('instruction');
+});
+
+it('durably audits even an empty administrative collection page without storing a body', async () => {
+  const recordAuditEntry = jest.fn<
+    ReturnType<AuditLogMethods['recordAuditEntry']>,
+    Parameters<AuditLogMethods['recordAuditEntry']>
+  >();
+  const audit = createAdministrativeHandoffListAudit({ recordAuditEntry });
+  const listEvent = {
+    tenantId: event.tenantId,
+    actorUserId: event.actorUserId,
+    resultCount: 0,
+    handoffIds: [],
+  };
+  recordAuditEntry.mockResolvedValueOnce({
+    action: 'work_handoff.list',
+    category: 'handoff',
+    outcome: 'success',
+    tenantId: event.tenantId,
+    actor: { type: 'user', id: event.actorUserId },
+    target: { type: 'work_handoff', name: 'collection' },
+    metadata: { resultCount: 0, handoffIds: '' },
+    createdAt: new Date(),
+  } as Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>);
+  await expect(audit(listEvent)).resolves.toBeUndefined();
+  expect(recordAuditEntry).toHaveBeenCalledWith(
+    expect.objectContaining({
+      action: 'work_handoff.list',
+      tenantId: event.tenantId,
+      metadata: { resultCount: 0, handoffIds: '' },
+    }),
+    { failClosed: true },
+  );
+  expect(JSON.stringify(recordAuditEntry.mock.calls)).not.toContain('instruction');
+  recordAuditEntry.mockResolvedValueOnce(null);
+  await expect(audit(listEvent)).rejects.toThrow('WORK_HANDOFF_AUDIT_UNAVAILABLE');
+  await expect(audit({ ...listEvent, resultCount: 1 })).rejects.toThrow(
+    'WORK_HANDOFF_AUDIT_UNAVAILABLE',
+  );
+  expect(recordAuditEntry).toHaveBeenCalledTimes(2);
+});
+
+it('records the bounded returned handoff IDs for a privileged discovery page', async () => {
+  const recordAuditEntry = jest.fn<
+    ReturnType<AuditLogMethods['recordAuditEntry']>,
+    Parameters<AuditLogMethods['recordAuditEntry']>
+  >();
+  const audit = createAdministrativeHandoffListAudit({ recordAuditEntry });
+  const listEvent = {
+    tenantId: event.tenantId,
+    actorUserId: event.actorUserId,
+    groupId: event.groupId,
+    resultCount: 1,
+    handoffIds: [event.handoffId],
+  };
+  recordAuditEntry.mockResolvedValueOnce({
+    action: 'work_handoff.list',
+    category: 'handoff',
+    outcome: 'success',
+    tenantId: event.tenantId,
+    actor: { type: 'user', id: event.actorUserId },
+    target: { type: 'work_handoff', name: 'collection' },
+    metadata: { groupId: event.groupId, resultCount: 1, handoffIds: event.handoffId },
+    createdAt: new Date(),
+  } as Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>);
+  await expect(audit(listEvent)).resolves.toBeUndefined();
+  expect(recordAuditEntry).toHaveBeenCalledWith(
+    expect.objectContaining({
+      metadata: { groupId: event.groupId, resultCount: 1, handoffIds: event.handoffId },
+    }),
     { failClosed: true },
   );
   expect(JSON.stringify(recordAuditEntry.mock.calls)).not.toContain('instruction');

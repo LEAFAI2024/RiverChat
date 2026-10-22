@@ -269,6 +269,72 @@ it('pages only exact sender, tenant, Group and Work Order handoffs', async () =>
   ).rejects.toThrow('INVALID_WORK_HANDOFF_CURSOR');
 });
 
+it('pages tenant-wide administrator discovery without returning another tenant or task-only rows', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await WorkHandoff.insertMany([
+    ...Array.from({ length: 50 }, (_, index) => ({
+      id: `admin-${index}`,
+      tenantId: sender.tenantId,
+      senderUser: index % 2 ? sender.userId : otherUserId,
+      recipientUser: recipient.userId,
+      senderAgentId: input.senderAgentId,
+      recipientAgentId: input.recipientAgentId,
+      groupId: input.groupId,
+      workOrderId: input.workOrderId,
+      sourceVersion: input.sourceVersion,
+      instruction: input.instruction,
+      status: 'pending',
+    })),
+    {
+      id: 'foreign-tenant',
+      tenantId: 'team-two',
+      senderUser: otherUserId,
+      recipientUser: recipient.userId,
+      senderAgentId: input.senderAgentId,
+      recipientAgentId: input.recipientAgentId,
+      groupId: input.groupId,
+      workOrderId: input.workOrderId,
+      sourceVersion: input.sourceVersion,
+      instruction: input.instruction,
+      status: 'pending',
+    },
+    {
+      id: 'task-only',
+      tenantId: sender.tenantId,
+      senderUser: otherUserId,
+      recipientUser: recipient.userId,
+      senderAgentId: input.senderAgentId,
+      recipientAgentId: input.recipientAgentId,
+      groupId: input.groupId,
+      taskId: '42',
+      sourceVersion: input.sourceVersion,
+      instruction: input.instruction,
+      status: 'pending',
+    },
+  ]);
+  const admin = { tenantId: sender.tenantId, userId: otherUserId };
+  const first = await methods.listAdministrativeWorkHandoffs({ actor: admin, groupId: '764' });
+  expect(first.records).toHaveLength(50);
+  expect(first.records[0]).not.toHaveProperty('instruction');
+  expect(first.records[0]).not.toHaveProperty('sourceVersion');
+  expect(first.nextCursor).toMatch(/^[a-f\d]{24}$/);
+  const second = await methods.listAdministrativeWorkHandoffs({
+    actor: admin,
+    groupId: '764',
+    cursor: first.nextCursor,
+  });
+  expect(second.records.map(({ id }) => id)).toEqual([input.id]);
+  expect(second.nextCursor).toBeUndefined();
+  expect(first.records.some(({ senderUserId }) => senderUserId === sender.userId)).toBe(true);
+  expect(first.records.some(({ id }) => id === 'foreign-tenant' || id === 'task-only')).toBe(false);
+  await expect(
+    methods.listAdministrativeWorkHandoffs({ actor: admin, cursor: 'bad' }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_CURSOR');
+  await expect(
+    methods.listAdministrativeWorkHandoffs({ actor: admin, groupId: 'bad' }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_GROUP');
+});
+
 it('filters the requested Group before pagination, even when newer Groups fill a page', async () => {
   await methods.createWorkHandoff({ sender, input });
   await WorkHandoff.insertMany(

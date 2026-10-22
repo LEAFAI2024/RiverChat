@@ -47,7 +47,10 @@ import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
-import { createAdministrativeHandoffControls } from '../handoff/admin';
+import {
+  createAdministrativeHandoffControls,
+  createAdministrativeHandoffListControls,
+} from '../handoff/admin';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
@@ -1165,6 +1168,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           audit: options.handoffAdmin.audit,
         })
       : undefined;
+  const handoffAdminListControls =
+    handoffs && options.handoffAdmin
+      ? createAdministrativeHandoffListControls({
+          tenantId: required('LEAF_TENANT_ID'),
+          hasCapability: options.handoffAdmin.hasCapability,
+          audit: options.handoffAdmin.audit,
+        })
+      : undefined;
   router.use(
     createLeafRouter({
       ...options,
@@ -1179,6 +1190,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       workOrders,
       handoffs,
       handoffAdminControls,
+      handoffAdminListControls,
       getReadiness: initialization.getReadiness,
       publicOrigin: publicOrigin.origin,
       secureCookies: publicOrigin.protocol === 'https:',

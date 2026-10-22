@@ -7,9 +7,13 @@ import type { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import type { WorkHandoffService } from './service';
 import { parseWorkOrderDetail } from '../workorders/service';
 import { FoundationError } from '../foundation/types';
-import { createAdministrativeHandoffReadAudit } from './audit';
+import {
+  createAdministrativeHandoffListAudit,
+  createAdministrativeHandoffReadAudit,
+} from './audit';
 
 type Controls = Parameters<WorkHandoffService['readAdministrative']>[2];
+type ListControls = Parameters<WorkHandoffService['listAdministrative']>[2];
 
 type CapabilityUser = {
   id: string;
@@ -82,6 +86,21 @@ export function createAdministrativeHandoffControls(deps: {
         },
       };
     },
+    audit,
+  });
+}
+
+export function createAdministrativeHandoffListControls(deps: {
+  tenantId: string;
+  hasCapability: (user: CapabilityUser, capability: SystemCapability) => Promise<boolean>;
+  audit: Pick<AuditLogMethods, 'recordAuditEntry'>;
+}): (request: Request) => ListControls {
+  if (!deps.tenantId.trim()) throw new FoundationError('WORK_HANDOFF_ADMIN_UNAVAILABLE');
+  const audit = createAdministrativeHandoffListAudit(deps.audit);
+  return (request) => ({
+    authorize: async (actor) =>
+      actor.tenantId === deps.tenantId &&
+      authorizeAdministrativeHandoff(request, actor, deps.hasCapability),
     audit,
   });
 }
