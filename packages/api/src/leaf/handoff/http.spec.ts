@@ -46,6 +46,15 @@ function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
       status: 'pending',
       instruction: 'Supervisor only',
     })),
+    readSentResult: jest.fn(async () => ({
+      handoffId,
+      groupId: '764',
+      workOrderId: '1164',
+      draftId,
+      content: 'Unsent supervisor draft',
+      createdAt: '2026-10-22T01:00:00.000Z',
+      deliveryState: 'unverified',
+    })),
     revisePending: jest.fn(async () => ({
       status: 'updated',
       record: { id: handoffId, revision: 1 },
@@ -239,6 +248,32 @@ it('reads and revises sender instruction, rejecting malformed payloads and confl
   f.service.revisePending.mockResolvedValueOnce({ status: 'conflict' } as never);
   const conflict = await f.api('post', `/sent/${handoffId}/instruction`).send(body);
   expect(conflict.status).toBe(409);
+});
+
+it('serves the authorized sender result as a delivery-unverified draft and fails closed when absent', async () => {
+  const f = setup();
+  const result = await f.api('get', `/sent/${handoffId}/result`);
+  expect(result.status).toBe(200);
+  expect(result.body).toMatchObject({
+    handoffId,
+    draftId,
+    deliveryState: 'unverified',
+    content: 'Unsent supervisor draft',
+  });
+  expect(f.service.readSentResult).toHaveBeenCalledWith(owner, handoffId);
+  f.service.readSentResult.mockRejectedValueOnce(
+    new FoundationError('WORK_HANDOFF_RESULT_UNAVAILABLE'),
+  );
+  const missing = await f.api('get', `/sent/${handoffId}/result`);
+  expect(missing.status).toBe(409);
+  expect(missing.body).toMatchObject({
+    success: false,
+    error_code: 'WORK_HANDOFF_RESULT_UNAVAILABLE',
+    write_allowed: false,
+  });
+  expect(
+    (await request(f.app).get(`/api/auth/leaf/handoffs/sent/${handoffId}/result`)).status,
+  ).toBe(401);
 });
 
 it('maps conflicts and operational failures to non-success without leaking raw errors', async () => {

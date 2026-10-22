@@ -41,6 +41,10 @@ export interface WorkHandoffDraftMethods {
     handoff: WorkHandoffRecord;
     resultRef: string;
   }) => Promise<boolean>;
+  getSentWorkHandoffResult: (params: {
+    sender: WorkHandoffActor;
+    handoffId: string;
+  }) => Promise<{ id: string; content: string; createdAt: Date } | null>;
 }
 
 export class WorkHandoffDraftConflictError extends Error {
@@ -102,6 +106,34 @@ export function createWorkHandoffDraftMethods(
   const handoffs = () => createWorkHandoffModel(mongoose);
 
   return {
+    getSentWorkHandoffResult: async ({ sender, handoffId }) => {
+      requireRecipient(sender);
+      if (!uuid.safeParse(handoffId).success) throw new Error('INVALID_WORK_HANDOFF_ID');
+      const handoff = await handoffs()
+        .findOne({ tenantId: sender.tenantId, senderUser: sender.userId, id: handoffId })
+        .exec();
+      if (
+        !handoff ||
+        handoff.status !== 'completed' ||
+        !handoff.workOrderId ||
+        !handoff.lastDraftId ||
+        handoff.resultRef !== `draft:${handoff.lastDraftId}`
+      )
+        return null;
+      const draft = await drafts()
+        .findOne({
+          tenantId: sender.tenantId,
+          id: handoff.lastDraftId,
+          handoffId,
+          recipientUser: handoff.recipientUser,
+          groupId: handoff.groupId,
+          workOrderId: handoff.workOrderId,
+          sourceVersion: handoff.sourceVersion,
+          committed: true,
+        })
+        .exec();
+      return draft ? { id: draft.id, content: draft.content, createdAt: draft.createdAt } : null;
+    },
     saveWorkHandoffDraft: async ({ recipient, input }) => {
       requireRecipient(recipient);
       const parsed = saveInput.safeParse(input);

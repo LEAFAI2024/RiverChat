@@ -53,6 +53,7 @@ function fixture() {
   const updateWorkHandoff = jest.fn();
   const saveWorkHandoffDraft = jest.fn();
   const verifyWorkHandoffDraft = jest.fn(async () => true);
+  const getSentWorkHandoffResult = jest.fn();
   const get = jest.fn(async () => detail);
   const findRecipient = jest.fn(async () => ({ tenantId: 'team-one', provider: 'leaf' }));
   const canUseAgent = jest.fn(
@@ -71,7 +72,7 @@ function fixture() {
       revisePendingWorkHandoff,
       updateWorkHandoff,
     },
-    drafts: { saveWorkHandoffDraft, verifyWorkHandoffDraft },
+    drafts: { saveWorkHandoffDraft, verifyWorkHandoffDraft, getSentWorkHandoffResult },
     workOrders: { get },
     findRecipient,
     canUseAgent,
@@ -95,6 +96,7 @@ function fixture() {
     canReceiveWork,
     saveWorkHandoffDraft,
     verifyWorkHandoffDraft,
+    getSentWorkHandoffResult,
   };
 }
 
@@ -298,6 +300,77 @@ it('rechecks sender authority and Work Order before revising only a pending inst
   await expect(
     f.service.revisePending(sender, input.id, { revision: 0, instruction: 'Old source' }),
   ).rejects.toThrow('WORK_HANDOFF_SOURCE_CHANGED');
+});
+
+it('lets the current authorized sender read only the committed result draft', async () => {
+  const f = fixture();
+  const draftId = 'e2ef7357-5452-4011-8e9b-975905cc3224';
+  const record = {
+    ...input,
+    senderUserId: sender.riverUserId,
+    sourceVersion: 'source-hash',
+    status: 'completed',
+    resultRef: `draft:${draftId}`,
+  };
+  const savedAt = new Date('2026-10-22T01:00:00.000Z');
+  f.getSentWorkHandoff.mockResolvedValue(record);
+  f.getSentWorkHandoffResult.mockResolvedValue({
+    id: draftId,
+    content: 'Supervisor draft only. No residents contacted.',
+    createdAt: savedAt,
+  });
+  await expect(f.service.readSentResult(sender, input.id)).resolves.toEqual({
+    handoffId: input.id,
+    groupId: input.groupId,
+    workOrderId: input.workOrderId,
+    draftId,
+    content: 'Supervisor draft only. No residents contacted.',
+    createdAt: savedAt.toISOString(),
+    deliveryState: 'unverified',
+  });
+  expect(f.getSentWorkHandoffResult).toHaveBeenCalledWith({
+    sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+    handoffId: input.id,
+  });
+  f.getSentWorkHandoffResult.mockClear();
+  f.canUseAgent.mockResolvedValueOnce(false);
+  await expect(f.service.readSentResult(sender, input.id)).rejects.toThrow(
+    'WORK_HANDOFF_AGENT_NOT_AUTHORIZED',
+  );
+  f.canReceiveWork.mockResolvedValueOnce(false);
+  await expect(f.service.readSentResult(sender, input.id)).rejects.toThrow(
+    'WORK_HANDOFF_SENDER_NOT_AUTHORIZED',
+  );
+  expect(f.getSentWorkHandoffResult).not.toHaveBeenCalled();
+});
+
+it('does not expose an incomplete or missing sender result', async () => {
+  const f = fixture();
+  const record = {
+    ...input,
+    senderUserId: sender.riverUserId,
+    sourceVersion: 'source-hash',
+    status: 'running',
+    resultRef: 'draft:e2ef7357-5452-4011-8e9b-975905cc3224',
+  };
+  f.getSentWorkHandoff.mockResolvedValue(record);
+  await expect(f.service.readSentResult(sender, input.id)).rejects.toThrow(
+    'WORK_HANDOFF_RESULT_UNAVAILABLE',
+  );
+  expect(f.getSentWorkHandoffResult).not.toHaveBeenCalled();
+  f.getSentWorkHandoff.mockResolvedValue({ ...record, status: 'completed' });
+  f.getSentWorkHandoffResult.mockResolvedValue(null);
+  await expect(f.service.readSentResult(sender, input.id)).rejects.toThrow(
+    'WORK_HANDOFF_RESULT_UNAVAILABLE',
+  );
+  f.getSentWorkHandoffResult.mockResolvedValue({
+    id: 'c28739ea-3a5e-4cf8-b2e6-c9c748514657',
+    content: 'Wrong draft',
+    createdAt: new Date(),
+  });
+  await expect(f.service.readSentResult(sender, input.id)).rejects.toThrow(
+    'WORK_HANDOFF_RESULT_UNAVAILABLE',
+  );
 });
 
 it('fails closed when the store returns a record from another Group', async () => {

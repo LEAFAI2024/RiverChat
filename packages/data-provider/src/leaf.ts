@@ -21,6 +21,15 @@ export interface LeafSentHandoffDetail {
   status: string;
   instruction: string;
 }
+export interface LeafSentHandoffResult {
+  handoffId: string;
+  groupId: string;
+  workOrderId: string;
+  draftId: string;
+  content: string;
+  createdAt: string;
+  deliveryState: 'unverified';
+}
 export interface LeafReviseSentHandoffResult {
   status: 'updated';
   record: LeafSentHandoffDetail;

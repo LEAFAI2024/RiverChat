@@ -93,6 +93,53 @@ it('saves an immutable draft from an active recipient claim and verifies its exa
   expect(await WorkHandoffDraft.countDocuments({})).toBe(1);
 });
 
+it('shows a completed result only to the original sender after a committed draft is linked', async () => {
+  const { claim, draft } = await claimed();
+  expect(await drafts.getSentWorkHandoffResult({ sender, handoffId })).toBeNull();
+  await drafts.saveWorkHandoffDraft({ recipient, input: draft });
+  expect(await drafts.getSentWorkHandoffResult({ sender, handoffId })).toBeNull();
+  const completed = await handoffs.updateWorkHandoff({
+    recipient,
+    id: handoffId,
+    revision: claim.record.revision,
+    claimToken: claim.claimToken,
+    to: 'completed',
+    resultRef: `draft:${draftId}`,
+  });
+  expect(completed.status).toBe('updated');
+  expect(await drafts.getSentWorkHandoffResult({ sender, handoffId })).toMatchObject({
+    id: draftId,
+    content: draft.content,
+  });
+  expect(await drafts.getSentWorkHandoffResult({ sender: otherUser, handoffId })).toBeNull();
+  expect(
+    await drafts.getSentWorkHandoffResult({
+      sender: { ...sender, tenantId: 'another-team' },
+      handoffId,
+    }),
+  ).toBeNull();
+});
+
+it('does not expose a completed result when its committed source binding is broken', async () => {
+  const { claim, draft } = await claimed();
+  await drafts.saveWorkHandoffDraft({ recipient, input: draft });
+  await handoffs.updateWorkHandoff({
+    recipient,
+    id: handoffId,
+    revision: claim.record.revision,
+    claimToken: claim.claimToken,
+    to: 'completed',
+    resultRef: `draft:${draftId}`,
+  });
+  await WorkHandoffDraft.updateOne({ id: draftId }, { $set: { committed: false } });
+  expect(await drafts.getSentWorkHandoffResult({ sender, handoffId })).toBeNull();
+  await WorkHandoffDraft.updateOne(
+    { id: draftId },
+    { $set: { committed: true, sourceVersion: 'unverified-source' } },
+  );
+  expect(await drafts.getSentWorkHandoffResult({ sender, handoffId })).toBeNull();
+});
+
 it('rejects changed draft under the same ID and preserves the original content', async () => {
   const { draft } = await claimed();
   await drafts.saveWorkHandoffDraft({ recipient, input: draft });

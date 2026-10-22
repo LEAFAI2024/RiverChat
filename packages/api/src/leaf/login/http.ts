@@ -232,7 +232,8 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
               code === 'WORK_HANDOFF_SOURCE_CHANGED' ||
               code === 'WORK_HANDOFF_CLAIM_NOT_CURRENT' ||
               code === 'WORK_HANDOFF_DRAFT_ID_CONFLICT' ||
-              code === 'WORK_HANDOFF_RESULT_UNVERIFIED'
+              code === 'WORK_HANDOFF_RESULT_UNVERIFIED' ||
+              code === 'WORK_HANDOFF_RESULT_UNAVAILABLE'
             )
               statusCode = 409;
             else if (

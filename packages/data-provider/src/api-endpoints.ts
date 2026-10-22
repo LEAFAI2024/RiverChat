@@ -276,6 +276,8 @@ export const leafCancelSentHandoff = (id: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}/cancel`;
 export const leafSentHandoffDetail = (id: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}`;
+export const leafSentHandoffResult = (id: string) =>
+  `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}/result`;
 export const leafReviseSentHandoff = (id: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}/instruction`;
 export const workOrders = (groupId: string) =>

@@ -132,6 +132,14 @@ export function createWorkHandoffRouter(options: {
       res.json(await (await service()).readSent(await options.context(req), String(req.params.id)));
     }),
   );
+  router.get(
+    '/sent/:id/result',
+    options.handle(async (req, res) => {
+      res.json(
+        await (await service()).readSentResult(await options.context(req), String(req.params.id)),
+      );
+    }),
+  );
   router.post(
     '/sent/:id/instruction',
     options.handle(async (req, res) => {

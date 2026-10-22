@@ -21,6 +21,7 @@ import type {
   LeafReceivedHandoffDetail,
   LeafSentHandoffsPage,
   LeafSentHandoffDetail,
+  LeafSentHandoffResult,
   LeafReviseSentHandoffResult,
   LeafCancelSentHandoffResult,
 } from './leaf';
@@ -458,6 +459,8 @@ export const cancelLeafSentHandoff = (
   request.post(endpoints.leafCancelSentHandoff(id), { revision });
 export const getLeafSentHandoffDetail = (id: string): Promise<LeafSentHandoffDetail> =>
   request.get(endpoints.leafSentHandoffDetail(id));
+export const getLeafSentHandoffResult = (id: string): Promise<LeafSentHandoffResult> =>
+  request.get(endpoints.leafSentHandoffResult(id));
 export const reviseLeafSentHandoff = (
   id: string,
   revision: number,

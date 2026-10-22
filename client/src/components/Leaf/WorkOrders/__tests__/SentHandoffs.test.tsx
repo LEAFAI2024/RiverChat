@@ -5,6 +5,7 @@ import {
   useSentHandoffDetail,
 } from '../../../../data-provider/Leaf/sentInstruction';
 import { useCancelSentHandoff, useSentHandoffs } from '../../../../data-provider/Leaf/sentHandoffs';
+import { useSentHandoffResult } from '../../../../data-provider/Leaf/sentResult';
 import SentHandoffs from '../SentHandoffs';
 
 jest.mock('../../../../data-provider/Leaf/sentHandoffs', () => ({
@@ -16,11 +17,15 @@ jest.mock('../../../../data-provider/Leaf/sentInstruction', () => ({
   useSentHandoffDetail: jest.fn(),
   useReviseSentHandoff: jest.fn(),
 }));
+jest.mock('../../../../data-provider/Leaf/sentResult', () => ({
+  useSentHandoffResult: jest.fn(),
+}));
 
 const query = jest.mocked(useSentHandoffs);
 const cancel = jest.mocked(useCancelSentHandoff);
 const detail = jest.mocked(useSentHandoffDetail);
 const revise = jest.mocked(useReviseSentHandoff);
+const savedResult = jest.mocked(useSentHandoffResult);
 const id = '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39';
 const record = {
   id,
@@ -32,6 +37,20 @@ const record = {
 };
 
 beforeEach(() => {
+  savedResult.mockReturnValue({
+    data: {
+      handoffId: id,
+      groupId: '764',
+      workOrderId: '1164',
+      draftId: 'e2ef7357-5452-4011-8e9b-975905cc3224',
+      content: 'Saved supervisor draft',
+      createdAt: '2026-10-22T01:00:00.000Z',
+      deliveryState: 'unverified',
+    },
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffResult>);
   detail.mockReturnValue({
     data: {
       ...record,
@@ -63,6 +82,61 @@ beforeEach(() => {
     dataUpdatedAt: Date.now(),
     refetch: jest.fn(),
   } as unknown as ReturnType<typeof useSentHandoffs>);
+});
+
+it('shows a completed result only after an explicit click and labels delivery unverified', () => {
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'completed' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  const view = show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  expect(screen.queryByText('Saved supervisor draft')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_result_for' }));
+  expect(screen.getByText('Saved supervisor draft')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_wo_handoff_result_delivery_unverified')).toBeInTheDocument();
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'completed' }] },
+    isFetching: true,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  view.rerender(
+    <MemoryRouter>
+      <SentHandoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText('Saved supervisor draft')).not.toBeInTheDocument();
+});
+
+it('removes a saved result when the sent list refresh fails with stale records', () => {
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'completed' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  const view = show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_result_for' }));
+  expect(screen.getByText('Saved supervisor draft')).toBeInTheDocument();
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'completed' }] },
+    isFetching: false,
+    isError: true,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  view.rerender(
+    <MemoryRouter>
+      <SentHandoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText('Saved supervisor draft')).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_wo_handoffs_unavailable');
 });
 
 it('keeps an edited instruction mounted while the sent list revalidates', () => {

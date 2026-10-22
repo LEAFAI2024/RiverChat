@@ -13,6 +13,7 @@ import type { TranslationKeys } from '../../../hooks/useLocalize';
 import { useCancelSentHandoff, useSentHandoffs } from '../../../data-provider/Leaf/sentHandoffs';
 import useLocalize from '../../../hooks/useLocalize';
 import SentInstruction from './SentInstruction';
+import SentResult from './SentResult';
 
 const statusKeys: Record<string, TranslationKeys> = {
   pending: 'com_ui_wo_handoff_status_pending',
@@ -36,6 +37,7 @@ export default function SentHandoffs({
   const [open, setOpen] = useState(false);
   const [confirmId, setConfirmId] = useState<string>();
   const [editTarget, setEditTarget] = useState<{ id: string; workOrderId: string }>();
+  const [resultTarget, setResultTarget] = useState<{ id: string; workOrderId: string }>();
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
   const result = useSentHandoffs(accountId, groupId, open, cursors[cursors.length - 1]);
   const cancel = useCancelSentHandoff(accountId, groupId);
@@ -50,6 +52,7 @@ export default function SentHandoffs({
           setOpen(!open);
           setConfirmId(undefined);
           setEditTarget(undefined);
+          setResultTarget(undefined);
         }}
       >
         {localize('com_ui_wo_sent_handoffs')}
@@ -128,6 +131,23 @@ export default function SentHandoffs({
                             {localize('com_ui_wo_handoff_edit_instruction')}
                           </Button>
                         )}
+                        {record.status === 'completed' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            aria-label={localize('com_ui_wo_handoff_result_for', { id: record.id })}
+                            onClick={() => {
+                              setEditTarget(undefined);
+                              setResultTarget(
+                                resultTarget?.id === record.id
+                                  ? undefined
+                                  : { id: record.id, workOrderId: record.workOrderId },
+                              );
+                            }}
+                          >
+                            {localize('com_ui_wo_handoff_view_result')}
+                          </Button>
+                        )}
                         {['pending', 'running', 'waiting'].includes(record.status) &&
                           !cancel.isError &&
                           !cancel.isSuccess && (
@@ -192,6 +212,7 @@ export default function SentHandoffs({
                   disabled={cursors.length === 1 || cancel.isLoading}
                   onClick={() => {
                     setConfirmId(undefined);
+                    setResultTarget(undefined);
                     setCursors((current) => current.slice(0, -1));
                   }}
                 >
@@ -204,6 +225,7 @@ export default function SentHandoffs({
                   onClick={() => {
                     if (result.data?.nextCursor) {
                       setConfirmId(undefined);
+                      setResultTarget(undefined);
                       setCursors((current) => [...current, result.data!.nextCursor]);
                     }
                   }}
@@ -224,6 +246,21 @@ export default function SentHandoffs({
               onClose={() => setEditTarget(undefined)}
             />
           )}
+          {resultTarget &&
+            !result.isError &&
+            records.some(
+              (record) => record.id === resultTarget.id && record.status === 'completed',
+            ) && (
+              <SentResult
+                key={resultTarget.id}
+                accountId={accountId}
+                groupId={groupId}
+                workOrderId={resultTarget.workOrderId}
+                handoffId={resultTarget.id}
+                suspended={result.isError || result.isFetching}
+                onClose={() => setResultTarget(undefined)}
+              />
+            )}
         </div>
       )}
     </section>

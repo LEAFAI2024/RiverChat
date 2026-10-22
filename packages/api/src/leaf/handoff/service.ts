@@ -2,16 +2,17 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { WorkHandoffConflictError } from '@librechat/data-schemas';
 import type {
+  LeafCancelSentHandoffResult,
+  LeafReceivedHandoffsPage,
+  LeafSentHandoffDetail,
+  LeafSentHandoffResult,
+} from 'librechat-data-provider';
+import type {
   WorkHandoffDraftMethods,
   WorkHandoffMethods,
   WorkHandoffDraftRecord,
   WorkHandoffRecord,
 } from '@librechat/data-schemas';
-import type {
-  LeafCancelSentHandoffResult,
-  LeafReceivedHandoffsPage,
-  LeafSentHandoffDetail,
-} from 'librechat-data-provider';
 import type { WorkOrderDetailResponse } from 'librechat-data-provider';
 import type { AuthContext } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
@@ -59,7 +60,10 @@ export interface WorkHandoffServiceDependencies {
     | 'revisePendingWorkHandoff'
     | 'updateWorkHandoff'
   >;
-  drafts: Pick<WorkHandoffDraftMethods, 'saveWorkHandoffDraft' | 'verifyWorkHandoffDraft'>;
+  drafts: Pick<
+    WorkHandoffDraftMethods,
+    'saveWorkHandoffDraft' | 'verifyWorkHandoffDraft' | 'getSentWorkHandoffResult'
+  >;
   workOrders: {
     get: (
       owner: AuthContext,
@@ -429,6 +433,31 @@ export class WorkHandoffService {
 
   async readSent(sender: AuthContext, id: string): Promise<LeafSentHandoffDetail> {
     return senderDetail((await this.readSentAuthorized(sender, id)).record);
+  }
+
+  async readSentResult(sender: AuthContext, id: string): Promise<LeafSentHandoffResult> {
+    const { record } = await this.readSentAuthorized(sender, id);
+    if (
+      record.status !== 'completed' ||
+      !record.workOrderId ||
+      !record.resultRef?.startsWith('draft:')
+    )
+      throw new FoundationError('WORK_HANDOFF_RESULT_UNAVAILABLE');
+    const draft = await this.deps.drafts.getSentWorkHandoffResult({
+      sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+      handoffId: id,
+    });
+    if (!draft || record.resultRef !== `draft:${draft.id}` || !draft.content.trim())
+      throw new FoundationError('WORK_HANDOFF_RESULT_UNAVAILABLE');
+    return {
+      handoffId: record.id,
+      groupId: record.groupId,
+      workOrderId: record.workOrderId,
+      draftId: draft.id,
+      content: draft.content,
+      createdAt: draft.createdAt.toISOString(),
+      deliveryState: 'unverified',
+    };
   }
 
   async revisePending(
