@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
-import type { ClientSession } from 'mongoose';
 import { PrincipalType, SystemRoles } from 'librechat-data-provider';
 import type { IRole, ISystemGrant, IUser } from '@librechat/data-schemas';
+import type { ClientSession } from 'mongoose';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { AdminRolesDeps } from './roles';
@@ -848,6 +848,8 @@ describe('createAdminRolesHandlers', () => {
       { LEAF_NOTEBOOK: { OWNER_OVERRIDE: true } },
       { LEAF_CALENDAR: { USE: true } },
       { LEAF_EMAIL: { CREATE: true } },
+      { NEXTCLOUD_EMAIL: { READ: 'true' } },
+      { NEXTCLOUD_FILES: { UNKNOWN_PERMISSION: true } },
     ])(
       'rejects invalid or unimplemented feature permissions before writing: %j',
       async (permissions) => {
@@ -876,6 +878,27 @@ describe('createAdminRolesHandlers', () => {
       expect(status).toHaveBeenCalledWith(200);
       expect(deps.updateAccessPermissions).toHaveBeenCalledWith('editor', permissions, role);
     });
+    it.each(['NEXTCLOUD_EMAIL', 'NEXTCLOUD_FILES'])(
+      'accepts a valid %s permission patch through generic role management',
+      async (permissionType) => {
+        const permissions = {
+          [permissionType]: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },
+        };
+        const role = mockRole();
+        const deps = createDeps({ getRoleByName: jest.fn().mockResolvedValue(role) });
+        const { req, res, status } = createReqRes({
+          params: { name: 'nextcloud-reader' },
+          body: { permissions },
+        });
+        await createAdminRolesHandlers(deps).updateRolePermissions(req, res);
+        expect(status).toHaveBeenCalledWith(200);
+        expect(deps.updateAccessPermissions).toHaveBeenCalledWith(
+          'nextcloud-reader',
+          permissions,
+          role,
+        );
+      },
+    );
     it('accepts an explicit LEAF_WIKI permission patch through generic role management', async () => {
       const permissions = {
         LEAF_WIKI: { USE: true, READ: true, CREATE: false, UPDATE: false, DELETE: false },

@@ -1,3 +1,4 @@
+import { logger, isValidObjectIdString, RoleConflictError } from '@librechat/data-schemas';
 import {
   PrincipalType,
   SystemRoles,
@@ -5,7 +6,6 @@ import {
   leafFeaturePermissionTypes,
   leafFeaturePermissionPatchSchema,
 } from 'librechat-data-provider';
-import { logger, isValidObjectIdString, RoleConflictError } from '@librechat/data-schemas';
 import type {
   IRole,
   IUser,
@@ -19,16 +19,20 @@ import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { RecordAuditEntry } from './audit';
 import { createAdminAuditEmitter, diffRolePermissions } from './audit';
-import { buildAuditContext } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { parsePagination } from './pagination';
+import { buildAuditContext } from './context';
 
 const systemRoleValues = new Set<string>(Object.values(SystemRoles));
-const leafPermissionTypes = new Set<string>(leafFeaturePermissionTypes);
+const validatedRolePermissionTypes = new Set<string>([
+  ...leafFeaturePermissionTypes,
+  PermissionTypes.NEXTCLOUD_EMAIL,
+  PermissionTypes.NEXTCLOUD_FILES,
+]);
 
 function validateLeafPermissions(permissions: IRole['permissions']): string | undefined {
   for (const [type, block] of Object.entries(permissions)) {
-    if (!leafPermissionTypes.has(type)) continue;
+    if (!validatedRolePermissionTypes.has(type)) continue;
     const parsed = leafFeaturePermissionPatchSchema.safeParse(block);
     if (!parsed.success) return `Invalid permissions for ${type}`;
     if (
