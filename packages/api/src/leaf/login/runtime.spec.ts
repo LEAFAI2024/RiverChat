@@ -32,6 +32,7 @@ import { WhatsAppSummaryStore } from '../whatsapp/summary';
 import { VoiceSettingsStore } from '../../voice/settings';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { LeafConversationStore } from './conversations';
+import { LeafWorkIdPushService } from '../work/id-push';
 import * as whatsappRuntime from '../whatsapp/runtime';
 import { LeafFoundation } from '../foundation/service';
 import { FoundationError } from '../foundation/types';
@@ -1239,6 +1240,33 @@ describe('LEAF runtime WhatsApp agent query surface', () => {
       expect(fixture.response.locals).not.toHaveProperty('leafWhatsAppReadPort');
     } finally {
       await fixture.dispose();
+    }
+  });
+});
+
+describe('LEAF work ID push bootstrap configuration', () => {
+  it('does not initialize the push ledger when its token is missing, while work queries remain ready', async () => {
+    const pushBootstrap = jest
+      .spyOn(LeafWorkIdPushService.prototype, 'bootstrap')
+      .mockRejectedValue(new Error('push ledger DDL must not run'));
+    let fixture: WorkRuntimeFixture | undefined;
+
+    try {
+      fixture = await createWorkRuntimeFixture(() => false);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(pushBootstrap).not.toHaveBeenCalled();
+      expect(fixture.runtime.getReadiness()).toBe('ready');
+      const workTool = fixture.response.locals.leafWorkToolPort as LeafWorkToolPort | undefined;
+      if (!workTool) throw new Error('RUNTIME_WORK_SQL_PORT_NOT_INSTALLED');
+      await workTool({
+        sql: 'SELECT COUNT(*) AS total FROM work_orders',
+        sources: ['work_orders'],
+        groupId: '901',
+      });
+      expect(fixture.executeSql).toHaveBeenCalledTimes(1);
+    } finally {
+      await fixture?.dispose();
+      pushBootstrap.mockRestore();
     }
   });
 });

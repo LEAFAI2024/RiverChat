@@ -1,8 +1,8 @@
 import { Pool } from 'pg';
 import { Router } from 'express';
 import { PermissionTypes } from 'librechat-data-provider';
-import type { Request, RequestHandler, Response } from 'express';
 import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
+import type { Request, RequestHandler, Response } from 'express';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
@@ -37,6 +37,10 @@ import {
   remoteDefinitions,
 } from '../mcp/tools';
 import {
+  createAdministrativeHandoffControls,
+  createAdministrativeHandoffListControls,
+} from '../handoff/admin';
+import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
@@ -44,14 +48,10 @@ import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/provider
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
+import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
-import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
-import {
-  createAdministrativeHandoffControls,
-  createAdministrativeHandoffListControls,
-} from '../handoff/admin';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
@@ -368,7 +368,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         new LeafWorkOrderMcpReader(options.env.LEAF_WORK_MCP_URL),
       )
     : null;
-  const workIdPush = options.env.LEAF_WORK_MCP_URL
+  const workIdPushEnabled =
+    Boolean(options.env.LEAF_WORK_MCP_URL) && Boolean(options.env.LEAF_WORK_PUSH_TOKEN?.trim());
+  const workIdPush = workIdPushEnabled
     ? new LeafWorkIdPushService(
         pool,
         required('LEAF_TENANT_ID'),
