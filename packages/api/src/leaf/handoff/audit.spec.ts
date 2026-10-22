@@ -25,9 +25,10 @@ it('writes a tenant-scoped audit event before acknowledging a privileged read', 
   recordAuditEntry.mockResolvedValue({
     action: 'work_handoff.read',
     category: 'handoff',
+    outcome: 'success',
     tenantId: event.tenantId,
-    actor: { id: event.actorUserId },
-    target: { id: event.handoffId },
+    actor: { type: 'user', id: event.actorUserId },
+    target: { type: 'work_handoff', id: event.handoffId },
     metadata: {
       groupId: event.groupId,
       workOrderId: event.workOrderId,
@@ -66,9 +67,10 @@ it('rejects missing, failed, or mismatched audit writes without exposing raw wri
   recordAuditEntry.mockResolvedValueOnce({
     action: 'work_handoff.read',
     category: 'handoff',
+    outcome: 'success',
     tenantId: 'team-two',
-    actor: { id: event.actorUserId },
-    target: { id: event.handoffId },
+    actor: { type: 'user', id: event.actorUserId },
+    target: { type: 'work_handoff', id: event.handoffId },
     metadata: {
       groupId: event.groupId,
       workOrderId: event.workOrderId,
@@ -87,4 +89,42 @@ it('never routes a blank tenant to the platform audit chain', async () => {
     'WORK_HANDOFF_AUDIT_UNAVAILABLE',
   );
   expect(recordAuditEntry).not.toHaveBeenCalled();
+});
+
+it.each([
+  { actorUserId: '' },
+  { handoffId: '' },
+  { groupId: '' },
+  { workOrderId: '' },
+  { senderUserId: '' },
+  { recipientUserId: '' },
+])('rejects missing required identity before writing: %j', async (missing) => {
+  const { audit, recordAuditEntry } = fixture();
+  await expect(audit({ ...event, ...missing })).rejects.toThrow('WORK_HANDOFF_AUDIT_UNAVAILABLE');
+  expect(recordAuditEntry).not.toHaveBeenCalled();
+});
+
+it.each([
+  { actor: { type: 'system', id: event.actorUserId } },
+  { target: { type: 'other', id: event.handoffId } },
+  { outcome: 'denied' },
+])('rejects a persisted row with wrong identity or outcome: %j', async (mismatch) => {
+  const { audit, recordAuditEntry } = fixture();
+  recordAuditEntry.mockResolvedValue({
+    action: 'work_handoff.read',
+    category: 'handoff',
+    outcome: 'success',
+    tenantId: event.tenantId,
+    actor: { type: 'user', id: event.actorUserId },
+    target: { type: 'work_handoff', id: event.handoffId },
+    metadata: {
+      groupId: event.groupId,
+      workOrderId: event.workOrderId,
+      senderUserId: event.senderUserId,
+      recipientUserId: event.recipientUserId,
+    },
+    createdAt: new Date(),
+    ...mismatch,
+  } as Awaited<ReturnType<AuditLogMethods['recordAuditEntry']>>);
+  await expect(audit(event)).rejects.toThrow('WORK_HANDOFF_AUDIT_UNAVAILABLE');
 });
