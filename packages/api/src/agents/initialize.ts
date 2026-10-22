@@ -1,5 +1,6 @@
+import mongoose from 'mongoose';
 import { Providers } from '@librechat/agents';
-import { logger } from '@librechat/data-schemas';
+import { createModels, logger } from '@librechat/data-schemas';
 import {
   Tools,
   Constants,
@@ -2347,6 +2348,8 @@ export async function initializeAgent(
       conversationId ?? '',
       getLeafFeatureAuthorizer(res),
       req.user.tenantId,
+      createModels(mongoose),
+      appConfig?.notebook?.dailyLogSearchCandidates,
     );
     const workTools: StructuredToolInterface[] =
       typeof res.locals?.leafWorkToolPort === 'function'

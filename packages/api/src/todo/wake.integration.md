@@ -4,6 +4,12 @@ Status: blocked and unactivated. `wake.ts` prepares the existing durable trigger
 shape and provides a source guard, but no production `TodoWakeSource`, enqueue caller,
 worker hook, runtime initialization, or completion writer has been installed.
 
+Independent quality review found that a generic verifier exception is retryable in the
+delivery engine. The callback now has an explicit boolean contract: `false` denotes a
+permanent authorization denial and is mapped to a nonretryable coded error; exceptions
+remain retryable for transient verifier failures. This contract alone does not install
+or validate a production verifier.
+
 ## Current source disposition
 
 - The recurring To-Do view uses the existing Schedule UI/service. The API initializes
@@ -42,6 +48,13 @@ worker hook, runtime initialization, or completion writer has been installed.
   The queue terminal statuses are `succeeded` and `dead`, not `cancelled`.
 - The host forwards source metadata and obtains current endpoint authorization,
   but metadata itself neither revalidates nor fences the source.
+- The wake guard now requires an injected current Group authority verifier before
+  dispatching a work-linked Todo. With no verifier it rejects
+  `TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE`; a verifier rejection propagates before
+  host admission. Its callback returns `true` for current authority, `false` for
+  permanent denial (`TODO_WAKE_WORK_DENIED`, nonretryable), and throws on a verifier
+  outage so the delivery engine can retry. No production verifier or worker
+  composition is installed.
 
 ## Concrete unsafe sequence
 

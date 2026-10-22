@@ -50,6 +50,9 @@ jest.mock('librechat-data-provider', () => ({
     .NOTEBOOK_DAILY_SELECTION,
   notebookDailyInputSchema: jest.requireActual('../../../../packages/data-provider/src/notebook')
     .notebookDailyInputSchema,
+  notebookDailyProvenanceSchema: jest.requireActual(
+    '../../../../packages/data-provider/src/notebook',
+  ).notebookDailyProvenanceSchema,
   notebookCategoryPathSchema: jest.requireActual('../../../../packages/data-provider/src/notebook')
     .notebookCategoryPathSchema,
   QueryKeys: { notebook: 'notebook' },
@@ -415,6 +418,52 @@ it('sends search to the server and uses its cursor for the next page', async () 
   );
 });
 
+it('keeps a Daily Log search scoped to its tab after switching away and back', async () => {
+  const matchingDaily: NotebookItem = {
+    ...item,
+    id: 'daily-match',
+    kind: 'daily_log',
+    title: 'Supplier update',
+    source: { kind: 'activity', reference: 'activity-match' },
+  };
+  getNotebook.mockImplementation(async (kind, q) => {
+    if (kind === 'note') return { items: [item] };
+    return { items: q === 'supplier' ? [matchingDaily] : [] };
+  });
+  setup();
+  await screen.findByText(item.title);
+
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  expect(await screen.findByText('com_ui_notebook_empty_daily')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('com_ui_notebook_search'), {
+    target: { value: 'supplier' },
+  });
+  expect(await screen.findByText(matchingDaily.title)).toBeInTheDocument();
+  expect(getNotebook).toHaveBeenCalledWith(
+    'daily_log',
+    'supplier',
+    undefined,
+    expect.any(AbortSignal),
+    { state: 'active' },
+  );
+  const searchedDailyReads = getNotebook.mock.calls.filter(
+    ([kind, q]) => kind === 'daily_log' && q === 'supplier',
+  ).length;
+
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_notes' }));
+  expect(screen.getByLabelText('com_ui_notebook_search')).toHaveValue('supplier');
+  expect(await screen.findByText(item.title)).toBeInTheDocument();
+  expect(screen.queryByText(matchingDaily.title)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  expect(await screen.findByText(matchingDaily.title)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      getNotebook.mock.calls.filter(([kind, q]) => kind === 'daily_log' && q === 'supplier'),
+    ).toHaveLength(searchedDailyReads + 1),
+  );
+  expect(screen.queryByText(item.title)).not.toBeInTheDocument();
+});
+
 it('creates a manual note with only title and content and refreshes the list', async () => {
   setup();
   await screen.findByText(item.title);
@@ -625,6 +674,57 @@ it('keeps activity provenance in storage without printing internal JSON in the u
   await userEvent.click(await screen.findByRole('button', { name: item.title }));
   expect(await screen.findByText('com_ui_notebook_source_activity')).toBeInTheDocument();
   expect(screen.getByText(item.content)).toBeInTheDocument();
+  expect(screen.queryByText(reference)).not.toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_notebook_daily_source_unavailable');
+});
+
+it('shows only verified Daily Log coverage and capture time from stored provenance', async () => {
+  const hash = 'a'.repeat(64);
+  const reference = JSON.stringify({
+    version: 1,
+    producer: 'notebook:daily',
+    day: '2026-10-07',
+    timezone: 'Asia/Singapore',
+    capturedAt: '2026-10-07T03:00:00Z',
+    contentSha256: hash,
+    selection: NOTEBOOK_DAILY_SELECTION,
+    sources: [
+      {
+        kind: 'note',
+        id: 'source-note',
+        revision: 1,
+        createdAt: '2026-10-07T01:00:00Z',
+        updatedAt: '2026-10-07T02:00:00Z',
+        source: { kind: 'manual', reference: 'notebook:manual-entry' },
+        sha256: hash,
+      },
+      {
+        kind: 'message',
+        conversationId: 'conversation-one',
+        messageId: 'message-one',
+        role: 'user',
+        createdAt: '2026-10-07T01:00:00Z',
+        updatedAt: '2026-10-07T01:00:00Z',
+        sha256: hash,
+      },
+    ],
+  });
+  getNotebook.mockResolvedValue({
+    items: [{ ...item, kind: 'daily_log', source: { kind: 'activity', reference } }],
+  });
+  const { container } = setup();
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  await userEvent.click(await screen.findByRole('button', { name: item.title }));
+  const labels = [
+    ['com_ui_notebook_daily_notes_count', '1'],
+    ['com_ui_notebook_daily_messages_count', '1'],
+  ];
+  for (const [label, value] of labels) {
+    const term = screen.getByText(label);
+    expect(term.nextElementSibling).toHaveTextContent(value);
+  }
+  expect(container.querySelector('time[datetime="2026-10-07T03:00:00Z"]')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.queryByText(reference)).not.toBeInTheDocument();
 });
 

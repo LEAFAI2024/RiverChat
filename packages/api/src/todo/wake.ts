@@ -123,6 +123,10 @@ export function createTodoWakeDispatchGuard(deps: {
   source: TodoWakeSource;
   dispatch: AgentTriggerDeliveryEngineDeps['dispatch'];
   now: () => Date;
+  authorizeWork?: (
+    scope: TodoWakeScope,
+    work: NonNullable<TodoWakeSnapshot['work']>,
+  ) => Promise<boolean>;
 }): AgentTriggerDeliveryEngineDeps['dispatch'] {
   return async (value, options) => {
     const envelope = parseAgentTriggerEnvelope(value);
@@ -148,6 +152,12 @@ export function createTodoWakeDispatchGuard(deps: {
         queued.fingerprint !== current.fingerprint
       ) {
         reject('TODO_WAKE_STALE');
+      }
+      if (todo.work != null) {
+        if (!deps.authorizeWork) reject('TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE');
+        if ((await deps.authorizeWork(scope, todo.work)) !== true) {
+          reject('TODO_WAKE_WORK_DENIED');
+        }
       }
       const now = deps.now().getTime();
       if (!Number.isSafeInteger(now) || now < 0) reject('TODO_WAKE_CLOCK');
