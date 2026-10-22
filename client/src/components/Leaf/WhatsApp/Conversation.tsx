@@ -475,9 +475,14 @@ export function Composer({
         </Button>
       )}
       {(canSendNew || send.uncertainHistory.length > 0 || send.reviewedRequestIds.length > 0) && (
-        <p role="alert" className="text-text-secondary text-xs leading-4">
-          {localize('com_ui_whatsapp_send_previous_uncertain')}
-        </p>
+        <details className="text-text-secondary text-xs leading-4">
+          <summary className="w-fit cursor-pointer">
+            {localize('com_ui_whatsapp_send_previous_uncertain_summary')}
+          </summary>
+          <p role="alert" className="mt-1">
+            {localize('com_ui_whatsapp_send_previous_uncertain')}
+          </p>
+        </details>
       )}
     </form>
   );

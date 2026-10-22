@@ -72,7 +72,7 @@ beforeEach(async () => {
   };
   fixture = await openWhatsAppHttp((call, response) => {
     if (call.method === 'POST') {
-      if (call.path.endsWith('/send'))
+      if (call.path.split('?')[0].endsWith('/send'))
         sendInputs.push(JSON.parse(call.body) as WhatsAppSendRequest);
       onWrite(call, response);
       return;
@@ -640,7 +640,9 @@ test('microphone is the right-side action until content switches it to Send; Ent
   const input = await ready();
   const record = screen.getByRole('button', { name: 'Record voice message' });
   const form = input.closest('form')!;
-  const requestSubmit = jest.spyOn(form, 'requestSubmit');
+  const requestSubmit = jest.spyOn(form, 'requestSubmit').mockImplementation(() => {
+    fireEvent.submit(form);
+  });
 
   expect(input.compareDocumentPosition(record) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();
@@ -657,6 +659,8 @@ test('microphone is the right-side action until content switches it to Send; Ent
 
   expect(fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' })).toBe(false);
   expect(requestSubmit).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(sendInputs).toHaveLength(1));
+  expect(sendInputs[0]).toMatchObject({ chatId, text: 'Keyboard message' });
   expect(input).toHaveValue('Keyboard message');
 });
 

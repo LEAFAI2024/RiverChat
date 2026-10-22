@@ -695,7 +695,14 @@ test('Composer blocks an older uncertain body after a different second attempt a
   fireEvent.change(screen.getByRole('textbox'), { target: { value: ' OK\n\n ' } });
   expect(screen.queryByRole('button', { name: 'Send new message' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).toBeInTheDocument();
+  expect(
+    screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
+  ).toBeInTheDocument();
+  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).not.toBeVisible();
+  await userEvent.click(
+    screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
+  );
+  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).toBeVisible();
   expect(post).toHaveBeenCalledTimes(2);
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Third different message' } });
   expect(await screen.findByRole('button', { name: 'Send new message' })).toBeEnabled();
@@ -759,12 +766,16 @@ test('fresh Composer mount requires explicit GET proof and click for one differe
     await screen.findByText(translation.com_ui_whatsapp_send_history_failed),
   ).toBeInTheDocument();
   expect(input).toHaveValue('');
-  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).toBeInTheDocument();
+  expect(
+    screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
+  ).toBeInTheDocument();
+  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).not.toBeVisible();
   fresh.unmount();
   mount(first.client);
   expect(
-    await screen.findByText(translation.com_ui_whatsapp_send_previous_uncertain),
+    await screen.findByText(translation.com_ui_whatsapp_send_previous_uncertain_summary),
   ).toBeInTheDocument();
+  expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).not.toBeVisible();
   expect(screen.queryByText(translation.com_ui_whatsapp_send_ack)).not.toBeInTheDocument();
   expect(post).toHaveBeenCalledTimes(2);
 });

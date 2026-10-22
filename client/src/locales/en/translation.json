@@ -4426,6 +4426,7 @@
   "com_ui_whatsapp_send_check": "Check send status",
   "com_ui_whatsapp_send_new": "Send new message",
   "com_ui_whatsapp_send_previous_uncertain": "Previous send unconfirmed. Check its status before sending again.",
+  "com_ui_whatsapp_send_previous_uncertain_summary": "Previous send unconfirmed",
   "com_ui_whatsapp_send_error": "The send request could not be confirmed.",
   "com_ui_whatsapp_send_rejected": "The send was rejected. You can edit the message and try again.",
   "com_ui_whatsapp_send_history_failed": "WhatsApp acknowledged the send, but saving its local message history failed. The message may not appear in this archive.",
