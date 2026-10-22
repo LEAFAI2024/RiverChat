@@ -906,8 +906,13 @@ export class WhatsAppConnections {
         await this.registry.observe(job.binding, job.token, job.client, 'reconnecting');
         break;
       case 'error':
+        this.options.reportFailure('WHATSAPP_CONNECTION_PROVIDER_EVENT_ERROR');
+        throw new FoundationError('WHATSAPP_CONNECTION_PROVIDER_FAILED');
       case 'logged_out':
+        this.options.reportFailure('WHATSAPP_CONNECTION_PROVIDER_EVENT_LOGGED_OUT');
+        throw new FoundationError('WHATSAPP_CONNECTION_PROVIDER_FAILED');
       case 'event_handler_panic':
+        this.options.reportFailure('WHATSAPP_CONNECTION_PROVIDER_EVENT_HANDLER_PANIC');
         throw new FoundationError('WHATSAPP_CONNECTION_PROVIDER_FAILED');
       case 'warning':
         // Pinned wacli v0.20.0: sync.go warns after a stored unsupported payload;

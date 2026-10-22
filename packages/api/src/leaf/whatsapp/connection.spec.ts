@@ -563,7 +563,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   const check: ConnectionAuthorize = async () => {
     if (revoked) throw new FoundationError('SESSION_INVALID');
   };
-  const event = (name: string, data?: { code: string }) =>
+  const event = (name: string, data?: Record<string, string>) =>
     child.stderr.emit(
       'data',
       Buffer.from(
@@ -1374,6 +1374,31 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     await settle();
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(spawnCount);
     expect(capture).toHaveBeenCalledTimes(1);
+  });
+  test.each([
+    ['error', 'WHATSAPP_CONNECTION_PROVIDER_EVENT_ERROR'],
+    ['logged_out', 'WHATSAPP_CONNECTION_PROVIDER_EVENT_LOGGED_OUT'],
+    ['event_handler_panic', 'WHATSAPP_CONNECTION_PROVIDER_EVENT_HANDLER_PANIC'],
+  ])('records a safe diagnostic for provider event %s', async (name, diagnosticCode) => {
+    await connections.connect(owner, binding.accountId, check);
+    await receiveConnected();
+    report.mockClear();
+    const sensitiveValues = ['provider-private-code', 'provider-private-message', '+60123456789'];
+    event(name!, {
+      code: sensitiveValues[0],
+      message: sensitiveValues[1],
+      phone: sensitiveValues[2],
+    });
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'failed',
+      desiredRunning: false,
+      verifiedConnected: false,
+      errorCode: 'WHATSAPP_CONNECTION_PROVIDER_FAILED',
+    });
+    expect(report).toHaveBeenCalledWith(diagnosticCode);
+    expect(report).toHaveBeenCalledWith('WHATSAPP_CONNECTION_PROVIDER_FAILED');
+    expect(report.mock.calls.flat()).not.toEqual(expect.arrayContaining(sensitiveValues));
   });
   test.each(['stop', 'pairing-logout', 'revoked-authority'])(
     '%s cannot be undone by late warning/connected events or recovery',
