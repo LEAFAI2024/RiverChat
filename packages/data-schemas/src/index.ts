@@ -5,6 +5,8 @@ export * from './crypto';
 export * from './schema';
 export * from './utils';
 export { createModels } from './models';
+export { createMemoryCoreMethods } from './methods/memorycore';
+export type * from './types/memorycore';
 export {
   createMethods,
   createSkillDeletionPersistenceAdapter,

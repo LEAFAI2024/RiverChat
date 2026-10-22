@@ -1,4 +1,5 @@
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
+import { createMemoryCoreCaptureModel, createMemoryCoreOwnerModel } from './memorycore';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
 import { createScheduleModel, createScheduleRunModel } from './schedule';
 import { getTenantIndexMigrationHint } from '~/migrations/tenantIndexes';
@@ -59,6 +60,8 @@ import logger from '~/config/winston';
  * Creates all database models for all collections
  */
 export function createModels(mongoose: typeof import('mongoose')): {
+  MemoryCoreOwner: ReturnType<typeof createMemoryCoreOwnerModel>;
+  MemoryCoreCapture: ReturnType<typeof createMemoryCoreCaptureModel>;
   Notebook: ReturnType<typeof createNotebookModel>;
   User: ReturnType<typeof createUserModel>;
   ToolApprovalGrant: ReturnType<typeof createToolApprovalGrantModel>;
@@ -117,6 +120,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ResourceLock: ReturnType<typeof createResourceLockModel>;
 } {
   const models = {
+    MemoryCoreOwner: createMemoryCoreOwnerModel(mongoose),
+    MemoryCoreCapture: createMemoryCoreCaptureModel(mongoose),
     User: createUserModel(mongoose),
     ToolApprovalGrant: createToolApprovalGrantModel(mongoose),
     Token: createTokenModel(mongoose),

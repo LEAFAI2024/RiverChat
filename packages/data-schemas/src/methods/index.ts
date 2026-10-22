@@ -1,4 +1,7 @@
 import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
+import type { MemoryCoreMethods } from '~/types/memorycore';
+import { createMemoryCoreMethods } from './memorycore';
+export { createMemoryCoreMethods } from './memorycore';
 import type { ScheduleMCPConsentStorage } from './scheduleConsent';
 import type { NotebookMethods } from './notebook';
 import type { TodoMethods } from './todo';
@@ -288,6 +291,7 @@ export {
 };
 
 export type AllMethods = ToolApprovalGrantStorage &
+  MemoryCoreMethods &
   UserMethods &
   SessionMethods &
   TokenMethods &
@@ -547,6 +551,7 @@ export function createMethods(
     ...createKeyMethods(mongoose),
     ...createFileMethods(mongoose),
     ...createMemoryMethods(mongoose),
+    ...createMemoryCoreMethods(mongoose),
     ...createToolFavoriteMethods(mongoose),
     ...createAgentCategoryMethods(mongoose),
     ...createAgentApiKeyMethods(mongoose),
