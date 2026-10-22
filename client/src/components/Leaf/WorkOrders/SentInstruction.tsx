@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Textarea } from '@librechat/client';
 import type { TranslationKeys } from '../../../hooks/useLocalize';
 import {
@@ -45,6 +45,7 @@ export default function SentInstruction({
     detail.data?.status === 'pending',
   );
   const reassign = useReassignSentHandoff(accountId, groupId);
+  const submittedRecipientUserId = useRef<string | null>(null);
   const [recipientUserId, setRecipientUserId] = useState('');
   const [instruction, setInstruction] = useState('');
   const [initialized, setInitialized] = useState(false);
@@ -129,14 +130,15 @@ export default function SentInstruction({
                               (candidate) => candidate.userId === recipientUserId,
                             )
                           }
-                          onClick={() =>
+                          onClick={() => {
+                            submittedRecipientUserId.current = recipientUserId;
                             reassign.mutate({
                               id: handoffId,
                               revision: detail.data!.revision,
                               workOrderId,
                               recipientUserId,
-                            })
-                          }
+                            });
+                          }}
                         >
                           {localize('com_ui_wo_handoff_reassign')}
                         </Button>
@@ -208,8 +210,14 @@ export default function SentInstruction({
           onClick={async () => {
             revise.reset();
             const latest = await detail.refetch();
-            if (latest.isSuccess && latest.data?.recipientUserId) {
+            if (
+              reassign.isError &&
+              submittedRecipientUserId.current &&
+              latest.isSuccess &&
+              latest.data?.recipientUserId === submittedRecipientUserId.current
+            ) {
               reassign.reset();
+              submittedRecipientUserId.current = null;
               setRecipientUserId('');
             }
           }}

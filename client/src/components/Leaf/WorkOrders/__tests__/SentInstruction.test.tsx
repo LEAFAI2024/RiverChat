@@ -147,6 +147,10 @@ it('locks an unconfirmed reassignment until a successful fresh detail read', asy
     .mockResolvedValueOnce({ isSuccess: true, data: { ...record, revision: 1 } })
     .mockResolvedValueOnce({
       isSuccess: true,
+      data: { ...record, revision: 1, recipientUserId: '507f191e810c19729de860eb' },
+    })
+    .mockResolvedValueOnce({
+      isSuccess: true,
       data: { ...record, revision: 1, recipientUserId: '507f191e810c19729de860ea' },
     });
   detail.mockReturnValue({
@@ -156,14 +160,33 @@ it('locks an unconfirmed reassignment until a successful fresh detail read', asy
     refetch: latest,
   } as unknown as ReturnType<typeof useSentHandoffDetail>);
   const reset = jest.fn();
-  reassign.mockReturnValue({
+  const mutation = {
     isLoading: false,
-    isError: true,
+    isError: false,
     isSuccess: false,
     reset,
     mutate: jest.fn(),
+  };
+  reassign.mockReturnValue(mutation as unknown as ReturnType<typeof useReassignSentHandoff>);
+  const view = show();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_choose_recipient'), {
+    target: { value: '507f191e810c19729de860ea' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_reassign' }));
+  expect(mutation.mutate).toHaveBeenCalledTimes(1);
+  reassign.mockReturnValue({
+    ...mutation,
+    isError: true,
   } as unknown as ReturnType<typeof useReassignSentHandoff>);
-  show();
+  view.rerender(
+    <SentInstruction
+      accountId="synthetic-owner"
+      groupId="764"
+      workOrderId="1164"
+      handoffId={id}
+      onClose={jest.fn()}
+    />,
+  );
   const choice = screen.getByLabelText('com_ui_wo_handoff_choose_recipient');
   expect(choice).toBeDisabled();
   expect(screen.getByRole('button', { name: 'com_ui_wo_handoff_reassign' })).toBeDisabled();
@@ -172,6 +195,9 @@ it('locks an unconfirmed reassignment until a successful fresh detail read', asy
   expect(reset).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
   await waitFor(() => expect(latest).toHaveBeenCalledTimes(2));
+  expect(reset).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
+  await waitFor(() => expect(latest).toHaveBeenCalledTimes(3));
   expect(reset).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
   await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
