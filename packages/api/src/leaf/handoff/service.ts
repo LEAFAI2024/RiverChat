@@ -125,6 +125,7 @@ function senderDetail(record: WorkHandoffRecord): LeafSentHandoffDetail {
     id: record.id,
     revision: record.revision,
     senderUserId: record.senderUserId,
+    recipientUserId: record.recipientUserId,
     groupId: record.groupId,
     workOrderId: record.workOrderId,
     status: record.status,

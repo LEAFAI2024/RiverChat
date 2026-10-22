@@ -62,6 +62,19 @@ it('rejects a mismatched sender detail before showing its instruction', async ()
   options.client.clear();
 });
 
+it('rejects an invalid current recipient before treating a refresh as confirmation', async () => {
+  get.mockResolvedValue({ ...record, recipientUserId: 'not-a-river-user-id' });
+  const options = setup();
+  const { result, unmount } = renderHook(
+    () => useSentHandoffDetail('owner-one', '764', '1164', id),
+    options,
+  );
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.data).toBeUndefined();
+  unmount();
+  options.client.clear();
+});
+
 it('invalidates both views after an unknown outcome without auto-retrying', async () => {
   revise.mockRejectedValue(new Error('network failure'));
   const options = setup();

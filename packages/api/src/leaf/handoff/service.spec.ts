@@ -407,6 +407,7 @@ it('rechecks sender authority and Work Order before revising only a pending inst
   });
   const read = await f.service.readSent(sender, input.id);
   expect(read.instruction).toBe(input.instruction);
+  expect(read.recipientUserId).toBe(recipient.riverUserId);
   expect(read).not.toHaveProperty('resultRef');
   expect(read).not.toHaveProperty('waitingRef');
   const revised = await f.service.revisePending(sender, input.id, {

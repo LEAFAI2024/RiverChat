@@ -51,6 +51,8 @@ export interface LeafSentHandoffDetail {
   id: string;
   revision: number;
   senderUserId: string;
+  /** Present on servers that can confirm the current assignee after an uncertain write. */
+  recipientUserId?: string;
   groupId: string;
   workOrderId: string;
   status: string;

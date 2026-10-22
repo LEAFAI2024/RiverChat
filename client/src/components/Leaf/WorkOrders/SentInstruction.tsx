@@ -208,7 +208,7 @@ export default function SentInstruction({
           onClick={async () => {
             revise.reset();
             const latest = await detail.refetch();
-            if (latest.isSuccess && latest.data) {
+            if (latest.isSuccess && latest.data?.recipientUserId) {
               reassign.reset();
               setRecipientUserId('');
             }

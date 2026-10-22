@@ -23,6 +23,7 @@ export function useSentHandoffDetail(
       if (
         result.id !== handoffId ||
         result.senderUserId !== accountId ||
+        (result.recipientUserId !== undefined && !/^[a-f\d]{24}$/i.test(result.recipientUserId)) ||
         result.groupId !== groupId ||
         result.workOrderId !== workOrderId ||
         !handoffStatuses.has(result.status) ||

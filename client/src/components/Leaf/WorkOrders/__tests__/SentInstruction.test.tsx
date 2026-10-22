@@ -144,9 +144,10 @@ it('locks an unconfirmed reassignment until a successful fresh detail read', asy
   const latest = jest
     .fn()
     .mockResolvedValueOnce({ isSuccess: false })
+    .mockResolvedValueOnce({ isSuccess: true, data: { ...record, revision: 1 } })
     .mockResolvedValueOnce({
       isSuccess: true,
-      data: { ...record, revision: 1 },
+      data: { ...record, revision: 1, recipientUserId: '507f191e810c19729de860ea' },
     });
   detail.mockReturnValue({
     data: record,
@@ -168,6 +169,9 @@ it('locks an unconfirmed reassignment until a successful fresh detail read', asy
   expect(screen.getByRole('button', { name: 'com_ui_wo_handoff_reassign' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
   await waitFor(() => expect(latest).toHaveBeenCalledTimes(1));
+  expect(reset).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
+  await waitFor(() => expect(latest).toHaveBeenCalledTimes(2));
   expect(reset).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
   await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
