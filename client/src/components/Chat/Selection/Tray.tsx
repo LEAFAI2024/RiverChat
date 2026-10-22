@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import type { WorkReference } from './work';
+import type { SelectedReference, WorkReference } from './work';
 import { referenceKey, workTypeLabel } from './work';
 import InteractionPanel from '~/components/InteractionPanel';
 import TaskEditor from '~/components/Leaf/TaskEditor';
@@ -21,7 +21,8 @@ type EditableWorkReference = TaskReference | SubtaskReference;
 type WorkOrderReference = Omit<WorkReference, 'kind'> & { kind: 'work_order' };
 type EditableReference = EditableWorkReference | WorkOrderReference;
 
-function isEditableWorkReference(reference: WorkReference): reference is EditableReference {
+function isEditableWorkReference(reference: SelectedReference): reference is EditableReference {
+  if (reference.kind === 'whatsapp_chat') return false;
   if (reference.kind === 'task') {
     return true;
   }
