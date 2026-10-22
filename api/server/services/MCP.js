@@ -57,6 +57,8 @@ const {
   getMCPUserConnectionPoolKey,
   bindScheduledMCPInvocation,
   ScheduledMCPPolicyError,
+  CODEX_MCP_SERVER_NAME,
+  canUseCodexMCPServer,
 } = require('@librechat/api');
 const {
   Time,
@@ -118,9 +120,19 @@ async function userCanUseMCPServers(user, req) {
   }
 }
 
+async function userCanInvokeCodexMCP(user, req) {
+  return canUseCodexMCPServer({
+    user,
+    hasGlobalMCPUse: (caller) => userCanUseMCPServers(caller, req),
+    resolveServerConfig: ({ serverName, userId, role }) =>
+      getMCPServersRegistry().getUserAccessibleDBServerConfig(serverName, userId, role),
+  });
+}
+
 function createMCPPermissionContext(req) {
   return {
     canUseServers: (user = req?.user) => userCanUseMCPServers(user, req),
+    canUseCodexServer: (user = req?.user) => userCanInvokeCodexMCP(user, req),
   };
 }
 
@@ -1304,9 +1316,14 @@ function createToolInstance({
         serverConfig: capturedServerConfig,
       });
       const provider = (config?.metadata?.provider || capturedProvider)?.toLowerCase();
-      const canUseMCP = mcpPermissionContext
-        ? await mcpPermissionContext.canUseServers(permissionUser)
-        : await userCanUseMCPServers(permissionUser);
+      const canUseMCP =
+        serverName === CODEX_MCP_SERVER_NAME
+          ? mcpPermissionContext?.canUseCodexServer
+            ? await mcpPermissionContext.canUseCodexServer(permissionUser)
+            : await userCanInvokeCodexMCP(permissionUser)
+          : mcpPermissionContext
+            ? await mcpPermissionContext.canUseServers(permissionUser)
+            : await userCanUseMCPServers(permissionUser);
       if (!canUseMCP) {
         throw createMCPPermissionDeniedError(
           scheduledBearerInvocation,

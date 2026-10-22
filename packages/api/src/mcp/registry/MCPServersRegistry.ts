@@ -512,6 +512,15 @@ export class MCPServersRegistry {
     return base ? { ...candidate, source: overlaySource(base, candidate) } : candidate;
   }
 
+  /** Resolve a user's DB server ACL without using the effective-config cache. */
+  public async getUserAccessibleDBServerConfig(
+    serverName: string,
+    userId: string,
+    role: string,
+  ): Promise<t.ParsedServerConfig | undefined> {
+    return this.dbConfigsRepo.get(serverName, userId, role);
+  }
+
   /** Returns whether an effective config exactly matches the operator-owned base config. */
   public async isAppServerConfig(
     serverName: string,

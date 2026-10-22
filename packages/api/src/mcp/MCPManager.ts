@@ -65,6 +65,7 @@ import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from './openid';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
+import { CODEX_MCP_SERVER_NAME, CODEX_MCP_USER_HEADER } from './codexAccess';
 import { ScheduledMCPPolicyError } from '~/schedules/authorization/policy';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
@@ -1652,6 +1653,9 @@ Please follow these instructions when using tools from the respective MCP server
 
         const resolvedHeaders: Record<string, string> =
           'headers' in currentOptions ? { ...(currentOptions.headers || {}) } : {};
+        if (serverName === CODEX_MCP_SERVER_NAME && user?.id) {
+          resolvedHeaders[CODEX_MCP_USER_HEADER] = user.id;
+        }
 
         const oboConfig = rawConfig.obo;
         const usesObo = Boolean(oboConfig && oboTokenResolver && user);
