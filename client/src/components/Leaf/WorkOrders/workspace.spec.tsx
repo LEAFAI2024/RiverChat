@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { WorkOrderRecord, LeafWorkTask } from 'librechat-data-provider';
 import { OrdersList, WorkOrderForm, OrderDetail } from './index';
+jest.mock('./CreateHandoff', () => () => null);
 
 let mockActionPermissions: Partial<Record<Permissions, boolean>>;
 let mockTaskPermissions: Partial<Record<Permissions, boolean>>;

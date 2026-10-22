@@ -29,6 +29,8 @@ import type {
   LeafAdministrativeHandoffDetail,
   LeafSentHandoffDetail,
   LeafEligibleRecipients,
+  LeafCreateHandoffInput,
+  LeafCreatedHandoff,
   LeafReassignSentHandoffResult,
   LeafSentHandoffResult,
   LeafReviseSentHandoffResult,
@@ -533,6 +535,8 @@ export const getLeafPrecreateEligibleRecipients = (
   recipientAgentId: string,
 ): Promise<LeafEligibleRecipients> =>
   request.get(endpoints.leafPrecreateEligibleRecipients(groupId, workOrderId, recipientAgentId));
+export const createLeafHandoff = (input: LeafCreateHandoffInput): Promise<LeafCreatedHandoff> =>
+  request.post(endpoints.leafCreateHandoff(), input);
 export const reassignLeafSentHandoff = (
   id: string,
   revision: number,

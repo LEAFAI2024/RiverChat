@@ -47,6 +47,7 @@ import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from '../groupSort';
+import CreateHandoff from './CreateHandoff';
 import SentHandoffs from './SentHandoffs';
 import TaskLinks from './TaskLinks';
 import WorkDate from '../WorkDate';
@@ -880,6 +881,12 @@ export function OrderDetail({
           <TaskLinks accountId={accountId} groupId={groupId} workOrderId={id} />
         </section>
       )}
+      <CreateHandoff
+        key={`${accountId}:${groupId}:${id}`}
+        accountId={accountId}
+        groupId={groupId}
+        workOrderId={String(id)}
+      />
       <WorkOrderForm
         key={`${groupId}:${id}`}
         accountId={accountId}

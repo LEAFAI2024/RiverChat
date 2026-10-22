@@ -67,6 +67,20 @@ export interface LeafEligibleRecipients {
   limit: 200;
   recipients: Array<{ userId: string; leafUserId: string; name: string }>;
 }
+export interface LeafCreateHandoffInput {
+  id: string;
+  groupId: string;
+  workOrderId: string;
+  senderAgentId: string;
+  recipientAgentId: string;
+  recipientUserId: string;
+  instruction: string;
+}
+export interface LeafCreatedHandoff extends LeafCreateHandoffInput {
+  senderUserId: string;
+  revision: number;
+  status: string;
+}
 export interface LeafReassignSentHandoffResult {
   status: 'updated';
   record: {

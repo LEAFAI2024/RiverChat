@@ -6,6 +6,7 @@ export enum QueryKeys {
   leafReceivedHandoffDetail = 'leafReceivedHandoffDetail',
   leafSentHandoffs = 'leafSentHandoffs',
   leafEligibleRecipients = 'leafEligibleRecipients',
+  leafPrecreateRecipients = 'leafPrecreateRecipients',
   leafAdministrativeHandoffs = 'leafAdministrativeHandoffs',
   leafAdministrativeHandoffAccess = 'leafAdministrativeHandoffAccess',
   leafAdministrativeHandoffDetail = 'leafAdministrativeHandoffDetail',

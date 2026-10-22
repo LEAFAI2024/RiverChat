@@ -11,6 +11,7 @@ import {
   leafSentHandoffResult,
   leafReviseSentHandoff,
   leafPrecreateEligibleRecipients,
+  leafCreateHandoff,
 } from './api-endpoints';
 
 it('encodes the handoff ID in the received-detail path', () => {
@@ -30,6 +31,9 @@ it('encodes every pre-create recipient-discovery scope parameter', () => {
   expect(leafPrecreateEligibleRecipients('76/4', '11 64', 'agent&b')).toBe(
     '/api/auth/leaf/handoffs/recipients?groupId=76%2F4&workOrderId=11%2064&recipientAgentId=agent%26b',
   );
+});
+it('posts creation to the handoffs collection', () => {
+  expect(leafCreateHandoff()).toBe('/api/auth/leaf/handoffs');
 });
 
 it('encodes sender list scope and cancellation ID', () => {
