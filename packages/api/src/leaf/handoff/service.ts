@@ -14,7 +14,11 @@ import type {
   WorkHandoffDraftRecord,
   WorkHandoffRecord,
 } from '@librechat/data-schemas';
-import type { WorkOrderDetailResponse } from 'librechat-data-provider';
+import type {
+  WorkOrderDetailResponse,
+  WorkOrderUsersResponse,
+  LeafEligibleRecipients,
+} from 'librechat-data-provider';
 import type { AuthContext } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
 
@@ -76,11 +80,17 @@ export interface WorkHandoffServiceDependencies {
       groupId: string,
       workOrderId: string,
     ) => Promise<WorkOrderDetailResponse>;
+    users?: (owner: AuthContext, groupId: string) => Promise<WorkOrderUsersResponse>;
   };
+  recipientBindings?: (
+    tenantId: string,
+    groupId: string,
+    leafUserIds: string[],
+  ) => Promise<Array<{ leafUserId: string; riverUserId: string }>>;
   findRecipient: (
     tenantId: string,
     userId: string,
-  ) => Promise<{ tenantId?: string; provider: string } | null>;
+  ) => Promise<{ tenantId?: string; provider: string; leafUserId?: string } | null>;
   canUseAgent: (actor: { tenantId: string; userId: string }, agentId: string) => Promise<boolean>;
   canReceiveWork: (
     recipient: { tenantId: string; userId: string },
@@ -227,6 +237,78 @@ export class WorkHandoffService {
     return {
       records: records.filter((record): record is NonNullable<typeof record> => record !== null),
       nextCursor: page.nextCursor,
+    };
+  }
+
+  async eligibleRecipients(
+    sender: AuthContext,
+    groupId: string,
+    workOrderId: string,
+    recipientAgentId: string,
+  ): Promise<LeafEligibleRecipients> {
+    if (
+      !positiveId.safeParse(groupId).success ||
+      !positiveId.safeParse(workOrderId).success ||
+      !agentId.safeParse(recipientAgentId).success
+    )
+      throw new FoundationError('INVALID_RECIPIENT_SCOPE');
+    const bindings = this.deps.recipientBindings;
+    const users = this.deps.workOrders.users;
+    if (!bindings || !users)
+      throw new FoundationError('WORK_HANDOFF_RECIPIENT_DISCOVERY_UNAVAILABLE');
+    const senderActor = { tenantId: sender.tenantId, userId: sender.riverUserId };
+    if (!(await this.deps.canReceiveWork(senderActor, groupId, workOrderId)))
+      throw new FoundationError('WORK_HANDOFF_SENDER_NOT_AUTHORIZED');
+    await this.deps.workOrders.get(sender, groupId, workOrderId);
+    const source = await users(sender, groupId);
+    if (
+      source.groupId !== groupId ||
+      source.completeness !== 'source_limited' ||
+      source.users.length > 200
+    )
+      throw new FoundationError('WORK_HANDOFF_RECIPIENT_SOURCE_INVALID');
+    const bySource = new Map(source.users.map((user) => [String(user.id), user]));
+    if (bySource.size !== source.users.length)
+      throw new FoundationError('WORK_HANDOFF_RECIPIENT_SOURCE_INVALID');
+    const bound = await bindings(sender.tenantId, groupId, [...bySource.keys()]);
+    const recipients: LeafEligibleRecipients['recipients'] = [];
+    const seenRiver = new Set<string>();
+    const seenLeaf = new Set<string>();
+    for (const binding of bound) {
+      if (
+        !bySource.has(binding.leafUserId) ||
+        !objectId.safeParse(binding.riverUserId).success ||
+        seenRiver.has(binding.riverUserId) ||
+        seenLeaf.has(binding.leafUserId)
+      )
+        throw new FoundationError('WORK_HANDOFF_RECIPIENT_BINDING_INVALID');
+      seenRiver.add(binding.riverUserId);
+      seenLeaf.add(binding.leafUserId);
+      if (binding.riverUserId === sender.riverUserId) continue;
+      const recipient = await this.deps.findRecipient(sender.tenantId, binding.riverUserId);
+      if (
+        !recipient ||
+        recipient.provider !== 'leaf' ||
+        recipient.tenantId !== sender.tenantId ||
+        recipient.leafUserId !== binding.leafUserId
+      )
+        continue;
+      const actor = { tenantId: sender.tenantId, userId: binding.riverUserId };
+      if (!(await this.deps.canUseAgent(actor, recipientAgentId))) continue;
+      if (!(await this.deps.canReceiveWork(actor, groupId, workOrderId))) continue;
+      recipients.push({
+        userId: binding.riverUserId,
+        leafUserId: binding.leafUserId,
+        name: bySource.get(binding.leafUserId)!.name,
+      });
+    }
+    return {
+      groupId,
+      workOrderId,
+      recipientAgentId,
+      completeness: 'source_limited',
+      limit: 200,
+      recipients,
     };
   }
 
@@ -603,6 +685,25 @@ export class WorkHandoffService {
 
   async readSent(sender: AuthContext, id: string): Promise<LeafSentHandoffDetail> {
     return senderDetail((await this.readSentAuthorized(sender, id)).record);
+  }
+
+  async eligibleForSent(sender: AuthContext, id: string): Promise<LeafEligibleRecipients> {
+    const { record, detail } = await this.readSentAuthorized(sender, id);
+    if (record.status !== 'pending') throw new FoundationError('WORK_HANDOFF_CONFLICT');
+    if (sourceVersion(detail) !== record.sourceVersion)
+      throw new FoundationError('WORK_HANDOFF_SOURCE_CHANGED');
+    const page = await this.eligibleRecipients(
+      sender,
+      record.groupId,
+      record.workOrderId!,
+      record.recipientAgentId,
+    );
+    return {
+      ...page,
+      recipients: page.recipients.filter(
+        (candidate) => candidate.userId !== record.recipientUserId,
+      ),
+    };
   }
 
   async readSentResult(sender: AuthContext, id: string): Promise<LeafSentHandoffResult> {

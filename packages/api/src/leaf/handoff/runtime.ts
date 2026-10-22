@@ -21,6 +21,11 @@ export function createWorkHandoffRuntimeService(
       groupId: string,
       permission: typeof workOrderReadPermission,
     ) => Promise<boolean>;
+    recipientBindings?: (
+      tenantId: string,
+      groupId: string,
+      leafUserIds: string[],
+    ) => Promise<Array<{ leafUserId: string; riverUserId: string }>>;
   },
 ): WorkHandoffService {
   return new WorkHandoffService({
@@ -28,6 +33,7 @@ export function createWorkHandoffRuntimeService(
     workOrders,
     canReceiveWork: (recipient, groupId) =>
       foundation.verifyUserGroupRead(recipient, groupId, workOrderReadPermission),
+    recipientBindings: foundation.recipientBindings?.bind(foundation),
   });
 }
 

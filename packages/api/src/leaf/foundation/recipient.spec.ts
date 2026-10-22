@@ -40,6 +40,20 @@ function setup() {
   };
 }
 
+it('looks up candidate bindings by exact tenant, Group and source IDs', async () => {
+  const f = setup();
+  await expect(f.foundation.recipientBindings('tenant-one', '764', ['202'])).resolves.toEqual([]);
+  const query = f.queries.find(({ statement }) =>
+    statement.includes('SELECT i.leaf_user_id, i.river_user_id'),
+  );
+  expect(query?.values).toEqual(['tenant-one', '764', ['202']]);
+  expect(query?.statement).toContain('m.revoked_at IS NULL');
+  expect(query?.statement).toContain('other.tenant_id<>i.tenant_id');
+  await expect(
+    f.foundation.recipientBindings('tenant-one', '764', ['507f191e810c19729de860ea']),
+  ).rejects.toThrow('INVALID_RECIPIENT_SCOPE');
+});
+
 describe('offline recipient Group read verification', () => {
   it('uses exact tenant, recipient and Group, then checks live Access Right', async () => {
     const f = setup();

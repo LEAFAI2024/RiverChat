@@ -57,7 +57,7 @@ export function createWorkHandoffAuthority(deps: WorkHandoffAuthorityDependencie
   findRecipient: (
     tenantId: string,
     userId: string,
-  ) => Promise<{ tenantId: string; provider: 'leaf' } | null>;
+  ) => Promise<{ tenantId: string; provider: 'leaf'; leafUserId: string } | null>;
   canUseAgent: (actor: Actor, agentId: string) => Promise<boolean>;
 } {
   const readUser = (actor: Actor): Promise<NativeUser | null> =>
@@ -68,7 +68,7 @@ export function createWorkHandoffAuthority(deps: WorkHandoffAuthorityDependencie
       deps.tenantStorage.run({ tenantId, userId }, async () => {
         const user = await readUser({ tenantId, userId });
         return isBoundLeafUser(user, { tenantId, userId })
-          ? { tenantId: user.tenantId, provider: 'leaf' }
+          ? { tenantId: user.tenantId, provider: 'leaf', leafUserId: user.idOnTheSource }
           : null;
       }),
     canUseAgent: (actor, agentId) =>

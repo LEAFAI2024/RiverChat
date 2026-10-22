@@ -77,6 +77,16 @@ function setup(
       status: 'updated',
       record: { id: handoffId, revision: 1, recipientUserId: '507f1f77bcf86cd799439088' },
     })),
+    eligibleForSent: jest.fn(async () => ({
+      groupId: '764',
+      workOrderId: '1164',
+      recipientAgentId: 'agent-b',
+      completeness: 'source_limited',
+      limit: 200,
+      recipients: [
+        { userId: '507f1f77bcf86cd799439088', leafUserId: '22', name: 'Verified colleague' },
+      ],
+    })),
   };
   const context = jest.fn(async (_nativeId: string, sessionId: string) => {
     if (sessionId !== 'session-one') throw new FoundationError('SESSION_INVALID');
@@ -304,6 +314,18 @@ it('validates pending recipient changes before forwarding the authenticated send
   expect(f.service.reassignPending).toHaveBeenCalledWith(owner, handoffId, body);
   f.service.reassignPending.mockResolvedValueOnce({ status: 'conflict' } as never);
   expect((await f.api('post', path).send(body)).status).toBe(409);
+});
+
+it('serves recipient discovery only through authenticated handoff scope', async () => {
+  const f = setup();
+  const response = await f.api('get', `/sent/${handoffId}/recipients`);
+  expect(response.status).toBe(200);
+  expect(response.body.recipients).toEqual([
+    { userId: '507f1f77bcf86cd799439088', leafUserId: '22', name: 'Verified colleague' },
+  ]);
+  expect(f.service.eligibleForSent).toHaveBeenCalledWith(owner, handoffId);
+  f.service.eligibleForSent.mockRejectedValueOnce(new FoundationError('WORK_HANDOFF_NOT_FOUND'));
+  expect((await f.api('get', `/sent/${handoffId}/recipients`)).status).toBe(404);
 });
 
 it('rejects mismatched draft IDs and malformed completion without a write', async () => {

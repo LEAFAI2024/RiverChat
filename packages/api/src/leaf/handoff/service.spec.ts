@@ -60,7 +60,27 @@ function fixture() {
   const verifyWorkHandoffDraft = jest.fn(async () => true);
   const getSentWorkHandoffResult = jest.fn();
   const get = jest.fn(async () => detail);
-  const findRecipient = jest.fn(async () => ({ tenantId: 'team-one', provider: 'leaf' }));
+  const users = jest.fn(async () => ({
+    groupId: '764',
+    sourceReadAt: '2026-10-22T00:00:00.000Z',
+    completeness: 'source_limited' as const,
+    limit: 200 as const,
+    users: [{ id: 22, name: 'Source colleague', roles: [] }],
+  }));
+  const recipientBindings = jest.fn(async () => [
+    { leafUserId: '22', riverUserId: recipient.riverUserId },
+  ]);
+  const findRecipient = jest.fn(
+    async (): Promise<{
+      tenantId: string;
+      provider: string;
+      leafUserId?: string;
+    } | null> => ({
+      tenantId: 'team-one',
+      provider: 'leaf',
+      leafUserId: '22',
+    }),
+  );
   const canUseAgent = jest.fn(
     async (_actor: { tenantId: string; userId: string }, _id: string) => true,
   );
@@ -83,7 +103,8 @@ function fixture() {
       updateWorkHandoff,
     },
     drafts: { saveWorkHandoffDraft, verifyWorkHandoffDraft, getSentWorkHandoffResult },
-    workOrders: { get },
+    workOrders: { get, users },
+    recipientBindings,
     findRecipient,
     canUseAgent,
     canReceiveWork,
@@ -106,6 +127,8 @@ function fixture() {
     reassignPendingWorkHandoff,
     updateWorkHandoff,
     get,
+    users,
+    recipientBindings,
     findRecipient,
     canUseAgent,
     canReceiveWork,
@@ -114,6 +137,83 @@ function fixture() {
     getSentWorkHandoffResult,
   };
 }
+
+describe('eligible recipient discovery', () => {
+  it('requires the exact sender record and an unchanged source before listing replacements', async () => {
+    const f = fixture();
+    f.getSentWorkHandoff.mockResolvedValueOnce(null);
+    await expect(f.service.eligibleForSent(sender, input.id)).rejects.toThrow(
+      'WORK_HANDOFF_NOT_FOUND',
+    );
+    expect(f.users).not.toHaveBeenCalled();
+    f.getSentWorkHandoff.mockResolvedValueOnce({
+      ...input,
+      status: 'pending',
+      sourceVersion: 'stale',
+    });
+    await expect(f.service.eligibleForSent(sender, input.id)).rejects.toThrow(
+      'WORK_HANDOFF_SOURCE_CHANGED',
+    );
+    expect(f.users).not.toHaveBeenCalled();
+  });
+  it('returns only a source-listed, tenant-bound candidate with current Group and Agent access', async () => {
+    const f = fixture();
+    await expect(f.service.eligibleRecipients(sender, '764', '1164', 'agent-b')).resolves.toEqual({
+      groupId: '764',
+      workOrderId: '1164',
+      recipientAgentId: 'agent-b',
+      completeness: 'source_limited',
+      limit: 200,
+      recipients: [{ userId: recipient.riverUserId, leafUserId: '22', name: 'Source colleague' }],
+    });
+    expect(f.recipientBindings).toHaveBeenCalledWith('team-one', '764', ['22']);
+    expect(f.canUseAgent).toHaveBeenCalledWith(
+      { tenantId: 'team-one', userId: recipient.riverUserId },
+      'agent-b',
+    );
+  });
+
+  it('returns no cross-tenant, mismatched, revoked or unauthorized user', async () => {
+    const f = fixture();
+    f.findRecipient.mockResolvedValueOnce({
+      tenantId: 'team-two',
+      provider: 'leaf',
+      leafUserId: '22',
+    });
+    await expect(
+      f.service.eligibleRecipients(sender, '764', '1164', 'agent-b'),
+    ).resolves.toMatchObject({ recipients: [] });
+    f.findRecipient.mockResolvedValueOnce({
+      tenantId: 'team-one',
+      provider: 'leaf',
+      leafUserId: '999',
+    });
+    await expect(
+      f.service.eligibleRecipients(sender, '764', '1164', 'agent-b'),
+    ).resolves.toMatchObject({ recipients: [] });
+    f.canReceiveWork.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(
+      f.service.eligibleRecipients(sender, '764', '1164', 'agent-b'),
+    ).resolves.toMatchObject({ recipients: [] });
+  });
+
+  it('blocks sender revocation, invalid bindings and provider errors without disclosing candidates', async () => {
+    const f = fixture();
+    f.canReceiveWork.mockResolvedValueOnce(false);
+    await expect(f.service.eligibleRecipients(sender, '764', '1164', 'agent-b')).rejects.toThrow(
+      'WORK_HANDOFF_SENDER_NOT_AUTHORIZED',
+    );
+    expect(f.users).not.toHaveBeenCalled();
+    f.recipientBindings.mockResolvedValueOnce([{ leafUserId: '22', riverUserId: '22' }]);
+    await expect(f.service.eligibleRecipients(sender, '764', '1164', 'agent-b')).rejects.toThrow(
+      'WORK_HANDOFF_RECIPIENT_BINDING_INVALID',
+    );
+    f.users.mockRejectedValueOnce(new Error('source outage'));
+    await expect(f.service.eligibleRecipients(sender, '764', '1164', 'agent-b')).rejects.toThrow(
+      'source outage',
+    );
+  });
+});
 
 it('lists only currently authorized recipient metadata, never instruction or source content', async () => {
   const f = fixture();

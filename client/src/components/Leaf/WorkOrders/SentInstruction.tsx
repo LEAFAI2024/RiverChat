@@ -5,6 +5,10 @@ import {
   useReviseSentHandoff,
   useSentHandoffDetail,
 } from '../../../data-provider/Leaf/sentInstruction';
+import {
+  useReassignSentHandoff,
+  useSentRecipients,
+} from '../../../data-provider/Leaf/sentRecipients';
 import useLocalize from '../../../hooks/useLocalize';
 
 const waitingKeys: Record<string, TranslationKeys> = {
@@ -33,6 +37,15 @@ export default function SentInstruction({
   const localize = useLocalize();
   const detail = useSentHandoffDetail(accountId, groupId, workOrderId, handoffId);
   const revise = useReviseSentHandoff(accountId, groupId);
+  const recipients = useSentRecipients(
+    accountId,
+    groupId,
+    workOrderId,
+    handoffId,
+    detail.data?.status === 'pending',
+  );
+  const reassign = useReassignSentHandoff(accountId, groupId);
+  const [recipientUserId, setRecipientUserId] = useState('');
   const [instruction, setInstruction] = useState('');
   const [initialized, setInitialized] = useState(false);
   useEffect(() => {
@@ -55,10 +68,82 @@ export default function SentInstruction({
       {detail.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
       {detail.isError && <p role="alert">{localize('com_ui_wo_handoff_detail_unavailable')}</p>}
       {revise.isError && <p role="alert">{localize('com_ui_wo_handoff_revision_unconfirmed')}</p>}
+      {reassign.isError && <p role="alert">{localize('com_ui_wo_handoff_reassign_unconfirmed')}</p>}
+      {reassign.isSuccess && <p role="status">{localize('com_ui_wo_handoff_reassigned')}</p>}
       {detail.data && !detail.isError && !detail.isFetching && (
         <>
           {pending && !readOnly && (
             <>
+              <div className="space-y-2">
+                <label htmlFor={`handoff-recipient-${handoffId}`}>
+                  {localize('com_ui_wo_handoff_choose_recipient')}
+                </label>
+                {recipients.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
+                {recipients.isError && (
+                  <div role="alert">
+                    <span>{localize('com_ui_wo_handoff_recipients_unavailable')}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void recipients.refetch()}
+                    >
+                      {localize('com_ui_retry')}
+                    </Button>
+                  </div>
+                )}
+                {recipients.data && !recipients.isError && !recipients.isFetching && (
+                  <>
+                    <p className="text-text-secondary text-sm">
+                      {localize('com_ui_wo_handoff_recipient_limit')}
+                    </p>
+                    {recipients.data.recipients.length === 0 ? (
+                      <p role="status">{localize('com_ui_wo_handoff_no_recipients')}</p>
+                    ) : (
+                      <>
+                        <select
+                          id={`handoff-recipient-${handoffId}`}
+                          className="border-border-medium bg-surface-primary text-text-primary rounded-md border p-2"
+                          value={recipientUserId}
+                          disabled={reassign.isLoading || reassign.isSuccess}
+                          onChange={(event) => setRecipientUserId(event.target.value)}
+                        >
+                          <option value="">{localize('com_ui_wo_handoff_select_recipient')}</option>
+                          {recipients.data.recipients.map((candidate) => (
+                            <option key={candidate.userId} value={candidate.userId}>
+                              {localize('com_ui_wo_handoff_recipient_option', {
+                                name: candidate.name,
+                                id: candidate.leafUserId,
+                              })}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={
+                            !recipientUserId ||
+                            reassign.isLoading ||
+                            reassign.isSuccess ||
+                            !recipients.data.recipients.some(
+                              (candidate) => candidate.userId === recipientUserId,
+                            )
+                          }
+                          onClick={() =>
+                            reassign.mutate({
+                              id: handoffId,
+                              revision: detail.data!.revision,
+                              workOrderId,
+                              recipientUserId,
+                            })
+                          }
+                        >
+                          {localize('com_ui_wo_handoff_reassign')}
+                        </Button>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
               {instruction !== detail.data.instruction && (
                 <p>
                   {localize('com_ui_wo_handoff_latest_instruction', {

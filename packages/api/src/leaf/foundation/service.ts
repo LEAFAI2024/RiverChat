@@ -444,6 +444,37 @@ export class LeafFoundation {
     return (await lookup()) === leafUserId;
   }
 
+  /** Resolve only current members in this tenant; source IDs are never River user IDs. */
+  async recipientBindings(
+    tenantId: string,
+    groupId: string,
+    leafUserIds: string[],
+  ): Promise<Array<{ leafUserId: string; riverUserId: string }>> {
+    requireId(tenantId);
+    requireId(groupId);
+    if (leafUserIds.length > 200 || leafUserIds.some((id) => !/^[1-9]\d*$/.test(id))) {
+      throw new FoundationError('INVALID_RECIPIENT_SCOPE');
+    }
+    if (leafUserIds.length === 0) return [];
+    return this.readOnlyTransaction(async (connection) => {
+      const result = await connection.query<{ leaf_user_id: string; river_user_id: string }>(
+        `SELECT i.leaf_user_id, i.river_user_id FROM leaf_foundation.identities i
+         JOIN leaf_foundation.memberships m USING (tenant_id, river_user_id)
+         WHERE i.tenant_id=$1 AND m.group_id=$2 AND m.revoked_at IS NULL
+           AND i.leaf_user_id = ANY($3::text[])
+           AND NOT EXISTS (
+             SELECT 1 FROM leaf_foundation.identities other
+             WHERE other.leaf_user_id=i.leaf_user_id AND other.tenant_id<>i.tenant_id
+           )`,
+        [tenantId, groupId, leafUserIds],
+      );
+      return result.rows.map((row) => ({
+        leafUserId: row.leaf_user_id,
+        riverUserId: row.river_user_id,
+      }));
+    });
+  }
+
   async listGroups(context: AuthContext): Promise<GroupState[]> {
     return this.transaction(async (connection) => {
       await this.lock(connection, context);

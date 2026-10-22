@@ -57,6 +57,26 @@ export interface LeafSentHandoffDetail {
   instruction: string;
   waitingReason?: 'data' | 'approval' | 'external_receipt';
 }
+export interface LeafEligibleRecipients {
+  groupId: string;
+  workOrderId: string;
+  recipientAgentId: string;
+  completeness: 'source_limited';
+  limit: 200;
+  recipients: Array<{ userId: string; leafUserId: string; name: string }>;
+}
+export interface LeafReassignSentHandoffResult {
+  status: 'updated';
+  record: {
+    id: string;
+    revision: number;
+    senderUserId: string;
+    recipientUserId: string;
+    groupId: string;
+    workOrderId: string;
+    status: 'pending';
+  };
+}
 export interface LeafSentHandoffResult {
   handoffId: string;
   groupId: string;

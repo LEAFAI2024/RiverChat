@@ -251,7 +251,9 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
             else if (
               code === 'WORK_HANDOFF_SOURCE_UNAVAILABLE' ||
               code === 'WORK_HANDOFF_AUDIT_UNAVAILABLE' ||
-              code === 'WORK_HANDOFF_ADMIN_UNAVAILABLE'
+              code === 'WORK_HANDOFF_ADMIN_UNAVAILABLE' ||
+              code === 'WORK_HANDOFF_RECIPIENT_DISCOVERY_UNAVAILABLE' ||
+              code === 'WORK_HANDOFF_RECIPIENT_BINDING_INVALID'
             )
               statusCode = 503;
             else if (
@@ -259,7 +261,8 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
               code === 'INVALID_WORK_RESPONSE' ||
               code === 'INVALID_WORK_ENVELOPE' ||
               code === 'WORK_ORDER_SOURCE_INVALID' ||
-              code === 'WORK_ORDER_SOURCE_MISMATCH'
+              code === 'WORK_ORDER_SOURCE_MISMATCH' ||
+              code === 'WORK_HANDOFF_RECIPIENT_SOURCE_INVALID'
             )
               statusCode = 502;
             else if (!(error instanceof FoundationError)) statusCode = 500;

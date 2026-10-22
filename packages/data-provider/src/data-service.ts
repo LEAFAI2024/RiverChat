@@ -28,6 +28,8 @@ import type {
   LeafAdministrativeHandoffsPage,
   LeafAdministrativeHandoffDetail,
   LeafSentHandoffDetail,
+  LeafEligibleRecipients,
+  LeafReassignSentHandoffResult,
   LeafSentHandoffResult,
   LeafReviseSentHandoffResult,
   LeafCancelSentHandoffResult,
@@ -523,6 +525,14 @@ export const resumeLeafSentHandoff = (
   request.post(endpoints.leafResumeSentHandoff(id), { revision });
 export const getLeafSentHandoffDetail = (id: string): Promise<LeafSentHandoffDetail> =>
   request.get(endpoints.leafSentHandoffDetail(id));
+export const getLeafEligibleRecipients = (id: string): Promise<LeafEligibleRecipients> =>
+  request.get(endpoints.leafEligibleRecipients(id));
+export const reassignLeafSentHandoff = (
+  id: string,
+  revision: number,
+  recipientUserId: string,
+): Promise<LeafReassignSentHandoffResult> =>
+  request.post(endpoints.leafReassignSentHandoff(id), { revision, recipientUserId });
 export const getLeafSentHandoffResult = (id: string): Promise<LeafSentHandoffResult> =>
   request.get(endpoints.leafSentHandoffResult(id));
 export const reviseLeafSentHandoff = (

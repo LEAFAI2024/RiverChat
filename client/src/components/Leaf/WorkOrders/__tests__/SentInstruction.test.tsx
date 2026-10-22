@@ -3,6 +3,10 @@ import {
   useReviseSentHandoff,
   useSentHandoffDetail,
 } from '../../../../data-provider/Leaf/sentInstruction';
+import {
+  useReassignSentHandoff,
+  useSentRecipients,
+} from '../../../../data-provider/Leaf/sentRecipients';
 import SentInstruction from '../SentInstruction';
 
 jest.mock('../../../../data-provider/Leaf/sentInstruction', () => ({
@@ -10,9 +14,15 @@ jest.mock('../../../../data-provider/Leaf/sentInstruction', () => ({
   useReviseSentHandoff: jest.fn(),
 }));
 jest.mock('../../../../hooks/useLocalize', () => () => (key: string) => key);
+jest.mock('../../../../data-provider/Leaf/sentRecipients', () => ({
+  useSentRecipients: jest.fn(),
+  useReassignSentHandoff: jest.fn(),
+}));
 
 const detail = jest.mocked(useSentHandoffDetail);
 const revise = jest.mocked(useReviseSentHandoff);
+const recipients = jest.mocked(useSentRecipients);
+const reassign = jest.mocked(useReassignSentHandoff);
 const id = '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39';
 const record = {
   id,
@@ -38,6 +48,25 @@ beforeEach(() => {
     reset: jest.fn(),
     mutate: jest.fn(),
   } as unknown as ReturnType<typeof useReviseSentHandoff>);
+  recipients.mockReturnValue({
+    data: {
+      groupId: '764',
+      workOrderId: '1164',
+      recipientAgentId: 'agent-b',
+      completeness: 'source_limited',
+      limit: 200,
+      recipients: [{ userId: '507f191e810c19729de860ea', leafUserId: '22', name: 'Colleague' }],
+    },
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentRecipients>);
+  reassign.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    isSuccess: false,
+    mutate: jest.fn(),
+  } as unknown as ReturnType<typeof useReassignSentHandoff>);
 });
 
 function show() {
@@ -92,4 +121,20 @@ it('does not offer save after claim and locks retry after an unconfirmed result'
   show();
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_wo_handoff_revision_unconfirmed');
   expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
+});
+
+it('requires a server-verified choice before reassigning the pending record', () => {
+  show();
+  const button = screen.getByRole('button', { name: 'com_ui_wo_handoff_reassign' });
+  expect(button).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_choose_recipient'), {
+    target: { value: '507f191e810c19729de860ea' },
+  });
+  fireEvent.click(button);
+  expect(reassign.mock.results[0].value.mutate).toHaveBeenCalledWith({
+    id,
+    revision: 0,
+    workOrderId: '1164',
+    recipientUserId: '507f191e810c19729de860ea',
+  });
 });

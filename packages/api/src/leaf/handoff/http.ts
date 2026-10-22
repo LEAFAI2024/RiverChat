@@ -210,6 +210,14 @@ export function createWorkHandoffRouter(options: {
       );
     }),
   );
+  router.get(
+    '/sent/:id/recipients',
+    options.handle(async (req, res) => {
+      res.json(
+        await (await service()).eligibleForSent(await options.context(req), String(req.params.id)),
+      );
+    }),
+  );
   router.post(
     '/sent/:id/instruction',
     options.handle(async (req, res) => {

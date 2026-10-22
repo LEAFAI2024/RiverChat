@@ -67,6 +67,7 @@ it('resolves only a tenant-bound LEAF recipient under the recipient scope', asyn
   await expect(f.authority.findRecipient(actor.tenantId, actor.userId)).resolves.toEqual({
     tenantId: actor.tenantId,
     provider: 'leaf',
+    leafUserId: '61',
   });
 });
 
