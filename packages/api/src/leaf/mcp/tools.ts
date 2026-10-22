@@ -53,6 +53,8 @@ const groupId = z
 const argumentsSchema: z.ZodRecord<z.ZodString, z.ZodUnknown> = z.record(z.string(), z.unknown());
 const wikiFormLookupLimit = 500;
 const wikiLibraryArtifactLimit = 100;
+const wikiFormFieldLimit = 100;
+const wikiFormFieldTextLimit = 500;
 const libraryArtifactTool = 'sop_smartio_list_library_artifacts';
 const unavailableWikiTools = new Set([
   'sop_list_errors',
@@ -196,6 +198,59 @@ function sourceOpaqueId(value: unknown): string | undefined {
 function sourceTextId(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) return undefined;
   return value;
+}
+
+function sourceOptionalText(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || value.length > wikiFormFieldTextLimit)
+    throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+  return value;
+}
+
+function sourceFormFields(value: unknown): Array<Record<string, unknown>> | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > wikiFormFieldLimit)
+    throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+  return value.map((rawField) => {
+    if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField))
+      throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+    const field = rawField as Record<string, unknown>;
+    const name = sourceOptionalText(field.name ?? field.field_name ?? field.key);
+    const label = sourceOptionalText(field.label ?? field.title ?? field.display_name);
+    const type = sourceOptionalText(field.type ?? field.field_type ?? field.input_type);
+    const description = sourceOptionalText(field.description ?? field.help_text);
+    const required = field.required;
+    if (required !== undefined && typeof required !== 'boolean')
+      throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+    const rawOptions = field.options;
+    let options: string[] | undefined;
+    if (rawOptions !== undefined) {
+      if (!Array.isArray(rawOptions) || rawOptions.length > wikiFormFieldLimit)
+        throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+      options = rawOptions.map((option) => {
+        const value =
+          typeof option === 'string'
+            ? option
+            : option && typeof option === 'object' && !Array.isArray(option)
+              ? ((option as Record<string, unknown>).label ??
+                (option as Record<string, unknown>).name ??
+                (option as Record<string, unknown>).value)
+              : undefined;
+        if (typeof value !== 'string' || value.length > wikiFormFieldTextLimit)
+          throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+        return value;
+      });
+    }
+    if (!name && !label) throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+    return {
+      ...(name !== undefined ? { name } : {}),
+      ...(label !== undefined ? { label } : {}),
+      ...(type !== undefined ? { type } : {}),
+      ...(required !== undefined ? { required } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(options !== undefined ? { options } : {}),
+    };
+  });
 }
 
 function sourceResponseFailure(isMutation: boolean, readCode: string): FoundationError {
@@ -719,13 +774,13 @@ export class LeafRemoteClient {
         const id = sourceOpaqueId(artifact.id ?? artifact.artifact_id);
         const name = sourceTextId(artifact.name ?? artifact.title);
         if (!id || !name) throw new FoundationError('WIKI_API_RESPONSE_INVALID');
-        const fields = Array.isArray(artifact.fields) ? artifact.fields : undefined;
+        const fields = sourceFormFields(artifact.fields);
         return {
           id,
           name,
           ...(typeof artifact.description === 'string' ? { description: artifact.description } : {}),
           ...(typeof artifact.form_type === 'string' ? { formType: artifact.form_type } : {}),
-          ...(fields ? { fieldCount: fields.length } : {}),
+          ...(fields ? { fieldCount: fields.length, fields } : {}),
           ...(sourceTextId(artifact.source_thread_id)
             ? { sourceThreadId: artifact.source_thread_id }
             : {}),

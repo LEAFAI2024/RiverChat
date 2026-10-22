@@ -391,7 +391,17 @@ describe('Wiki missing credential guards', () => {
               visible_to_groups: ['764'],
               description: 'Vendor contact details',
               form_type: 'registration',
-              fields: [{ name: 'company' }, { name: 'contact' }],
+              fields: [
+                {
+                  name: 'company',
+                  label: 'Registered company name',
+                  type: 'text',
+                  required: true,
+                  help_text: 'Enter the registered business name',
+                  internal_id: 'must-not-leak',
+                },
+                { field_name: 'contact', display_name: 'Contact person', input_type: 'text' },
+              ],
               source_thread_id: 'thread-1',
               source_form_id: 'form-1',
               owner_email: 'private@example.invalid',
@@ -421,6 +431,16 @@ describe('Wiki missing credential guards', () => {
           id: '11',
           name: 'Vendor Staff Registration Form',
           fieldCount: 2,
+          fields: [
+            {
+              name: 'company',
+              label: 'Registered company name',
+              type: 'text',
+              required: true,
+              description: 'Enter the registered business name',
+            },
+            { name: 'contact', label: 'Contact person', type: 'text' },
+          ],
           sourceThreadId: 'thread-1',
           sourceFormId: 'form-1',
         },
@@ -428,6 +448,7 @@ describe('Wiki missing credential guards', () => {
     });
     expect(JSON.stringify(result)).not.toContain('private@example.invalid');
     expect(JSON.stringify(result)).not.toContain('never-return-this');
+    expect(JSON.stringify(result)).not.toContain('must-not-leak');
   });
 
   test('fails closed without the Wiki REST token and on an out-of-scope artifact', async () => {
