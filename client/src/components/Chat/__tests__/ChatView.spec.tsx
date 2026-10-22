@@ -230,6 +230,12 @@ describe('ChatView composer column', () => {
       'overflow-hidden',
     );
   });
+
+  test.each([0, 1])('exposes the composer anchor for chat pane %i', (index) => {
+    const { container } = render(<ChatViewHarness index={index} />);
+
+    expect(container.querySelector(`[data-chat-composer-band="${index}"]`)).toBeInTheDocument();
+  });
 });
 
 describe('ChatView route-owned message acquisition', () => {

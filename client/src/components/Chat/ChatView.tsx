@@ -320,6 +320,7 @@ function ChatView({
                         so they cannot paint through the approval preview. */}
                               <div
                                 ref={composerBandRef}
+                                data-chat-composer-band={index}
                                 className={cn(
                                   'bg-surface-canvas relative z-10 w-full [view-transition-name:chat-form]',
                                   !isLandingPage && 'scrollbar-gutter-spacer',
