@@ -19,6 +19,9 @@ import type {
   LeafWorkAttemptsResponse,
   LeafReceivedHandoffsPage,
   LeafReceivedHandoffDetail,
+  LeafClaimReceivedHandoffResult,
+  LeafReceivedHandoffDraft,
+  LeafCompleteReceivedHandoffResult,
   LeafSentHandoffsPage,
   LeafSentHandoffDetail,
   LeafSentHandoffResult,
@@ -449,6 +452,26 @@ export const getLeafReceivedHandoffs = (
   request.get(endpoints.leafReceivedHandoffs(groupId, cursor));
 export const getLeafReceivedHandoffDetail = (id: string): Promise<LeafReceivedHandoffDetail> =>
   request.get(endpoints.leafReceivedHandoffDetail(id));
+export const claimLeafReceivedHandoff = (
+  id: string,
+  revision: number,
+): Promise<LeafClaimReceivedHandoffResult> =>
+  request.post(endpoints.leafClaimReceivedHandoff(id), { revision });
+export const saveLeafReceivedHandoffDraft = (input: {
+  id: string;
+  handoffId: string;
+  revision: number;
+  claimToken: string;
+  content: string;
+}): Promise<LeafReceivedHandoffDraft> =>
+  request.post(endpoints.leafSaveReceivedHandoffDraft(input.handoffId), input);
+export const completeLeafReceivedHandoff = (
+  id: string,
+  revision: number,
+  claimToken: string,
+  resultRef: string,
+): Promise<LeafCompleteReceivedHandoffResult> =>
+  request.post(endpoints.leafCompleteReceivedHandoff(id), { revision, claimToken, resultRef });
 export const getLeafSentHandoffs = (
   groupId: string,
   cursor?: string,

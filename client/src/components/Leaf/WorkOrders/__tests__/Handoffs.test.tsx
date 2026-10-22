@@ -1,6 +1,7 @@
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { LeafReceivedHandoffsPage } from 'librechat-data-provider';
+import { useSubmitReceivedHandoffResult } from '../../../../data-provider/Leaf/receivedHandoffResult';
 import { useReceivedHandoffDetail } from '../../../../data-provider/Leaf/handoffDetail';
 import { useReceivedHandoffs } from '../../../../data-provider/Leaf/handoffs';
 import Handoffs from '../Handoffs';
@@ -9,10 +10,14 @@ jest.mock('../../../../data-provider/Leaf/handoffs', () => ({ useReceivedHandoff
 jest.mock('../../../../data-provider/Leaf/handoffDetail', () => ({
   useReceivedHandoffDetail: jest.fn(),
 }));
+jest.mock('../../../../data-provider/Leaf/receivedHandoffResult', () => ({
+  useSubmitReceivedHandoffResult: jest.fn(),
+}));
 jest.mock('../../../../hooks/useLocalize', () => () => (key: string) => key);
 
 const query = jest.mocked(useReceivedHandoffs);
 const detailQuery = jest.mocked(useReceivedHandoffDetail);
+const submitResult = jest.mocked(useSubmitReceivedHandoffResult);
 const page: LeafReceivedHandoffsPage = {
   records: [
     {
@@ -41,6 +46,15 @@ function show() {
     </MemoryRouter>,
   );
 }
+
+beforeEach(() => {
+  submitResult.mockReturnValue({
+    mutate: jest.fn(),
+    isLoading: false,
+    isError: false,
+    isSuccess: false,
+  } as unknown as ReturnType<typeof useSubmitReceivedHandoffResult>);
+});
 
 it('loads only after expansion and displays the selected Group page', () => {
   query.mockReturnValue({
@@ -138,4 +152,125 @@ it('hides cached rows while refreshing access', () => {
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
   expect(screen.queryByText(page.records[0].id)).not.toBeInTheDocument();
+});
+
+it('submits a pending handoff as a draft without claiming external delivery', () => {
+  const mutate = jest.fn();
+  submitResult.mockReturnValue({
+    mutate,
+    isLoading: false,
+    isError: false,
+    isSuccess: false,
+  } as unknown as ReturnType<typeof useSubmitReceivedHandoffResult>);
+  query.mockReturnValue({
+    data: { records: [page.records[0]] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...page.records[0],
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'Prepare a report.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_draft_label'), {
+    target: { value: 'Report prepared.' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_submit_draft' }));
+  expect(mutate).toHaveBeenCalledWith({
+    id: page.records[0].id,
+    revision: 1,
+    workOrderId: '1164',
+    content: 'Report prepared.',
+  });
+  expect(screen.getByText('com_ui_wo_handoff_draft_only')).toBeInTheDocument();
+});
+
+it('keeps unsent report text during a list refresh and permits running-claim recovery', () => {
+  const record = page.records[0];
+  query.mockReturnValue({
+    data: { records: [record] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...record,
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'Prepare a report.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  const view = show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_draft_label'), {
+    target: { value: 'Unsent report survives refresh.' },
+  });
+  query.mockReturnValue({
+    data: { records: [record] },
+    isError: false,
+    isFetching: true,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  view.rerender(
+    <MemoryRouter>
+      <Handoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByLabelText('com_ui_wo_handoff_draft_label')).not.toBeInTheDocument();
+  query.mockReturnValue({
+    data: { records: [{ ...record, revision: 2, status: 'running' }] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...record,
+      revision: 2,
+      status: 'running',
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'Prepare a report.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  view.rerender(
+    <MemoryRouter>
+      <Handoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.getByLabelText('com_ui_wo_handoff_draft_label')).toHaveValue(
+    'Unsent report survives refresh.',
+  );
+  expect(screen.getByText('com_ui_wo_handoff_running_recovery')).toBeInTheDocument();
+  query.mockReturnValue({
+    data: { records: [{ ...record, revision: 3, status: 'completed' }] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  view.rerender(
+    <MemoryRouter>
+      <Handoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.getByLabelText('com_ui_wo_handoff_draft_label')).toHaveValue('');
 });

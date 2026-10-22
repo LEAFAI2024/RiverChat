@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Button,
@@ -10,6 +10,7 @@ import {
   TableRow,
 } from '@librechat/client';
 import type { TranslationKeys } from '../../../hooks/useLocalize';
+import { useSubmitReceivedHandoffResult } from '../../../data-provider/Leaf/receivedHandoffResult';
 import { useReceivedHandoffDetail } from '../../../data-provider/Leaf/handoffDetail';
 import { useReceivedHandoffs } from '../../../data-provider/Leaf/handoffs';
 import useLocalize from '../../../hooks/useLocalize';
@@ -31,14 +32,19 @@ function HandoffDetail({
   groupId,
   workOrderId,
   handoffId,
+  content,
+  setContent,
 }: {
   accountId: string;
   groupId: string;
   workOrderId: string;
   handoffId: string;
+  content: string;
+  setContent: (value: string) => void;
 }) {
   const localize = useLocalize();
   const detail = useReceivedHandoffDetail(accountId, groupId, workOrderId, handoffId);
+  const submit = useSubmitReceivedHandoffResult(accountId, groupId, () => setContent(''));
   return (
     <section
       id={`handoff-detail-${handoffId}`}
@@ -67,6 +73,52 @@ function HandoffDetail({
               time: new Date(detail.data.createdAt).toLocaleString(),
             })}
           </p>
+          {['pending', 'running'].includes(detail.data.status) && (
+            <form
+              className="space-y-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!submit.isLoading) {
+                  submit.mutate({
+                    id: handoffId,
+                    revision: detail.data.revision,
+                    workOrderId,
+                    content,
+                  });
+                }
+              }}
+            >
+              <label className="block" htmlFor={`handoff-result-${handoffId}`}>
+                {localize('com_ui_wo_handoff_draft_label')}
+              </label>
+              <textarea
+                id={`handoff-result-${handoffId}`}
+                className="border-border-medium bg-surface-primary text-text-primary w-full rounded-md border p-2"
+                rows={5}
+                maxLength={16000}
+                required
+                value={content}
+                disabled={submit.isLoading}
+                onChange={(event) => setContent(event.target.value)}
+              />
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_wo_handoff_draft_only')}
+              </p>
+              {detail.data.status === 'running' && (
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_wo_handoff_running_recovery')}
+                </p>
+              )}
+              <Button type="submit" disabled={submit.isLoading || !content.trim()}>
+                {localize('com_ui_wo_handoff_submit_draft')}
+              </Button>
+              {submit.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
+              {submit.isError && (
+                <p role="alert">{localize('com_ui_wo_handoff_draft_unconfirmed')}</p>
+              )}
+              {submit.isSuccess && <p role="status">{localize('com_ui_wo_handoff_draft_saved')}</p>}
+            </form>
+          )}
         </div>
       )}
     </section>
@@ -77,12 +129,26 @@ export default function Handoffs({ accountId, groupId }: { accountId: string; gr
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
   const cursor = cursors[cursors.length - 1];
   const result = useReceivedHandoffs(accountId, groupId, open, cursor);
   const records = result.data?.records ?? [];
   const nextCursor = result.data?.nextCursor;
   const selectedRecord = records.find((record) => record.id === selectedId);
+  useEffect(() => {
+    if (result.isFetching || result.isError || !result.data) return;
+    const finished = result.data.records
+      .filter((record) => record.status === 'completed' || record.status === 'cancelled')
+      .map((record) => record.id);
+    if (finished.length === 0) return;
+    setDrafts((current) => {
+      if (!finished.some((id) => id in current)) return current;
+      const next = { ...current };
+      finished.forEach((id) => delete next[id]);
+      return next;
+    });
+  }, [result.data, result.isFetching, result.isError]);
   return (
     <section className="space-y-3" aria-label={localize('com_ui_wo_received_handoffs')}>
       <Button
@@ -92,6 +158,7 @@ export default function Handoffs({ accountId, groupId }: { accountId: string; gr
         onClick={() => {
           setOpen(!open);
           setSelectedId(undefined);
+          setDrafts({});
         }}
       >
         {localize('com_ui_wo_received_handoffs')}
@@ -162,11 +229,18 @@ export default function Handoffs({ accountId, groupId }: { accountId: string; gr
                             selectedId === record.id ? `handoff-detail-${record.id}` : undefined
                           }
                           aria-label={localize('com_ui_wo_handoff_view_for', { id: record.id })}
-                          onClick={() =>
+                          onClick={() => {
+                            if (selectedId === record.id) {
+                              setDrafts((current) => {
+                                const next = { ...current };
+                                delete next[record.id];
+                                return next;
+                              });
+                            }
                             setSelectedId((current) =>
                               current === record.id ? undefined : record.id,
-                            )
-                          }
+                            );
+                          }}
                         >
                           {localize('com_ui_wo_handoff_view')}
                         </Button>
@@ -182,6 +256,10 @@ export default function Handoffs({ accountId, groupId }: { accountId: string; gr
                   groupId={groupId}
                   workOrderId={selectedRecord.workOrderId}
                   handoffId={selectedRecord.id}
+                  content={drafts[selectedRecord.id] ?? ''}
+                  setContent={(value) =>
+                    setDrafts((current) => ({ ...current, [selectedRecord.id]: value }))
+                  }
                 />
               )}
               {records.length === 0 && (

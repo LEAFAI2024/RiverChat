@@ -3,6 +3,9 @@ import {
   leafPauseSentHandoff,
   leafResumeSentHandoff,
   leafReceivedHandoffDetail,
+  leafClaimReceivedHandoff,
+  leafSaveReceivedHandoffDraft,
+  leafCompleteReceivedHandoff,
   leafSentHandoffs,
   leafSentHandoffDetail,
   leafSentHandoffResult,
@@ -11,6 +14,15 @@ import {
 
 it('encodes the handoff ID in the received-detail path', () => {
   expect(leafReceivedHandoffDetail('id/a b')).toBe('/api/auth/leaf/handoffs/received/id%2Fa%20b');
+  expect(leafClaimReceivedHandoff('id/a b')).toBe(
+    '/api/auth/leaf/handoffs/received/id%2Fa%20b/claim',
+  );
+  expect(leafSaveReceivedHandoffDraft('id/a b')).toBe(
+    '/api/auth/leaf/handoffs/received/id%2Fa%20b/drafts',
+  );
+  expect(leafCompleteReceivedHandoff('id/a b')).toBe(
+    '/api/auth/leaf/handoffs/received/id%2Fa%20b/complete',
+  );
 });
 
 it('encodes sender list scope and cancellation ID', () => {

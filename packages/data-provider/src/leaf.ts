@@ -64,6 +64,24 @@ export interface LeafReceivedHandoffDetail {
   updatedAt: string;
   waitingReason?: 'data' | 'approval' | 'external_receipt';
 }
+export interface LeafClaimReceivedHandoffResult {
+  status: 'updated';
+  record: LeafReceivedHandoffDetail;
+  claimToken: string;
+}
+export interface LeafReceivedHandoffDraft {
+  id: string;
+  handoffId: string;
+  recipientUserId: string;
+  groupId: string;
+  workOrderId: string;
+  content: string;
+  committed: boolean;
+}
+export interface LeafCompleteReceivedHandoffResult {
+  status: 'updated';
+  record: LeafReceivedHandoffDetail & { resultRef: string };
+}
 export interface LeafRoomRequest {
   type: 'single' | 'all-group';
   groupIds: string[];
