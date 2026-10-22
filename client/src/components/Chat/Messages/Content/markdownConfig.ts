@@ -16,6 +16,7 @@ import { Citation, CompositeCitation, HighlightedText } from '~/components/Web/C
 import { langSubset, remarkApproxTilde, remarkSingleDollarMath } from '~/utils';
 import { Artifact, artifactPlugin } from '~/components/Artifacts/Artifact';
 import { code, a, p, img, table } from './MarkdownComponents';
+import remarkWorkReferences from './remarkWorkReferences';
 import { unicodeCitation } from '~/components/Web';
 
 /**
@@ -41,6 +42,7 @@ export const getRemarkPlugins = (latexParsing = true): PluggableList => [
   supersub,
   remarkGfm,
   remarkDirective,
+  remarkWorkReferences,
   artifactPlugin,
   [remarkMath, { singleDollarTextMath: false }],
   ...(latexParsing ? [remarkSingleDollarMath] : []),

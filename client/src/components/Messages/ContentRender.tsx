@@ -1,9 +1,10 @@
 import { useCallback, useMemo, memo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
-import { Constants } from 'librechat-data-provider';
+import { Constants, ContentTypes } from 'librechat-data-provider';
 import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { TMessageProps, TMessageIcon, TMessageChatContext } from '~/common';
+import type { WorkReference } from '~/components/Chat/Selection/work';
 import {
   cn,
   isSameTailRelation,
@@ -14,11 +15,13 @@ import {
 import { revealOnRowHoverClasses, messageFooterClasses } from '~/components/Chat/Messages/styles';
 import { useLocalize, useAttachments, useMessageActions, useContentMetadata } from '~/hooks';
 import ResumeAuthorHeader from '~/components/Chat/Messages/Content/Parts/ResumeAuthorHeader';
+import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
 import ToolCallLimitNotice from '~/components/Chat/Messages/Content/ToolCallLimitNotice';
 import { ErrorSourceProvider } from '~/components/Messages/Content/Error/source';
 import Elapsed, { shouldShowElapsed } from '~/components/Chat/Messages/Elapsed';
 import { getHeaderHoverLabel } from '~/components/Chat/Messages/ui/HeaderLabel';
 import ContentParts from '~/components/Chat/Messages/Content/ContentParts';
+import { referencesFromTool } from '~/components/Chat/Selection/work';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
 import SiblingSwitch from '~/components/Chat/Messages/SiblingSwitch';
 import HoverButtons from '~/components/Chat/Messages/HoverButtons';
@@ -161,6 +164,36 @@ const ContentRender = memo(function ContentRender({
   );
 
   const { hasParallelContent } = useContentMetadata(msg);
+  const inlineWorkReferences = useMemo(() => {
+    const byKey = new Map<string, WorkReference>();
+    const conflicts = new Set<string>();
+    for (const part of msg?.content ?? []) {
+      if (part?.type !== ContentTypes.TOOL_CALL) continue;
+      const call = part.tool_call;
+      if (
+        !('name' in call) ||
+        typeof call.name !== 'string' ||
+        !('output' in call) ||
+        typeof call.output !== 'string'
+      )
+        continue;
+      for (const reference of referencesFromTool(call.name, call.output)) {
+        if (
+          reference.kind !== 'task' &&
+          reference.kind !== 'subtask' &&
+          reference.kind !== 'work_order'
+        )
+          continue;
+        const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
+        const previous = byKey.get(key);
+        if (previous && JSON.stringify(previous) !== JSON.stringify(reference)) conflicts.add(key);
+        else byKey.set(key, reference);
+      }
+    }
+    return [...byKey.entries()]
+      .filter(([key]) => !conflicts.has(key))
+      .map(([, reference]) => reference);
+  }, [msg?.content]);
 
   if (!msg) {
     return null;
@@ -230,26 +263,28 @@ const ContentRender = memo(function ContentRender({
           {!edit && msg.isCreatedByUser && msg.privacyRevision ? (
             <PrivateText message={msg} />
           ) : (
-            <ContentParts
-              edit={edit}
-              isLast={isLast}
-              enterEdit={enterEdit}
-              siblingIdx={siblingIdx}
-              messageId={msg.messageId}
-              attachments={attachments}
-              searchResults={searchResults}
-              manualSkills={msg.manualSkills}
-              authorHeader={msg.isCreatedByUser === true ? undefined : RESUME_AUTHOR_HEADER}
-              setSiblingIdx={setSiblingIdx}
-              isLatestMessage={isLatestMessage}
-              isSubmitting={isSubmitting}
-              isCreatedByUser={msg.isCreatedByUser}
-              createdAt={msg.createdAt ?? msg.clientTimestamp}
-              foldLiveActivity={!autoExpandTools}
-              showThinking={showThinking}
-              conversationId={conversation?.conversationId}
-              content={msg.content as Array<TMessageContentParts | undefined>}
-            />
+            <InlineWorkReferencesProvider references={inlineWorkReferences}>
+              <ContentParts
+                edit={edit}
+                isLast={isLast}
+                enterEdit={enterEdit}
+                siblingIdx={siblingIdx}
+                messageId={msg.messageId}
+                attachments={attachments}
+                searchResults={searchResults}
+                manualSkills={msg.manualSkills}
+                authorHeader={msg.isCreatedByUser === true ? undefined : RESUME_AUTHOR_HEADER}
+                setSiblingIdx={setSiblingIdx}
+                isLatestMessage={isLatestMessage}
+                isSubmitting={isSubmitting}
+                isCreatedByUser={msg.isCreatedByUser}
+                createdAt={msg.createdAt ?? msg.clientTimestamp}
+                foldLiveActivity={!autoExpandTools}
+                showThinking={showThinking}
+                conversationId={conversation?.conversationId}
+                content={msg.content as Array<TMessageContentParts | undefined>}
+              />
+            </InlineWorkReferencesProvider>
           )}
         </ErrorSourceProvider>
       </AuthorContext.Provider>

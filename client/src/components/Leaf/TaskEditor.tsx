@@ -9,8 +9,8 @@ import {
   Textarea,
 } from '@librechat/client';
 import type { LeafTaskMutationRequest, LeafWorkTask } from 'librechat-data-provider';
-import InteractionPanel from '~/components/InteractionPanel';
 import { useUpdateLeafTask } from '~/data-provider/Leaf/work';
+import InteractionPanel from '~/components/InteractionPanel';
 import useLocalize from '~/hooks/useLocalize';
 
 export default function TaskEditor({
@@ -257,8 +257,10 @@ export default function TaskEditor({
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-xl" aria-describedby={undefined}>
-          <DialogTitle>{title}</DialogTitle>
-          {form}
+          <div className="space-y-4 p-6">
+            <DialogTitle>{title}</DialogTitle>
+            {form}
+          </div>
         </DialogContent>
       </Dialog>
     </>

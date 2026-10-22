@@ -1,13 +1,16 @@
 import React, { memo, useMemo, useRef, useEffect } from 'react';
 import { PermissionTypes, Permissions, apiBaseUrl } from 'librechat-data-provider';
+import type { WorkReference } from '~/components/Chat/Selection/work';
 import {
   handleDoubleClick,
   triggerDownload,
   resolveInlineMedia,
   toAbsoluteFilePath,
 } from '~/utils';
+import { useInlineWorkReferences } from '~/components/Chat/Selection/inlineReferences';
 import Mermaid, { MermaidErrorBoundary } from '~/components/Messages/Content/Mermaid';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
+import { useWorkSelection } from '~/components/Chat/Selection/context';
 import { useCodeBlockContext, useMediaContext } from '~/Providers';
 import CodeBlock from '~/components/Messages/Content/CodeBlock';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -112,6 +115,57 @@ type TAnchorProps = {
   children: React.ReactNode;
 };
 
+function InlineWorkReferenceLink({
+  kind,
+  id,
+  children,
+}: {
+  kind: WorkReference['kind'];
+  id: number;
+  children: React.ReactNode;
+}) {
+  const workSelection = useWorkSelection();
+  const workReferences = useInlineWorkReferences();
+  const localize = useLocalize();
+  const canUpdateTasks = useHasAccess({
+    permissionType: PermissionTypes.LEAF_TASKS,
+    permission: Permissions.UPDATE,
+  });
+  const canReadWorkOrders = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: Permissions.READ,
+  });
+  const canUpdateWorkOrders = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: Permissions.UPDATE,
+  });
+  const candidates = workReferences.filter(
+    (reference) => reference.kind === kind && reference.id === id,
+  );
+  const reference = candidates.length === 1 ? candidates[0] : undefined;
+  const canEdit =
+    reference != null &&
+    workSelection != null &&
+    (kind === 'work_order' ? canReadWorkOrders && canUpdateWorkOrders : canUpdateTasks);
+  if (!reference || !canEdit || !workSelection) return <span>{children}</span>;
+  return (
+    <button
+      type="button"
+      className="text-text-primary cursor-pointer underline decoration-dotted underline-offset-2"
+      aria-label={`${localize('com_ui_edit')} ${localize(
+        kind === 'task'
+          ? 'com_ui_leaf_work_type_task'
+          : kind === 'subtask'
+            ? 'com_ui_leaf_work_type_subtask'
+            : 'com_ui_leaf_work_type_work_order',
+      )} #${reference.id}`}
+      onClick={() => workSelection.openForEditing(reference)}
+    >
+      {children}
+    </button>
+  );
+}
+
 export const a: React.ElementType = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
   const { useUser, useToast } = useMessagePartsHost();
   const user = useUser();
@@ -137,6 +191,18 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   const { refetch: downloadFile } = useFileDownload(user?.id ?? '', file_id, { direct: false });
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
+
+  const workMatch = /^leaf-work:(task|subtask|work_order):([1-9]\d*)$/.exec(href);
+  if (workMatch) {
+    return (
+      <InlineWorkReferenceLink
+        kind={workMatch[1] as WorkReference['kind']}
+        id={Number(workMatch[2])}
+      >
+        {children}
+      </InlineWorkReferenceLink>
+    );
+  }
 
   if (!file_id || !filename) {
     return (

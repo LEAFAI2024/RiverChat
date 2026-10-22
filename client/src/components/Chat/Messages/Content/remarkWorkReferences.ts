@@ -1,0 +1,69 @@
+type MarkdownNode = {
+  type: string;
+  value?: string;
+  children?: MarkdownNode[];
+  url?: string;
+  title?: string | null;
+};
+
+const workReferencePattern =
+  /\b(?:Parent\s+)?Task\s+#?(\d+)\b|\bSubtask\s+#?(\d+)\b|\bWork\s+Order\s+#?(\d+)\b|(\d+)\s*·\s*Step\s+\d+\b/gi;
+
+function referenceKind(match: RegExpExecArray): 'task' | 'subtask' | 'work_order' {
+  if (match[2] || match[4]) return 'subtask';
+  if (match[3]) return 'work_order';
+  return 'task';
+}
+
+function referenceId(match: RegExpExecArray): string {
+  return match[1] || match[2] || match[3] || match[4];
+}
+
+function linkNode(kind: string, id: string, label: string): MarkdownNode {
+  return {
+    type: 'link',
+    url: `leaf-work:${kind}:${id}`,
+    title: null,
+    children: [{ type: 'text', value: label }],
+  };
+}
+
+function transformText(node: MarkdownNode): MarkdownNode[] | undefined {
+  const value = node.value ?? '';
+  workReferencePattern.lastIndex = 0;
+  const result: MarkdownNode[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = workReferencePattern.exec(value)) !== null) {
+    const id = referenceId(match);
+    if (!id || !/^[1-9]\d*$/.test(id)) continue;
+    if (match.index > cursor)
+      result.push({ type: 'text', value: value.slice(cursor, match.index) });
+    result.push(linkNode(referenceKind(match), id, match[0]));
+    cursor = match.index + match[0].length;
+  }
+  if (cursor === 0) return undefined;
+  if (cursor < value.length) result.push({ type: 'text', value: value.slice(cursor) });
+  return result;
+}
+
+/** Link only explicit work identifiers; the renderer validates them against source-backed refs. */
+export default function remarkWorkReferences() {
+  return (tree: MarkdownNode) => {
+    const visit = (parent: MarkdownNode) => {
+      const children = parent.children;
+      if (!children) return;
+      const next: MarkdownNode[] = [];
+      for (const child of children) {
+        if (child.type === 'text') next.push(...(transformText(child) ?? [child]));
+        else if (child.type === 'link' || child.type === 'linkReference') next.push(child);
+        else {
+          visit(child);
+          next.push(child);
+        }
+      }
+      parent.children = next;
+    };
+    visit(tree);
+  };
+}
