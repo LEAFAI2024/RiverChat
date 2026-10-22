@@ -757,6 +757,7 @@ it('reports an operation timeout immediately without waiting for a late connecti
     const onFailure = jest.fn();
     const { voice, connect } = setup(undefined, undefined, onFailure);
     const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+    const persist = jest.spyOn(journal, 'persistVoiceEvent');
     connect.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -779,6 +780,16 @@ it('reports an operation timeout immediately without waiting for a late connecti
         ([, payload]) => typeof payload === 'string' && payload.includes('room.connect_timeout'),
       ),
     ).toBe(true);
+    expect(persist).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'room.connect_timeout',
+        error_code: 'VOICE_ROOM_OPERATION_TIMEOUT',
+        failure_phase: 'room',
+      }),
+    );
+    expect(persist).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'room.failed', failure_phase: 'room' }),
+    );
 
     await voice.ports.disposeMedia();
     complete();
@@ -922,11 +933,15 @@ it('retains the failed terminal room disposal event after marking the room close
   await expect(voice.ports.disposeMedia()).rejects.toThrow('VOICE_ROOM_CLEANUP_FAILED');
   const events = info.mock.calls
     .filter(([label]) => label === '[NaturalVoice] Media event')
-    .map(([, entry]) => JSON.parse(String(entry)) as { event: string; error_code?: string });
+    .map(
+      ([, entry]) =>
+        JSON.parse(String(entry)) as { event: string; error_code?: string; failure_phase?: string },
+    );
   expect(events.map(({ event }) => event)).toContain('room.dispose_failed');
   expect(events).toContainEqual(expect.objectContaining({
     event: 'room.cleanup.room_disconnect.failed',
     error_code: 'VOICE_ROOM_DISCONNECT_FAILED',
+    failure_phase: 'cleanup',
   }));
 });
 it('reports only the local microphone level and clears the meter when the room closes', async () => {

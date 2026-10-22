@@ -112,6 +112,7 @@ export function createVoiceRoom(
     sample_interval_ms?: number,
     allowClosed = false,
     requestId?: string,
+    failurePhase?: VoiceFailurePhase,
   ) => {
     if (!identity || (closed && !allowClosed)) return;
     let correlatedRequestId = requestId;
@@ -138,6 +139,7 @@ export function createVoiceRoom(
       audio_ready_state: audio.readyState,
       ...(sample_interval_ms === undefined ? {} : { sample_interval_ms }),
       ...(error_code ? { error_code } : {}),
+      ...(failurePhase ? { failure_phase: failurePhase } : {}),
     };
     console.info('[NaturalVoice] Media event', JSON.stringify(entry));
     persistVoiceEvent(entry);
@@ -164,13 +166,20 @@ export function createVoiceRoom(
           })),
         }),
       );
-    mark(`${phase}.failed`, voiceFailureDetails(phase, error).error_code);
+    mark(
+      `${phase}.failed`,
+      voiceFailureDetails(phase, error).error_code,
+      undefined,
+      false,
+      undefined,
+      phase,
+    );
     if (onFailure) onFailure(phase, error);
     else hooks.onError(error);
   };
   const reportTimeout = (phase: VoiceFailurePhase, error: unknown, stage: string) => {
     if (error instanceof Error && error.message === 'VOICE_ROOM_OPERATION_TIMEOUT') {
-      mark(stage, 'VOICE_ROOM_OPERATION_TIMEOUT');
+      mark(stage, 'VOICE_ROOM_OPERATION_TIMEOUT', undefined, false, undefined, phase);
       report(phase, error);
     }
   };
@@ -252,6 +261,8 @@ export function createVoiceRoom(
             voiceFailureDetails('cleanup', error).error_code,
             undefined,
             true,
+            undefined,
+            'cleanup',
           );
         }
       };
@@ -268,6 +279,8 @@ export function createVoiceRoom(
             voiceFailureDetails('cleanup', error).error_code,
             undefined,
             true,
+            undefined,
+            'cleanup',
           );
         });
       const speakersHandler = activeSpeakersHandler;
@@ -329,6 +342,8 @@ export function createVoiceRoom(
           voiceFailureDetails('cleanup', result.reason).error_code,
           undefined,
           true,
+          undefined,
+          'cleanup',
         );
       });
       await benchmarkCleanup;
@@ -337,7 +352,14 @@ export function createVoiceRoom(
           audio.removeEventListener(event, playbackEvent),
         );
       if (failures.length) {
-        mark('room.dispose_failed', 'VOICE_ROOM_CLEANUP_FAILED', undefined, true);
+        mark(
+          'room.dispose_failed',
+          'VOICE_ROOM_CLEANUP_FAILED',
+          undefined,
+          true,
+          undefined,
+          'cleanup',
+        );
         throw new AggregateError(
           failures.map(({ error }) => error),
           'VOICE_ROOM_CLEANUP_FAILED',
@@ -502,7 +524,14 @@ export function createVoiceRoom(
         await bounded(media.wait(signal), signal);
         mark('media.ready_wait_complete');
       } catch (error) {
-        mark('media.ready_wait_failed', voiceFailureDetails('media', error).error_code);
+        mark(
+          'media.ready_wait_failed',
+          voiceFailureDetails('media', error).error_code,
+          undefined,
+          false,
+          undefined,
+          'media',
+        );
         reportTimeout('media', error, 'media.ready_wait_timeout');
         throw error;
       }
