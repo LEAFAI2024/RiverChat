@@ -8,6 +8,11 @@ import {
 import { isLeafSessionCurrent } from '../../../../data-provider/Leaf/session';
 import AdministrativeHandoffs from '../AdministrativeHandoffs';
 
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('../../../../../../packages/client/src/components/Button'),
+  ...jest.requireActual('../../../../../../packages/client/src/components/Table'),
+}));
+jest.mock('~/utils', () => jest.requireActual('../../../../../../packages/client/src/utils/utils'));
 jest.mock('../../../../data-provider/Leaf/adminHandoffs', () => ({
   useAdministrativeHandoffAccess: jest.fn(),
   useAdministrativeHandoffDetail: jest.fn(),
@@ -39,7 +44,7 @@ const record = {
 function show() {
   return render(
     <MemoryRouter>
-      <AdministrativeHandoffs accountId="current-user" groupId="764" />
+      <AdministrativeHandoffs accountId="current-user" />
     </MemoryRouter>,
   );
 }
@@ -86,6 +91,71 @@ it('keeps the instruction closed until a manager explicitly opens the exact hand
   expect(screen.queryByText('Report to supervisor only')).not.toBeInTheDocument();
 });
 
+it('opens a handoff from another Group using the record scope', () => {
+  list.mockReturnValue({
+    data: { records: [{ ...record, groupId: '765' }] },
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useAdministrativeHandoffs>);
+  show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_admin_handoffs' }));
+  expect(screen.getByRole('link', { name: '1164' })).toHaveAttribute(
+    'href',
+    '/work-orders/765/1164',
+  );
+  expect(screen.getByText('765')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_admin_handoff_view_for' }));
+  expect(detail).toHaveBeenCalledWith('current-user', '765', {
+    id,
+    workOrderId: '1164',
+    revision: 2,
+  });
+});
+
+it('navigates server pages without filtering the current page by Group', () => {
+  const nextCursor = '507f191e810c19729de860ea';
+  list.mockReturnValue({
+    data: {
+      records: [record, { ...record, id: '46fe7a43-d8ad-4ed6-a1a4-85be945a6d39', groupId: '765' }],
+      nextCursor,
+    },
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useAdministrativeHandoffs>);
+  show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_admin_handoffs' }));
+  expect(screen.getAllByRole('link', { name: '1164' })).toHaveLength(2);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_next' }));
+  expect(list).toHaveBeenLastCalledWith('current-user', true, nextCursor);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_prev' }));
+  expect(list).toHaveBeenLastCalledWith('current-user', true, undefined);
+});
+
+it('keeps the tenant-wide manager view open when the surrounding Group changes', () => {
+  const page = (activeGroup: string) => (
+    <MemoryRouter>
+      <div data-active-group={activeGroup}>
+        <AdministrativeHandoffs accountId="current-user" />
+      </div>
+    </MemoryRouter>
+  );
+  const view = render(page('764'));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_admin_handoffs' }));
+  expect(list).toHaveBeenLastCalledWith('current-user', true, undefined);
+  view.rerender(page('765'));
+  expect(screen.getByRole('button', { name: 'com_ui_wo_admin_handoffs' })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  );
+  expect(list).toHaveBeenLastCalledWith('current-user', true, undefined);
+  expect(screen.getByRole('link', { name: '1164' })).toHaveAttribute(
+    'href',
+    '/work-orders/764/1164',
+  );
+});
+
 it('does not show an old detail while the list is revalidating', () => {
   const view = show();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_admin_handoffs' }));
@@ -99,7 +169,7 @@ it('does not show an old detail while the list is revalidating', () => {
   } as unknown as ReturnType<typeof useAdministrativeHandoffs>);
   view.rerender(
     <MemoryRouter>
-      <AdministrativeHandoffs accountId="current-user" groupId="764" />
+      <AdministrativeHandoffs accountId="current-user" />
     </MemoryRouter>,
   );
   expect(screen.queryByText('Report to supervisor only')).not.toBeInTheDocument();
@@ -127,7 +197,7 @@ it('does not offer the manager control to an unprivileged user', () => {
   expect(
     screen.queryByRole('button', { name: 'com_ui_wo_admin_handoffs' }),
   ).not.toBeInTheDocument();
-  expect(list).toHaveBeenCalledWith('current-user', '764', false, undefined);
+  expect(list).toHaveBeenCalledWith('current-user', false, undefined);
 });
 
 it('offers retry when the manager capability check fails without showing handoff data', () => {
@@ -155,7 +225,7 @@ it('hides manager content and shows an error when the session is no longer curre
   sessionCurrent.mockReturnValue(false);
   view.rerender(
     <MemoryRouter>
-      <AdministrativeHandoffs accountId="current-user" groupId="764" />
+      <AdministrativeHandoffs accountId="current-user" />
     </MemoryRouter>,
   );
   expect(screen.queryByText('Report to supervisor only')).not.toBeInTheDocument();

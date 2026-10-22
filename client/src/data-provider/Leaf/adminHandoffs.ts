@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { QueryKeys, dataService } from 'librechat-data-provider';
+import { QueryKeys, apiBaseUrl, dataService, request } from 'librechat-data-provider';
 import type {
   LeafAdministrativeHandoffDetail,
   LeafAdministrativeHandoffsPage,
@@ -35,19 +35,15 @@ export function useAdministrativeHandoffAccess(accountId: string) {
   );
 }
 
-export function useAdministrativeHandoffs(
-  accountId: string,
-  groupId: string,
-  open: boolean,
-  cursor?: string,
-) {
+export function useAdministrativeHandoffs(accountId: string, open: boolean, cursor?: string) {
   useHandoffCacheRetirement(accountId, QueryKeys.leafAdministrativeHandoffs);
   return useQuery<LeafAdministrativeHandoffsPage, Error>(
-    [QueryKeys.leafAdministrativeHandoffs, accountId, groupId, cursor],
+    [QueryKeys.leafAdministrativeHandoffs, accountId, cursor],
     async () => {
       const session = captureLeafSession(accountId);
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
-      const result = await dataService.getLeafAdministrativeHandoffs(groupId, cursor);
+      const url = `${apiBaseUrl()}/api/auth/leaf/handoffs/admin${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const result = await request.get<LeafAdministrativeHandoffsPage>(url);
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       if (
         !result ||
@@ -60,7 +56,7 @@ export function useAdministrativeHandoffs(
             record.revision >= 0 &&
             objectId.test(record.senderUserId) &&
             objectId.test(record.recipientUserId) &&
-            record.groupId === groupId &&
+            positiveId.test(record.groupId) &&
             positiveId.test(record.workOrderId) &&
             handoffStatuses.has(record.status) &&
             timestamp(record.createdAt) &&
@@ -73,11 +69,7 @@ export function useAdministrativeHandoffs(
       return result;
     },
     {
-      enabled:
-        open &&
-        !!accountId &&
-        positiveId.test(groupId) &&
-        isLeafSessionCurrent(captureLeafSession(accountId)),
+      enabled: open && !!accountId && isLeafSessionCurrent(captureLeafSession(accountId)),
       retry: false,
       keepPreviousData: false,
       cacheTime: 0,

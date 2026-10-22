@@ -1,5 +1,5 @@
-import { dataService } from 'librechat-data-provider';
 import { renderHook, waitFor } from '@testing-library/react';
+import { dataService, request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import {
@@ -25,6 +25,8 @@ jest.mock('librechat-data-provider', () => ({
     getLeafAdministrativeHandoffs: jest.fn(),
     getLeafAdministrativeHandoffDetail: jest.fn(),
   },
+  apiBaseUrl: () => '',
+  request: { get: jest.fn() },
 }));
 
 const id = '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39';
@@ -56,6 +58,7 @@ beforeEach(() => {
   jest.mocked(dataService.getLeafAdministrativeHandoffAccess).mockReset();
   jest.mocked(dataService.getLeafAdministrativeHandoffs).mockReset();
   jest.mocked(dataService.getLeafAdministrativeHandoffDetail).mockReset();
+  jest.mocked(request.get).mockReset();
 });
 
 it('does not infer manager access from a malformed response', async () => {
@@ -70,17 +73,43 @@ it('does not infer manager access from a malformed response', async () => {
   client.clear();
 });
 
-it('rejects another Group in manager discovery', async () => {
-  jest
-    .mocked(dataService.getLeafAdministrativeHandoffs)
-    .mockResolvedValue({ records: [{ ...summary, groupId: '765' }] });
+it('reads tenant-wide pages without a Group parameter and accepts records from different Groups', async () => {
+  jest.mocked(request.get).mockResolvedValue({
+    records: [summary, { ...summary, id: '46fe7a43-d8ad-4ed6-a1a4-85be945a6d39', groupId: '765' }],
+    nextCursor: '507f191e810c19729de860ea',
+  });
   const { client, wrapper } = setup();
   const { result, unmount } = renderHook(
-    () => useAdministrativeHandoffs('owner-one', '764', true),
+    () => useAdministrativeHandoffs('owner-one', true, '507f191e810c19729de860ea'),
     { wrapper },
   );
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  expect(result.current.data?.records.map((record) => record.groupId)).toEqual(['764', '765']);
+  expect(request.get).toHaveBeenCalledWith(
+    '/api/auth/leaf/handoffs/admin?cursor=507f191e810c19729de860ea',
+  );
+  expect(dataService.getLeafAdministrativeHandoffs).not.toHaveBeenCalled();
+  unmount();
+  client.clear();
+});
+
+it('rejects a malformed Group from the tenant-wide response', async () => {
+  jest.mocked(request.get).mockResolvedValue({ records: [{ ...summary, groupId: '' }] });
+  const { client, wrapper } = setup();
+  const { result, unmount } = renderHook(() => useAdministrativeHandoffs('owner-one', true), {
+    wrapper,
+  });
   await waitFor(() => expect(result.current.isError).toBe(true));
   expect(result.current.data).toBeUndefined();
+  unmount();
+  client.clear();
+});
+
+it('does not fetch a page while the session is locked', () => {
+  mockCurrent = false;
+  const { client, wrapper } = setup();
+  const { unmount } = renderHook(() => useAdministrativeHandoffs('owner-one', true), { wrapper });
+  expect(request.get).not.toHaveBeenCalled();
   unmount();
   client.clear();
 });
@@ -101,6 +130,7 @@ it('accepts a newer verified revision after the list read, but rejects an older 
   });
   await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
   expect(first.result.current.data?.revision).toBe(3);
+  expect(get).toHaveBeenCalledWith(id, '764', '1164');
   first.unmount();
   client.clear();
   get.mockResolvedValueOnce({

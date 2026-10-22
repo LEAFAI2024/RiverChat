@@ -85,13 +85,7 @@ function Detail({
   );
 }
 
-export default function AdministrativeHandoffs({
-  accountId,
-  groupId,
-}: {
-  accountId: string;
-  groupId: string;
-}) {
+export default function AdministrativeHandoffs({ accountId }: { accountId: string }) {
   const localize = useLocalize();
   const access = useAdministrativeHandoffAccess(accountId);
   const [open, setOpen] = useState(false);
@@ -100,7 +94,6 @@ export default function AdministrativeHandoffs({
   const sessionCurrent = isLeafSessionCurrent(captureLeafSession(accountId));
   const list = useAdministrativeHandoffs(
     accountId,
-    groupId,
     open &&
       access.data?.allowed === true &&
       !access.isFetching &&
@@ -162,6 +155,7 @@ export default function AdministrativeHandoffs({
                 <TableHeader>
                   <TableRow>
                     <TableHead scope="col">{localize('com_ui_wo_id')}</TableHead>
+                    <TableHead scope="col">{localize('com_ui_group')}</TableHead>
                     <TableHead scope="col">{localize('com_ui_wo_task_links')}</TableHead>
                     <TableHead scope="col">{localize('com_ui_wo_status')}</TableHead>
                     <TableHead scope="col">{localize('com_ui_wo_handoffs_updated')}</TableHead>
@@ -172,10 +166,11 @@ export default function AdministrativeHandoffs({
                   {records.map((record) => (
                     <TableRow key={record.id}>
                       <TableCell>{record.id}</TableCell>
+                      <TableCell>{record.groupId}</TableCell>
                       <TableCell>
                         <Link
                           className="underline underline-offset-4"
-                          to={`/work-orders/${encodeURIComponent(groupId)}/${encodeURIComponent(record.workOrderId)}`}
+                          to={`/work-orders/${encodeURIComponent(record.groupId)}/${encodeURIComponent(record.workOrderId)}`}
                         >
                           {record.workOrderId}
                         </Link>
@@ -235,7 +230,7 @@ export default function AdministrativeHandoffs({
             <Detail
               key={`${selected.id}-${selected.revision}`}
               accountId={accountId}
-              groupId={groupId}
+              groupId={selected.groupId}
               id={selected.id}
               workOrderId={selected.workOrderId}
               revision={selected.revision}

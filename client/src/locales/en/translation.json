@@ -4051,7 +4051,7 @@
   "com_ui_wo_received_handoffs": "Received work handoffs",
   "com_ui_wo_sent_handoffs": "Sent work handoffs",
   "com_ui_wo_admin_handoffs": "Manager work handoffs",
-  "com_ui_wo_admin_handoff_scope": "Only tenant administrators can view shared handoffs. Opening a handoff verifies current access and records an audit entry.",
+  "com_ui_wo_admin_handoff_scope": "Tenant administrators can view handoffs across all Groups in this tenant. Opening a handoff verifies current access and records an audit entry.",
   "com_ui_wo_admin_handoff_detail": "Manager handoff detail",
   "com_ui_wo_admin_handoff_unavailable": "Manager handoffs are unavailable or you do not have access.",
   "com_ui_wo_admin_handoff_from": "From user",

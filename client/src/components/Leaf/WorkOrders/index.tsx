@@ -967,6 +967,7 @@ function AccountOrders({ accountId }: { accountId: string }) {
           </div>
         )}
         {view && !active && <p role="status">{localize('com_ui_leaf_tasks_explicit_group')}</p>}
+        {view && !workOrderId && <AdministrativeHandoffs accountId={accountId} />}
         {active && !workOrderId && (
           <>
             <Handoffs
@@ -976,11 +977,6 @@ function AccountOrders({ accountId }: { accountId: string }) {
             />
             <SentHandoffs
               key={`${accountId}-${active.groupId}-sent-handoffs`}
-              accountId={accountId}
-              groupId={active.groupId}
-            />
-            <AdministrativeHandoffs
-              key={`${accountId}-${active.groupId}-admin-handoffs`}
               accountId={accountId}
               groupId={active.groupId}
             />
