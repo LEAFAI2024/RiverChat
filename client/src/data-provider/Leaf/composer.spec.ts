@@ -6,6 +6,7 @@ import type {
   LeafComposerRecord,
   LeafComposerTarget,
   LeafComposerMutation,
+  LeafComposerState,
 } from '../../../../packages/data-provider/src/leaf-composer';
 import type { ComposerTransport } from './composer';
 import type { CachedLeafContext } from './cache';
@@ -632,6 +633,49 @@ describe('hydrated native composer persistence with real AES cache and session r
     expect(
       composerTargetKey({ ...firstTarget, room: { type: 'single', groupIds: ['2'] } }),
     ).not.toBe(composerTargetKey(firstTarget));
+  });
+  test('legacy shared outbox saves are isolated per tab before replay', async () => {
+    await login();
+    const candidate: LeafComposerRecord = { ...target, revision: 1, state };
+    const legacyOperation = {
+      kind: 'save' as const,
+      input: { ...target, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+    };
+    await cache.write('A', 'composer-v1', {
+      version: 1,
+      records: [candidate],
+      operations: [legacyOperation],
+      revisionConflicts: [legacyOperation.input.operationId],
+    });
+    const fixture = serverFixture();
+    fixture.transport.list = jest.fn(async () => [{ ...candidate, revision: 2 }]);
+    const first = new LeafComposerController(cache, fixture.transport);
+    const second = new LeafComposerController(cache, fixture.transport);
+
+    await first.initialize({ ...context('A'), composerTabId: 'tab-one' });
+    await second.initialize({ ...context('A'), composerTabId: 'tab-two' });
+
+    expect(fixture.save.mock.calls.map(([input]) => input.clientId)).toEqual([
+      'tab-one',
+      'tab-two',
+    ]);
+    expect(fixture.save.mock.calls.every(([input]) => input.expectedRevision === 0)).toBe(true);
+    expect(first.getStatus()).toBe('cloud-confirmed');
+    expect(second.getStatus()).toBe('cloud-confirmed');
+    expect(first.read(first.capture(target))).toEqual(state);
+    expect(second.read(second.capture(target))).toEqual(state);
+    for (const [tabId, controller] of [
+      ['tab-one', first],
+      ['tab-two', second],
+    ] as const) {
+      const migrated = await cache.read<{
+        operations: { input: { clientId?: string; state: LeafComposerState } }[];
+        revisionConflicts?: string[];
+      }>('A', `composer-v1:${tabId}`);
+      expect(migrated?.operations).toEqual([]);
+      expect(migrated?.revisionConflicts).toBeUndefined();
+      expect(controller.getConflicts()).toEqual([]);
+    }
   });
   test('a tab-scoped composer starts from the existing shared draft without reusing its revision', async () => {
     await login();

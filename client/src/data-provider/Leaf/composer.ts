@@ -457,10 +457,74 @@ export class LeafComposerController {
               if (!candidate) throw new Error('LEAF_COMPOSER_CANDIDATE_MISSING');
               this.records.set(composerTargetKey(target), candidate);
             }
+      const migratedOperationIds = new Set<string>();
+      if (context.composerTabId) {
+        // A legacy shared outbox is copied into every new tab. Isolate saves before replay so
+        // each tab writes the snapshot under its own revisioned target.
+        const pendingMoves = this.operations.filter(
+          (operation) =>
+            operation.kind === 'move' && !this.resolvedOperations.has(operation.input.operationId),
+        );
+        const movedTargets = new Set(pendingMoves.flatMap(operationTargets).map(composerTargetKey));
+        const legacySaves = new Map<string, { target: LeafComposerTarget; ids: string[] }>();
+        for (const operation of this.operations) {
+          if (
+            operation.kind !== 'save' ||
+            operation.input.clientId ||
+            this.resolvedOperations.has(operation.input.operationId) ||
+            movedTargets.has(composerTargetKey(operation.input))
+          )
+            continue;
+          const key = composerTargetKey(operation.input);
+          const entry = legacySaves.get(key) ?? { target: operation.input, ids: [] };
+          entry.ids.push(operation.input.operationId);
+          legacySaves.set(key, entry);
+        }
+        if (legacySaves.size) {
+          const replacements = new Map<string, Operation | null>();
+          for (const [key, { target, ids }] of legacySaves) {
+            const candidate = this.records.get(key);
+            if (!candidate) throw new Error('LEAF_COMPOSER_CANDIDATE_MISSING');
+            for (const id of ids) migratedOperationIds.add(id);
+            const scopedTarget = canonicalComposerTarget({
+              ...target,
+              clientId: context.composerTabId,
+            });
+            const scopedKey = composerTargetKey(scopedTarget);
+            const cloudRecord = this.cloudRecords.get(scopedKey);
+            if (
+              cloudRecord &&
+              JSON.stringify(cloudRecord.state) === JSON.stringify(candidate.state)
+            ) {
+              this.records.set(scopedKey, cloudRecord);
+              replacements.set(ids[0], null);
+              continue;
+            }
+            const input = composerMutationSchema.parse({
+              ...scopedTarget,
+              state: candidate.state,
+              expectedRevision: cloudRecord?.revision ?? 0,
+              operationId: crypto.randomUUID(),
+            });
+            const replacement: Operation = { kind: 'save', input };
+            this.apply(replacement);
+            replacements.set(ids[0], replacement);
+          }
+          this.operations = this.operations.flatMap((operation) => {
+            if (!migratedOperationIds.has(operation.input.operationId)) return [operation];
+            const replacement = replacements.get(operation.input.operationId);
+            if (replacement === undefined) return [];
+            return replacement ? [replacement] : [];
+          });
+        }
+      }
       if (unreadableName) this.cache.preserveUnreadable(context.accountId, unreadableName);
       for (const id of cached?.revisionConflicts ?? []) {
         const operation = this.operations.find((entry) => entry.input.operationId === id);
-        if (!operation) throw new Error('LEAF_COMPOSER_CONFLICT_INVALID');
+        if (!operation) {
+          if (migratedOperationIds.has(id)) continue;
+          throw new Error('LEAF_COMPOSER_CONFLICT_INVALID');
+        }
         if (!this.resolvedOperations.has(id))
           this.blockConflict(operation, new Error('LEAF_COMPOSER_REVISION_CONFLICT'));
       }
