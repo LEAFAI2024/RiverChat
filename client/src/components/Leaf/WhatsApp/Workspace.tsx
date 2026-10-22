@@ -306,9 +306,7 @@ function Inbox({
                   title={localize('com_ui_whatsapp_scan_qr')}
                 />
               </div>
-              <p className="text-text-secondary text-sm">
-                {localize('com_ui_whatsapp_scan_qr')}
-              </p>
+              <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_scan_qr')}</p>
             </section>
           )}
           {chat && connectionFailure}

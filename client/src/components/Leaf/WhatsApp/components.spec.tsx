@@ -294,7 +294,9 @@ test('multiple accounts require explicit selection and the compact header has no
   expect(selector).toHaveClass('min-w-0', 'h-8', 'w-44', 'sm:w-48');
   expect(selector.parentElement).toHaveClass('ml-auto', 'flex', 'min-w-0', 'items-center');
   expect(header).toHaveClass('md:col-start-2', 'py-1');
-  expect(screen.getByRole('main')).toHaveClass('grid', 'md:grid-cols-[18rem_minmax(0,1fr)]');
+  const main = screen.getByRole('main');
+  expect(main).toHaveClass('grid', 'md:grid-cols-[var(--whatsapp-list-width)_minmax(0,1fr)]');
+  expect(main.style.getPropertyValue('--whatsapp-list-width')).toBe('352px');
   expect(post).toHaveBeenCalledTimes(1);
   expect(post.mock.calls[0][0]).toBe('/api/auth/leaf/whatsapp/accounts/personal/sync');
   expect(sessionStorage.getItem('leaf-whatsapp-account:user-A')).toBe('personal');
@@ -597,62 +599,62 @@ test.each([
     phase: 'stopped' as const,
     lastConnectedAt: '2026-10-22T10:00:00.000Z',
   },
-])('opening an eligible WhatsApp account starts $scenario and displays its QR inline', async ({
-  phase,
-  lastConnectedAt,
-}) => {
-  const connectableAccounts: WhatsAppAccountsResponse = {
-    accounts: [account],
-    preferredAccountId: account.id,
-    capabilities: { ...capabilities, manualSend: true },
-  };
-  let connectionState: WhatsAppConnectionState = {
-    accountId: account.id,
-    phase,
-    desiredRunning: false,
-    verifiedConnected: false,
-    ...(lastConnectedAt ? { lastConnectedAt } : {}),
-  };
-  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };
-    if (url === '/api/auth/leaf/whatsapp/features')
-      return { data: { connections: true, dailySummary: false, manualSend: true } };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
-      return { data: { connection: connectionState } };
-    return workspaceResponse(url, connectableAccounts.accounts);
-  });
-  const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/sync') return { data: syncResult };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connect') {
-      expect(body).toBe(JSON.stringify({ consent: true }));
-      connectionState = {
-        accountId: account.id,
-        phase: 'pairing',
-        desiredRunning: true,
-        verifiedConnected: false,
-        qrCode: 'test-pairing-qr',
-        qrExpiresAt: '2099-01-01T00:00:00.000Z',
-      };
-      return { data: { connection: connectionState } };
-    }
-    throw new Error(`UNEXPECTED_AUTO_CONNECT_POST:${url}`);
-  });
+])(
+  'opening an eligible WhatsApp account starts $scenario and displays its QR inline',
+  async ({ phase, lastConnectedAt }) => {
+    const connectableAccounts: WhatsAppAccountsResponse = {
+      accounts: [account],
+      preferredAccountId: account.id,
+      capabilities: { ...capabilities, manualSend: true },
+    };
+    let connectionState: WhatsAppConnectionState = {
+      accountId: account.id,
+      phase,
+      desiredRunning: false,
+      verifiedConnected: false,
+      ...(lastConnectedAt ? { lastConnectedAt } : {}),
+    };
+    const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+      if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };
+      if (url === '/api/auth/leaf/whatsapp/features')
+        return { data: { connections: true, dailySummary: false, manualSend: true } };
+      if (url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
+        return { data: { connection: connectionState } };
+      return workspaceResponse(url, connectableAccounts.accounts);
+    });
+    const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (url === '/api/auth/leaf/whatsapp/accounts/personal/sync') return { data: syncResult };
+      if (url === '/api/auth/leaf/whatsapp/accounts/personal/connect') {
+        expect(body).toBe(JSON.stringify({ consent: true }));
+        connectionState = {
+          accountId: account.id,
+          phase: 'pairing',
+          desiredRunning: true,
+          verifiedConnected: false,
+          qrCode: 'test-pairing-qr',
+          qrExpiresAt: '2099-01-01T00:00:00.000Z',
+        };
+        return { data: { connection: connectionState } };
+      }
+      throw new Error(`UNEXPECTED_AUTO_CONNECT_POST:${url}`);
+    });
 
-  mount(<Workspace />);
+    mount(<Workspace />);
 
-  expect(await screen.findByTitle(translation.com_ui_whatsapp_scan_qr)).toBeInTheDocument();
-  await waitFor(() =>
-    expect(
-      post.mock.calls.filter(
-        ([url]) => url === '/api/auth/leaf/whatsapp/accounts/personal/connect',
-      ),
-    ).toHaveLength(1),
-  );
-  expect(get).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal/connection',
-    expect.anything(),
-  );
-});
+    expect(await screen.findByTitle(translation.com_ui_whatsapp_scan_qr)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        post.mock.calls.filter(
+          ([url]) => url === '/api/auth/leaf/whatsapp/accounts/personal/connect',
+        ),
+      ).toHaveLength(1),
+    );
+    expect(get).toHaveBeenCalledWith(
+      '/api/auth/leaf/whatsapp/accounts/personal/connection',
+      expect.anything(),
+    );
+  },
+);
 
 test.each(['foreign-account', ''])(
   'an unowned remembered ID %s cannot select or sync when multiple accounts require a choice',
@@ -1004,7 +1006,7 @@ test.each([
       expect(screen.getByRole('alert')).toHaveTextContent(
         translation.com_ui_whatsapp_media_unavailable,
       );
-      expect(screen.getByText('OWNED_MEDIA_SOURCE_FAILED')).toBeInTheDocument();
+      expect(screen.queryByText('OWNED_MEDIA_SOURCE_FAILED')).not.toBeInTheDocument();
       expect(get).toHaveBeenCalledTimes(1);
       expect(get).toHaveBeenCalledWith(
         '/api/auth/leaf/whatsapp/accounts/personal/chats/room/messages/m1/media',
