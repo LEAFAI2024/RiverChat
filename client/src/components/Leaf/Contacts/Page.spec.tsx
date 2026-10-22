@@ -37,12 +37,15 @@ jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
   default: () => ({ setSidebarOpen: jest.fn() }),
 }));
-function groupContext(groups: LeafGroup[]): Omit<LeafContext, 'cacheKey'> {
+function groupContext(
+  groups: LeafGroup[],
+  room: LeafContext['room'] = null,
+): Omit<LeafContext, 'cacheKey'> {
   const now = Date.now();
   return {
     accountId: 'user-A',
     groups,
-    room: null,
+    room,
     cacheMaxAgeMs: 72 * 60 * 60 * 1000,
     sessionExpiresAt: new Date(now + 60 * 60 * 1000).toISOString(),
     servedAt: new Date(now).toISOString(),
@@ -462,9 +465,14 @@ test('confirmed empty results are explicit and never display other-source contac
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
-test('Community tab selects an existing Group and reads a local snapshot without syncing PMS', async () => {
-  const user = userEvent.setup();
+test('Community uses the active Group and reads its local snapshot without syncing PMS', async () => {
   const get = serve();
+  mockCommunityContext.data = groupContext([group('764', 'FRESH')], {
+    type: 'single',
+    groupIds: ['764'],
+    state: 'READY',
+    updatedAt: new Date().toISOString(),
+  });
   get.mockImplementation(async (url) => {
     if (url === '/api/auth/leaf/whatsapp/accounts') return { data: accounts };
     if (url === '/api/auth/leaf/contacts/groups/764')
@@ -491,11 +499,10 @@ test('Community tab selects an existing Group and reads a local snapshot without
   });
   const post = jest.spyOn(axios, 'post');
   mount();
+  const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: 'Community' }));
-  expect(screen.getByRole('button', { name: 'Open navigation' })).toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'Open navigation' }));
-  await user.click(screen.getByRole('combobox', { name: 'Group' }));
-  await user.click(await screen.findByRole('option', { name: 'Hillcrest' }));
+  expect(screen.getByText('Hillcrest')).toBeInTheDocument();
+  expect(screen.queryByRole('combobox', { name: 'Group' })).not.toBeInTheDocument();
   expect(
     await screen.findByRole('button', { name: 'Synthetic community person' }),
   ).toBeInTheDocument();
@@ -504,26 +511,70 @@ test('Community tab selects an existing Group and reads a local snapshot without
   expect(screen.queryByText('Synthetic community person')).not.toBeInTheDocument();
 });
 
-test('Community Group picker excludes unverified, expired and revoked Groups', async () => {
+test('Community uses only the active single Group and does not offer a separate Group picker', async () => {
   const user = userEvent.setup();
   serve();
-  mockCommunityContext.data = groupContext([
-    group('764', 'FRESH'),
-    group('765', 'CACHED', new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()),
-    group('766', 'STALE', new Date(Date.now() - 73 * 60 * 60 * 1000).toISOString()),
-    group('767', 'REVOKED'),
-    group('768', 'SYNC_REQUIRED'),
-  ]);
+  mockCommunityContext.data = groupContext(
+    [
+      group('764', 'FRESH'),
+      group('765', 'CACHED', new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString()),
+      group('766', 'STALE', new Date(Date.now() - 73 * 60 * 60 * 1000).toISOString()),
+      group('767', 'REVOKED'),
+      group('768', 'SYNC_REQUIRED'),
+    ],
+    {
+      type: 'single',
+      groupIds: ['764'],
+      state: 'READY',
+      updatedAt: new Date().toISOString(),
+    },
+  );
   mount();
   await user.click(screen.getByRole('button', { name: 'Community' }));
-  await user.click(screen.getByRole('button', { name: 'Open navigation' }));
-  await user.click(screen.getByRole('combobox', { name: 'Group' }));
+  expect(screen.getByText('Hillcrest')).toBeInTheDocument();
+  expect(screen.queryByText('Group 765')).not.toBeInTheDocument();
+  expect(screen.queryByRole('combobox', { name: 'Group' })).not.toBeInTheDocument();
+});
 
-  expect(await screen.findByRole('option', { name: 'Hillcrest' })).toBeInTheDocument();
-  expect(screen.getByRole('option', { name: 'Group 765' })).toBeInTheDocument();
-  expect(screen.queryByRole('option', { name: 'Group 766' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('option', { name: 'Group 767' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('option', { name: 'Group 768' })).not.toBeInTheDocument();
+test.each([
+  ['no selected Group', null],
+  [
+    'all-Group room',
+    {
+      type: 'all-group' as const,
+      groupIds: ['764', '765'],
+      state: 'READY' as const,
+      updatedAt: new Date().toISOString(),
+    },
+  ],
+])('Community asks for a single active Group when the room is %s', async (_name, room) => {
+  const user = userEvent.setup();
+  const get = serve();
+  mockCommunityContext.data = groupContext([group('764', 'FRESH'), group('765', 'FRESH')], room);
+  mount();
+  await user.click(screen.getByRole('button', { name: 'Community' }));
+  expect(
+    await screen.findByText(translation.com_ui_contacts_active_group_required),
+  ).toHaveAttribute('role', 'status');
+  expect(screen.queryByRole('combobox', { name: 'Group' })).not.toBeInTheDocument();
+  expect(get.mock.calls.some(([url]) => String(url).includes('/contacts/groups/'))).toBe(false);
+});
+
+test('Community does not fetch when the active Group snapshot is unavailable', async () => {
+  const user = userEvent.setup();
+  const get = serve();
+  mockCommunityContext.data = groupContext([group('764', 'STALE')], {
+    type: 'single',
+    groupIds: ['764'],
+    state: 'STALE',
+    updatedAt: new Date().toISOString(),
+  });
+  mount();
+  await user.click(screen.getByRole('button', { name: 'Community' }));
+  expect(
+    await screen.findByText(translation.com_ui_contacts_active_group_unavailable),
+  ).toHaveAttribute('role', 'status');
+  expect(get.mock.calls.some(([url]) => String(url).includes('/contacts/groups/'))).toBe(false);
 });
 
 test.each(['none', 'choose', 'accounts-error', 'locked'])(

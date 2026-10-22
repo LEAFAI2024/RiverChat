@@ -25,8 +25,8 @@ import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { useLeafContext } from '~/data-provider/Leaf/hooks';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { formatDisplayDateTime } from '~/utils/date';
-import useLocalize from '~/hooks/useLocalize';
 import CompanyContacts from './CompanyContacts';
+import useLocalize from '~/hooks/useLocalize';
 import Community from './Community';
 import Detail from './Detail';
 
@@ -144,7 +144,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
                   size="row"
                   aria-pressed={selected?.id === contact.id}
                   aria-controls="contacts-detail"
-                  className="w-full justify-start whitespace-normal text-left"
+                  className="w-full justify-start text-left whitespace-normal"
                   onClick={() => {
                     contacts.assertCurrent();
                     setView({ ...view, selectedId: contact.id });
@@ -154,7 +154,7 @@ function ContactList({ userId, accountId }: { userId: string; accountId: string 
                   <span className="min-w-0 flex-1">
                     <span className="block break-words">{title(contact)}</span>
                     {contact.displayName && contact.phone && (
-                      <span className="text-text-secondary block break-words text-xs font-normal">
+                      <span className="text-text-secondary block text-xs font-normal break-words">
                         {contact.phone}
                       </span>
                     )}
@@ -293,7 +293,6 @@ function AccountContacts({ userId }: { userId: string }) {
 function CommunityGroups({ userId }: { userId: string }) {
   const localize = useLocalize();
   const context = useLeafContext(userId);
-  const [chosen, setChosen] = useState('');
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -307,23 +306,19 @@ function CommunityGroups({ userId }: { userId: string }) {
           (group: LeafGroup) =>
             !!group.snapshot && (group.state === 'FRESH' || group.state === 'CACHED'),
         ) ?? []);
-  const selected = groups.find((item) => item.groupId === chosen);
+  const activeGroupId = view?.room?.type === 'single' ? view.room.groupIds[0] : undefined;
+  const selected = groups.find((item) => item.groupId === activeGroupId);
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="border-border-light flex flex-wrap items-center gap-2 border-b p-3">
-        <Label htmlFor="contacts-group">{localize('com_ui_leaf_group')}</Label>
-        <Select value={selected?.groupId ?? ''} onValueChange={setChosen}>
-          <SelectTrigger id="contacts-group" className="w-64">
-            <SelectValue placeholder={localize('com_ui_contacts_choose_group')} />
-          </SelectTrigger>
-          <SelectContent>
-            {groups.map((item) => (
-              <SelectItem key={item.groupId} value={item.groupId}>
-                {item.name || localize('com_ui_leaf_group_id', { id: item.groupId })}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {selected && (
+          <>
+            <span className="text-text-secondary">{localize('com_ui_leaf_group')}</span>
+            <span className="text-text-primary">
+              {selected.name || localize('com_ui_leaf_group_id', { id: selected.groupId })}
+            </span>
+          </>
+        )}
       </div>
       <ReadStatus
         loading={context.isLoading}
@@ -333,6 +328,13 @@ function CommunityGroups({ userId }: { userId: string }) {
       {context.locked && (
         <p role="alert" className="p-4">
           {localize('com_ui_contacts_session_locked')}
+        </p>
+      )}
+      {!context.isLoading && !context.isError && !context.locked && context.data && !selected && (
+        <p role="status" className="text-text-secondary p-4">
+          {view?.room?.type === 'single'
+            ? localize('com_ui_contacts_active_group_unavailable')
+            : localize('com_ui_contacts_active_group_required')}
         </p>
       )}
       {selected && !context.locked && (
