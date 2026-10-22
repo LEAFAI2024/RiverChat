@@ -68,6 +68,73 @@ test('creates, polls, and returns the source Markdown plus signed PDF and Markdo
   });
 });
 
+test('reads Markdown artifacts split across response chunks', async () => {
+  const authorize = jest.fn(async () => {});
+  const chunks = ['# Dai', 'ly report'].map((value) => new TextEncoder().encode(value));
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        job_id: jobId,
+        status: 'succeeded',
+        artifact_urls: { markdown: markdownPath, pdf: pdfPath },
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            chunks.forEach((chunk) => controller.enqueue(chunk));
+            controller.close();
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, authorize, fetchMock);
+
+  const result = JSON.parse(await tool.invoke(input));
+  expect(result.success).toBe(true);
+  expect(result.markdown).toBe('# Daily report');
+});
+
+test('cancels an oversized chunked Markdown artifact and reports failure', async () => {
+  let cancelled = false;
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        job_id: jobId,
+        status: 'succeeded',
+        artifact_urls: { markdown: markdownPath, pdf: pdfPath },
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array(1024 * 1024));
+            controller.enqueue(new Uint8Array(1024 * 1024 + 1));
+            controller.enqueue(new TextEncoder().encode('unread remainder'));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  const result = JSON.parse(await tool.invoke(input));
+  expect(result).toEqual({
+    success: false,
+    jobId,
+    code: 'REPORT_MARKDOWN_TOO_LARGE',
+  });
+  expect(cancelled).toBe(true);
+});
+
 test('does not call the report service when Group authorization fails', async () => {
   const fetchMock = mockFetch();
   const tool = createLeafReportGenerationTool(

@@ -98,6 +98,35 @@ function artifactUrl(origin: URL, path: string, jobId: string): string {
   return resolved.toString();
 }
 
+async function readMarkdown(response: Response): Promise<string> {
+  if (!response.body) throw new ReportGenerationError('REPORT_MARKDOWN_FETCH_FAILED');
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      totalBytes += part.value.byteLength;
+      if (totalBytes > maxMarkdownBytes) {
+        try {
+          await reader.cancel();
+        } catch {
+          throw new ReportGenerationError('REPORT_MARKDOWN_FETCH_FAILED');
+        }
+        throw new ReportGenerationError('REPORT_MARKDOWN_TOO_LARGE');
+      }
+      chunks.push(part.value);
+    }
+  } catch (error) {
+    if (error instanceof ReportGenerationError) throw error;
+    throw new ReportGenerationError('REPORT_MARKDOWN_FETCH_FAILED');
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 export function createLeafReportGenerationTool(
   serviceUrl: string,
   serviceToken: string,
@@ -229,9 +258,7 @@ export function createLeafReportGenerationTool(
           }
           throw new ReportGenerationError('REPORT_MARKDOWN_FETCH_FAILED');
         }
-        const markdown = await response.text();
-        if (Buffer.byteLength(markdown, 'utf8') > maxMarkdownBytes)
-          throw new ReportGenerationError('REPORT_MARKDOWN_TOO_LARGE');
+        const markdown = await readMarkdown(response);
         return JSON.stringify({
           success: true,
           jobId: created.job_id,

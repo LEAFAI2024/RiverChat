@@ -371,7 +371,7 @@ describe('Wiki missing credential guards', () => {
   });
 
   test('lists current-Group library forms and returns only safe metadata', async () => {
-    const fetchMock = jest.fn<typeof fetch>(async (url, init) => {
+    const fetchMock = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       const parsed = new URL(String(url));
       expect(parsed.pathname).toBe('/api/ai/sop/smart-io/artifacts');
       expect(parsed.searchParams.get('group_id')).toBe('764');
@@ -411,7 +411,7 @@ describe('Wiki missing credential guards', () => {
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
-    });
+    }) as unknown as jest.MockedFunction<typeof fetch>;
     const remoteClient = new LeafRemoteClient(
       pmsEndpoint,
       wikiEndpoint,
@@ -452,7 +452,7 @@ describe('Wiki missing credential guards', () => {
   });
 
   test('fails closed without the Wiki REST token and on an out-of-scope artifact', async () => {
-    const unusedFetch = jest.fn<typeof fetch>();
+    const unusedFetch = jest.fn() as unknown as jest.MockedFunction<typeof fetch>;
     const noToken = new LeafRemoteClient(pmsEndpoint, wikiEndpoint, () => undefined, unusedFetch);
     await expect(
       noToken.call(
@@ -467,11 +467,11 @@ describe('Wiki missing credential guards', () => {
       pmsEndpoint,
       wikiEndpoint,
       () => undefined,
-      jest.fn<typeof fetch>(async () =>
+      (jest.fn(async () =>
         new Response(
           JSON.stringify({ ok: true, artifacts: [{ id: 1, name: 'Other group form', group_id: 765 }] }),
           { status: 200 },
-        )),
+        )) as unknown as jest.MockedFunction<typeof fetch>),
       () => 'wiki-api-token',
     );
     await expect(
