@@ -65,6 +65,8 @@ export interface AppConfig {
   };
   /** Memory configuration */
   memory?: TMemoryConfig;
+  /** Notebook and Daily Log configuration */
+  notebook?: TCustomConfig['notebook'];
   /** Summarization configuration */
   summarization?: SummarizationConfig;
   /** Web search configuration */

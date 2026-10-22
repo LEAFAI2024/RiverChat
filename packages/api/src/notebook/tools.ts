@@ -156,7 +156,7 @@ export function createNotebookTools(
             const selected = matched.slice(0, 10);
             await verifyDailyLogSources(selected, dailyModels, authenticatedUser, currentTenantId);
             const hasMore = rows.length > dailyLogSearchCandidates || matched.length > 10;
-            const continuation = matched.length > 10 ? selected[9] : scanned.at(-1);
+            const continuation = matched.length > 10 ? selected[9] : scanned[scanned.length - 1];
             return JSON.stringify({
               success: true,
               items: selected.map((row) => {

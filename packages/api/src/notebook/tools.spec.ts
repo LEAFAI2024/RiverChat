@@ -241,7 +241,7 @@ it('searches only verified owned Daily Logs and stops using a revoked source', a
     ),
   );
   expect(generated.status).toBe('created');
-  await models.Notebook.collection.updateOne(
+  await models.Notebook.updateOne(
     { id: generated.status === 'created' ? generated.item.id : '' },
     {
       $push: {
