@@ -2,6 +2,78 @@ import { workOrderReadPermission } from '../workorders/permissions';
 import { createWorkHandoffRuntimeService } from './runtime';
 
 describe('runtime handoff authorization', () => {
+  it('reads an authorized Work Order and saves the handoff after the recipient Group check', async () => {
+    const sender = {
+      tenantId: 'tenant-1',
+      riverUserId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
+      leafUserId: '61',
+      sessionId: 'a'.repeat(64),
+    };
+    const input = {
+      id: '00000000-0000-4000-8000-000000000001',
+      recipientUserId: 'bbbbbbbbbbbbbbbbbbbbbbbb',
+      senderAgentId: 'sender-agent',
+      recipientAgentId: 'recipient-agent',
+      groupId: '772',
+      workOrderId: '1164',
+      instruction: 'Prepare a draft only.',
+    };
+    const saved = { id: input.id, status: 'pending' };
+    const store = {
+      createWorkHandoff: jest.fn().mockResolvedValue(saved),
+      getReceivedWorkHandoff: jest.fn(),
+      getSentWorkHandoff: jest.fn(),
+      claimWorkHandoff: jest.fn(),
+      cancelWorkHandoff: jest.fn(),
+      updateWorkHandoff: jest.fn(),
+    };
+    const workOrders = {
+      get: jest.fn(async () => ({
+        groupId: '772',
+        sourceReadAt: '2026-10-22T00:00:00.000Z',
+        completeness: 'full' as const,
+        order: {
+          id: 1164,
+          groupId: '772',
+          title: 'Inspection',
+          status: 'pending',
+          priority: 'medium',
+          createdBy: 'system',
+        },
+      })),
+    };
+    const foundation = { verifyUserGroupRead: jest.fn(async () => true) };
+    const service = createWorkHandoffRuntimeService(
+      {
+        store,
+        drafts: { saveWorkHandoffDraft: jest.fn(), verifyWorkHandoffDraft: jest.fn() },
+        findRecipient: async () => ({ tenantId: 'tenant-1', provider: 'leaf' }),
+        canUseAgent: async () => true,
+        leaseMs: 60_000,
+      },
+      workOrders,
+      foundation,
+    );
+
+    await expect(service.create(sender, input)).resolves.toBe(saved);
+    expect(foundation.verifyUserGroupRead).toHaveBeenCalledWith(
+      { tenantId: 'tenant-1', userId: input.recipientUserId },
+      input.groupId,
+      workOrderReadPermission,
+    );
+    expect(workOrders.get).toHaveBeenCalledWith(sender, input.groupId, input.workOrderId);
+    expect(store.createWorkHandoff).toHaveBeenCalledWith({
+      sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+      input: expect.objectContaining({
+        ...input,
+        sourceVersion: expect.stringMatching(/^[a-f\d]{64}$/),
+      }),
+    });
+    expect(foundation.verifyUserGroupRead.mock.invocationCallOrder[0]).toBeLessThan(
+      workOrders.get.mock.invocationCallOrder[0],
+    );
+  });
+
   it.each([
     ['denied', false],
     ['unavailable', new Error('synthetic foundation outage')],
