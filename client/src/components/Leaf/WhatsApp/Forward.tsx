@@ -241,12 +241,6 @@ function ScopedForward({ userId, accountId, source, close }: ForwardProps) {
               {send.error && !send.unresolved && (
                 <p role="alert">{localize('com_ui_whatsapp_send_error')}</p>
               )}
-              {send.errorCode && (
-                <details className="text-xs">
-                  <summary>{localize('com_ui_whatsapp_error_details')}</summary>
-                  <p className="break-all">{send.errorCode}</p>
-                </details>
-              )}
             </>
           )}
         </div>

@@ -495,18 +495,19 @@ test.each([
     const { container } = mount();
     await screen.findByRole('button', { name: 'Retry' });
     expect(screen.getByRole('alert')).toBeInTheDocument();
-    expect(screen.getByText('WHATSAPP_MEDIA_RESPONSE_INVALID')).toBeInTheDocument();
+    expect(screen.queryByText('WHATSAPP_MEDIA_RESPONSE_INVALID')).not.toBeInTheDocument();
     expectNoViewer(container);
     expect(URL.createObjectURL).not.toHaveBeenCalled();
     expect(axios.post).not.toHaveBeenCalled();
   },
 );
 
-test('network failure exposes its source error and never claims the cache is missing', async () => {
+test('network failure shows safe feedback and never claims the cache is missing', async () => {
   jest.spyOn(axios, 'get').mockRejectedValue(new Error('MEDIA_NETWORK_FAILED'));
   const { container } = mount();
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled();
-  expect(screen.getByText('MEDIA_NETWORK_FAILED')).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_media_unavailable);
+  expect(screen.queryByText('MEDIA_NETWORK_FAILED')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Download attachment' })).not.toBeInTheDocument();
   expectNoViewer(container);
   expect(axios.post).not.toHaveBeenCalled();
@@ -523,11 +524,12 @@ test.each([
   jest.spyOn(axios, 'post').mockResolvedValue({ data });
   const { container } = mount();
   await userEvent.click(await screen.findByRole('button', { name: 'Download attachment' }));
-  await waitFor(() =>
-    expect(
-      screen.getByText(translation.com_ui_whatsapp_error_details).closest('details'),
-    ).toHaveTextContent(/invalid_literal|unrecognized_keys|invalid_type/),
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_media_unavailable,
   );
+  expect(
+    screen.queryByText(/invalid_literal|unrecognized_keys|invalid_type/),
+  ).not.toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('Attachment is unavailable.');
   expectNoViewer(container);
   expect(URL.createObjectURL).not.toHaveBeenCalled();
@@ -535,18 +537,15 @@ test.each([
   expect(axios.post).toHaveBeenCalledTimes(1);
 });
 
-test('POST failure remains visible and retrying download requires another deliberate click', async () => {
+test('POST failure shows safe feedback and retrying download requires another deliberate click', async () => {
   const get = jest.spyOn(axios, 'get').mockRejectedValue(failure());
   const post = jest.spyOn(axios, 'post').mockRejectedValue(new Error('DOWNLOAD_SOURCE_FAILED'));
   const { container } = mount();
   await userEvent.click(await screen.findByRole('button', { name: 'Download attachment' }));
-  await screen.findByText('DOWNLOAD_SOURCE_FAILED');
-  expect(screen.getByRole('alert')).toHaveTextContent(
+  expect(await screen.findByRole('alert')).toHaveTextContent(
     translation.com_ui_whatsapp_media_unavailable,
   );
-  expect(
-    screen.getByText(translation.com_ui_whatsapp_error_details).closest('details'),
-  ).toHaveTextContent('DOWNLOAD_SOURCE_FAILED');
+  expect(screen.queryByText('DOWNLOAD_SOURCE_FAILED')).not.toBeInTheDocument();
   expect(screen.queryByText(missing.error_code)).not.toBeInTheDocument();
   expectNoViewer(container);
   expect(get).toHaveBeenCalledTimes(1);

@@ -215,10 +215,6 @@ function Recorder({ ownerKey, disabled = false, onConfirm }: RecordProps) {
       {error && (
         <Alert variant="error" className="w-full">
           {localize('com_ui_leaf_operation_failed', { context: 'whatsapp_record' })}
-          <details>
-            <summary>{localize('com_ui_error_details')}</summary>
-            <p className="break-words">{error}</p>
-          </details>
         </Alert>
       )}
       {phase === 'idle' && (

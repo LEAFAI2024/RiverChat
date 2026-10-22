@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
-import { isAxiosError } from 'axios';
 import { Button } from '@librechat/client';
 import { useMutation } from '@tanstack/react-query';
 import { request, apiBaseUrl } from 'librechat-data-provider';
@@ -8,7 +7,6 @@ import type { useWhatsAppMedia } from '~/data-provider/Leaf/whatsappMedia';
 import useLocalize from '~/hooks/useLocalize';
 
 const response = z.object({ text: z.string().min(1) }).strict();
-const safeTranscriptionErrorCodes = new Set(['WHATSAPP_SOURCE_UNAVAILABLE']);
 const extensions: Record<string, string> = {
   'audio/ogg': 'ogg',
   'audio/webm': 'webm',
@@ -94,17 +92,6 @@ export default function Transcribe({
   if (!media.active) return null;
   const pending = requested || mutation.isLoading;
   const error = mutation.error ?? retrievalError;
-  const responseErrorCode =
-    isAxiosError<{ error_code?: string }>(error) &&
-    typeof error.response?.data?.error_code === 'string'
-      ? error.response.data.error_code
-      : undefined;
-  const safeErrorCode =
-    responseErrorCode && safeTranscriptionErrorCodes.has(responseErrorCode)
-      ? responseErrorCode
-      : error && safeTranscriptionErrorCodes.has(error.message)
-        ? error.message
-        : null;
   return (
     <div className="text-text-secondary min-w-0 space-y-1 text-xs">
       <Button
@@ -119,12 +106,6 @@ export default function Transcribe({
       {error && (
         <div role="alert">
           <p>{localize('com_ui_whatsapp_transcribe_failed')}</p>
-          {safeErrorCode && (
-            <details>
-              <summary>{localize('com_ui_whatsapp_error_details')}</summary>
-              <p>{safeErrorCode}</p>
-            </details>
-          )}
         </div>
       )}
       {mutation.data && (

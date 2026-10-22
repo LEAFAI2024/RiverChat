@@ -191,12 +191,6 @@ function Audio({ userId, accountId, chatId, messageId, transcriptionEnabled = fa
           </div>
         )}
       </div>
-      {error && (
-        <details>
-          <summary className="cursor-pointer">{localize('com_ui_whatsapp_error_details')}</summary>
-          <p className="break-words">{error.message}</p>
-        </details>
-      )}
     </div>
   );
 }
@@ -296,14 +290,6 @@ function Attachment({
           >
             {localize(missing ? 'com_ui_whatsapp_media_download' : 'com_ui_whatsapp_retry')}
           </Button>
-        )}
-        {error && (!missing || media.download.error) && (
-          <details>
-            <summary className="cursor-pointer">
-              {localize('com_ui_whatsapp_error_details')}
-            </summary>
-            <p className="break-words">{error.message}</p>
-          </details>
         )}
       </div>
     );
