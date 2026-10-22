@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   useReviseSentHandoff,
   useSentHandoffDetail,
@@ -65,6 +65,7 @@ beforeEach(() => {
     isLoading: false,
     isError: false,
     isSuccess: false,
+    reset: jest.fn(),
     mutate: jest.fn(),
   } as unknown as ReturnType<typeof useReassignSentHandoff>);
 });
@@ -137,4 +138,37 @@ it('requires a server-verified choice before reassigning the pending record', ()
     workOrderId: '1164',
     recipientUserId: '507f191e810c19729de860ea',
   });
+});
+
+it('locks an unconfirmed reassignment until a successful fresh detail read', async () => {
+  const latest = jest
+    .fn()
+    .mockResolvedValueOnce({ isSuccess: false })
+    .mockResolvedValueOnce({
+      isSuccess: true,
+      data: { ...record, revision: 1 },
+    });
+  detail.mockReturnValue({
+    data: record,
+    isFetching: false,
+    isError: false,
+    refetch: latest,
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  const reset = jest.fn();
+  reassign.mockReturnValue({
+    isLoading: false,
+    isError: true,
+    isSuccess: false,
+    reset,
+    mutate: jest.fn(),
+  } as unknown as ReturnType<typeof useReassignSentHandoff>);
+  show();
+  const choice = screen.getByLabelText('com_ui_wo_handoff_choose_recipient');
+  expect(choice).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'com_ui_wo_handoff_reassign' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
+  await waitFor(() => expect(latest).toHaveBeenCalledTimes(1));
+  expect(reset).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
+  await waitFor(() => expect(reset).toHaveBeenCalledTimes(1));
 });

@@ -1073,6 +1073,7 @@ it('does not expose administrative content when the current Work Order read fail
 it('rechecks both users and the exact Work Order before reassigning a pending handoff', async () => {
   const f = fixture();
   const nextRecipient = '507f1f77bcf86cd799439088';
+  f.recipientBindings.mockResolvedValue([{ leafUserId: '22', riverUserId: nextRecipient }]);
   const record = {
     ...input,
     senderUserId: sender.riverUserId,
@@ -1118,6 +1119,7 @@ it('rechecks both users and the exact Work Order before reassigning a pending ha
 it('fails closed on revoked authority, invalid target, stale revision, and unknown write outcome', async () => {
   const f = fixture();
   const nextRecipient = '507f1f77bcf86cd799439088';
+  f.recipientBindings.mockResolvedValue([{ leafUserId: '22', riverUserId: nextRecipient }]);
   const record = {
     ...input,
     senderUserId: sender.riverUserId,
@@ -1152,6 +1154,26 @@ it('fails closed on revoked authority, invalid target, stale revision, and unkno
     'write outcome unknown',
   );
   expect(f.reassignPendingWorkHandoff).toHaveBeenCalledTimes(2);
+});
+
+it('does not reassign a recipient removed from the current LEAF source list', async () => {
+  const f = fixture();
+  const nextRecipient = '507f1f77bcf86cd799439088';
+  f.getSentWorkHandoff.mockResolvedValue({
+    ...input,
+    senderUserId: sender.riverUserId,
+    revision: 0,
+    status: 'pending',
+    sourceVersion: createHash('sha256').update(JSON.stringify(detail.order)).digest('hex'),
+  });
+  await expect(
+    f.service.reassignPending(sender, input.id, {
+      revision: 0,
+      recipientUserId: nextRecipient,
+    }),
+  ).rejects.toThrow('WORK_HANDOFF_RECIPIENT_NOT_AVAILABLE');
+  expect(f.users).toHaveBeenCalledWith(sender, input.groupId);
+  expect(f.reassignPendingWorkHandoff).not.toHaveBeenCalled();
 });
 
 it('rejects an admin source response for the wrong Group or Work Order before reading handoff content', async () => {

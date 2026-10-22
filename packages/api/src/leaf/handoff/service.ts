@@ -792,6 +792,14 @@ export class WorkHandoffService {
       throw new FoundationError('WORK_HANDOFF_AGENT_NOT_AUTHORIZED');
     if (!(await this.deps.canReceiveWork(actor, record.groupId, record.workOrderId)))
       throw new FoundationError('WORK_HANDOFF_RECIPIENT_NOT_AUTHORIZED');
+    const eligible = await this.eligibleRecipients(
+      sender,
+      record.groupId,
+      record.workOrderId,
+      record.recipientAgentId,
+    );
+    if (!eligible.recipients.some((candidate) => candidate.userId === parsed.data.recipientUserId))
+      throw new FoundationError('WORK_HANDOFF_RECIPIENT_NOT_AVAILABLE');
     const result = await this.deps.store.reassignPendingWorkHandoff({
       sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
       id,

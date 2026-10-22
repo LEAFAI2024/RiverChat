@@ -104,7 +104,7 @@ export default function SentInstruction({
                           id={`handoff-recipient-${handoffId}`}
                           className="border-border-medium bg-surface-primary text-text-primary rounded-md border p-2"
                           value={recipientUserId}
-                          disabled={reassign.isLoading || reassign.isSuccess}
+                          disabled={reassign.isLoading || reassign.isSuccess || reassign.isError}
                           onChange={(event) => setRecipientUserId(event.target.value)}
                         >
                           <option value="">{localize('com_ui_wo_handoff_select_recipient')}</option>
@@ -124,6 +124,7 @@ export default function SentInstruction({
                             !recipientUserId ||
                             reassign.isLoading ||
                             reassign.isSuccess ||
+                            reassign.isError ||
                             !recipients.data.recipients.some(
                               (candidate) => candidate.userId === recipientUserId,
                             )
@@ -203,10 +204,14 @@ export default function SentInstruction({
         <Button
           type="button"
           variant="outline"
-          disabled={revise.isLoading}
-          onClick={() => {
+          disabled={revise.isLoading || reassign.isLoading || detail.isFetching}
+          onClick={async () => {
             revise.reset();
-            void detail.refetch();
+            const latest = await detail.refetch();
+            if (latest.isSuccess && latest.data) {
+              reassign.reset();
+              setRecipientUserId('');
+            }
           }}
         >
           {localize('com_ui_wo_handoffs_refresh')}
