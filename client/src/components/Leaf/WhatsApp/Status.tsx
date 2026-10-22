@@ -15,10 +15,12 @@ export default function Status({
   loading,
   error,
   retry,
+  purpose = 'request',
 }: {
   loading?: boolean;
   error?: Error | null;
   retry?: () => void;
+  purpose?: 'request' | 'sync';
 }) {
   const localize = useLocalize();
   if (error) {
@@ -31,12 +33,16 @@ export default function Status({
       errorCode === 'WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY' ||
       errorCode === 'WHATSAPP_ACCOUNT_QUARANTINED';
     const canRetry = retry && !nonRetryableErrorCodes.has(errorCode ?? '');
+    const syncStatus = purpose === 'sync';
     return (
-      <div role="alert" className="space-y-2 p-4">
+      <div
+        role={syncStatus ? 'status' : 'alert'}
+        className={syncStatus ? 'space-y-1' : 'space-y-2 p-4'}
+      >
         <p>
           {migrationReadOnly
             ? localize('com_ui_whatsapp_migration_read_only')
-            : localize('com_ui_whatsapp_error')}
+            : localize(syncStatus ? 'com_ui_whatsapp_sync_error' : 'com_ui_whatsapp_error')}
         </p>
         {errorCode === 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED' && (
           <p>{localize('com_ui_whatsapp_schema_error')}</p>
@@ -46,7 +52,7 @@ export default function Status({
         )}
         {canRetry && (
           <Button variant="outline" size="sm" onClick={retry} disabled={loading}>
-            {localize('com_ui_whatsapp_retry')}
+            {localize(syncStatus ? 'com_ui_whatsapp_sync_retry' : 'com_ui_whatsapp_retry')}
           </Button>
         )}
       </div>

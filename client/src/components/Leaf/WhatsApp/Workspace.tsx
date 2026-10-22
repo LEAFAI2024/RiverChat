@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
 import { isAxiosError } from 'axios';
 import { Menu, RefreshCw, Settings2, X } from 'lucide-react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
@@ -15,6 +14,7 @@ import {
   TooltipAnchor,
 } from '@librechat/client';
 import type { WhatsAppAccount, WhatsAppChat } from 'librechat-data-provider';
+import type { CSSProperties } from 'react';
 import {
   useWhatsAppAccounts,
   useWhatsAppSession,
@@ -99,14 +99,14 @@ function AccountActions({
         // Feedback floats below the toolbar; it never consumes inbox or composer height.
         <div className="absolute inset-x-4 top-full z-20 mt-2 sm:left-auto sm:w-80">
           <Alert
-            variant={sync.error ? 'error' : 'success'}
+            variant={sync.error ? 'neutral' : 'success'}
             role={sync.error ? 'presentation' : 'status'}
             elevation="raised"
           >
             <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
                 {sync.error ? (
-                  <Status error={sync.error} retry={startSync} />
+                  <Status error={sync.error} retry={startSync} purpose="sync" />
                 ) : (
                   sync.data &&
                   localize('com_ui_whatsapp_sync_result', {

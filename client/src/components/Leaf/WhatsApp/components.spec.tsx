@@ -26,7 +26,10 @@ import Settings from './Settings';
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 const mockAuth = { isAuthenticated: true, user: { id: 'user-A', provider: 'leaf' } };
 const mockSetSidebarOpen = jest.fn();
-jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => mockAuth }));
+jest.mock('~/hooks/AuthContext', () => ({
+  ...jest.requireActual('~/hooks/AuthContext'),
+  useAuthContext: () => mockAuth,
+}));
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
   default: () => ({ setSidebarOpen: mockSetSidebarOpen }),
@@ -249,13 +252,13 @@ function preferredChat(chat: WhatsAppChat, unreadCount: number): WhatsAppPreferr
   };
 }
 
-function expectSyncOverlay(feedback: HTMLElement, variant: 'success' | 'error') {
+function expectSyncOverlay(feedback: HTMLElement, variant: 'success' | 'neutral') {
   const header = screen.getByRole('banner');
   const overlay = feedback.closest('.absolute');
   const variantClasses =
     variant === 'success'
       ? ['border-status-success-border', 'bg-status-success-subtle', 'text-status-success']
-      : ['border-alert-error-border', 'bg-alert-error-fill', 'text-status-error'];
+      : ['border-status-neutral-border', 'bg-status-neutral-subtle', 'text-status-neutral'];
   expect(header).toHaveClass('relative');
   expect(overlay).toHaveClass('absolute', 'top-full', 'z-20');
   expect(overlay?.parentElement?.closest('.relative')).toBe(header);
@@ -438,13 +441,15 @@ test('account switch removes the previous sync error without hiding a new accoun
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
   await select('Personal account', 'Personal account');
-  const firstFailure = await screen.findByRole('alert');
-  expect(firstFailure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  const firstFailure = await screen.findByText(translation.com_ui_whatsapp_sync_error);
+  expect(firstFailure.closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(firstFailure).not.toHaveTextContent('FIRST_ACCOUNT_SYNC_FAILED');
   post.mockRejectedValueOnce(new Error('SECOND_ACCOUNT_SYNC_FAILED'));
   await select('Personal account', 'Second account');
-  const secondFailure = await screen.findByRole('alert');
-  expect(secondFailure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  const secondFailure = await screen.findByText(translation.com_ui_whatsapp_sync_error);
+  expect(secondFailure.closest('[role="status"]')).toBeInTheDocument();
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(secondFailure).not.toHaveTextContent('SECOND_ACCOUNT_SYNC_FAILED');
   expect(firstFailure).not.toBeInTheDocument();
   expect(screen.queryByText('FIRST_ACCOUNT_SYNC_FAILED')).not.toBeInTheDocument();
@@ -494,10 +499,9 @@ test('dismissing a sync failure preserves the inbox and a new sync exposes its o
   await screen.findByText('No chats have been captured for this account.');
   const main = screen.getByRole('main');
   const inbox = main.lastElementChild;
-  const failure = await screen.findByRole('alert');
-  expect(failure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  const failure = await screen.findByText(translation.com_ui_whatsapp_sync_error);
   expect(failure).not.toHaveTextContent('DISMISSED_SYNC_FAILED');
-  expectSyncOverlay(failure, 'error');
+  expectSyncOverlay(failure, 'neutral');
   expect(main.children).toHaveLength(2);
   expect(main.lastElementChild).toBe(inbox);
   await userEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -508,10 +512,9 @@ test('dismissing a sync failure preserves the inbox and a new sync exposes its o
   expect(main.lastElementChild).toBe(inbox);
   expect(post).toHaveBeenCalledTimes(1);
   await select('Personal account', 'Second account');
-  const nextFailure = await screen.findByRole('alert');
-  expect(nextFailure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  const nextFailure = await screen.findByText(translation.com_ui_whatsapp_sync_error);
   expect(nextFailure).not.toHaveTextContent('NEXT_SYNC_FAILED');
-  expectSyncOverlay(nextFailure, 'error');
+  expectSyncOverlay(nextFailure, 'neutral');
   expect(screen.queryByText('DISMISSED_SYNC_FAILED')).not.toBeInTheDocument();
   expect(post).toHaveBeenCalledTimes(2);
 });
@@ -527,12 +530,11 @@ test.each([
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
   await select('Personal account', 'Personal account');
-  const failure = await screen.findByRole('alert');
-  expect(failure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  const failure = await screen.findByText(translation.com_ui_whatsapp_sync_error);
   expect(failure).not.toHaveTextContent('WHATSAPP_SYNC_INVALID');
-  expectSyncOverlay(failure, 'error');
+  expectSyncOverlay(failure, 'neutral');
   expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Retry sync' })).toBeEnabled();
 });
 
 test('one owned account auto-selects and syncs once through StrictMode effect replay', async () => {
@@ -760,13 +762,12 @@ test('sync errors remain after more than three seconds with explicit Retry and n
   mockWorkspaceAccounts([account]);
   const post = jest.spyOn(axios, 'post').mockRejectedValueOnce(new Error('PERSISTENT_SYNC_FAILED'));
   mount(<Workspace />);
-  const failure = await screen.findByRole('alert');
+  const failure = await screen.findByText(translation.com_ui_whatsapp_sync_error);
   await act(async () => {
     await jest.advanceTimersByTimeAsync(6000);
   });
-  expect(failure).toHaveTextContent(translation.com_ui_whatsapp_error);
   expect(failure).not.toHaveTextContent('PERSISTENT_SYNC_FAILED');
-  expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Retry sync' })).toBeEnabled();
   expect(post).toHaveBeenCalledTimes(1);
 });
 
@@ -1177,17 +1178,16 @@ test('unsupported sync schema is actionable and does not retry strict empty-obje
   mount(<Workspace />);
   await screen.findByRole('combobox', { name: 'Personal account' });
   await select('Personal account', 'Personal account');
-  const schemaFailure = await screen.findByRole('alert');
-  expect(schemaFailure).toHaveTextContent(translation.com_ui_whatsapp_error);
+  const schemaFailure = await screen.findByText(translation.com_ui_whatsapp_sync_error);
   expect(schemaFailure).not.toHaveTextContent('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED');
-  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_schema_error);
-  expectSyncOverlay(screen.getByRole('alert'), 'error');
+  expect(await screen.findByText(translation.com_ui_whatsapp_schema_error)).toBeInTheDocument();
+  expectSyncOverlay(schemaFailure, 'neutral');
   const main = screen.getByRole('main');
   const inbox = screen.getByRole('region', { name: 'Chats' }).parentElement?.parentElement;
   expect(main.children).toHaveLength(2);
   expect(main.lastElementChild).toBe(inbox);
   expect(screen.queryByText(/Captured: 0/)).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument();
   expect(main.children).toHaveLength(2);
   expect(main.lastElementChild).toBe(inbox);
   expect(post).toHaveBeenCalledTimes(1);

@@ -4399,6 +4399,8 @@
   "com_ui_whatsapp_open_connections": "Open Connections settings",
   "com_ui_whatsapp_syncing": "Syncing…",
   "com_ui_whatsapp_sync_result": "Captured: {{captured}}. Reconciled: {{reconciled}}.",
+  "com_ui_whatsapp_sync_error": "Chat history couldn't be updated.",
+  "com_ui_whatsapp_sync_retry": "Retry sync",
   "com_ui_whatsapp_error": "WhatsApp couldn't complete that request. Try again.",
   "com_ui_whatsapp_migration_read_only": "This WhatsApp archive is read-only after migration review. Syncing is disabled; an administrator must resolve the review before it can continue.",
   "com_ui_whatsapp_retry": "Retry",
