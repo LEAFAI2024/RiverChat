@@ -18,3 +18,9 @@ Base: integration candidate `08e8827d8bd9f6847b5cbec7a3a310635dcd229b`. Changed 
 - Read-only subagent QA found no blocking behavior issue. It identified ambiguous test evidence for the invalid selected record; the test now gives that record a distinct title and asserts it is absent. The four targeted cases were rerun and passed after this adjustment.
 
 No live service, credentials, customer data, or deployment was used. This is a tested isolated candidate, not integrated or released. The coordinator must decide how to resolve the independent client typecheck and existing Jest failures before declaring the aggregate candidate green.
+
+## Follow-up: complete ScheduleDialog suite
+
+The coordinator required a zero-failure suite before integration. The two prior failures were test expectations inconsistent with the rendered UI, not a new backend integration: the project options are virtualized under jsdom, so the existing project-scope test's search-first method was applied to the chat-continuation test; an invalid monthly day intentionally hides the cadence summary and shows a validation message, so the test now asserts both facts. No production code changed in this follow-up.
+
+`npx jest src/components/SidePanel/Schedules/__tests__/ScheduleDialog.spec.tsx --runInBand --watch=false --testResultsProcessor '../config/junit.cjs' --silent --noStackTrace` from `client`: **49 passed, 0 failed** after the test corrections. The three off-scope client type errors and existing scoped lint findings described above remain aggregate blockers; this suite result does not clear them.

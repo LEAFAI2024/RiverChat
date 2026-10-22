@@ -232,6 +232,7 @@ describe('ScheduleDialog', () => {
 
     await fillRequiredFields(user);
     await user.click(within(dialog).getByRole('combobox', { name: 'com_ui_project' }));
+    await user.type(within(dialog).getByPlaceholderText('com_ui_search_projects'), 'Weekly');
     await user.click(await within(dialog).findByRole('option', { name: /Weekly Ops/ }));
     await user.click(
       within(dialog).getByRole('radio', { name: 'com_ui_schedule_target_existing' }),
@@ -388,7 +389,8 @@ describe('ScheduleDialog', () => {
     const user = userEvent.setup();
     renderDialog({ ...monthlySchedule, cadence: { frequency: 'monthly', hour: 9, minute: 0 } });
     expect(screen.getByRole('spinbutton', { name: 'com_ui_schedule_month_day' })).toHaveValue(null);
-    expect(screen.getByTestId('schedule-summary')).toHaveTextContent(
+    expect(screen.queryByTestId('schedule-summary')).not.toBeInTheDocument();
+    expect(document.getElementById('schedule-cadence-message')).toHaveTextContent(
       'com_ui_schedule_invalid_month_day',
     );
     await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
