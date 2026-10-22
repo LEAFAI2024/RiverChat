@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
   Button,
   Table,
@@ -154,9 +153,11 @@ export default function AdministrativeHandoffs({ accountId }: { accountId: strin
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead scope="col">{localize('com_ui_wo_id')}</TableHead>
+                    <TableHead scope="col">{localize('com_ui_wo_admin_handoff_id')}</TableHead>
                     <TableHead scope="col">{localize('com_ui_group')}</TableHead>
-                    <TableHead scope="col">{localize('com_ui_wo_task_links')}</TableHead>
+                    <TableHead scope="col">
+                      {localize('com_ui_wo_admin_handoff_work_order_id')}
+                    </TableHead>
                     <TableHead scope="col">{localize('com_ui_wo_status')}</TableHead>
                     <TableHead scope="col">{localize('com_ui_wo_handoffs_updated')}</TableHead>
                     <TableHead scope="col">{localize('com_ui_wo_handoff_action')}</TableHead>
@@ -167,14 +168,7 @@ export default function AdministrativeHandoffs({ accountId }: { accountId: strin
                     <TableRow key={record.id}>
                       <TableCell>{record.id}</TableCell>
                       <TableCell>{record.groupId}</TableCell>
-                      <TableCell>
-                        <Link
-                          className="underline underline-offset-4"
-                          to={`/work-orders/${encodeURIComponent(record.groupId)}/${encodeURIComponent(record.workOrderId)}`}
-                        >
-                          {record.workOrderId}
-                        </Link>
-                      </TableCell>
+                      <TableCell>{record.workOrderId}</TableCell>
                       <TableCell>{localize(statusKeys[record.status])}</TableCell>
                       <TableCell>{new Date(record.updatedAt).toLocaleString()}</TableCell>
                       <TableCell>

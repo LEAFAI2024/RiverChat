@@ -1,6 +1,6 @@
 # P3 administrative handoff cross-Group list — 22 October 2026
 
-This batch exposes the already authorized tenant-wide administrative handoff list without requiring an active Work Orders Group. The Group shown on each row and used by its exact detail request comes from the validated server record. The access check and audited detail route remain in place; this does not grant broader access.
+This batch exposes the already authorized tenant-wide administrative handoff list without requiring an active Work Orders Group. The Group shown on each row and used by its exact detail request comes from the validated server record. The access check and audited detail route remain in place; this does not grant broader access. Work Order IDs are plain text in this manager list: ordinary Work Order detail has a separate per-Group permission and might not be available to this manager.
 
 The implementation uses the existing data-provider endpoint and service. Its Group argument is now optional for the tenant-wide route; an explicit Group still produces the prior URL. Changed paths: `client/src/components/Leaf/WorkOrders/AdministrativeHandoffs.tsx`, its test, Work Orders page, `client/src/data-provider/Leaf/adminHandoffs.ts`, its test, `client/src/locales/en/translation.json`, `packages/data-provider/src/api-endpoints.ts`, `packages/data-provider/src/data-service.ts`, and the endpoint test.
 

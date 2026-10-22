@@ -100,10 +100,8 @@ it('opens a handoff from another Group using the record scope', () => {
   } as unknown as ReturnType<typeof useAdministrativeHandoffs>);
   show();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_admin_handoffs' }));
-  expect(screen.getByRole('link', { name: '1164' })).toHaveAttribute(
-    'href',
-    '/work-orders/765/1164',
-  );
+  expect(screen.getByText('1164')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: '1164' })).not.toBeInTheDocument();
   expect(screen.getByText('765')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_admin_handoff_view_for' }));
   expect(detail).toHaveBeenCalledWith('current-user', '765', {
@@ -126,7 +124,8 @@ it('navigates server pages without filtering the current page by Group', () => {
   } as unknown as ReturnType<typeof useAdministrativeHandoffs>);
   show();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_admin_handoffs' }));
-  expect(screen.getAllByRole('link', { name: '1164' })).toHaveLength(2);
+  expect(screen.getAllByText('1164')).toHaveLength(2);
+  expect(screen.queryByRole('link', { name: '1164' })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_next' }));
   expect(list).toHaveBeenLastCalledWith('current-user', true, nextCursor);
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_prev' }));
@@ -150,10 +149,7 @@ it('keeps the tenant-wide manager view open when the surrounding Group changes',
     'true',
   );
   expect(list).toHaveBeenLastCalledWith('current-user', true, undefined);
-  expect(screen.getByRole('link', { name: '1164' })).toHaveAttribute(
-    'href',
-    '/work-orders/764/1164',
-  );
+  expect(screen.getByText('1164')).toBeInTheDocument();
 });
 
 it('does not show an old detail while the list is revalidating', () => {
