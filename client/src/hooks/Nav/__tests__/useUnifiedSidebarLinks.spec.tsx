@@ -8,7 +8,7 @@ import { AuthContext } from '~/hooks/AuthContext';
 const mockNavigate = jest.fn();
 const mockAuthContext = jest.fn();
 const mockUseSideNavLinks = jest.fn();
-const mockStartupConfig = { interface: {} as Record<string, unknown> };
+let mockStartupConfig = { interface: {} as Record<string, unknown> };
 let mockPathname = '/c/new';
 
 jest.mock('react-router-dom', () => ({
@@ -90,22 +90,28 @@ beforeEach(() => {
   mockPathname = '/c/new';
   mockAuthContext.mockReturnValue(authFor('USER'));
   mockUseSideNavLinks.mockReturnValue([existingLink]);
-  mockStartupConfig.interface = {};
+  mockStartupConfig = { interface: {} };
 });
 
-it('shows configured Nextcloud links only to roles with use and read access', () => {
-  mockStartupConfig.interface = {
-    nextcloud: {
-      emailUrl: 'https://cloud.example.com/apps/mail',
-      filesUrl: 'https://cloud.example.com/apps/files',
-    },
-  };
+it('shows configured Nextcloud links after startup config loads for roles with use and read access', () => {
   const auth = authFor('MANAGER');
   auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_EMAIL] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: true };
   mockAuthContext.mockReturnValue(auth);
 
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
+  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-email');
+  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
+
+  mockStartupConfig = {
+    interface: {
+      nextcloud: {
+        emailUrl: 'https://cloud.example.com/apps/mail',
+        filesUrl: 'https://cloud.example.com/apps/files',
+      },
+    },
+  };
+  rerender();
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-email');
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-files');
   expect(result.current.find(({ id }) => id === 'nextcloud-email')?.title).toBe(
@@ -136,7 +142,9 @@ it('shows configured Nextcloud links only to roles with use and read access', ()
 });
 
 it('does not expose Nextcloud links when URLs or role data are missing', () => {
-  mockStartupConfig.interface = { nextcloud: { emailUrl: 'https://cloud.example.com/apps/mail' } };
+  mockStartupConfig = {
+    interface: { nextcloud: { emailUrl: 'https://cloud.example.com/apps/mail' } },
+  };
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-email');
   mockAuthContext.mockReturnValue({ ...authFor('USER'), roles: undefined });

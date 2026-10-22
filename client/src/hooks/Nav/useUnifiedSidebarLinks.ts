@@ -68,6 +68,8 @@ export default function useUnifiedSidebarLinks() {
     () => startupConfig?.interface ?? defaultInterface,
     [startupConfig],
   );
+  const nextcloudEmailUrl = interfaceConfig.nextcloud?.emailUrl;
+  const nextcloudFilesUrl = interfaceConfig.nextcloud?.filesUrl;
   const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
   const isInsightsRoute = location.pathname.startsWith('/insights');
   const { data: insightsAccess, isLoading: isInsightsAccessLoading } = useInsightsAccessQuery(
@@ -114,27 +116,25 @@ export default function useUnifiedSidebarLinks() {
     };
 
     const featureLinks: NavLink[] = [
-      ...(hasNextcloudEmailAccess && canReadNextcloudEmail && interfaceConfig.nextcloud?.emailUrl
+      ...(hasNextcloudEmailAccess && canReadNextcloudEmail && nextcloudEmailUrl
         ? [
             {
               title: 'com_ui_nextcloud_email',
               label: '',
               icon: Mail,
               id: 'nextcloud-email',
-              onClick: () =>
-                window.open(interfaceConfig.nextcloud?.emailUrl, '_blank', 'noopener,noreferrer'),
+              onClick: () => window.open(nextcloudEmailUrl, '_blank', 'noopener,noreferrer'),
             } satisfies NavLink,
           ]
         : []),
-      ...(hasNextcloudFilesAccess && canReadNextcloudFiles && interfaceConfig.nextcloud?.filesUrl
+      ...(hasNextcloudFilesAccess && canReadNextcloudFiles && nextcloudFilesUrl
         ? [
             {
               title: 'com_ui_nextcloud_files',
               label: '',
               icon: Files,
               id: 'nextcloud-files',
-              onClick: () =>
-                window.open(interfaceConfig.nextcloud?.filesUrl, '_blank', 'noopener,noreferrer'),
+              onClick: () => window.open(nextcloudFilesUrl, '_blank', 'noopener,noreferrer'),
             } satisfies NavLink,
           ]
         : []),
@@ -238,6 +238,8 @@ export default function useUnifiedSidebarLinks() {
     hasNotebookAccess,
     hasWhatsAppAccess,
     hasContactsAccess,
+    nextcloudEmailUrl,
+    nextcloudFilesUrl,
     hasNextcloudEmailAccess,
     hasNextcloudFilesAccess,
     canReadNextcloudEmail,
