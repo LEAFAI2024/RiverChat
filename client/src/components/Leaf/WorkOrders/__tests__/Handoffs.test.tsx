@@ -1,6 +1,5 @@
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
-import type { LeafReceivedHandoffsPage } from 'librechat-data-provider';
 import { useSubmitReceivedHandoffResult } from '../../../../data-provider/Leaf/receivedHandoffResult';
 import { useReceivedHandoffDetail } from '../../../../data-provider/Leaf/handoffDetail';
 import { useReceivedHandoffs } from '../../../../data-provider/Leaf/handoffs';
@@ -18,7 +17,7 @@ jest.mock('../../../../hooks/useLocalize', () => () => (key: string) => key);
 const query = jest.mocked(useReceivedHandoffs);
 const detailQuery = jest.mocked(useReceivedHandoffDetail);
 const submitResult = jest.mocked(useSubmitReceivedHandoffResult);
-const page: LeafReceivedHandoffsPage = {
+const page: NonNullable<ReturnType<typeof useReceivedHandoffs>['data']> = {
   records: [
     {
       id: '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39',
@@ -310,5 +309,148 @@ it('keeps unsent report text during a list refresh and permits running-claim rec
       <Handoffs accountId="synthetic-owner" groupId="764" />
     </MemoryRouter>,
   );
+  expect(screen.getByLabelText('com_ui_wo_handoff_draft_label')).toHaveValue('');
+});
+
+it('preserves an unsent draft when the handoff list is collapsed and reopened', () => {
+  const record = page.records[0];
+  query.mockReturnValue({
+    data: { records: [record] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...record,
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'Prepare a draft only.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  show();
+  const toggle = screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' });
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_draft_label'), {
+    target: { value: 'Unsent work must survive collapse.' },
+  });
+  fireEvent.click(toggle);
+  expect(screen.queryByText('Prepare a draft only.')).not.toBeInTheDocument();
+  fireEvent.click(toggle);
+  expect(screen.queryByLabelText('com_ui_wo_handoff_draft_label')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  expect(screen.getByLabelText('com_ui_wo_handoff_draft_label')).toHaveValue(
+    'Unsent work must survive collapse.',
+  );
+});
+
+it('discards the previous account draft before showing a different account scope', () => {
+  const record = page.records[0];
+  query.mockReturnValue({
+    data: { records: [record] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...record,
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'Prepare a draft only.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  const view = show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_draft_label'), {
+    target: { value: 'Private unsent draft.' },
+  });
+  detailQuery.mockReturnValue({
+    data: {
+      ...record,
+      senderUserId: 'sender-one',
+      recipientUserId: 'another-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'A separate account instruction.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  view.rerender(
+    <MemoryRouter>
+      <Handoffs accountId="another-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText('Private unsent draft.')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  expect(screen.getByLabelText('com_ui_wo_handoff_draft_label')).toHaveValue('');
+});
+
+it('discards the previous Group draft before showing another Group scope', () => {
+  const record = page.records[0];
+  query.mockReturnValue({
+    data: { records: [record] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...record,
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'Prepare a draft only.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  const view = show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_draft_label'), {
+    target: { value: 'Old Group draft.' },
+  });
+  const newRecord = { ...record, groupId: '765', workOrderId: '1165' };
+  query.mockReturnValue({
+    data: { records: [newRecord] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...newRecord,
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'A separate Group instruction.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  view.rerender(
+    <MemoryRouter>
+      <Handoffs accountId="synthetic-owner" groupId="765" />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText('Old Group draft.')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
   expect(screen.getByLabelText('com_ui_wo_handoff_draft_label')).toHaveValue('');
 });

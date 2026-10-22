@@ -138,7 +138,7 @@ function HandoffDetail({
   );
 }
 
-export default function Handoffs({ accountId, groupId }: { accountId: string; groupId: string }) {
+function ScopedHandoffs({ accountId, groupId }: { accountId: string; groupId: string }) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
@@ -171,7 +171,6 @@ export default function Handoffs({ accountId, groupId }: { accountId: string; gr
         onClick={() => {
           setOpen(!open);
           setSelectedId(undefined);
-          setDrafts({});
         }}
       >
         {localize('com_ui_wo_received_handoffs')}
@@ -309,5 +308,15 @@ export default function Handoffs({ accountId, groupId }: { accountId: string; gr
         </div>
       )}
     </section>
+  );
+}
+
+export default function Handoffs({ accountId, groupId }: { accountId: string; groupId: string }) {
+  return (
+    <ScopedHandoffs
+      key={JSON.stringify([accountId, groupId])}
+      accountId={accountId}
+      groupId={groupId}
+    />
   );
 }
