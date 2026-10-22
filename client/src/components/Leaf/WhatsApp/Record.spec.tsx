@@ -281,7 +281,10 @@ test('permission rejection is visible and an explicit retry can record', async (
   getUserMedia.mockRejectedValueOnce(new DOMException('Mic denied', 'NotAllowedError'));
   const view = mount();
   await userEvent.click(screen.getByRole('button', { name: 'Record voice message' }));
-  expect(screen.getByRole('alert')).toHaveTextContent('Mic denied');
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    messages.com_ui_leaf_operation_failed_whatsapp_record,
+  );
+  expect(screen.queryByText(/Mic denied|NotAllowedError/)).not.toBeInTheDocument();
   expect(view.onConfirm).not.toHaveBeenCalled();
   await begin();
   expect(screen.queryByRole('alert')).toBeNull();
@@ -463,7 +466,10 @@ test('callback rejection stays a visible failure with the same local File availa
   await preview();
   view.onConfirm.mockRejectedValueOnce(new Error('CONFIRM_FAILED'));
   await userEvent.click(screen.getByRole('button', { name: 'Use recording' }));
-  expect(screen.getByRole('alert')).toHaveTextContent('CONFIRM_FAILED');
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    messages.com_ui_leaf_operation_failed_whatsapp_record,
+  );
+  expect(screen.queryByText('CONFIRM_FAILED')).not.toBeInTheDocument();
   expect(screen.getByLabelText('Voice recording preview')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Use recording' }));
   expect(view.onConfirm).toHaveBeenCalledTimes(2);
@@ -495,7 +501,10 @@ test('preview decode error fails closed and releases bytes', async () => {
   const view = mount();
   const { audio } = await preview();
   fireEvent.error(audio);
-  expect(screen.getByRole('alert')).toHaveTextContent('WHATSAPP_RECORD_PREVIEW_FAILED');
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    messages.com_ui_leaf_operation_failed_whatsapp_record,
+  );
+  expect(screen.queryByText('WHATSAPP_RECORD_PREVIEW_FAILED')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Use recording' })).toBeNull();
   expect(view.onConfirm).not.toHaveBeenCalled();
   expect(urls.size).toBe(0);
@@ -506,7 +515,10 @@ test('cancel reports a native stop failure while still closing every track', asy
   const capture = await begin();
   stopError = new Error('NATIVE_STOP_FAILED');
   await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-  expect(screen.getByRole('alert')).toHaveTextContent('WHATSAPP_RECORD_CLEANUP_FAILED');
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    messages.com_ui_leaf_operation_failed_whatsapp_record,
+  );
+  expect(screen.queryByText('WHATSAPP_RECORD_CLEANUP_FAILED')).not.toBeInTheDocument();
   expect(capture.track.stop).toHaveBeenCalled();
   expect(capture.second.stop).toHaveBeenCalled();
   expect(capture.recorder.onstop).toBeNull();

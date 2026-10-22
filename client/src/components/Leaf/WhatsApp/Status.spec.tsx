@@ -13,7 +13,7 @@ jest.mock('~/hooks/useLocalize', () => ({
   __esModule: true,
   default: () => (key: string) =>
     ({
-      com_ui_whatsapp_error: 'The WhatsApp request failed.',
+      com_ui_whatsapp_error: "WhatsApp couldn't complete that request. Try again.",
       com_ui_whatsapp_migration_read_only:
         'This WhatsApp archive is read-only after migration review.',
       com_ui_whatsapp_retry: 'Retry',

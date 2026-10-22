@@ -471,13 +471,15 @@ test.each(['history', 'capture'])(
   },
 );
 
-test('features failure is one compact failed state, never a false Start connection notice; Retry reads only', async () => {
+test('features failure is compact and never claims the connection is missing; Retry reads only', async () => {
   const get = jest.spyOn(axios, 'get').mockRejectedValue(new Error('HTTP_404_FEATURES'));
   const post = jest.spyOn(axios, 'post');
   mount();
-  expect(await screen.findByRole('alert')).toHaveTextContent('Sending service unavailable.');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_send_service_unavailable,
+  );
   expect(
-    screen.queryByText('Start your WhatsApp connection before sending.'),
+    screen.queryByText(translation.com_ui_whatsapp_send_connection_required),
   ).not.toBeInTheDocument();
   expect(screen.getAllByRole('alert')).toHaveLength(1);
   expect(screen.queryByText('Details')).not.toBeInTheDocument();
@@ -624,6 +626,7 @@ test('fresh Composer mount requires explicit GET proof and click for one differe
   expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled();
   expect(screen.getByText(translation.com_ui_whatsapp_send_previous_uncertain)).toBeInTheDocument();
+  expect(screen.queryByText('ACK_UNKNOWN')).not.toBeInTheDocument();
   expect(get).toHaveBeenCalledWith(`${base}/sends/${original.clientRequestId}`, expect.any(Object));
   expect(post).toHaveBeenCalledTimes(1);
   fireEvent.submit(input.closest('form')!);

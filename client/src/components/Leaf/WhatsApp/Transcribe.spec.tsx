@@ -100,7 +100,8 @@ test('media retrieval failure never calls speech service and remains retryable',
   fireEvent.click(screen.getByRole('button', { name: 'Transcribe' }));
   await screen.findByRole('alert');
   expect(post.mock.calls.some(([url]) => isWhatsAppStt(url))).toBe(false);
-  expect(screen.getByText('WHATSAPP_SOURCE_UNAVAILABLE')).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_transcribe_failed);
+  expect(screen.queryByText('WHATSAPP_SOURCE_UNAVAILABLE')).not.toBeInTheDocument();
 });
 test('logout aborts transcription and prevents late transcript rendering', async () => {
   const { post } = provider();

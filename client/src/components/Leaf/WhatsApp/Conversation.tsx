@@ -157,7 +157,6 @@ export function Composer({
     send.errorCode === 'WHATSAPP_SEND_NOT_CONNECTED' ||
     send.errorCode === 'WHATSAPP_CONNECTION_NOT_READY';
   const queryError = features.error || connection.error;
-  const diagnostic = uploadError?.message || send.errorCode || send.archiveError?.message;
   const invalidReply = !!reply && !replyTo;
   const unsupportedMentions = !!file && mentions.length > 0;
   const invalidVoice = voice && (!!text.trim() || !!replyTo || mentions.length > 0);
@@ -455,14 +454,6 @@ export function Composer({
             <Button variant="outline" size="sm" onClick={() => void submit('new')}>
               {localize('com_ui_whatsapp_send_new')}
             </Button>
-          )}
-          {diagnostic && (
-            <details className="min-w-0">
-              <summary className="cursor-pointer">
-                {localize('com_ui_whatsapp_error_details')}
-              </summary>
-              <p className="[overflow-wrap:anywhere] whitespace-pre-wrap">{diagnostic}</p>
-            </details>
           )}
         </div>
       )}
