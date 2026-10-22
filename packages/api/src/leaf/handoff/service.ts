@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { WorkHandoffConflictError } from '@librechat/data-schemas';
 import type {
+  LeafSentHandoffTransitionResult,
   LeafCancelSentHandoffResult,
   LeafReceivedHandoffsPage,
   LeafAdministrativeHandoffsPage,
@@ -641,7 +642,11 @@ export class WorkHandoffService {
   }
 
   /** Only unclaimed work can be safely paused; a running lease must be handled separately. */
-  async pause(sender: AuthContext, id: string, revision: number) {
+  async pause(
+    sender: AuthContext,
+    id: string,
+    revision: number,
+  ): Promise<LeafSentHandoffTransitionResult | { status: 'not_found' | 'conflict' }> {
     if (!Number.isSafeInteger(revision) || revision < 0)
       throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
     await this.readSentAuthorized(sender, id);
@@ -655,7 +660,11 @@ export class WorkHandoffService {
       : result;
   }
 
-  async resume(sender: AuthContext, id: string, revision: number) {
+  async resume(
+    sender: AuthContext,
+    id: string,
+    revision: number,
+  ): Promise<LeafSentHandoffTransitionResult | { status: 'not_found' | 'conflict' }> {
     if (!Number.isSafeInteger(revision) || revision < 0)
       throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
     await this.readSentAuthorized(sender, id);
