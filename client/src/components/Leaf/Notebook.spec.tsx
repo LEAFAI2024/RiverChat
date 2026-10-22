@@ -1,4 +1,5 @@
 import { useLayoutEffect } from 'react';
+import { createHash } from 'crypto';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -43,7 +44,13 @@ jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => (
   <button aria-label="com_nav_open_sidebar" />
 ));
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: mockAuthUser }) }));
-jest.mock('~/hooks/useLocalize', () => ({ __esModule: true, default: () => (key: string) => key }));
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string) =>
+    key === 'com_ui_notebook_daily_coverage_limit'
+      ? jest.requireActual('../../locales/en/translation.json')[key]
+      : key,
+}));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('../../../../packages/data-provider/src/permissions'),
   NOTEBOOK_DAILY_SELECTION: jest.requireActual('../../../../packages/data-provider/src/notebook')
@@ -676,10 +683,13 @@ it('keeps activity provenance in storage without printing internal JSON in the u
   expect(screen.getByText(item.content)).toBeInTheDocument();
   expect(screen.queryByText(reference)).not.toBeInTheDocument();
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_notebook_daily_source_unavailable');
+  expect(
+    screen.queryByText(/This snapshot includes eligible notes and chat text only/),
+  ).not.toBeInTheDocument();
 });
 
 it('shows only verified Daily Log coverage and capture time from stored provenance', async () => {
-  const hash = 'a'.repeat(64);
+  const hash = createHash('sha256').update(item.content).digest('hex');
   const reference = JSON.stringify({
     version: 1,
     producer: 'notebook:daily',
@@ -724,8 +734,49 @@ it('shows only verified Daily Log coverage and capture time from stored provenan
     expect(term.nextElementSibling).toHaveTextContent(value);
   }
   expect(container.querySelector('time[datetime="2026-10-07T03:00:00Z"]')).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      'This snapshot includes eligible notes and chat text only. Task, Work Order, WhatsApp and email activity is not included. A zero count does not mean there was no activity.',
+    ),
+  ).toBeInTheDocument();
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   expect(screen.queryByText(reference)).not.toBeInTheDocument();
+});
+
+it('shows a zero note count without implying no other activity', async () => {
+  const reference = JSON.stringify({
+    version: 1,
+    producer: 'notebook:daily',
+    day: '2026-10-07',
+    timezone: 'Asia/Singapore',
+    capturedAt: '2026-10-07T03:00:00Z',
+    contentSha256: createHash('sha256').update(item.content).digest('hex'),
+    selection: NOTEBOOK_DAILY_SELECTION,
+    sources: [
+      {
+        kind: 'message',
+        conversationId: 'conversation-one',
+        messageId: 'message-one',
+        role: 'user',
+        createdAt: '2026-10-07T01:00:00Z',
+        updatedAt: '2026-10-07T01:00:00Z',
+        sha256: createHash('sha256').update('message').digest('hex'),
+      },
+    ],
+  });
+  getNotebook.mockResolvedValue({
+    items: [{ ...item, kind: 'daily_log', source: { kind: 'activity', reference } }],
+  });
+  setup();
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  await userEvent.click(await screen.findByRole('button', { name: item.title }));
+  expect(
+    screen.getByText('com_ui_notebook_daily_notes_count').nextElementSibling,
+  ).toHaveTextContent('0');
+  expect(
+    screen.getByText('com_ui_notebook_daily_messages_count').nextElementSibling,
+  ).toHaveTextContent('1');
+  expect(screen.getByText(/A zero count does not mean there was no activity/)).toBeInTheDocument();
 });
 
 it('offers editing for chat notes but not archived notes', async () => {

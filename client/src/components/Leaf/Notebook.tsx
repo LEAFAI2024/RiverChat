@@ -57,24 +57,29 @@ function DailyCoverage({ item }: { item: NotebookItem }) {
     else messages += 1;
   }
   return (
-    <dl className="text-text-secondary flex flex-wrap gap-x-6 gap-y-2 text-sm">
-      <div>
-        <dt>{localize('com_ui_notebook_daily_captured_at')}</dt>
-        <dd>
-          <time dateTime={provenance.data.capturedAt}>
-            {formatDisplayDateTime(new Date(provenance.data.capturedAt))}
-          </time>
-        </dd>
-      </div>
-      <div>
-        <dt>{localize('com_ui_notebook_daily_notes_count')}</dt>
-        <dd>{notes}</dd>
-      </div>
-      <div>
-        <dt>{localize('com_ui_notebook_daily_messages_count')}</dt>
-        <dd>{messages}</dd>
-      </div>
-    </dl>
+    <div className="space-y-2">
+      <dl className="text-text-secondary flex flex-wrap gap-x-6 gap-y-2 text-sm">
+        <div>
+          <dt>{localize('com_ui_notebook_daily_captured_at')}</dt>
+          <dd>
+            <time dateTime={provenance.data.capturedAt}>
+              {formatDisplayDateTime(new Date(provenance.data.capturedAt))}
+            </time>
+          </dd>
+        </div>
+        <div>
+          <dt>{localize('com_ui_notebook_daily_notes_count')}</dt>
+          <dd>{notes}</dd>
+        </div>
+        <div>
+          <dt>{localize('com_ui_notebook_daily_messages_count')}</dt>
+          <dd>{messages}</dd>
+        </div>
+      </dl>
+      <p className="text-text-secondary text-sm">
+        {localize('com_ui_notebook_daily_coverage_limit')}
+      </p>
+    </div>
   );
 }
 
