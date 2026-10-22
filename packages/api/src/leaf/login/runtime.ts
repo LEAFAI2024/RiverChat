@@ -178,7 +178,7 @@ export interface LeafRuntimeOptions
   canUseVoiceAgent?: (request: Request, agentId: string) => Promise<boolean>;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
-  createNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
+  createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
   updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
   invalidateNativeUser: (id: string) => Promise<void>;
   findOwnedComposerFiles?: ComposerFileLookup;
@@ -327,7 +327,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       baseUrl: required('LEAF_LOGIN_API_BASE'),
       getAppSecret: () => required('LEAF_LOGIN_APP_SECRET'),
     }),
-    provisionUser: createLeafNativeUserProvisioner(options),
+    provisionUser: createLeafNativeUserProvisioner({
+      ...options,
+      tenantId: required('LEAF_TENANT_ID'),
+    }),
   });
   let initializationState: 'starting' | 'ready' | 'failed' = 'starting';
   const drafts = new LeafDraftStore(pool, foundation);

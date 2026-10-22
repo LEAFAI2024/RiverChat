@@ -1,14 +1,16 @@
-import { FoundationError } from '../foundation/types';
 import type { VerifiedIdentity } from '../foundation/types';
+import { FoundationError } from '../foundation/types';
 
 export interface NativeLeafUser {
   provider: string;
   idOnTheSource?: string;
+  tenantId?: string;
 }
 
 interface NativeUserProvisioningOptions {
+  tenantId: string;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
-  createNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
+  createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
   updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
   invalidateNativeUser: (id: string) => Promise<void>;
   reportFailure: (code: string) => void;
@@ -30,6 +32,7 @@ function reportRefreshFailure(reportFailure: NativeUserProvisioningOptions['repo
 }
 
 export function createLeafNativeUserProvisioner(options: NativeUserProvisioningOptions) {
+  if (!options.tenantId.trim()) throw new Error('LEAF_TENANT_ID_REQUIRED');
   const provisioningTails = new Map<string, Promise<void>>();
   const refreshTails = new Map<string, Promise<void>>();
 
@@ -59,6 +62,9 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
     if (user.provider !== 'leaf' || user.idOnTheSource !== identity.leafUserId) {
       throw new FoundationError('NATIVE_IDENTITY_CONFLICT');
     }
+    if (user.tenantId !== undefined && user.tenantId !== options.tenantId) {
+      throw new FoundationError('NATIVE_TENANT_CONFLICT');
+    }
   };
 
   return async (id: string, identity: VerifiedIdentity): Promise<void> => {
@@ -81,7 +87,7 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
       }
 
       try {
-        await options.createNativeUser(id, identity);
+        await options.createNativeUser(id, identity, options.tenantId);
       } catch (error) {
         const concurrent = await options.findNativeUser(id);
         if (!concurrent) throw error;
