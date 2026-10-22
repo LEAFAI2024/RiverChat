@@ -268,6 +268,8 @@ export const leafTaskConversations = (groupId: string, taskId: number, limit = 2
 export const leafWorkCapture = () => `${BASE_URL}/api/auth/leaf/work/capture`;
 export const leafReceivedHandoffs = (groupId: string, cursor?: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/received?groupId=${encodeURIComponent(groupId)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const leafReceivedHandoffDetail = (id: string) =>
+  `${BASE_URL}/api/auth/leaf/handoffs/received/${encodeURIComponent(id)}`;
 export const workOrders = (groupId: string) =>
   `${BASE_URL}/api/auth/leaf/work-orders/${encodeURIComponent(groupId)}`;
 export const workOrderDetail = (groupId: string, id: number) =>

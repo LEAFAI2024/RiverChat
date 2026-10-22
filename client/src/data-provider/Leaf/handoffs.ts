@@ -4,7 +4,7 @@ import { QueryKeys, dataService } from 'librechat-data-provider';
 import type { LeafReceivedHandoffsPage } from 'librechat-data-provider';
 import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from './session';
 
-const handoffStatuses = new Set([
+export const handoffStatuses = new Set([
   'pending',
   'running',
   'waiting',
@@ -15,15 +15,10 @@ const handoffStatuses = new Set([
   'cancelled',
 ]);
 
-export function useReceivedHandoffs(
-  accountId: string,
-  groupId: string,
-  open: boolean,
-  cursor?: string,
-) {
+export function useHandoffCacheRetirement(accountId: string, rootKey: QueryKeys) {
   const queryClient = useQueryClient();
   useEffect(() => {
-    const key = [QueryKeys.leafReceivedHandoffs, accountId];
+    const key = [rootKey, accountId];
     const clear = () => {
       for (const query of queryClient.getQueryCache().findAll(key)) {
         query.setState({
@@ -46,7 +41,16 @@ export function useReceivedHandoffs(
       unsubscribeContext();
       clear();
     };
-  }, [accountId, queryClient]);
+  }, [accountId, queryClient, rootKey]);
+}
+
+export function useReceivedHandoffs(
+  accountId: string,
+  groupId: string,
+  open: boolean,
+  cursor?: string,
+) {
+  useHandoffCacheRetirement(accountId, QueryKeys.leafReceivedHandoffs);
   return useQuery<LeafReceivedHandoffsPage, Error>(
     [QueryKeys.leafReceivedHandoffs, accountId, groupId, cursor],
     async () => {

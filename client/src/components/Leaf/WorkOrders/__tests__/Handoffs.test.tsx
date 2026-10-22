@@ -1,13 +1,18 @@
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { LeafReceivedHandoffsPage } from 'librechat-data-provider';
+import { useReceivedHandoffDetail } from '../../../../data-provider/Leaf/handoffDetail';
 import { useReceivedHandoffs } from '../../../../data-provider/Leaf/handoffs';
 import Handoffs from '../Handoffs';
 
 jest.mock('../../../../data-provider/Leaf/handoffs', () => ({ useReceivedHandoffs: jest.fn() }));
+jest.mock('../../../../data-provider/Leaf/handoffDetail', () => ({
+  useReceivedHandoffDetail: jest.fn(),
+}));
 jest.mock('../../../../hooks/useLocalize', () => () => (key: string) => key);
 
 const query = jest.mocked(useReceivedHandoffs);
+const detailQuery = jest.mocked(useReceivedHandoffDetail);
 const page: LeafReceivedHandoffsPage = {
   records: [
     {
@@ -56,13 +61,66 @@ it('loads only after expansion and displays the selected Group page', () => {
   expect(screen.getByText('com_ui_wo_handoff_status_pending')).toBeInTheDocument();
 });
 
+it('loads one instruction only after its detail is opened and unmounts it on close', () => {
+  query.mockReturnValue({
+    data: { records: [page.records[0]] },
+    dataUpdatedAt: Date.parse('2026-10-22T01:00:00.000Z'),
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...page.records[0],
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'Do not message residents.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  show();
+  expect(detailQuery).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
+  expect(detailQuery).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  expect(detailQuery).toHaveBeenCalledWith('synthetic-owner', '764', '1164', page.records[0].id);
+  expect(screen.getByText('Do not message residents.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  expect(screen.queryByText('Do not message residents.')).not.toBeInTheDocument();
+});
+
 it('shows a retryable error without presenting stale records', () => {
   const refetch = jest.fn();
   query.mockReturnValue({
+    data: undefined,
+    dataUpdatedAt: 0,
+    error: new Error('read failed'),
+    errorUpdatedAt: 0,
+    failureCount: 1,
+    failureReason: null,
+    errorUpdateCount: 1,
     isError: true,
+    isFetched: true,
+    isFetchedAfterMount: true,
     isFetching: false,
+    isLoading: false,
+    isLoadingError: true,
+    isInitialLoading: false,
+    isPaused: false,
+    isPlaceholderData: false,
+    isPreviousData: false,
+    isRefetchError: false,
+    isRefetching: false,
+    isStale: true,
+    isSuccess: false,
     refetch,
-  } as ReturnType<typeof useReceivedHandoffs>);
+    remove: jest.fn(),
+    status: 'error',
+    fetchStatus: 'idle',
+  });
   show();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_wo_handoffs_unavailable');

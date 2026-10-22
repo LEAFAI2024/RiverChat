@@ -1,5 +1,11 @@
 # RC-V1-BUILD-001 implementation record
 
+## 2026-10-22 — P3 received handoff detail (independent batch)
+
+- Worktree `v1-p3-handoff-detail`, branch `codex/v1-p3-handoff-detail`, based on received-queue commit `73e7d107ead05c6bf6814e66de5fc2a5398f2019`. No shared checkout or production data changed.
+- Added an explicit, one-at-a-time detail read to the received Work Order queue. Body text is fetched only on expansion and removed from the React Query cache on collapse, session or context change. Account, Group, Work Order and handoff IDs are checked after the API read; this does not replace server authorization.
+- Changed files, exact checks, results, limitations and next step are recorded in `docs/riverchat/v1/p3-handoff-detail-20261022.md`. Focused provider and client tests pass; full client typecheck is red on unrelated existing errors; no live integration or P3 end-to-end acceptance is claimed.
+
 ## 2026-10-22 — P0 quality recheck (documentation-only batch)
 
 - Separate managed worktree `v1-p0-audit`, branch `codex/v1-p0-quality-audit-20261022`, based on clean candidate `a4a8f246f74a6158a7f4a6bac29393def7a341b4`. No shared checkout, Tencent source, production data or running configuration was modified. The unfinished P2 paged-UI worktree is excluded from this batch and is not an integration candidate.
