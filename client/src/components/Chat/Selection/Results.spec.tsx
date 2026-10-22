@@ -148,7 +148,7 @@ test('opens a source-verified Task directly from its chat result label', () => {
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-floating', 'true');
   expect(
     screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
-  ).toHaveTextContent('Task #2032');
+  ).toHaveTextContent('com_ui_leaf_work_type_task #2032');
 });
 
 test('keeps a dirty editor open when another source result is selected', () => {
