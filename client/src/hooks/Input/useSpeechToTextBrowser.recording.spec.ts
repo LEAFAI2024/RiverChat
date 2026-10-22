@@ -13,12 +13,18 @@ let mockInterimTranscript = '';
 let mockSupported = true;
 let mockAutoTranscribeAudio = true;
 let mockPendingAbort: Promise<void> | null = null;
+let mockRecognizer: EventTarget | null;
+const emitAudioEvent = (type: string) => {
+  if (!mockRecognizer) throw new Error('Recognizer is unavailable');
+  mockRecognizer.dispatchEvent(new Event(type));
+};
 jest.mock('react-speech-recognition', () => ({
   __esModule: true,
   default: {
     startListening: (...args: unknown[]) => mockStart(...args),
     stopListening: () => mockStop(),
     abortListening: () => mockAbort(),
+    getRecognition: () => mockRecognizer,
   },
   useSpeechRecognition: () => ({
     listening: mockListening,
@@ -56,6 +62,7 @@ describe('browser speech recognition', () => {
     mockSupported = true;
     mockAutoTranscribeAudio = true;
     mockPendingAbort = null;
+    mockRecognizer = new EventTarget();
     mockAbort.mockImplementation(() => mockPendingAbort ?? Promise.resolve());
   });
 
@@ -81,6 +88,134 @@ describe('browser speech recognition', () => {
     act(() => result.current.startRecording());
 
     expect(mockStart).toHaveBeenCalledWith({ language: 'zh-TW', continuous: true });
+  });
+
+  it('waits for browser audio capture before showing the recording state', () => {
+    const { result, rerender } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(36));
+    mockListening = true;
+    rerender();
+    expect(result.current.isStarting).toBe(true);
+    expect(result.current.isListening).toBe(false);
+
+    act(() => emitAudioEvent('audiostart'));
+    expect(result.current.isStarting).toBe(false);
+    expect(result.current.isListening).toBe(true);
+
+    act(() => emitAudioEvent('audioend'));
+    expect(result.current.isStarting).toBe(true);
+    expect(result.current.isListening).toBe(false);
+
+    act(() => emitAudioEvent('audiostart'));
+    expect(result.current.isStarting).toBe(false);
+    expect(result.current.isListening).toBe(true);
+  });
+
+  it('does not react to late audio events after cancellation', () => {
+    const { result, rerender } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(37));
+    mockListening = true;
+    rerender();
+    act(() => result.current.abortRecording());
+    act(() => emitAudioEvent('audiostart'));
+
+    expect(result.current.isStarting).toBe(false);
+    expect(result.current.isListening).toBe(false);
+  });
+
+  it('does not take over a recognizer that was already listening', () => {
+    mockListening = true;
+    const { result } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(38));
+
+    expect(mockStart).not.toHaveBeenCalled();
+    expect(result.current.isStarting).toBe(false);
+  });
+
+  it('does not start without a verifiable browser audio-start signal', () => {
+    mockRecognizer = null;
+    const { result } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(39));
+
+    expect(mockStart).not.toHaveBeenCalled();
+    expect(result.current.isStarting).toBe(false);
+    expect(result.current.isListening).toBe(false);
+    expect(mockToast).toHaveBeenCalledWith({
+      message: 'com_ui_speech_start_failed',
+      status: 'error',
+    });
+  });
+
+  it('clears the requesting state when recognition start rejects', async () => {
+    mockStart.mockRejectedValueOnce(new Error('start failed'));
+    const { result } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    await act(async () => {
+      result.current.startRecording(40);
+      await Promise.resolve();
+    });
+
+    expect(result.current.isStarting).toBe(false);
+    expect(result.current.isListening).toBe(false);
+    expect(mockToast).toHaveBeenCalledWith({
+      message: 'com_ui_speech_start_failed',
+      status: 'error',
+    });
+  });
+
+  it('does not report an old start failure after its take was cancelled', async () => {
+    let rejectStart!: (reason: Error) => void;
+    mockStart.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectStart = reject;
+        }),
+    );
+    const { result } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(42));
+    act(() => result.current.abortRecording());
+    await act(async () => rejectStart(new Error('late start failure')));
+
+    expect(result.current.isStarting).toBe(false);
+    expect(mockToast).not.toHaveBeenCalledWith({
+      message: 'com_ui_speech_start_failed',
+      status: 'error',
+    });
+  });
+
+  it('leaves the requesting state if microphone access is lost', () => {
+    const { result, rerender } = renderHook(() =>
+      useSpeechToTextBrowser(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(41));
+    mockAvailable = false;
+    rerender();
+
+    expect(result.current.isStarting).toBe(false);
+    expect(result.current.isListening).toBe(false);
+    expect(mockAbort).toHaveBeenCalledTimes(1);
+    expect(mockToast).toHaveBeenCalledWith({
+      message: 'com_ui_microphone_unavailable',
+      status: 'error',
+    });
   });
 
   it('reports unsupported browsers without starting recognition', () => {

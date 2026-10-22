@@ -14,7 +14,9 @@ type SpeechRecognitionController = Pick<
   typeof SpeechRecognitionImport,
   'startListening' | 'stopListening'
 > &
-  Partial<Pick<typeof SpeechRecognitionImport, 'abortListening'>>;
+  Partial<Pick<typeof SpeechRecognitionImport, 'abortListening'>> & {
+    getRecognition?: () => EventTarget | null;
+  };
 type SpeechRecognitionModule = Partial<SpeechRecognitionController> & {
   default?: Partial<SpeechRecognitionController>;
 };
@@ -77,8 +79,10 @@ const useSpeechToTextBrowser = (
   const captureGenerationRef = useRef(0);
   const abortCompletionRef = useRef<Promise<void> | null>(null);
   const startCompletionRef = useRef<Promise<void> | null>(null);
+  const detachAudioEventsRef = useRef<(() => void) | null>(null);
   const timeoutRef = useRef<NodeJS.Timeout | null>();
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
+  const [capturePhase, setCapturePhase] = useState<'idle' | 'starting' | 'capturing'>('idle');
   const [languageSTT] = useRecoilState<string>(store.languageSTT);
 
   const {
@@ -89,9 +93,9 @@ const useSpeechToTextBrowser = (
     isMicrophoneAvailable,
     browserSupportsSpeechRecognition,
   } = useSpeechRecognition();
-  const isListening = listening;
-  const isListeningRef = useRef(isListening);
-  isListeningRef.current = isListening;
+  const isListening = listening && capturePhase === 'capturing';
+  const isListeningRef = useRef(listening);
+  isListeningRef.current = listening;
   const resetTranscriptRef = useRef(resetTranscript);
   resetTranscriptRef.current = resetTranscript;
 
@@ -99,6 +103,8 @@ const useSpeechToTextBrowser = (
     () => () => {
       captureGenerationRef.current += 1;
       pendingCaptureRef.current = null;
+      detachAudioEventsRef.current?.();
+      detachAudioEventsRef.current = null;
       if (timeoutRef.current) {
         clearTimeout(timeoutRef.current);
         timeoutRef.current = null;
@@ -227,6 +233,43 @@ const useSpeechToTextBrowser = (
     lastDisplayedTranscript.current = null;
     ownsRecordingRef.current = true;
 
+    let recognition: EventTarget | null | undefined;
+    try {
+      recognition = SpeechRecognition?.getRecognition?.();
+    } catch {
+      console.error('[SpeechToText] Browser audio-start observation failed');
+    }
+    if (
+      !recognition ||
+      typeof recognition.addEventListener !== 'function' ||
+      typeof recognition.removeEventListener !== 'function'
+    ) {
+      ownsRecordingRef.current = false;
+      activeTakeIdRef.current = undefined;
+      discardTranscriptUntilCaptureRef.current = true;
+      setCapturePhase('idle');
+      console.error('[SpeechToText] Browser audio-start observation unavailable');
+      showToast({ message: localize('com_ui_speech_start_failed'), status: 'error' });
+      return;
+    }
+    const onAudioStart = () => {
+      if (captureGenerationRef.current === pendingCapture.generation && ownsRecordingRef.current) {
+        setCapturePhase('capturing');
+      }
+    };
+    const onAudioEnd = () => {
+      if (captureGenerationRef.current === pendingCapture.generation && ownsRecordingRef.current) {
+        setCapturePhase('starting');
+      }
+    };
+    recognition.addEventListener('audiostart', onAudioStart);
+    recognition.addEventListener('audioend', onAudioEnd);
+    detachAudioEventsRef.current?.();
+    detachAudioEventsRef.current = () => {
+      recognition.removeEventListener('audiostart', onAudioStart);
+      recognition.removeEventListener('audioend', onAudioEnd);
+    };
+
     try {
       const starting = SpeechRecognition.startListening({
         language: languageSTT,
@@ -249,6 +292,10 @@ const useSpeechToTextBrowser = (
               ownsRecordingRef.current = false;
               activeTakeIdRef.current = undefined;
               discardTranscriptUntilCaptureRef.current = true;
+              detachAudioEventsRef.current?.();
+              detachAudioEventsRef.current = null;
+              setCapturePhase('idle');
+              showToast({ message: localize('com_ui_speech_start_failed'), status: 'error' });
             }
             console.error('[SpeechToText] Browser recognizer start failed');
           },
@@ -258,14 +305,18 @@ const useSpeechToTextBrowser = (
       ownsRecordingRef.current = false;
       activeTakeIdRef.current = undefined;
       discardTranscriptUntilCaptureRef.current = true;
+      detachAudioEventsRef.current?.();
+      detachAudioEventsRef.current = null;
+      setCapturePhase('idle');
       console.error('[SpeechToText] Browser recognizer start failed');
+      showToast({ message: localize('com_ui_speech_start_failed'), status: 'error' });
     }
-  }, [finalTranscript, interimTranscript, languageSTT, pendingCapture]);
+  }, [finalTranscript, interimTranscript, languageSTT, localize, pendingCapture, showToast]);
 
   const startRecording = useCallback(
     (takeId?: number) => {
       if (
-        isListening ||
+        listening ||
         isListeningRef.current ||
         ownsRecordingRef.current ||
         pendingCaptureRef.current != null ||
@@ -303,6 +354,7 @@ const useSpeechToTextBrowser = (
       }
 
       const nextCapture = { generation: ++captureGenerationRef.current, takeId };
+      setCapturePhase('starting');
       pendingCaptureRef.current = nextCapture;
       setPendingCapture(nextCapture);
       discardTranscriptUntilCaptureRef.current = true;
@@ -313,7 +365,7 @@ const useSpeechToTextBrowser = (
     },
     [
       browserSupportsSpeechRecognition,
-      isListening,
+      listening,
       isMicrophoneAvailable,
       localize,
       resetTranscript,
@@ -333,6 +385,9 @@ const useSpeechToTextBrowser = (
         await SpeechRecognition.stopListening();
       }
     } finally {
+      detachAudioEventsRef.current?.();
+      detachAudioEventsRef.current = null;
+      setCapturePhase('idle');
       setStoppedTake({ takeId });
     }
   }, []);
@@ -355,6 +410,9 @@ const useSpeechToTextBrowser = (
       timeoutRef.current = null;
     }
     lastDisplayedTranscript.current = null;
+    detachAudioEventsRef.current?.();
+    detachAudioEventsRef.current = null;
+    setCapturePhase('idle');
     ownsRecordingRef.current = false;
     discardTranscriptUntilCaptureRef.current = true;
     activeTakeIdRef.current = undefined;
@@ -407,10 +465,16 @@ const useSpeechToTextBrowser = (
     resetTranscript();
   }, [resetTranscript]);
 
+  useEffect(() => {
+    if (isMicrophoneAvailable || capturePhase === 'idle') return;
+    abortListening();
+    showToast({ message: localize('com_ui_microphone_unavailable'), status: 'error' });
+  }, [abortListening, capturePhase, isMicrophoneAvailable, localize, showToast]);
+
   return {
     isListening,
     isLoading: false,
-    isStarting: false,
+    isStarting: capturePhase === 'starting',
     startRecording,
     stopRecording,
     abortRecording: abortListening,

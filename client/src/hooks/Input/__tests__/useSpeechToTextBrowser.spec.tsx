@@ -16,6 +16,7 @@ const mockResetTranscript = jest.fn();
 let mockListening = false;
 let mockFinalTranscript = '';
 let mockInterimTranscript = '';
+const mockRecognizer = new EventTarget();
 /** Delivers a recognizer result the way the library does: a reducer update that
  *  reaches the consumer only on React's next commit. */
 let mockDeliverFinal: (transcript: string) => void = () => undefined;
@@ -29,6 +30,7 @@ jest.mock('react-speech-recognition', () => {
       startListening: (...args: unknown[]) => mockStartListening(...args),
       stopListening: (...args: unknown[]) => mockStopListening(...args),
       abortListening: (...args: unknown[]) => mockAbortListening(...args),
+      getRecognition: () => mockRecognizer,
     },
     useSpeechRecognition: () => {
       const [finalTranscript, setFinalTranscript] = useState(mockFinalTranscript);

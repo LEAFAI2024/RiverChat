@@ -3076,6 +3076,7 @@
   "com_ui_special_variable_added": "{{0}} special variable added.",
   "com_ui_special_variables": "Special variables",
   "com_ui_speech_not_supported": "Your browser does not support speech recognition",
+  "com_ui_speech_start_failed": "Could not start recording. Please try again.",
   "com_ui_speech_not_supported_use_external": "Your browser does not support speech recognition. Try switching to External STT in Settings > Speech.",
   "com_ui_speech_while_submitting": "Can't submit speech while a response is being generated",
   "com_ui_speech_while_uploading": "Can't submit speech while files are still uploading",
