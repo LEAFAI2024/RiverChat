@@ -27,6 +27,9 @@ describe('runtime handoff authorization', () => {
       getSentWorkHandoff: jest.fn(),
       claimWorkHandoff: jest.fn(),
       cancelWorkHandoff: jest.fn(),
+      pauseWorkHandoff: jest.fn(),
+      resumeWorkHandoff: jest.fn(),
+      revisePendingWorkHandoff: jest.fn(),
       updateWorkHandoff: jest.fn(),
     };
     const workOrders = {
@@ -48,7 +51,11 @@ describe('runtime handoff authorization', () => {
     const service = createWorkHandoffRuntimeService(
       {
         store,
-        drafts: { saveWorkHandoffDraft: jest.fn(), verifyWorkHandoffDraft: jest.fn() },
+        drafts: {
+          saveWorkHandoffDraft: jest.fn(),
+          verifyWorkHandoffDraft: jest.fn(),
+          getSentWorkHandoffResult: jest.fn(),
+        },
         findRecipient: async () => ({ tenantId: 'tenant-1', provider: 'leaf' }),
         canUseAgent: async () => true,
         leaseMs: 60_000,
@@ -90,6 +97,9 @@ describe('runtime handoff authorization', () => {
         getSentWorkHandoff: jest.fn(),
         claimWorkHandoff: jest.fn(),
         cancelWorkHandoff: jest.fn(),
+        pauseWorkHandoff: jest.fn(),
+        resumeWorkHandoff: jest.fn(),
+        revisePendingWorkHandoff: jest.fn(),
         updateWorkHandoff: jest.fn(),
       };
       const workOrders = { get: jest.fn() };
@@ -102,7 +112,11 @@ describe('runtime handoff authorization', () => {
       const service = createWorkHandoffRuntimeService(
         {
           store,
-          drafts: { saveWorkHandoffDraft: jest.fn(), verifyWorkHandoffDraft: jest.fn() },
+          drafts: {
+            saveWorkHandoffDraft: jest.fn(),
+            verifyWorkHandoffDraft: jest.fn(),
+            getSentWorkHandoffResult: jest.fn(),
+          },
           findRecipient: async () => ({ tenantId: 'tenant-1', provider: 'leaf' }),
           canUseAgent: async () => true,
           leaseMs: 60_000,
@@ -156,6 +170,9 @@ describe('runtime handoff configuration', () => {
       getSentWorkHandoff: jest.fn(),
       claimWorkHandoff: jest.fn(),
       cancelWorkHandoff: jest.fn(),
+      pauseWorkHandoff: jest.fn(),
+      resumeWorkHandoff: jest.fn(),
+      revisePendingWorkHandoff: jest.fn(),
       updateWorkHandoff: jest.fn(),
     };
     const workOrders = { get: jest.fn() };
@@ -163,7 +180,11 @@ describe('runtime handoff configuration', () => {
     const resolve = createWorkHandoffServiceResolver(
       {
         store,
-        drafts: { saveWorkHandoffDraft: jest.fn(), verifyWorkHandoffDraft: jest.fn() },
+        drafts: {
+          saveWorkHandoffDraft: jest.fn(),
+          verifyWorkHandoffDraft: jest.fn(),
+          getSentWorkHandoffResult: jest.fn(),
+        },
         findRecipient: jest.fn(),
         canUseAgent: jest.fn(),
         loadConfig,

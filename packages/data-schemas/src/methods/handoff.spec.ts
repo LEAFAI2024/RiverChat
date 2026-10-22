@@ -51,6 +51,90 @@ it('persists one exact handoff across retries and refuses changed input under th
   expect(await WorkHandoff.countDocuments({})).toBe(1);
 });
 
+it('pauses only unclaimed work, fences stale revisions, and resumes under the same owner', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await expect(
+    methods.pauseWorkHandoff({
+      sender: { ...sender, userId: otherUserId },
+      id: input.id,
+      revision: 0,
+    }),
+  ).resolves.toMatchObject({ status: 'not_found' });
+  await expect(
+    methods.pauseWorkHandoff({ sender, id: input.id, revision: 0 }),
+  ).resolves.toMatchObject({
+    status: 'updated',
+    record: { status: 'paused', revision: 1 },
+  });
+  await expect(
+    methods.claimWorkHandoff({ recipient, id: input.id, revision: 1, leaseMs: 60_000 }),
+  ).resolves.toMatchObject({ status: 'conflict' });
+  await expect(
+    methods.resumeWorkHandoff({ sender, id: input.id, revision: 0 }),
+  ).resolves.toMatchObject({ status: 'conflict' });
+  await expect(
+    methods.resumeWorkHandoff({ sender, id: input.id, revision: 1 }),
+  ).resolves.toMatchObject({
+    status: 'updated',
+    record: { status: 'pending', revision: 2 },
+  });
+  const claim = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 2,
+    leaseMs: 60_000,
+  });
+  expect(claim).toMatchObject({ status: 'updated', record: { status: 'running', revision: 3 } });
+  await expect(
+    methods.pauseWorkHandoff({ sender, id: input.id, revision: 3 }),
+  ).resolves.toMatchObject({ status: 'conflict' });
+});
+
+it('allows cancellation of paused work but never resumes cancelled work', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await methods.pauseWorkHandoff({ sender, id: input.id, revision: 0 });
+  await expect(
+    methods.cancelWorkHandoff({ sender, id: input.id, revision: 1 }),
+  ).resolves.toMatchObject({
+    status: 'updated',
+    record: { status: 'cancelled', revision: 2 },
+  });
+  await expect(
+    methods.resumeWorkHandoff({ sender, id: input.id, revision: 2 }),
+  ).resolves.toMatchObject({ status: 'conflict' });
+});
+
+it('does not turn a waiting approval into claimable work through pause and resume', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const claim = await methods.claimWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 0,
+    leaseMs: 60_000,
+  });
+  if (claim.status !== 'updated') throw new Error('Expected claim');
+  await methods.updateWorkHandoff({
+    recipient,
+    id: input.id,
+    revision: 1,
+    claimToken: claim.claimToken,
+    to: 'waiting',
+    waitingReason: 'approval',
+    waitingRef: 'approval:supervisor:1',
+  });
+  await expect(
+    methods.pauseWorkHandoff({ sender, id: input.id, revision: 2 }),
+  ).resolves.toMatchObject({ status: 'conflict' });
+  await expect(
+    methods.resumeWorkHandoff({ sender, id: input.id, revision: 2 }),
+  ).resolves.toMatchObject({ status: 'conflict' });
+  await expect(methods.getReceivedWorkHandoff({ recipient, id: input.id })).resolves.toMatchObject({
+    status: 'waiting',
+    waitingReason: 'approval',
+    waitingRef: 'approval:supervisor:1',
+  });
+});
+
 it('shows the work only to its exact recipient and tenant', async () => {
   await methods.createWorkHandoff({ sender, input });
   await expect(methods.getSentWorkHandoff({ sender, id: input.id })).resolves.toMatchObject({

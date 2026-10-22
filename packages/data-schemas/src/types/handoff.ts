@@ -4,6 +4,7 @@ export type WorkHandoffStatus =
   | 'pending'
   | 'running'
   | 'waiting'
+  | 'paused'
   | 'completed'
   | 'failed'
   | 'cancel_requested'

@@ -33,6 +33,7 @@ const handoffSchema: Schema<IWorkHandoffDocument> = new Schema(
         'pending',
         'running',
         'waiting',
+        'paused',
         'completed',
         'failed',
         'cancel_requested',

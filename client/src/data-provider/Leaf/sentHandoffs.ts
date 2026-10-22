@@ -101,3 +101,54 @@ export function useCancelSentHandoff(accountId: string, groupId: string) {
     },
   );
 }
+
+export function useSetSentHandoffPaused(accountId: string, groupId: string) {
+  const queryClient = useQueryClient();
+  return useMutation(
+    async ({
+      id,
+      revision,
+      workOrderId,
+      action,
+    }: {
+      id: string;
+      revision: number;
+      workOrderId: string;
+      action: 'pause' | 'resume';
+    }) => {
+      const session = captureLeafSession(accountId);
+      if (
+        !isLeafSessionCurrent(session) ||
+        !positiveId.test(groupId) ||
+        !positiveId.test(workOrderId) ||
+        !uuid.test(id) ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0
+      ) {
+        throw new Error('WORK_HANDOFF_TRANSITION_INVALID');
+      }
+      const result =
+        action === 'pause'
+          ? await dataService.pauseLeafSentHandoff(id, revision)
+          : await dataService.resumeLeafSentHandoff(id, revision);
+      if (
+        !isLeafSessionCurrent(session) ||
+        result.status !== 'updated' ||
+        result.record.id !== id ||
+        result.record.senderUserId !== accountId ||
+        result.record.groupId !== groupId ||
+        result.record.workOrderId !== workOrderId ||
+        result.record.revision !== revision + 1 ||
+        result.record.status !== (action === 'pause' ? 'paused' : 'pending')
+      ) {
+        throw new Error('WORK_HANDOFF_TRANSITION_UNCONFIRMED');
+      }
+      return result;
+    },
+    {
+      retry: false,
+      onSettled: () =>
+        queryClient.invalidateQueries([QueryKeys.leafSentHandoffs, accountId, groupId]),
+    },
+  );
+}

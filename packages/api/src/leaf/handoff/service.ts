@@ -57,6 +57,8 @@ export interface WorkHandoffServiceDependencies {
     | 'getSentWorkHandoff'
     | 'claimWorkHandoff'
     | 'cancelWorkHandoff'
+    | 'pauseWorkHandoff'
+    | 'resumeWorkHandoff'
     | 'revisePendingWorkHandoff'
     | 'updateWorkHandoff'
   >;
@@ -414,6 +416,35 @@ export class WorkHandoffService {
         status: result.record.status,
       },
     };
+  }
+
+  /** Only unclaimed work can be safely paused; a running lease must be handled separately. */
+  async pause(sender: AuthContext, id: string, revision: number) {
+    if (!Number.isSafeInteger(revision) || revision < 0)
+      throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
+    await this.readSentAuthorized(sender, id);
+    const result = await this.deps.store.pauseWorkHandoff({
+      sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+      id,
+      revision,
+    });
+    return result.status === 'updated'
+      ? { status: 'updated' as const, record: senderDetail(result.record) }
+      : result;
+  }
+
+  async resume(sender: AuthContext, id: string, revision: number) {
+    if (!Number.isSafeInteger(revision) || revision < 0)
+      throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
+    await this.readSentAuthorized(sender, id);
+    const result = await this.deps.store.resumeWorkHandoff({
+      sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+      id,
+      revision,
+    });
+    return result.status === 'updated'
+      ? { status: 'updated' as const, record: senderDetail(result.record) }
+      : result;
   }
 
   private async readSentAuthorized(sender: AuthContext, id: string) {

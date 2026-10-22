@@ -8,6 +8,7 @@ export const handoffStatuses = new Set([
   'pending',
   'running',
   'waiting',
+  'paused',
   'completed',
   'failed',
   'cancel_requested',

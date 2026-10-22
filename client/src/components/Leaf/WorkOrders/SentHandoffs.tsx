@@ -10,7 +10,11 @@ import {
   TableRow,
 } from '@librechat/client';
 import type { TranslationKeys } from '../../../hooks/useLocalize';
-import { useCancelSentHandoff, useSentHandoffs } from '../../../data-provider/Leaf/sentHandoffs';
+import {
+  useCancelSentHandoff,
+  useSentHandoffs,
+  useSetSentHandoffPaused,
+} from '../../../data-provider/Leaf/sentHandoffs';
 import useLocalize from '../../../hooks/useLocalize';
 import SentInstruction from './SentInstruction';
 import SentResult from './SentResult';
@@ -19,6 +23,7 @@ const statusKeys: Record<string, TranslationKeys> = {
   pending: 'com_ui_wo_handoff_status_pending',
   running: 'com_ui_wo_handoff_status_running',
   waiting: 'com_ui_wo_handoff_status_waiting',
+  paused: 'com_ui_wo_handoff_status_paused',
   completed: 'com_ui_wo_handoff_status_completed',
   failed: 'com_ui_wo_handoff_status_failed',
   cancel_requested: 'com_ui_wo_handoff_status_cancel_requested',
@@ -41,6 +46,7 @@ export default function SentHandoffs({
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
   const result = useSentHandoffs(accountId, groupId, open, cursors[cursors.length - 1]);
   const cancel = useCancelSentHandoff(accountId, groupId);
+  const pause = useSetSentHandoffPaused(accountId, groupId);
   const records = result.data?.records ?? [];
   return (
     <section className="space-y-3" aria-label={localize('com_ui_wo_sent_handoffs')}>
@@ -62,11 +68,14 @@ export default function SentHandoffs({
           <Button
             type="button"
             variant="outline"
-            disabled={result.isFetching || cancel.isLoading}
+            disabled={result.isFetching || cancel.isLoading || pause.isLoading}
             onClick={() => {
               setConfirmId(undefined);
               void result.refetch().then((fresh) => {
-                if (fresh.isSuccess) cancel.reset();
+                if (fresh.isSuccess) {
+                  cancel.reset();
+                  pause.reset();
+                }
               });
             }}
           >
@@ -82,6 +91,7 @@ export default function SentHandoffs({
             </div>
           )}
           {cancel.isError && <p role="alert">{localize('com_ui_wo_handoff_cancel_unconfirmed')}</p>}
+          {pause.isError && <p role="alert">{localize('com_ui_wo_handoff_pause_unconfirmed')}</p>}
           {result.data && !result.isError && !result.isFetching && (
             <>
               <p className="text-text-secondary text-sm">
@@ -148,8 +158,38 @@ export default function SentHandoffs({
                             {localize('com_ui_wo_handoff_view_result')}
                           </Button>
                         )}
-                        {['pending', 'running', 'waiting'].includes(record.status) &&
+                        {['pending', 'paused'].includes(record.status) &&
+                          !pause.isError &&
+                          !cancel.isError && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              disabled={pause.isLoading || cancel.isLoading || result.isFetching}
+                              aria-label={localize(
+                                record.status === 'paused'
+                                  ? 'com_ui_wo_handoff_resume_for'
+                                  : 'com_ui_wo_handoff_pause_for',
+                                { id: record.id },
+                              )}
+                              onClick={() =>
+                                pause.mutate({
+                                  id: record.id,
+                                  revision: record.revision,
+                                  workOrderId: record.workOrderId,
+                                  action: record.status === 'paused' ? 'resume' : 'pause',
+                                })
+                              }
+                            >
+                              {localize(
+                                record.status === 'paused'
+                                  ? 'com_ui_wo_handoff_resume'
+                                  : 'com_ui_wo_handoff_pause',
+                              )}
+                            </Button>
+                          )}
+                        {['pending', 'running', 'waiting', 'paused'].includes(record.status) &&
                           !cancel.isError &&
+                          !pause.isError &&
                           !cancel.isSuccess && (
                             <div className="flex gap-2">
                               {confirmId === record.id ? (
