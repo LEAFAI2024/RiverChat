@@ -30,7 +30,7 @@ Community 人员读取本地 archive，打开页面不自动刷新远端；同�
 
 AI 社区读取工具可查单位、成员、Group 角色人员；调用仍受当前聊天 Group 与服务器权限约束。联系人详情中的历史引用不代表模型可不经权限读取所有 WhatsApp 内容。
 
-当前 WhatsApp 已新增 [AI 只读工具](whatsapp.md)，AI 可按个人账号或受指派的公司号码查聊天/消息；这些是 WhatsApp 工具，不是一个无限范围 Contact List 查询。没有从 Contacts 页面确认 Google/手机通讯录接入、完整居民同步、自动身份合并或自动多人发送工作流。
+当前候选源码没有为内置 LEAF Agent 注册 WhatsApp 账号、聊天或消息查询工具。联系人页面可由用户查看捕获到的联系人，并用准确账号与 contact ID 导航到 WhatsApp 聊天；这不会让 Agent 读取该聊天内容。没有从 Contacts 页面确认 Google/手机通讯录接入、完整居民同步、自动身份合并或自动多人发送工作流。
 
 ## 文件映射
 

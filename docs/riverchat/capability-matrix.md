@@ -13,8 +13,8 @@
 | M05 工单 | 有创建/更新/指派专用路由 | `LEAF_WORK_ORDERS READ` 下读取系统 SQL 工单来源或获授权远端 full detail；列表为有界来源页 | 通用 AI 写入需人工批准且通过 execute 权限；不能由专用 UI API 存在推断 AI 可写 | 读工单明细与读 Task/Subtask 中的关联编号分开授权；指派另需 `ASSIGN_USER` |
 | M06 To-Do | 一次性紀錄CRUD/狀態；Recurring走Schedule | Recurring指定Agent；一次性不enqueue | 一次性notify_user未接通；Recurring仍需當次工具權限 | wake adapter無production source/worker；Schedule實際執行待驗收 |
 | M07 Notebook | 创建/编辑/分类/归档/删除、Daily Log | leaf_save_note / leaf_search_notes | 保存笔记不自动创建 Task 或发送消息 | Daily Log 来源有限；自动生产启用未确认 |
-| M08 WhatsApp | 读消息、媒体、手动发/转发 | 个人4工具/公司3工具只读消息查询；另有摘要及用户触发转文字 | approved-reply注册/来源绑定/发送接口已实现；自动回复与消息→AI/Task闭合未确认 | 个人所有权、公司指派与聊天Group分别校验；只读工具已接线，当前部署待验收 |
-| M09 Contacts | 搜索、详情、来源关联、准确聊天跳转 | 社区单位/住户/角色人员读取；WhatsApp消息另经个人/公司专用工具 | 不按同名/电话自动合并；无自动多收件人发送证明 | WhatsApp 联系人另需 CONTACTS READ |
+| M08 WhatsApp | 在已认证页面读消息/媒体、手动发送/转发 | 内置 LEAF Agent 没有 WhatsApp 账号/聊天/消息查询工具；每日摘要与用户点选音讯后的转录是独立流程 | 用户在页面/API 发起手动发送；审批记录接口不代表 Agent 可直接发送，也不代表自动回复 | 用户会话、账号绑定与功能权限另行验证；候选源码状态不证明当前部署已更新 |
+| M09 Contacts | 搜索、详情、来源关联、准确聊天跳转 | 社区单位/住户/角色人员读取；联系人页面可导航到 WhatsApp，但 Agent 不因此取得消息读取权 | 不按同名/电话自动合并；无自动多收件人发送证明 | WhatsApp 联系人另需 CONTACTS READ |
 | M10 Voice | 启停语音、原生录音/播放 | 文字进入当前原生 Agent 聊天 | 沿用聊天工具权限，语音不自动授权动作 | Engine 与真实通话待验收 |
 | M11 Skills | 创建/上传/编辑/分享/启用 | 加载工作指令及关联文件 | Skill 不赋予工具、权限或排程 | 本地文件/数据库 Skill 分开 |
 | M12 Memory | 读写删除记忆、Opt-out | 按配置与 Agent 分区使用记忆 | 使用已授权记忆工具 | 不等于 Notebook 或业务原始事实 |
@@ -98,20 +98,22 @@ SmartIO 的 task 是表单编辑任务，不能自动当作 PMS Task/Subtask。
 
 Task 与工单的详细能力见 [Tasks](modules/tasks.md)、[Subtasks](modules/subtasks.md)、[Work Orders](modules/work-orders.md) 和 [Workflow](workflows/task-work-order.md)。当前系统同步不再按旧版接口阻挡描述；准确工单详情不再按旧版 summary_only 描述；AI主查询改为系统库存SQL。只更新这些领域，其余集成状态尚未重验。未读取生产同步ledger、未调用远端、未执行真实写入或浏览器验收。
 
-## 2026-10-17 Contacts / WhatsApp 更新
+## Contacts / WhatsApp 源码状态更正（2026-10-22）
 
-详细见 [Contacts](modules/contacts.md)、[WhatsApp](modules/whatsapp.md) 与 [Workflow](workflows/contacts-whatsapp.md)。以下是当前定义及runtime/Agent注册的源码证据，不是线上启用证明。
+详细见 [Contacts](modules/contacts.md)、[WhatsApp](modules/whatsapp.md) 与 [Workflow](workflows/contacts-whatsapp.md)。以下记录候选提交 `ec4bf5fd839899aaba85f51c24774b0861476a70` 的源码状态，不是线上启用证明。
 
 | 能力 | 当前代码状态 | 接通/验收边界 |
 |---|---|---|
-| 个人AI只读（4） | leaf_personal_whatsapp_accounts、leaf_personal_whatsapp_chats、leaf_personal_whatsapp_messages、leaf_personal_whatsapp_all_chat_window | READ+本人账号；个人时间窗有页数/字节预算，检查coverage；真实调用待验收 |
-| 公司AI只读（3） | leaf_company_whatsapp_lines、leaf_company_whatsapp_chats、leaf_company_whatsapp_messages | 公司开关+对话Group+独立号码指派；真实交接失权待验收 |
-| approved reply | 注册/读取审批、验证同用户assistant来源、发送ledger | 不等于自动回复/多人发送；UI完整入口和端到端待核对 |
-| 公司捕获/读取 | active verified identity、tenant/line/generation source scan与line-data读取 | 当前runtime/capture仍有并发修改；迁移/无指派运行/分析备份待验收 |
+| Agent 查询 | 内置 LEAF Agent 不注册 WhatsApp 账号、聊天或消息读取工具；初始化会排除残留的旧 WhatsApp 工具 | 源码可确认；运行中的 API 是否已更新仍需部署版本与实测确认 |
+| 用户手动收发 | 已认证 WhatsApp 页面经受权限保护的 API 读取及发送；发送有内容绑定、幂等键和结果回查 | 需 WhatsApp 连接可用；发送结果不确定时先查状态，不能盲目重发 |
+| 每日摘要 | 摘要设置、按日生成/保存与 worker 为独立流程；只处理用户明确纳入摘要的聊天 | 独立于 Agent 查询；须按账号设置、同意、来源与模型配置验收 |
+| 音讯转录 | 用户在具体音讯上点选后，页面读取该音讯并请求转录 | 用户触发且针对选定音讯；不开放任意聊天/消息查询 |
+| approved reply | 注册/读取审批的 API 及来源校验仍存在 | API 存在不等于 Agent 可直接调用、自动回复或自动多收件人发送 |
+| 公司捕获/读取 | active verified identity、tenant/line/generation source scan与line-data读取 | 员工交接、迁移、无指派运行及分析/备份仍待独立验收 |
 | 社区目录 | 本地人员archive+显式sync；另有单位住户bounded查询 | PMS与VISITOR权限不同；不能宣称完整居民目录 |
 | Contacts interaction | owner/account/JID来源与message引用写入 | 公司line读取分支与旧owned-binding interaction兼容待验收 |
 
-来源：[assistant-tools](../../packages/api/src/leaf/whatsapp/assistant-tools.ts)、[runtime授权port](../../packages/api/src/leaf/login/runtime.ts)、[Agent注册](../../packages/api/src/agents/initialize.ts)、[Contacts runtime](../../packages/api/src/leaf/contacts/runtime.ts)。本轮未访问私人消息、生产DB、provider或浏览器，也未执行测试与发送。
+来源：[Agent初始化](../../packages/api/src/agents/initialize.ts)、[WhatsApp HTTP路由](../../packages/api/src/leaf/whatsapp/http.ts)、[发送路由](../../packages/api/src/leaf/whatsapp/sendHttp.ts)、[摘要路由与worker](../../packages/api/src/leaf/whatsapp/summaryHttp.ts)、[Contacts runtime](../../packages/api/src/leaf/contacts/runtime.ts)。代码变更见提交 `ec4bf5fd839899aaba85f51c24774b0861476a70`；本轮只更新文档，没有读取私人消息、生产数据库、provider 或浏览器，也没有执行测试或发送消息。
 
 ## 2026-10-17 PMS / MCP / SOP 复查
 

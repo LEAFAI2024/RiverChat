@@ -15,7 +15,7 @@
 | M05 | Work Orders：S01 列表/筛选；S02 詳情；S03 创建/更新；S04 分类；S05 指派；S06 TaskLinks | `/work-orders` 与准确 ID 详情 | `LEAF_WORK_ORDERS READ` 下读系统工单来源或 PMS 准确 full detail；跨表关系还需 Task 来源 | 专用读写 API 已实现；列表保留分页元数据，准确详情返回 full；指派另需 `ASSIGN_USER`；UI全量遍历及写入待验收 |
 | M06 | To-Do：S01 个人待办；S02 完成/取消；S03 Recurring；S04 执行记录 | `/todos`；一次性/重复视图，复用 SchedulePanel | Recurring Schedule 可指定 Agent 与指令并记录执行；一次性待办唤醒未接通 | 一次性儲存/編輯已實現，通知wake缺正式接線；Recurring獨立走Schedule，實際執行待驗收 |
 | M07 | Notebook：S01 笔记；S02 层级分类；S03 归档/恢复/删除；S04 Daily Log | `/notebook`、My Notes/Daily Log；`/api/notebook` | `leaf_save_note`、`leaf_search_notes`；Daily Log 保存有限来源资料 | 已实现；daily.ts 已有生成逻辑；自动每日启用状态待核对 |
-| M08 | WhatsApp：S01 连接/接收；S02 聊天/消息；S03 搜索；S04 群组；S05 媒体/上传；S06 手动发送/转发；S07 摘要/转文字 | `/whatsapp`；`/api/auth/leaf/whatsapp` | 个人4个/公司3个只读工具已注册接线，另有摘要/转文字及approved-reply API；自动回复/消息交接不能推断已完成 | 页面/API/worker、AI读取与公司line-data接线已实现；真实连接/媒体/发送/审批待验收 |
+| M08 | WhatsApp：S01 连接/接收；S02 聊天/消息；S03 搜索；S04 群组；S05 媒体/上传；S06 手动发送/转发；S07 摘要/转文字 | `/whatsapp`；`/api/auth/leaf/whatsapp` | 内置 LEAF Agent 不注册 WhatsApp 账号/聊天/消息查询工具；摘要与用户点选音讯转录为独立流程；人工发送经已认证页面/API | 页面/API/worker 与公司line-data接线存在；真实连接、provider、消息收发仍须对应部署验收 |
 | M09 | Contacts：S01 WhatsApp 列表；S02 详情/聊天；S03 社区单位/住户；S04 来源绑定/档案 | `/contacts`、Contacts/Community | 社区工具查单位、成员；来源 ID 用于准确关系，文本匹配仅候选 | 个人联系人、Group人员archive和有界单位住户查询已实现；完整居民同步未建立，Google/手机来源未确认 |
 | M10 | Voice：S01 原生录音/STT/TTS；S02 Natural Voice；S03 会话/回答绑定；S04 管理/日志 | 聊天语音控件、`client/src/voice`、语音管理 API | 转文字进入原生聊天，回答送回会话播放 | 适配与管理代码已实现；外部 Engine、实际通话与清理待验收 |
 | M11 | Skills：S01 列表/启用；S02 创建/上传；S03 编辑/文件；S04 分享；S05 部署加载 | SkillsView、侧栏、`/api/skills`、`skill/` | 提供工作指令；不自行建立连接或注册排程 | 已实现管理与加载；本地 4 个 SKILL.md；数据库 Skill 数量未查 |
@@ -72,7 +72,7 @@
 
 ## Contacts / WhatsApp 复查入口
 
-[Contact List](modules/contacts.md)、[WhatsApp](modules/whatsapp.md)、[W05–W10](workflows/contacts-whatsapp.md)。旧“消息AI读取工具移除”的结论已由当前 assistant-tools/runtime/initialize 接线更新。公司line-data捕获、读取与verified identity已出现实际接线；员工交接、迁移、分析/备份仍须独立验收。
+[Contact List](modules/contacts.md)、[WhatsApp](modules/whatsapp.md)、[W05–W10](workflows/contacts-whatsapp.md)。候选提交 `ec4bf5fd839899aaba85f51c24774b0861476a70` 已移除内置 Agent 的 WhatsApp 账号/聊天/消息查询工具，并排除残留的旧工具请求；这不影响用户从已认证 WhatsApp 页面读取与手动收发。摘要、音讯转录各走独立流程。公司line-data捕获、读取与verified identity有源码接线；员工交接、迁移、分析/备份及实际部署仍须独立验收。
 
 ## PMS / MCP / SOP 当前详情
 

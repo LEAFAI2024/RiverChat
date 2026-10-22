@@ -65,10 +65,14 @@ Task/Subtask 记录里出现准确的 Work Order ID，只表示该来源记录�
 ## Contacts / WhatsApp 详细文档（2026-10-17）
 
 - [Contact List](modules/contacts.md)：个人联系人、来源互动、社区人员、单位住户与权限差异。
-- [WhatsApp](modules/whatsapp.md)：10个子模块、个人/公司AI读取、审批接口、接收与媒体。
-- [Contacts / WhatsApp Workflow](workflows/contacts-whatsapp.md)：W05–W10 的查看、同步、AI读取、发送与摘要流程。
+- [WhatsApp](modules/whatsapp.md)：10个子模块、人工收发、摘要/转录、公司号码与 Agent 存取边界。
+- [Contacts / WhatsApp Workflow](workflows/contacts-whatsapp.md)：W05–W10 的联系人、同步、人工收发、Agent 限制与摘要/转录流程。
 
 本节只覆盖联络人及 WhatsApp。2026-10-17 复查时，共享工作区包含并行中的未提交修改；这是当时的工作树快照，不表示目前仍由其他窗口修改。验收仍需绑定实际部署版本。
+
+## WhatsApp Agent 工具现况（2026-10-22 源码核对）
+
+在当前候选源码 `ec4bf5fd839899aaba85f51c24774b0861476a70` 中，内置 LEAF Agent 不再注册 WhatsApp 账号、聊天或消息查询工具；旧请求中残留的 WhatsApp 工具也会被排除。用户仍可在已认证的 WhatsApp 页面读取聊天及手动发送。每日摘要和用户点选音讯后的转录是各自独立的流程，不代表 Agent 可直接查询 WhatsApp 内容。此结论只描述该候选源码，不证明目前运行中的页面/API 已更新；部署与实测证据见[验收帐本](governance/verification-status.md)。
 
 ## PMS / MCP / SOP 详细文档（2026-10-17）
 
