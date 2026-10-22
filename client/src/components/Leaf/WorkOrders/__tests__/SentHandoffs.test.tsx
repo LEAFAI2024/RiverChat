@@ -1,5 +1,5 @@
 import { MemoryRouter } from 'react-router-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   useCancelSentHandoff,
   useSentHandoffs,
@@ -184,6 +184,140 @@ it('shows a completed result only after an explicit click and labels delivery un
     </MemoryRouter>,
   );
   expect(screen.queryByText('Saved supervisor draft')).not.toBeInTheDocument();
+});
+
+it.each([
+  ['data', 'com_ui_wo_handoff_waiting_data'],
+  ['approval', 'com_ui_wo_handoff_waiting_approval'],
+  ['external_receipt', 'com_ui_wo_handoff_waiting_receipt'],
+  [undefined, 'com_ui_wo_handoff_waiting_unknown'],
+])('shows the sent handoff waiting reason %s only after expansion', (waitingReason, key) => {
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'waiting' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  detail.mockReturnValue({
+    data: {
+      ...record,
+      status: 'waiting',
+      senderUserId: 'synthetic-owner',
+      instruction: 'Supervisor only',
+      waitingReason,
+    },
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  expect(screen.queryByText(key)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_waiting_for' }));
+  expect(screen.getByRole('status')).toHaveTextContent(key);
+  expect(screen.getByText('Supervisor only')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_waiting_for' }));
+  expect(screen.queryByText(key)).not.toBeInTheDocument();
+});
+
+it('removes a waiting panel when a confirmed list refresh changes its status', () => {
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'waiting' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  detail.mockReturnValue({
+    data: {
+      ...record,
+      status: 'waiting',
+      senderUserId: 'synthetic-owner',
+      instruction: 'Old instruction',
+      waitingReason: 'approval',
+    },
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  const view = show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_waiting_for' }));
+  expect(screen.getByText('com_ui_wo_handoff_waiting_approval')).toBeInTheDocument();
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'running', revision: 3 }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  view.rerender(
+    <MemoryRouter>
+      <SentHandoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByText('com_ui_wo_handoff_waiting_approval')).not.toBeInTheDocument();
+  expect(screen.queryByText('Old instruction')).not.toBeInTheDocument();
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'waiting', revision: 4 }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  detail.mockReturnValue({
+    data: {
+      ...record,
+      status: 'waiting',
+      revision: 4,
+      senderUserId: 'synthetic-owner',
+      instruction: 'Current instruction',
+      waitingReason: 'approval',
+    },
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  view.rerender(
+    <MemoryRouter>
+      <SentHandoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_waiting_for' }));
+  expect(screen.getByText('com_ui_wo_handoff_waiting_approval')).toBeInTheDocument();
+  expect(screen.getByText('Current instruction')).toBeInTheDocument();
+});
+
+it('offers retry and close when a waiting detail read fails', () => {
+  const refetch = jest.fn();
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'waiting' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  detail.mockReturnValue({
+    data: undefined,
+    isFetching: false,
+    isError: true,
+    refetch,
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_waiting_for' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_wo_handoff_detail_unavailable');
+  fireEvent.click(
+    within(screen.getByRole('region', { name: 'com_ui_wo_handoff_view_waiting_for' })).getByRole(
+      'button',
+      { name: 'com_ui_wo_handoffs_refresh' },
+    ),
+  );
+  expect(refetch).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 });
 
 it('removes a saved result when the sent list refresh fails with stale records', () => {

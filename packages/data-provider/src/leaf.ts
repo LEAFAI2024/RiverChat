@@ -20,6 +20,7 @@ export interface LeafSentHandoffDetail {
   workOrderId: string;
   status: string;
   instruction: string;
+  waitingReason?: 'data' | 'approval' | 'external_receipt';
 }
 export interface LeafSentHandoffResult {
   handoffId: string;

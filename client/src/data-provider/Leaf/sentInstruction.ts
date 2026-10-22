@@ -29,7 +29,9 @@ export function useSentHandoffDetail(
         !Number.isSafeInteger(result.revision) ||
         result.revision < 0 ||
         typeof result.instruction !== 'string' ||
-        result.instruction.length > 8000
+        result.instruction.length > 8000 ||
+        (result.waitingReason !== undefined &&
+          !['data', 'approval', 'external_receipt'].includes(result.waitingReason))
       ) {
         throw new Error('WORK_HANDOFF_RESPONSE_INVALID');
       }

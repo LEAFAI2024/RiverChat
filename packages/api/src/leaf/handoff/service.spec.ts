@@ -333,6 +333,28 @@ it('rechecks sender authority and Work Order before revising only a pending inst
   ).rejects.toThrow('WORK_HANDOFF_SOURCE_CHANGED');
 });
 
+it('shows a sender the waiting gate without exposing its private reference', async () => {
+  const f = fixture();
+  f.getSentWorkHandoff.mockResolvedValue({
+    ...input,
+    senderUserId: sender.riverUserId,
+    status: 'waiting',
+    revision: 2,
+    waitingReason: 'approval',
+    waitingRef: 'private-approval-record',
+  });
+  await expect(f.service.readSent(sender, input.id)).resolves.toMatchObject({
+    status: 'waiting',
+    waitingReason: 'approval',
+  });
+  const read = await f.service.readSent(sender, input.id);
+  expect(read).not.toHaveProperty('waitingRef');
+  f.canUseAgent.mockResolvedValue(false);
+  await expect(f.service.readSent(sender, input.id)).rejects.toThrow(
+    'WORK_HANDOFF_AGENT_NOT_AUTHORIZED',
+  );
+});
+
 it('lets the current authorized sender read only the committed result draft', async () => {
   const f = fixture();
   const draftId = 'e2ef7357-5452-4011-8e9b-975905cc3224';

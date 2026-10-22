@@ -115,6 +115,9 @@ function senderDetail(record: WorkHandoffRecord): LeafSentHandoffDetail {
     workOrderId: record.workOrderId,
     status: record.status,
     instruction: record.instruction,
+    ...(record.status === 'waiting' && record.waitingReason
+      ? { waitingReason: record.waitingReason }
+      : {}),
   };
 }
 

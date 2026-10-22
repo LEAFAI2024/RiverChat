@@ -41,7 +41,12 @@ export default function SentHandoffs({
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
   const [confirmId, setConfirmId] = useState<string>();
-  const [editTarget, setEditTarget] = useState<{ id: string; workOrderId: string }>();
+  const [editTarget, setEditTarget] = useState<{
+    id: string;
+    workOrderId: string;
+    status: string;
+    revision: number;
+  }>();
   const [resultTarget, setResultTarget] = useState<{ id: string; workOrderId: string }>();
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
   const result = useSentHandoffs(accountId, groupId, open, cursors[cursors.length - 1]);
@@ -124,21 +129,37 @@ export default function SentHandoffs({
                       </TableCell>
                       <TableCell>{new Date(record.updatedAt).toLocaleString()}</TableCell>
                       <TableCell>
-                        {record.status === 'pending' && !cancel.isError && (
+                        {['pending', 'waiting'].includes(record.status) && !cancel.isError && (
                           <Button
                             type="button"
                             variant="outline"
-                            aria-label={localize('com_ui_wo_handoff_edit_for', { id: record.id })}
+                            aria-label={localize(
+                              record.status === 'waiting'
+                                ? 'com_ui_wo_handoff_view_waiting_for'
+                                : 'com_ui_wo_handoff_edit_for',
+                              { id: record.id },
+                            )}
                             onClick={() => {
                               setConfirmId(undefined);
                               setEditTarget(
-                                editTarget?.id === record.id
+                                editTarget?.id === record.id &&
+                                  editTarget?.status === record.status &&
+                                  editTarget?.revision === record.revision
                                   ? undefined
-                                  : { id: record.id, workOrderId: record.workOrderId },
+                                  : {
+                                      id: record.id,
+                                      workOrderId: record.workOrderId,
+                                      status: record.status,
+                                      revision: record.revision,
+                                    },
                               );
                             }}
                           >
-                            {localize('com_ui_wo_handoff_edit_instruction')}
+                            {localize(
+                              record.status === 'waiting'
+                                ? 'com_ui_wo_handoff_view_waiting'
+                                : 'com_ui_wo_handoff_edit_instruction',
+                            )}
                           </Button>
                         )}
                         {record.status === 'completed' && (
@@ -275,17 +296,26 @@ export default function SentHandoffs({
               </div>
             </>
           )}
-          {editTarget && (
-            <SentInstruction
-              key={editTarget.id}
-              accountId={accountId}
-              groupId={groupId}
-              workOrderId={editTarget.workOrderId}
-              handoffId={editTarget.id}
-              suspended={result.isError || result.isFetching}
-              onClose={() => setEditTarget(undefined)}
-            />
-          )}
+          {editTarget &&
+            (result.isFetching ||
+              result.isError ||
+              records.some(
+                (record) =>
+                  record.id === editTarget.id &&
+                  record.status === editTarget.status &&
+                  record.revision === editTarget.revision,
+              )) && (
+              <SentInstruction
+                key={editTarget.id}
+                accountId={accountId}
+                groupId={groupId}
+                workOrderId={editTarget.workOrderId}
+                handoffId={editTarget.id}
+                readOnly={editTarget.status === 'waiting'}
+                suspended={result.isError || result.isFetching}
+                onClose={() => setEditTarget(undefined)}
+              />
+            )}
           {resultTarget &&
             !result.isError &&
             records.some(
