@@ -1,3 +1,5 @@
+import { ContentTypes } from 'librechat-data-provider';
+import type { TMessageContentParts } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 
 export type WorkReference = {
@@ -434,6 +436,44 @@ export function referencesFromTool(
     const reference = taskReference(row);
     return reference ? [reference, ...subtaskReferences(row)] : [];
   });
+}
+
+/** User-submitted message payloads are never authoritative tool-result provenance. */
+export function referencesFromAssistantMessage(
+  isCreatedByUser: boolean | null | undefined,
+  isUserSubmitted: boolean | undefined,
+  content: TMessageContentParts[] | undefined,
+): WorkReference[] {
+  if (isCreatedByUser !== false || isUserSubmitted === true) return [];
+
+  const byKey = new Map<string, WorkReference>();
+  const conflicts = new Set<string>();
+  for (const part of content ?? []) {
+    if (part?.type !== ContentTypes.TOOL_CALL) continue;
+    const call = part.tool_call;
+    if (
+      !('name' in call) ||
+      typeof call.name !== 'string' ||
+      !('output' in call) ||
+      typeof call.output !== 'string'
+    )
+      continue;
+    for (const reference of referencesFromTool(call.name, call.output)) {
+      if (
+        reference.kind !== 'task' &&
+        reference.kind !== 'subtask' &&
+        reference.kind !== 'work_order'
+      )
+        continue;
+      const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
+      const previous = byKey.get(key);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(reference)) conflicts.add(key);
+      else byKey.set(key, reference);
+    }
+  }
+  return [...byKey.entries()]
+    .filter(([key]) => !conflicts.has(key))
+    .map(([, reference]) => reference);
 }
 
 /** References are shown next to the composer and sent as explicit IDs, never as guessed identities. */
