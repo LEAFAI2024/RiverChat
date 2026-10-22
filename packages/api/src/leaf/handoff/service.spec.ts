@@ -91,6 +91,7 @@ it('derives source version from the authorized source read and authenticated sen
   const saved = { id: input.id, status: 'pending' } as WorkHandoffRecord;
   f.createWorkHandoff.mockResolvedValue(saved);
   await expect(f.service.create(sender, input)).resolves.toBe(saved);
+  expect(f.findRecipient).toHaveBeenCalledWith(sender.tenantId, recipient.riverUserId);
   expect(f.get).toHaveBeenCalledWith(sender, '764', '1164');
   expect(f.createWorkHandoff).toHaveBeenCalledWith({
     sender: { tenantId: sender.tenantId, userId: sender.riverUserId },

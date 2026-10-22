@@ -59,7 +59,10 @@ export interface WorkHandoffServiceDependencies {
       workOrderId: string,
     ) => Promise<WorkOrderDetailResponse>;
   };
-  findRecipient: (userId: string) => Promise<{ tenantId?: string; provider: string } | null>;
+  findRecipient: (
+    tenantId: string,
+    userId: string,
+  ) => Promise<{ tenantId?: string; provider: string } | null>;
   canUseAgent: (actor: { tenantId: string; userId: string }, agentId: string) => Promise<boolean>;
   canReceiveWork: (
     recipient: { tenantId: string; userId: string },
@@ -101,7 +104,7 @@ export class WorkHandoffService {
     const input = parsed.data;
     if (sender.riverUserId === input.recipientUserId)
       throw new FoundationError('WORK_HANDOFF_SAME_USER');
-    const recipient = await this.deps.findRecipient(input.recipientUserId);
+    const recipient = await this.deps.findRecipient(sender.tenantId, input.recipientUserId);
     if (!recipient || recipient.provider !== 'leaf' || recipient.tenantId !== sender.tenantId) {
       throw new FoundationError('WORK_HANDOFF_RECIPIENT_NOT_AVAILABLE');
     }
