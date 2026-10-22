@@ -34,6 +34,7 @@ const {
   verifyWorkHandoffDraft,
   getUserPrincipals,
   hasPermission,
+  recordAuditEntry,
 } = require('~/models');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkPermission } = require('~/server/services/PermissionService');
@@ -71,6 +72,10 @@ module.exports = createLeafRuntime({
     },
     drafts: { saveWorkHandoffDraft, verifyWorkHandoffDraft },
     loadConfig: getAppConfig,
+  },
+  handoffAdmin: {
+    hasCapability,
+    audit: { recordAuditEntry },
   },
   // Reuse the installed byte-based detector; uploaded browser MIME is not authority.
   detectWhatsAppUploadType: async (path) => (await import('file-type')).fileTypeFromFile(path),

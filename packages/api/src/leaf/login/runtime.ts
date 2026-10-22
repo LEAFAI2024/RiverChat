@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import { Router } from 'express';
 import { PermissionTypes } from 'librechat-data-provider';
 import type { Request, RequestHandler, Response } from 'express';
+import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
@@ -46,6 +47,7 @@ import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
+import { createAdministrativeHandoffControls } from '../handoff/admin';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
@@ -179,6 +181,18 @@ export interface LeafRuntimeOptions
   detectWhatsAppUploadType?: WhatsAppUploadTypeDetector;
   whatsappCompanyLineAdmin?: WhatsAppCompanyLineAdminRuntimeOptions;
   handoff?: WorkHandoffRuntimeDependencies;
+  handoffAdmin?: {
+    hasCapability: (
+      user: {
+        id: string;
+        role: string;
+        tenantId?: string;
+        idOnTheSource?: string | null;
+      },
+      capability: SystemCapability,
+    ) => Promise<boolean>;
+    audit: Pick<AuditLogMethods, 'recordAuditEntry'>;
+  };
 }
 
 export function requiredLeafAccessSecret(env: Record<string, string | undefined>): string {
@@ -1142,6 +1156,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const handoffs = options.handoff
     ? createWorkHandoffServiceResolver(options.handoff, workOrders, foundation)
     : undefined;
+  const handoffAdminControls =
+    handoffs && options.handoffAdmin && options.env.LEAF_WORK_MCP_URL
+      ? createAdministrativeHandoffControls({
+          tenantId: required('LEAF_TENANT_ID'),
+          hasCapability: options.handoffAdmin.hasCapability,
+          reader: new LeafWorkOrderMcpReader(options.env.LEAF_WORK_MCP_URL),
+          audit: options.handoffAdmin.audit,
+        })
+      : undefined;
   router.use(
     createLeafRouter({
       ...options,
@@ -1155,6 +1178,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       workStore,
       workOrders,
       handoffs,
+      handoffAdminControls,
       getReadiness: initialization.getReadiness,
       publicOrigin: publicOrigin.origin,
       secureCookies: publicOrigin.protocol === 'https:',
