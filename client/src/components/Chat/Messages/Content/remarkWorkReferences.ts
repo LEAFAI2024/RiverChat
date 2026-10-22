@@ -47,6 +47,25 @@ function transformText(node: MarkdownNode): MarkdownNode[] | undefined {
   return result;
 }
 
+function textContent(node: MarkdownNode): string | undefined {
+  if (node.type === 'text') return node.value ?? '';
+  if (!node.children || node.type === 'inlineCode' || node.type === 'image') return undefined;
+  const parts = node.children.map(textContent);
+  return parts.some((part) => part === undefined) ? undefined : parts.join('');
+}
+
+function linkedWorkReference(node: MarkdownNode): MarkdownNode {
+  if (node.url?.startsWith('leaf-work:')) return node;
+  const label = textContent(node)?.trim();
+  if (!label) return node;
+  workReferencePattern.lastIndex = 0;
+  const match = workReferencePattern.exec(label);
+  if (!match || match.index !== 0 || match[0] !== label) return node;
+  const id = referenceId(match);
+  if (!/^[1-9]\d*$/.test(id)) return node;
+  return { ...node, url: `leaf-work:${referenceKind(match)}:${id}` };
+}
+
 /** Link only explicit work identifiers; the renderer validates them against source-backed refs. */
 export default function remarkWorkReferences() {
   return (tree: MarkdownNode) => {
@@ -56,7 +75,8 @@ export default function remarkWorkReferences() {
       const next: MarkdownNode[] = [];
       for (const child of children) {
         if (child.type === 'text') next.push(...(transformText(child) ?? [child]));
-        else if (child.type === 'link' || child.type === 'linkReference') next.push(child);
+        else if (child.type === 'link') next.push(linkedWorkReference(child));
+        else if (child.type === 'linkReference') next.push(child);
         else {
           visit(child);
           next.push(child);

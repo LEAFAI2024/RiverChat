@@ -100,6 +100,33 @@ test.each([
   expect(mockOpenForEditing).toHaveBeenCalledWith(reference);
 });
 
+test('turns an explicitly linked source-backed Subtask ID into an in-chat editor button', () => {
+  const subtask: WorkReference = {
+    kind: 'subtask',
+    groupId: '764',
+    taskId: 2104,
+    id: 9458,
+    sourceId: 'capture-subtask-9458',
+    label: 'Inspect the affected unit',
+  };
+  renderMarkdown('[9458 · Step 1](http://127.0.0.1:33090/c/chat-id)', [subtask]);
+
+  const button = screen.getByRole('button', {
+    name: 'com_ui_edit com_ui_leaf_work_type_subtask #9458',
+  });
+  expect(button).toHaveTextContent('9458 · Step 1');
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  fireEvent.click(button);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(subtask);
+});
+
+test('does not navigate when an explicit work-ID link has no verified source reference', () => {
+  renderMarkdown('[Subtask #18](http://127.0.0.1:33090/c/chat-id)', []);
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.getByText('Subtask #18')).toBeInTheDocument();
+});
+
 test.each([
   ['no source reference', [], 'Task #17'],
   ['ambiguous groups', [task, { ...task, groupId: '765' }], 'Task #17'],
