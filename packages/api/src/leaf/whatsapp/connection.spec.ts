@@ -801,6 +801,61 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(registry.companyLineHandoverEnables).toEqual([true]);
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledWith(config, binding.storePath, true);
   });
+  test('first use of an unregistered assigned company line pairs before starting sync', async () => {
+    await mkdir(binding.storePath, { recursive: true });
+    const assignedBinding: WhatsAppBinding = { ...binding, companyLine: true };
+    registry.rows.get(binding.accountId)!.binding = assignedBinding;
+    registry.rows.get(binding.accountId)!.registered = false;
+    connections = new WhatsAppConnections(
+      {
+        pool,
+        receiverPool,
+        config,
+        operatorBindings: () => [],
+        resolveBinding: async (requestedOwner, accountId) => {
+          if (
+            accountId !== assignedBinding.accountId ||
+            requestedOwner.tenantId !== owner.tenantId ||
+            requestedOwner.riverUserId !== owner.riverUserId
+          )
+            throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+          return assignedBinding;
+        },
+        authorizeBackground: async () => {},
+        capture,
+        reportFailure: report,
+      },
+      registry,
+    );
+
+    await connections.connect(owner, binding.accountId, check);
+
+    expect(registry.companyLineHandoverEnables).toEqual([true]);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      true,
+    );
+    event('qr_code', { code: 'synthetic-company-line-QR' });
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'pairing',
+      qrCode: 'synthetic-company-line-QR',
+      verifiedConnected: false,
+    });
+
+    event('connected');
+    await waitFor(() => jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length === 2);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      false,
+    );
+    expect(registry.rows.get(binding.accountId)!.authenticated).toBe(true);
+    event('connected');
+    await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
+    await expect(connections.assertReady(assignedBinding)).resolves.toBeUndefined();
+  });
   test('old managed ownerHash/UUID path is rejected without rewriting the binding', async () => {
     jest.replaceProperty(process, 'platform', 'linux');
     const hash = createHash('sha256')

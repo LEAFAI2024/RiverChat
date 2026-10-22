@@ -696,6 +696,10 @@ export class WhatsAppConnections {
       if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_ROW_FAILED');
       throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
     }
+    // Company-line stores can be provisioned before a phone has linked them.
+    // Start the explicit QR auth flow on first use; legacy operator bindings
+    // still use sync unless they were created as registered accounts.
+    const pairingProcess = !row.authenticated && (row.registered || binding.companyLine === true);
     const lease = await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_CLAIM_FAILED', () =>
       this.registry.claim(binding, authorize),
     );
@@ -720,11 +724,7 @@ export class WhatsAppConnections {
       if (this.closing || operation?.cancelResume)
         throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
       try {
-        child = spawnWhatsAppReceiver(
-          this.options.config,
-          binding.storePath,
-          row.registered && !row.authenticated,
-        );
+        child = spawnWhatsAppReceiver(this.options.config, binding.storePath, pairingProcess);
       } catch (error) {
         if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_SPAWN_FAILED');
         throw error;
@@ -766,7 +766,7 @@ export class WhatsAppConnections {
       pending: Promise.resolve(),
       queued: 0,
       clientError: () => this.fail(job, 'WHATSAPP_CONNECTION_LEASE_LOST'),
-      pairingProcess: row.registered && !row.authenticated,
+      pairingProcess,
       transitioning: false,
       detachProcess: () => {},
       processGeneration: 0,
