@@ -418,6 +418,52 @@ it('sends search to the server and uses its cursor for the next page', async () 
   );
 });
 
+it('keeps a Daily Log search scoped to its tab after switching away and back', async () => {
+  const matchingDaily: NotebookItem = {
+    ...item,
+    id: 'daily-match',
+    kind: 'daily_log',
+    title: 'Supplier update',
+    source: { kind: 'activity', reference: 'activity-match' },
+  };
+  getNotebook.mockImplementation(async (kind, q) => {
+    if (kind === 'note') return { items: [item] };
+    return { items: q === 'supplier' ? [matchingDaily] : [] };
+  });
+  setup();
+  await screen.findByText(item.title);
+
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  expect(await screen.findByText('com_ui_notebook_empty_daily')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('com_ui_notebook_search'), {
+    target: { value: 'supplier' },
+  });
+  expect(await screen.findByText(matchingDaily.title)).toBeInTheDocument();
+  expect(getNotebook).toHaveBeenCalledWith(
+    'daily_log',
+    'supplier',
+    undefined,
+    expect.any(AbortSignal),
+    { state: 'active' },
+  );
+  const searchedDailyReads = getNotebook.mock.calls.filter(
+    ([kind, q]) => kind === 'daily_log' && q === 'supplier',
+  ).length;
+
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_notes' }));
+  expect(screen.getByLabelText('com_ui_notebook_search')).toHaveValue('supplier');
+  expect(await screen.findByText(item.title)).toBeInTheDocument();
+  expect(screen.queryByText(matchingDaily.title)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  expect(await screen.findByText(matchingDaily.title)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      getNotebook.mock.calls.filter(([kind, q]) => kind === 'daily_log' && q === 'supplier'),
+    ).toHaveLength(searchedDailyReads + 1),
+  );
+  expect(screen.queryByText(item.title)).not.toBeInTheDocument();
+});
+
 it('creates a manual note with only title and content and refreshes the list', async () => {
   setup();
   await screen.findByText(item.title);
