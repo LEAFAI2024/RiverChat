@@ -590,7 +590,17 @@ test('page remount restores the owned remembered account and starts one new auto
   ]);
 });
 
-test('opening an eligible WhatsApp account starts it and displays first-pairing QR inline', async () => {
+test.each([
+  { scenario: 'first pairing', phase: 'idle' as const },
+  {
+    scenario: 'reconnect after a stop',
+    phase: 'stopped' as const,
+    lastConnectedAt: '2026-10-22T10:00:00.000Z',
+  },
+])('opening an eligible WhatsApp account starts $scenario and displays its QR inline', async ({
+  phase,
+  lastConnectedAt,
+}) => {
   const connectableAccounts: WhatsAppAccountsResponse = {
     accounts: [account],
     preferredAccountId: account.id,
@@ -598,9 +608,10 @@ test('opening an eligible WhatsApp account starts it and displays first-pairing 
   };
   let connectionState: WhatsAppConnectionState = {
     accountId: account.id,
-    phase: 'idle',
+    phase,
     desiredRunning: false,
     verifiedConnected: false,
+    ...(lastConnectedAt ? { lastConnectedAt } : {}),
   };
   const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
     if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };

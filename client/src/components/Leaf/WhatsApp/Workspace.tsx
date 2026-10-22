@@ -192,9 +192,7 @@ function Inbox({
     )
       return;
 
-    const recoveryNeeded =
-      state.phase === 'idle' ||
-      (state.desiredRunning && ['stopped', 'failed', 'expired'].includes(state.phase));
+    const recoveryNeeded = ['idle', 'stopped', 'failed', 'expired'].includes(state.phase);
     if (!recoveryNeeded) return;
 
     autoConnectStarted.current = true;
