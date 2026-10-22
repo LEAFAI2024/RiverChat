@@ -34,7 +34,7 @@ function pmsRpcInputSchema(name: string, schema: AnySchema): AnySchema {
       ),
     ),
     ...(schema.required
-      ? { required: schema.required.filter((field) => !excluded.has(field)) }
+      ? { required: schema.required.filter((field: string) => !excluded.has(field)) }
       : {}),
   };
 }
