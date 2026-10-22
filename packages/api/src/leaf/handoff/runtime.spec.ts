@@ -32,6 +32,7 @@ describe('runtime handoff authorization', () => {
       pauseWorkHandoff: jest.fn(),
       resumeWorkHandoff: jest.fn(),
       revisePendingWorkHandoff: jest.fn(),
+      reassignPendingWorkHandoff: jest.fn(),
       updateWorkHandoff: jest.fn(),
     };
     const workOrders = {
@@ -104,6 +105,7 @@ describe('runtime handoff authorization', () => {
         pauseWorkHandoff: jest.fn(),
         resumeWorkHandoff: jest.fn(),
         revisePendingWorkHandoff: jest.fn(),
+        reassignPendingWorkHandoff: jest.fn(),
         updateWorkHandoff: jest.fn(),
       };
       const workOrders = { get: jest.fn() };
@@ -179,6 +181,7 @@ describe('runtime handoff configuration', () => {
       pauseWorkHandoff: jest.fn(),
       resumeWorkHandoff: jest.fn(),
       revisePendingWorkHandoff: jest.fn(),
+      reassignPendingWorkHandoff: jest.fn(),
       updateWorkHandoff: jest.fn(),
     };
     const workOrders = { get: jest.fn() };

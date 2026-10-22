@@ -9,6 +9,9 @@ const revision = z.object({ revision: z.number().int().nonnegative().safe() }).s
 const pendingInstruction = revision
   .extend({ instruction: z.string().trim().min(1).max(8000) })
   .strict();
+const pendingRecipient = revision
+  .extend({ recipientUserId: z.string().regex(/^[a-f\d]{24}$/) })
+  .strict();
 const completion = revision
   .extend({
     claimToken: z.string().uuid(),
@@ -210,6 +213,20 @@ export function createWorkHandoffRouter(options: {
           await (
             await service()
           ).revisePending(await options.context(req), String(req.params.id), input.data),
+        ),
+      );
+    }),
+  );
+  router.post(
+    '/sent/:id/recipient',
+    options.handle(async (req, res) => {
+      const input = pendingRecipient.safeParse(req.body);
+      if (!input.success) throw new FoundationError('INVALID_WORK_HANDOFF_REASSIGNMENT');
+      res.json(
+        transitionResult(
+          await (
+            await service()
+          ).reassignPending(await options.context(req), String(req.params.id), input.data),
         ),
       );
     }),

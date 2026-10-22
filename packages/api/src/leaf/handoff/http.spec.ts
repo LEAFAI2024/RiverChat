@@ -73,6 +73,10 @@ function setup(
       status: 'updated',
       record: { id: handoffId, revision: 1 },
     })),
+    reassignPending: jest.fn(async () => ({
+      status: 'updated',
+      record: { id: handoffId, revision: 1, recipientUserId: '507f1f77bcf86cd799439088' },
+    })),
   };
   const context = jest.fn(async (_nativeId: string, sessionId: string) => {
     if (sessionId !== 'session-one') throw new FoundationError('SESSION_INVALID');
@@ -271,6 +275,22 @@ it('passes authenticated identity to create, recipient read and claim', async ()
   expect(claimed.status).toBe(200);
   expect(claimed.body.claimToken).toBe(claimToken);
   expect(f.service.claim).toHaveBeenCalledWith(owner, handoffId, 0);
+});
+
+it('validates pending recipient changes before forwarding the authenticated sender', async () => {
+  const f = setup();
+  const path = `/sent/${handoffId}/recipient`;
+  expect((await f.api('post', path).send({ revision: 0, recipientUserId: 'bad' })).status).toBe(
+    400,
+  );
+  expect(f.service.reassignPending).not.toHaveBeenCalled();
+  const body = { revision: 0, recipientUserId: '507f1f77bcf86cd799439088' };
+  const changed = await f.api('post', path).send(body);
+  expect(changed.status).toBe(200);
+  expect(changed.body.record.recipientUserId).toBe(body.recipientUserId);
+  expect(f.service.reassignPending).toHaveBeenCalledWith(owner, handoffId, body);
+  f.service.reassignPending.mockResolvedValueOnce({ status: 'conflict' } as never);
+  expect((await f.api('post', path).send(body)).status).toBe(409);
 });
 
 it('rejects mismatched draft IDs and malformed completion without a write', async () => {

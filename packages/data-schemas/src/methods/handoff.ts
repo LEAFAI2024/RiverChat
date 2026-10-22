@@ -7,6 +7,7 @@ import type {
   WorkHandoffStatus,
 } from '~/types/handoff';
 import { createWorkHandoffModel } from '~/models/handoff';
+import { createWorkHandoffDraftModel } from '~/models/handoffDraft';
 import { currentTenantScope } from '~/tenant/policy';
 
 export interface WorkHandoffActor {
@@ -104,6 +105,15 @@ export interface WorkHandoffMethods {
     id: string;
     revision: number;
     instruction: string;
+  }) => Promise<WorkHandoffTransition>;
+  reassignPendingWorkHandoff: (params: {
+    sender: WorkHandoffActor;
+    id: string;
+    revision: number;
+    currentRecipientUserId: string;
+    recipientUserId: string;
+    groupId: string;
+    workOrderId: string;
   }) => Promise<WorkHandoffTransition>;
   acknowledgeWorkHandoffCancellation: (params: {
     recipient: WorkHandoffActor;
@@ -581,6 +591,63 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
         .findOneAndUpdate(
           { ...scope, __v: revision, status: 'pending' },
           { $set: { instruction }, $inc: { __v: 1 } },
+          { new: true, runValidators: true },
+        )
+        .exec();
+      if (row) return { status: 'updated', record: toRecord(row) };
+      const current = await model().findOne(scope).select('id').exec();
+      return { status: current ? 'conflict' : 'not_found' };
+    },
+    reassignPendingWorkHandoff: async ({
+      sender,
+      id,
+      revision,
+      currentRecipientUserId,
+      recipientUserId,
+      groupId,
+      workOrderId,
+    }) => {
+      requireActor(sender);
+      if (
+        !/^\S{1,256}$/.test(id) ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0 ||
+        !/^[a-f\d]{24}$/.test(currentRecipientUserId) ||
+        !/^[a-f\d]{24}$/.test(recipientUserId) ||
+        !/^[1-9]\d*$/.test(groupId) ||
+        !/^[1-9]\d*$/.test(workOrderId) ||
+        recipientUserId === currentRecipientUserId ||
+        recipientUserId === sender.userId
+      ) {
+        throw new Error('INVALID_WORK_HANDOFF_REASSIGNMENT');
+      }
+      const scope = { tenantId: sender.tenantId, senderUser: sender.userId, id };
+      // Draft creation requires a running claim; this also rejects anomalous old drafts.
+      if (
+        await createWorkHandoffDraftModel(mongoose).exists({
+          tenantId: sender.tenantId,
+          handoffId: id,
+        })
+      ) {
+        return { status: 'conflict' };
+      }
+      const row = await model()
+        .findOneAndUpdate(
+          {
+            ...scope,
+            __v: revision,
+            status: 'pending',
+            recipientUser: currentRecipientUserId,
+            groupId,
+            workOrderId,
+            claimToken: { $exists: false },
+            claimExpiresAt: { $exists: false },
+            lastDraftId: { $exists: false },
+            resultRef: { $exists: false },
+            waitingReason: { $exists: false },
+            waitingRef: { $exists: false },
+          },
+          { $set: { recipientUser: recipientUserId }, $inc: { __v: 1 } },
           { new: true, runValidators: true },
         )
         .exec();
