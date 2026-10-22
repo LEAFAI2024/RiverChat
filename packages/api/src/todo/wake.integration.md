@@ -42,6 +42,10 @@ worker hook, runtime initialization, or completion writer has been installed.
   The queue terminal statuses are `succeeded` and `dead`, not `cancelled`.
 - The host forwards source metadata and obtains current endpoint authorization,
   but metadata itself neither revalidates nor fences the source.
+- The wake guard now requires an injected current Group authority verifier before
+  dispatching a work-linked Todo. With no verifier it rejects
+  `TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE`; a verifier rejection propagates before
+  host admission. No production verifier or worker composition is installed.
 
 ## Concrete unsafe sequence
 

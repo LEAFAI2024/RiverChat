@@ -28,7 +28,12 @@ function snapshot(changes: Partial<TodoWakeSnapshot> = {}): TodoWakeSnapshot {
 }
 
 /** Controlled persistence boundary only; production must provide a cross-replica edit fence. */
-function harness() {
+function harness(
+  authorizeWork?: (
+    scope: TodoWakeScope,
+    work: NonNullable<TodoWakeSnapshot['work']>,
+  ) => Promise<void>,
+) {
   let current: TodoWakeSnapshot | null = snapshot();
   let now = dueAt;
   const reads: TodoWakeScope[] = [];
@@ -59,6 +64,7 @@ function harness() {
     source,
     dispatch: host.dispatch,
     now: () => new Date(now),
+    authorizeWork,
   });
   return {
     dispatch,
@@ -157,6 +163,37 @@ it('carries exact official work IDs without replacing them with Todo IDs', () =>
   };
   const prepared = prepareTodoWake(snapshot({ action: 'resume_work', work }), scope, ingress);
   expect(JSON.parse(prepared.envelope.input).work).toEqual(work);
+});
+
+it('blocks a work-linked wake when current Group authority has no verifier', async () => {
+  const h = harness();
+  const work = { groupId: 'group-1', taskId: 'task-1' };
+  const queued = prepareTodoWake(snapshot({ action: 'resume_work', work }), scope, ingress);
+  h.setCurrent(snapshot({ action: 'resume_work', work }));
+
+  await expect(h.dispatch(queued.envelope)).rejects.toMatchObject({
+    code: 'TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE',
+    retryable: false,
+  });
+  expect(h.principals).toEqual([]);
+  expect(h.fetcher).not.toHaveBeenCalled();
+});
+
+it('requires current Group authority for the exact work reference before host admission', async () => {
+  const authorizeWork = jest.fn(async () => undefined);
+  const h = harness(authorizeWork);
+  const work = { groupId: 'group-1', taskId: 'task-1', workOrderId: 'order-1' };
+  const queued = prepareTodoWake(snapshot({ action: 'resume_work', work }), scope, ingress);
+  h.setCurrent(snapshot({ action: 'resume_work', work }));
+
+  await expect(h.dispatch(queued.envelope)).resolves.toMatchObject({ status: 'started' });
+  expect(authorizeWork).toHaveBeenCalledWith(scope, work);
+  expect(h.fetcher).toHaveBeenCalledTimes(1);
+
+  const denied = new Error('GROUP_NOT_AUTHORIZED');
+  authorizeWork.mockRejectedValueOnce(denied);
+  await expect(h.dispatch(queued.envelope)).rejects.toBe(denied);
+  expect(h.fetcher).toHaveBeenCalledTimes(1);
 });
 
 it.each<Partial<TodoWakeSnapshot> | null>([
