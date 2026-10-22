@@ -1,4 +1,5 @@
 import type { AccessNode, AccessPayload } from '../foundation/permissions';
+import type { PermissionRequest } from '../foundation/types';
 import { parseAccess } from '../foundation/permissions';
 import { FoundationError } from '../foundation/types';
 
@@ -8,9 +9,10 @@ export const workOrderReadPermission = {
   capability: 'read' as const,
 };
 
-export const workOrderAssigneeReadPermission = {
-  ...workOrderReadPermission,
+export const workOrderAssigneeReadPermission: PermissionRequest & { featureCode: string } = {
+  moduleCode: workOrderReadPermission.moduleCode,
   featureCode: 'FEATURE__PMS__MANAGE_WORK_ORDER__CREATE_NEW_WORK_ORDER__ASSIGN_USER',
+  capability: workOrderReadPermission.capability,
 };
 
 const submoduleCode = 'SUBMODULE__PMS__MANAGE_WORK_ORDER';

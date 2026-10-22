@@ -1,5 +1,16 @@
-import { leafReceivedHandoffDetail } from './api-endpoints';
+import {
+  leafCancelSentHandoff,
+  leafReceivedHandoffDetail,
+  leafSentHandoffs,
+} from './api-endpoints';
 
 it('encodes the handoff ID in the received-detail path', () => {
   expect(leafReceivedHandoffDetail('id/a b')).toBe('/api/auth/leaf/handoffs/received/id%2Fa%20b');
+});
+
+it('encodes sender list scope and cancellation ID', () => {
+  expect(leafSentHandoffs('764', 'ab/c d')).toBe(
+    '/api/auth/leaf/handoffs/sent?groupId=764&cursor=ab%2Fc%20d',
+  );
+  expect(leafCancelSentHandoff('id/a b')).toBe('/api/auth/leaf/handoffs/sent/id%2Fa%20b/cancel');
 });

@@ -44,6 +44,7 @@ function fixture() {
   const createWorkHandoff = jest.fn();
   const getReceivedWorkHandoff = jest.fn();
   const listReceivedWorkHandoffs = jest.fn();
+  const listSentWorkHandoffs = jest.fn();
   const getSentWorkHandoff = jest.fn();
   const claimWorkHandoff = jest.fn();
   const cancelWorkHandoff = jest.fn();
@@ -61,6 +62,7 @@ function fixture() {
       createWorkHandoff,
       getReceivedWorkHandoff,
       listReceivedWorkHandoffs,
+      listSentWorkHandoffs,
       getSentWorkHandoff,
       claimWorkHandoff,
       cancelWorkHandoff,
@@ -78,6 +80,7 @@ function fixture() {
     createWorkHandoff,
     getReceivedWorkHandoff,
     listReceivedWorkHandoffs,
+    listSentWorkHandoffs,
     getSentWorkHandoff,
     claimWorkHandoff,
     cancelWorkHandoff,
@@ -140,6 +143,96 @@ it('lists only currently authorized recipient metadata, never instruction or sou
     workOrderOnly: true,
   });
   expect(f.get).not.toHaveBeenCalled();
+});
+
+it('lists sent metadata only for current sender Group and agent authority', async () => {
+  const f = fixture();
+  const updatedAt = new Date('2026-10-22T01:00:00.000Z');
+  f.listSentWorkHandoffs.mockResolvedValue({
+    records: [
+      {
+        ...input,
+        revision: 2,
+        status: 'running',
+        updatedAt,
+        sourceVersion: 'private-hash',
+      },
+    ],
+    nextCursor: '507f1f77bcf86cd799439022',
+  });
+  await expect(f.service.listSent(sender, '764')).resolves.toEqual({
+    records: [
+      {
+        id: input.id,
+        revision: 2,
+        groupId: '764',
+        workOrderId: '1164',
+        status: 'running',
+        updatedAt: updatedAt.toISOString(),
+      },
+    ],
+    nextCursor: '507f1f77bcf86cd799439022',
+  });
+  expect(f.listSentWorkHandoffs).toHaveBeenCalledWith({
+    sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+    groupId: '764',
+    cursor: undefined,
+    workOrderOnly: true,
+  });
+  expect(f.canReceiveWork).toHaveBeenCalledWith(
+    { tenantId: sender.tenantId, userId: sender.riverUserId },
+    '764',
+    '1164',
+  );
+  f.canReceiveWork.mockResolvedValueOnce(false);
+  await expect(f.service.listSent(sender, '764')).resolves.toEqual({
+    records: [],
+    nextCursor: '507f1f77bcf86cd799439022',
+  });
+  await expect(f.service.listSent(sender, '764', 'bad')).rejects.toThrow(
+    'INVALID_WORK_HANDOFF_CURSOR',
+  );
+});
+
+it('rechecks the sender Work Order and agent before cancellation and preserves requested status', async () => {
+  const f = fixture();
+  const record = { ...input, senderUserId: sender.riverUserId, status: 'running', revision: 1 };
+  f.getSentWorkHandoff.mockResolvedValue(record);
+  f.cancelWorkHandoff.mockResolvedValue({
+    status: 'updated',
+    record: { ...record, status: 'cancel_requested', revision: 2 },
+  });
+  await expect(f.service.cancel(sender, input.id, 1)).resolves.toMatchObject({
+    status: 'updated',
+    record: { status: 'cancel_requested' },
+  });
+  expect(f.get).toHaveBeenCalledWith(sender, '764', '1164');
+  expect(f.cancelWorkHandoff).toHaveBeenCalledWith({
+    sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+    id: input.id,
+    revision: 1,
+  });
+  f.cancelWorkHandoff.mockClear();
+  f.canUseAgent.mockResolvedValueOnce(false);
+  await expect(f.service.cancel(sender, input.id, 1)).rejects.toThrow(
+    'WORK_HANDOFF_AGENT_NOT_AUTHORIZED',
+  );
+  f.canReceiveWork.mockResolvedValueOnce(false);
+  await expect(f.service.cancel(sender, input.id, 1)).rejects.toThrow(
+    'WORK_HANDOFF_SENDER_NOT_AUTHORIZED',
+  );
+  f.get.mockRejectedValueOnce(new Error('source unavailable'));
+  await expect(f.service.cancel(sender, input.id, 1)).rejects.toThrow('source unavailable');
+  expect(f.cancelWorkHandoff).not.toHaveBeenCalled();
+});
+
+it('does not cancel an absent or differently owned handoff', async () => {
+  const f = fixture();
+  f.getSentWorkHandoff.mockResolvedValue(null);
+  await expect(f.service.cancel(sender, input.id, 0)).rejects.toThrow('WORK_HANDOFF_NOT_FOUND');
+  expect(f.canUseAgent).not.toHaveBeenCalled();
+  expect(f.get).not.toHaveBeenCalled();
+  expect(f.cancelWorkHandoff).not.toHaveBeenCalled();
 });
 
 it('fails closed when the store returns a record from another Group', async () => {

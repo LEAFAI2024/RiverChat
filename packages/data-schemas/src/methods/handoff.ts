@@ -39,6 +39,12 @@ export interface WorkHandoffMethods {
     groupId?: string;
     workOrderOnly?: boolean;
   }) => Promise<{ records: WorkHandoffRecord[]; nextCursor?: string }>;
+  listSentWorkHandoffs: (params: {
+    sender: WorkHandoffActor;
+    cursor?: string;
+    groupId: string;
+    workOrderOnly: true;
+  }) => Promise<{ records: WorkHandoffRecord[]; nextCursor?: string }>;
   getReceivedWorkHandoff: (params: {
     recipient: WorkHandoffActor;
     id: string;
@@ -250,6 +256,35 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
     };
   }
 
+  async function listSentWorkHandoffs(params: {
+    sender: WorkHandoffActor;
+    cursor?: string;
+    groupId: string;
+    workOrderOnly: true;
+  }): Promise<{ records: WorkHandoffRecord[]; nextCursor?: string }> {
+    requireActor(params.sender);
+    if (!/^[1-9]\d*$/.test(params.groupId)) throw new Error('INVALID_WORK_HANDOFF_GROUP');
+    if (params.cursor !== undefined && !/^[a-f\d]{24}$/.test(params.cursor)) {
+      throw new Error('INVALID_WORK_HANDOFF_CURSOR');
+    }
+    const rows = await model()
+      .find({
+        tenantId: params.sender.tenantId,
+        senderUser: params.sender.userId,
+        groupId: params.groupId,
+        workOrderId: { $type: 'string' },
+        ...(params.cursor ? { _id: { $lt: params.cursor } } : {}),
+      })
+      .sort({ _id: -1 })
+      .limit(51)
+      .exec();
+    const page = rows.slice(0, 50);
+    return {
+      records: page.map(toRecord),
+      ...(rows.length > 50 ? { nextCursor: page[49]._id.toString() } : {}),
+    };
+  }
+
   async function claimWorkHandoff(params: {
     recipient: WorkHandoffActor;
     id: string;
@@ -330,6 +365,7 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
   return {
     createWorkHandoff,
     listReceivedWorkHandoffs,
+    listSentWorkHandoffs,
     getReceivedWorkHandoff: async ({ recipient, id }) => {
       requireActor(recipient);
       if (!/^\S{1,256}$/.test(id)) throw new Error('INVALID_WORK_HANDOFF_ID');

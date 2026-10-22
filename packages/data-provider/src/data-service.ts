@@ -19,6 +19,8 @@ import type {
   LeafWorkAttemptsResponse,
   LeafReceivedHandoffsPage,
   LeafReceivedHandoffDetail,
+  LeafSentHandoffsPage,
+  LeafCancelSentHandoffResult,
 } from './leaf';
 import type {
   WorkOrderListResponse,
@@ -443,6 +445,15 @@ export const getLeafReceivedHandoffs = (
   request.get(endpoints.leafReceivedHandoffs(groupId, cursor));
 export const getLeafReceivedHandoffDetail = (id: string): Promise<LeafReceivedHandoffDetail> =>
   request.get(endpoints.leafReceivedHandoffDetail(id));
+export const getLeafSentHandoffs = (
+  groupId: string,
+  cursor?: string,
+): Promise<LeafSentHandoffsPage> => request.get(endpoints.leafSentHandoffs(groupId, cursor));
+export const cancelLeafSentHandoff = (
+  id: string,
+  revision: number,
+): Promise<LeafCancelSentHandoffResult | { status: 'conflict' | 'not_found' }> =>
+  request.post(endpoints.leafCancelSentHandoff(id), { revision });
 export const getLeafWorkOrderReferences = (
   groupId: string,
   workOrderId: number,

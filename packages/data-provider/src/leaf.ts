@@ -11,6 +11,18 @@ export interface LeafReceivedHandoffsPage {
   }>;
   nextCursor?: string;
 }
+export type LeafSentHandoffsPage = LeafReceivedHandoffsPage;
+export interface LeafCancelSentHandoffResult {
+  status: 'updated';
+  record: {
+    id: string;
+    revision: number;
+    senderUserId: string;
+    groupId: string;
+    workOrderId: string;
+    status: 'cancelled' | 'cancel_requested';
+  };
+}
 export interface LeafReceivedHandoffDetail {
   id: string;
   revision: number;

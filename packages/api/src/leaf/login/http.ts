@@ -237,6 +237,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
               statusCode = 409;
             else if (
               code === 'WORK_HANDOFF_AGENT_NOT_AUTHORIZED' ||
+              code === 'WORK_HANDOFF_SENDER_NOT_AUTHORIZED' ||
               code === 'WORK_HANDOFF_RECIPIENT_NOT_AUTHORIZED' ||
               code === 'GROUP_NOT_AUTHORIZED' ||
               code === 'LEAF_AUTHORIZATION_FAILED'

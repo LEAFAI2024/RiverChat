@@ -97,6 +97,18 @@ export function createWorkHandoffRouter(options: {
       );
     }),
   );
+  router.get(
+    '/sent',
+    options.handle(async (req, res) => {
+      const cursor = req.query.cursor;
+      const groupId = req.query.groupId;
+      if (cursor !== undefined && typeof cursor !== 'string') {
+        throw new FoundationError('INVALID_WORK_HANDOFF_CURSOR');
+      }
+      if (typeof groupId !== 'string') throw new FoundationError('INVALID_WORK_HANDOFF_GROUP');
+      res.json(await (await service()).listSent(await options.context(req), groupId, cursor));
+    }),
+  );
   router.post(
     '/sent/:id/cancel',
     options.handle(async (req, res) => {

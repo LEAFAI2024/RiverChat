@@ -118,6 +118,50 @@ it('pages past 50 completed records to find older pending work', async () => {
   );
 });
 
+it('pages only exact sender, tenant, Group and Work Order handoffs', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await WorkHandoff.insertMany(
+    Array.from({ length: 50 }, (_, index) => ({
+      id: `sent-${index}`,
+      tenantId: sender.tenantId,
+      senderUser: sender.userId,
+      recipientUser: recipient.userId,
+      senderAgentId: input.senderAgentId,
+      recipientAgentId: input.recipientAgentId,
+      groupId: input.groupId,
+      workOrderId: input.workOrderId,
+      sourceVersion: input.sourceVersion,
+      instruction: input.instruction,
+      status: 'pending',
+    })),
+  );
+  const page = await methods.listSentWorkHandoffs({ sender, groupId: '764', workOrderOnly: true });
+  expect(page.records).toHaveLength(50);
+  expect(page.nextCursor).toMatch(/^[a-f\d]{24}$/);
+  const older = await methods.listSentWorkHandoffs({
+    sender,
+    groupId: '764',
+    cursor: page.nextCursor,
+    workOrderOnly: true,
+  });
+  expect(older.records).toMatchObject([{ id: input.id, status: 'pending' }]);
+  expect(older.nextCursor).toBeUndefined();
+  for (const other of [
+    { ...sender, userId: otherUserId },
+    { ...sender, tenantId: 'team-two' },
+  ]) {
+    await expect(
+      methods.listSentWorkHandoffs({ sender: other, groupId: '764', workOrderOnly: true }),
+    ).resolves.toEqual({ records: [] });
+  }
+  await expect(
+    methods.listSentWorkHandoffs({ sender, groupId: '765', workOrderOnly: true }),
+  ).resolves.toEqual({ records: [] });
+  await expect(
+    methods.listSentWorkHandoffs({ sender, groupId: '764', cursor: 'bad', workOrderOnly: true }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_CURSOR');
+});
+
 it('filters the requested Group before pagination, even when newer Groups fill a page', async () => {
   await methods.createWorkHandoff({ sender, input });
   await WorkHandoff.insertMany(
@@ -222,6 +266,20 @@ it('allows sender cancellation before a recipient claim but never a later claim'
     methods.claimWorkHandoff({ recipient, id: input.id, revision: 0, leaseMs: 60_000 }),
   ).resolves.toEqual({
     status: 'conflict',
+  });
+});
+
+it('lets only one concurrent sender cancellation win the same revision', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const outcomes = await Promise.all([
+    methods.cancelWorkHandoff({ sender, id: input.id, revision: 0 }),
+    methods.cancelWorkHandoff({ sender, id: input.id, revision: 0 }),
+  ]);
+  expect(outcomes.filter((outcome) => outcome.status === 'updated')).toHaveLength(1);
+  expect(outcomes.filter((outcome) => outcome.status === 'conflict')).toHaveLength(1);
+  await expect(methods.getSentWorkHandoff({ sender, id: input.id })).resolves.toMatchObject({
+    status: 'cancelled',
+    revision: 1,
   });
 });
 

@@ -48,6 +48,7 @@ export interface WorkHandoffServiceDependencies {
     | 'createWorkHandoff'
     | 'getReceivedWorkHandoff'
     | 'listReceivedWorkHandoffs'
+    | 'listSentWorkHandoffs'
     | 'getSentWorkHandoff'
     | 'claimWorkHandoff'
     | 'cancelWorkHandoff'
@@ -130,6 +131,55 @@ export class WorkHandoffService {
         }
         const [canUseAgent, canReceiveWork] = await Promise.all([
           this.deps.canUseAgent(actor, record.recipientAgentId),
+          this.deps.canReceiveWork(actor, record.groupId, workOrderId),
+        ]);
+        if (!canUseAgent || !canReceiveWork) return null;
+        return {
+          id: record.id,
+          revision: record.revision,
+          groupId: record.groupId,
+          workOrderId,
+          status: record.status,
+          updatedAt: record.updatedAt.toISOString(),
+        };
+      }),
+    );
+    return {
+      records: records.filter((record): record is NonNullable<typeof record> => record !== null),
+      nextCursor: page.nextCursor,
+    };
+  }
+
+  async listSent(
+    sender: AuthContext,
+    groupId: string,
+    cursor?: string,
+  ): Promise<LeafReceivedHandoffsPage> {
+    if (!positiveId.safeParse(groupId).success) {
+      throw new FoundationError('INVALID_WORK_HANDOFF_GROUP');
+    }
+    if (cursor !== undefined && !objectId.safeParse(cursor).success) {
+      throw new FoundationError('INVALID_WORK_HANDOFF_CURSOR');
+    }
+    const actor = { tenantId: sender.tenantId, userId: sender.riverUserId };
+    const page = await this.deps.store.listSentWorkHandoffs({
+      sender: actor,
+      groupId,
+      cursor,
+      workOrderOnly: true,
+    });
+    const records = await Promise.all(
+      page.records.map(async (record) => {
+        const workOrderId = record.workOrderId;
+        if (
+          record.groupId !== groupId ||
+          !workOrderId ||
+          !positiveId.safeParse(workOrderId).success
+        ) {
+          throw new FoundationError('WORK_HANDOFF_RECORD_INVALID');
+        }
+        const [canUseAgent, canReceiveWork] = await Promise.all([
+          this.deps.canUseAgent(actor, record.senderAgentId),
           this.deps.canReceiveWork(actor, record.groupId, workOrderId),
         ]);
         if (!canUseAgent || !canReceiveWork) return null;
@@ -309,8 +359,19 @@ export class WorkHandoffService {
   ): Promise<Awaited<ReturnType<WorkHandoffMethods['cancelWorkHandoff']>>> {
     if (!z.string().uuid().safeParse(id).success || !Number.isSafeInteger(revision) || revision < 0)
       throw new FoundationError('INVALID_WORK_HANDOFF_CANCELLATION');
+    const actor = { tenantId: sender.tenantId, userId: sender.riverUserId };
+    const record = await this.deps.store.getSentWorkHandoff({ sender: actor, id });
+    if (!record) throw new FoundationError('WORK_HANDOFF_NOT_FOUND');
+    if (!record.workOrderId) throw new FoundationError('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+    if (!(await this.deps.canUseAgent(actor, record.senderAgentId))) {
+      throw new FoundationError('WORK_HANDOFF_AGENT_NOT_AUTHORIZED');
+    }
+    if (!(await this.deps.canReceiveWork(actor, record.groupId, record.workOrderId))) {
+      throw new FoundationError('WORK_HANDOFF_SENDER_NOT_AUTHORIZED');
+    }
+    await this.deps.workOrders.get(sender, record.groupId, record.workOrderId);
     return this.deps.store.cancelWorkHandoff({
-      sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+      sender: actor,
       id,
       revision,
     });

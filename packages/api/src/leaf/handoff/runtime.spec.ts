@@ -22,6 +22,8 @@ describe('runtime handoff authorization', () => {
     const store = {
       createWorkHandoff: jest.fn().mockResolvedValue(saved),
       getReceivedWorkHandoff: jest.fn(),
+      listReceivedWorkHandoffs: jest.fn(),
+      listSentWorkHandoffs: jest.fn(),
       getSentWorkHandoff: jest.fn(),
       claimWorkHandoff: jest.fn(),
       cancelWorkHandoff: jest.fn(),
@@ -83,6 +85,8 @@ describe('runtime handoff authorization', () => {
       const store = {
         createWorkHandoff: jest.fn(),
         getReceivedWorkHandoff: jest.fn(),
+        listReceivedWorkHandoffs: jest.fn(),
+        listSentWorkHandoffs: jest.fn(),
         getSentWorkHandoff: jest.fn(),
         claimWorkHandoff: jest.fn(),
         cancelWorkHandoff: jest.fn(),
@@ -147,6 +151,8 @@ describe('runtime handoff configuration', () => {
     const store = {
       createWorkHandoff: jest.fn(),
       getReceivedWorkHandoff: jest.fn(),
+      listReceivedWorkHandoffs: jest.fn(),
+      listSentWorkHandoffs: jest.fn(),
       getSentWorkHandoff: jest.fn(),
       claimWorkHandoff: jest.fn(),
       cancelWorkHandoff: jest.fn(),

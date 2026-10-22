@@ -26,6 +26,7 @@ function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
     create: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
     read: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
     listReceived: jest.fn(async () => ({ records: [], nextCursor: undefined })),
+    listSent: jest.fn(async () => ({ records: [], nextCursor: undefined })),
     claim: jest.fn(async () => ({
       status: 'updated',
       record: { id: handoffId, status: 'running' },
@@ -88,6 +89,19 @@ it('serves only an authenticated recipient queue and rejects malformed cursors',
   const invalid = await f.api('get', '/received?groupId=764&cursor=a&cursor=b');
   expect(invalid.status).toBe(400);
   expect(f.service.listReceived).toHaveBeenCalledTimes(1);
+});
+
+it('serves a sender-scoped metadata queue and rejects malformed query values', async () => {
+  const f = setup();
+  const response = await f.api('get', '/sent?groupId=764');
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ records: [] });
+  expect(f.service.listSent).toHaveBeenCalledWith(owner, '764', undefined);
+  const invalid = await f.api('get', '/sent?groupId=764&cursor=a&cursor=b');
+  expect(invalid.status).toBe(400);
+  expect(f.service.listSent).toHaveBeenCalledTimes(1);
+  const unauthorized = await request(f.app).get('/api/auth/leaf/handoffs/sent?groupId=764');
+  expect(unauthorized.status).toBe(401);
 });
 
 it('does not read a LEAF session or write when handoff is disabled by deployment config', async () => {

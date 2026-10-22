@@ -46,6 +46,7 @@ import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from '../groupSort';
+import SentHandoffs from './SentHandoffs';
 import TaskLinks from './TaskLinks';
 import WorkDate from '../WorkDate';
 import Handoffs from './Handoffs';
@@ -961,6 +962,11 @@ function AccountOrders({ accountId }: { accountId: string }) {
           <>
             <Handoffs
               key={`${accountId}-${active.groupId}-handoffs`}
+              accountId={accountId}
+              groupId={active.groupId}
+            />
+            <SentHandoffs
+              key={`${accountId}-${active.groupId}-sent-handoffs`}
               accountId={accountId}
               groupId={active.groupId}
             />
