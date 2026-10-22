@@ -281,7 +281,10 @@ test('permission rejection is visible and an explicit retry can record', async (
   getUserMedia.mockRejectedValueOnce(new DOMException('Mic denied', 'NotAllowedError'));
   const view = mount();
   await userEvent.click(screen.getByRole('button', { name: 'Record voice message' }));
-  expect(screen.getByRole('alert')).toHaveTextContent('Mic denied');
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    messages.com_ui_leaf_operation_failed_whatsapp_record,
+  );
+  expect(screen.queryByText(/Mic denied|NotAllowedError/)).not.toBeInTheDocument();
   expect(view.onConfirm).not.toHaveBeenCalled();
   await begin();
   expect(screen.queryByRole('alert')).toBeNull();

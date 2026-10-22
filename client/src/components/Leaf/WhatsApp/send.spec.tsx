@@ -475,7 +475,9 @@ test('features failure is compact and never claims the connection is missing; Re
   const get = jest.spyOn(axios, 'get').mockRejectedValue(new Error('HTTP_404_FEATURES'));
   const post = jest.spyOn(axios, 'post');
   mount();
-  expect(await screen.findByRole('alert')).toHaveTextContent('Sending service unavailable.');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_send_service_unavailable,
+  );
   expect(
     screen.queryByText(translation.com_ui_whatsapp_send_connection_required),
   ).not.toBeInTheDocument();

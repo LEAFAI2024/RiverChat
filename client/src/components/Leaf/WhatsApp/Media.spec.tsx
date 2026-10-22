@@ -431,7 +431,7 @@ test.each([
   'WHATSAPP_MEDIA_FORBIDDEN',
   'WHATSAPP_MEDIA_TOO_LARGE',
   'WHATSAPP_MEDIA_NOT_DOWNLOADED_OTHER',
-])('source error %s shows truthful details and offers only an explicit GET retry', async (code) => {
+])('source error %s shows safe feedback and offers only an explicit GET retry', async (code) => {
   const get = jest
     .spyOn(axios, 'get')
     .mockRejectedValueOnce(failure(JSON.stringify({ ...missing, error_code: code })))
@@ -439,7 +439,7 @@ test.each([
   const { container } = mount();
   const retry = await screen.findByRole('button', { name: 'Retry' });
   expect(screen.getByRole('alert')).toHaveTextContent('Attachment is unavailable.');
-  expect(screen.getByText(code)).toBeInTheDocument();
+  expect(screen.queryByText(code)).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Download attachment' })).not.toBeInTheDocument();
   expectNoViewer(container);
   expect(get).toHaveBeenCalledTimes(1);
@@ -699,11 +699,16 @@ test('account switch retires an old download failure rather than replacing the n
   await userEvent.click(await screen.findByRole('button', { name: 'Download attachment' }));
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
   changeOwner({ ...owner, accountId: 'second' });
-  await screen.findByText('CURRENT_ACCOUNT_SOURCE_FAILED');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_media_unavailable,
+  );
+  expect(screen.queryByText('CURRENT_ACCOUNT_SOURCE_FAILED')).not.toBeInTheDocument();
   await act(async () => pending.reject(new Error('RETIRED_ACCOUNT_DOWNLOAD_FAILED')));
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled();
   expect(screen.queryByText('RETIRED_ACCOUNT_DOWNLOAD_FAILED')).not.toBeInTheDocument();
-  expect(screen.getByText('CURRENT_ACCOUNT_SOURCE_FAILED')).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_media_unavailable,
+  );
   expectNoViewer(container);
   expect(URL.createObjectURL).not.toHaveBeenCalled();
 });
@@ -722,11 +727,16 @@ test('switching away and back cannot revive a delayed download error from the fi
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled();
   changeOwner(owner);
   await waitFor(() => expect(get).toHaveBeenCalledTimes(3));
-  await screen.findByText('CURRENT_ACCOUNT_SOURCE_FAILED');
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_media_unavailable,
+  );
+  expect(screen.queryByText('CURRENT_ACCOUNT_SOURCE_FAILED')).not.toBeInTheDocument();
   await act(async () => pending.reject(new Error('RETIRED_ACCOUNT_DOWNLOAD_FAILED')));
   expect(await screen.findByRole('button', { name: 'Retry' })).toBeEnabled();
   expect(screen.queryByText('RETIRED_ACCOUNT_DOWNLOAD_FAILED')).not.toBeInTheDocument();
-  expect(screen.getByText('CURRENT_ACCOUNT_SOURCE_FAILED')).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    translation.com_ui_whatsapp_media_unavailable,
+  );
   expectNoViewer(container);
   expect(URL.createObjectURL).not.toHaveBeenCalled();
   expect(get).toHaveBeenCalledTimes(3);
