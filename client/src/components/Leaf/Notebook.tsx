@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react';
 import {
   notebookDailyInputSchema,
+  notebookDailyProvenanceSchema,
   notebookCategoryPathSchema,
   PermissionTypes,
   Permissions,
@@ -35,6 +36,46 @@ function conversationPath(item: NotebookItem): string | undefined {
   if (item.source.kind !== 'chat') return;
   const match = /^conversation:(\S+)$/.exec(item.source.reference);
   if (match) return `/c/${encodeURIComponent(match[1])}`;
+}
+
+function DailyCoverage({ item }: { item: NotebookItem }) {
+  const localize = useLocalize();
+  let source: unknown;
+  try {
+    source = JSON.parse(item.source.reference);
+  } catch {
+    source = null;
+  }
+  const provenance = notebookDailyProvenanceSchema.safeParse(source);
+  if (!provenance.success) {
+    return <p role="alert">{localize('com_ui_notebook_daily_source_unavailable')}</p>;
+  }
+  let notes = 0;
+  let messages = 0;
+  for (const entry of provenance.data.sources) {
+    if (entry.kind === 'note') notes += 1;
+    else messages += 1;
+  }
+  return (
+    <dl className="text-text-secondary flex flex-wrap gap-x-6 gap-y-2 text-sm">
+      <div>
+        <dt>{localize('com_ui_notebook_daily_captured_at')}</dt>
+        <dd>
+          <time dateTime={provenance.data.capturedAt}>
+            {formatDisplayDateTime(new Date(provenance.data.capturedAt))}
+          </time>
+        </dd>
+      </div>
+      <div>
+        <dt>{localize('com_ui_notebook_daily_notes_count')}</dt>
+        <dd>{notes}</dd>
+      </div>
+      <div>
+        <dt>{localize('com_ui_notebook_daily_messages_count')}</dt>
+        <dd>{messages}</dd>
+      </div>
+    </dl>
+  );
 }
 
 function browserSnapshotContext() {
@@ -593,6 +634,7 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
                               </dd>
                             </div>
                           </dl>
+                          {item.kind === 'daily_log' && <DailyCoverage item={item} />}
                           {item.archived && (
                             <p className="text-text-secondary text-sm">
                               {localize('com_ui_notebook_archived')}
