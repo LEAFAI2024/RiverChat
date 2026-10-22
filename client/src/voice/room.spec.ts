@@ -409,15 +409,21 @@ it('records native playback transitions without changing playback and removes ob
   const play = jest.spyOn(fixture.element, 'play');
   const pause = jest.spyOn(fixture.element, 'pause');
   await fixture.voice.ports.connect(grant, context, new AbortController().signal);
+  const requestId = 'native-playback-request';
+  fixture.voice.setActiveRequestId(requestId);
   for (const type of ['playing', 'waiting', 'stalled', 'pause']) {
     fixture.element.dispatchEvent(new Event(type));
     expect(info).toHaveBeenCalledWith(
       '[NaturalVoice] Media event',
-      expect.stringContaining(`playback.${type}`),
+      expect.stringContaining(`"event":"playback.${type}","timestamp"`),
     );
+    expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({ request_id: requestId });
   }
   expect(play).not.toHaveBeenCalled();
   expect(pause).not.toHaveBeenCalled();
+  fixture.voice.setActiveRequestId(undefined, requestId);
+  fixture.element.dispatchEvent(new Event('waiting'));
+  expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).not.toHaveProperty('request_id');
   await fixture.voice.ports.disposeMedia();
   info.mockClear();
   fixture.element.dispatchEvent(new Event('waiting'));

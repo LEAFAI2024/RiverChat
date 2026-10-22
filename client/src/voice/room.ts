@@ -101,7 +101,7 @@ export function createVoiceRoom(
   ] as const;
   const playbackEvent = (event: Event) => {
     if (closed) return;
-    mark(`playback.${event.type}`);
+    mark(`playback.${event.type}`, undefined, undefined, false, outputRequestId ?? activeRequestId);
     if (event.type === 'playing') {
       void benchmark?.resume();
     }
