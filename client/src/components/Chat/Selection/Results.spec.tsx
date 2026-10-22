@@ -141,7 +141,7 @@ test('opens a source-verified Task directly from its chat result label', () => {
   );
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit Task #2032: Work Permit Application - A-4-2',
+      name: 'com_ui_edit com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
     }),
   );
   expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
@@ -185,9 +185,17 @@ test('keeps a dirty editor open when another source result is selected', () => {
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit Task #2032: First task' }));
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_edit com_ui_leaf_work_type_task #2032: First task',
+    }),
+  );
   fireEvent.click(screen.getByRole('button', { name: 'mark editor dirty' }));
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit Task #2033: Second task' }));
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_edit com_ui_leaf_work_type_task #2033: Second task',
+    }),
+  );
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2032');
   expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_work_editor_switch_blocked');
 });
@@ -223,7 +231,7 @@ test('opens the parent Task and exact Subtask editor from the chat reference tra
   );
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit Subtask #23: Review application',
+      name: 'com_ui_edit com_ui_leaf_work_type_subtask #23: Review application',
     }),
   );
   expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
@@ -271,7 +279,7 @@ test('opens the selected Work Order in the shared chat interaction panel', () =>
   );
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit Work Order #1110: Inspection at A-4-2',
+      name: 'com_ui_edit com_ui_leaf_work_type_work_order #1110: Inspection at A-4-2',
     }),
   );
   expect(mockUseWorkOrderDetail).toHaveBeenLastCalledWith('account-1', '764', 1110);
@@ -375,10 +383,10 @@ test('offers a verified SQL result as a selectable composer label', () => {
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Work Order #1110' }));
+  fireEvent.click(screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_work_order #1110' }));
   expect(
     screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
-  ).toHaveTextContent('Work Order #1110');
+  ).toHaveTextContent('com_ui_leaf_work_type_work_order #1110');
   expect(screen.getByText(/Site inspection at Unit A-4-2/)).toBeInTheDocument();
   expect(screen.getByRole('link', { name: 'com_ui_details' })).toHaveAttribute(
     'href',
@@ -479,7 +487,9 @@ test('shows a separate source detail disclosure for an exact resident identity',
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
-  expect(screen.getByRole('checkbox', { name: 'Resident #17' })).toBeInTheDocument();
+  expect(
+    screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_resident #17' }),
+  ).toBeInTheDocument();
   expect(
     screen.getByRole('link', {
       name: 'com_ui_contacts_community_phone: +60123456789',
