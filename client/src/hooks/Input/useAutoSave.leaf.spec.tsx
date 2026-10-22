@@ -566,10 +566,11 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
         expect.objectContaining({ operations: [{ kind: 'save', input: pending }] }),
       );
       fixture.rerender(page(false));
-      const ciphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+      const ciphertext = localStorage.getItem(`leaf:v1:A:${tabComposerCacheName}`);
+      expect(ciphertext).not.toBeNull();
       act(() => lockActiveLeafSession());
       expect(nativeComposer.isCurrent(previous)).toBe(false);
-      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+      expect(localStorage.getItem(`leaf:v1:A:${tabComposerCacheName}`)).toBe(ciphertext);
       act(() => beginLeafSession('A'));
       await leafCache.unlock('A', key);
       expect(await leafCache.read('A', tabComposerCacheName)).toEqual(envelope);
