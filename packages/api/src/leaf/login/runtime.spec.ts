@@ -1620,8 +1620,12 @@ integration('real runtime database outage through a task-owned TCP proxy', () =>
           return nativeId;
         },
         findNativeUser: async (id) => nativeUsers.get(id) ?? null,
-        createNativeUser: async (id, identity) => {
-          nativeUsers.set(id, { provider: 'leaf', idOnTheSource: identity.leafUserId });
+        createNativeUser: async (id, identity, trustedTenantId) => {
+          nativeUsers.set(id, {
+            provider: 'leaf',
+            idOnTheSource: identity.leafUserId,
+            tenantId: trustedTenantId,
+          });
         },
         updateNativeUser: async () => undefined,
         invalidateNativeUser: async () => undefined,
@@ -1656,6 +1660,7 @@ integration('real runtime database outage through a task-owned TCP proxy', () =>
       });
       expect(login.status).toBe(200);
       if (!nativeId) throw new Error('SYNTHETIC_NATIVE_SESSION_NOT_ISSUED');
+      expect(nativeUsers.get(nativeId)?.tenantId).toBe(tenantId);
       const cookie = login.headers.get('set-cookie')!.split(';')[0];
       expect(failures).toEqual([]);
 
