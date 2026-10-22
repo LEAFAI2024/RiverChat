@@ -347,6 +347,12 @@ it('preserves an unsent draft when the handoff list is collapsed and reopened', 
   expect(screen.getByLabelText('com_ui_wo_handoff_draft_label')).toHaveValue(
     'Unsent work must survive collapse.',
   );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  expect(screen.queryByLabelText('com_ui_wo_handoff_draft_label')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  expect(screen.getByLabelText('com_ui_wo_handoff_draft_label')).toHaveValue(
+    'Unsent work must survive collapse.',
+  );
 });
 
 it('discards the previous account draft before showing a different account scope', () => {

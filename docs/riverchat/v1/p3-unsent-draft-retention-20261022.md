@@ -4,8 +4,8 @@ Status: isolated client fix; not integrated, deployed or live-service accepted. 
 
 ## Change
 
-- `client/src/components/Leaf/WorkOrders/Handoffs.tsx`: collapsing the received-handoff list still unloads the selected instruction and resets selection, but no longer erases an unsent draft. The list's local state is keyed by account and Group so switching either scope discards the previous owner's drafts and cursors before the new scope is shown.
-- `client/src/components/Leaf/WorkOrders/__tests__/Handoffs.test.tsx`: regression tests for collapse/reopen preservation and account/Group isolation. The existing fixture now infers its page type from the hook because the full client typecheck exposed a pre-existing unresolved package type export in that test.
+- `client/src/components/Leaf/WorkOrders/Handoffs.tsx`: collapsing either the received-handoff list or an individual detail still unloads the selected instruction, but no longer erases an unsent draft. The list's local state is keyed by account and Group so switching either scope discards the previous owner's drafts and cursors before the new scope is shown.
+- `client/src/components/Leaf/WorkOrders/__tests__/Handoffs.test.tsx`: regression tests for both collapse/reopen paths and account/Group isolation. The existing fixture now infers its page type from the hook because the full client typecheck exposed a pre-existing unresolved package type export in that test.
 
 This is only in-memory, same-page draft retention. Route unmount, reload or server restart still loses an unsent draft; no persisted draft claim is made. Completed handoffs still clear the corresponding local text. No external message was sent or marked delivered.
 
@@ -15,6 +15,7 @@ This is only in-memory, same-page draft retention. Route unmount, reload or serv
 - Scoped Prettier check, ESLint and `git diff --check` on the two changed client files — **passed**.
 - Full client `node ..\node_modules\typescript\bin\tsc --noEmit --pretty false` with `NODE_OPTIONS=--max-old-space-size=8192` — **failed**, 254 diagnostic lines. A filtered rerun found **zero diagnostics in the two changed paths**. The workspace typecheck is not a pass; the isolated worktree borrowed the primary checkout's installed dependencies and existing `@librechat/client` / `@librechat/chat` generated bundles, which may contribute to unrelated diagnostics.
 - No browser, live LEAF account, production data, real cross-user acceptance, external delivery or deploy test was run.
+- A self-review after the first commit found the individual-detail collapse path still deleting the draft; this follow-up removed that deletion and extended the collapse/reopen regression test before final handoff. An independent subagent review was attempted but the agent thread limit rejected the spawn; independent review remains outstanding.
 
 ## Remaining P3
 

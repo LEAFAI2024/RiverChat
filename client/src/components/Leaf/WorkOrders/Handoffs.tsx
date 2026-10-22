@@ -242,13 +242,6 @@ function ScopedHandoffs({ accountId, groupId }: { accountId: string; groupId: st
                           }
                           aria-label={localize('com_ui_wo_handoff_view_for', { id: record.id })}
                           onClick={() => {
-                            if (selectedId === record.id) {
-                              setDrafts((current) => {
-                                const next = { ...current };
-                                delete next[record.id];
-                                return next;
-                              });
-                            }
                             setSelectedId((current) =>
                               current === record.id ? undefined : record.id,
                             );
