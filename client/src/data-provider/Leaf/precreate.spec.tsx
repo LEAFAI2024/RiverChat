@@ -159,3 +159,17 @@ it('confirms an idempotent replay even if the matching record already advanced',
   mutation.unmount();
   options.client.clear();
 });
+
+it('does not confirm a create response after the submitting LEAF session retires', async () => {
+  create.mockImplementationOnce(async () => {
+    mockCurrent = false;
+    return { ...input, senderUserId: account, revision: 0, status: 'pending' };
+  });
+  const options = setup();
+  const mutation = renderHook(() => useCreateHandoff(account, '764', '1164'), options);
+  act(() => mutation.result.current.mutate(input));
+  await waitFor(() => expect(mutation.result.current.isError).toBe(true));
+  expect(create).toHaveBeenCalledTimes(1);
+  mutation.unmount();
+  options.client.clear();
+});

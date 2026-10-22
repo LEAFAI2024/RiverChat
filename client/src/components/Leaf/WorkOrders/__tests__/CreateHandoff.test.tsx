@@ -28,24 +28,31 @@ beforeEach(() => {
       data: [
         { id: 'agent-a', name: 'Agent A' },
         { id: 'agent-b', name: 'Agent B' },
+        { id: 'agent-c', name: 'Agent C' },
       ],
     },
     isError: false,
     isFetching: false,
   } as ReturnType<typeof useListAgentsQuery>);
-  recipients.mockReturnValue({
-    data: {
-      groupId: '764',
-      workOrderId: '1164',
-      recipientAgentId: 'agent-b',
-      completeness: 'source_limited',
-      limit: 200,
-      recipients: [{ userId: recipient, leafUserId: '22', name: 'Colleague' }],
-    },
-    isError: false,
-    isFetching: false,
-    refetch: jest.fn(),
-  } as unknown as ReturnType<typeof usePrecreateRecipients>);
+  recipients.mockImplementation(
+    (accountId, groupId, workOrderId, recipientAgentId) =>
+      ({
+        data:
+          recipientAgentId === 'agent-b'
+            ? {
+                groupId,
+                workOrderId,
+                recipientAgentId,
+                completeness: 'source_limited',
+                limit: 200,
+                recipients: [{ userId: recipient, leafUserId: '22', name: 'Colleague' }],
+              }
+            : undefined,
+        isError: false,
+        isFetching: false,
+        refetch: jest.fn(),
+      }) as unknown as ReturnType<typeof usePrecreateRecipients>,
+  );
   create.mockReturnValue({
     mutate,
     isLoading: false,
@@ -124,4 +131,67 @@ it('blocks a new UUID after an unresolved reload', () => {
     sessionStorage.getItem('leaf:handoff:create-pending:v1:507f1f77bcf86cd799439011:764:1164'),
   ).toBeNull();
   expect(screen.queryByText('com_ui_wo_handoff_reconcile')).not.toBeInTheDocument();
+});
+
+it('clears the selected recipient when the recipient agent changes', () => {
+  show();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_sender_agent'), {
+    target: { value: 'agent-a' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_recipient_agent'), {
+    target: { value: 'agent-b' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_choose_recipient'), {
+    target: { value: recipient },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_instruction'), {
+    target: { value: 'Inspect the order' },
+  });
+  expect(screen.getByRole('button', { name: 'com_ui_wo_handoff_create' })).toBeEnabled();
+
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_recipient_agent'), {
+    target: { value: 'agent-c' },
+  });
+  expect(recipients).toHaveBeenLastCalledWith('507f1f77bcf86cd799439011', '764', '1164', 'agent-c');
+  expect(screen.queryByLabelText('com_ui_wo_handoff_choose_recipient')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'com_ui_wo_handoff_create' })).toBeDisabled();
+  expect(mutate).not.toHaveBeenCalled();
+});
+
+it('starts with no prior choices when the account, Group or Work Order changes', () => {
+  const account = '507f1f77bcf86cd799439011';
+  const view = (owner: string, group: string, order: string) => (
+    <CreateHandoff accountId={owner} groupId={group} workOrderId={order} />
+  );
+  const { rerender } = render(view(account, '764', '1164'));
+  const populate = () => {
+    fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_sender_agent'), {
+      target: { value: 'agent-a' },
+    });
+    fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_recipient_agent'), {
+      target: { value: 'agent-b' },
+    });
+    fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_choose_recipient'), {
+      target: { value: recipient },
+    });
+    fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_instruction'), {
+      target: { value: 'Inspect the order' },
+    });
+    expect(screen.getByRole('button', { name: 'com_ui_wo_handoff_create' })).toBeEnabled();
+  };
+  for (const [owner, group, order] of [
+    ['507f191e810c19729de860eb', '764', '1164'],
+    ['507f191e810c19729de860eb', '772', '1164'],
+    ['507f191e810c19729de860eb', '772', '1165'],
+  ]) {
+    populate();
+    rerender(view(owner, group, order));
+    expect(screen.getByLabelText('com_ui_wo_handoff_sender_agent')).toHaveValue('');
+    expect(screen.getByLabelText('com_ui_wo_handoff_recipient_agent')).toHaveValue('');
+    expect(screen.getByLabelText('com_ui_wo_handoff_instruction')).toHaveValue('');
+    expect(screen.queryByLabelText('com_ui_wo_handoff_choose_recipient')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_wo_handoff_create' })).toBeDisabled();
+    expect(recipients).toHaveBeenLastCalledWith(owner, group, order, '');
+  }
+  expect(mutate).not.toHaveBeenCalled();
 });

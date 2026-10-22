@@ -17,6 +17,25 @@ export default function CreateHandoff({
   groupId: string;
   workOrderId: string;
 }) {
+  return (
+    <CreateHandoffForm
+      key={`${accountId}:${groupId}:${workOrderId}`}
+      accountId={accountId}
+      groupId={groupId}
+      workOrderId={workOrderId}
+    />
+  );
+}
+
+function CreateHandoffForm({
+  accountId,
+  groupId,
+  workOrderId,
+}: {
+  accountId: string;
+  groupId: string;
+  workOrderId: string;
+}) {
   const localize = useLocalize();
   const agents = useListAgentsQuery({ requiredPermission: PermissionBits.VIEW });
   const [senderAgentId, setSenderAgentId] = useState('');
