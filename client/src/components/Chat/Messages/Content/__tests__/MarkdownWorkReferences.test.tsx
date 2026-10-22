@@ -1,15 +1,11 @@
 import React from 'react';
-import ReactMarkdown from 'react-markdown';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { WorkReference } from '~/components/Chat/Selection/work';
-import {
-  InlineWorkReferencesProvider,
-  transformInlineWorkReferenceUrl,
-} from '~/components/Chat/Selection/inlineReferences';
-import { useWorkSelection } from '~/components/Chat/Selection/context';
+import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
 import { a as MarkdownAnchor } from '../MarkdownComponents';
 import remarkWorkReferences from '../remarkWorkReferences';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
+import MarkdownBlocks from '../MarkdownBlocks';
 
 const mockOpenForEditing = jest.fn();
 const mockUseHasAccess = jest.mocked(useHasAccess);
@@ -26,7 +22,13 @@ jest.mock('~/components/Messages/Content/CodeBlock', () => ({
 }));
 
 jest.mock('~/Providers', () => ({
-  useCodeBlockContext: () => ({ getNextIndex: () => 0, resetCounter: jest.fn() }),
+  ArtifactProvider: ({ children }: { children: React.ReactNode }) => children,
+  CodeBlockProvider: ({ children }: { children: React.ReactNode }) => children,
+  useCodeBlockContext: () => ({
+    getNextIndex: () => 0,
+    getNextMermaidIndex: () => 0,
+    resetCounter: jest.fn(),
+  }),
   useMediaContext: () => ({ attachmentsByName: new Map() }),
 }));
 
@@ -72,13 +74,13 @@ const task: WorkReference = {
 function renderMarkdown(content: string, references: readonly WorkReference[]) {
   return render(
     <InlineWorkReferencesProvider references={references}>
-      <ReactMarkdown
+      <MarkdownBlocks
+        content={content}
+        streaming={false}
         remarkPlugins={[remarkWorkReferences]}
-        urlTransform={(url) => transformInlineWorkReferenceUrl(url, references)}
+        rehypePlugins={[]}
         components={{ a: MarkdownAnchor }}
-      >
-        {content}
-      </ReactMarkdown>
+      />
     </InlineWorkReferencesProvider>,
   );
 }
@@ -135,7 +137,16 @@ test.each([
 ] as const)('%s never opens an editor', (_label, references, content) => {
   renderMarkdown(content, references);
   expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
   expect(mockOpenForEditing).not.toHaveBeenCalled();
+});
+
+test('renders unresolved generated and empty links as inert text, not new-page links', () => {
+  renderMarkdown('[Task #17](leaf-work:task:17) [empty]()', []);
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.getByText('Task #17')).toBeInTheDocument();
+  expect(screen.getByText('empty')).toBeInTheDocument();
 });
 
 test('does not enable the editor when the viewer lacks update permission', () => {
@@ -146,8 +157,16 @@ test('does not enable the editor when the viewer lacks update permission', () =>
 });
 
 test('keeps ordinary safe URLs on react-markdown default handling', () => {
-  const safe = 'https://example.test/path';
-  const unsafe = 'javascript:alert(1)';
-  expect(transformInlineWorkReferenceUrl(safe, [task])).toBe(safe);
-  expect(transformInlineWorkReferenceUrl(unsafe, [task])).toBe('');
+  renderMarkdown('[external](https://example.test/path)', [task]);
+  expect(screen.getByRole('link', { name: 'external' })).toHaveAttribute(
+    'href',
+    'https://example.test/path',
+  );
+  expect(screen.getByRole('link', { name: 'external' })).toHaveAttribute('target', '_blank');
+});
+
+test('an empty sanitized URL cannot open the current chat in a new tab', () => {
+  renderMarkdown('[empty]()', [task]);
+  expect(screen.queryByRole('link', { name: 'empty' })).not.toBeInTheDocument();
+  expect(screen.getByText('empty').closest('a')).toBeNull();
 });

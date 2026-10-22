@@ -1,5 +1,6 @@
 import React, { memo, useMemo, useRef, useEffect } from 'react';
 import { PermissionTypes, Permissions, apiBaseUrl } from 'librechat-data-provider';
+import type { Components, ExtraProps } from 'react-markdown';
 import type { WorkReference } from '~/components/Chat/Selection/work';
 import {
   handleDoubleClick,
@@ -110,10 +111,7 @@ export const codeNoExecution: React.ElementType = memo(function MarkdownCodeNoEx
 });
 codeNoExecution.displayName = 'MarkdownCodeNoExecution';
 
-type TAnchorProps = {
-  href: string;
-  children: React.ReactNode;
-};
+type TAnchorProps = React.ComponentProps<'a'> & ExtraProps;
 
 function InlineWorkReferenceLink({
   kind,
@@ -168,7 +166,11 @@ function InlineWorkReferenceLink({
   );
 }
 
-export const a: React.ElementType = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
+export const a: NonNullable<Components['a']> = memo(function MarkdownAnchor({
+  href,
+  children,
+}: TAnchorProps) {
+  const safeHref = href ?? '';
   const { useUser, useToast } = useMessagePartsHost();
   const user = useUser();
   const showToast = useToast();
@@ -180,7 +182,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
     filepath,
   } = useMemo(() => {
     const pattern = new RegExp(`(?:files|outputs)/${user?.id}/([^\\s]+)`);
-    const match = href.match(pattern);
+    const match = safeHref.match(pattern);
     if (match && match[0]) {
       const path = match[0];
       const parts = path.split('/');
@@ -189,12 +191,12 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       return { file_id, filename: name, filepath: path };
     }
     return { file_id: '', filename: '', filepath: '' };
-  }, [user?.id, href]);
+  }, [user?.id, safeHref]);
 
   const { refetch: downloadFile } = useFileDownload(user?.id ?? '', file_id, { direct: false });
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
 
-  const workMatch = /^leaf-work:(task|subtask|work_order):([1-9]\d*):([1-9]\d*)$/.exec(href);
+  const workMatch = /^leaf-work:(task|subtask|work_order):([1-9]\d*):([1-9]\d*)$/.exec(safeHref);
   if (workMatch) {
     const groupId = workMatch[2];
     const id = Number(workMatch[3]);
@@ -212,9 +214,16 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
     );
   }
 
+  if (
+    /^leaf-work-unresolved:(task|subtask|work_order):[1-9]\d*$/.test(safeHref) ||
+    safeHref === ''
+  ) {
+    return <span>{children}</span>;
+  }
+
   if (!file_id || !filename) {
     return (
-      <a href={href} {...props}>
+      <a href={safeHref} {...props}>
         {children}
       </a>
     );

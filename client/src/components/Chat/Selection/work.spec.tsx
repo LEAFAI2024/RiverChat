@@ -2,11 +2,7 @@ import React from 'react';
 import { ContentTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TMessageContentParts } from 'librechat-data-provider';
-import {
-  withSelectedReferences,
-  referencesFromTool,
-  referencesFromAssistantMessage,
-} from './work';
+import { withSelectedReferences, referencesFromTool, referencesFromAssistantMessage } from './work';
 import { WorkSelectionProvider, useWorkSelection } from './context';
 
 const task = {
@@ -54,6 +50,34 @@ test('selects only server-verified references from local SQL output', () => {
           rows: [{ leaf_ref_kind: 'task', leaf_ref_id: 2032 }],
         },
       }),
+    ),
+  ).toEqual([]);
+});
+
+test('retains exact source references from the typed oversized SQL result only', () => {
+  const reference = {
+    kind: 'task',
+    groupId: '764',
+    id: 2032,
+    sourceId: 'system:task:2032',
+    label: 'Work Permit Application - A-4-2',
+  };
+  const output = JSON.stringify({
+    success: false,
+    code: 'WORK_SQL_RESULT_TOO_LARGE',
+    data: {
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      selectableReferences: [reference],
+    },
+  });
+  expect(referencesFromTool('leaf_query_local_work_sql', output)).toMatchObject([
+    { kind: 'task', groupId: '764', id: 2032, sourceId: reference.sourceId },
+  ]);
+  expect(
+    referencesFromTool(
+      'leaf_query_local_work_sql',
+      JSON.stringify({ success: false, code: 'WORK_SQL_REFERENCES_TOO_LARGE', data: output }),
     ),
   ).toEqual([]);
 });

@@ -42,10 +42,10 @@ export function transformInlineWorkReferenceUrl(
   const candidates = references.filter(
     (reference) => reference.kind === kind && reference.id === id,
   );
-  if (candidates.length !== 1) return defaultUrlTransform(value);
+  if (candidates.length !== 1) return `leaf-work-unresolved:${kind}:${id}`;
 
   const reference = candidates[0];
   if (!/^[1-9]\d*$/.test(reference.groupId) || !Number.isSafeInteger(Number(reference.groupId)))
-    return defaultUrlTransform(value);
+    return `leaf-work-unresolved:${kind}:${id}`;
   return `leaf-work:${reference.kind}:${reference.groupId}:${reference.id}`;
 }

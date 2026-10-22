@@ -344,7 +344,11 @@ export function referencesFromTool(
   } catch {
     return [];
   }
-  if (result?.success !== true) return [];
+  const oversizedWorkSqlResult =
+    name === 'leaf_query_local_work_sql' &&
+    result?.success === false &&
+    result.code === 'WORK_SQL_RESULT_TOO_LARGE';
+  if (result?.success !== true && !oversizedWorkSqlResult) return [];
   const data = object(result.data);
   if (!data) return [];
   if (name === 'leaf_query_local_work_sql') {
