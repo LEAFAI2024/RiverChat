@@ -4106,9 +4106,16 @@ export const notebookDailyLogScheduleSchema = z
   .default({});
 
 export const notebookConfigSchema = z
-  .object({ dailyLog: notebookDailyLogScheduleSchema })
+  .object({
+    dailyLog: notebookDailyLogScheduleSchema,
+    /** Maximum recent Daily Logs examined per agent search call; older entries remain available by cursor. */
+    dailyLogSearchCandidates: z.number().int().min(10).max(365).default(90),
+  })
   .strict()
-  .default(() => ({ dailyLog: notebookDailyLogScheduleSchema.parse({}) }));
+  .default(() => ({
+    dailyLog: notebookDailyLogScheduleSchema.parse({}),
+    dailyLogSearchCandidates: 90,
+  }));
 
 export type TNotebookDailyLogScheduleConfig = z.infer<typeof notebookDailyLogScheduleSchema>;
 

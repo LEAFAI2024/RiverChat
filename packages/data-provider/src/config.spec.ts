@@ -133,6 +133,13 @@ describe('LEAF work handoff config', () => {
 
 describe('Notebook daily log schedule config', () => {
   it('defaults to automatic Singapore-time generation and accepts an override', () => {
+    expect(configSchema.parse({ version: '1.0' }).notebook.dailyLogSearchCandidates).toBe(90);
+    expect(
+      configSchema.parse({
+        version: '1.0',
+        notebook: { dailyLogSearchCandidates: 120, dailyLog: {} },
+      }).notebook.dailyLogSearchCandidates,
+    ).toBe(120);
     expect(configSchema.parse({ version: '1.0' }).notebook.dailyLog).toEqual({
       enabled: true,
       timezone: 'Asia/Singapore',
@@ -154,6 +161,15 @@ describe('Notebook daily log schedule config', () => {
       retryIntervalMs: 300_000,
       batchSize: 100,
     });
+  });
+
+  it.each([0, 9, 366, 1.5])('rejects invalid Daily Log search size %s', (size) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        notebook: { dailyLogSearchCandidates: size, dailyLog: {} },
+      }).success,
+    ).toBe(false);
   });
 
   it.each([

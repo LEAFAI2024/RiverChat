@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createModels, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import type { LeafFeatureAuthorizer } from '../leaf/features/permissions';
 import { createNotebookTools } from './tools';
+import { generateDailyLog } from './daily';
 const authorize: LeafFeatureAuthorizer = async () => undefined;
 let mongo: MongoMemoryServer;
 const owner = new mongoose.Types.ObjectId().toString();
@@ -212,4 +213,167 @@ it('fails closed for the system tenant before notebook reads or writes', async (
   expect(write).not.toHaveBeenCalled();
   read.mockRestore();
   write.mockRestore();
+});
+
+it('searches only verified owned Daily Logs and stops using a revoked source', async () => {
+  const models = createModels(mongoose);
+  await models.Notebook.createIndexes();
+  const recordedAt = new Date('2020-01-15T03:00:00Z');
+  const note = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    new models.Notebook({
+      id: 'daily-search-source',
+      user: owner,
+      tenantId: 'tenant-a',
+      kind: 'note',
+      title: 'Verified daily source',
+      content: 'The lobby report needs a review.',
+      archived: false,
+      source: { kind: 'manual', reference: 'test:daily-search-source' },
+      createdAt: recordedAt,
+      updatedAt: recordedAt,
+    }).save({ timestamps: false }),
+  );
+  const generated = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    generateDailyLog(
+      { ownerId: owner, day: '2020-01-15', timezone: 'UTC' },
+      models,
+      new Date('2020-01-16T00:00:00Z'),
+    ),
+  );
+  expect(generated.status).toBe('created');
+  const tools = createNotebookTools(owner, 'daily-search-chat', authorize, 'tenant-a', models);
+  const found = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    JSON.parse(await tools[2].invoke({ query: 'lobby report' })),
+  );
+  expect(found.success).toBe(true);
+  expect(found.items).toHaveLength(1);
+  expect(found.items[0].kind).toBe('daily_log');
+  expect(found.items[0].excerpt).toContain('lobby report');
+  expect(found.items[0].source).toBeUndefined();
+  const otherTenant = createNotebookTools(
+    owner,
+    'other-tenant-daily',
+    authorize,
+    'tenant-b',
+    models,
+  );
+  const tenantResult = await tenantStorage.run({ tenantId: 'tenant-b', userId: owner }, async () =>
+    JSON.parse(await otherTenant[2].invoke({ query: 'lobby report' })),
+  );
+  expect(tenantResult).toMatchObject({ success: true, items: [] });
+  const otherOwner = new mongoose.Types.ObjectId().toString();
+  const other = createNotebookTools(otherOwner, 'other-daily-chat', authorize, 'tenant-a', models);
+  const otherResult = await tenantStorage.run(
+    { tenantId: 'tenant-a', userId: otherOwner },
+    async () => JSON.parse(await other[2].invoke({ query: 'lobby report' })),
+  );
+  expect(otherResult).toMatchObject({ success: true, items: [] });
+  await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () => {
+    note.archived = true;
+    await note.save();
+  });
+  const revoked = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    JSON.parse(await tools[2].invoke({ query: 'lobby report' })),
+  );
+  expect(revoked).toEqual({ success: false, error: 'DAILY_LOG_SOURCE_REVOKED' });
+});
+
+it('does not search Daily Logs without injected source models or the captured owner scope', async () => {
+  const unavailable = createNotebookTools(owner, 'daily-unavailable', authorize, 'tenant-a');
+  const absent = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    JSON.parse(await unavailable[2].invoke({ query: 'report' })),
+  );
+  expect(absent).toEqual({ success: false, error: 'DAILY_LOG_SEARCH_UNAVAILABLE' });
+
+  const models = createModels(mongoose);
+  const read = jest.spyOn(models.Notebook, 'find');
+  const otherOwner = new mongoose.Types.ObjectId().toString();
+  const tools = createNotebookTools(owner, 'daily-owner-mismatch', authorize, 'tenant-a', models);
+  const denied = await tenantStorage.run({ tenantId: 'tenant-a', userId: otherOwner }, async () =>
+    JSON.parse(await tools[2].invoke({ query: 'report' })),
+  );
+  expect(denied).toMatchObject({ success: false, error: 'NOTEBOOK_OWNER_MISMATCH' });
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('rejects system tenants and denied Notebook reads before Daily Log database access', async () => {
+  const models = createModels(mongoose);
+  const read = jest.spyOn(models.Notebook, 'find');
+  const tools = createNotebookTools(owner, 'daily-denied', authorize, SYSTEM_TENANT_ID, models);
+  const system = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID, userId: owner }, async () =>
+    JSON.parse(await tools[2].invoke({ query: 'report' })),
+  );
+  expect(system).toMatchObject({ success: false });
+  const deny: LeafFeatureAuthorizer = async () => {
+    throw new Error('denied by test');
+  };
+  const denied = createNotebookTools(owner, 'daily-no-read', deny, 'tenant-a', models);
+  const result = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    JSON.parse(await denied[2].invoke({ query: 'report' })),
+  );
+  expect(result).toEqual({ success: false, error: 'DAILY_LOG_READ_FAILED' });
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('does not reveal database diagnostics on Daily Log search failure', async () => {
+  const models = createModels(mongoose);
+  jest.spyOn(models.Notebook, 'find').mockImplementationOnce(() => {
+    throw new Error('secret database payload');
+  });
+  const tools = createNotebookTools(owner, 'daily-db-failure', authorize, 'tenant-a', models);
+  const result = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
+    JSON.parse(await tools[2].invoke({ query: 'report' })),
+  );
+  expect(result).toEqual({ success: false, error: 'DAILY_LOG_READ_FAILED' });
+  expect(JSON.stringify(result)).not.toContain('secret');
+});
+
+it('searches bounded Daily Log pages without missing matches after a cursor', async () => {
+  const models = createModels(mongoose);
+  await models.Notebook.createIndexes();
+  const pagingOwner = new mongoose.Types.ObjectId().toString();
+  for (let index = 1; index <= 12; index++) {
+    const day = `2020-02-${String(index).padStart(2, '0')}`;
+    const recordedAt = new Date(`${day}T03:00:00Z`);
+    await tenantStorage.run({ tenantId: 'tenant-a', userId: pagingOwner }, async () => {
+      await new models.Notebook({
+        id: `daily-page-source-${index}`,
+        user: pagingOwner,
+        tenantId: 'tenant-a',
+        kind: 'note',
+        title: 'Paging source',
+        content: `Paging marker ${index}`,
+        archived: false,
+        source: { kind: 'manual', reference: `test:paging-${index}` },
+        createdAt: recordedAt,
+        updatedAt: recordedAt,
+      }).save({ timestamps: false });
+      await generateDailyLog(
+        { ownerId: pagingOwner, day, timezone: 'UTC' },
+        models,
+        new Date(`${day}T23:00:00Z`),
+      );
+    });
+  }
+  const tool = createNotebookTools(
+    pagingOwner,
+    'daily-paged-search',
+    authorize,
+    'tenant-a',
+    models,
+    10,
+  )[2];
+  const first = await tenantStorage.run({ tenantId: 'tenant-a', userId: pagingOwner }, async () =>
+    JSON.parse(await tool.invoke({ query: 'Paging marker' })),
+  );
+  expect(first.items).toHaveLength(10);
+  expect(first.nextCursor).toMatch(/^[a-f0-9]{24}$/);
+  const second = await tenantStorage.run({ tenantId: 'tenant-a', userId: pagingOwner }, async () =>
+    JSON.parse(await tool.invoke({ query: 'Paging marker', cursor: first.nextCursor })),
+  );
+  expect(second.items).toHaveLength(2);
+  expect(second.nextCursor).toBeUndefined();
+  expect(
+    new Set([...first.items, ...second.items].map((item: { id: string }) => item.id)).size,
+  ).toBe(12);
 });
