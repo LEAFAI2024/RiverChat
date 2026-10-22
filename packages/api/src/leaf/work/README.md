@@ -28,6 +28,22 @@ The active `leaf-task-workspace` OpenSpec records a Group-scoped Task/Subtask re
 
 `POST /api/auth/leaf/work/capture` refreshes caller-supplied exact Task IDs in the same authorized Group; it does not discover other Tasks. `POST /api/auth/leaf/work/sync/captured-orders` uses the configured exact-detail reader only for Work Order IDs already referenced by that account's captured Tasks/Subtasks; it does not discover the Group's full Work Order inventory. An ID-only Subtask reference is never stored or returned as a Work Order snapshot. Authorization loss aborts the run; unavailable source rows and incomplete payloads cannot be stored as verified captures.
 
+## PMS exact-ID push
+
+The service-to-service receiver is `POST /api/integrations/pms/work-ids` (router factory: `createLeafWorkIdPushRouter`). PMS sends `Authorization: Bearer <LEAF_WORK_PUSH_TOKEN>` and a JSON body with the explicit Group ID plus one or both ID arrays:
+
+```json
+{
+  "id_group": "764",
+  "new_task_list": [2032, 2033],
+  "new_wo_list": [1224]
+}
+```
+
+IDs may be safe positive JSON integers or their canonical decimal strings. The receiver accepts at most 200 unique IDs per call, requires an active local tenant/Group membership, and re-reads every exact ID from the official Group-scoped PMS MCP before upserting it into the shared `work_system_tasks` / `work_system_orders` SQL snapshot. Task refresh includes its complete Subtask payload; Work Order refresh includes exact details and assignees. Caller-supplied record content is not accepted. Invalid auth or Group scope is rejected before any source read. A bad or unavailable source record does not overwrite the last verified snapshot.
+
+Successful items return `status: "updated"`; each failed source item returns a stable error code. The response/run ledger distinguishes `completed`, `partial`, and `failed`; retries are safe because source rows are keyed by tenant, Group and source ID. This targeted push does **not** certify a complete Group inventory or alter the full-sync completeness ledger. The endpoint is disabled in effect until a non-empty `LEAF_WORK_PUSH_TOKEN` is configured. Configure this secret only in the service secret store; never place it in a chat, request log, or source file. Deployment must expose the route only over the existing HTTPS service ingress.
+
 The assistant SQL tool requires the central system inventory; it fails closed when that inventory is unavailable and never silently falls back to the account's older captures. Task and full Work Order date counts use valid source `entry_date`, not the time of local capture; invalid date/time strings are undated. A local zero is not a complete Group zero unless `sourceCompleteness` is `complete`. If PMS is offline, previously stored records remain readable while local PostgreSQL is available; no stale value is silently represented as a fresh source read.
 
 Task and Work Order captures preserve source payloads as JSONB with canonical hashes. Equal payloads reuse a capture and advance the last read timestamp; changed content creates another snapshot. Captured Subtasks link to Work Orders only through source `id_work_order` under the same account and Group. An ID reference is not itself a full Work Order. Local exact reads validate payload size, shape, identity and hash; hashless older rows are explicitly unverified.
