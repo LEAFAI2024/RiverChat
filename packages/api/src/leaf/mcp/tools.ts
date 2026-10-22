@@ -2,6 +2,7 @@ import Ajv from 'ajv';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
+import type { AnySchema } from 'ajv';
 import type { JsonSchemaType } from '@librechat/data-schemas';
 import type {
   LeafFeature,
@@ -20,9 +21,10 @@ const bridgeOnlyArguments: Readonly<Record<string, readonly string[]>> = {
   update_ai_subtask: ['parent_ai_tasks_id'],
 };
 
-function pmsRpcInputSchema(name: string, schema: JsonSchemaType): JsonSchemaType {
+function pmsRpcInputSchema(name: string, schema: AnySchema): AnySchema {
   const bridgeOnly = bridgeOnlyArguments[name];
   if (!bridgeOnly) return schema;
+  if (typeof schema !== 'object' || schema === null) return schema;
   const excluded = new Set(bridgeOnly);
   return {
     ...schema,
@@ -38,7 +40,7 @@ function pmsRpcInputSchema(name: string, schema: JsonSchemaType): JsonSchemaType
 const officialValidators = new Map(
   [...pmsCatalog, ...wikiCatalog].map((entry) => [
     entry.name,
-    validator.compile(pmsRpcInputSchema(entry.name, entry.inputSchema as JsonSchemaType)),
+    validator.compile(pmsRpcInputSchema(entry.name, entry.inputSchema)),
   ]),
 );
 
