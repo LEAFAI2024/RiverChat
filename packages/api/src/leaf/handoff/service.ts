@@ -7,7 +7,11 @@ import type {
   WorkHandoffDraftRecord,
   WorkHandoffRecord,
 } from '@librechat/data-schemas';
-import type { LeafReceivedHandoffsPage } from 'librechat-data-provider';
+import type {
+  LeafCancelSentHandoffResult,
+  LeafReceivedHandoffsPage,
+  LeafSentHandoffDetail,
+} from 'librechat-data-provider';
 import type { WorkOrderDetailResponse } from 'librechat-data-provider';
 import type { AuthContext } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
@@ -52,6 +56,7 @@ export interface WorkHandoffServiceDependencies {
     | 'getSentWorkHandoff'
     | 'claimWorkHandoff'
     | 'cancelWorkHandoff'
+    | 'revisePendingWorkHandoff'
     | 'updateWorkHandoff'
   >;
   drafts: Pick<WorkHandoffDraftMethods, 'saveWorkHandoffDraft' | 'verifyWorkHandoffDraft'>;
@@ -92,6 +97,19 @@ function matchesRequest(record: WorkHandoffRecord, input: z.infer<typeof createI
     record.workOrderId === input.workOrderId &&
     record.instruction === input.instruction
   );
+}
+
+function senderDetail(record: WorkHandoffRecord): LeafSentHandoffDetail {
+  if (!record.workOrderId) throw new FoundationError('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+  return {
+    id: record.id,
+    revision: record.revision,
+    senderUserId: record.senderUserId,
+    groupId: record.groupId,
+    workOrderId: record.workOrderId,
+    status: record.status,
+    instruction: record.instruction,
+  };
 }
 
 export class WorkHandoffService {
@@ -356,7 +374,7 @@ export class WorkHandoffService {
     sender: AuthContext,
     id: string,
     revision: number,
-  ): Promise<Awaited<ReturnType<WorkHandoffMethods['cancelWorkHandoff']>>> {
+  ): Promise<LeafCancelSentHandoffResult | { status: 'not_found' | 'conflict' }> {
     if (!z.string().uuid().safeParse(id).success || !Number.isSafeInteger(revision) || revision < 0)
       throw new FoundationError('INVALID_WORK_HANDOFF_CANCELLATION');
     const actor = { tenantId: sender.tenantId, userId: sender.riverUserId };
@@ -370,10 +388,76 @@ export class WorkHandoffService {
       throw new FoundationError('WORK_HANDOFF_SENDER_NOT_AUTHORIZED');
     }
     await this.deps.workOrders.get(sender, record.groupId, record.workOrderId);
-    return this.deps.store.cancelWorkHandoff({
+    const result = await this.deps.store.cancelWorkHandoff({
       sender: actor,
       id,
       revision,
     });
+    if (result.status !== 'updated') return result;
+    if (
+      !result.record.workOrderId ||
+      (result.record.status !== 'cancelled' && result.record.status !== 'cancel_requested')
+    )
+      throw new FoundationError('WORK_HANDOFF_RECORD_INVALID');
+    return {
+      status: 'updated',
+      record: {
+        id: result.record.id,
+        revision: result.record.revision,
+        senderUserId: result.record.senderUserId,
+        groupId: result.record.groupId,
+        workOrderId: result.record.workOrderId,
+        status: result.record.status,
+      },
+    };
+  }
+
+  private async readSentAuthorized(sender: AuthContext, id: string) {
+    if (!z.string().uuid().safeParse(id).success)
+      throw new FoundationError('INVALID_WORK_HANDOFF_ID');
+    const actor = { tenantId: sender.tenantId, userId: sender.riverUserId };
+    const record = await this.deps.store.getSentWorkHandoff({ sender: actor, id });
+    if (!record) throw new FoundationError('WORK_HANDOFF_NOT_FOUND');
+    if (!record.workOrderId) throw new FoundationError('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+    if (!(await this.deps.canUseAgent(actor, record.senderAgentId)))
+      throw new FoundationError('WORK_HANDOFF_AGENT_NOT_AUTHORIZED');
+    if (!(await this.deps.canReceiveWork(actor, record.groupId, record.workOrderId)))
+      throw new FoundationError('WORK_HANDOFF_SENDER_NOT_AUTHORIZED');
+    const detail = await this.deps.workOrders.get(sender, record.groupId, record.workOrderId);
+    return { record, detail };
+  }
+
+  async readSent(sender: AuthContext, id: string): Promise<LeafSentHandoffDetail> {
+    return senderDetail((await this.readSentAuthorized(sender, id)).record);
+  }
+
+  async revisePending(
+    sender: AuthContext,
+    id: string,
+    body: unknown,
+  ): Promise<
+    { status: 'updated'; record: LeafSentHandoffDetail } | { status: 'not_found' | 'conflict' }
+  > {
+    const parsed = z
+      .object({
+        revision: z.number().int().nonnegative().safe(),
+        instruction: z.string().trim().min(1).max(8000),
+      })
+      .strict()
+      .safeParse(body);
+    if (!parsed.success) throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
+    const { record, detail } = await this.readSentAuthorized(sender, id);
+    if (record.status !== 'pending' || record.revision !== parsed.data.revision)
+      throw new FoundationError('WORK_HANDOFF_CONFLICT');
+    if (sourceVersion(detail) !== record.sourceVersion)
+      throw new FoundationError('WORK_HANDOFF_SOURCE_CHANGED');
+    const result = await this.deps.store.revisePendingWorkHandoff({
+      sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+      id,
+      ...parsed.data,
+    });
+    return result.status === 'updated'
+      ? { status: 'updated', record: senderDetail(result.record) }
+      : result;
   }
 }

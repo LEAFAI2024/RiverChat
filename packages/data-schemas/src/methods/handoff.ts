@@ -71,6 +71,12 @@ export interface WorkHandoffMethods {
     id: string;
     revision: number;
   }) => Promise<WorkHandoffTransition>;
+  revisePendingWorkHandoff: (params: {
+    sender: WorkHandoffActor;
+    id: string;
+    revision: number;
+    instruction: string;
+  }) => Promise<WorkHandoffTransition>;
   acknowledgeWorkHandoffCancellation: (params: {
     recipient: WorkHandoffActor;
     id: string;
@@ -433,6 +439,29 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
         from: current.status,
         to: current.status === 'running' ? 'cancel_requested' : 'cancelled',
       });
+    },
+    revisePendingWorkHandoff: async ({ sender, id, revision, instruction }) => {
+      requireActor(sender);
+      if (
+        !/^\S{1,256}$/.test(id) ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0 ||
+        !instruction.trim() ||
+        instruction.length > 8000
+      ) {
+        throw new Error('INVALID_WORK_HANDOFF_REVISION');
+      }
+      const scope = { tenantId: sender.tenantId, senderUser: sender.userId, id };
+      const row = await model()
+        .findOneAndUpdate(
+          { ...scope, __v: revision, status: 'pending' },
+          { $set: { instruction }, $inc: { __v: 1 } },
+          { new: true, runValidators: true },
+        )
+        .exec();
+      if (row) return { status: 'updated', record: toRecord(row) };
+      const current = await model().findOne(scope).select('id').exec();
+      return { status: current ? 'conflict' : 'not_found' };
     },
     acknowledgeWorkHandoffCancellation: async ({ recipient, id, revision, claimToken }) => {
       requireActor(recipient);

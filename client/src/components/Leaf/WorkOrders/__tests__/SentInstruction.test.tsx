@@ -1,0 +1,95 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import {
+  useReviseSentHandoff,
+  useSentHandoffDetail,
+} from '../../../../data-provider/Leaf/sentInstruction';
+import SentInstruction from '../SentInstruction';
+
+jest.mock('../../../../data-provider/Leaf/sentInstruction', () => ({
+  useSentHandoffDetail: jest.fn(),
+  useReviseSentHandoff: jest.fn(),
+}));
+jest.mock('../../../../hooks/useLocalize', () => () => (key: string) => key);
+
+const detail = jest.mocked(useSentHandoffDetail);
+const revise = jest.mocked(useReviseSentHandoff);
+const id = '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39';
+const record = {
+  id,
+  revision: 0,
+  senderUserId: 'synthetic-owner',
+  groupId: '764',
+  workOrderId: '1164',
+  status: 'pending',
+  instruction: 'No resident contact',
+};
+
+beforeEach(() => {
+  detail.mockReturnValue({
+    data: record,
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  revise.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    isSuccess: false,
+    reset: jest.fn(),
+    mutate: jest.fn(),
+  } as unknown as ReturnType<typeof useReviseSentHandoff>);
+});
+
+function show() {
+  return render(
+    <SentInstruction
+      accountId="synthetic-owner"
+      groupId="764"
+      workOrderId="1164"
+      handoffId={id}
+      onClose={jest.fn()}
+    />,
+  );
+}
+
+it('requires an explicit changed instruction before saving with the current revision', () => {
+  show();
+  const save = screen.getByRole('button', { name: 'com_ui_save' });
+  expect(save).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_edit_instruction'), {
+    target: { value: 'Supervisor only' },
+  });
+  fireEvent.click(save);
+  expect(revise.mock.results[0].value.mutate).toHaveBeenCalledWith({
+    id,
+    revision: 0,
+    workOrderId: '1164',
+    instruction: 'Supervisor only',
+  });
+});
+
+it('does not offer save after claim and locks retry after an unconfirmed result', () => {
+  detail.mockReturnValue({
+    data: { ...record, status: 'running' },
+    isFetching: false,
+    isError: false,
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  show();
+  expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_wo_handoff_revision_too_late')).toBeInTheDocument();
+  detail.mockReturnValue({
+    data: record,
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  revise.mockReturnValue({
+    isError: true,
+    isLoading: false,
+    isSuccess: false,
+    reset: jest.fn(),
+  } as unknown as ReturnType<typeof useReviseSentHandoff>);
+  show();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_wo_handoff_revision_unconfirmed');
+  expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
+});

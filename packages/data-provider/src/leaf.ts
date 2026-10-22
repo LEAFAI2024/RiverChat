@@ -12,6 +12,19 @@ export interface LeafReceivedHandoffsPage {
   nextCursor?: string;
 }
 export type LeafSentHandoffsPage = LeafReceivedHandoffsPage;
+export interface LeafSentHandoffDetail {
+  id: string;
+  revision: number;
+  senderUserId: string;
+  groupId: string;
+  workOrderId: string;
+  status: string;
+  instruction: string;
+}
+export interface LeafReviseSentHandoffResult {
+  status: 'updated';
+  record: LeafSentHandoffDetail;
+}
 export interface LeafCancelSentHandoffResult {
   status: 'updated';
   record: {

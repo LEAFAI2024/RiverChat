@@ -269,6 +269,58 @@ it('allows sender cancellation before a recipient claim but never a later claim'
   });
 });
 
+it('revises a pending instruction once, fences old claims, and rejects other senders', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const revised = await methods.revisePendingWorkHandoff({
+    sender,
+    id: input.id,
+    revision: 0,
+    instruction: 'Supervisor only; no resident notification.',
+  });
+  expect(revised).toMatchObject({
+    status: 'updated',
+    record: { instruction: 'Supervisor only; no resident notification.', revision: 1 },
+  });
+  await expect(
+    methods.revisePendingWorkHandoff({ sender, id: input.id, revision: 0, instruction: 'Stale' }),
+  ).resolves.toEqual({ status: 'conflict' });
+  await expect(
+    methods.revisePendingWorkHandoff({
+      sender: { ...sender, userId: otherUserId },
+      id: input.id,
+      revision: 1,
+      instruction: 'Unauthorized',
+    }),
+  ).resolves.toEqual({ status: 'not_found' });
+  await expect(
+    methods.claimWorkHandoff({ recipient, id: input.id, revision: 0, leaseMs: 60_000 }),
+  ).resolves.toEqual({ status: 'conflict' });
+  await expect(
+    methods.claimWorkHandoff({ recipient, id: input.id, revision: 1, leaseMs: 60_000 }),
+  ).resolves.toMatchObject({ status: 'updated', record: { status: 'running', revision: 2 } });
+  await expect(
+    methods.revisePendingWorkHandoff({
+      sender,
+      id: input.id,
+      revision: 2,
+      instruction: 'Too late',
+    }),
+  ).resolves.toEqual({ status: 'conflict' });
+  await expect(methods.getReceivedWorkHandoff({ recipient, id: input.id })).resolves.toMatchObject({
+    instruction: 'Supervisor only; no resident notification.',
+  });
+});
+
+it('lets only one concurrent pending instruction revision win', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const outcomes = await Promise.all([
+    methods.revisePendingWorkHandoff({ sender, id: input.id, revision: 0, instruction: 'First' }),
+    methods.revisePendingWorkHandoff({ sender, id: input.id, revision: 0, instruction: 'Second' }),
+  ]);
+  expect(outcomes.filter((outcome) => outcome.status === 'updated')).toHaveLength(1);
+  expect(outcomes.filter((outcome) => outcome.status === 'conflict')).toHaveLength(1);
+});
+
 it('lets only one concurrent sender cancellation win the same revision', async () => {
   await methods.createWorkHandoff({ sender, input });
   const outcomes = await Promise.all([

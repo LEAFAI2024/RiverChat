@@ -6,6 +6,9 @@ import type { WorkHandoffService } from './service';
 import { FoundationError } from '../foundation/types';
 
 const revision = z.object({ revision: z.number().int().nonnegative().safe() }).strict();
+const pendingInstruction = revision
+  .extend({ instruction: z.string().trim().min(1).max(8000) })
+  .strict();
 const completion = revision
   .extend({
     claimToken: z.string().uuid(),
@@ -119,6 +122,26 @@ export function createWorkHandoffRouter(options: {
           await (
             await service()
           ).cancel(await options.context(req), String(req.params.id), input.data.revision),
+        ),
+      );
+    }),
+  );
+  router.get(
+    '/sent/:id',
+    options.handle(async (req, res) => {
+      res.json(await (await service()).readSent(await options.context(req), String(req.params.id)));
+    }),
+  );
+  router.post(
+    '/sent/:id/instruction',
+    options.handle(async (req, res) => {
+      const input = pendingInstruction.safeParse(req.body);
+      if (!input.success) throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
+      res.json(
+        transitionResult(
+          await (
+            await service()
+          ).revisePending(await options.context(req), String(req.params.id), input.data),
         ),
       );
     }),

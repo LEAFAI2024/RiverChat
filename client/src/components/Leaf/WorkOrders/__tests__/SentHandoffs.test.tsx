@@ -1,5 +1,9 @@
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  useReviseSentHandoff,
+  useSentHandoffDetail,
+} from '../../../../data-provider/Leaf/sentInstruction';
 import { useCancelSentHandoff, useSentHandoffs } from '../../../../data-provider/Leaf/sentHandoffs';
 import SentHandoffs from '../SentHandoffs';
 
@@ -8,9 +12,15 @@ jest.mock('../../../../data-provider/Leaf/sentHandoffs', () => ({
   useCancelSentHandoff: jest.fn(),
 }));
 jest.mock('../../../../hooks/useLocalize', () => () => (key: string) => key);
+jest.mock('../../../../data-provider/Leaf/sentInstruction', () => ({
+  useSentHandoffDetail: jest.fn(),
+  useReviseSentHandoff: jest.fn(),
+}));
 
 const query = jest.mocked(useSentHandoffs);
 const cancel = jest.mocked(useCancelSentHandoff);
+const detail = jest.mocked(useSentHandoffDetail);
+const revise = jest.mocked(useReviseSentHandoff);
 const id = '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39';
 const record = {
   id,
@@ -22,6 +32,24 @@ const record = {
 };
 
 beforeEach(() => {
+  detail.mockReturnValue({
+    data: {
+      ...record,
+      senderUserId: 'synthetic-owner',
+      status: 'pending',
+      instruction: 'Original',
+    },
+    isFetching: false,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffDetail>);
+  revise.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    isSuccess: false,
+    reset: jest.fn(),
+    mutate: jest.fn(),
+  } as unknown as ReturnType<typeof useReviseSentHandoff>);
   cancel.mockReturnValue({
     isLoading: false,
     isError: false,
@@ -35,6 +63,88 @@ beforeEach(() => {
     dataUpdatedAt: Date.now(),
     refetch: jest.fn(),
   } as unknown as ReturnType<typeof useSentHandoffs>);
+});
+
+it('keeps an edited instruction mounted while the sent list revalidates', () => {
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'pending' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  const view = show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_edit_for' }));
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_edit_instruction'), {
+    target: { value: 'New supervisor note' },
+  });
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'pending' }] },
+    isFetching: true,
+    isError: false,
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  view.rerender(
+    <MemoryRouter>
+      <SentHandoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByDisplayValue('New supervisor note')).not.toBeInTheDocument();
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'pending' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  view.rerender(
+    <MemoryRouter>
+      <SentHandoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  expect(screen.getByDisplayValue('New supervisor note')).toBeInTheDocument();
+});
+
+it('resets the draft when selecting another pending handoff', () => {
+  const otherId = 'a5766583-2149-4014-8f1a-a32d107d486a';
+  query.mockReturnValue({
+    data: {
+      records: [
+        { ...record, status: 'pending' },
+        { ...record, id: otherId, status: 'pending' },
+      ],
+    },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  detail.mockImplementation(
+    (_accountId, _groupId, _workOrderId, handoffId) =>
+      ({
+        data: {
+          ...record,
+          id: handoffId,
+          status: 'pending',
+          senderUserId: 'synthetic-owner',
+          instruction: handoffId === otherId ? 'Second handoff' : 'First handoff',
+        },
+        isFetching: false,
+        isError: false,
+        refetch: jest.fn(),
+      }) as unknown as ReturnType<typeof useSentHandoffDetail>,
+  );
+  show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  const editors = screen.getAllByRole('button', { name: 'com_ui_wo_handoff_edit_for' });
+  fireEvent.click(editors[0]);
+  fireEvent.change(screen.getByLabelText('com_ui_wo_handoff_edit_instruction'), {
+    target: { value: 'Unsaved first draft' },
+  });
+  fireEvent.click(editors[1]);
+  expect(screen.queryByDisplayValue('Unsaved first draft')).not.toBeInTheDocument();
+  expect(screen.getByDisplayValue('Second handoff')).toBeInTheDocument();
 });
 
 function show() {

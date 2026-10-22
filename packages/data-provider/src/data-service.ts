@@ -20,6 +20,8 @@ import type {
   LeafReceivedHandoffsPage,
   LeafReceivedHandoffDetail,
   LeafSentHandoffsPage,
+  LeafSentHandoffDetail,
+  LeafReviseSentHandoffResult,
   LeafCancelSentHandoffResult,
 } from './leaf';
 import type {
@@ -454,6 +456,14 @@ export const cancelLeafSentHandoff = (
   revision: number,
 ): Promise<LeafCancelSentHandoffResult | { status: 'conflict' | 'not_found' }> =>
   request.post(endpoints.leafCancelSentHandoff(id), { revision });
+export const getLeafSentHandoffDetail = (id: string): Promise<LeafSentHandoffDetail> =>
+  request.get(endpoints.leafSentHandoffDetail(id));
+export const reviseLeafSentHandoff = (
+  id: string,
+  revision: number,
+  instruction: string,
+): Promise<LeafReviseSentHandoffResult> =>
+  request.post(endpoints.leafReviseSentHandoff(id), { revision, instruction });
 export const getLeafWorkOrderReferences = (
   groupId: string,
   workOrderId: number,

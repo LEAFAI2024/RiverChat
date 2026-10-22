@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { WorkHandoffConflictError } from '@librechat/data-schemas';
 import type { WorkOrderDetailResponse } from 'librechat-data-provider';
 import type { WorkHandoffRecord } from '@librechat/data-schemas';
@@ -48,6 +49,7 @@ function fixture() {
   const getSentWorkHandoff = jest.fn();
   const claimWorkHandoff = jest.fn();
   const cancelWorkHandoff = jest.fn();
+  const revisePendingWorkHandoff = jest.fn();
   const updateWorkHandoff = jest.fn();
   const saveWorkHandoffDraft = jest.fn();
   const verifyWorkHandoffDraft = jest.fn(async () => true);
@@ -66,6 +68,7 @@ function fixture() {
       getSentWorkHandoff,
       claimWorkHandoff,
       cancelWorkHandoff,
+      revisePendingWorkHandoff,
       updateWorkHandoff,
     },
     drafts: { saveWorkHandoffDraft, verifyWorkHandoffDraft },
@@ -84,6 +87,7 @@ function fixture() {
     getSentWorkHandoff,
     claimWorkHandoff,
     cancelWorkHandoff,
+    revisePendingWorkHandoff,
     updateWorkHandoff,
     get,
     findRecipient,
@@ -200,12 +204,20 @@ it('rechecks the sender Work Order and agent before cancellation and preserves r
   f.getSentWorkHandoff.mockResolvedValue(record);
   f.cancelWorkHandoff.mockResolvedValue({
     status: 'updated',
-    record: { ...record, status: 'cancel_requested', revision: 2 },
+    record: {
+      ...record,
+      status: 'cancel_requested',
+      revision: 2,
+      resultRef: 'recipient-private-result',
+    },
   });
-  await expect(f.service.cancel(sender, input.id, 1)).resolves.toMatchObject({
+  const cancellation = await f.service.cancel(sender, input.id, 1);
+  expect(cancellation).toMatchObject({
     status: 'updated',
     record: { status: 'cancel_requested' },
   });
+  expect(cancellation).not.toHaveProperty('record.resultRef');
+  expect(cancellation).not.toHaveProperty('record.instruction');
   expect(f.get).toHaveBeenCalledWith(sender, '764', '1164');
   expect(f.cancelWorkHandoff).toHaveBeenCalledWith({
     sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
@@ -233,6 +245,59 @@ it('does not cancel an absent or differently owned handoff', async () => {
   expect(f.canUseAgent).not.toHaveBeenCalled();
   expect(f.get).not.toHaveBeenCalled();
   expect(f.cancelWorkHandoff).not.toHaveBeenCalled();
+});
+
+it('rechecks sender authority and Work Order before revising only a pending instruction', async () => {
+  const f = fixture();
+  const record = {
+    ...input,
+    sourceVersion: createHash('sha256').update(JSON.stringify(detail.order)).digest('hex'),
+    senderUserId: sender.riverUserId,
+    status: 'pending',
+    revision: 0,
+    resultRef: 'recipient-private-result',
+    waitingRef: 'recipient-private-wait',
+  };
+  f.getSentWorkHandoff.mockResolvedValue(record);
+  f.revisePendingWorkHandoff.mockResolvedValue({
+    status: 'updated',
+    record: { ...record, revision: 1, instruction: 'Supervisor only' },
+  });
+  const read = await f.service.readSent(sender, input.id);
+  expect(read.instruction).toBe(input.instruction);
+  expect(read).not.toHaveProperty('resultRef');
+  expect(read).not.toHaveProperty('waitingRef');
+  const revised = await f.service.revisePending(sender, input.id, {
+    revision: 0,
+    instruction: 'Supervisor only',
+  });
+  expect(revised).toMatchObject({ status: 'updated', record: { instruction: 'Supervisor only' } });
+  expect(revised).not.toHaveProperty('record.resultRef');
+  expect(revised).not.toHaveProperty('record.waitingRef');
+  expect(f.revisePendingWorkHandoff).toHaveBeenCalledWith({
+    sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+    id: input.id,
+    revision: 0,
+    instruction: 'Supervisor only',
+  });
+  f.revisePendingWorkHandoff.mockClear();
+  f.getSentWorkHandoff.mockResolvedValueOnce({ ...record, status: 'running' });
+  await expect(
+    f.service.revisePending(sender, input.id, { revision: 0, instruction: 'Too late' }),
+  ).rejects.toThrow('WORK_HANDOFF_CONFLICT');
+  f.canUseAgent.mockResolvedValueOnce(false);
+  await expect(
+    f.service.revisePending(sender, input.id, { revision: 0, instruction: 'No access' }),
+  ).rejects.toThrow('WORK_HANDOFF_AGENT_NOT_AUTHORIZED');
+  f.get.mockRejectedValueOnce(new Error('source unavailable'));
+  await expect(
+    f.service.revisePending(sender, input.id, { revision: 0, instruction: 'Unavailable' }),
+  ).rejects.toThrow('source unavailable');
+  expect(f.revisePendingWorkHandoff).not.toHaveBeenCalled();
+  f.get.mockResolvedValueOnce({ ...detail, order: { ...detail.order, status: 'completed' } });
+  await expect(
+    f.service.revisePending(sender, input.id, { revision: 0, instruction: 'Old source' }),
+  ).rejects.toThrow('WORK_HANDOFF_SOURCE_CHANGED');
 });
 
 it('fails closed when the store returns a record from another Group', async () => {

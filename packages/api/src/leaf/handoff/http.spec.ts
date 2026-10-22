@@ -41,6 +41,15 @@ function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
       status: 'updated',
       record: { id: handoffId, status: 'cancelled' },
     })),
+    readSent: jest.fn(async () => ({
+      id: handoffId,
+      status: 'pending',
+      instruction: 'Supervisor only',
+    })),
+    revisePending: jest.fn(async () => ({
+      status: 'updated',
+      record: { id: handoffId, revision: 1 },
+    })),
   };
   const context = jest.fn(async (_nativeId: string, sessionId: string) => {
     if (sessionId !== 'session-one') throw new FoundationError('SESSION_INVALID');
@@ -216,6 +225,20 @@ it('saves a draft, completes only with a draft reference, and cancels as sender'
   const cancelled = await f.api('post', `/sent/${handoffId}/cancel`).send({ revision: 2 });
   expect(cancelled.status).toBe(200);
   expect(f.service.cancel).toHaveBeenCalledWith(owner, handoffId, 2);
+});
+
+it('reads and revises sender instruction, rejecting malformed payloads and conflicts', async () => {
+  const f = setup();
+  expect((await f.api('get', `/sent/${handoffId}`)).body.instruction).toBe('Supervisor only');
+  expect(f.service.readSent).toHaveBeenCalledWith(owner, handoffId);
+  const body = { revision: 0, instruction: 'No resident contact' };
+  expect((await f.api('post', `/sent/${handoffId}/instruction`).send(body)).status).toBe(200);
+  expect(f.service.revisePending).toHaveBeenCalledWith(owner, handoffId, body);
+  const bad = await f.api('post', `/sent/${handoffId}/instruction`).send({ ...body, extra: true });
+  expect(bad.status).toBe(400);
+  f.service.revisePending.mockResolvedValueOnce({ status: 'conflict' } as never);
+  const conflict = await f.api('post', `/sent/${handoffId}/instruction`).send(body);
+  expect(conflict.status).toBe(409);
 });
 
 it('maps conflicts and operational failures to non-success without leaking raw errors', async () => {
