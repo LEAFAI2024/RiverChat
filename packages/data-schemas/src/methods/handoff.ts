@@ -36,6 +36,8 @@ export interface WorkHandoffMethods {
   listReceivedWorkHandoffs: (params: {
     recipient: WorkHandoffActor;
     cursor?: string;
+    groupId?: string;
+    workOrderOnly?: boolean;
   }) => Promise<{ records: WorkHandoffRecord[]; nextCursor?: string }>;
   getReceivedWorkHandoff: (params: {
     recipient: WorkHandoffActor;
@@ -220,8 +222,13 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
   async function listReceivedWorkHandoffs(params: {
     recipient: WorkHandoffActor;
     cursor?: string;
+    groupId?: string;
+    workOrderOnly?: boolean;
   }): Promise<{ records: WorkHandoffRecord[]; nextCursor?: string }> {
     requireActor(params.recipient);
+    if (params.groupId !== undefined && !/^[1-9]\d*$/.test(params.groupId)) {
+      throw new Error('INVALID_WORK_HANDOFF_GROUP');
+    }
     if (params.cursor !== undefined && !/^[a-f\d]{24}$/.test(params.cursor)) {
       throw new Error('INVALID_WORK_HANDOFF_CURSOR');
     }
@@ -229,6 +236,8 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
       .find({
         tenantId: params.recipient.tenantId,
         recipientUser: params.recipient.userId,
+        ...(params.groupId ? { groupId: params.groupId } : {}),
+        ...(params.workOrderOnly ? { workOrderId: { $type: 'string' } } : {}),
         ...(params.cursor ? { _id: { $lt: params.cursor } } : {}),
       })
       .sort({ _id: -1 })

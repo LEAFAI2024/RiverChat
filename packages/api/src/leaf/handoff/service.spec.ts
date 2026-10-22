@@ -43,6 +43,7 @@ const detail: WorkOrderDetailResponse = {
 function fixture() {
   const createWorkHandoff = jest.fn();
   const getReceivedWorkHandoff = jest.fn();
+  const listReceivedWorkHandoffs = jest.fn();
   const getSentWorkHandoff = jest.fn();
   const claimWorkHandoff = jest.fn();
   const cancelWorkHandoff = jest.fn();
@@ -51,12 +52,15 @@ function fixture() {
   const verifyWorkHandoffDraft = jest.fn(async () => true);
   const get = jest.fn(async () => detail);
   const findRecipient = jest.fn(async () => ({ tenantId: 'team-one', provider: 'leaf' }));
-  const canUseAgent = jest.fn(async () => true);
+  const canUseAgent = jest.fn(
+    async (_actor: { tenantId: string; userId: string }, _id: string) => true,
+  );
   const canReceiveWork = jest.fn(async () => true);
   const service = new WorkHandoffService({
     store: {
       createWorkHandoff,
       getReceivedWorkHandoff,
+      listReceivedWorkHandoffs,
       getSentWorkHandoff,
       claimWorkHandoff,
       cancelWorkHandoff,
@@ -73,6 +77,7 @@ function fixture() {
     service,
     createWorkHandoff,
     getReceivedWorkHandoff,
+    listReceivedWorkHandoffs,
     getSentWorkHandoff,
     claimWorkHandoff,
     cancelWorkHandoff,
@@ -85,6 +90,89 @@ function fixture() {
     verifyWorkHandoffDraft,
   };
 }
+
+it('lists only currently authorized recipient metadata, never instruction or source content', async () => {
+  const f = fixture();
+  const updatedAt = new Date('2026-10-22T01:00:00.000Z');
+  f.listReceivedWorkHandoffs.mockResolvedValue({
+    records: [
+      {
+        id: input.id,
+        revision: 2,
+        recipientAgentId: input.recipientAgentId,
+        groupId: input.groupId,
+        workOrderId: input.workOrderId,
+        instruction: 'Private instruction',
+        sourceVersion: 'Private source hash',
+        status: 'waiting',
+        updatedAt,
+      },
+      {
+        id: 'a5766583-2149-4014-8f1a-a32d107d486a',
+        recipientAgentId: 'revoked-agent',
+        groupId: input.groupId,
+        workOrderId: input.workOrderId,
+        instruction: 'Revoked instruction',
+        updatedAt,
+      },
+    ],
+    nextCursor: '507f1f77bcf86cd799439012',
+  });
+  f.canUseAgent.mockImplementation(async (_actor, id) => id !== 'revoked-agent');
+
+  await expect(f.service.listReceived(recipient, input.groupId)).resolves.toEqual({
+    records: [
+      {
+        id: input.id,
+        revision: 2,
+        groupId: input.groupId,
+        workOrderId: input.workOrderId,
+        status: 'waiting',
+        updatedAt: updatedAt.toISOString(),
+      },
+    ],
+    nextCursor: '507f1f77bcf86cd799439012',
+  });
+  expect(f.listReceivedWorkHandoffs).toHaveBeenCalledWith({
+    recipient: { tenantId: recipient.tenantId, userId: recipient.riverUserId },
+    groupId: input.groupId,
+    cursor: undefined,
+    workOrderOnly: true,
+  });
+  expect(f.get).not.toHaveBeenCalled();
+});
+
+it('fails closed when the store returns a record from another Group', async () => {
+  const f = fixture();
+  f.listReceivedWorkHandoffs.mockResolvedValue({
+    records: [{ groupId: '765', workOrderId: '1164' }],
+  });
+  await expect(f.service.listReceived(recipient, '764')).rejects.toMatchObject({
+    code: 'WORK_HANDOFF_RECORD_INVALID',
+  });
+  expect(f.canUseAgent).not.toHaveBeenCalled();
+});
+
+it('rejects invalid cursors and authorization outages without returning a partial queue', async () => {
+  const f = fixture();
+  await expect(
+    f.service.listReceived(recipient, input.groupId, 'not-an-object-id'),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_CURSOR');
+  expect(f.listReceivedWorkHandoffs).not.toHaveBeenCalled();
+  f.listReceivedWorkHandoffs.mockResolvedValue({
+    records: [
+      {
+        recipientAgentId: input.recipientAgentId,
+        groupId: input.groupId,
+        workOrderId: input.workOrderId,
+      },
+    ],
+  });
+  f.canUseAgent.mockRejectedValue(new Error('synthetic access outage'));
+  await expect(f.service.listReceived(recipient, input.groupId)).rejects.toThrow(
+    'synthetic access outage',
+  );
+});
 
 it('derives source version from the authorized source read and authenticated sender', async () => {
   const f = fixture();

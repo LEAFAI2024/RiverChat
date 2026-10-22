@@ -25,6 +25,7 @@ function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
   const service = {
     create: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
     read: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
+    listReceived: jest.fn(async () => ({ records: [], nextCursor: undefined })),
     claim: jest.fn(async () => ({
       status: 'updated',
       record: { id: handoffId, status: 'running' },
@@ -77,6 +78,17 @@ function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
       .set('Cookie', 'leaf_bridge=session-one');
   return { app, api, service, context };
 }
+
+it('serves only an authenticated recipient queue and rejects malformed cursors', async () => {
+  const f = setup();
+  const response = await f.api('get', '/received?groupId=764');
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ records: [] });
+  expect(f.service.listReceived).toHaveBeenCalledWith(owner, '764', undefined);
+  const invalid = await f.api('get', '/received?groupId=764&cursor=a&cursor=b');
+  expect(invalid.status).toBe(400);
+  expect(f.service.listReceived).toHaveBeenCalledTimes(1);
+});
 
 it('does not read a LEAF session or write when handoff is disabled by deployment config', async () => {
   const f = setup(async () => {

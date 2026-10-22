@@ -38,6 +38,18 @@ export function createWorkHandoffRouter(options: {
     }),
   );
   router.get(
+    '/received',
+    options.handle(async (req, res) => {
+      const cursor = req.query.cursor;
+      const groupId = req.query.groupId;
+      if (cursor !== undefined && typeof cursor !== 'string') {
+        throw new FoundationError('INVALID_WORK_HANDOFF_CURSOR');
+      }
+      if (typeof groupId !== 'string') throw new FoundationError('INVALID_WORK_HANDOFF_GROUP');
+      res.json(await (await service()).listReceived(await options.context(req), groupId, cursor));
+    }),
+  );
+  router.get(
     '/received/:id',
     options.handle(async (req, res) => {
       res.json(await (await service()).read(await options.context(req), String(req.params.id)));
