@@ -92,6 +92,38 @@ describe('auditLog methods', () => {
       }
     });
 
+    it('persists handoff reads in the tenant chain without storing handoff content', async () => {
+      const doc = await methods.recordAuditEntry(
+        baseInput({
+          action: 'work_handoff.read',
+          target: { type: 'work_handoff', id: '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39' },
+          metadata: {
+            groupId: '764',
+            workOrderId: '1164',
+            senderUserId: '507f1f77bcf86cd799439011',
+            recipientUserId: '507f191e810c19729de860ea',
+          },
+        }),
+        { failClosed: true },
+      );
+      expect(doc?.createdAt).toBeInstanceOf(Date);
+      const persisted = await AuditLog.findOne({ chainKey: CK_A }).lean();
+      expect(persisted).toMatchObject({
+        action: 'work_handoff.read',
+        category: 'handoff',
+        tenantId: 'tenant-a',
+        target: { type: 'work_handoff', id: '36fe7a43-d8ad-4ed6-a1a4-85be945a6d39' },
+        metadata: {
+          groupId: '764',
+          workOrderId: '1164',
+          senderUserId: '507f1f77bcf86cd799439011',
+          recipientUserId: '507f191e810c19729de860ea',
+        },
+      });
+      expect(JSON.stringify(persisted)).not.toContain('instruction');
+      expect((await methods.verifyAuditChain('tenant-a')).ok).toBe(true);
+    });
+
     it('derives a warning severity for non-success outcomes', async () => {
       await methods.recordAuditEntry(baseInput({ outcome: 'denied' }));
       const persisted = await AuditLog.findOne({ chainKey: CK_A }).lean();
