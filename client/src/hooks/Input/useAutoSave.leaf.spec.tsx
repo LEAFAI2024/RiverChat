@@ -21,15 +21,22 @@ import {
   canonicalComposerTarget,
   composerTargetKey,
 } from '../../../../packages/data-provider/src/leaf-composer';
+import {
+  clearDraft,
+  getBrowserTabId,
+  getDraft,
+  getFilesDraft,
+  getPendingDraftId,
+} from '~/utils/drafts';
 import { LeafComposerProvider, LeafComposerStatus } from '~/data-provider/Leaf/composer-provider';
 import { nativeComposer, captureNativeComposerLease } from '~/data-provider/Leaf/native-composer';
-import { clearDraft, getDraft, getFilesDraft, getPendingDraftId } from '~/utils/drafts';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import { ChatFormProvider, useChatFormContext } from '~/Providers/ChatFormContext';
 import { leafCache } from '~/data-provider/Leaf/cache';
 import { useAutoSave } from './useAutoSave';
 
 const mockRows = new Map<string, LeafComposerRecord>();
+const tabComposerCacheName = `composer-v1:${getBrowserTabId()}`;
 const mockList = jest.fn(async () => [...mockRows.values()]);
 const mockSave = jest.fn(async (input: LeafComposerMutation) => {
   const record = {
@@ -289,7 +296,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
         const retained = await leafCache.read<{
           records: LeafComposerRecord[];
           operations: { kind: string }[];
-        }>('A', 'composer-v1');
+        }>('A', tabComposerCacheName);
         expect(retained?.records).toContainEqual(
           expect.objectContaining({
             slot: { kind: 'pending', index: 0 },
@@ -335,7 +342,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
         });
         await waitFor(() => expect(getDraft(sourceId)).toBe('Retained transition draft'));
         await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
-        const envelope = await leafCache.read('A', 'composer-v1');
+        const envelope = await leafCache.read('A', tabComposerCacheName);
         const writes = mockSave.mock.calls.length;
         const id = crypto.randomUUID();
         let finish!: (room: typeof view.room) => void;
@@ -361,7 +368,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
         expect(getDraft(sourceId)).toBe('Retained transition draft');
         expect(mockSave).toHaveBeenCalledTimes(writes);
         expect(mockMove).not.toHaveBeenCalled();
-        expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
+        expect(await leafCache.read('A', tabComposerCacheName)).toEqual(envelope);
         await act(async () => {
           if (outcome === 'failure') fail(new Error('TEST_BINDING_FAILURE'));
           else finish(outcome === 'missing' ? null : view.room);
@@ -381,7 +388,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
           expect(getDraft(sourceId)).toBe('Retained transition draft');
           expect(mockSave).toHaveBeenCalledTimes(writes);
           expect(mockMove).not.toHaveBeenCalled();
-          expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
+          expect(await leafCache.read('A', tabComposerCacheName)).toEqual(envelope);
         }
       } finally {
         fixture.unmount();
@@ -431,8 +438,9 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
   test('pending-to-chat restoration is not rejected by another pane conflict', async () => {
     const id = crypto.randomUUID();
     const room = { type: 'single' as const, groupIds: ['1'] };
-    const pending = { room, slot: { kind: 'pending' as const, index: 0 } };
-    const other = { room, slot: { kind: 'new' as const, index: 1 } };
+    const clientId = getBrowserTabId();
+    const pending = { room, slot: { kind: 'pending' as const, index: 0 }, clientId };
+    const other = { room, slot: { kind: 'new' as const, index: 1 }, clientId };
     const state = { text: 'Pending draft retained', files: { fileIds: [], pendingPastes: {} } };
     const operation = {
       kind: 'save',
@@ -440,7 +448,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
     };
     const pendingRecord = { ...pending, state, revision: 1 };
     mockRows.set(composerTargetKey(pending), pendingRecord);
-    await leafCache.write('A', 'composer-v1', {
+    await leafCache.write('A', tabComposerCacheName, {
       version: 1,
       records: [pendingRecord, { ...other, state, revision: 1 }],
       operations: [operation],
@@ -490,7 +498,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
         target: { value: 'Retained pending draft' },
       });
       await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1));
-      const envelope = await leafCache.read('A', 'composer-v1');
+      const envelope = await leafCache.read('A', tabComposerCacheName);
       const pending = mockSave.mock.calls[0][0];
       expect(envelope).toEqual(
         expect.objectContaining({ operations: [expect.objectContaining({ input: pending })] }),
@@ -504,7 +512,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       expect(mockList).toHaveBeenCalledTimes(1);
       expect(binding).toHaveBeenCalledTimes(1);
       expect(mockSave).toHaveBeenCalledTimes(1);
-      expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
+      expect(await leafCache.read('A', tabComposerCacheName)).toEqual(envelope);
       await act(async () => {
         complete({
           operationId: pending.operationId,
@@ -553,7 +561,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       await waitFor(() => expect(nativeComposer.getStatus()).toBe('failed'));
       const pending = mockSave.mock.calls[0][0];
       expect(pending.state.text).toBe('Retained across relogin');
-      const envelope = await leafCache.read('A', 'composer-v1');
+      const envelope = await leafCache.read('A', tabComposerCacheName);
       expect(envelope).toEqual(
         expect.objectContaining({ operations: [{ kind: 'save', input: pending }] }),
       );
@@ -564,7 +572,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
       act(() => beginLeafSession('A'));
       await leafCache.unlock('A', key);
-      expect(await leafCache.read('A', 'composer-v1')).toEqual(envelope);
+      expect(await leafCache.read('A', tabComposerCacheName)).toEqual(envelope);
       fixture.rerender(page(true));
       await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
       expect(screen.getByLabelText('Composer 0')).toHaveValue('Retained across relogin');
@@ -578,7 +586,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       expect(nativeComposer.isCurrent(previous)).toBe(false);
       expect(nativeComposer.isCurrent(current)).toBe(true);
       expect(nativeComposer.getStatus()).toBe('cloud-confirmed');
-      expect(await leafCache.read('A', 'composer-v1')).toEqual(
+      expect(await leafCache.read('A', tabComposerCacheName)).toEqual(
         expect.objectContaining({ operations: [] }),
       );
       expect(mockMove).not.toHaveBeenCalled();
@@ -606,9 +614,9 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(1));
       const pending = mockSave.mock.calls[0][0];
       expect(pending.state.text).toBe('Unacknowledged account A draft');
-      const aCiphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+      const aCiphertext = localStorage.getItem(`leaf:v1:A:${tabComposerCacheName}`);
       expect(aCiphertext).not.toBeNull();
-      expect(await leafCache.read('A', 'composer-v1')).toEqual(
+      expect(await leafCache.read('A', tabComposerCacheName)).toEqual(
         expect.objectContaining({ operations: [{ kind: 'save', input: pending }] }),
       );
       // The HTTP fixture must expose B's rows, not A's account-partitioned server rows.
@@ -635,8 +643,8 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
       const current = captureNativeComposerLease('new');
       if (!current) throw new Error('Expected B lease');
-      const bCiphertext = localStorage.getItem('leaf:v1:B:composer-v1');
-      const bEnvelope = await leafCache.read('B', 'composer-v1');
+      const bCiphertext = localStorage.getItem(`leaf:v1:B:${tabComposerCacheName}`);
+      const bEnvelope = await leafCache.read('B', tabComposerCacheName);
       expect(bCiphertext).not.toBeNull();
       await act(async () => {
         finish({
@@ -657,9 +665,9 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       expect(nativeComposer.isCurrent(current)).toBe(true);
       expect(nativeComposer.read(current).text).toBe('Current account B draft');
       expect(nativeComposer.getStatus()).toBe('cloud-confirmed');
-      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(aCiphertext);
-      expect(localStorage.getItem('leaf:v1:B:composer-v1')).toBe(bCiphertext);
-      expect(await leafCache.read('B', 'composer-v1')).toEqual(bEnvelope);
+      expect(localStorage.getItem(`leaf:v1:A:${tabComposerCacheName}`)).toBe(aCiphertext);
+      expect(localStorage.getItem(`leaf:v1:B:${tabComposerCacheName}`)).toBe(bCiphertext);
+      expect(await leafCache.read('B', tabComposerCacheName)).toEqual(bEnvelope);
       expect(mockSave).toHaveBeenCalledTimes(3);
       expect(mockMove).not.toHaveBeenCalled();
     } finally {
@@ -973,7 +981,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
         expect(getFilesDraft(getPendingDraftId(other)).fileIds).toEqual([]);
         const envelope = await leafCache.read<{ operations: { kind: string }[] }>(
           'A',
-          'composer-v1',
+          tabComposerCacheName,
         );
         expect(envelope?.operations).toEqual([{ kind: 'move', input: mockMove.mock.calls[0][0] }]);
         show();
