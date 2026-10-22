@@ -3,6 +3,10 @@ import ReactMarkdown from 'react-markdown';
 import type { PluggableList } from 'unified';
 import type { ElementType } from 'react';
 import type { MarkdownSplitter } from './splitMarkdown';
+import {
+  useInlineWorkReferences,
+  transformInlineWorkReferenceUrl,
+} from '~/components/Chat/Selection/inlineReferences';
 import { ArtifactProvider, CodeBlockProvider } from '~/Providers';
 import { createMarkdownSplitter } from './splitMarkdown';
 import { createFadePlugin } from './animate';
@@ -41,6 +45,11 @@ const MarkdownBlock = memo(
     animate = false,
     hydrated = false,
   }: MarkdownBlockProps) {
+    const inlineWorkReferences = useInlineWorkReferences();
+    const urlTransform = useMemo(
+      () => (url: string) => transformInlineWorkReferenceUrl(url, inlineWorkReferences),
+      [inlineWorkReferences],
+    );
     // One fade-plugin instance per block: its closure tracks this block's
     // character offsets so only newly streamed words animate. When `animate`
     // flips off at stream end, the plain plugin array renders the settled
@@ -69,6 +78,7 @@ const MarkdownBlock = memo(
             /** @ts-ignore */
             rehypePlugins={blockRehypePlugins}
             components={components}
+            urlTransform={urlTransform}
           >
             {content}
           </ReactMarkdown>

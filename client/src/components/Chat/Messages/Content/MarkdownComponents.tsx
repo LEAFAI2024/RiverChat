@@ -117,10 +117,12 @@ type TAnchorProps = {
 
 function InlineWorkReferenceLink({
   kind,
+  groupId,
   id,
   children,
 }: {
   kind: WorkReference['kind'];
+  groupId: string;
   id: number;
   children: React.ReactNode;
 }) {
@@ -140,7 +142,7 @@ function InlineWorkReferenceLink({
     permission: Permissions.UPDATE,
   });
   const candidates = workReferences.filter(
-    (reference) => reference.kind === kind && reference.id === id,
+    (reference) => reference.kind === kind && reference.groupId === groupId && reference.id === id,
   );
   const reference = candidates.length === 1 ? candidates[0] : undefined;
   const canEdit =
@@ -192,12 +194,18 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const { refetch: downloadFile } = useFileDownload(user?.id ?? '', file_id, { direct: false });
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
 
-  const workMatch = /^leaf-work:(task|subtask|work_order):([1-9]\d*)$/.exec(href);
+  const workMatch = /^leaf-work:(task|subtask|work_order):([1-9]\d*):([1-9]\d*)$/.exec(href);
   if (workMatch) {
+    const groupId = workMatch[2];
+    const id = Number(workMatch[3]);
+    if (!Number.isSafeInteger(id)) {
+      return <span>{children}</span>;
+    }
     return (
       <InlineWorkReferenceLink
         kind={workMatch[1] as WorkReference['kind']}
-        id={Number(workMatch[2])}
+        groupId={groupId}
+        id={id}
       >
         {children}
       </InlineWorkReferenceLink>
