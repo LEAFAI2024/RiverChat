@@ -237,12 +237,12 @@ describe('additional PMS and Wiki tool definitions', () => {
   test('publishes only scoped definitions while retaining the official catalogs', () => {
     expect(pmsCatalog).toHaveLength(18);
     expect(wikiCatalog).toHaveLength(23);
-    expect(remoteDefinitions).toHaveLength(36);
-    expect(new Set(remoteDefinitions.map(({ name }) => name)).size).toBe(36);
-    expect(remoteDefinitions.filter(({ wiki }) => wiki)).toHaveLength(19);
+    expect(remoteDefinitions).toHaveLength(37);
+    expect(new Set(remoteDefinitions.map(({ name }) => name)).size).toBe(37);
+    expect(remoteDefinitions.filter(({ wiki }) => wiki)).toHaveLength(20);
     expect(remoteDefinitions.filter(({ wiki }) => !wiki)).toHaveLength(17);
     expect(new Set(remoteDefinitions.map(({ remote }) => remote))).toEqual(
-      new Set(fixtures.map(([remote]) => remote)),
+      new Set([...fixtures.map(([remote]) => remote), 'sop_smartio_list_library_artifacts']),
     );
     expect(
       createLeafRemoteTools(async () => {
@@ -368,6 +368,98 @@ describe('Wiki missing credential guards', () => {
       client(fetchMock, '').call('leaf_sop_list_tree', fixture('sop_list_tree'), ownerAuthContext),
     ).rejects.toThrow('WIKI_MCP_TOKEN_NOT_CONFIGURED');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test('lists current-Group library forms and returns only safe metadata', async () => {
+    const fetchMock = jest.fn<typeof fetch>(async (url, init) => {
+      const parsed = new URL(String(url));
+      expect(parsed.pathname).toBe('/api/ai/sop/smart-io/artifacts');
+      expect(parsed.searchParams.get('group_id')).toBe('764');
+      expect(parsed.searchParams.get('group_match')).toBe('assigned_or_shared');
+      expect(init?.method).toBe('GET');
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer wiki-api-token');
+      expect(new Headers(init?.headers).get('token')).toBeNull();
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          status: 200,
+          artifacts: [
+            {
+              id: 11,
+              name: 'Vendor Staff Registration Form',
+              group_id: null,
+              visible_to_groups: ['764'],
+              description: 'Vendor contact details',
+              form_type: 'registration',
+              fields: [{ name: 'company' }, { name: 'contact' }],
+              source_thread_id: 'thread-1',
+              source_form_id: 'form-1',
+              owner_email: 'private@example.invalid',
+              share_token: 'never-return-this',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    const remoteClient = new LeafRemoteClient(
+      pmsEndpoint,
+      wikiEndpoint,
+      () => 'wiki-mcp-token',
+      fetchMock,
+      () => 'wiki-api-token',
+    );
+    const result = await remoteClient.call(
+      'leaf_sop_smartio_list_library_artifacts',
+      { groupId: '764', arguments: {} },
+      ownerAuthContext,
+    );
+    expect(result).toMatchObject({
+      sourceCompleteness: 'unknown',
+      result: [
+        {
+          id: '11',
+          name: 'Vendor Staff Registration Form',
+          fieldCount: 2,
+          sourceThreadId: 'thread-1',
+          sourceFormId: 'form-1',
+        },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain('private@example.invalid');
+    expect(JSON.stringify(result)).not.toContain('never-return-this');
+  });
+
+  test('fails closed without the Wiki REST token and on an out-of-scope artifact', async () => {
+    const unusedFetch = jest.fn<typeof fetch>();
+    const noToken = new LeafRemoteClient(pmsEndpoint, wikiEndpoint, () => undefined, unusedFetch);
+    await expect(
+      noToken.call(
+        'leaf_sop_smartio_list_library_artifacts',
+        { groupId: '764', arguments: {} },
+        ownerAuthContext,
+      ),
+    ).rejects.toMatchObject({ code: 'WIKI_API_TOKEN_NOT_CONFIGURED' });
+    expect(unusedFetch).not.toHaveBeenCalled();
+
+    const outOfScope = new LeafRemoteClient(
+      pmsEndpoint,
+      wikiEndpoint,
+      () => undefined,
+      jest.fn<typeof fetch>(async () =>
+        new Response(
+          JSON.stringify({ ok: true, artifacts: [{ id: 1, name: 'Other group form', group_id: 765 }] }),
+          { status: 200 },
+        )),
+      () => 'wiki-api-token',
+    );
+    await expect(
+      outOfScope.call(
+        'leaf_sop_smartio_list_library_artifacts',
+        { groupId: '764', arguments: {} },
+        ownerAuthContext,
+      ),
+    ).rejects.toMatchObject({ code: 'WIKI_RESOURCE_SCOPE_NOT_VERIFIED' });
   });
 });
 

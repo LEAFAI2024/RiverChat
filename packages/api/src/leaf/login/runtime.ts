@@ -737,6 +737,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           options.env.LEAF_WORK_MCP_URL,
           options.env.LEAF_SOP_MCP_URL || 'https://doc.leaf.com.my/api/ai/sop/mcp',
           () => options.env.AI_SOP_MCP_TOKEN,
+          fetch,
+          () => options.env.AI_SOP_API_TOKEN,
         );
         const remotePort: RemotePort = async (name, input) => {
           await ready;

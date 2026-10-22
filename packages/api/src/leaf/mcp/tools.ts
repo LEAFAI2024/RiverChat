@@ -52,6 +52,8 @@ const groupId = z
   .refine((id) => Number.isSafeInteger(Number(id)));
 const argumentsSchema: z.ZodRecord<z.ZodString, z.ZodUnknown> = z.record(z.string(), z.unknown());
 const wikiFormLookupLimit = 500;
+const wikiLibraryArtifactLimit = 100;
+const libraryArtifactTool = 'sop_smartio_list_library_artifacts';
 const unavailableWikiTools = new Set([
   'sop_list_errors',
   'sop_get_error',
@@ -262,7 +264,7 @@ export async function authorizeWikiRemoteTool(
   authorize: LeafFeatureAuthorizer,
   remote: string,
 ): Promise<void> {
-  const action = wikiToolActions[remote];
+  const action = remote === libraryArtifactTool ? 'READ' : wikiToolActions[remote];
   if (!action) throw new FoundationError('WIKI_TOOL_FEATURE_POLICY_REQUIRED');
   await authorize('LEAF_WIKI' as LeafFeature, action);
 }
@@ -319,6 +321,22 @@ export const remoteDefinitions: RemoteDefinition[] = [
           capability: mutations.has(entry.name) ? 'execute' : 'read',
         } as PermissionRequest),
   };
+});
+const libraryArtifactSchema = z
+  .object({
+    groupId,
+    arguments: z.object({}).strict(),
+  })
+  .strict();
+remoteDefinitions.push({
+  name: `leaf_${libraryArtifactTool}`,
+  remote: libraryArtifactTool,
+  wiki: true,
+  wikiAction: 'READ',
+  mutation: false,
+  description:
+    'List blank form templates visible in the current project. This reads the Wiki library, not submitted form records.',
+  schema: libraryArtifactSchema as z.ZodType<RemoteInput, z.ZodTypeDef, unknown>,
 });
 export const remoteWriteNames: string[] = remoteDefinitions
   .filter((d) => d.mutation)
@@ -438,6 +456,7 @@ export class LeafRemoteClient {
     private readonly wikiEndpoint: string,
     private readonly wikiToken: () => string | undefined,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly wikiApiToken: () => string | undefined = () => undefined,
   ) {
     for (const [endpoint, path] of [
       [pmsEndpoint, '/pms/mcp/ai-tools'],
@@ -616,6 +635,110 @@ export class LeafRemoteClient {
     return pairs;
   }
 
+  private async listWikiLibraryArtifacts(group: string): Promise<unknown> {
+    const token = this.wikiApiToken();
+    if (!token) throw new FoundationError('WIKI_API_TOKEN_NOT_CONFIGURED');
+    const endpoint = new URL('/api/ai/sop/smart-io/artifacts', this.wikiEndpoint);
+    endpoint.searchParams.set('group_id', group);
+    endpoint.searchParams.set('group_match', 'assigned_or_shared');
+    endpoint.searchParams.set('limit', String(wikiLibraryArtifactLimit));
+    let response: Response;
+    try {
+      response = await this.fetchImpl(endpoint, {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000),
+        headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+      });
+    } catch {
+      throw new FoundationError('WIKI_API_TRANSPORT_FAILED');
+    }
+    if (!response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        throw new FoundationError('WIKI_API_REQUEST_FAILED');
+      }
+      throw new FoundationError(
+        response.status === 401 ? 'WIKI_API_AUTHENTICATION_FAILED' : 'WIKI_API_REQUEST_FAILED',
+      );
+    }
+    let body: unknown;
+    try {
+      if (!response.body) throw new Error('empty response');
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let bytes = 0;
+      try {
+        while (true) {
+          const part = await reader.read();
+          if (part.done) break;
+          bytes += part.value.byteLength;
+          if (bytes > 1024 * 1024) {
+            await reader.cancel();
+            throw new Error('response too large');
+          }
+          chunks.push(part.value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const text = new TextDecoder('utf8', { fatal: true }).decode(Buffer.concat(chunks));
+      body = JSON.parse(text);
+    } catch {
+      throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+    }
+    const envelope = z
+      .object({
+        ok: z.literal(true),
+        status: z.number().optional(),
+        artifacts: z.array(z.record(z.string(), z.unknown())),
+      })
+      .safeParse(body);
+    if (!envelope.success) throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+    const artifacts = envelope.data.artifacts;
+    const scoped = artifacts.filter((artifact) => {
+      const ownerGroup = sourceGroupScopeId(artifact.group_id);
+      const visibleTo = artifact.visible_to_groups;
+      if (visibleTo !== undefined && !Array.isArray(visibleTo))
+        throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+      const groups = (visibleTo ?? []).map(sourceGroupScopeId);
+      if (groups.some((id) => id === undefined))
+        throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+      return ownerGroup === group || groups.includes(group);
+    });
+    if (artifacts.length > wikiLibraryArtifactLimit || scoped.length !== artifacts.length)
+      throw new FoundationError('WIKI_RESOURCE_SCOPE_NOT_VERIFIED');
+
+    return {
+      sourceTool: libraryArtifactTool,
+      groupId: group,
+      observedAt: new Date().toISOString(),
+      sourceCompleteness: 'unknown',
+      result: scoped.map((artifact) => {
+        const id = sourceOpaqueId(artifact.id ?? artifact.artifact_id);
+        const name = sourceTextId(artifact.name ?? artifact.title);
+        if (!id || !name) throw new FoundationError('WIKI_API_RESPONSE_INVALID');
+        const fields = Array.isArray(artifact.fields) ? artifact.fields : undefined;
+        return {
+          id,
+          name,
+          ...(typeof artifact.description === 'string' ? { description: artifact.description } : {}),
+          ...(typeof artifact.form_type === 'string' ? { formType: artifact.form_type } : {}),
+          ...(fields ? { fieldCount: fields.length } : {}),
+          ...(sourceTextId(artifact.source_thread_id)
+            ? { sourceThreadId: artifact.source_thread_id }
+            : {}),
+          ...(sourceTextId(artifact.source_form_id)
+            ? { sourceFormId: artifact.source_form_id }
+            : {}),
+          ...(typeof artifact.updated_at === 'string' ? { updatedAt: artifact.updated_at } : {}),
+          ...(typeof artifact.status === 'string' ? { status: artifact.status } : {}),
+        };
+      }),
+    };
+  }
+
   async call(name: string, input: RemoteInput, owner: AuthContext): Promise<unknown> {
     const definition = remoteDefinitions.find((item) => item.name === name);
     if (!definition) throw new FoundationError('MCP_TOOL_NOT_ALLOWED');
@@ -636,6 +759,7 @@ export class LeafRemoteClient {
         : undefined;
     if (remote === 'create_facility_booking') args.id_user = authenticatedActorId;
     let wikiTaskFormPairs: Map<string, { threadId: string; formId: string }> | undefined;
+    if (remote === libraryArtifactTool) return this.listWikiLibraryArtifacts(group);
     if (definition.wiki) {
       if (!this.wikiToken()) throw new FoundationError('WIKI_MCP_TOKEN_NOT_CONFIGURED');
       if (['sop_list_errors', 'sop_get_error', 'sop_resolve_error'].includes(remote))
