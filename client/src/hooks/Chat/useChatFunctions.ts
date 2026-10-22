@@ -129,16 +129,28 @@ export default function useChatFunctions({
   const setSubmissionStart = useSetAtom(submissionStartFamily(index));
   const setShowStopButton = useSetAtom(showStopButtonByIndex(index));
   const focusRegeneratedResponse = useFocusRegeneratedResponse();
-  const subscribeHistory = useCallback(
-    (notify: () => void) => queryClient.getQueryCache().subscribe(notify),
+  const askInFlightRef = useRef(false);
+  const submissionReadyListeners = useRef(new Set<() => void>());
+  const notifySubmissionReady = useCallback(() => {
+    submissionReadyListeners.current.forEach((notify) => notify());
+  }, []);
+  const subscribeSubmissionReady = useCallback(
+    (notify: () => void) => {
+      const unsubscribeHistory = queryClient.getQueryCache().subscribe(notify);
+      submissionReadyListeners.current.add(notify);
+      return () => {
+        unsubscribeHistory();
+        submissionReadyListeners.current.delete(notify);
+      };
+    },
     [queryClient],
   );
+  const isAskInFlight = () => askInFlightRef.current || !!isSubmitting;
   const readSubmissionReady = () => {
     const conversationId = immutableConversation?.conversationId ?? null;
-    const isCurrentlySubmitting = reasoningStore.get(isSubmittingFamily(index));
     return (
-      !isSubmitting &&
-      !isCurrentlySubmitting &&
+      !isAskInFlight() &&
+      !reasoningStore.get(isSubmittingFamily(index)) &&
       reasoningStore.get(revealedQueuedTurnFamily(conversationId ?? '')) == null &&
       immutableConversation != null &&
       immutableConversation.endpoint != null &&
@@ -151,7 +163,7 @@ export default function useChatFunctions({
       }) == null
     );
   };
-  const submissionReady = useSyncExternalStore(subscribeHistory, readSubmissionReady);
+  const submissionReady = useSyncExternalStore(subscribeSubmissionReady, readSubmissionReady);
   const getConversation = useGetConversation(index);
   const codeWorkspaceState = useCodeWorkspace(immutableConversation, addedConversation);
   const { modes: codeApprovalModes, selected: fallbackCodeApprovalMode } = useCodeApprovalMode(
@@ -172,10 +184,10 @@ export default function useChatFunctions({
    * (Assistants set it from the SSE handler, and a start that fails outright
    * never sets it at all) would otherwise latch the composer shut for good.
    */
-  const askInFlightRef = useRef(false);
   useEffect(() => {
-    if (!isSubmitting) {
+    if (!isSubmitting && askInFlightRef.current) {
       askInFlightRef.current = false;
+      notifySubmissionReady();
     }
   });
 
@@ -272,8 +284,7 @@ export default function useChatFunctions({
      *  with the response placeholder parented onto the leaf. */
     const regenerateShaped = isRegenerate || compact;
     if (
-      askInFlightRef.current ||
-      !!isSubmitting ||
+      isAskInFlight() ||
       reasoningStore.get(revealedQueuedTurnFamily(immutableConversation?.conversationId ?? '')) !=
         null ||
       (!regenerateShaped && !isSubmittableMessage(text, availableFileCount))
@@ -521,6 +532,7 @@ export default function useChatFunctions({
      *  so a rejected send never has to unwind the guard, and `ask` runs to
      *  completion synchronously, which is the whole window it has to cover. */
     askInFlightRef.current = true;
+    notifySubmissionReady();
     setSubmissionStart(Date.now());
     setSubmission(submission);
     logger.dir('message_stream', {

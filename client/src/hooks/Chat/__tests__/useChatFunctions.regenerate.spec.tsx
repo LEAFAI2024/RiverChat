@@ -8,6 +8,7 @@ import {
   createPayload,
 } from 'librechat-data-provider';
 import {
+  isSubmittingFamily,
   revealedQueuedTurnFamily,
   submissionStartFamily,
   showStopButtonByIndex,
@@ -209,6 +210,7 @@ function renderAsk(
   }
   const reasoningStore = createStore();
   reasoningStore.set(pendingReasoningOverrideFamily(conversationId), options.reasoningOverride);
+  let currentIsSubmitting = options.isSubmitting ?? false;
   const wrapper = ({ children }: { children: ReactNode }) => (
     <ChatSettingsContext.Provider
       value={{ ...defaultChatSettings, getEphemeralAgent: mockGetEphemeralAgent }}
@@ -219,7 +221,7 @@ function renderAsk(
   const hook = renderHook(
     () =>
       useChatFunctions({
-        isSubmitting: options.isSubmitting ?? false,
+        isSubmitting: currentIsSubmitting,
         latestMessage: messages?.at(-1) ?? null,
         conversation: immutableConversation,
         getMessages,
@@ -232,7 +234,18 @@ function renderAsk(
     { wrapper },
   );
 
-  return { ...hook, getMessages, setMessages, setFiles, setSubmission, reasoningStore };
+  return {
+    ...hook,
+    getMessages,
+    setMessages,
+    setFiles,
+    setSubmission,
+    reasoningStore,
+    rerenderWithSubmitting: (value: boolean) => {
+      currentIsSubmitting = value;
+      hook.rerender();
+    },
+  };
 }
 
 describe('useChatFunctions ask', () => {
@@ -537,6 +550,32 @@ describe('useChatFunctions ask', () => {
     expect(first!).not.toBe(false);
     expect(second!).toBe(false);
     expect(setSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes ready only after the ask owner releases the shared submission lock', () => {
+    const { result, setSubmission, reasoningStore, rerenderWithSubmitting } = renderAsk([]);
+    expect(result.current.submissionReady).toBe(true);
+
+    act(() => {
+      result.current.ask({ text: 'first turn', conversationId: 'conversation-1' });
+      rerenderWithSubmitting(true);
+    });
+
+    expect(result.current.canSubmit()).toBe(false);
+    expect(result.current.submissionReady).toBe(false);
+    expect(setSubmission).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      reasoningStore.set(isSubmittingFamily(0), false);
+      rerenderWithSubmitting(false);
+    });
+
+    expect(result.current.canSubmit()).toBe(true);
+    expect(result.current.submissionReady).toBe(true);
+    act(() => {
+      result.current.ask({ text: 'replacement turn', conversationId: 'conversation-1' });
+    });
+    expect(setSubmission).toHaveBeenCalledTimes(2);
   });
 
   it('releases the in-flight guard on the next commit rather than latching it', () => {
