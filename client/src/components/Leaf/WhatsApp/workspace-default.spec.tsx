@@ -405,6 +405,32 @@ test.each([true, false])(
   },
 );
 
+test('invalid WhatsApp session gives sign-in guidance instead of a connection Retry', async () => {
+  const get = serveAccounts(accounts, true);
+  const serve = get.getMockImplementation()!;
+  get.mockImplementation(async (url, config) => {
+    if (url === `${base}/features`)
+      return { data: { connections: true, dailySummary: false, manualSend: false } };
+    if (url === `${accountUrl(personal.id)}/connection`)
+      throw Object.assign(new Error('PRIVATE_SESSION_DIAGNOSTIC'), {
+        isAxiosError: true,
+        response: { status: 401, data: { error_code: 'SESSION_INVALID' } },
+      });
+    return serve(url, config);
+  });
+  const post = jest.spyOn(axios, 'post');
+  mount('/whatsapp');
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
+  expect(alert).not.toHaveTextContent('PRIVATE_SESSION_DIAGNOSTIC');
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(
+    await screen.findByRole('button', { name: new RegExp(`${personal.label} chat`) }),
+  ).toBeInTheDocument();
+  expect(post.mock.calls.some(([url]) => url.endsWith('/send'))).toBe(false);
+});
+
 test('an account refresh failure hides stale account choices until retry succeeds', async () => {
   const get = serveAccounts();
   const serve = get.getMockImplementation()!;

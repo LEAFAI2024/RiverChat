@@ -25,6 +25,7 @@ import { useWhatsAppConnection } from '~/data-provider/Leaf/whatsappConnection';
 import ApprovalHistory from '~/components/Chat/Selection/ApprovalHistory';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { isWhatsAppSessionInvalid } from './errors';
 import useLocalize from '~/hooks/useLocalize';
 import Conversation from './Conversation';
 import Settings from './Settings';
@@ -174,15 +175,23 @@ function Inbox({
     connection.data.desiredRunning === true;
   const connectionFailure = connection.isError && (
     <Alert variant="error" role="alert" className="shrink-0">
-      <p>{localize('com_ui_whatsapp_error')}</p>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={connection.isFetching}
-        onClick={() => void connection.refetch()}
-      >
-        {localize('com_ui_whatsapp_retry')}
-      </Button>
+      <p>
+        {localize(
+          isWhatsAppSessionInvalid(connection.error)
+            ? 'com_ui_whatsapp_session_required'
+            : 'com_ui_whatsapp_error',
+        )}
+      </p>
+      {!isWhatsAppSessionInvalid(connection.error) && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={connection.isFetching}
+          onClick={() => void connection.refetch()}
+        >
+          {localize('com_ui_whatsapp_retry')}
+        </Button>
+      )}
     </Alert>
   );
   return (

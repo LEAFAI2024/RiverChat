@@ -178,7 +178,10 @@ test('Start explicitly consents, shows only real server QR, then Stop hides it w
   });
   const { container } = mount();
   expect(container.querySelector('svg title')).not.toBeInTheDocument();
-  await selectAccount();
+  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
+    account.label,
+  );
+  expect(post).not.toHaveBeenCalled();
   expect(await screen.findByRole('button', { name: 'Start receiving' })).toBeEnabled();
   expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
   await userEvent.click(screen.getByRole('button', { name: 'Start receiving' }));
@@ -201,6 +204,23 @@ test('Start explicitly consents, shows only real server QR, then Stop hides it w
   expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
 });
 
+test('persisted session failure shows sign-in guidance instead of a generic connection error', async () => {
+  connection = {
+    ...initialConnection,
+    phase: 'failed',
+    errorCode: 'SESSION_INVALID',
+  };
+  mount();
+  await selectAccount();
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
+  expect(alert).not.toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(
+    screen.queryByRole('button', { name: translation.com_ui_whatsapp_reload_connection }),
+  ).not.toBeInTheDocument();
+});
+
 test('expired QR is never displayed, source retry does not start a connection', async () => {
   connection = {
     ...initialConnection,
@@ -219,17 +239,17 @@ test('expired QR is never displayed, source retry does not start a connection', 
   expect(get).toHaveBeenCalledWith(`${base}/connection`, expect.any(Object));
 });
 
-test('personal archives are not auto-selected and cannot be created from this screen', async () => {
+test('selects a single personal archive for pairing without creating it or starting automatically', async () => {
   const post = jest.spyOn(axios, 'post');
   mount();
   const accountSelect = await screen.findByRole('combobox', { name: 'Personal account' });
-  expect(accountSelect).toHaveTextContent(translation.com_ui_whatsapp_select_account);
+  expect(accountSelect).toHaveTextContent(account.label);
   expect(screen.getByText(translation.com_ui_whatsapp_personal_archive_help)).toBeInTheDocument();
   expect(
     screen.queryByRole('button', { name: translation.com_ui_whatsapp_create_account }),
   ).not.toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'Start receiving' })).toBeEnabled();
   expect(post).not.toHaveBeenCalled();
-  expect(screen.queryByRole('button', { name: 'Start receiving' })).not.toBeInTheDocument();
 });
 
 test('daily summary opt-in PATCH is separate, revision checked, and legacy unavailable explanation hidden', async () => {
@@ -358,6 +378,51 @@ test('Summary revision conflict remains visible and never claims preference save
     screen.getByRole('switch', { name: translation.com_ui_whatsapp_daily_summary_enable }),
   ).not.toBeChecked();
   expect(patch).toHaveBeenCalledTimes(1);
+});
+
+test('summary preference session failure shows sign-in guidance without provider details', async () => {
+  const sessionError = Object.assign(new Error('PRIVATE_SESSION_DIAGNOSTIC'), {
+    isAxiosError: true,
+    response: { status: 401, data: { error_code: 'SESSION_INVALID' } },
+  });
+  const patch = jest.spyOn(axios, 'patch').mockRejectedValue(sessionError);
+  mount();
+  await selectAccount();
+  await userEvent.click(
+    await screen.findByRole('switch', { name: translation.com_ui_whatsapp_daily_summary_enable }),
+  );
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
+  expect(alert).not.toHaveTextContent('PRIVATE_SESSION_DIAGNOSTIC');
+  expect(alert).not.toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(patch).toHaveBeenCalledTimes(1);
+});
+
+test('summary generation session failure shows sign-in guidance without provider details', async () => {
+  const sessionError = Object.assign(new Error('PRIVATE_SESSION_DIAGNOSTIC'), {
+    isAxiosError: true,
+    response: { status: 401, data: { error_code: 'SESSION_INVALID' } },
+  });
+  const post = jest.spyOn(axios, 'post').mockRejectedValue(sessionError);
+  mount();
+  await selectAccount();
+  fireEvent.change(await screen.findByLabelText(translation.com_ui_whatsapp_summary_date), {
+    target: { value: '2026-10-05' },
+  });
+  await userEvent.click(
+    screen.getByRole('button', { name: translation.com_ui_whatsapp_generate_summary }),
+  );
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
+  expect(alert).not.toHaveTextContent('PRIVATE_SESSION_DIAGNOSTIC');
+  expect(alert).not.toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(post).toHaveBeenCalledWith(
+    `${base}/summaries`,
+    '{"date":"2026-10-05"}',
+    expect.any(Object),
+  );
 });
 
 test('logout immediately removes live QR and configured account data', async () => {

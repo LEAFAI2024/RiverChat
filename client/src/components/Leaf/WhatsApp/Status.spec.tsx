@@ -14,6 +14,7 @@ jest.mock('~/hooks/useLocalize', () => ({
   default: () => (key: string) =>
     ({
       com_ui_whatsapp_error: "WhatsApp couldn't complete that request. Try again.",
+      com_ui_whatsapp_session_required: 'Please sign in again to continue using WhatsApp.',
       com_ui_whatsapp_migration_read_only:
         'This WhatsApp archive is read-only after migration review.',
       com_ui_whatsapp_retry: 'Retry',
@@ -48,4 +49,14 @@ test('keeps Retry for a temporary source failure and dispatches it on click', ()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 
   expect(retry).toHaveBeenCalledTimes(1);
+});
+
+test('shows sign-in guidance without Retry or private details for an invalid session', () => {
+  render(<Status error={requestError('SESSION_INVALID')} retry={jest.fn()} />);
+
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Please sign in again to continue using WhatsApp.',
+  );
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(screen.queryByText('Request failed')).not.toBeInTheDocument();
 });

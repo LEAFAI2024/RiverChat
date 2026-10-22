@@ -1,5 +1,4 @@
 import { useEffect, useId, useState } from 'react';
-import { isAxiosError } from 'axios';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Label,
@@ -22,6 +21,7 @@ import {
   useWhatsAppSummarySettings,
   useWhatsAppSummaries,
 } from '~/data-provider/Leaf/whatsappSummary';
+import { getWhatsAppErrorCode, isWhatsAppSessionInvalid } from '~/components/Leaf/WhatsApp/errors';
 import { useWhatsAppAccounts, useWhatsAppSession } from '~/data-provider/Leaf/whatsapp';
 import ParticipationSettings from '~/components/Leaf/WhatsApp/Settings';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -38,10 +38,13 @@ function RequestStatus({
 }) {
   const localize = useLocalize();
   if (error) {
+    const sessionInvalid = isWhatsAppSessionInvalid(error);
     return (
       <div role="alert" className="space-y-2 p-4">
-        <p>{localize('com_ui_whatsapp_error')}</p>
-        {retry && (
+        <p>
+          {localize(sessionInvalid ? 'com_ui_whatsapp_session_required' : 'com_ui_whatsapp_error')}
+        </p>
+        {retry && !sessionInvalid && (
           <Button variant="outline" size="sm" onClick={retry} disabled={loading}>
             {localize('com_ui_whatsapp_retry')}
           </Button>
@@ -157,7 +160,11 @@ function PhoneConnection({
             )}
           {state.errorCode && (
             <p role="alert" className="text-sm break-words">
-              {localize('com_ui_whatsapp_error')}
+              {localize(
+                state.errorCode === 'SESSION_INVALID'
+                  ? 'com_ui_whatsapp_session_required'
+                  : 'com_ui_whatsapp_error',
+              )}
             </p>
           )}
         </>
@@ -169,10 +176,18 @@ function PhoneConnection({
       )}
       {action.error && (
         <div role="alert" className="text-sm">
-          <p>{localize('com_ui_whatsapp_error')}</p>
-          <Button variant="outline" size="sm" onClick={() => void connection.refetch()}>
-            {localize('com_ui_whatsapp_reload_connection')}
-          </Button>
+          <p>
+            {localize(
+              isWhatsAppSessionInvalid(action.error)
+                ? 'com_ui_whatsapp_session_required'
+                : 'com_ui_whatsapp_error',
+            )}
+          </p>
+          {!isWhatsAppSessionInvalid(action.error) && (
+            <Button variant="outline" size="sm" onClick={() => void connection.refetch()}>
+              {localize('com_ui_whatsapp_reload_connection')}
+            </Button>
+          )}
         </div>
       )}
     </div>
@@ -185,10 +200,7 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
   const preferences = useWhatsAppSummarySettings(userId, accountId);
   const summaries = useWhatsAppSummaries(userId, accountId);
   const saveError = preferences.save.error;
-  const saveErrorCode =
-    saveError && isAxiosError<{ error_code?: string }>(saveError)
-      ? saveError.response?.data?.error_code
-      : undefined;
+  const saveErrorCode = getWhatsAppErrorCode(saveError);
   const [date, setDate] = useState('');
   return (
     <section aria-labelledby={`${id}-title`} className="min-w-0 space-y-3">
@@ -235,9 +247,11 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
       )}
       {preferences.save.error && (
         <p role="alert" className="text-sm break-words">
-          {saveErrorCode === 'WHATSAPP_REVISION_CONFLICT'
-            ? localize('com_ui_whatsapp_revision_error')
-            : localize('com_ui_whatsapp_error')}
+          {saveErrorCode === 'SESSION_INVALID'
+            ? localize('com_ui_whatsapp_session_required')
+            : saveErrorCode === 'WHATSAPP_REVISION_CONFLICT'
+              ? localize('com_ui_whatsapp_revision_error')
+              : localize('com_ui_whatsapp_error')}
         </p>
       )}
       <Label htmlFor={`${id}-date`}>{localize('com_ui_whatsapp_summary_date')}</Label>
@@ -265,7 +279,11 @@ function DailySummary({ userId, accountId }: { userId: string; accountId: string
       )}
       {summaries.generate.error && (
         <p role="alert" className="text-sm break-words">
-          {localize('com_ui_whatsapp_error')}
+          {localize(
+            isWhatsAppSessionInvalid(summaries.generate.error)
+              ? 'com_ui_whatsapp_session_required'
+              : 'com_ui_whatsapp_error',
+          )}
         </p>
       )}
       {summaries.generate.data?.outcome === 'empty' && (
@@ -328,7 +346,10 @@ function AccountConnections({ userId }: { userId: string }) {
   const selectedCompany =
     assignedCompanyAccounts.find((account) => account.id === companyAccountId) ??
     (assignedCompanyAccounts.length === 1 ? assignedCompanyAccounts[0] : undefined);
-  const selectedPersonal = personalAccounts.find((account) => account.id === personalAccountId);
+  const selectedPersonal =
+    personalAccounts.find((account) => account.id === personalAccountId) ??
+    personalAccounts.find((account) => account.id === accounts.data?.preferredAccountId) ??
+    (personalAccounts.length === 1 ? personalAccounts[0] : undefined);
   return (
     <section aria-labelledby={`${id}-title`} className="text-text-primary min-w-0 space-y-4">
       <h3 id={`${id}-title`} className="font-semibold">

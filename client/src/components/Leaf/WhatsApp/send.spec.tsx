@@ -1,12 +1,12 @@
-import { webcrypto } from 'node:crypto';
-import axios, { AxiosError, AxiosHeaders } from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { WhatsAppSendRequest } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Conversation, { Composer } from './Conversation';
@@ -52,6 +52,13 @@ afterEach(() => {
   act(() => lockActiveLeafSession());
   clients.forEach((client) => client.clear());
   clients.length = 0;
+  const ledgerPrefix = `leaf:whatsapp:send-ledger:v1:${[userId, accountId, chatId]
+    .map(encodeURIComponent)
+    .join(':')}`;
+  for (let index = window.localStorage.length - 1; index >= 0; index -= 1) {
+    const key = window.localStorage.key(index);
+    if (key?.startsWith(ledgerPrefix)) window.localStorage.removeItem(key);
+  }
   jest.restoreAllMocks();
 });
 
@@ -155,6 +162,109 @@ test.each(['features', 'connection'])(
     await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled());
     expect(input).toHaveValue('Keep this unsent draft');
     expect(post).not.toHaveBeenCalled();
+  },
+);
+
+test('a connection session failure is not hidden by a separate feature query error', async () => {
+  const get = jest.mocked(axios.get);
+  const serve = get.getMockImplementation()!;
+  let failFeatures = false;
+  let invalidateConnection = false;
+  get.mockImplementation(async (url, config) => {
+    if (failFeatures && url.endsWith('/features'))
+      throw denied({ error_code: 'WHATSAPP_SOURCE_UNAVAILABLE' }, 503);
+    if (invalidateConnection && url.endsWith('/connection'))
+      throw denied({ error_code: 'SESSION_INVALID' }, 401);
+    return serve(url, config);
+  });
+  const post = jest.spyOn(axios, 'post');
+  const { client } = mount();
+  const input = await screen.findByRole('textbox', { name: 'Message' });
+  await waitFor(() => expect(input).toBeEnabled());
+  await userEvent.type(input, 'Keep this draft until sign-in is restored');
+
+  failFeatures = true;
+  invalidateConnection = true;
+  await act(async () => {
+    await Promise.all([
+      client.refetchQueries({ predicate: (query) => query.queryKey.includes('features') }),
+      client.refetchQueries({ predicate: (query) => query.queryKey.includes('connection') }),
+    ]);
+  });
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
+  expect(alert).not.toHaveTextContent(translation.com_ui_whatsapp_send_service_unavailable);
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: translation.com_ui_whatsapp_send })).toBeDisabled();
+  fireEvent.submit(input.closest('form')!);
+  expect(post).not.toHaveBeenCalled();
+});
+
+test.each(['features', 'connection'])(
+  '%s SESSION_INVALID shows sign-in guidance without retrying or sending',
+  async (endpoint) => {
+    const get = jest.mocked(axios.get);
+    const sessionError = denied({ error_code: 'SESSION_INVALID' }, 401);
+    sessionError.message = 'PRIVATE_SESSION_DIAGNOSTIC';
+    get.mockImplementation(async (url) => {
+      if (endpoint === 'features' && url.endsWith('/features')) throw sessionError;
+      if (endpoint === 'connection' && url.endsWith('/connection')) throw sessionError;
+      if (url.endsWith('/features')) return { data: features };
+      if (url.endsWith('/connection')) return { data: { connection: connected } };
+      throw new Error(`UNEXPECTED_GET:${url}`);
+    });
+    const post = jest.spyOn(axios, 'post');
+    mount();
+
+    const input = await screen.findByRole('textbox', { name: 'Message' });
+    await waitFor(() => expect(input).toBeEnabled());
+    await userEvent.type(input, 'Keep this draft until sign-in is restored');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
+    expect(alert).not.toHaveTextContent('PRIVATE_SESSION_DIAGNOSTIC');
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    fireEvent.submit(input.closest('form')!);
+    expect(input).toHaveValue('Keep this draft until sign-in is restored');
+    expect(post).not.toHaveBeenCalled();
+  },
+);
+
+test.each(['send request', 'status check'])(
+  '%s SESSION_INVALID keeps the attempt unresolved and explains how to continue safely',
+  async (failurePoint) => {
+    const get = jest.mocked(axios.get);
+    const serve = get.getMockImplementation()!;
+    const sessionError = denied({ error_code: 'SESSION_INVALID' }, 401);
+    sessionError.message = 'PRIVATE_SESSION_DIAGNOSTIC';
+    const sendUrl = `${base}/send?sendRecovery=prior-request-id-v1`;
+    get.mockImplementation(async (url, config) => {
+      if (failurePoint === 'status check' && String(url).includes('/sends/')) throw sessionError;
+      return serve(url, config);
+    });
+    const post = jest.spyOn(axios, 'post').mockImplementation(async (url) => {
+      if (url === sendUrl)
+        throw failurePoint === 'send request' ? sessionError : new Error('UNKNOWN_SEND_RESULT');
+      throw new Error(`UNEXPECTED_POST:${url}`);
+    });
+    mount();
+    await typeAndSend('Keep this message until its status is confirmed');
+
+    const check = await screen.findByRole('button', { name: 'Check send status' });
+    if (failurePoint === 'status check') await userEvent.click(check);
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(translation.com_ui_whatsapp_send_uncertain_session);
+    expect(alert).not.toHaveTextContent('PRIVATE_SESSION_DIAGNOSTIC');
+    expect(screen.getByRole('button', { name: 'Check send status' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue(
+      'Keep this message until its status is confirmed',
+    );
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Check send status' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledWith(sendUrl, expect.any(String), expect.any(Object));
   },
 );
 
@@ -338,7 +448,7 @@ test('compact one-row input sends exact multiline content and captures only afte
   let request!: WhatsAppSendRequest;
   const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {
     if (typeof body !== 'string') throw new Error('EXPECTED_SERIALIZED_REQUEST');
-    if (url.endsWith('/send')) {
+    if (url.includes('/send?sendRecovery=')) {
       request = JSON.parse(body) as WhatsAppSendRequest;
       return pending.promise;
     }
@@ -365,7 +475,7 @@ test('Enter sends the draft and Shift+Enter inserts a newline', async () => {
   let request!: WhatsAppSendRequest;
   const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {
     if (typeof body !== 'string') throw new Error('EXPECTED_SERIALIZED_REQUEST');
-    if (url.endsWith('/send')) {
+    if (url.includes('/send?sendRecovery=')) {
       request = JSON.parse(body) as WhatsAppSendRequest;
       return { data: sent(request) };
     }
@@ -384,7 +494,7 @@ test('Enter sends the draft and Shift+Enter inserts a newline', async () => {
   await userEvent.keyboard('{Enter}');
   await waitFor(() => expect(input).toHaveValue(''));
   expect(request.text).toBe('First line\nSecond line');
-  expect(post.mock.calls[0][0]).toBe(`${base}/send`);
+  expect(post.mock.calls[0][0]).toBe(`${base}/send?sendRecovery=prior-request-id-v1`);
 });
 
 test('Enter used to confirm Chinese IME composition does not send the draft', async () => {
@@ -452,7 +562,7 @@ test.each(['history', 'capture'])(
   async (failure) => {
     const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body?: unknown) => {
       if (typeof body !== 'string') throw new Error('EXPECTED_SERIALIZED_REQUEST');
-      if (url.endsWith('/send'))
+      if (url.includes('/send?sendRecovery='))
         return {
           data: sent(
             JSON.parse(body) as WhatsAppSendRequest,
@@ -683,7 +793,8 @@ test.each(['OK', 'OK\n', ' OK\n\n ', '', ' \n '])(
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: text } });
     expect(screen.queryByRole('button', { name: 'Send new message' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    if (text.trim()) expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
+    else expect(screen.getByRole('button', { name: 'Record voice message' })).toBeDisabled();
     fireEvent.submit(input.closest('form')!);
     expect(input).toHaveValue(text);
     expect(post).toHaveBeenCalledTimes(1);

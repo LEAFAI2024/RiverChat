@@ -42,6 +42,7 @@ import { useWhatsAppUpload } from '~/data-provider/Leaf/whatsappUpload';
 import { useWhatsAppMessages } from '~/data-provider/Leaf/whatsapp';
 import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
 import SettingsDialog from '~/components/Nav/Settings/Dialog';
+import { isWhatsAppSessionInvalid } from './errors';
 import { groupPhotoMessages } from './photoGroups';
 import useLocalize from '~/hooks/useLocalize';
 import Text, { hasSourceURL } from './Text';
@@ -271,7 +272,11 @@ export function Composer({
       actionLabel = localize('com_ui_whatsapp_send_check');
     }
   } else if (send.unresolved) {
-    feedback = localize('com_ui_whatsapp_send_uncertain_compact');
+    feedback = localize(
+      send.errorCode === 'SESSION_INVALID'
+        ? 'com_ui_whatsapp_send_uncertain_session'
+        : 'com_ui_whatsapp_send_uncertain_compact',
+    );
     alert = true;
     action = send.recover;
     actionLabel = localize('com_ui_whatsapp_send_check');
@@ -279,12 +284,19 @@ export function Composer({
     feedback = localize('com_ui_whatsapp_send_rejected');
     alert = true;
   } else if (queryError) {
-    feedback = localize('com_ui_whatsapp_send_service_unavailable');
+    const sessionInvalid = [features.error, connection.error].some(isWhatsAppSessionInvalid);
+    feedback = localize(
+      sessionInvalid
+        ? 'com_ui_whatsapp_session_required'
+        : 'com_ui_whatsapp_send_service_unavailable',
+    );
     alert = true;
-    action = () => {
-      void (features.error ? features.refetch() : connection.refetch());
-    };
-    actionLabel = localize('com_ui_retry');
+    if (!sessionInvalid) {
+      action = () => {
+        void (features.error ? features.refetch() : connection.refetch());
+      };
+      actionLabel = localize('com_ui_retry');
+    }
   } else if (inactive || knownUnavailable) {
     feedback = localize(
       inactive ? 'com_ui_whatsapp_send_connection_required' : 'com_ui_whatsapp_send_unavailable',

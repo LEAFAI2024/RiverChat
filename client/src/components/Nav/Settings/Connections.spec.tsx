@@ -170,27 +170,86 @@ function accountsGet() {
   return get;
 }
 
-test('requires explicit owner account selection and explains unverified phone and unavailable QR', async () => {
+test('selects the only personal account and explains unverified phone and unavailable QR', async () => {
   accountsGet().mockResolvedValue({ data: { accounts: [account], capabilities } });
   const patch = jest.spyOn(axios, 'patch');
   const post = jest.spyOn(axios, 'post');
   const { container } = mount();
   const selector = await screen.findByRole('combobox', { name: 'Personal account' });
-  expect(selector).toHaveTextContent('Select a personal account');
-  expect(screen.queryByRole('combobox', { name: 'Mode' })).not.toBeInTheDocument();
+  expect(selector).toHaveTextContent(account.label);
+  expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
   expect(screen.getByText('QR pairing is not available yet.')).toBeInTheDocument();
   expect(
     screen.getByText(/Your company number comes from the administrator's assignment/),
   ).toBeInTheDocument();
+  expect(screen.getByText('Phone connection has not been verified.')).toBeInTheDocument();
   expect(container.querySelector('img, canvas, iframe')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: /Pair|Connect|QR/i })).not.toBeInTheDocument();
-  await selectAccount();
-  expect(screen.getByText('Phone connection has not been verified.')).toBeInTheDocument();
-  expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
   expect(screen.getByText(/Draft generation is not connected/)).toBeInTheDocument();
   expect(screen.queryByText(/summaries cannot be enabled here/)).not.toBeInTheDocument();
   expect(patch).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
+});
+
+test('selects the server-preferred personal account when several are configured', async () => {
+  accountsGet().mockResolvedValue({
+    data: { accounts: [account, second], preferredAccountId: second.id, capabilities },
+  });
+  mount();
+
+  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
+    second.label,
+  );
+  expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
+  expect(screen.getByText('Phone connection has not been verified.')).toBeInTheDocument();
+});
+
+test('uses the server-preferred account for connection status without starting it', async () => {
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (url.endsWith('/features'))
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (url.endsWith('/accounts'))
+      return {
+        data: { accounts: [account, second], preferredAccountId: second.id, capabilities },
+      };
+    if (url.endsWith('/connection'))
+      return {
+        data: {
+          connection: {
+            accountId: second.id,
+            phase: 'idle',
+            desiredRunning: false,
+            verifiedConnected: false,
+          },
+        },
+      };
+    throw new Error(`UNEXPECTED_GET:${url}`);
+  });
+  const post = jest.spyOn(axios, 'post');
+  mount();
+
+  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
+    second.label,
+  );
+  await waitFor(() =>
+    expect(get).toHaveBeenCalledWith(
+      `/api/auth/leaf/whatsapp/accounts/${second.id}/connection`,
+      expect.any(Object),
+    ),
+  );
+  expect(screen.getByRole('button', { name: 'Start receiving' })).toBeEnabled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+test('does not guess between multiple personal accounts without a server preference', async () => {
+  accountsGet().mockResolvedValue({ data: { accounts: [account, second], capabilities } });
+  mount();
+
+  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
+    'Select a personal account',
+  );
+  expect(screen.queryByRole('combobox', { name: 'Mode' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Start receiving' })).not.toBeInTheDocument();
 });
 
 test('shows actual loading then unlinked state without creating or pairing an account', async () => {
@@ -293,9 +352,25 @@ test('shows source failure and retries, and invalid account responses never beco
   get.mockResolvedValueOnce({ data: { accounts: [account], capabilities } });
   await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
   expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Select a personal account',
+    account.label,
   );
   expect(get).toHaveBeenCalledTimes(3);
+});
+
+test('shows sign-in guidance without Retry when the WhatsApp account request rejects the session', async () => {
+  const get = accountsGet().mockRejectedValue(
+    Object.assign(new Error('PRIVATE_SESSION_DIAGNOSTIC'), {
+      isAxiosError: true,
+      response: { status: 401, data: { error_code: 'SESSION_INVALID' } },
+    }),
+  );
+  mount();
+
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_session_required);
+  expect(alert).not.toHaveTextContent('PRIVATE_SESSION_DIAGNOSTIC');
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(get).toHaveBeenCalledTimes(1);
 });
 
 test('saves Draft using real settings PATCH with the selected server revision and refreshes server state', async () => {
@@ -422,9 +497,8 @@ test('owner change resets selection and does not reuse the previous owner accoun
   expect(screen.queryByRole('combobox', { name: 'Mode' })).not.toBeInTheDocument();
   expect(screen.queryByText(account.label)).not.toBeInTheDocument();
   expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Select a personal account',
+    second.label,
   );
-  await selectAccount(second.label);
   expect(screen.getByRole('combobox', { name: 'Mode' })).toBeInTheDocument();
 });
 
