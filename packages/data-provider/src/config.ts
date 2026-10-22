@@ -2643,7 +2643,10 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
+  | 'maxRecords'
+  | 'maxContentLength'
+  | 'requestsPerMinute'
+  | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -2832,6 +2835,21 @@ export const interfaceSchema = z
     /** Shows the generic disclaimer and policy links beneath the welcome screen's
      *  composer. A configured `customFooter` still renders when this is false. */
     landingFooter: z.boolean().optional(),
+    /** Optional Nextcloud app URLs. Role permissions independently control visibility. */
+    nextcloud: z
+      .object({
+        emailUrl: z
+          .string()
+          .url()
+          .refine((value) => value.startsWith('https://'))
+          .optional(),
+        filesUrl: z
+          .string()
+          .url()
+          .refine((value) => value.startsWith('https://'))
+          .optional(),
+      })
+      .optional(),
     mcpServers: mcpServersSchema.optional(),
     modelSelect: z.boolean().optional(),
     /** Set to false during a rolling upgrade, until every API replica supports title ownership and old title jobs drain. */
@@ -5736,7 +5754,7 @@ export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariabl
  * Does not infer or default any endpoint type when absent.
  */
 export function getEndpointField<
-  K extends (TConfig[keyof TConfig] extends never ? never : keyof TConfig),
+  K extends TConfig[keyof TConfig] extends never ? never : keyof TConfig,
 >(
   endpointsConfig: TEndpointsConfig | undefined | null,
   endpoint: EModelEndpoint | string | null | undefined,

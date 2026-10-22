@@ -21,6 +21,8 @@ const RESOURCE_MANAGEMENT_FIELDS: Permissions[] = [
 const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
+  PermissionTypes.NEXTCLOUD_EMAIL,
+  PermissionTypes.NEXTCLOUD_FILES,
 ];
 
 describe('roleDefaults', () => {
@@ -43,6 +45,24 @@ describe('roleDefaults', () => {
   it('keeps Wiki MCP access disabled for both system roles until explicitly configured', () => {
     for (const systemRole of [SystemRoles.ADMIN, SystemRoles.USER]) {
       expect(roleDefaults[systemRole].permissions.LEAF_WIKI).toEqual({
+        USE: false,
+        READ: false,
+        CREATE: false,
+        UPDATE: false,
+        DELETE: false,
+      });
+    }
+  });
+  it('enables Nextcloud Email and Files for admins and denies them to the default USER role', () => {
+    for (const permissionType of [
+      PermissionTypes.NEXTCLOUD_EMAIL,
+      PermissionTypes.NEXTCLOUD_FILES,
+    ]) {
+      expect(roleDefaults[SystemRoles.ADMIN].permissions[permissionType]).toMatchObject({
+        USE: true,
+        READ: true,
+      });
+      expect(roleDefaults[SystemRoles.USER].permissions[permissionType]).toEqual({
         USE: false,
         READ: false,
         CREATE: false,

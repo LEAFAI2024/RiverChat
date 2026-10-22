@@ -1,12 +1,17 @@
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import type { DeepPartial } from 'librechat-data-provider';
 import type { LeafFeaturePermissionType, TLeafFeaturePermissions } from 'librechat-data-provider';
+import type { DeepPartial } from 'librechat-data-provider';
 import type { Document } from 'mongoose';
 
 export interface IRole extends Document {
   name: string;
   description?: string;
-  permissions: Partial<Record<LeafFeaturePermissionType, TLeafFeaturePermissions>> & {
+  permissions: Partial<
+    Record<
+      LeafFeaturePermissionType | PermissionTypes.NEXTCLOUD_EMAIL | PermissionTypes.NEXTCLOUD_FILES,
+      TLeafFeaturePermissions
+    >
+  > & {
     [PermissionTypes.BOOKMARKS]?: {
       [Permissions.USE]?: boolean;
     };

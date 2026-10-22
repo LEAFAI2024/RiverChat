@@ -3691,6 +3691,8 @@
   "com_ui_leaf_feature_denied": "You do not have permission to access this feature.",
   "com_ui_leaf_roles_load_failed": "Feature permissions could not be loaded. Please try again.",
   "com_ui_contacts_title": "Contacts",
+  "com_ui_nextcloud_email": "Nextcloud Email",
+  "com_ui_nextcloud_files": "Nextcloud Files",
   "com_ui_contacts_scope": "Contact sources",
   "com_ui_contacts_personal": "Personal",
   "com_ui_contacts_community": "Community",

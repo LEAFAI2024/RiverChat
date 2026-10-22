@@ -2938,6 +2938,31 @@ describe('conversation title ownership rollout', () => {
   });
 });
 
+describe('Nextcloud app URLs', () => {
+  it('accepts configured HTTPS app URLs', () => {
+    expect(
+      interfaceSchema.parse({
+        nextcloud: {
+          emailUrl: 'https://cloud.example.com/apps/mail',
+          filesUrl: 'https://cloud.example.com/apps/files',
+        },
+      }).nextcloud,
+    ).toEqual({
+      emailUrl: 'https://cloud.example.com/apps/mail',
+      filesUrl: 'https://cloud.example.com/apps/files',
+    });
+  });
+
+  it('rejects non-HTTPS or malformed app URLs', () => {
+    expect(
+      interfaceSchema.safeParse({
+        nextcloud: { emailUrl: 'http://cloud.example.com/mail' },
+      }).success,
+    ).toBe(false);
+    expect(interfaceSchema.safeParse({ nextcloud: { filesUrl: 'not-a-url' } }).success).toBe(false);
+  });
+});
+
 describe('workspace admission configuration', () => {
   it('preserves absent defaults and resolves an explicit admission policy', () => {
     expect(codeEnvironmentUserConfigSchema.parse({})).toEqual({});

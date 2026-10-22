@@ -3,6 +3,19 @@ import type { TCustomConfig } from 'librechat-data-provider';
 import { loadDefaultInterface } from './interface';
 
 describe('loadDefaultInterface', () => {
+  it('forwards configured Nextcloud app URLs to the authenticated startup config', async () => {
+    const nextcloud = {
+      emailUrl: 'https://cloud.example.com/apps/mail',
+      filesUrl: 'https://cloud.example.com/apps/files',
+    };
+    const interfaceConfig = await loadDefaultInterface({
+      config: { interface: { nextcloud } },
+      configDefaults: getConfigDefaults(),
+    });
+
+    expect(interfaceConfig?.nextcloud).toEqual(nextcloud);
+  });
+
   it('uses the schema default for URL auto-submit when not configured', async () => {
     const interfaceConfig = await loadDefaultInterface({
       config: {},

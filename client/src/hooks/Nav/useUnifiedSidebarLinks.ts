@@ -2,14 +2,21 @@ import { useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
-import { getConfigDefaults, getEndpointField, PermissionTypes } from 'librechat-data-provider';
+import {
+  getConfigDefaults,
+  getEndpointField,
+  PermissionTypes,
+  Permissions,
+} from 'librechat-data-provider';
 import {
   AlarmClock,
   BarChart3,
   BookOpen,
   ClipboardList,
   ContactRound,
+  Files,
   ListTodo,
+  Mail,
   MessageCircle,
   MessagesSquare,
 } from 'lucide-react';
@@ -19,6 +26,7 @@ import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } fro
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
 
@@ -34,6 +42,22 @@ export default function useUnifiedSidebarLinks() {
   const hasNotebookAccess = useFeatureAccess(PermissionTypes.LEAF_NOTEBOOK);
   const hasWhatsAppAccess = useFeatureAccess(PermissionTypes.LEAF_WHATSAPP, true);
   const hasContactsAccess = useFeatureAccess(PermissionTypes.LEAF_CONTACTS, true);
+  const hasNextcloudEmailAccess = useHasAccess({
+    permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+    permission: Permissions.USE,
+  });
+  const canReadNextcloudEmail = useHasAccess({
+    permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+    permission: Permissions.READ,
+  });
+  const hasNextcloudFilesAccess = useHasAccess({
+    permissionType: PermissionTypes.NEXTCLOUD_FILES,
+    permission: Permissions.USE,
+  });
+  const canReadNextcloudFiles = useHasAccess({
+    permissionType: PermissionTypes.NEXTCLOUD_FILES,
+    permission: Permissions.READ,
+  });
   /** Selector instead of the full conversation atom: the links only depend on
    * the endpoint, so parameter edits and other conversation writes stay out. */
   const endpoint = useRecoilValue(store.conversationEndpointByIndex(0)) ?? undefined;
@@ -90,6 +114,30 @@ export default function useUnifiedSidebarLinks() {
     };
 
     const featureLinks: NavLink[] = [
+      ...(hasNextcloudEmailAccess && canReadNextcloudEmail && interfaceConfig.nextcloud?.emailUrl
+        ? [
+            {
+              title: 'com_ui_nextcloud_email',
+              label: '',
+              icon: Mail,
+              id: 'nextcloud-email',
+              onClick: () =>
+                window.open(interfaceConfig.nextcloud?.emailUrl, '_blank', 'noopener,noreferrer'),
+            } satisfies NavLink,
+          ]
+        : []),
+      ...(hasNextcloudFilesAccess && canReadNextcloudFiles && interfaceConfig.nextcloud?.filesUrl
+        ? [
+            {
+              title: 'com_ui_nextcloud_files',
+              label: '',
+              icon: Files,
+              id: 'nextcloud-files',
+              onClick: () =>
+                window.open(interfaceConfig.nextcloud?.filesUrl, '_blank', 'noopener,noreferrer'),
+            } satisfies NavLink,
+          ]
+        : []),
       ...(isLeafNativeUser && hasTasksAccess
         ? [
             {
@@ -190,6 +238,10 @@ export default function useUnifiedSidebarLinks() {
     hasNotebookAccess,
     hasWhatsAppAccess,
     hasContactsAccess,
+    hasNextcloudEmailAccess,
+    hasNextcloudFilesAccess,
+    canReadNextcloudEmail,
+    canReadNextcloudFiles,
     isAuthenticated,
     insightsAccess?.access,
     insightsFeatureEnabled,
