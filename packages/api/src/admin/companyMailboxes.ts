@@ -47,6 +47,7 @@ const updateBodySchema = mailboxFieldsSchema.partial().extend({
 type MailboxSummary = Omit<ICompanyMailbox, 'encryptedAuthSecret' | 'grantHistory'> & {
   id: string;
   credentialPresent: boolean;
+  grants: Array<{ groupId: string; userIds: string[] }>;
   grantHistory: Array<{
     groupId: string;
     addedUserIds: string[];
