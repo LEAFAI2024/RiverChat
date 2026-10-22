@@ -118,6 +118,59 @@ it('pages past 50 completed records to find older pending work', async () => {
   );
 });
 
+it('filters the requested Group before pagination, even when newer Groups fill a page', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await WorkHandoff.insertMany(
+    Array.from({ length: 50 }, (_, index) => ({
+      id: `other-group-${index}`,
+      tenantId: sender.tenantId,
+      senderUser: sender.userId,
+      recipientUser: recipient.userId,
+      senderAgentId: input.senderAgentId,
+      recipientAgentId: input.recipientAgentId,
+      groupId: '765',
+      workOrderId: input.workOrderId,
+      sourceVersion: input.sourceVersion,
+      instruction: input.instruction,
+      status: 'pending',
+    })),
+  );
+  await expect(
+    methods.listReceivedWorkHandoffs({ recipient, groupId: '764' }),
+  ).resolves.toMatchObject({
+    records: [expect.objectContaining({ id: input.id })],
+  });
+  await expect(
+    methods.listReceivedWorkHandoffs({ recipient, groupId: '765' }),
+  ).resolves.toMatchObject({
+    records: expect.arrayContaining([expect.objectContaining({ id: 'other-group-0' })]),
+  });
+});
+
+it('filters Task-only handoffs before a Work Order page is limited', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  await WorkHandoff.insertMany(
+    Array.from({ length: 50 }, (_, index) => ({
+      id: `task-only-${index}`,
+      tenantId: sender.tenantId,
+      senderUser: sender.userId,
+      recipientUser: recipient.userId,
+      senderAgentId: input.senderAgentId,
+      recipientAgentId: input.recipientAgentId,
+      groupId: input.groupId,
+      taskId: `task-${index}`,
+      sourceVersion: input.sourceVersion,
+      instruction: input.instruction,
+      status: 'pending',
+    })),
+  );
+  await expect(
+    methods.listReceivedWorkHandoffs({ recipient, groupId: '764', workOrderOnly: true }),
+  ).resolves.toMatchObject({
+    records: [expect.objectContaining({ id: input.id })],
+  });
+});
+
 it('rejects a handoff whose explicit tenant conflicts with the active tenant context', async () => {
   await expect(
     tenantStorage.run({ tenantId: 'team-two' }, async () =>

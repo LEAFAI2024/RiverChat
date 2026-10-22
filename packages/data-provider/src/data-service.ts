@@ -17,6 +17,7 @@ import type {
   LeafWorkCaptureRequest,
   LeafWorkCaptureResponse,
   LeafWorkAttemptsResponse,
+  LeafReceivedHandoffsPage,
 } from './leaf';
 import type {
   WorkOrderListResponse,
@@ -434,6 +435,11 @@ export const getLeafWorkAttempts = (
   groupId: string,
   limit?: number,
 ): Promise<LeafWorkAttemptsResponse> => request.get(endpoints.leafWorkAttempts(groupId, limit));
+export const getLeafReceivedHandoffs = (
+  groupId: string,
+  cursor?: string,
+): Promise<LeafReceivedHandoffsPage> =>
+  request.get(endpoints.leafReceivedHandoffs(groupId, cursor));
 export const getLeafWorkOrderReferences = (
   groupId: string,
   workOrderId: number,

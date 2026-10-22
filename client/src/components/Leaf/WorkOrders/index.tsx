@@ -48,6 +48,7 @@ import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from '../groupSort';
 import TaskLinks from './TaskLinks';
 import WorkDate from '../WorkDate';
+import Handoffs from './Handoffs';
 
 function NamedChoice({
   label,
@@ -957,7 +958,14 @@ function AccountOrders({ accountId }: { accountId: string }) {
         )}
         {view && !active && <p role="status">{localize('com_ui_leaf_tasks_explicit_group')}</p>}
         {active && !workOrderId && (
-          <OrdersList key={active.groupId} accountId={accountId} groupId={active.groupId} />
+          <>
+            <Handoffs
+              key={`${accountId}-${active.groupId}-handoffs`}
+              accountId={accountId}
+              groupId={active.groupId}
+            />
+            <OrdersList key={active.groupId} accountId={accountId} groupId={active.groupId} />
+          </>
         )}
         {active && workOrderId === 'new' && (
           <WorkOrderForm key={active.groupId} accountId={accountId} groupId={active.groupId} />

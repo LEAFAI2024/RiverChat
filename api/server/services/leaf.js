@@ -24,6 +24,7 @@ const {
   findUsers,
   createWorkHandoff,
   getReceivedWorkHandoff,
+  listReceivedWorkHandoffs,
   getSentWorkHandoff,
   claimWorkHandoff,
   cancelWorkHandoff,
@@ -60,6 +61,7 @@ module.exports = createLeafRuntime({
     store: {
       createWorkHandoff,
       getReceivedWorkHandoff,
+      listReceivedWorkHandoffs,
       getSentWorkHandoff,
       claimWorkHandoff,
       cancelWorkHandoff,

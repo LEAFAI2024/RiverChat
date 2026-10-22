@@ -7,6 +7,7 @@ import type {
   WorkHandoffDraftRecord,
   WorkHandoffRecord,
 } from '@librechat/data-schemas';
+import type { LeafReceivedHandoffsPage } from 'librechat-data-provider';
 import type { WorkOrderDetailResponse } from 'librechat-data-provider';
 import type { AuthContext } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
@@ -46,6 +47,7 @@ export interface WorkHandoffServiceDependencies {
     WorkHandoffMethods,
     | 'createWorkHandoff'
     | 'getReceivedWorkHandoff'
+    | 'listReceivedWorkHandoffs'
     | 'getSentWorkHandoff'
     | 'claimWorkHandoff'
     | 'cancelWorkHandoff'
@@ -96,6 +98,55 @@ export class WorkHandoffService {
     if (!Number.isSafeInteger(deps.leaseMs) || deps.leaseMs < 1000) {
       throw new Error('INVALID_WORK_HANDOFF_LEASE');
     }
+  }
+
+  async listReceived(
+    recipient: AuthContext,
+    groupId: string,
+    cursor?: string,
+  ): Promise<LeafReceivedHandoffsPage> {
+    if (!positiveId.safeParse(groupId).success) {
+      throw new FoundationError('INVALID_WORK_HANDOFF_GROUP');
+    }
+    if (cursor !== undefined && !objectId.safeParse(cursor).success) {
+      throw new FoundationError('INVALID_WORK_HANDOFF_CURSOR');
+    }
+    const actor = { tenantId: recipient.tenantId, userId: recipient.riverUserId };
+    const page = await this.deps.store.listReceivedWorkHandoffs({
+      recipient: actor,
+      groupId,
+      cursor,
+      workOrderOnly: true,
+    });
+    const records = await Promise.all(
+      page.records.map(async (record) => {
+        const workOrderId = record.workOrderId;
+        if (
+          record.groupId !== groupId ||
+          !workOrderId ||
+          !positiveId.safeParse(workOrderId).success
+        ) {
+          throw new FoundationError('WORK_HANDOFF_RECORD_INVALID');
+        }
+        const [canUseAgent, canReceiveWork] = await Promise.all([
+          this.deps.canUseAgent(actor, record.recipientAgentId),
+          this.deps.canReceiveWork(actor, record.groupId, workOrderId),
+        ]);
+        if (!canUseAgent || !canReceiveWork) return null;
+        return {
+          id: record.id,
+          revision: record.revision,
+          groupId: record.groupId,
+          workOrderId,
+          status: record.status,
+          updatedAt: record.updatedAt.toISOString(),
+        };
+      }),
+    );
+    return {
+      records: records.filter((record): record is NonNullable<typeof record> => record !== null),
+      nextCursor: page.nextCursor,
+    };
   }
 
   async create(sender: AuthContext, body: unknown): Promise<WorkHandoffRecord> {

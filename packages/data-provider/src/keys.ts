@@ -2,6 +2,7 @@ export enum QueryKeys {
   messagePageCursor = 'messagePageCursor',
   messageRecentIds = 'messageRecentIds',
   workOrders = 'workOrders',
+  leafReceivedHandoffs = 'leafReceivedHandoffs',
   notebook = 'notebook',
   todos = 'todos',
   leafContext = 'leafContext',

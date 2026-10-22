@@ -1,5 +1,16 @@
 export type LeafRefreshReason =
   'open' | 'foreground' | 'daily' | 'manual' | 'reconnect' | 'high-risk';
+export interface LeafReceivedHandoffsPage {
+  records: Array<{
+    id: string;
+    revision: number;
+    groupId: string;
+    workOrderId: string;
+    status: string;
+    updatedAt: string;
+  }>;
+  nextCursor?: string;
+}
 export interface LeafRoomRequest {
   type: 'single' | 'all-group';
   groupIds: string[];
