@@ -61,6 +61,7 @@ export const AUDIT_CATEGORIES = [
   'user',
   'acl',
   'credential',
+  'handoff',
   'audit',
 ] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
@@ -122,6 +123,8 @@ export const AUDIT_ACTIONS = [
   'audit.read',
   'audit.exported',
   'audit.purged',
+  /** Privileged read of a work handoff's full instruction. */
+  'work_handoff.read',
 ] as const;
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
@@ -165,6 +168,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',
+  'work_handoff.read': 'handoff',
 };
 
 /** Result of the audited operation. Kept first-class instead of being encoded
