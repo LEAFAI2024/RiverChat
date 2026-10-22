@@ -455,6 +455,7 @@ describe('useChatFunctions ask', () => {
   it('refuses every direct send before consuming composer context during handoff', () => {
     const family = revealedQueuedTurnFamily('conversation-1');
     const { result, setSubmission, getMessages, reasoningStore } = renderAsk([]);
+    getMessages.mockClear();
     reasoningStore.set(family, {
       clientRequestId: 'queued',
       parentMessageId: 'response',
