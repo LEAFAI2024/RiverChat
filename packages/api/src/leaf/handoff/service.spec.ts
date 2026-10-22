@@ -799,19 +799,26 @@ it('does not overwrite a cancellation or a fenced claim conflict', async () => {
 it('reads full cross-user handoff content only after admin authorization, source access and durable audit', async () => {
   const f = fixture();
   const admin = { ...sender, riverUserId: '507f1f77bcf86cd799439099' };
-  const record = { ...input, tenantId: sender.tenantId, instruction: input.instruction };
+  const record = {
+    ...input,
+    senderUserId: sender.riverUserId,
+    recipientUserId: recipient.riverUserId,
+  };
   f.getScopedWorkHandoff.mockResolvedValue(record);
+  f.get.mockRejectedValue(new Error('ORDINARY_GROUP_MEMBERSHIP_REQUIRED'));
   const authorize = jest.fn(async () => true);
+  const readSource = jest.fn(async () => ({ tenantId: admin.tenantId, detail }));
   const audit = jest.fn(async () => undefined);
   await expect(
     f.service.readAdministrative(
       admin,
       { id: input.id, groupId: input.groupId, workOrderId: input.workOrderId },
-      { authorize, audit },
+      { authorize, readSource, audit },
     ),
   ).resolves.toBe(record);
   expect(authorize).toHaveBeenCalledWith(admin, input.groupId, input.workOrderId);
-  expect(f.get).toHaveBeenCalledWith(admin, input.groupId, input.workOrderId);
+  expect(readSource).toHaveBeenCalledWith(admin, input.groupId, input.workOrderId);
+  expect(f.get).not.toHaveBeenCalled();
   expect(f.getScopedWorkHandoff).toHaveBeenCalledWith({
     actor: { tenantId: admin.tenantId, userId: admin.riverUserId },
     id: input.id,
@@ -824,25 +831,35 @@ it('reads full cross-user handoff content only after admin authorization, source
     handoffId: input.id,
     groupId: input.groupId,
     workOrderId: input.workOrderId,
+    senderUserId: sender.riverUserId,
+    recipientUserId: recipient.riverUserId,
   });
 });
 
 it('fails closed on denied admin access or a failed audit write', async () => {
   const f = fixture();
   const scope = { id: input.id, groupId: input.groupId, workOrderId: input.workOrderId };
-  f.getScopedWorkHandoff.mockResolvedValue({ ...input });
+  f.getScopedWorkHandoff.mockResolvedValue({
+    ...input,
+    senderUserId: sender.riverUserId,
+    recipientUserId: recipient.riverUserId,
+  });
   const audit = jest.fn(async () => undefined);
+  const readSource = jest.fn(async () => ({ tenantId: sender.tenantId, detail }));
   await expect(
     f.service.readAdministrative(sender, scope, {
       authorize: async () => false,
+      readSource,
       audit,
     }),
   ).rejects.toThrow('WORK_HANDOFF_NOT_FOUND');
   expect(f.getScopedWorkHandoff).not.toHaveBeenCalled();
+  expect(readSource).not.toHaveBeenCalled();
   expect(audit).not.toHaveBeenCalled();
   await expect(
     f.service.readAdministrative(sender, scope, {
       authorize: async () => true,
+      readSource,
       audit: async () => {
         throw new Error('AUDIT_UNAVAILABLE');
       },
@@ -854,8 +871,9 @@ it('does not expose administrative content when the current Work Order read fail
   const f = fixture();
   const scope = { id: input.id, groupId: input.groupId, workOrderId: input.workOrderId };
   const audit = jest.fn(async () => undefined);
-  const controls = { authorize: async () => true, audit };
-  f.get.mockRejectedValueOnce(new Error('WORK_ORDER_READ_DENIED'));
+  const readSource = jest.fn(async () => ({ tenantId: sender.tenantId, detail }));
+  const controls = { authorize: async () => true, readSource, audit };
+  readSource.mockRejectedValueOnce(new Error('WORK_ORDER_READ_DENIED'));
   await expect(f.service.readAdministrative(sender, scope, controls)).rejects.toThrow(
     'WORK_ORDER_READ_DENIED',
   );
@@ -869,4 +887,42 @@ it('does not expose administrative content when the current Work Order read fail
     'WORK_HANDOFF_NOT_FOUND',
   );
   expect(audit).not.toHaveBeenCalled();
+});
+
+it('rejects an admin source response for the wrong Group or Work Order before reading handoff content', async () => {
+  const f = fixture();
+  const scope = { id: input.id, groupId: input.groupId, workOrderId: input.workOrderId };
+  const audit = jest.fn(async () => undefined);
+  const readSource = jest.fn(async () => ({
+    tenantId: sender.tenantId,
+    detail: { ...detail, groupId: '772' },
+  }));
+  await expect(
+    f.service.readAdministrative(sender, scope, {
+      authorize: async () => true,
+      readSource,
+      audit,
+    }),
+  ).rejects.toThrow('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+  expect(f.getScopedWorkHandoff).not.toHaveBeenCalled();
+  expect(audit).not.toHaveBeenCalled();
+  readSource.mockResolvedValueOnce({
+    tenantId: sender.tenantId,
+    detail: { ...detail, order: detail.order && { ...detail.order, id: 1165 } },
+  });
+  await expect(
+    f.service.readAdministrative(sender, scope, {
+      authorize: async () => true,
+      readSource,
+      audit,
+    }),
+  ).rejects.toThrow('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+  readSource.mockResolvedValueOnce({ tenantId: 'team-two', detail });
+  await expect(
+    f.service.readAdministrative(sender, scope, {
+      authorize: async () => true,
+      readSource,
+      audit,
+    }),
+  ).rejects.toThrow('WORK_HANDOFF_SOURCE_UNAVAILABLE');
 });

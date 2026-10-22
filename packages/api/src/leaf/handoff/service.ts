@@ -304,18 +304,25 @@ export class WorkHandoffService {
     return (await this.readAuthorized(recipient, id)).record;
   }
 
-  /** The caller must supply the admin grant check and durable audit writer. */
+  /** The caller must supply admin authorization, an admin-scoped source reader and durable audit. */
   async readAdministrative(
     actor: AuthContext,
     scope: { id: string; groupId: string; workOrderId: string },
     controls: {
       authorize: (actor: AuthContext, groupId: string, workOrderId: string) => Promise<boolean>;
+      readSource: (
+        actor: AuthContext,
+        groupId: string,
+        workOrderId: string,
+      ) => Promise<{ tenantId: string; detail: WorkOrderDetailResponse }>;
       audit: (event: {
         tenantId: string;
         actorUserId: string;
         handoffId: string;
         groupId: string;
         workOrderId: string;
+        senderUserId: string;
+        recipientUserId: string;
       }) => Promise<void>;
     },
   ): Promise<WorkHandoffRecord> {
@@ -329,7 +336,17 @@ export class WorkHandoffService {
     if (!(await controls.authorize(actor, scope.groupId, scope.workOrderId))) {
       throw new FoundationError('WORK_HANDOFF_NOT_FOUND');
     }
-    await this.deps.workOrders.get(actor, scope.groupId, scope.workOrderId);
+    const source = await controls.readSource(actor, scope.groupId, scope.workOrderId);
+    if (
+      source.tenantId !== actor.tenantId ||
+      source.detail.completeness !== 'full' ||
+      source.detail.groupId !== scope.groupId ||
+      !source.detail.order ||
+      String(source.detail.order.id) !== scope.workOrderId ||
+      String(source.detail.order.groupId) !== scope.groupId
+    ) {
+      throw new FoundationError('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+    }
     const record = await this.deps.store.getScopedWorkHandoff({
       actor: { tenantId: actor.tenantId, userId: actor.riverUserId },
       ...scope,
@@ -348,6 +365,8 @@ export class WorkHandoffService {
       handoffId: scope.id,
       groupId: scope.groupId,
       workOrderId: scope.workOrderId,
+      senderUserId: record.senderUserId,
+      recipientUserId: record.recipientUserId,
     });
     return record;
   }
