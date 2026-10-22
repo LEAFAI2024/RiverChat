@@ -10,8 +10,8 @@ import { LeafWorkClient } from './client';
 import { sourceDate } from './system-sync';
 
 const groupIdSchema = z
-  .string()
-  .regex(/^[1-9][0-9]*$/)
+  .union([z.number().int().positive().safe(), z.string().regex(/^[1-9][0-9]*$/)])
+  .transform(String)
   .refine((id) => Number.isSafeInteger(Number(id)));
 const idSchema = z
   .union([z.number().int().positive().safe(), z.string().regex(/^[1-9][0-9]*$/)])
@@ -91,6 +91,7 @@ export class LeafWorkIdPushService {
     const lock = await this.pool.connect();
     const lockKey = `${this.tenantId}:${groupId}`;
     let acquired = false;
+    let lockReleased = false;
     let runId: string | null = null;
     let result: LeafWorkPushResult | null = null;
     let operationError: unknown;
@@ -188,12 +189,13 @@ export class LeafWorkIdPushService {
         );
       } catch {
         lock.release(new Error('WORK_SYNC_LOCK_RELEASE_FAILED'));
+        lockReleased = true;
         if (operationError === undefined) {
           operationError = new FoundationError('WORK_SYNC_LOCK_RELEASE_FAILED');
         }
       }
     }
-    lock.release();
+    if (!lockReleased) lock.release();
     if (operationError !== undefined) throw operationError;
     if (result === null) throw new FoundationError('WORK_PUSH_RESULT_MISSING');
     return result;

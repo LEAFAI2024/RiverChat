@@ -9,11 +9,12 @@ import {
   isValidLeafWorkPushToken,
 } from './id-push';
 
-function fixture({ groupAuthorized = true, groupLock = true } = {}) {
+function fixture({ groupAuthorized = true, groupLock = true, unlockFails = false } = {}) {
   const statements: { sql: string; values?: unknown[] }[] = [];
   const query = jest.fn(async (sql: string, values?: unknown[]) => {
     statements.push({ sql, values });
     if (sql.includes('pg_try_advisory_lock')) return { rows: [{ locked: groupLock }], rowCount: 1 };
+    if (sql.includes('pg_advisory_unlock') && unlockFails) throw new Error('unlock failed');
     if (sql.includes('pg_advisory_unlock'))
       return { rows: [{ pg_advisory_unlock: true }], rowCount: 1 };
     if (sql.includes('FROM leaf_foundation.memberships'))
@@ -24,8 +25,9 @@ function fixture({ groupAuthorized = true, groupLock = true } = {}) {
   });
   const pool = {
     query,
-    connect: jest.fn(async () => ({ query, release: jest.fn() })),
+    connect: jest.fn(async () => ({ query, release })),
   } as unknown as Pool;
+  const release = jest.fn();
   const task = {
     ai_tasks_id: 2032,
     id_group: 764,
@@ -74,6 +76,7 @@ function fixture({ groupAuthorized = true, groupLock = true } = {}) {
     statements,
     tasks,
     orders,
+    release,
   };
 }
 
@@ -124,6 +127,29 @@ describe('PMS exact work-ID push', () => {
     expect(
       statements.some(({ sql }) => sql.includes('INSERT INTO leaf_foundation.work_id_push_runs')),
     ).toBe(false);
+  });
+
+  it('releases the acquired connection exactly once when advisory unlock fails', async () => {
+    const { service, release } = fixture({ unlockFails: true });
+
+    await expect(service.refresh({ id_group: '764', new_task_list: [2032] })).rejects.toMatchObject(
+      { code: 'WORK_SYNC_LOCK_RELEASE_FAILED' },
+    );
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'WORK_SYNC_LOCK_RELEASE_FAILED' }),
+    );
+  });
+
+  it('accepts the numeric Group ID used by the official PMS MCP contract', async () => {
+    const { service, tasks } = fixture();
+
+    await expect(service.refresh({ id_group: 764, new_task_list: [2032] })).resolves.toMatchObject({
+      id_group: '764',
+      status: 'completed',
+    });
+    expect(tasks.getTask).toHaveBeenCalledWith('764', 2032);
   });
 
   it('does not claim success or overwrite when a source record belongs to another Group', async () => {
