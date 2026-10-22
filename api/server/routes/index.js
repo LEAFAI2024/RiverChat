@@ -15,6 +15,7 @@ const adminSkills = require('./admin/skills');
 const adminUsers = require('./admin/users');
 const adminAuditLog = require('./admin/audit');
 const adminUsage = require('./admin/usage');
+const pmsIntegrations = require('./integrations/pms');
 const endpoints = require('./endpoints');
 const staticRoute = require('./static');
 const messages = require('./messages');
@@ -70,6 +71,7 @@ module.exports = {
   adminUsers,
   adminAuditLog,
   adminUsage,
+  pmsIntegrations,
   keys,
   apiKeys,
   user,

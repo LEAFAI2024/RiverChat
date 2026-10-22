@@ -46,6 +46,7 @@ import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/po
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
+import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import {
   createAdministrativeHandoffControls,
@@ -208,6 +209,7 @@ export function requiredLeafAccessSecret(env: Record<string, string | undefined>
 
 export function createLeafRuntime(options: LeafRuntimeOptions): {
   router: Router;
+  workIdPushRouter: Router;
   voiceAdminRouter: Router;
   whatsappCompanyLineAdminRouter: Router;
   offboardWhatsAppPlatformUser: (
@@ -238,6 +240,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
       router: Router(),
+      workIdPushRouter: Router(),
       voiceAdminRouter: Router(),
       whatsappCompanyLineAdminRouter: Router(),
       offboardWhatsAppPlatformUser: async () => {
@@ -365,6 +368,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         new LeafWorkOrderMcpReader(options.env.LEAF_WORK_MCP_URL),
       )
     : null;
+  const workIdPush = options.env.LEAF_WORK_MCP_URL
+    ? new LeafWorkIdPushService(
+        pool,
+        required('LEAF_TENANT_ID'),
+        new LeafWorkClient(options.env.LEAF_WORK_MCP_URL),
+        new LeafWorkOrderMcpReader(options.env.LEAF_WORK_MCP_URL),
+      )
+    : null;
   const companyForms = new LeafCompanyFormSync(
     pool,
     required('LEAF_TENANT_ID'),
@@ -420,6 +431,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         await conversations.bootstrap();
         await composer.bootstrap();
         await workStore.bootstrap();
+        if (workIdPush) await workIdPush.bootstrap();
         await companyForms.bootstrap();
         if (companyLineAdminEnabled) await bootstrapWhatsAppCompanyLineSchema(pool);
       });
@@ -430,6 +442,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }
   })();
   void ready.catch(() => reportBootstrapFailure('LEAF_INTEGRATION_UNAVAILABLE'));
+  const workIdPushRouter = workIdPush
+    ? createLeafWorkIdPushRouter({
+        service: workIdPush,
+        getToken: () => options.env.LEAF_WORK_PUSH_TOKEN,
+        ready,
+      })
+    : Router().post('/', (_request, response) => {
+        response.set('Cache-Control', 'no-store');
+        response.status(503).json({ success: false, code: 'WORK_SOURCE_UNAVAILABLE' });
+      });
   const voiceReady = ready.then(async () => {
     await voiceSettings.bootstrap();
     await voiceCredentials.bootstrap();
@@ -1237,6 +1259,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   return {
     router,
+    workIdPushRouter,
     voiceAdminRouter: createVoiceAdminRouter({
       ready: voiceReady,
       tenantId: required('LEAF_TENANT_ID'),

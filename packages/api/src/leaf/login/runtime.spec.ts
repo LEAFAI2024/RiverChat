@@ -146,6 +146,7 @@ describe('disabled LEAF runtime readiness', () => {
     });
     expect(runtime.getReadiness()).toBe('ready');
     expect(runtime.router.stack).toHaveLength(0);
+    expect(runtime.workIdPushRouter.stack).toHaveLength(0);
     await expect(
       runtime.offboardWhatsAppPlatformUser('tenant', 'platform-user', 'platform-user'),
     ).rejects.toMatchObject({ code: 'WHATSAPP_COMPANY_LINE_ADMIN_UNAVAILABLE' });
