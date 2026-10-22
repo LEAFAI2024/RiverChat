@@ -53,11 +53,27 @@ const createService = () =>
         }
         return source;
       },
+      users: async (_actor, groupId) => ({
+        groupId,
+        sourceReadAt: '2026-10-22T00:00:00.000Z',
+        completeness: 'source_limited' as const,
+        limit: 200 as const,
+        users: [{ id: 44, name: 'Replacement colleague', roles: [] }],
+      }),
     },
+    recipientBindings: async (_tenantId, _groupId, leafUserIds) =>
+      leafUserIds.includes('44')
+        ? [{ leafUserId: '44', riverUserId: replacement.riverUserId }]
+        : [],
     findRecipient: async (tenantId, userId) =>
       tenantId === sender.tenantId &&
       (userId === recipient.riverUserId || userId === replacement.riverUserId)
-        ? { tenantId, provider: 'leaf' }
+        ? {
+            tenantId,
+            provider: 'leaf',
+            leafUserId:
+              userId === recipient.riverUserId ? recipient.leafUserId : replacement.leafUserId,
+          }
         : null,
     canUseAgent: async (actor, agentId) =>
       (actor.userId === sender.riverUserId && agentId === 'work-agent') ||
