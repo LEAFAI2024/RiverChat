@@ -144,6 +144,7 @@ export function createNotebookTools(
               ...(cursor ? { _id: { $lt: cursor } } : {}),
             })
               .sort({ _id: -1 })
+              .select('id kind title content source createdAt')
               .limit(dailyLogSearchCandidates + 1)
               .exec();
             const scanned = rows.slice(0, dailyLogSearchCandidates);

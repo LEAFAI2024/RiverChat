@@ -7,6 +7,7 @@ This batch adds a read-only `leaf_search_daily_logs` agent tool. It searches onl
 - `packages/api/src/notebook/tools.ts`: bounded recent-page search with an older-page cursor, compact excerpts, Notebook READ authorization, tenant/owner checks, source revalidation and safe error codes.
 - `packages/api/src/agents/initialize.ts`: inject existing Mongo models into the Notebook tool factory.
 - `packages/api/src/notebook/tools.spec.ts`: real in-memory Mongo source creation and cursor paging; owner/tenant isolation, source revocation, denied READ, system tenant, absent-model, owner-mismatch and safe database-error checks.
+- The Daily Log query projects only matching, verification and excerpt fields; retained full-content edit history is not loaded. A synthetic large-history test checks the actual Mongo projection.
 - `packages/data-provider/src/config.ts` and `config.spec.ts`: configurable per-call candidate bound (`notebook.dailyLogSearchCandidates`, default 90, range 10–365).
 - This file: batch record, separate from the original `RC-V1-BUILD-001.md` proposal.
 

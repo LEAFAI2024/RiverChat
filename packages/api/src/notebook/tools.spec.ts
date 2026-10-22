@@ -241,6 +241,21 @@ it('searches only verified owned Daily Logs and stops using a revoked source', a
     ),
   );
   expect(generated.status).toBe('created');
+  await models.Notebook.collection.updateOne(
+    { id: generated.status === 'created' ? generated.item.id : '' },
+    {
+      $push: {
+        history: {
+          title: 'Old content',
+          content: 'x'.repeat(50_000),
+          archived: false,
+          revision: 0,
+          changedAt: new Date(),
+        },
+      },
+    },
+  );
+  const find = jest.spyOn(models.Notebook, 'find');
   const tools = createNotebookTools(owner, 'daily-search-chat', authorize, 'tenant-a', models);
   const found = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
     JSON.parse(await tools[2].invoke({ query: 'lobby report' })),
@@ -250,6 +265,16 @@ it('searches only verified owned Daily Logs and stops using a revoked source', a
   expect(found.items[0].kind).toBe('daily_log');
   expect(found.items[0].excerpt).toContain('lobby report');
   expect(found.items[0].source).toBeUndefined();
+  const projection = find.mock.results[0].value.projection();
+  expect(projection).toMatchObject({
+    id: 1,
+    kind: 1,
+    title: 1,
+    content: 1,
+    source: 1,
+    createdAt: 1,
+  });
+  expect(projection.history).toBeUndefined();
   const otherTenant = createNotebookTools(
     owner,
     'other-tenant-daily',
