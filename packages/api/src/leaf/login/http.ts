@@ -80,6 +80,7 @@ export interface LeafHttpOptions {
   workStore?: LeafWorkStore;
   workOrders?: WorkOrderService;
   handoffs?: WorkHandoffService | (() => Promise<WorkHandoffService>);
+  handoffAdminControls?: (req: Request) => Parameters<WorkHandoffService['readAdministrative']>[2];
   getOwnedConversation?: (riverUserId: string, conversationId: string) => Promise<boolean>;
   publicOrigin: string;
   secureCookies: boolean;
@@ -244,7 +245,20 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
               code === 'LEAF_AUTHORIZATION_FAILED'
             )
               statusCode = 403;
-            else if (code === 'WORK_HANDOFF_SOURCE_UNAVAILABLE') statusCode = 503;
+            else if (
+              code === 'WORK_HANDOFF_SOURCE_UNAVAILABLE' ||
+              code === 'WORK_HANDOFF_AUDIT_UNAVAILABLE' ||
+              code === 'WORK_HANDOFF_ADMIN_UNAVAILABLE'
+            )
+              statusCode = 503;
+            else if (
+              code.startsWith('WORK_SOURCE_') ||
+              code === 'INVALID_WORK_RESPONSE' ||
+              code === 'INVALID_WORK_ENVELOPE' ||
+              code === 'WORK_ORDER_SOURCE_INVALID' ||
+              code === 'WORK_ORDER_SOURCE_MISMATCH'
+            )
+              statusCode = 502;
             else if (!(error instanceof FoundationError)) statusCode = 500;
           }
           res.status(statusCode).json({
@@ -311,6 +325,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
         requireAuth: options.requireAuth,
         context,
         handle,
+        adminControls: options.handoffAdminControls,
       }),
     );
   }

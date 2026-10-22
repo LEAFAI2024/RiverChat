@@ -21,10 +21,14 @@ const draftId = 'e2ef7357-5452-4011-8e9b-975905cc3224';
 const claimToken = '8247852a-9112-4363-93b9-d39f8da092a8';
 const origin = 'https://fixture.example';
 
-function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
+function setup(
+  resolveHandoffs?: () => Promise<WorkHandoffService>,
+  adminControls?: LeafHttpOptions['handoffAdminControls'],
+) {
   const service = {
     create: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
     read: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
+    readAdministrative: jest.fn(async () => ({ id: handoffId, instruction: 'Private handoff' })),
     listReceived: jest.fn(async () => ({ records: [], nextCursor: undefined })),
     listSent: jest.fn(async () => ({ records: [], nextCursor: undefined })),
     claim: jest.fn(async () => ({
@@ -82,6 +86,7 @@ function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
       bridge: { context } as unknown as LeafHttpOptions['bridge'],
       foundation: {} as LeafHttpOptions['foundation'],
       handoffs: resolveHandoffs ?? (service as unknown as WorkHandoffService),
+      handoffAdminControls: adminControls,
       publicOrigin: origin,
       secureCookies: true,
       ready: Promise.resolve(),
@@ -105,6 +110,47 @@ function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
       .set('Cookie', 'leaf_bridge=session-one');
   return { app, api, service, context };
 }
+
+it('keeps the administrative full-read route absent unless controls are wired', async () => {
+  const f = setup();
+  const response = await f.api('get', `/admin/${handoffId}?groupId=764&workOrderId=1164`);
+  expect(response.status).toBe(404);
+  expect(f.service.readAdministrative).not.toHaveBeenCalled();
+});
+
+it('routes an exact administrative read through scoped controls before returning content', async () => {
+  const authorize = jest.fn(async () => true);
+  const readSource = jest.fn();
+  const audit = jest.fn();
+  const controls = { authorize, readSource, audit };
+  const f = setup(undefined, () => controls);
+  const response = await f.api('get', `/admin/${handoffId}?groupId=764&workOrderId=1164`);
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ id: handoffId, instruction: 'Private handoff' });
+  expect(f.service.readAdministrative).toHaveBeenCalledWith(
+    owner,
+    { id: handoffId, groupId: '764', workOrderId: '1164' },
+    controls,
+  );
+  const malformed = await f.api('get', `/admin/${handoffId}?groupId=764`);
+  expect(malformed.status).toBe(400);
+  expect(f.service.readAdministrative).toHaveBeenCalledTimes(1);
+});
+
+it('returns no administrative content when the audit/read service fails', async () => {
+  const controls = { authorize: jest.fn(), readSource: jest.fn(), audit: jest.fn() };
+  const f = setup(undefined, () => controls);
+  f.service.readAdministrative.mockRejectedValueOnce(
+    new FoundationError('WORK_HANDOFF_AUDIT_UNAVAILABLE'),
+  );
+  const response = await f.api('get', `/admin/${handoffId}?groupId=764&workOrderId=1164`);
+  expect(response.status).toBe(503);
+  expect(response.body).toMatchObject({
+    success: false,
+    error_code: 'WORK_HANDOFF_AUDIT_UNAVAILABLE',
+  });
+  expect(JSON.stringify(response.body)).not.toContain('Private handoff');
+});
 
 it('serves only an authenticated recipient queue and rejects malformed cursors', async () => {
   const f = setup();
