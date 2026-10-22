@@ -39,12 +39,8 @@ jest.mock('~/components/Leaf/TaskEditor', () => ({
       data-auto-open={String(autoOpen)}
       data-floating={String(floating)}
     >
-      <button type="button" onClick={() => onDirtyChange?.(true)}>
-        mark editor dirty
-      </button>
-      <button type="button" onClick={onClose}>
-        close floating editor
-      </button>
+      <button type="button" data-testid="mark-editor-dirty" onClick={() => onDirtyChange?.(true)} />
+      <button type="button" data-testid="close-floating-editor" onClick={onClose} />
     </div>
   ),
 }));
@@ -115,13 +111,21 @@ test('opens the exact selected Task editor from the chat reference tray', () => 
     </MemoryRouter>,
   );
   fireEvent.click(screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_task #2032' }));
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_task_edit' }));
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_edit com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
+    }),
+  );
   expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2032');
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-auto-open', 'true');
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-floating', 'true');
-  fireEvent.click(screen.getByRole('button', { name: 'close floating editor' }));
-  expect(screen.getByRole('button', { name: 'com_ui_leaf_task_edit' })).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId('close-floating-editor'));
+  expect(
+    screen.getByRole('button', {
+      name: 'com_ui_edit com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
+    }),
+  ).toBeInTheDocument();
 });
 
 test('opens a source-verified Task directly from its chat result label', () => {
@@ -190,7 +194,7 @@ test('keeps a dirty editor open when another source result is selected', () => {
       name: 'com_ui_edit com_ui_leaf_work_type_task #2032: First task',
     }),
   );
-  fireEvent.click(screen.getByRole('button', { name: 'mark editor dirty' }));
+  fireEvent.click(screen.getByTestId('mark-editor-dirty'));
   fireEvent.click(
     screen.getByRole('button', {
       name: 'com_ui_edit com_ui_leaf_work_type_task #2033: Second task',
@@ -270,9 +274,7 @@ test('opens the selected Work Order in the shared chat interaction panel', () =>
             },
           })}
         />
-        <button type="button" onClick={() => undefined}>
-          composer stays available
-        </button>
+        <button type="button" data-testid="composer-stays-available" onClick={() => undefined} />
         <WorkSelectionTray />
       </WorkSelectionProvider>
     </MemoryRouter>,
@@ -285,8 +287,8 @@ test('opens the selected Work Order in the shared chat interaction panel', () =>
   expect(mockUseWorkOrderDetail).toHaveBeenLastCalledWith('account-1', '764', 1110);
   expect(screen.getByTestId('selected-work-order-editor')).toHaveAttribute('data-order-id', '1110');
   expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'false');
-  fireEvent.click(screen.getByRole('button', { name: 'composer stays available' }));
-  expect(screen.getByRole('button', { name: 'composer stays available' })).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId('composer-stays-available'));
+  expect(screen.getByTestId('composer-stays-available')).toBeInTheDocument();
 });
 
 test('renders a repeated source reference only once', () => {
