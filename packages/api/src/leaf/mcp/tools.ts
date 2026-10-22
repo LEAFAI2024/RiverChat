@@ -38,7 +38,7 @@ function pmsRpcInputSchema(name: string, schema: JsonSchemaType): JsonSchemaType
 const officialValidators = new Map(
   [...pmsCatalog, ...wikiCatalog].map((entry) => [
     entry.name,
-    validator.compile(pmsRpcInputSchema(entry.name, entry.inputSchema)),
+    validator.compile(pmsRpcInputSchema(entry.name, entry.inputSchema as JsonSchemaType)),
   ]),
 );
 
