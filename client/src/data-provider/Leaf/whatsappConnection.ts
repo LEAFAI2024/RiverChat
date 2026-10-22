@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from 'react';
 import { z } from 'zod';
+import { isAxiosError } from 'axios';
 import { apiBaseUrl, request } from 'librechat-data-provider';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
@@ -8,6 +9,7 @@ import type {
   WhatsAppConnectionResponse,
   WhatsAppConnectionState,
 } from 'librechat-data-provider';
+import type { QueryClient } from '@tanstack/react-query';
 import type { LeafSessionLifetime } from './session';
 import { isLeafSessionCurrent, subscribeLeafSession } from './session';
 import { useWhatsAppSession } from './whatsapp';
@@ -18,6 +20,37 @@ export const whatsappAccountUrl = (id: string) =>
 const featuresSchema = z
   .object({ connections: z.boolean(), dailySummary: z.boolean(), manualSend: z.boolean() })
   .strict();
+const statusRecoveryInterval = 5000;
+type RecoveryState = { scheduled: boolean; attempted: boolean };
+type RecoveryRegistry = { byKey: Map<string, RecoveryState> };
+const recoveryByClient = new WeakMap<QueryClient, RecoveryRegistry>();
+
+function recoveryState(queryClient: QueryClient, queryKey: readonly unknown[]) {
+  let registry = recoveryByClient.get(queryClient);
+  if (!registry) {
+    const byKey = new Map<string, RecoveryState>();
+    queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === 'removed') byKey.delete(JSON.stringify(event.query.queryKey));
+    });
+    registry = { byKey };
+    recoveryByClient.set(queryClient, registry);
+  }
+  const hash = JSON.stringify(queryKey);
+  let state = registry.byKey.get(hash);
+  if (!state) {
+    state = { scheduled: false, attempted: false };
+    registry.byKey.set(hash, state);
+  }
+  return state;
+}
+
+function retryWhatsAppRead(failureCount: number, error: Error | null) {
+  return (
+    failureCount < 1 &&
+    isAxiosError(error) &&
+    (error.response === undefined || error.response.status >= 500)
+  );
+}
 const date = z.string().datetime({ offset: true });
 export const connectionSchema = z
   .object({
@@ -70,15 +103,48 @@ export function useWhatsAppOwnerScope(userId: string, accountId?: string) {
 
 export function useWhatsAppFeatures(userId: string) {
   const scope = useWhatsAppOwnerScope(userId);
+  const generation = scope.session.generation;
+  const queryKey = useMemo(
+    () => ['leaf-whatsapp', userId, generation, undefined, 'features'],
+    [userId, generation],
+  );
   const query = useQuery<z.infer<typeof featuresSchema>, Error>(
-    [...scope.key, 'features'],
+    queryKey,
     async () => {
+      const recovery = recoveryState(scope.queryClient, queryKey);
+      if (recovery.scheduled) {
+        recovery.scheduled = false;
+        recovery.attempted = true;
+      }
       scope.check();
       const result = featuresSchema.parse(await request.get(`${whatsappBase()}/features`));
       scope.check();
       return result;
     },
-    { enabled: scope.active, retry: false, cacheTime: 0, refetchOnWindowFocus: false },
+    {
+      enabled: scope.active,
+      retry: retryWhatsAppRead,
+      retryDelay: 250,
+      cacheTime: 0,
+      refetchOnWindowFocus: false,
+      refetchInterval: (_data, query) => {
+        const recovery = recoveryState(scope.queryClient, queryKey);
+        if (query.state.status === 'success' && query.state.fetchStatus !== 'fetching') {
+          recovery.scheduled = false;
+          recovery.attempted = false;
+          return false;
+        }
+        if (
+          query.state.status === 'error' &&
+          !recovery.attempted &&
+          retryWhatsAppRead(0, query.state.error)
+        ) {
+          recovery.scheduled = true;
+          return statusRecoveryInterval;
+        }
+        return false;
+      },
+    },
   );
   return { ...query, data: scope.active ? query.data : undefined };
 }
@@ -94,6 +160,11 @@ export function useWhatsAppConnection(userId: string, accountId: string, enabled
   const query = useQuery<WhatsAppConnectionState, Error>(
     queryKey,
     async ({ signal }) => {
+      const recovery = recoveryState(scope.queryClient, queryKey);
+      if (recovery.scheduled) {
+        recovery.scheduled = false;
+        recovery.attempted = true;
+      }
       const check = () => {
         scope.check();
         if (!readable || signal?.aborted) throw new Error('WHATSAPP_READ_RETIRED');
@@ -110,11 +181,27 @@ export function useWhatsAppConnection(userId: string, accountId: string, enabled
     },
     {
       enabled: readable,
-      retry: false,
+      retry: retryWhatsAppRead,
+      retryDelay: 250,
       cacheTime: 0,
       refetchOnWindowFocus: false,
       refetchIntervalInBackground: false,
-      refetchInterval: (_data, query) => (query.state.status === 'error' ? false : 2000),
+      refetchInterval: (_data, query) => {
+        const recovery = recoveryState(scope.queryClient, queryKey);
+        if (query.state.status === 'success' && query.state.fetchStatus !== 'fetching') {
+          recovery.scheduled = false;
+          recovery.attempted = false;
+          return 2000;
+        }
+        if (query.state.status === 'error') {
+          if (retryWhatsAppRead(0, query.state.error) && !recovery.attempted) {
+            recovery.scheduled = true;
+            return statusRecoveryInterval;
+          }
+          return false;
+        }
+        return 2000;
+      },
     },
   );
   const { queryClient } = scope;

@@ -478,14 +478,25 @@ export function useWhatsAppSync(userId: string, accountId: string) {
       return { result, lifetime: attempt };
     },
     {
-      retry: (failureCount, error) =>
-        failureCount < 4 &&
-        lifetime.mounted &&
-        current.current === lifetime &&
-        isLeafSessionCurrent(lifetime.session) &&
-        isAxiosError<{ error_code?: string }>(error) &&
-        error.response?.status === 409 &&
-        error.response.data?.error_code === 'WHATSAPP_SYNC_RUNNING',
+      retry: (failureCount, error) => {
+        if (
+          !lifetime.mounted ||
+          current.current !== lifetime ||
+          !isLeafSessionCurrent(lifetime.session) ||
+          !isAxiosError<{ error_code?: string }>(error)
+        )
+          return false;
+        if (
+          failureCount < 4 &&
+          error.response?.status === 409 &&
+          error.response.data?.error_code === 'WHATSAPP_SYNC_RUNNING'
+        )
+          return true;
+        return (
+          failureCount === 0 &&
+          (error.response === undefined || error.response.status >= 500)
+        );
+      },
       retryDelay: (failureCount) => Math.min(500 * 2 ** failureCount, 4000),
     },
   );

@@ -1,12 +1,12 @@
 import { webcrypto } from 'node:crypto';
-import axios from 'axios';
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { WhatsAppConnectionState, WhatsAppConnectionResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { useWhatsAppConnection, useWhatsAppFeatures } from './whatsappConnection';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { useWhatsAppChats, useWhatsAppMessages } from './whatsapp';
-import { useWhatsAppConnection } from './whatsappConnection';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 
@@ -27,6 +27,21 @@ const connected: WhatsAppConnectionState = {
   verifiedConnected: true,
 };
 const clients = new Set<QueryClient>();
+
+function transientError(message: string) {
+  return new AxiosError(message, 'ERR_NETWORK');
+}
+
+function clientError(status = 401) {
+  const config = { headers: new AxiosHeaders() };
+  return new AxiosError('Request rejected', 'ERR_BAD_REQUEST', config, undefined, {
+    status,
+    statusText: 'Request rejected',
+    config,
+    headers: new AxiosHeaders(),
+    data: {},
+  });
+}
 
 function setup() {
   const client = new QueryClient({
@@ -159,6 +174,161 @@ test('hidden page pauses status GET polling and visible page resumes it', async 
   expect(result.current.data).toEqual(connected);
 });
 
+test('connection status gets one delayed recovery read after a transient error', async () => {
+  const failure = transientError('WHATSAPP_STATUS_SERVER_FAILED');
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({ data: { connection: stopped } })
+    .mockRejectedValueOnce(failure)
+    .mockRejectedValueOnce(failure)
+    .mockResolvedValue({ data: { connection: connected } });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppConnection(userId, accountId), { wrapper });
+  await waitFor(() => expect(result.current.data).toEqual(stopped));
+  await tick();
+  await waitFor(() => expect(result.current.error).toBe(failure));
+  await tick(6000);
+  await waitFor(() => expect(result.current.data).toEqual(connected));
+  expect(get).toHaveBeenCalledTimes(4);
+  await tick();
+  expect(get).toHaveBeenCalledTimes(5);
+});
+
+test('a later connection error also gets one recovery read after the previous read recovered', async () => {
+  const firstFailure = transientError('WHATSAPP_STATUS_SERVER_FAILED');
+  const secondFailure = transientError('WHATSAPP_STATUS_SERVER_FAILED_AGAIN');
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockResolvedValueOnce({ data: { connection: stopped } })
+    .mockRejectedValueOnce(firstFailure)
+    .mockRejectedValueOnce(firstFailure)
+    .mockResolvedValueOnce({ data: { connection: connected } })
+    .mockRejectedValueOnce(secondFailure)
+    .mockRejectedValueOnce(secondFailure)
+    .mockResolvedValueOnce({ data: { connection: stopped } })
+    .mockResolvedValue({ data: { connection: stopped } });
+  const { wrapper } = setup();
+  const { result, unmount } = renderHook(() => useWhatsAppConnection(userId, accountId), {
+    wrapper,
+  });
+  await waitFor(() => expect(result.current.data).toEqual(stopped));
+  await tick();
+  await waitFor(() => expect(result.current.error).toBe(firstFailure));
+  await tick(6000);
+  await waitFor(() => expect(result.current.data).toEqual(connected));
+  await tick();
+  await waitFor(() => expect(result.current.error).toBe(secondFailure));
+  await tick(6000);
+  await waitFor(() => expect(result.current.data).toEqual(stopped));
+  expect(get.mock.calls.length).toBeGreaterThanOrEqual(5);
+  unmount();
+});
+
+test('removing a failed connection query resets recovery for the next page visit', async () => {
+  const initialFailure = transientError('WHATSAPP_STATUS_INITIAL_FAILURE');
+  const recoveryFailure = transientError('WHATSAPP_STATUS_RECOVERY_FAILURE');
+  const remountFailure = transientError('WHATSAPP_STATUS_REMOUNT_FAILURE');
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockRejectedValueOnce(initialFailure)
+    .mockRejectedValueOnce(initialFailure)
+    .mockRejectedValueOnce(recoveryFailure)
+    .mockRejectedValueOnce(recoveryFailure)
+    .mockRejectedValueOnce(remountFailure)
+    .mockRejectedValueOnce(remountFailure)
+    .mockResolvedValue({ data: { connection: stopped } });
+  const { client, wrapper } = setup();
+  const firstVisit = renderHook(() => useWhatsAppConnection(userId, accountId), { wrapper });
+
+  await waitFor(() => expect(firstVisit.result.current.error).toBe(initialFailure));
+  await tick(6000);
+  await waitFor(() => expect(firstVisit.result.current.error).toBe(recoveryFailure));
+  expect(get).toHaveBeenCalledTimes(4);
+
+  firstVisit.unmount();
+  const failedQuery = client.getQueryCache().find({
+    predicate: (query) => query.queryKey.includes('connection'),
+  });
+  expect(failedQuery).toBeDefined();
+  client.removeQueries({ queryKey: failedQuery!.queryKey, exact: true });
+
+  const nextVisit = renderHook(() => useWhatsAppConnection(userId, accountId), { wrapper });
+  await waitFor(() => expect(nextVisit.result.current.error).toBe(remountFailure));
+  await tick(6000);
+  await waitFor(() => expect(nextVisit.result.current.data).toEqual(stopped));
+  expect(get).toHaveBeenCalledTimes(7);
+});
+
+test('feature status gets one delayed recovery read after a transient error', async () => {
+  const failure = transientError('WHATSAPP_FEATURES_SERVER_FAILED');
+  const features = { connections: true, dailySummary: false, manualSend: true };
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockRejectedValueOnce(failure)
+    .mockRejectedValueOnce(failure)
+    .mockResolvedValue({ data: features });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppFeatures(userId), { wrapper });
+  await waitFor(() => expect(result.current.error).toBe(failure));
+  await tick(10000);
+  await waitFor(() => expect(result.current.data).toEqual(features));
+  expect(get).toHaveBeenCalledTimes(3);
+});
+
+test('a later feature error also gets one recovery read after the previous read recovered', async () => {
+  const firstFailure = transientError('WHATSAPP_FEATURES_SERVER_FAILED');
+  const secondFailure = transientError('WHATSAPP_FEATURES_SERVER_FAILED_AGAIN');
+  const features = { connections: true, dailySummary: false, manualSend: true };
+  const get = jest
+    .spyOn(axios, 'get')
+    .mockRejectedValueOnce(firstFailure)
+    .mockRejectedValueOnce(firstFailure)
+    .mockResolvedValueOnce({ data: features })
+    .mockRejectedValueOnce(secondFailure)
+    .mockRejectedValueOnce(secondFailure)
+    .mockResolvedValueOnce({ data: features });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppFeatures(userId), { wrapper });
+  await waitFor(() => expect(result.current.error).toBe(firstFailure));
+  await tick(6000);
+  await waitFor(() => expect(result.current.data).toEqual(features));
+  await act(async () => {
+    const refetch = result.current.refetch();
+    await jest.advanceTimersByTimeAsync(250);
+    await refetch;
+  });
+  await waitFor(() => expect(result.current.error).toBe(secondFailure));
+  await tick(6000);
+  await waitFor(() => expect(result.current.data).toEqual(features));
+  expect(get).toHaveBeenCalledTimes(6);
+});
+
+test('connection and feature recovery reads stay bounded across duplicate observers', async () => {
+  const get = jest.spyOn(axios, 'get').mockRejectedValue(new Error('WHATSAPP_STATUS_UNAVAILABLE'));
+  const { wrapper } = setup();
+  const { result } = renderHook(
+    () => ({
+      featuresA: useWhatsAppFeatures(userId),
+      featuresB: useWhatsAppFeatures(userId),
+      connectionA: useWhatsAppConnection(userId, accountId),
+      connectionB: useWhatsAppConnection(userId, accountId),
+    }),
+    { wrapper },
+  );
+
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  await waitFor(() => {
+    expect(result.current.featuresA.isError).toBe(true);
+    expect(result.current.featuresB.isError).toBe(true);
+    expect(result.current.connectionA.isError).toBe(true);
+    expect(result.current.connectionB.isError).toBe(true);
+  });
+  await tick(5000);
+  expect(get).toHaveBeenCalledTimes(2);
+  await tick(20000);
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
 test.each([
   { user: '', account: accountId, enabled: true },
   { user: 'other-user', account: accountId, enabled: true },
@@ -289,7 +459,7 @@ test.each([
   { connection: { ...connected, accountId: 'another-account' } },
   { connection: { ...stopped, phase: 'pairing', qrCode: 'test-only-qr' } },
 ])(
-  'malformed refresh stays an error, hides stale verified status and stops polling %#',
+  'malformed refresh stays an error and hides stale verified status until an explicit refetch %#',
   async (data) => {
     const get = jest
       .spyOn(axios, 'get')
@@ -304,13 +474,14 @@ test.each([
     expect(result.current.data).toBeUndefined();
     visibility('hidden');
     visibility('visible');
-    await tick(12000);
+    await tick(15000);
     expect(get).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(result.current.isError).toBe(true));
   },
 );
 
-test('HTTP failure remains exposed until explicit GET refetch succeeds', async () => {
-  const failure = new Error('WHATSAPP_STATUS_SERVER_FAILED');
+test('a client error remains visible without automatic retries until explicit refetch succeeds', async () => {
+  const failure = clientError();
   const get = jest
     .spyOn(axios, 'get')
     .mockResolvedValueOnce({ data: { connection: connected } })
@@ -321,9 +492,10 @@ test('HTTP failure remains exposed until explicit GET refetch succeeds', async (
   await tick();
   await waitFor(() => expect(result.current.error).toBe(failure));
   expect(result.current.data).toBeUndefined();
-  await tick(12000);
+  await tick(15000);
   expect(get).toHaveBeenCalledTimes(2);
   get.mockResolvedValue({ data: { connection: stopped } });
+  await waitFor(() => expect(result.current.error).toBe(failure));
   await act(async () => {
     await result.current.refetch();
   });

@@ -3,8 +3,8 @@ import { webcrypto } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
-import type { ReactNode } from 'react';
 import type { WhatsAppSyncResponse } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import { beginLeafSession, lockActiveLeafSession } from './session';
 import { useWhatsAppSync } from './whatsapp';
 
@@ -164,10 +164,9 @@ test.each([
   ['generic 409', httpError(409, { error_code: 'WHATSAPP_REVISION_CONFLICT' })],
   ['suffix code', httpError(409, { error_code: 'WHATSAPP_SYNC_RUNNING_EXTRA' })],
   ['missing code', httpError(409, {})],
-  ['wrong status', httpError(503)],
+  ['wrong status', httpError(400)],
   ['unauthenticated', httpError(401)],
   ['forbidden', httpError(403)],
-  ['network error', new AxiosError('Network Error', 'ERR_NETWORK')],
   ['message alone', new Error('WHATSAPP_SYNC_RUNNING')],
   ['retirement', new Error('WHATSAPP_SYNC_RETIRED')],
 ])('does not retry %s even when QueryClient defaults retry eight times', async (_label, error) => {
@@ -181,6 +180,28 @@ test.each([
   expect(result.current.isError).toBe(true);
   expect(result.current.isSuccess).toBe(false);
   expect(result.current.data).toBeUndefined();
+});
+
+test.each([
+  ['network failure', new AxiosError('Network Error', 'ERR_NETWORK')],
+  ['server failure', httpError(503, { error_code: 'WHATSAPP_REQUEST_FAILED' })],
+])('retries transient %s once without user action', async (_label, failure) => {
+  const post = jest.spyOn(axios, 'post').mockRejectedValueOnce(failure).mockResolvedValueOnce({
+    data: captured,
+  });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppSync('user-A', 'personal/a'), { wrapper });
+  await start(result.current);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(result.current.isLoading).toBe(true);
+  await tick(499);
+  expect(post).toHaveBeenCalledTimes(1);
+  await tick(1);
+  await tick(0);
+  expect(post).toHaveBeenCalledTimes(2);
+  await tick(1);
+  expect(result.current.isSuccess).toBe(true);
+  expect(result.current.data).toEqual(captured);
 });
 
 test.each([
