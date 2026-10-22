@@ -1,14 +1,23 @@
 import { Link } from 'react-router-dom';
 import { Checkbox } from '@librechat/client';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { SelectedReference, WorkReference } from './work';
 import {
   MAX_WHATSAPP_REPLY_RECIPIENTS,
+  contactChannelsFromTool,
   referenceKey,
   referencesFromTool,
   workTypeLabel,
 } from './work';
 import useLocalize from '~/hooks/useLocalize';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useWorkSelection } from './context';
+
+function isEditableReference(
+  reference: SelectedReference,
+): reference is WorkReference & { kind: 'task' | 'subtask' | 'work_order' } {
+  return ['task', 'subtask', 'work_order'].includes(reference.kind);
+}
 
 function uniqueReferences(references: SelectedReference[]): SelectedReference[] {
   const byKey = new Map<string, SelectedReference>();
@@ -51,9 +60,22 @@ export default function WorkSelectionResults({
 }) {
   const localize = useLocalize();
   const selection = useWorkSelection();
+  const canUpdateTasks = useHasAccess({
+    permissionType: PermissionTypes.LEAF_TASKS,
+    permission: Permissions.UPDATE,
+  });
+  const canReadWorkOrders = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: Permissions.READ,
+  });
+  const canUpdateWorkOrders = useHasAccess({
+    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
+    permission: Permissions.UPDATE,
+  });
   if (!selection) return null;
   const references = uniqueReferences(referencesFromTool(name, output));
   if (references.length === 0) return null;
+  const contactChannels = contactChannelsFromTool(name, output);
   const whatsappRecipientCount = selection.references.filter(
     (item) => item.kind === 'whatsapp_chat',
   ).length;
@@ -88,12 +110,25 @@ export default function WorkSelectionResults({
         const recipientLimitReached =
           reference.kind === 'whatsapp_chat' && !checked && whatsappRecipientLimitReached;
         const detailsPath = detailsPathFor(reference);
+        const contact =
+          reference.kind === 'group_user' || reference.kind === 'resident'
+            ? contactChannels.get(reference.id)
+            : undefined;
+        const title =
+          reference.kind === 'whatsapp_chat'
+            ? reference.label
+            : `${localize(workTypeLabel(reference))} #${reference.id}: ${reference.label}`;
+        const canOpenEditor =
+          isEditableReference(reference) &&
+          (reference.kind === 'work_order'
+            ? canReadWorkOrders && canUpdateWorkOrders
+            : canUpdateTasks);
         return (
           <div
             key={key}
             className="text-text-primary flex min-w-0 items-start justify-between gap-2 text-sm"
           >
-            <label className="flex min-w-0 items-start gap-2">
+            <label className="flex shrink-0 items-start gap-2">
               <Checkbox
                 checked={checked}
                 disabled={anotherGroup || anotherAccount || recipientLimitReached}
@@ -104,20 +139,64 @@ export default function WorkSelectionResults({
                     : `${localize(workTypeLabel(reference))} #${reference.id}`
                 }
               />
-              <span className="min-w-0 break-words">
-                {reference.kind === 'whatsapp_chat'
-                  ? reference.label
-                  : `${localize(workTypeLabel(reference))} #${reference.id}: ${reference.label}`}
-                {reference.kind === 'whatsapp_chat' ? (
-                  <span className="text-text-secondary block text-xs">
-                    {localize('com_ui_leaf_whatsapp_account', { id: reference.accountId })} ·{' '}
-                    {localize('com_ui_leaf_whatsapp_chat', { id: reference.chatId })}
-                  </span>
-                ) : (
-                  <> · {localize('com_ui_leaf_group_id', { id: reference.groupId })}</>
-                )}
-              </span>
             </label>
+            <div className="min-w-0 flex-1 break-words">
+              <button
+                type="button"
+                disabled={anotherGroup || anotherAccount || recipientLimitReached}
+                aria-pressed={canOpenEditor ? undefined : checked}
+                className="text-text-primary text-left underline decoration-dotted underline-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                aria-label={
+                  canOpenEditor
+                    ? `${localize('com_ui_edit')} ${title}`
+                    : `${localize(
+                        checked
+                          ? 'com_ui_leaf_remove_reference_from_chat'
+                          : 'com_ui_leaf_add_reference_to_chat',
+                      )}: ${title}`
+                }
+                onClick={() => {
+                  if (canOpenEditor && isEditableReference(reference))
+                    selection.openForEditing(reference);
+                  else selection.toggle(reference);
+                }}
+              >
+                {title}
+              </button>
+              {reference.kind === 'whatsapp_chat' ? (
+                <span className="text-text-secondary block text-xs">
+                  {localize('com_ui_leaf_whatsapp_account', { id: reference.accountId })} ·{' '}
+                  {localize('com_ui_leaf_whatsapp_chat', { id: reference.chatId })}
+                </span>
+              ) : (
+                <span className="text-text-secondary">
+                  {' · '}
+                  {localize('com_ui_leaf_group_id', { id: reference.groupId })}
+                </span>
+              )}
+              {contact && (
+                <span className="text-text-secondary mt-1 flex flex-wrap gap-x-3 text-xs">
+                  {contact.phone && (
+                    <a
+                      href={`tel:${contact.phone}`}
+                      className="underline"
+                      aria-label={`${localize('com_ui_contacts_community_phone')}: ${contact.phone}`}
+                    >
+                      {contact.phone}
+                    </a>
+                  )}
+                  {contact.email && (
+                    <a
+                      href={`mailto:${contact.email}`}
+                      className="underline"
+                      aria-label={`${localize('com_ui_contacts_community_email')}: ${contact.email}`}
+                    >
+                      {contact.email}
+                    </a>
+                  )}
+                </span>
+              )}
+            </div>
             {detailsPath && (
               <Link to={detailsPath} className="text-text-secondary shrink-0 underline">
                 {localize('com_ui_details')}

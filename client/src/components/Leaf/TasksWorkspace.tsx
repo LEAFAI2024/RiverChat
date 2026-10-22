@@ -48,6 +48,7 @@ import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from './groupSort';
 import TaskSubtasks from './TaskSubtasks';
 import TaskDetail from './TaskDetail';
+import TaskEditor from './TaskEditor';
 import WorkDate from './WorkDate';
 
 const isUsable = (group: LeafGroup) =>
@@ -430,9 +431,13 @@ function TaskIndex({
 function TaskPageContent({
   task,
   canReadWorkOrders,
+  canUpdateTasks,
+  accountId,
 }: {
   task: LeafWorkTask;
   canReadWorkOrders: boolean;
+  canUpdateTasks: boolean;
+  accountId: string;
 }) {
   const localize = useLocalize();
   const [params] = useSearchParams();
@@ -448,10 +453,16 @@ function TaskPageContent({
       >
         {localize('com_ui_leaf_tasks_back_subtasks')}
       </Link>
+      {canUpdateTasks && <TaskEditor task={task} accountId={accountId} />}
       <TaskDetail task={task} canReadWorkOrders={canReadWorkOrders} />
     </>
   ) : (
-    <TaskSubtasks task={task} canReadWorkOrders={canReadWorkOrders} />
+    <TaskSubtasks
+      task={task}
+      canReadWorkOrders={canReadWorkOrders}
+      canUpdateTasks={canUpdateTasks}
+      accountId={accountId}
+    />
   );
 }
 
@@ -542,7 +553,12 @@ function TaskPage({
             )}
             {capture.isError && <p role="alert">{localize('com_ui_leaf_tasks_refresh_error')}</p>}
           </section>
-          <TaskPageContent task={task} canReadWorkOrders={canReadWorkOrders} />
+          <TaskPageContent
+            task={task}
+            canReadWorkOrders={canReadWorkOrders}
+            canUpdateTasks={canUpdateTasks}
+            accountId={accountId}
+          />
           <section
             className="border-border-medium space-y-3 border-t pt-4"
             aria-label={localize('com_ui_leaf_task_chats_title')}

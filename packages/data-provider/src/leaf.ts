@@ -167,6 +167,26 @@ export interface LeafWorkTask {
   }[];
 }
 
+export interface LeafTaskMutationRequest {
+  name?: string;
+  description?: string;
+  source?: string;
+  priority?: string;
+  status?: string;
+  entry_date?: string;
+  assigned_admin?: number;
+  sop_reference?: string;
+  sop_files?: string[];
+  action?: string;
+  approval?: string;
+}
+
+export interface LeafTaskMutationResponse {
+  submitted: true;
+  sourceTool: 'update_ai_task' | 'update_ai_subtask';
+  snapshotRefreshed: boolean;
+}
+
 export type LeafWorkValue = string | number | boolean | null | LeafWorkValue[] | LeafWorkObject;
 export interface LeafWorkObject {
   [field: string]: LeafWorkValue;

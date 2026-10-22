@@ -9,8 +9,8 @@ import {
   remoteWriteNames,
   wikiToolActions,
 } from './tools';
-import pmsCatalog from './pms.json';
 import wikiCatalog from './wiki.json';
+import pmsCatalog from './pms.json';
 
 const pmsEndpoint = 'https://pms.unit.test/pms/mcp/ai-tools';
 const wikiEndpoint = 'https://wiki.unit.test/api/ai/sop/mcp';
@@ -37,6 +37,11 @@ const exactWorkOrder = JSON.stringify({
 
 const fixtures: Array<[string, RemoteInput['arguments']]> = [
   ['get_ai_task_details', { ai_tasks_id: '17' }],
+  ['update_ai_task', { ai_tasks_id: '17', status: 'inprogress' }],
+  [
+    'update_ai_subtask',
+    { ai_subtasks_id: '21', parent_ai_tasks_id: '17', status: 'inprogress' },
+  ],
   ['get_users_by_group', { for_work_order_assignee: 1, limit: 200 }],
   ['get_main_category', {}],
   ['get_feedback_category', {}],
@@ -232,13 +237,13 @@ describe('additional PMS and Wiki tool definitions', () => {
     expect(authorize).toHaveBeenCalledTimes(2);
   });
 
-  test('publishes only 34 scoped definitions while retaining the official catalogs', () => {
-    expect(pmsCatalog).toHaveLength(16);
+  test('publishes only scoped definitions while retaining the official catalogs', () => {
+    expect(pmsCatalog).toHaveLength(18);
     expect(wikiCatalog).toHaveLength(23);
-    expect(remoteDefinitions).toHaveLength(34);
-    expect(new Set(remoteDefinitions.map(({ name }) => name)).size).toBe(34);
+    expect(remoteDefinitions).toHaveLength(36);
+    expect(new Set(remoteDefinitions.map(({ name }) => name)).size).toBe(36);
     expect(remoteDefinitions.filter(({ wiki }) => wiki)).toHaveLength(19);
-    expect(remoteDefinitions.filter(({ wiki }) => !wiki)).toHaveLength(15);
+    expect(remoteDefinitions.filter(({ wiki }) => !wiki)).toHaveLength(17);
     expect(new Set(remoteDefinitions.map(({ remote }) => remote))).toEqual(
       new Set(fixtures.map(([remote]) => remote)),
     );
@@ -1180,6 +1185,71 @@ describe('PMS scope and ownership preflights', () => {
       ownerAuthContext,
     );
     expect(result).toMatchObject({ sourceTool: 'get_ai_task_details', groupId: '764' });
+  });
+
+  test('preflights the exact Group Task before updating it', async () => {
+    const fetchMock = mockHttp(
+      { text: '{"ai_tasks":{"ai_tasks_id":17,"id_group":764}}' },
+      { text: '{"ok":true,"updated_rows":1}' },
+    );
+    const input = fixture('update_ai_task');
+    const result = await client(fetchMock).call(toolName('update_ai_task'), input, ownerAuthContext);
+    expect(result).toMatchObject({ sourceTool: 'update_ai_task', groupId: '764' });
+    expect(sent(fetchMock).map(({ name }) => name)).toEqual([
+      'get_ai_task_details',
+      'update_ai_task',
+    ]);
+    expect(sent(fetchMock)[0]?.arguments).toMatchObject({ id_group: 764, ai_tasks_id: '17' });
+  });
+
+  test('preflights the parent relationship before updating a Subtask', async () => {
+    const fetchMock = mockHttp(
+      {
+        text: JSON.stringify({
+          ai_tasks: { ai_tasks_id: 17, id_group: 764 },
+          subtasks: {
+            items: [{ ai_subtasks_id: 21, ai_tasks_id: 17 }],
+            total: 1,
+            has_more: false,
+            next_cursor: null,
+          },
+        }),
+      },
+      { text: '{"ok":true,"updated_rows":1}' },
+    );
+    const result = await client(fetchMock).call(
+      toolName('update_ai_subtask'),
+      fixture('update_ai_subtask'),
+      ownerAuthContext,
+    );
+    expect(result).toMatchObject({ sourceTool: 'update_ai_subtask', groupId: '764' });
+    expect(sent(fetchMock).map(({ name }) => name)).toEqual([
+      'get_ai_task_details',
+      'update_ai_subtask',
+    ]);
+    expect(sent(fetchMock)[1]?.arguments).not.toHaveProperty('parent_ai_tasks_id');
+  });
+
+  test('does not update a Subtask that is not attached to the supplied Task', async () => {
+    const fetchMock = mockHttp({
+      text: JSON.stringify({
+        ai_tasks: { ai_tasks_id: 17, id_group: 764 },
+        subtasks: {
+          items: [{ ai_subtasks_id: 22, ai_tasks_id: 17 }],
+          total: 1,
+          has_more: false,
+          next_cursor: null,
+        },
+      }),
+    });
+    await expect(
+      client(fetchMock).call(
+        toolName('update_ai_subtask'),
+        fixture('update_ai_subtask'),
+        ownerAuthContext,
+      ),
+    ).rejects.toThrow('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   test('returns verified exact Work Order detail with the full source contract', async () => {

@@ -5,6 +5,62 @@ import { WorkSelectionProvider } from './context';
 import WorkSelectionResults from './Results';
 import WorkSelectionTray from './Tray';
 
+const mockUseLeafWorkTask = jest.fn();
+const mockUseWorkOrderDetail = jest.fn();
+
+jest.mock('~/data-provider/Leaf/work', () => ({
+  useLeafWorkTask: (...args: unknown[]) => mockUseLeafWorkTask(...args),
+}));
+jest.mock('~/data-provider/Leaf/workorders', () => ({
+  useWorkOrderDetail: (...args: unknown[]) => mockUseWorkOrderDetail(...args),
+}));
+jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => true }));
+jest.mock('~/components/Leaf/TaskEditor', () => ({
+  __esModule: true,
+  default: ({
+    task,
+    subtaskId,
+    autoOpen,
+    floating,
+    onClose,
+    onDirtyChange,
+  }: {
+    task: { task_id: number };
+    subtaskId?: number;
+    autoOpen?: boolean;
+    floating?: boolean;
+    onClose?: () => void;
+    onDirtyChange?: (dirty: boolean) => void;
+  }) => (
+    <div
+      data-testid="selected-work-editor"
+      data-task-id={task.task_id}
+      data-subtask-id={subtaskId}
+      data-auto-open={String(autoOpen)}
+      data-floating={String(floating)}
+    >
+      <button type="button" onClick={() => onDirtyChange?.(true)}>
+        mark editor dirty
+      </button>
+      <button type="button" onClick={onClose}>
+        close floating editor
+      </button>
+    </div>
+  ),
+}));
+jest.mock('~/components/Leaf/WorkOrders', () => ({
+  WorkOrderForm: ({ order }: { order: { id: number } }) => (
+    <div data-testid="selected-work-order-editor" data-order-id={order.id} />
+  ),
+}));
+
+beforeEach(() => {
+  mockUseLeafWorkTask.mockReset();
+  mockUseLeafWorkTask.mockReturnValue({ isLoading: false, isError: false, isSuccess: false });
+  mockUseWorkOrderDetail.mockReset();
+  mockUseWorkOrderDetail.mockReturnValue({ isLoading: false, isError: false });
+});
+
 jest.mock('~/hooks/useLocalize', () => ({
   __esModule: true,
   default: () => (key: string) => key,
@@ -41,6 +97,185 @@ test('selects a captured Task and shows a removable reference beside the compose
   expect(screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: /com_ui_leaf_remove_reference/ }));
   expect(screen.queryByRole('group', { name: 'com_ui_leaf_selected_work_references' })).toBeNull();
+});
+
+test('opens the exact selected Task editor from the chat reference tray', () => {
+  mockUseLeafWorkTask.mockReturnValue({ isLoading: false, isError: false, isSuccess: true, data: { task_id: 2032 } });
+  render(
+    <MemoryRouter>
+      <WorkSelectionProvider>
+        <WorkSelectionResults name="leaf_search_captured_tasks" output={output} />
+        <WorkSelectionTray accountId="account-1" />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_task #2032' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_task_edit' }));
+  expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2032');
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-auto-open', 'true');
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-floating', 'true');
+  fireEvent.click(screen.getByRole('button', { name: 'close floating editor' }));
+  expect(screen.getByRole('button', { name: 'com_ui_leaf_task_edit' })).toBeInTheDocument();
+});
+
+test('opens a source-verified Task directly from its chat result label', () => {
+  mockUseLeafWorkTask.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    isSuccess: true,
+    data: { task_id: 2032 },
+  });
+  render(
+    <MemoryRouter>
+      <WorkSelectionProvider>
+        <WorkSelectionResults name="leaf_search_captured_tasks" output={output} />
+        <WorkSelectionTray accountId="account-1" />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_edit Task #2032: Work Permit Application - A-4-2',
+    }),
+  );
+  expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-floating', 'true');
+  expect(
+    screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
+  ).toHaveTextContent('Task #2032');
+});
+
+test('keeps a dirty editor open when another source result is selected', () => {
+  mockUseLeafWorkTask.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    isSuccess: true,
+    data: { task_id: 2032 },
+  });
+  const twoTasks = JSON.stringify({
+    success: true,
+    data: {
+      tasks: [
+        {
+          capture_id: 'capture-2032',
+          group_id: '764',
+          task_id: 2032,
+          name: 'First task',
+        },
+        {
+          capture_id: 'capture-2033',
+          group_id: '764',
+          task_id: 2033,
+          name: 'Second task',
+        },
+      ],
+    },
+  });
+  render(
+    <MemoryRouter>
+      <WorkSelectionProvider>
+        <WorkSelectionResults name="leaf_search_captured_tasks" output={twoTasks} />
+        <WorkSelectionTray accountId="account-1" />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit Task #2032: First task' }));
+  fireEvent.click(screen.getByRole('button', { name: 'mark editor dirty' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit Task #2033: Second task' }));
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2032');
+  expect(screen.getByRole('status')).toHaveTextContent(
+    'com_ui_leaf_work_editor_switch_blocked',
+  );
+});
+
+test('opens the parent Task and exact Subtask editor from the chat reference tray', () => {
+  mockUseLeafWorkTask.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    isSuccess: true,
+    data: { task_id: 2032 },
+  });
+  const taskWithSubtask = JSON.stringify({
+    success: true,
+    data: {
+      tasks: [
+        {
+          capture_id: 'capture-2032',
+          group_id: '764',
+          task_id: 2032,
+          name: 'Work Permit Application - A-4-2',
+          subtasks: [{ subtask_id: 23, payload: { action: 'Review application' } }],
+        },
+      ],
+    },
+  });
+  render(
+    <MemoryRouter>
+      <WorkSelectionProvider>
+        <WorkSelectionResults name="leaf_search_captured_tasks" output={taskWithSubtask} />
+        <WorkSelectionTray accountId="account-1" />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_edit Subtask #23: Review application',
+    }),
+  );
+  expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2032');
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-subtask-id', '23');
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-auto-open', 'true');
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-floating', 'true');
+});
+
+test('opens the selected Work Order in the shared chat interaction panel', () => {
+  mockUseWorkOrderDetail.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    data: { order: { id: 1110 } },
+  });
+  render(
+    <MemoryRouter>
+      <WorkSelectionProvider>
+        <WorkSelectionResults
+          name="leaf_query_local_work_sql"
+          output={JSON.stringify({
+            success: true,
+            data: {
+              scope: 'authorized_group_system_captures',
+              groupId: '764',
+              rows: [{ leaf_ref_kind: 'work_order', leaf_ref_id: 1110 }],
+              selectableReferences: [
+                {
+                  kind: 'work_order',
+                  groupId: '764',
+                  id: 1110,
+                  sourceId: 'system:work_order:1110',
+                  label: 'Inspection at A-4-2',
+                },
+              ],
+            },
+          })}
+        />
+        <button type="button" onClick={() => undefined}>
+          composer stays available
+        </button>
+        <WorkSelectionTray accountId="account-1" />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_edit Work Order #1110: Inspection at A-4-2',
+    }),
+  );
+  expect(mockUseWorkOrderDetail).toHaveBeenLastCalledWith('account-1', '764', 1110);
+  expect(screen.getByTestId('selected-work-order-editor')).toHaveAttribute('data-order-id', '1110');
+  expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'false');
+  fireEvent.click(screen.getByRole('button', { name: 'composer stays available' }));
+  expect(screen.getByRole('button', { name: 'composer stays available' })).toBeInTheDocument();
 });
 
 test('renders a repeated source reference only once', () => {
@@ -233,7 +468,7 @@ test('shows a separate source detail disclosure for an exact resident identity',
               houseId: '160016',
               completeness: 'bounded_source_response',
               content: [
-                'ID: 17 | id_house: 160016 | Name: Resident A | Phone: 6012 | Owner: 1 | Tenant: 0',
+                'ID: 17 | id_house: 160016 | Name: Resident A | Phone: +60 12-345 6789 | Owner: 1 | Tenant: 0',
               ],
             },
           })}
@@ -242,6 +477,63 @@ test('shows a separate source detail disclosure for an exact resident identity',
     </MemoryRouter>,
   );
   expect(screen.getByRole('checkbox', { name: 'Resident #17' })).toBeInTheDocument();
+  expect(
+    screen.getByRole('link', {
+      name: 'com_ui_contacts_community_phone: +60123456789',
+    }),
+  ).toHaveAttribute('href', 'tel:+60123456789');
   fireEvent.click(screen.getByText('com_ui_contacts_source_details'));
   expect(screen.getByText('com_ui_leaf_house_id')).toBeInTheDocument();
+});
+
+test('adds a source-verified PMS contact by clicking its name', () => {
+  render(
+    <MemoryRouter>
+      <WorkSelectionProvider>
+        <WorkSelectionResults
+          name="leaf_get_group_users"
+          output={
+            JSON.stringify({
+              success: true,
+              data: {
+                sourceTool: 'get_users_by_group',
+                groupId: '764',
+                completeness: 'bounded_source_response',
+                content: [
+                  JSON.stringify([
+                    {
+                      id_user: 162088,
+                      legalname: 'Chan Ee Lin',
+                      phonenumber: '+60 16-415 4938',
+                      email: 'chan@example.test',
+                    },
+                  ]),
+                ],
+              },
+            })
+          }
+        />
+        <WorkSelectionTray />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
+  );
+
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_leaf_add_reference_to_chat: com_ui_leaf_work_type_group_user #162088: Chan Ee Lin',
+    }),
+  );
+  expect(
+    screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
+  ).toHaveTextContent('com_ui_leaf_work_type_group_user #162088');
+  expect(
+    screen.getByRole('link', {
+      name: 'com_ui_contacts_community_phone: +60164154938',
+    }),
+  ).toHaveAttribute('href', 'tel:+60164154938');
+  expect(
+    screen.getByRole('link', {
+      name: 'com_ui_contacts_community_email: chan@example.test',
+    }),
+  ).toHaveAttribute('href', 'mailto:chan@example.test');
 });

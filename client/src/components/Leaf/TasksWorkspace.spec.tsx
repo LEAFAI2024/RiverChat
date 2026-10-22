@@ -85,6 +85,10 @@ jest.mock('./TaskDetail', () => ({
   __esModule: true,
   default: ({ task }: { task: LeafWorkTask }) => <article>{task.name}</article>,
 }));
+jest.mock('./TaskEditor', () => ({
+  __esModule: true,
+  default: () => <button type="button">com_ui_leaf_task_edit</button>,
+}));
 jest.mock('./TaskSubtasks', () => ({
   __esModule: true,
   default: ({ task }: { task: LeafWorkTask }) => (

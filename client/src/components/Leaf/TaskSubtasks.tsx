@@ -2,6 +2,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import type { LeafWorkTask } from 'librechat-data-provider';
 import useLocalize from '~/hooks/useLocalize';
 import { SourceFields } from './TaskDetail';
+import TaskEditor from './TaskEditor';
 
 function SubtaskWorkOrder({
   task,
@@ -40,9 +41,13 @@ function SubtaskWorkOrder({
 export default function TaskSubtasks({
   task,
   canReadWorkOrders,
+  canUpdateTasks = false,
+  accountId = '',
 }: {
   task: LeafWorkTask;
   canReadWorkOrders: boolean;
+  canUpdateTasks?: boolean;
+  accountId?: string;
 }) {
   const localize = useLocalize();
   const [params] = useSearchParams();
@@ -74,6 +79,7 @@ export default function TaskSubtasks({
         <Link className="underline" to={url('details')}>
           {localize('com_ui_leaf_tasks_open_details')}
         </Link>
+        {canUpdateTasks && <TaskEditor task={task} accountId={accountId} />}
       </header>
       {selectedId !== null ? (
         <section className="space-y-3">
@@ -87,6 +93,7 @@ export default function TaskSubtasks({
               <h3 className="font-semibold">
                 {localize('com_ui_leaf_work_subtask_id', { id: String(selected.subtask_id) })}
               </h3>
+              {canUpdateTasks && <TaskEditor task={task} accountId={accountId} subtaskId={selected.subtask_id} />}
               <SourceFields fields={selected.payload} canReadWorkOrders={canReadWorkOrders} />
               {canReadWorkOrders && (
                 <SubtaskWorkOrder task={task} workOrderId={selected.work_order_id} />
@@ -109,6 +116,7 @@ export default function TaskSubtasks({
                 <Link className="font-medium underline" to={url(undefined, subtask.subtask_id)}>
                   {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
                 </Link>
+                {canUpdateTasks && <div className="mt-2"><TaskEditor task={task} accountId={accountId} subtaskId={subtask.subtask_id} /></div>}
                 <SourceFields
                   fields={Object.fromEntries(
                     Object.entries(subtask.payload).filter(([field]) =>

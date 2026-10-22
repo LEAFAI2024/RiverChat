@@ -25,6 +25,11 @@
           "description": "AI task id (ai_tasks_id).",
           "type": "string"
         },
+        "id_group": {
+          "description": "Authorized source Group id. The bridge supplies this value.",
+          "minimum": 1,
+          "type": "integer"
+        },
         "include_subtasks": {
           "description": "Whether to include recent subtasks.",
           "default": false,
@@ -32,14 +37,58 @@
         },
         "subtask_limit": {
           "description": "Max subtasks to include (only if include_subtasks=true).",
-          "default": 5,
+          "default": 200,
           "minimum": 1,
-          "maximum": 20,
+          "maximum": 200,
           "type": "integer"
+        },
+        "subtask_cursor": {
+          "description": "Opaque cursor for retrieving the next subtask page.",
+          "type": ["string", "null"]
         }
       },
       "type": "object",
+      "required": ["ai_tasks_id", "id_group"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "update_ai_task",
+    "title": "Update AI Task",
+    "description": "Update an AI task in the authorized Group. The bridge verifies exact task ownership before writing.",
+    "inputSchema": {
+      "properties": {
+        "ai_tasks_id": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "source": { "type": "string" },
+        "priority": { "enum": ["high", "medium", "low"], "type": "string" },
+        "status": { "enum": ["pending", "inprogress", "completed", "failed"], "type": "string" },
+        "entry_date": { "type": "string" },
+        "assigned_admin": { "type": "integer" },
+        "sop_reference": { "type": "string" },
+        "sop_files": { "type": "array", "items": { "type": "string" } }
+      },
+      "type": "object",
       "required": ["ai_tasks_id"]
+    },
+    "annotations": {}
+  },
+  {
+    "name": "update_ai_subtask",
+    "title": "Update AI Subtask",
+    "description": "Update an AI subtask in the authorized Group. Provide its parent Task id so the bridge can verify the relationship before writing.",
+    "inputSchema": {
+      "properties": {
+        "ai_subtasks_id": { "type": "string" },
+        "parent_ai_tasks_id": { "type": "string" },
+        "action": { "type": "string" },
+        "status": { "enum": ["pending", "inprogress", "require_approval", "completed", "failed"], "type": "string" },
+        "priority": { "enum": ["high", "medium", "low"], "type": "string" },
+        "approval": { "enum": ["review", "approved", "rejected"], "type": "string" }
+      },
+      "type": "object",
+      "required": ["ai_subtasks_id", "parent_ai_tasks_id"]
     },
     "annotations": {}
   },

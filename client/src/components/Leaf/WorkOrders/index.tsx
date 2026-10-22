@@ -537,10 +537,14 @@ export function WorkOrderForm({
   accountId,
   groupId,
   order,
+  embedded = false,
+  onDirtyChange,
 }: {
   accountId: string;
   groupId: string;
   order?: WorkOrderRecord;
+  embedded?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const localize = useLocalize();
   const [values, setValues] = useState(() => initialWorkOrderValues(order));
@@ -571,6 +575,7 @@ export function WorkOrderForm({
     if (!canWrite) return;
     setValues((current) => ({ ...current, [field]: value }));
     setChanged((current) => new Set([...current, field]));
+    onDirtyChange?.(true);
     setValidation(false);
     submit.reset();
   };
@@ -611,6 +616,7 @@ export function WorkOrderForm({
                 setSavedId(order?.id ?? result.workOrderId);
                 setCreated(!order);
                 setChanged(new Set());
+                onDirtyChange?.(false);
               },
               onError: (error) => {
                 const uncertain = workOrderWriteOutcomeUnknown(error);
@@ -820,11 +826,13 @@ export function WorkOrderForm({
             >
               {localize(submitLabel)}
             </Button>
-            <Button type="button" variant="outline" asChild>
-              <Link to={`/work-orders?group=${encodeURIComponent(groupId)}`}>
-                {localize('com_ui_wo_back')}
-              </Link>
-            </Button>
+            {!embedded && (
+              <Button type="button" variant="outline" asChild>
+                <Link to={`/work-orders?group=${encodeURIComponent(groupId)}`}>
+                  {localize('com_ui_wo_back')}
+                </Link>
+              </Button>
+            )}
           </div>
         </fieldset>
       </form>

@@ -211,6 +211,10 @@ function selectionForAssistant(
 
 type WorkSelection = {
   references: SelectedReference[];
+  accountId: string;
+  activeEditorKey: string | null;
+  editorDirty: boolean;
+  editorChangeBlocked: boolean;
   replyDraft: {
     messageId: string;
     text: string;
@@ -233,6 +237,9 @@ type WorkSelection = {
   ) => void;
   dismissReplyDraft: () => void;
   toggle: (reference: SelectedReference) => void;
+  openForEditing: (reference: WorkReference) => boolean;
+  setEditorDirty: (dirty: boolean) => void;
+  closeEditor: () => void;
   remove: (reference: SelectedReference) => void;
   clear: () => void;
 };
@@ -243,12 +250,17 @@ export function WorkSelectionProvider({
   children,
   messages = [],
   userId = '',
+  accountId = userId,
 }: {
   children: ReactNode;
   messages?: TMessage[];
   userId?: string;
+  accountId?: string;
 }) {
   const [references, setReferences] = useState<SelectedReference[]>([]);
+  const [activeEditorKey, setActiveEditorKey] = useState<string | null>(null);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [editorChangeBlocked, setEditorChangeBlocked] = useState(false);
   const [replyDraft, setReplyDraft] = useState<{
     messageId: string;
     text: string;
@@ -287,6 +299,10 @@ export function WorkSelectionProvider({
   const value = useMemo<WorkSelection>(
     () => ({
       references,
+      accountId,
+      activeEditorKey,
+      editorDirty,
+      editorChangeBlocked,
       replyDraft,
       persistenceError,
       captureSubmittedSelection: (messageId) => {
@@ -397,7 +413,17 @@ export function WorkSelectionProvider({
       dismissReplyDraft: () => setReplyDraft(null),
       toggle: (reference) => {
         const key = referenceKey(reference);
+        if (
+          references.some((item) => referenceKey(item) === key) &&
+          activeEditorKey === key &&
+          editorDirty
+        ) {
+          setEditorChangeBlocked(true);
+          return;
+        }
         setSelectionEdited(true);
+        if (references.some((item) => referenceKey(item) === key))
+          setActiveEditorKey((active) => (active === key ? null : active));
         setReferences((current) => {
           if (current.some((item) => referenceKey(item) === key))
             return current.filter((item) => referenceKey(item) !== key);
@@ -428,18 +454,72 @@ export function WorkSelectionProvider({
           return [...current, reference];
         });
       },
-      remove: (reference) => {
-        setSelectionEdited(true);
-        setReferences((current) =>
-          current.filter((item) => referenceKey(item) !== referenceKey(reference)),
+      openForEditing: (reference) => {
+        const key = referenceKey(reference);
+        const alreadySelected = references.some((item) => referenceKey(item) === key);
+        if (activeEditorKey !== null && activeEditorKey !== key && editorDirty) {
+          setEditorChangeBlocked(true);
+          return false;
+        }
+        const firstWork = references.find(
+          (item): item is WorkReference => item.kind !== 'whatsapp_chat',
         );
+        if (
+          !alreadySelected &&
+          (references.length >= MAX_SELECTED_REFERENCES ||
+            (firstWork !== undefined && firstWork.groupId !== reference.groupId))
+        )
+          return false;
+        setEditorChangeBlocked(false);
+        setSelectionEdited(true);
+        if (!alreadySelected) setReferences((current) => [...current, reference]);
+        if (activeEditorKey !== key) setEditorDirty(false);
+        setActiveEditorKey(key);
+        return true;
+      },
+      setEditorDirty: (dirty) => {
+        setEditorDirty(dirty);
+        if (!dirty) setEditorChangeBlocked(false);
+      },
+      closeEditor: () => {
+        setEditorDirty(false);
+        setEditorChangeBlocked(false);
+        setActiveEditorKey(null);
+      },
+      remove: (reference) => {
+        const key = referenceKey(reference);
+        if (activeEditorKey === key && editorDirty) {
+          setEditorChangeBlocked(true);
+          return;
+        }
+        setEditorChangeBlocked(false);
+        setActiveEditorKey((active) => (active === key ? null : active));
+        setSelectionEdited(true);
+        setReferences((current) => current.filter((item) => referenceKey(item) !== key));
       },
       clear: () => {
+        if (activeEditorKey !== null && editorDirty) {
+          setEditorChangeBlocked(true);
+          return;
+        }
+        setEditorChangeBlocked(false);
+        setActiveEditorKey(null);
         setSelectionEdited(true);
         setReferences([]);
       },
     }),
-    [references, replyDraft, persistenceError, exactChats, sourceMessages, userId],
+    [
+      references,
+      accountId,
+      activeEditorKey,
+      editorDirty,
+      editorChangeBlocked,
+      replyDraft,
+      persistenceError,
+      exactChats,
+      sourceMessages,
+      userId,
+    ],
   );
   return <WorkSelectionContext.Provider value={value}>{children}</WorkSelectionContext.Provider>;
 }

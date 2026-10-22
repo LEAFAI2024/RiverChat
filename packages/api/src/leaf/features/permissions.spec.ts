@@ -1,10 +1,9 @@
 import express from 'express';
 import request from 'supertest';
 import { PermissionTypes } from 'librechat-data-provider';
-import type { Request, RequestHandler } from 'express';
 import type { IRole, IUser } from '@librechat/data-schemas';
+import type { Request, RequestHandler } from 'express';
 import type { LeafFeature, LeafFeatureAction } from './permissions';
-import pmsCatalog from '../mcp/pms.json';
 import {
   LeafFeatureError,
   authorizeLeafRemoteTool,
@@ -15,6 +14,7 @@ import {
   leafFeatureAction,
   leafRouteRequirements,
 } from './permissions';
+import pmsCatalog from '../mcp/pms.json';
 
 const features: LeafFeature[] = [
   PermissionTypes.LEAF_TASKS,
@@ -283,6 +283,8 @@ it('authenticates once across outer/child mounts and reauthenticates a changed p
 
 it.each([
   ['get_ai_task_details', PermissionTypes.LEAF_TASKS, 'READ'],
+  ['update_ai_task', PermissionTypes.LEAF_TASKS, 'UPDATE'],
+  ['update_ai_subtask', PermissionTypes.LEAF_TASKS, 'UPDATE'],
   ['get_work_orders', PermissionTypes.LEAF_WORK_ORDERS, 'READ'],
   ['create_work_order', PermissionTypes.LEAF_WORK_ORDERS, 'CREATE'],
   ['assign_work_order_assignees', PermissionTypes.LEAF_WORK_ORDERS, 'UPDATE'],
@@ -322,6 +324,7 @@ it('classifies every tool in the actual checked-in PMS catalog without guessed t
   for (const definition of pmsCatalog)
     await expect(authorizeLeafRemoteTool(authorize, definition.name)).resolves.toBeUndefined();
   expect(authorize).toHaveBeenCalledWith(PermissionTypes.LEAF_TASKS, 'READ');
+  expect(authorize).toHaveBeenCalledWith(PermissionTypes.LEAF_TASKS, 'UPDATE');
   expect(authorize).toHaveBeenCalledWith(PermissionTypes.LEAF_WORK_ORDERS, 'CREATE');
   expect(authorize).toHaveBeenCalledWith(PermissionTypes.LEAF_WORK_ORDERS, 'UPDATE');
 });

@@ -220,6 +220,98 @@ function communityReferences(name: string, value: unknown): WorkReference[] {
   });
 }
 
+export function contactChannelsFromTool(
+  name: string,
+  output: string | null | undefined,
+): Map<number, { email?: string; phone?: string }> {
+  if (
+    ![
+      'leaf_get_group_users',
+      'leaf_find_group_users_by_role',
+      'leaf_get_house_members',
+      'leaf_find_house_members',
+    ].includes(name) ||
+    !output ||
+    output.length > 512 * 1024
+  )
+    return new Map();
+  let result: Record<string, unknown> | undefined;
+  try {
+    result = object(JSON.parse(output));
+  } catch {
+    return new Map();
+  }
+  const data = object(result?.data);
+  if (result?.success !== true || !data) return new Map();
+  const source = object(data);
+  const isGroupUsers =
+    name === 'leaf_get_group_users' || name === 'leaf_find_group_users_by_role';
+  if (
+    !source ||
+    !groupId(source.groupId) ||
+    source.completeness !== 'bounded_source_response' ||
+    !Array.isArray(source.content) ||
+    source.content.length !== 1 ||
+    typeof source.content[0] !== 'string' ||
+    source.content[0].length > 512 * 1024
+  )
+    return new Map();
+  const expectedTool = isGroupUsers
+    ? name === 'leaf_get_group_users'
+      ? 'get_users_by_group'
+      : 'find_users_by_group_role'
+    : name === 'leaf_get_house_members'
+      ? 'get_house_members'
+      : 'find_house_members';
+  if (source.sourceTool !== expectedTool) return new Map();
+  if (!isGroupUsers) {
+    if (!groupId(source.houseId)) return new Map();
+    const channels = new Map<number, { email?: string; phone?: string }>();
+    for (const line of source.content[0].split(/\r?\n/).filter(Boolean)) {
+      const match =
+        /^ID: ([1-9]\d*) \| id_house: ([1-9]\d*) \| Name: .*? \| Phone: (.*?) \| Owner: [01] \| Tenant: [01]$/.exec(
+          line,
+        );
+      if (!match || match[2] !== source.houseId) continue;
+      const phoneDigits = /^[+()\d.\-\s]{5,64}$/.test(match[3])
+        ? match[3].replace(/[^+\d]/g, '')
+        : '';
+      const phone = /^\+?\d{5,15}$/.test(phoneDigits) ? phoneDigits : undefined;
+      const id = Number(match[1]);
+      if (phone && Number.isSafeInteger(id)) channels.set(id, { phone });
+    }
+    return channels;
+  }
+  let rows: unknown;
+  try {
+    rows = JSON.parse(source.content[0]);
+  } catch {
+    return new Map();
+  }
+  if (!Array.isArray(rows) || rows.length > 200) return new Map();
+  const channels = new Map<number, { email?: string; phone?: string }>();
+  for (const row of rows) {
+    const user = object(row);
+    if (!user || !positiveId(user.id_user)) continue;
+    const email =
+      typeof user.email === 'string' &&
+      user.email.length <= 254 &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email.trim())
+        ? user.email.trim()
+        : undefined;
+    const sourcePhone = user.phonenumber ?? user.phone;
+    const phoneDigits =
+      typeof sourcePhone === 'string' && /^[+()\d.\-\s]{5,64}$/.test(sourcePhone)
+        ? sourcePhone.replace(/[^+\d]/g, '')
+        : '';
+    const phone = /^\+?\d{5,15}$/.test(phoneDigits) ? phoneDigits : undefined;
+    if (email || phone) {
+      channels.set(user.id_user, { ...(email ? { email } : {}), ...(phone ? { phone } : {}) });
+    }
+  }
+  return channels;
+}
+
 export function referenceKey(reference: SelectedReference): string {
   return reference.kind === 'whatsapp_chat'
     ? `whatsapp_chat:${reference.accountId}:${reference.chatId}`

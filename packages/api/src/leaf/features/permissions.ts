@@ -1,11 +1,11 @@
-import type { Request, RequestHandler, Response } from 'express';
-import type { IRole, IUser } from '@librechat/data-schemas';
 import {
   Permissions,
   PermissionTypes,
   leafFeaturePermissionsSchema,
 } from 'librechat-data-provider';
 import type { LeafFeaturePermissionType, TLeafFeaturePermissions } from 'librechat-data-provider';
+import type { Request, RequestHandler, Response } from 'express';
+import type { IRole, IUser } from '@librechat/data-schemas';
 import type { CheckAccessParams } from '../../middleware/access';
 import { checkAccessWithRequestCache } from '../../middleware/access';
 import { FoundationError } from '../foundation/types';
@@ -169,6 +169,8 @@ export async function authorizeLeafRemoteTool(
   const requirements: Record<string, LeafFeatureRequirement> = {
     get_ai_tasks: { feature: PermissionTypes.LEAF_TASKS, actions: ['READ'] },
     get_ai_task_details: { feature: PermissionTypes.LEAF_TASKS, actions: ['READ'] },
+    update_ai_task: { feature: PermissionTypes.LEAF_TASKS, actions: ['UPDATE'] },
+    update_ai_subtask: { feature: PermissionTypes.LEAF_TASKS, actions: ['UPDATE'] },
     get_users_by_group: { feature: PermissionTypes.LEAF_CONTACTS, actions: ['READ'] },
     get_main_category: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },
     get_feedback_category: { feature: PermissionTypes.LEAF_WORK_ORDERS, actions: ['READ'] },

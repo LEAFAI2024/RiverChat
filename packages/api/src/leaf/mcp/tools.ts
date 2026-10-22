@@ -1,19 +1,19 @@
-import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
 import Ajv from 'ajv';
+import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
 import { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { JsonSchemaType } from '@librechat/data-schemas';
-import type { AuthContext, PermissionRequest } from '../foundation/types';
 import type {
   LeafFeature,
   LeafFeatureAction,
   LeafFeatureAuthorizer,
 } from '../features/permissions';
+import type { AuthContext, PermissionRequest } from '../foundation/types';
+import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { convertJsonSchemaToZod } from '../../mcp/zod';
 import { FoundationError } from '../foundation/types';
-import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
-import pmsCatalog from './pms.json';
 import wikiCatalog from './wiki.json';
+import pmsCatalog from './pms.json';
 
 const validator = new Ajv({ strict: false, coerceTypes: false, useDefaults: false });
 const officialValidators = new Map(
@@ -184,6 +184,8 @@ export interface RemoteInput {
   pagination?: { offset: number };
 }
 const mutations = new Set([
+  'update_ai_task',
+  'update_ai_subtask',
   'create_category',
   'update_category',
   'create_work_order',
@@ -265,6 +267,9 @@ export const remoteDefinitions: RemoteDefinition[] = [
     argumentsValidator = argumentsValidator.extend({
       cursor: z.string().min(1).max(4096).nullable().optional(),
     });
+  }
+  if (entry.name === 'update_ai_subtask' && argumentsValidator instanceof z.ZodObject) {
+    argumentsValidator = argumentsValidator.extend({ parent_ai_tasks_id: z.string().min(1) });
   }
   return {
     name: wiki ? `leaf_${entry.name}` : `leaf_pms_${entry.name}`,
@@ -909,6 +914,87 @@ export class LeafRemoteClient {
         throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
       return { sourceTool: remote, groupId: group, observedAt: new Date().toISOString(), result };
     }
+    if (remote === 'update_ai_task' || remote === 'update_ai_subtask') {
+      const taskId =
+        remote === 'update_ai_task' ? args.ai_tasks_id : args.parent_ai_tasks_id;
+      if (typeof taskId !== 'string' || !taskId.trim())
+        throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+      const cursorSet = new Set<string>();
+      const seenSubtaskIds = new Set<string>();
+      let cursor: string | null = null;
+      let expectedTotal: number | undefined;
+      let matchCount = 0;
+      let seenSubtaskCount = 0;
+      for (let pageNumber = 0; pageNumber < 100; pageNumber += 1) {
+        const detail = await this.rpc(false, 'get_ai_task_details', {
+          id_group: Number(group),
+          ai_tasks_id: taskId,
+          include_subtasks: remote === 'update_ai_subtask',
+          subtask_limit: 200,
+          ...(remote === 'update_ai_subtask' && cursor !== null
+            ? { subtask_cursor: cursor }
+            : {}),
+        });
+        const detailRows = rows(detail);
+        const task =
+          detailRows.length === 1
+            ? argumentsSchema.safeParse(detailRows[0].ai_tasks)
+            : undefined;
+        if (
+          detailRows.length !== 1 ||
+          !task?.success ||
+          sourceOpaqueId(task.data.ai_tasks_id) !== sourceOpaqueId(taskId) ||
+          sourceGroupId(task.data.id_group) !== group ||
+          !assertGroupFields(detailRows[0], group)
+        )
+          throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+        if (remote === 'update_ai_task') break;
+        const page = argumentsSchema.safeParse(detailRows[0].subtasks);
+        const items = page.success ? page.data.items : undefined;
+        const total = page.success ? page.data.total : undefined;
+        const hasMore = page.success ? page.data.has_more : undefined;
+        const nextCursor = page.success ? page.data.next_cursor : undefined;
+        if (
+          !Array.isArray(items) ||
+          !Number.isSafeInteger(total) ||
+          Number(total) < 0 ||
+          typeof hasMore !== 'boolean' ||
+          !(nextCursor === null || typeof nextCursor === 'string') ||
+          (expectedTotal !== undefined && total !== expectedTotal) ||
+          items.some((subtask) => {
+            const subtaskId = sourceOpaqueId(subtask.ai_subtasks_id);
+            if (
+              sourceOpaqueId(subtask.ai_tasks_id) !== sourceOpaqueId(taskId) ||
+              !subtaskId ||
+              seenSubtaskIds.has(subtaskId)
+            )
+              return true;
+            seenSubtaskIds.add(subtaskId);
+            return false;
+          }) ||
+          (hasMore && (!nextCursor || nextCursor === cursor || items.length === 0)) ||
+          (!hasMore && nextCursor !== null)
+        )
+          throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+        expectedTotal = Number(total);
+        seenSubtaskCount += items.length;
+        matchCount += items.filter(
+          (subtask) =>
+            sourceOpaqueId(subtask.ai_subtasks_id) === sourceOpaqueId(args.ai_subtasks_id),
+        ).length;
+        if (!hasMore) {
+          if (matchCount !== 1 || seenSubtaskCount !== expectedTotal)
+            throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+          delete args.parent_ai_tasks_id;
+          break;
+        }
+        if (!nextCursor || cursorSet.has(nextCursor))
+          throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+        cursorSet.add(nextCursor);
+        cursor = nextCursor;
+        if (pageNumber === 99) throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
+      }
+    }
     if (remote === 'get_work_orders' && args.work_order_id !== undefined) {
       const reader = new LeafWorkOrderMcpReader(this.pmsEndpoint, this.fetchImpl);
       return reader.readExact(owner, group, Number(args.work_order_id));
@@ -1027,6 +1113,16 @@ export class LeafRemoteClient {
     )
       throw new FoundationError('SUBTASK_SCOPE_VERIFICATION_REQUIRED');
     const result = await this.rpc(false, remote, args);
+    if (remote === 'update_ai_task' || remote === 'update_ai_subtask') {
+      const evidence = rows(result);
+      if (
+        evidence.length !== 1 ||
+        evidence[0].ok !== true ||
+        !Number.isSafeInteger(evidence[0].updated_rows) ||
+        Number(evidence[0].updated_rows) < 1
+      )
+        throw new FoundationError('MCP_WRITE_OUTCOME_UNKNOWN');
+    }
     return { sourceTool: remote, groupId: group, observedAt: new Date().toISOString(), result };
   }
 }
