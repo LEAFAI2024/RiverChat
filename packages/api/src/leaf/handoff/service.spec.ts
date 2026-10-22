@@ -54,6 +54,7 @@ function fixture() {
   const pauseWorkHandoff = jest.fn();
   const resumeWorkHandoff = jest.fn();
   const revisePendingWorkHandoff = jest.fn();
+  const reassignPendingWorkHandoff = jest.fn();
   const updateWorkHandoff = jest.fn();
   const saveWorkHandoffDraft = jest.fn();
   const verifyWorkHandoffDraft = jest.fn(async () => true);
@@ -78,6 +79,7 @@ function fixture() {
       pauseWorkHandoff,
       resumeWorkHandoff,
       revisePendingWorkHandoff,
+      reassignPendingWorkHandoff,
       updateWorkHandoff,
     },
     drafts: { saveWorkHandoffDraft, verifyWorkHandoffDraft, getSentWorkHandoffResult },
@@ -101,6 +103,7 @@ function fixture() {
     pauseWorkHandoff,
     resumeWorkHandoff,
     revisePendingWorkHandoff,
+    reassignPendingWorkHandoff,
     updateWorkHandoff,
     get,
     findRecipient,
@@ -965,6 +968,90 @@ it('does not expose administrative content when the current Work Order read fail
     'WORK_HANDOFF_NOT_FOUND',
   );
   expect(audit).not.toHaveBeenCalled();
+});
+
+it('rechecks both users and the exact Work Order before reassigning a pending handoff', async () => {
+  const f = fixture();
+  const nextRecipient = '507f1f77bcf86cd799439088';
+  const record = {
+    ...input,
+    senderUserId: sender.riverUserId,
+    revision: 0,
+    status: 'pending',
+    sourceVersion: createHash('sha256').update(JSON.stringify(detail.order)).digest('hex'),
+  };
+  f.getSentWorkHandoff.mockResolvedValue(record);
+  f.reassignPendingWorkHandoff.mockResolvedValue({
+    status: 'updated',
+    record: { ...record, recipientUserId: nextRecipient, revision: 1 },
+  });
+  const result = await f.service.reassignPending(sender, input.id, {
+    revision: 0,
+    recipientUserId: nextRecipient,
+  });
+  expect(result).toMatchObject({
+    status: 'updated',
+    record: { id: input.id, revision: 1, recipientUserId: nextRecipient },
+  });
+  expect(JSON.stringify(result)).not.toContain(input.instruction);
+  expect(f.findRecipient).toHaveBeenCalledWith(sender.tenantId, nextRecipient);
+  expect(f.canUseAgent).toHaveBeenCalledWith(
+    { tenantId: sender.tenantId, userId: nextRecipient },
+    input.recipientAgentId,
+  );
+  expect(f.canReceiveWork).toHaveBeenCalledWith(
+    { tenantId: sender.tenantId, userId: nextRecipient },
+    input.groupId,
+    input.workOrderId,
+  );
+  expect(f.reassignPendingWorkHandoff).toHaveBeenCalledWith({
+    sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+    id: input.id,
+    revision: 0,
+    currentRecipientUserId: recipient.riverUserId,
+    recipientUserId: nextRecipient,
+    groupId: input.groupId,
+    workOrderId: input.workOrderId,
+  });
+});
+
+it('fails closed on revoked authority, invalid target, stale revision, and unknown write outcome', async () => {
+  const f = fixture();
+  const nextRecipient = '507f1f77bcf86cd799439088';
+  const record = {
+    ...input,
+    senderUserId: sender.riverUserId,
+    revision: 0,
+    status: 'pending',
+    sourceVersion: createHash('sha256').update(JSON.stringify(detail.order)).digest('hex'),
+  };
+  f.getSentWorkHandoff.mockResolvedValue(record);
+  const body = { revision: 0, recipientUserId: nextRecipient };
+  await expect(
+    f.service.reassignPending(sender, input.id, { ...body, extra: true }),
+  ).rejects.toThrow('INVALID_WORK_HANDOFF_REASSIGNMENT');
+  f.findRecipient.mockResolvedValueOnce(null);
+  await expect(f.service.reassignPending(sender, input.id, body)).rejects.toThrow(
+    'WORK_HANDOFF_RECIPIENT_NOT_AVAILABLE',
+  );
+  f.canUseAgent.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await expect(f.service.reassignPending(sender, input.id, body)).rejects.toThrow(
+    'WORK_HANDOFF_AGENT_NOT_AUTHORIZED',
+  );
+  f.canReceiveWork.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  await expect(f.service.reassignPending(sender, input.id, body)).rejects.toThrow(
+    'WORK_HANDOFF_RECIPIENT_NOT_AUTHORIZED',
+  );
+  expect(f.reassignPendingWorkHandoff).not.toHaveBeenCalled();
+  f.reassignPendingWorkHandoff.mockResolvedValueOnce({ status: 'conflict' });
+  await expect(f.service.reassignPending(sender, input.id, body)).resolves.toEqual({
+    status: 'conflict',
+  });
+  f.reassignPendingWorkHandoff.mockRejectedValueOnce(new Error('write outcome unknown'));
+  await expect(f.service.reassignPending(sender, input.id, body)).rejects.toThrow(
+    'write outcome unknown',
+  );
+  expect(f.reassignPendingWorkHandoff).toHaveBeenCalledTimes(2);
 });
 
 it('rejects an admin source response for the wrong Group or Work Order before reading handoff content', async () => {

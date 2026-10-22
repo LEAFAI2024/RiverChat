@@ -63,6 +63,7 @@ export interface WorkHandoffServiceDependencies {
     | 'pauseWorkHandoff'
     | 'resumeWorkHandoff'
     | 'revisePendingWorkHandoff'
+    | 'reassignPendingWorkHandoff'
     | 'updateWorkHandoff'
   >;
   drafts: Pick<
@@ -657,5 +658,62 @@ export class WorkHandoffService {
     return result.status === 'updated'
       ? { status: 'updated', record: senderDetail(result.record) }
       : result;
+  }
+
+  async reassignPending(sender: AuthContext, id: string, body: unknown) {
+    const parsed = z
+      .object({
+        revision: z.number().int().nonnegative().safe(),
+        recipientUserId: objectId,
+      })
+      .strict()
+      .safeParse(body);
+    if (!parsed.success || !z.string().uuid().safeParse(id).success)
+      throw new FoundationError('INVALID_WORK_HANDOFF_REASSIGNMENT');
+    const { record, detail } = await this.readSentAuthorized(sender, id);
+    if (
+      record.status !== 'pending' ||
+      record.revision !== parsed.data.revision ||
+      !record.workOrderId ||
+      record.senderUserId === parsed.data.recipientUserId ||
+      record.recipientUserId === parsed.data.recipientUserId ||
+      record.resultRef
+    ) {
+      throw new FoundationError('WORK_HANDOFF_CONFLICT');
+    }
+    if (sourceVersion(detail) !== record.sourceVersion)
+      throw new FoundationError('WORK_HANDOFF_SOURCE_CHANGED');
+    const recipient = await this.deps.findRecipient(sender.tenantId, parsed.data.recipientUserId);
+    if (!recipient || recipient.provider !== 'leaf' || recipient.tenantId !== sender.tenantId)
+      throw new FoundationError('WORK_HANDOFF_RECIPIENT_NOT_AVAILABLE');
+    const actor = { tenantId: sender.tenantId, userId: parsed.data.recipientUserId };
+    if (!(await this.deps.canUseAgent(actor, record.recipientAgentId)))
+      throw new FoundationError('WORK_HANDOFF_AGENT_NOT_AUTHORIZED');
+    if (!(await this.deps.canReceiveWork(actor, record.groupId, record.workOrderId)))
+      throw new FoundationError('WORK_HANDOFF_RECIPIENT_NOT_AUTHORIZED');
+    const result = await this.deps.store.reassignPendingWorkHandoff({
+      sender: { tenantId: sender.tenantId, userId: sender.riverUserId },
+      id,
+      revision: parsed.data.revision,
+      currentRecipientUserId: record.recipientUserId,
+      recipientUserId: parsed.data.recipientUserId,
+      groupId: record.groupId,
+      workOrderId: record.workOrderId,
+    });
+    if (result.status !== 'updated') return result;
+    if (result.record.recipientUserId !== parsed.data.recipientUserId)
+      throw new FoundationError('WORK_HANDOFF_RECORD_INVALID');
+    return {
+      status: 'updated' as const,
+      record: {
+        id: result.record.id,
+        revision: result.record.revision,
+        senderUserId: result.record.senderUserId,
+        recipientUserId: result.record.recipientUserId,
+        groupId: result.record.groupId,
+        workOrderId: result.record.workOrderId,
+        status: result.record.status,
+      },
+    };
   }
 }

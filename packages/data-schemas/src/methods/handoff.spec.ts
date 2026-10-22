@@ -2,10 +2,12 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createWorkHandoffMethods, WorkHandoffConflictError } from './handoff';
 import { createWorkHandoffModel } from '~/models/handoff';
+import { createWorkHandoffDraftModel } from '~/models/handoffDraft';
 import { tenantStorage } from '~/config/tenantContext';
 
 let server: MongoMemoryServer;
 const WorkHandoff = createWorkHandoffModel(mongoose);
+const WorkHandoffDraft = createWorkHandoffDraftModel(mongoose);
 const methods = createWorkHandoffMethods(mongoose);
 const senderUserId = new mongoose.Types.ObjectId().toString();
 const recipientUserId = new mongoose.Types.ObjectId().toString();
@@ -27,10 +29,12 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   await WorkHandoff.init();
+  await WorkHandoffDraft.init();
 });
 
 afterEach(async () => {
   await WorkHandoff.deleteMany({});
+  await WorkHandoffDraft.deleteMany({});
 });
 
 afterAll(async () => {
@@ -492,6 +496,81 @@ it('lets only one concurrent pending instruction revision win', async () => {
   ]);
   expect(outcomes.filter((outcome) => outcome.status === 'updated')).toHaveLength(1);
   expect(outcomes.filter((outcome) => outcome.status === 'conflict')).toHaveLength(1);
+});
+
+it('atomically changes only an unclaimed pending recipient and revokes the old recipient lookup', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const change = {
+    sender,
+    id: input.id,
+    revision: 0,
+    currentRecipientUserId: recipientUserId,
+    recipientUserId: otherUserId,
+    groupId: input.groupId,
+    workOrderId: input.workOrderId,
+  };
+  await expect(methods.reassignPendingWorkHandoff(change)).resolves.toMatchObject({
+    status: 'updated',
+    record: { recipientUserId: otherUserId, revision: 1, status: 'pending' },
+  });
+  await expect(methods.getReceivedWorkHandoff({ recipient, id: input.id })).resolves.toBeNull();
+  await expect(
+    methods.getReceivedWorkHandoff({
+      recipient: { ...recipient, userId: otherUserId },
+      id: input.id,
+    }),
+  ).resolves.toMatchObject({ recipientUserId: otherUserId });
+  await expect(methods.reassignPendingWorkHandoff(change)).resolves.toEqual({ status: 'conflict' });
+  await expect(
+    methods.reassignPendingWorkHandoff({
+      ...change,
+      sender: { ...sender, userId: new mongoose.Types.ObjectId().toString() },
+      revision: 1,
+    }),
+  ).resolves.toEqual({ status: 'not_found' });
+});
+
+it('fences recipient reassignment against concurrent claim, mismatched scope and existing drafts', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const change = {
+    sender,
+    id: input.id,
+    revision: 0,
+    currentRecipientUserId: recipientUserId,
+    recipientUserId: otherUserId,
+    groupId: input.groupId,
+    workOrderId: input.workOrderId,
+  };
+  await expect(methods.reassignPendingWorkHandoff({ ...change, groupId: '772' })).resolves.toEqual({
+    status: 'conflict',
+  });
+  const outcomes = await Promise.all([
+    methods.reassignPendingWorkHandoff(change),
+    methods.claimWorkHandoff({ recipient, id: input.id, revision: 0, leaseMs: 60_000 }),
+  ]);
+  expect(outcomes.filter((outcome) => outcome.status === 'updated')).toHaveLength(1);
+  expect(outcomes.filter((outcome) => outcome.status === 'conflict')).toHaveLength(1);
+  const current = await methods.getSentWorkHandoff({ sender, id: input.id });
+  expect(current?.status === 'running' || current?.recipientUserId === otherUserId).toBe(true);
+
+  await WorkHandoff.deleteMany({});
+  const draftHandoff = { ...input, id: '66c4cf37-985b-49f9-97e6-55d02eaf53c8' };
+  await methods.createWorkHandoff({ sender, input: draftHandoff });
+  await WorkHandoffDraft.create({
+    id: 'e2ef7357-5452-4011-8e9b-975905cc3224',
+    tenantId: sender.tenantId,
+    handoffId: draftHandoff.id,
+    recipientUser: recipientUserId,
+    groupId: input.groupId,
+    workOrderId: input.workOrderId,
+    sourceVersion: input.sourceVersion,
+    content: 'Existing draft',
+  });
+  await expect(
+    methods.reassignPendingWorkHandoff({ ...change, id: draftHandoff.id }),
+  ).resolves.toEqual({
+    status: 'conflict',
+  });
 });
 
 it('lets only one concurrent sender cancellation win the same revision', async () => {
