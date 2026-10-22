@@ -2,12 +2,6 @@ import { Pool } from 'pg';
 import { Router } from 'express';
 import { PermissionTypes } from 'librechat-data-provider';
 import type { Request, RequestHandler, Response } from 'express';
-import type {
-  WhatsAppCompanyLineReadPort,
-  WhatsAppReadInput,
-  WhatsAppReadOperation,
-  WhatsAppReadPort,
-} from '../whatsapp/assistant-tools';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
@@ -1002,86 +996,6 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       };
       res.locals.leafWorkToolPort = invoke;
     }
-    const whatsAppCompanyLineReadPort: WhatsAppCompanyLineReadPort = async (operation, input) => {
-      if (options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED !== 'true')
-        throw new FoundationError('WHATSAPP_COMPANY_LINES_DISABLED');
-      await authorizeFeature(PermissionTypes.LEAF_WHATSAPP, 'READ');
-      await ready;
-      await whatsappStartup;
-      const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
-      if (
-        !/^[1-9][0-9]*$/.test(input.groupId) ||
-        !Array.isArray(scope?.groupIds) ||
-        scope.groupIds.length < 1 ||
-        scope.groupIds.length > 500 ||
-        scope.groupIds.some(
-          (groupId) => typeof groupId !== 'string' || !/^[1-9][0-9]*$/.test(groupId),
-        ) ||
-        !scope.groupIds.includes(input.groupId)
-      )
-        throw new FoundationError('GROUP_NOT_AUTHORIZED');
-      const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
-      if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
-      const owner = await bridge.context(options.getNativeUserId(req), sessionId);
-      if (operation === 'accounts') return whatsapp.readAssignedCompanyLineAccounts(owner);
-      if (!input.accountId) throw new FoundationError('WHATSAPP_INVALID_ACCOUNT_ID');
-      if (operation === 'chats')
-        return whatsapp.readAssignedCompanyLineChats(
-          owner,
-          input.accountId,
-          input.search,
-          input.cursor,
-        );
-      if (operation === 'messages') {
-        if (!input.chatId) throw new FoundationError('WHATSAPP_INVALID_CHAT_ID');
-        return whatsapp.readAssignedCompanyLineMessages(
-          owner,
-          input.accountId,
-          input.chatId,
-          { search: input.search, after: input.after, before: input.before },
-          input.cursor,
-        );
-      }
-      throw new FoundationError('WHATSAPP_READ_OPERATION_INVALID');
-    };
-    const whatsAppReadPort: WhatsAppReadPort = Object.assign(
-      async (operation: WhatsAppReadOperation, input: WhatsAppReadInput) => {
-        await authorizeFeature(PermissionTypes.LEAF_WHATSAPP, 'READ');
-        await ready;
-        await whatsappStartup;
-        const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
-        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
-        const owner = await bridge.context(options.getNativeUserId(req), sessionId);
-        if (operation === 'accounts') return whatsapp.readAccounts(owner);
-        if (!input.accountId) throw new FoundationError('WHATSAPP_INVALID_ACCOUNT_ID');
-        if (operation === 'chats')
-          return {
-            accountId: input.accountId,
-            page: await whatsapp.readChats(owner, input.accountId, input.search, input.cursor),
-          };
-        if (operation === 'messages') {
-          if (!input.chatId) throw new FoundationError('WHATSAPP_INVALID_CHAT_ID');
-          return {
-            accountId: input.accountId,
-            chatId: input.chatId,
-            page: await whatsapp.readMessages(
-              owner,
-              input.accountId,
-              input.chatId,
-              { search: input.search, after: input.after, before: input.before },
-              input.cursor,
-            ),
-          };
-        }
-        throw new FoundationError('WHATSAPP_READ_OPERATION_INVALID');
-      },
-      {
-        ...(options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED === 'true'
-          ? { companyLine: whatsAppCompanyLineReadPort }
-          : {}),
-      },
-    );
-    res.locals.leafWhatsAppReadPort = whatsAppReadPort;
     const asksAboutWork = asksAboutLeafWork(req.body?.text);
     const asksAboutTask = asksAboutLeafTask(req.body?.text);
     try {

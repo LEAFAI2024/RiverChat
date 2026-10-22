@@ -59,7 +59,6 @@ import type { ResolveLinkedInstructions, LinkedInstructionsFacts } from './instr
 import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/types';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
 import type { SkillContentInput } from '../protection/adapters/submissions';
-import type { WhatsAppReadPort } from '../leaf/whatsapp/assistant-tools';
 import type { RepositoryInstructionSource } from '../code/instructions';
 import type { CommunityToolPort } from '../leaf/work/community-tools';
 import type { ResolvedChatProjectContext } from '../projects/context';
@@ -121,7 +120,6 @@ import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from 
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
-import { createWhatsAppAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -2373,11 +2371,6 @@ export async function initializeAgent(
         remoteWriteNames.every((name) => policy.ask?.includes(name)) &&
         /^\/api\/agents\/chat\//.test(req.originalUrl);
       workTools.push(...res.locals.leafRemoteTools);
-    }
-    if (typeof res.locals?.leafWhatsAppReadPort === 'function') {
-      workTools.push(
-        ...createWhatsAppAssistantReadTools(res.locals.leafWhatsAppReadPort as WhatsAppReadPort),
-      );
     }
     structuredTools.push(...workTools);
     bindLeafExecutionTools(res, agent.id, workTools);

@@ -292,12 +292,24 @@ function countUrlContextTools(tools: unknown[] | undefined): number {
 }
 
 describe('initializeAgent — scoped LEAF work tool registration', () => {
-  test('never installs legacy WhatsApp agent tools, even if stale request locals contain them', async () => {
+  test('never installs WhatsApp agent query tools, even if stale request locals contain them', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
-    const names = ['leaf_whatsapp_accounts', 'leaf_whatsapp_chats', 'leaf_whatsapp_messages'];
+    const names = [
+      'leaf_whatsapp_accounts',
+      'leaf_whatsapp_chats',
+      'leaf_whatsapp_messages',
+      'leaf_personal_whatsapp_accounts',
+      'leaf_personal_whatsapp_chats',
+      'leaf_personal_whatsapp_messages',
+      'leaf_personal_whatsapp_all_chat_window',
+      'leaf_company_whatsapp_lines',
+      'leaf_company_whatsapp_chats',
+      'leaf_company_whatsapp_messages',
+    ];
     res.locals = {
       leafWhatsAppTools: names.map((name) => ({ name })),
+      leafWhatsAppReadPort: jest.fn().mockResolvedValue([]),
     };
 
     const result = await initializeAgent(
@@ -321,7 +333,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     ).toEqual([]);
     expect(resolveLeafExecutionTools(res, 'leaf', agent.id, names)).toEqual([]);
   });
-  test('registers request-scoped LEAF tools when the loader omits structured tools', async () => {
+  test('does not register WhatsApp query tools when the loader omits structured tools', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
     res.locals = { leafWhatsAppReadPort: jest.fn().mockResolvedValue([]) };
@@ -345,37 +357,8 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     );
 
     const installed: readonly GenericTool[] = result.tools;
-    expect(installed.some((tool) => tool.name === 'leaf_personal_whatsapp_accounts')).toBe(true);
-  });
-  test('installs owner-scoped personal WhatsApp reads only on the primary LEAF agent', async () => {
-    const { agent, req, res, loadTools, db } = createMocks();
-    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
-    res.locals = { leafWhatsAppReadPort: jest.fn().mockResolvedValue([]) };
-    const result = await initializeAgent(
-      {
-        req,
-        res,
-        agent,
-        loadTools,
-        isInitialAgent: true,
-        endpointOption: { endpoint: EModelEndpoint.agents },
-        allowedProviders: new Set([Providers.OPENAI]),
-      },
-      db,
-    );
-    const installed: readonly GenericTool[] = result.tools;
-    const names = installed
-      .map((item) => item.name)
-      .filter((name) => name.startsWith('leaf_personal_whatsapp_'));
-    expect(names).toEqual([
-      'leaf_personal_whatsapp_accounts',
-      'leaf_personal_whatsapp_chats',
-      'leaf_personal_whatsapp_messages',
-      'leaf_personal_whatsapp_all_chat_window',
-    ]);
-    const [accounts] = resolveLeafExecutionTools(res, 'leaf', agent.id, [names[0]]);
-    await accounts.invoke({});
-    expect(res.locals.leafWhatsAppReadPort).toHaveBeenCalledWith('accounts', {});
+    expect(installed.some((tool) => tool.name.startsWith('leaf_personal_whatsapp_'))).toBe(false);
+    expect(res.locals.leafWhatsAppReadPort).not.toHaveBeenCalled();
   });
   test.each([
     ['leaf', true, 10],
@@ -506,10 +489,8 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         },
       } as ServerRequest['config'];
       const workPort = jest.fn().mockResolvedValue({ rows: [] });
-      const whatsappPort = jest.fn().mockResolvedValue([]);
       res.locals = {
         leafWorkToolPort: workPort,
-        leafWhatsAppReadPort: whatsappPort,
       };
       const existingDefinition = {
         name: 'ordinary_tool',
@@ -542,15 +523,7 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
         db,
       );
 
-      const names = [
-        'leaf_query_local_work_sql',
-        'leaf_save_note',
-        'leaf_search_notes',
-        'leaf_personal_whatsapp_accounts',
-        'leaf_personal_whatsapp_chats',
-        'leaf_personal_whatsapp_messages',
-        'leaf_personal_whatsapp_all_chat_window',
-      ];
+      const names = ['leaf_query_local_work_sql', 'leaf_save_note', 'leaf_search_notes'];
       const installed: readonly GenericTool[] = result.tools;
       expect(result.toolRegistry).toBe(existingRegistry);
       expect(result.toolRegistry?.get(existingDefinition.name)).toEqual(existingDefinition);
@@ -575,7 +548,6 @@ describe('initializeAgent — LEAF discovery opt-in', () => {
       const executors = resolveLeafExecutionTools(res, provider, agent.id, names);
       expect(executors).toHaveLength(registered ? names.length : 0);
       expect(workPort).not.toHaveBeenCalled();
-      expect(whatsappPort).not.toHaveBeenCalled();
       if (deferred) {
         const search = installed.find((entry) => entry.name === 'tool_search')!;
         expect(

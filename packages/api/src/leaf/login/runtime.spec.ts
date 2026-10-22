@@ -9,7 +9,6 @@ import { PermissionTypes, roleDefaults, SystemRoles } from 'librechat-data-provi
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Request, Response } from 'express';
-import type { WhatsAppReadPort } from '../whatsapp/assistant-tools';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
 import type { ContactsHttpOptions } from '../contacts/http';
 import type { WhatsAppHttpOptions } from '../whatsapp/http';
@@ -22,12 +21,9 @@ import {
   formatVerifiedSessionPrincipal,
   requiredLeafAccessSecret,
 } from './runtime';
-import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-data';
 import { LeafLoginBridge, sessionDisplayNameFromVerifiedProfile } from './bridge';
-import { createWhatsAppAssistantReadTools } from '../whatsapp/assistant-tools';
 import { workOrderAssigneeReadPermission } from '../workorders/permissions';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
-import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { VoiceCredentialsStore } from '../../voice/credentials';
@@ -48,29 +44,6 @@ import { LeafWorkStore } from '../work/store';
 import { LEAF_SESSION_COOKIE } from './http';
 import { LeafDraftStore } from './drafts';
 import * as workSql from '../work/sql';
-
-type StructuredToolCallInput = {
-  type: 'tool_call';
-  id: string;
-  name: string;
-  args: Record<string, unknown>;
-};
-
-type ToolCallInvoker = {
-  name: string;
-  invoke(input: StructuredToolCallInput): Promise<{ content: unknown }>;
-};
-
-async function invokeTool(tool: ToolCallInvoker, args: Record<string, unknown>): Promise<string> {
-  const result = await tool.invoke({
-    type: 'tool_call',
-    id: 'runtime-spec-call',
-    name: tool.name,
-    args,
-  });
-  if (typeof result.content !== 'string') throw new Error('EXPECTED_TEXT_TOOL_OUTPUT');
-  return result.content;
-}
 
 describe('LEAF work follow-up detection', () => {
   it('includes urgency-code questions that do not repeat the word Task', () => {
@@ -203,7 +176,6 @@ async function createWorkRuntimeFixture(
   assignmentAllowed: (attempt: number) => boolean,
   options: {
     companyLinesEnabled?: boolean;
-    whatsAppReadAllowed?: boolean;
     reportFailure?: jest.Mock;
     voiceBootstrapError?: Error;
     systemWorkSyncError?: Error;
@@ -444,15 +416,6 @@ async function createWorkRuntimeFixture(
   };
   const reportFailure = options.reportFailure ?? jest.fn();
   const userRole = structuredClone(roleDefaults[SystemRoles.USER]);
-  if (options.whatsAppReadAllowed === false) {
-    userRole.permissions[PermissionTypes.LEAF_WHATSAPP] = {
-      USE: false,
-      READ: false,
-      CREATE: false,
-      UPDATE: false,
-      DELETE: false,
-    };
-  }
   if (options.wikiReadAllowed === true) {
     userRole.permissions[PermissionTypes.LEAF_WIKI] = {
       USE: true,
@@ -1268,143 +1231,16 @@ describe('authenticated Wiki company-data SQL access', () => {
   });
 });
 
-describe('authenticated company WhatsApp assistant read scope', () => {
-  const accountId = '9f5036fd-0e12-4d36-8dce-8ef9a761e299';
-  const lineId = '5d8fcdd5-5ad6-4f2d-a792-95e79952fc27';
-  const assignedLine = {
-    line: {
-      tenantId: 'runtime-test-tenant',
-      lineId,
-      identityGeneration: 2,
-      lifecycle: 'active',
-      phoneIdentity: {
-        e164PhoneNumber: '+60123456789',
-        evidence: { providerAccountReference: accountId },
-      },
-    },
-    displayName: 'Facilities Line',
-  };
-
-  function companyTools(fixture: WorkRuntimeFixture) {
-    const port = fixture.response.locals.leafWhatsAppReadPort as WhatsAppReadPort | undefined;
-    if (!port?.companyLine) throw new Error('RUNTIME_COMPANY_WHATSAPP_PORT_NOT_INSTALLED');
-    return createWhatsAppAssistantReadTools(port).filter((item) =>
-      item.name.startsWith('leaf_company_whatsapp_'),
-    );
-  }
-
-  it('checks conversation Group and current line assignment before reading messages', async () => {
-    const assignedLines = jest
-      .spyOn(WhatsAppCompanyLineStore.prototype, 'listAssignedLines')
-      .mockResolvedValueOnce([])
-      .mockResolvedValue([assignedLine] as never);
-    const listChats = jest
-      .spyOn(WhatsAppCompanyLineDataStore.prototype, 'listChats')
-      .mockResolvedValue({
-        items: [{ id: 'chat-1', title: 'Facilities' } as never],
-        nextCursor: null,
-      });
-    const readMessages = jest
-      .spyOn(WhatsAppCompanyLineDataStore.prototype, 'readMessages')
-      .mockResolvedValue({
-        items: [{ id: 'message-1', chatId: 'chat-1', text: 'Lift inspection' } as never],
-        nextCursor: null,
-      });
-    const fixture = await createWorkRuntimeFixture(() => false, {
-      companyLinesEnabled: true,
-      whatsAppReadAllowed: true,
-    });
+describe('LEAF runtime WhatsApp agent query surface', () => {
+  it('does not install a WhatsApp read port for agent tools', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false);
     try {
-      const tools = companyTools(fixture);
-      expect(tools.map((item) => item.name)).toEqual([
-        'leaf_company_whatsapp_lines',
-        'leaf_company_whatsapp_chats',
-        'leaf_company_whatsapp_messages',
-      ]);
-      const chats = tools[1];
-      const messages = tools[2];
-
-      const deniedGroup = JSON.parse(
-        await invokeTool(chats, { groupId: '902', accountId, search: 'Facilities' }),
-      );
-      expect(deniedGroup).toEqual({ success: false, code: 'GROUP_NOT_AUTHORIZED' });
-      expect(assignedLines).not.toHaveBeenCalled();
-
-      const unassignedLine = JSON.parse(
-        await invokeTool(chats, { groupId: '901', accountId, search: 'Facilities' }),
-      );
-      expect(unassignedLine).toEqual({ success: false, code: 'WHATSAPP_ACCOUNT_NOT_FOUND' });
-      expect(listChats).not.toHaveBeenCalled();
-
-      const chatPage = JSON.parse(
-        await invokeTool(chats, { groupId: '901', accountId, search: 'Facilities' }),
-      );
-      expect(chatPage).toMatchObject({ success: true, scope: 'assigned_company_whatsapp_line' });
-      expect(assignedLines).toHaveBeenCalledTimes(2);
-      expect(listChats).toHaveBeenCalledWith(
-        {
-          tenantId: 'runtime-test-tenant',
-          lineId,
-          identityGeneration: 2,
-          providerAccountReference: accountId,
-        },
-        { platformUserId: 'authenticated-river-user-42' },
-        { search: 'Facilities', cursor: undefined },
-      );
-
-      const messagePage = JSON.parse(
-        await invokeTool(messages, {
-          groupId: '901',
-          accountId,
-          chatId: 'chat-1',
-          search: 'inspection',
-          after: '2026-10-01T00:00:00Z',
-          before: '2026-10-16T00:00:00Z',
-        }),
-      );
-      expect(messagePage).toMatchObject({ success: true, scope: 'assigned_company_whatsapp_line' });
-      expect(readMessages).toHaveBeenCalledWith(
-        {
-          tenantId: 'runtime-test-tenant',
-          lineId,
-          identityGeneration: 2,
-          providerAccountReference: accountId,
-        },
-        { platformUserId: 'authenticated-river-user-42' },
-        'chat-1',
-        undefined,
-        {
-          search: 'inspection',
-          after: '2026-10-01T00:00:00Z',
-          before: '2026-10-16T00:00:00Z',
-        },
-      );
-      expect(readMessages.mock.calls[0][1]).not.toHaveProperty('companyAdminAuthorized');
+      expect(fixture.response.locals).not.toHaveProperty('leafWhatsAppReadPort');
     } finally {
       await fixture.dispose();
-      assignedLines.mockRestore();
-      listChats.mockRestore();
-      readMessages.mockRestore();
-    }
-  });
-
-  it('does not read company lines without LEAF_WHATSAPP READ permission', async () => {
-    const assignedLines = jest.spyOn(WhatsAppCompanyLineStore.prototype, 'listAssignedLines');
-    const fixture = await createWorkRuntimeFixture(() => false, {
-      companyLinesEnabled: true,
-      whatsAppReadAllowed: false,
-    });
-    try {
-      const output = JSON.parse(await invokeTool(companyTools(fixture)[0], { groupId: '901' }));
-      expect(output).toEqual({ success: false, code: 'LEAF_FEATURE_DENIED' });
-      expect(assignedLines).not.toHaveBeenCalled();
-    } finally {
-      await fixture.dispose();
-      assignedLines.mockRestore();
     }
   });
 });
-
 const testDatabaseURL = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
 const integration = testDatabaseURL ? describe : describe.skip;
 
