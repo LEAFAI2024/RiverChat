@@ -16,6 +16,11 @@ import type {
   WhatsAppCompanyLineDataScope,
 } from '../whatsapp-company-lines/line-data';
 import type { WhatsAppOwner, WhatsAppBinding } from './types';
+import type { LeafFailureDiagnostic } from '../login/http';
+import {
+  WhatsAppSourceBatchValidationError,
+  type WhatsAppSourceBatchValidationIssue,
+} from './store';
 import { normalizeWhatsAppChatSearch, normalizeWhatsAppMessageQuery, WhatsAppStore } from './store';
 import { normalizeWhatsAppContactQuery, readWhatsAppContacts } from './contacts';
 import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
@@ -24,6 +29,14 @@ import { FoundationError } from '../foundation/types';
 import { preferenceInputSchema } from './preferences';
 import { captureWhatsAppSource } from './capture';
 import { readWhatsAppGroup } from './groups';
+
+interface WhatsAppSourceBatchFailureDiagnostic extends LeafFailureDiagnostic {
+  subsystem: 'whatsapp';
+  phase: 'source_batch_validation';
+  source_batch_issue_count: number;
+  source_batch_issues: readonly WhatsAppSourceBatchValidationIssue[];
+  source_batch_truncated: boolean;
+}
 
 const settingsSchema = z
   .object({
@@ -111,7 +124,7 @@ export interface WhatsAppHttpOptions {
     accountId: string,
     client: PoolClient,
   ) => Promise<void>;
-  reportFailure: (code: string) => void;
+  reportFailure: (code: string, diagnostic?: WhatsAppSourceBatchFailureDiagnostic) => void;
 }
 
 function statusFor(code: string): number {
@@ -201,7 +214,17 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
           if (error.code === 'CHAT_NOT_FOUND') code = 'WHATSAPP_CHAT_NOT_FOUND';
           if (error.code === 'CURSOR_INVALID') code = 'WHATSAPP_CURSOR_INVALID';
         }
-        options.reportFailure(code);
+        if (error instanceof WhatsAppSourceBatchValidationError) {
+          options.reportFailure(code, {
+            subsystem: 'whatsapp',
+            phase: 'source_batch_validation',
+            source_batch_issue_count: error.diagnostic.issueCount,
+            source_batch_issues: error.diagnostic.issues,
+            source_batch_truncated: error.diagnostic.truncated,
+          });
+        } else {
+          options.reportFailure(code);
+        }
         res
           .status(statusFor(code))
           .json({ success: false, error_code: code, write_allowed: false });

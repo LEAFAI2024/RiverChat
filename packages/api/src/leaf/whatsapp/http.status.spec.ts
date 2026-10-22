@@ -1,8 +1,15 @@
 import express from 'express';
 import request from 'supertest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
 import type { Pool } from 'pg';
+import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
 import { createWhatsAppRouter } from './http';
+import { WhatsAppStore } from './store';
 
 describe('WhatsApp HTTP source ownership errors', () => {
   test.each([
@@ -62,5 +69,125 @@ describe('WhatsApp HTTP source ownership errors', () => {
       write_allowed: false,
     });
     expect(JSON.stringify(response.body)).not.toContain('private source path');
+  });
+});
+
+describe('WhatsApp source-batch failure diagnostics', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  test('reports a safe schema field while keeping source values out of the response and log', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'leaf-whatsapp-invalid-source-'));
+    const source = new DatabaseSync(join(directory, 'wacli.db'));
+    source.exec(`CREATE TABLE messages (
+      rowid INTEGER PRIMARY KEY, chat_jid TEXT, msg_id TEXT, chat_name TEXT,
+      sender_jid TEXT, ts INTEGER, from_me INTEGER, text TEXT, media_type TEXT,
+      media_caption TEXT, filename TEXT, mime_type TEXT, deleted_at INTEGER, display_text TEXT);
+      CREATE TABLE message_payload_purges (chat_jid TEXT, msg_id TEXT);`);
+    const privateSenderId = 'private-sender-id@unsupported.example';
+    const privateMessageText = 'private message body';
+    source
+      .prepare('INSERT INTO messages VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(
+        1,
+        '12025550123@s.whatsapp.net',
+        'private-message-id',
+        'Private chat name',
+        privateSenderId,
+        1791252000,
+        0,
+        privateMessageText,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+      );
+    source.close();
+
+    const binding: WhatsAppBinding = {
+      tenantId: 'diagnostic-tenant',
+      riverUserId: 'diagnostic-owner',
+      accountId: randomUUID(),
+      label: 'Archive',
+      storePath: directory,
+      timeZone: 'UTC',
+    };
+    const connection = {
+      query: jest.fn(async (sql: string) => ({
+        rows: [sql.includes('pg_try_advisory_lock') ? { locked: true } : { unlocked: true }],
+        rowCount: 1,
+      })),
+      release: jest.fn(),
+    };
+    const pool = {
+      connect: jest.fn(async () => connection),
+    } as unknown as Pool;
+    jest.spyOn(WhatsAppStore.prototype, 'bootstrap').mockResolvedValue();
+    jest
+      .spyOn(WhatsAppStore.prototype, 'ensureAccount')
+      .mockImplementation(async () => undefined as never);
+    jest.spyOn(WhatsAppStore.prototype, 'claimSource').mockResolvedValue();
+
+    const reports: Array<{ code: string; diagnostic?: unknown }> = [];
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/whatsapp',
+      createWhatsAppRouter({
+        pool,
+        bindings: JSON.stringify([binding]),
+        publicOrigin: 'http://localhost:33090',
+        requireAuth(_req, _res, next) {
+          next();
+        },
+        async context() {
+          return { tenantId: binding.tenantId, riverUserId: binding.riverUserId };
+        },
+        async authorizeWrite() {},
+        reportFailure(code, diagnostic) {
+          reports.push({ code, ...(diagnostic === undefined ? {} : { diagnostic }) });
+        },
+      }),
+    );
+
+    try {
+      const response = await request(app)
+        .post(`/whatsapp/accounts/${binding.accountId}/sync`)
+        .set('origin', 'http://localhost:33090')
+        .send({})
+        .expect(400);
+
+      expect(response.body).toEqual({
+        success: false,
+        error_code: 'WHATSAPP_INVALID_SOURCE_BATCH',
+        write_allowed: false,
+      });
+      expect(reports).toEqual([
+        {
+          code: 'WHATSAPP_INVALID_SOURCE_BATCH',
+          diagnostic: {
+            subsystem: 'whatsapp',
+            phase: 'source_batch_validation',
+            source_batch_issue_count: 1,
+            source_batch_issues: [
+              { field: 'messages[].senderId', issue: 'custom', recordIndex: 0 },
+            ],
+            source_batch_truncated: false,
+          },
+        },
+      ]);
+      const serializedFailure = JSON.stringify({ body: response.body, reports });
+      for (const privateValue of [
+        privateSenderId,
+        privateMessageText,
+        'private-message-id',
+        'Private chat name',
+      ])
+        expect(serializedFailure).not.toContain(privateValue);
+      expect(connection.release).toHaveBeenCalledWith(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

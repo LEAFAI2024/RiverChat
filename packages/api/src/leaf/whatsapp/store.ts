@@ -39,8 +39,8 @@ import {
   whatsappGroupJidPattern,
   whatsappDirectJidPattern,
 } from './identifiers';
-import { FoundationError } from '../foundation/types';
 import { canonicalWhatsAppSource, canonicalWhatsAppSourcePath } from './bindings';
+import { FoundationError } from '../foundation/types';
 
 const idSchema = z
   .string()
@@ -215,9 +215,163 @@ const batchSchema = z
     return keys.size === messages.length;
   });
 
+export type WhatsAppSourceBatchValidationField =
+  | 'batch'
+  | 'messages'
+  | 'messages[]'
+  | 'messages[].id'
+  | 'messages[].chatId'
+  | 'messages[].chatTitle'
+  | 'messages[].senderId'
+  | 'messages[].senderName'
+  | 'messages[].replyTo.messageId'
+  | 'messages[].replyTo.senderId'
+  | 'messages[].forwarded'
+  | 'messages[].timestamp'
+  | 'messages[].fromMe'
+  | 'messages[].text'
+  | 'messages[].media'
+  | 'messages[].media.type'
+  | 'messages[].media.mimeType'
+  | 'messages[].media.filename'
+  | 'messages[].media.caption'
+  | 'removals'
+  | 'removals[]'
+  | 'removals[].chatId'
+  | 'removals[].messageId'
+  | 'sourceCursor';
+
+export type WhatsAppSourceBatchValidationIssueCode =
+  | 'invalid_type'
+  | 'invalid_format'
+  | 'too_small'
+  | 'too_big'
+  | 'unrecognized_keys'
+  | 'invalid_union'
+  | 'custom'
+  | 'validation';
+
+export interface WhatsAppSourceBatchValidationIssue {
+  field: WhatsAppSourceBatchValidationField;
+  issue: WhatsAppSourceBatchValidationIssueCode;
+  recordIndex?: number;
+}
+
+export interface WhatsAppSourceBatchValidationDiagnostic {
+  issueCount: number;
+  issues: readonly WhatsAppSourceBatchValidationIssue[];
+  truncated: boolean;
+}
+
+export class WhatsAppSourceBatchValidationError extends FoundationError {
+  readonly diagnostic: WhatsAppSourceBatchValidationDiagnostic;
+
+  constructor(diagnostic: WhatsAppSourceBatchValidationDiagnostic) {
+    super('WHATSAPP_INVALID_SOURCE_BATCH');
+    this.name = 'WhatsAppSourceBatchValidationError';
+    this.diagnostic = diagnostic;
+  }
+}
+
+const messageValidationFields = [
+  'messages[].id',
+  'messages[].chatId',
+  'messages[].chatTitle',
+  'messages[].senderId',
+  'messages[].senderName',
+  'messages[].replyTo.messageId',
+  'messages[].replyTo.senderId',
+  'messages[].forwarded',
+  'messages[].timestamp',
+  'messages[].fromMe',
+  'messages[].text',
+  'messages[].media',
+  'messages[].media.type',
+  'messages[].media.mimeType',
+  'messages[].media.filename',
+  'messages[].media.caption',
+] as const satisfies readonly WhatsAppSourceBatchValidationField[];
+
+const removalValidationFields = [
+  'removals[].chatId',
+  'removals[].messageId',
+] as const satisfies readonly WhatsAppSourceBatchValidationField[];
+
+function safeBatchIssue(issue: z.ZodIssue): WhatsAppSourceBatchValidationIssue {
+  const [section, maybeIndex] = issue.path;
+  const recordIndex =
+    typeof maybeIndex === 'number' && Number.isSafeInteger(maybeIndex) && maybeIndex >= 0
+      ? maybeIndex
+      : undefined;
+  const fieldPath = issue.path
+    .slice(recordIndex === undefined ? 1 : 2)
+    .filter((part): part is string => typeof part === 'string')
+    .join('.');
+
+  let field: WhatsAppSourceBatchValidationField = 'batch';
+  if (section === 'messages') {
+    if (recordIndex === undefined) field = 'messages';
+    else {
+      const candidate = `messages[].${fieldPath}`;
+      field = messageValidationFields.find((allowed) => allowed === candidate) ?? 'messages[]';
+    }
+  } else if (section === 'removals') {
+    if (recordIndex === undefined) field = 'removals';
+    else {
+      const candidate = `removals[].${fieldPath}`;
+      field = removalValidationFields.find((allowed) => allowed === candidate) ?? 'removals[]';
+    }
+  } else if (section === 'sourceCursor' && issue.path.length === 1) {
+    field = 'sourceCursor';
+  }
+
+  let issueCode: WhatsAppSourceBatchValidationIssueCode;
+  switch (issue.code) {
+    case 'invalid_type':
+      issueCode = 'invalid_type';
+      break;
+    case 'invalid_string':
+      issueCode = 'invalid_format';
+      break;
+    case 'too_small':
+      issueCode = 'too_small';
+      break;
+    case 'too_big':
+      issueCode = 'too_big';
+      break;
+    case 'unrecognized_keys':
+      issueCode = 'unrecognized_keys';
+      break;
+    case 'invalid_union':
+      issueCode = 'invalid_union';
+      break;
+    case 'custom':
+      issueCode = issue.code;
+      break;
+    default:
+      issueCode = 'validation';
+  }
+
+  return {
+    field,
+    issue: issueCode,
+    ...(recordIndex === undefined ? {} : { recordIndex }),
+  };
+}
+
 /** Shared validation for either legacy user-scoped capture or company-line capture. */
 export function validateWhatsAppSourceBatch(input: WhatsAppSourceBatch): WhatsAppSourceBatch {
-  return validate(batchSchema, input, 'WHATSAPP_INVALID_SOURCE_BATCH');
+  const result = batchSchema.safeParse(input);
+  if (!result.success) {
+    const maxIssues = 8;
+    const issues = result.error.issues.slice(0, maxIssues).map(safeBatchIssue);
+    throw new WhatsAppSourceBatchValidationError({
+      issueCount: result.error.issues.length,
+      issues,
+      truncated: result.error.issues.length > issues.length,
+    });
+  }
+  return result.data;
 }
 const cursorSchema = z
   .object({

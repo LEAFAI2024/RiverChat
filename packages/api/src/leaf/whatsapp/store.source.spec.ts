@@ -4,7 +4,11 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import type { WhatsAppMessage } from 'librechat-data-provider';
 import type { Pool } from 'pg';
 import type { WhatsAppBinding, WhatsAppSourceBatch, WhatsAppSourceStore } from './types';
-import { validateWhatsAppSourceBatch, WhatsAppStore } from './store';
+import {
+  validateWhatsAppSourceBatch,
+  WhatsAppSourceBatchValidationError,
+  WhatsAppStore,
+} from './store';
 import { FoundationError } from '../foundation/types';
 import { readWhatsAppContacts } from './contacts';
 
@@ -17,6 +21,66 @@ function sourceBatch(message: WhatsAppMessage): WhatsAppSourceBatch {
 }
 
 describe('WhatsApp source ownership and batch validation', () => {
+  test('keeps source-batch validation diagnostics useful without retaining source values', () => {
+    const privateSenderId = 'private-sender-id@unsupported.example';
+    const privateMessageText = 'private message body';
+    const invalidBatch = sourceBatch({
+      id: 'message-1',
+      chatId: directJid,
+      senderId: privateSenderId,
+      timestamp: '2026-10-11T12:30:00.000Z',
+      fromMe: false,
+      text: privateMessageText,
+    });
+
+    let failure: unknown;
+    try {
+      validateWhatsAppSourceBatch(invalidBatch);
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toBeInstanceOf(WhatsAppSourceBatchValidationError);
+    if (!(failure instanceof WhatsAppSourceBatchValidationError)) return;
+    expect(failure.message).toBe('WHATSAPP_INVALID_SOURCE_BATCH');
+    expect(failure.diagnostic).toEqual({
+      issueCount: 1,
+      issues: [{ field: 'messages[].senderId', issue: 'custom', recordIndex: 0 }],
+      truncated: false,
+    });
+    expect(JSON.stringify(failure.diagnostic)).not.toContain(privateSenderId);
+    expect(JSON.stringify(failure.diagnostic)).not.toContain(privateMessageText);
+
+    const privateField = 'privateSourceField';
+    const withUnknownField = sourceBatch(
+      Object.assign(
+        {
+          id: 'message-2',
+          chatId: directJid,
+          timestamp: '2026-10-11T12:30:00.000Z',
+          fromMe: false,
+          text: privateMessageText,
+        },
+        { [privateField]: privateSenderId },
+      ),
+    );
+    expect(() => validateWhatsAppSourceBatch(withUnknownField)).toThrow(
+      WhatsAppSourceBatchValidationError,
+    );
+    try {
+      validateWhatsAppSourceBatch(withUnknownField);
+    } catch (error) {
+      expect(error).toBeInstanceOf(WhatsAppSourceBatchValidationError);
+      if (error instanceof WhatsAppSourceBatchValidationError) {
+        expect(error.diagnostic.issues).toEqual([
+          { field: 'messages[]', issue: 'unrecognized_keys', recordIndex: 0 },
+        ]);
+        expect(JSON.stringify(error.diagnostic)).not.toContain(privateField);
+        expect(JSON.stringify(error.diagnostic)).not.toContain(privateSenderId);
+      }
+    }
+  });
+
   test('rejects unclaimed sources before a store or contact read can proceed', async () => {
     const query = jest.fn().mockResolvedValue({
       rows: [{ canonical_source_ref: null, claimed_elsewhere: false }],

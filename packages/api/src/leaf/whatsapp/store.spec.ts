@@ -122,7 +122,7 @@ describe('WhatsAppStore rejects invalid input before persistence', () => {
             messages: [
               {
                 id: 'message',
-                chatId: 'chat',
+                chatId: '12025550123@s.whatsapp.net',
                 timestamp: '2026-10-06T00:00:00Z',
                 fromMe: false,
                 [field]: value,
@@ -139,7 +139,7 @@ describe('WhatsAppStore rejects invalid input before persistence', () => {
   test('rejects invalid source cursors, dates, duplicate keys, and private fields', async () => {
     const message = {
       id: 'message',
-      chatId: 'chat',
+      chatId: '12025550123@s.whatsapp.net',
       timestamp: '2026-10-06T00:00:00Z',
       fromMe: false,
     };
