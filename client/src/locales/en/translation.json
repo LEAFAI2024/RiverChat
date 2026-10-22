@@ -3713,7 +3713,7 @@
   "com_ui_contacts_company_last_seen": "Last message:",
   "com_ui_contacts_choose_group": "Select a Group",
   "com_ui_contacts_active_group_required": "Select a single Group in the chat workspace to view community contacts.",
-  "com_ui_contacts_active_group_unavailable": "The active Group's community snapshot is unavailable. Refresh the Group context in the chat workspace, then return here.",
+  "com_ui_contacts_active_group_unavailable": "The active Group is not ready for community contacts. Check or refresh its status in the chat workspace, then return here.",
   "com_ui_contacts_community_title": "Community contacts",
   "com_ui_contacts_community_sync": "Sync community contacts",
   "com_ui_contacts_community_syncing": "Syncing community contacts…",

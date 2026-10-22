@@ -4,20 +4,20 @@
 
 ## Sub Module、呈现与状态
 
-| ID                         | 功能与页面                                                                                                       | 实现     | 接通条件                                                                          | 当前验收                                                                  |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| M09-S01 WhatsApp 联系人    | `/contacts` Personal 视图；账号选择、搜索、分批 More、来源读取时间、姓名/电话/来源标签                           | 已实现   | WhatsApp 账号可读及 CONTACTS 权限；读取捕获来源，不是完整手机通讯录               | 待验收                                                                    |
-| M09-S02 详情与聊天         | 列表选人显示详情；电话、更新时间、来源ID、不同原始姓名、Open WhatsApp                                            | 已实现   | 按准确账号/contact ID 解析聊天；不能按姓名猜接收对象                              | 待验收                                                                    |
-| M09-S03 来源与 interaction | 详情有 interaction 引用列表，带 chat/message ID、读取/更多/错误重试；resolve 和 record API                       | 已实现   | tenant/owner/account/JID、来源 binding 及写入权限逐次验证                         | 待验收；不是完整跨渠道互动历史                                            |
-| M09-S04 Community 人员     | Community 视图；跟随聊天工作区当前单一 Group（不提供独立 Group 选择器）、人员列表/搜索、详情、来源时间、显式同步 | 已实现   | `LEAF_WORK_MCP_URL`、MODULE__PMS 读取、当前 Group；来源 get_group_users limit=200 | 待验收；非单一 Group 或本地快照不可用时不读取目录；有界结果不等于全部居民 |
-| M09-S05 单位住户查询       | Community 中输入准确 unit，呈现 House/住户及 owner/tenant 标志                                                   | 已实现   | resident API 使用 MODULE__VISITOR 读取；先 find_houses 再查成员                   | 待验收；无远端分页完整性证明                                              |
-| M09-S06 跨来源身份         | 独立 profile/registry/source reference 基础                                                                      | 部分实现 | WhatsApp 身份与社区人员来源分开；不自动按同名/电话合并                            | 完整跨来源闭合待核对                                                      |
+| ID                         | 功能与页面                                                                                                       | 实现     | 接通条件                                                                          | 当前验收                                                                   |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| M09-S01 WhatsApp 联系人    | `/contacts` Personal 视图；账号选择、搜索、分批 More、来源读取时间、姓名/电话/来源标签                           | 已实现   | WhatsApp 账号可读及 CONTACTS 权限；读取捕获来源，不是完整手机通讯录               | 待验收                                                                     |
+| M09-S02 详情与聊天         | 列表选人显示详情；电话、更新时间、来源ID、不同原始姓名、Open WhatsApp                                            | 已实现   | 按准确账号/contact ID 解析聊天；不能按姓名猜接收对象                              | 待验收                                                                     |
+| M09-S03 来源与 interaction | 详情有 interaction 引用列表，带 chat/message ID、读取/更多/错误重试；resolve 和 record API                       | 已实现   | tenant/owner/account/JID、来源 binding 及写入权限逐次验证                         | 待验收；不是完整跨渠道互动历史                                             |
+| M09-S04 Community 人员     | Community 视图；跟随聊天工作区当前单一 Group（不提供独立 Group 选择器）、人员列表/搜索、详情、来源时间、显式同步 | 已实现   | `LEAF_WORK_MCP_URL`、MODULE__PMS 读取、当前 Group；来源 get_group_users limit=200 | 待验收；room 非 READY 或本地快照不可用时不读取目录；有界结果不等于全部居民 |
+| M09-S05 单位住户查询       | Community 中输入准确 unit，呈现 House/住户及 owner/tenant 标志                                                   | 已实现   | resident API 使用 MODULE__VISITOR 读取；先 find_houses 再查成员                   | 待验收；无远端分页完整性证明                                               |
+| M09-S06 跨来源身份         | 独立 profile/registry/source reference 基础                                                                      | 部分实现 | WhatsApp 身份与社区人员来源分开；不自动按同名/电话合并                            | 完整跨来源闭合待核对                                                       |
 
 ## 页面细节
 
 Personal 用列表/详情双栏；小屏选中详情后隐藏列表，有返回按钮与焦点恢复。搜索切换会清空当前选人，账号切换重置选择；页面分别呈现初次加载、搜索中、无结果、失败与更多数据。详情保留 alias/system_name/full_name/push_name/business_name/first_name 等来源名称，不把 LID 当电话号码。
 
-Community 人员读取聊天工作区当前单一 Group 的本地 archive，打开页面不自动刷新远端；同步是独立 POST。没有单一 Group 时须先在聊天工作区设置；若当前 Group 快照不可用则提示刷新上下文，不发目录请求。Contacts 不提供独立的全 Group 选择器。它与单位住户即时查询不是同一库存，也不自动填入 WhatsApp 收件人。界面说明依据 JSX，窄屏和键盘表现尚未实测。
+Community 人员读取聊天工作区当前单一 READY room 的 Group 本地 archive，打开页面不自动刷新远端；同步是独立 POST。没有单一 Group 时须先在聊天工作区设置；room 非 READY 或当前 Group 快照不可用时提示检查/刷新上下文，不发目录请求。Contacts 不提供独立的全 Group 选择器。它与单位住户即时查询不是同一库存，也不自动填入 WhatsApp 收件人。界面说明依据 JSX，窄屏和键盘表现尚未实测。
 
 ## 数据与权限
 

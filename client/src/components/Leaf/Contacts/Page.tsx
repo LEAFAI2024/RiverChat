@@ -306,8 +306,10 @@ function CommunityGroups({ userId }: { userId: string }) {
           (group: LeafGroup) =>
             !!group.snapshot && (group.state === 'FRESH' || group.state === 'CACHED'),
         ) ?? []);
-  const activeGroupId = view?.room?.type === 'single' ? view.room.groupIds[0] : undefined;
+  const activeSingleRoom = view?.room?.type === 'single' ? view.room : undefined;
+  const activeGroupId = activeSingleRoom?.groupIds[0];
   const selected = groups.find((item) => item.groupId === activeGroupId);
+  const roomReady = activeSingleRoom?.state === 'READY';
   return (
     <section className="flex min-h-0 flex-1 flex-col">
       <div className="border-border-light flex flex-wrap items-center gap-2 border-b p-3">
@@ -330,14 +332,18 @@ function CommunityGroups({ userId }: { userId: string }) {
           {localize('com_ui_contacts_session_locked')}
         </p>
       )}
-      {!context.isLoading && !context.isError && !context.locked && context.data && !selected && (
-        <p role="status" className="text-text-secondary p-4">
-          {view?.room?.type === 'single'
-            ? localize('com_ui_contacts_active_group_unavailable')
-            : localize('com_ui_contacts_active_group_required')}
-        </p>
-      )}
-      {selected && !context.locked && (
+      {!context.isLoading &&
+        !context.isError &&
+        !context.locked &&
+        context.data &&
+        (!selected || !roomReady) && (
+          <p role="status" className="text-text-secondary p-4">
+            {activeSingleRoom
+              ? localize('com_ui_contacts_active_group_unavailable')
+              : localize('com_ui_contacts_active_group_required')}
+          </p>
+        )}
+      {selected && roomReady && !context.locked && (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <Community
             key={`${userId}:${selected.groupId}`}

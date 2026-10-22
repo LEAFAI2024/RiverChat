@@ -577,6 +577,26 @@ test('Community does not fetch when the active Group snapshot is unavailable', a
   expect(get.mock.calls.some(([url]) => String(url).includes('/contacts/groups/'))).toBe(false);
 });
 
+test.each(['REVOKED', 'STALE', 'SYNC_REQUIRED'] as const)(
+  'Community does not fetch with a fresh snapshot when the active room is %s',
+  async (roomState) => {
+    const user = userEvent.setup();
+    const get = serve();
+    mockCommunityContext.data = groupContext([group('764', 'FRESH')], {
+      type: 'single',
+      groupIds: ['764'],
+      state: roomState,
+      updatedAt: new Date().toISOString(),
+    });
+    mount();
+    await user.click(screen.getByRole('button', { name: 'Community' }));
+    expect(
+      await screen.findByText(translation.com_ui_contacts_active_group_unavailable),
+    ).toHaveAttribute('role', 'status');
+    expect(get.mock.calls.some(([url]) => String(url).includes('/contacts/groups/'))).toBe(false);
+  },
+);
+
 test.each(['none', 'choose', 'accounts-error', 'locked'])(
   'account state %s has visible feedback and no contact read',
   async (kind) => {
