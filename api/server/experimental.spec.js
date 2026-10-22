@@ -337,6 +337,7 @@ describe('Experimental server configuration', () => {
       "app.use('/api/admin/config', routes.adminConfig);",
       "app.use('/api/admin/voice', routes.adminVoice);",
       "app.use('/api/admin/whatsapp-company-lines', routes.adminWhatsAppCompanyLines);",
+      "app.use('/api/admin/company-mailboxes', routes.adminCompanyMailboxes);",
       "app.use('/api/admin/langfuse', routes.adminLangfuse);",
       "app.use('/api/admin/grants', routes.adminGrants);",
       "app.use('/api/admin/groups', routes.adminGroups);",

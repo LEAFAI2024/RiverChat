@@ -26,6 +26,7 @@ export { default as passkeySchema } from './passkey';
 export { default as sessionSchema } from './session';
 export { default as shareSchema } from './share';
 export { default as skillSyncCredentialSchema } from './skillSyncCredential';
+export { default as companyMailboxSchema } from './companyMailbox';
 export { default as skillSyncStatusSchema } from './skillSyncStatus';
 export { default as tokenSchema } from './token';
 export { default as toolCallSchema } from './toolCall';

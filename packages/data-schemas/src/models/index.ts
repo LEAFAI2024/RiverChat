@@ -13,6 +13,7 @@ import { createSkillUploadIntentModel } from './skillUploadIntent';
 import { createSkillSyncStatusModel } from './skillSyncStatus';
 import { createConversationTagModel } from './conversationTag';
 import { createCodeEnvironmentModel } from './codeEnvironment';
+import { createCompanyMailboxModel } from './companyMailbox';
 import { createWorkHandoffDraftModel } from './handoffDraft';
 import { createSkillDeletionModel } from './skillDeletion';
 import { createAgentCategoryModel } from './agentCategory';
@@ -93,6 +94,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   SkillDeletion: ReturnType<typeof createSkillDeletionModel>;
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
+  CompanyMailbox: ReturnType<typeof createCompanyMailboxModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
   SharedLink: ReturnType<typeof createSharedLinkModel>;
@@ -152,6 +154,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     SkillDeletion: createSkillDeletionModel(mongoose),
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
+    CompanyMailbox: createCompanyMailboxModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),
     SharedLink: createSharedLinkModel(mongoose),

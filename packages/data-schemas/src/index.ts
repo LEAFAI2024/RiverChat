@@ -77,6 +77,11 @@ export {
 export { WorkHandoffConflictError } from './methods';
 export { WorkHandoffClaimNotCurrentError, WorkHandoffDraftConflictError } from './methods';
 export type { WorkHandoffDraftMethods } from './methods';
+export type {
+  CompanyMailboxMethods,
+  CreateCompanyMailboxInput,
+  UpdateCompanyMailboxInput,
+} from './methods';
 export { FAVORITE_ITEM_TYPES } from './types/favorite';
 export {
   AGENT_EVENT_ACTOR_SUMMARY_VERSION,

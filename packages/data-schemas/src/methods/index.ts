@@ -2,11 +2,17 @@ import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { MemoryCoreMethods } from '~/types/memorycore';
 import { createMemoryCoreMethods } from './memorycore';
 export { createMemoryCoreMethods } from './memorycore';
+import type {
+  CompanyMailboxMethods,
+  CreateCompanyMailboxInput,
+  UpdateCompanyMailboxInput,
+} from './companyMailbox';
 import type { ScheduleMCPConsentStorage } from './scheduleConsent';
 import type { NotebookMethods } from './notebook';
 import type { TodoMethods } from './todo';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
 import { createScheduleMCPConsentStorage } from './scheduleConsent';
+import { createCompanyMailboxMethods } from './companyMailbox';
 export { createScheduleMCPConsentStorage } from './scheduleConsent';
 export type { ScheduleMCPConsentStorage, ScheduleConsentSnapshot } from './scheduleConsent';
 import type {
@@ -339,6 +345,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
   NotebookMethods &
+  CompanyMailboxMethods &
   TodoMethods &
   WorkHandoffMethods &
   WorkHandoffDraftMethods &
@@ -542,6 +549,7 @@ export function createMethods(
   return {
     ...createUserMethods(mongoose, { getCache: deps.getCache }),
     ...createToolApprovalGrantMethods(mongoose),
+    ...createCompanyMailboxMethods(mongoose),
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
     ...createTokenListMethods(mongoose),
@@ -691,6 +699,9 @@ export type {
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,
   NotebookMethods,
+  CompanyMailboxMethods,
+  CreateCompanyMailboxInput,
+  UpdateCompanyMailboxInput,
   TodoMethods,
   AgentTriggerProducerLeaseStatus,
   AgentEventActorReceiptMetric,
