@@ -29,7 +29,9 @@ function pmsRpcInputSchema(name: string, schema: AnySchema): AnySchema {
   return {
     ...schema,
     properties: Object.fromEntries(
-      Object.entries(schema.properties ?? {}).filter(([field]) => !excluded.has(field)),
+      Object.entries(schema.properties ?? {}).filter(
+        ([field]: [string, unknown]) => !excluded.has(field),
+      ),
     ),
     ...(schema.required
       ? { required: schema.required.filter((field) => !excluded.has(field)) }
