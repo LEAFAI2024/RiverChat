@@ -11,6 +11,10 @@ USE / READ / CREATE / UPDATE / DELETE in the existing role editor.
 Calendar and Email are listed as **Not available yet** with disabled switches;
 the API also rejects enabling them. A permission bit is not evidence that an
 unimplemented operation exists.
+The follow-up `voice-role-permission.patch` adds Voice to the role editor with
+only USE / READ / CREATE. UPDATE and DELETE are not exposed as Voice actions.
+The existing Voice page's global and exact Group switches remain separate;
+both role and Group checks must allow a conversation.
 
 This is an application feature gate, not a replacement for LEAF Login,
 Group membership, Access Right, document ownership, or account ownership.
@@ -27,11 +31,11 @@ must remain visible and the page must read back the persisted state.
 
 ## Reproducible preparation
 
-The rebuild authority is the pinned upstream commit plus the six patches in
+The rebuild authority is the pinned upstream commit plus the seven patches in
 this directory, not a `.codex-temp` checkout. Apply `riverchat-features.patch`
 first, then `url-configuration.patch`, `voice-settings.patch`, and finally
 `whatsapp-company-lines.patch`, `whatsapp-company-line-inventory-review.patch`,
-and `graceful-shutdown.patch`.
+`graceful-shutdown.patch`, and `voice-role-permission.patch`.
 
 The WhatsApp inventory-review patch is pinned to LF by .gitattributes. Keep it LF-terminated when applying to the pinned source checkout with core.autocrlf=false; patch-file line endings are separate from target file blob hashes.
 The inventory-review patch adds a GET-only, read-only view of saved legacy inventory gaps; it
@@ -84,6 +88,10 @@ git apply --check "$adminPatchRoot\graceful-shutdown.patch"
 if ($LASTEXITCODE -ne 0) { throw 'Graceful-shutdown patch check failed' }
 git apply "$adminPatchRoot\graceful-shutdown.patch"
 if ($LASTEXITCODE -ne 0) { throw 'Graceful-shutdown patch failed' }
+git apply --check "$adminPatchRoot\voice-role-permission.patch"
+if ($LASTEXITCODE -ne 0) { throw 'Voice role permission patch check failed' }
+git apply "$adminPatchRoot\voice-role-permission.patch"
+if ($LASTEXITCODE -ne 0) { throw 'Voice role permission patch failed' }
 bun install --frozen-lockfile
 if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
 node --test tools/shutdown.test.cjs

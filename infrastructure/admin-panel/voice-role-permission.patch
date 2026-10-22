@@ -1,0 +1,87 @@
+diff --git a/src/constants/role.ts b/src/constants/role.ts
+index f1c1930..ddc5e18 100644
+--- a/src/constants/role.ts
++++ b/src/constants/role.ts
+@@ -10,6 +10,7 @@ export const LEAF_PERMISSION_TYPES = [
+   'LEAF_CONTACTS',
+   'LEAF_CALENDAR',
+   'LEAF_EMAIL',
++  'LEAF_VOICE',
+ ] as const;
+ 
+ export const LEAF_PERMISSION_BITS = ['USE', 'READ', 'CREATE', 'UPDATE', 'DELETE'] as const;
+@@ -84,6 +85,7 @@ export const PERMISSION_TYPE_SCHEMA: Record<
+   LEAF_CONTACTS: LEAF_PERMISSION_BITS,
+   LEAF_CALENDAR: LEAF_PERMISSION_BITS,
+   LEAF_EMAIL: LEAF_PERMISSION_BITS,
++  LEAF_VOICE: ['USE', 'READ', 'CREATE'],
+ };
+ 
+ export function defaultPermissions(): t.RolePermissions {
+diff --git a/src/constants/role.test.ts b/src/constants/role.test.ts
+index 7373cae..47cda09 100644
+--- a/src/constants/role.test.ts
++++ b/src/constants/role.test.ts
+@@ -20,11 +20,13 @@ describe('RiverChat role permissions', () => {
+       'LEAF_CONTACTS',
+       'LEAF_CALENDAR',
+       'LEAF_EMAIL',
++      'LEAF_VOICE',
+     ]);
+     expect(LEAF_PERMISSION_BITS).toEqual(['USE', 'READ', 'CREATE', 'UPDATE', 'DELETE']);
+-    for (const type of LEAF_PERMISSION_TYPES) {
++    for (const type of LEAF_PERMISSION_TYPES.filter((type) => type !== 'LEAF_VOICE')) {
+       expect(PERMISSION_TYPE_SCHEMA[type]).toEqual(LEAF_PERMISSION_BITS);
+     }
++    expect(PERMISSION_TYPE_SCHEMA.LEAF_VOICE).toEqual(['USE', 'READ', 'CREATE']);
+     expect([...PLANNED_PERMISSION_TYPES]).toEqual(['LEAF_CALENDAR', 'LEAF_EMAIL']);
+   });
+ 
+diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
+index 968d7c1..e3b23b6 100644
+--- a/src/locales/en/translation.json
++++ b/src/locales/en/translation.json
+@@ -1039,6 +1039,7 @@
+   "com_perm_type_LEAF_CONTACTS": "Contacts",
+   "com_perm_type_LEAF_CALENDAR": "Calendar",
+   "com_perm_type_LEAF_EMAIL": "Email",
++  "com_perm_type_LEAF_VOICE": "Voice",
+   "com_perm_desc_LEAF_TASKS": "Manage RiverChat tasks",
+   "com_perm_desc_LEAF_WORK_ORDERS": "Manage RiverChat work orders",
+   "com_perm_desc_LEAF_TODOS": "Manage RiverChat todos",
+@@ -1047,6 +1048,7 @@
+   "com_perm_desc_LEAF_CONTACTS": "Manage RiverChat contacts",
+   "com_perm_desc_LEAF_CALENDAR": "Manage RiverChat calendar features",
+   "com_perm_desc_LEAF_EMAIL": "Manage RiverChat email features",
++  "com_perm_desc_LEAF_VOICE": "Use RiverChat voice conversation",
+   "com_perm_USE": "Use",
+   "com_perm_CREATE": "Create",
+   "com_perm_UPDATE": "Update",
+diff --git a/src/components/access/RolePermissionsPanel.test.tsx b/src/components/access/RolePermissionsPanel.test.tsx
+index da2cc62..6bc4b31 100644
+--- a/src/components/access/RolePermissionsPanel.test.tsx
++++ b/src/components/access/RolePermissionsPanel.test.tsx
+@@ -61,6 +61,23 @@ describe('RolePermissionsPanel RiverChat features', () => {
+     expect(permissions[type].USE).toBe(false);
+   });
+ 
++  it('exposes only the supported Voice actions and keeps unrelated role permissions', () => {
++    const permissions = defaultPermissions();
++    permissions.PROMPTS.USE = true;
++    const { onChange } = renderPanel(permissions);
++    fireEvent.click(screen.getByText('Voice'));
++    expect(screen.getByRole('switch', { name: 'Voice: Use' })).toBeEnabled();
++    expect(screen.getByRole('switch', { name: 'Voice: Read' })).toBeEnabled();
++    expect(screen.getByRole('switch', { name: 'Voice: Create' })).toBeEnabled();
++    expect(screen.queryByRole('switch', { name: 'Voice: Update' })).not.toBeInTheDocument();
++    expect(screen.queryByRole('switch', { name: 'Voice: Delete' })).not.toBeInTheDocument();
++    fireEvent.click(screen.getByRole('switch', { name: 'Voice: Use' }));
++    expect(onChange).toHaveBeenLastCalledWith({
++      ...permissions,
++      LEAF_VOICE: { ...permissions.LEAF_VOICE, USE: true },
++    });
++  });
++
+   it('toggles every action in a row in both directions and preserves extra stored bits', () => {
+     const permissions = defaultPermissions();
+     permissions.LEAF_TASKS.EXTRA_STORED_BIT = true;
