@@ -21,6 +21,7 @@ import { ErrorSourceProvider } from '~/components/Messages/Content/Error/source'
 import Elapsed, { shouldShowElapsed } from '~/components/Chat/Messages/Elapsed';
 import { getHeaderHoverLabel } from '~/components/Chat/Messages/ui/HeaderLabel';
 import ContentParts from '~/components/Chat/Messages/Content/ContentParts';
+import { useWorkSelection } from '~/components/Chat/Selection/context';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
 import SiblingSwitch from '~/components/Chat/Messages/SiblingSwitch';
 import HoverButtons from '~/components/Chat/Messages/HoverButtons';
@@ -126,6 +127,7 @@ const ContentRender = memo(function ContentRender({
   const maximizeChatSpace = useRecoilValue(store.maximizeChatSpace);
   const autoExpandTools = useRecoilValue(store.autoExpandTools);
   const showThinking = useAtomValue(showThinkingAtom);
+  const workSelection = useWorkSelection();
 
   const handleRegenerateMessage = useCallback(() => regenerateMessage(), [regenerateMessage]);
   const getLatestMessageId = useCallback(() => chatContext.latestMessageId, [chatContext]);
@@ -164,8 +166,10 @@ const ContentRender = memo(function ContentRender({
 
   const { hasParallelContent } = useContentMetadata(msg);
   const inlineWorkReferences = useMemo(
-    () => referencesFromAssistantMessage(msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content),
-    [msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content],
+    () =>
+      workSelection?.workReferences ??
+      referencesFromAssistantMessage(msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content),
+    [msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content, workSelection?.workReferences],
   );
 
   if (!msg) {

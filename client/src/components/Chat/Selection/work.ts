@@ -347,8 +347,8 @@ export function referencesFromTool(
   const oversizedWorkSqlResult =
     name === 'leaf_query_local_work_sql' &&
     result?.success === false &&
-    result.code === 'WORK_SQL_RESULT_TOO_LARGE';
-  if (result?.success !== true && !oversizedWorkSqlResult) return [];
+    result?.code === 'WORK_SQL_RESULT_TOO_LARGE';
+  if (!result || (result.success !== true && !oversizedWorkSqlResult)) return [];
   const data = object(result.data);
   if (!data) return [];
   if (name === 'leaf_query_local_work_sql') {
@@ -469,6 +469,33 @@ export function referencesFromAssistantMessage(
         reference.kind !== 'work_order'
       )
         continue;
+      const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
+      const previous = byKey.get(key);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(reference)) conflicts.add(key);
+      else byKey.set(key, reference);
+    }
+  }
+  return [...byKey.entries()]
+    .filter(([key]) => !conflicts.has(key))
+    .map(([, reference]) => reference);
+}
+
+/** Use source evidence from the loaded conversation so older replies survive reloads. */
+export function referencesFromMessages(
+  messages: Array<{
+    isCreatedByUser?: boolean | null;
+    isUserSubmitted?: boolean;
+    content?: TMessageContentParts[];
+  }>,
+): WorkReference[] {
+  const byKey = new Map<string, WorkReference>();
+  const conflicts = new Set<string>();
+  for (const message of messages) {
+    for (const reference of referencesFromAssistantMessage(
+      message.isCreatedByUser,
+      message.isUserSubmitted,
+      message.content,
+    )) {
       const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
       const previous = byKey.get(key);
       if (previous && JSON.stringify(previous) !== JSON.stringify(reference)) conflicts.add(key);

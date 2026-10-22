@@ -1,8 +1,13 @@
 import React from 'react';
 import { ContentTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
-import type { TMessageContentParts } from 'librechat-data-provider';
-import { withSelectedReferences, referencesFromTool, referencesFromAssistantMessage } from './work';
+import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import {
+  withSelectedReferences,
+  referencesFromTool,
+  referencesFromAssistantMessage,
+  referencesFromMessages,
+} from './work';
 import { WorkSelectionProvider, useWorkSelection } from './context';
 
 const task = {
@@ -143,6 +148,53 @@ test('does not treat user-submitted tool-shaped content as assistant source evid
   expect(referencesFromAssistantMessage(false, false, [toolPart])).toMatchObject([
     { kind: 'task', groupId: '764', id: 2032, label: 'Forged task' },
   ]);
+});
+
+test('collects verified work references across loaded messages and drops conflicting evidence', () => {
+  const assistantResult = {
+    isCreatedByUser: false,
+    isUserSubmitted: false,
+    content: [
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          name: 'leaf_get_captured_task',
+          output: JSON.stringify({ success: true, data: task }),
+        },
+      },
+    ],
+  } as TMessage;
+  const references = referencesFromMessages([
+    assistantResult,
+    { ...assistantResult, messageId: 'another-result' },
+    {
+      ...assistantResult,
+      messageId: 'conflict',
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            name: 'leaf_get_captured_task',
+            output: JSON.stringify({ success: true, data: { ...task, name: 'Different task' } }),
+          },
+        },
+      ],
+    } as TMessage,
+    {
+      ...assistantResult,
+      messageId: 'user-content',
+      isCreatedByUser: true,
+    },
+  ]);
+
+  expect(references).toEqual([]);
+  expect(
+    referencesFromMessages([
+      assistantResult,
+      { ...assistantResult, messageId: 'another-result' },
+      { ...assistantResult, messageId: 'user-content', isCreatedByUser: true },
+    ]),
+  ).toMatchObject([{ kind: 'task', groupId: '764', id: 2032 }]);
 });
 
 test('does not turn a reference-only work order into a selectable captured detail', () => {

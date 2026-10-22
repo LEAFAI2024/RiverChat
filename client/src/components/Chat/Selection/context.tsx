@@ -4,7 +4,7 @@ import { ContentTypes } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { SelectedReference, WorkReference } from './work';
-import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey } from './work';
+import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey, referencesFromMessages } from './work';
 
 const submittedSelections = new Map<string, SelectedReference[]>();
 const invalidSubmittedSelections = new Set<string>();
@@ -211,6 +211,7 @@ function selectionForAssistant(
 
 type WorkSelection = {
   references: SelectedReference[];
+  workReferences: WorkReference[];
   accountId: string;
   activeEditorKey: string | null;
   editorDirty: boolean;
@@ -273,6 +274,7 @@ export function WorkSelectionProvider({
     () => new Map(messages.map((message) => [message.messageId, message])),
     [messages],
   );
+  const workReferences = useMemo(() => referencesFromMessages(messages), [messages]);
   const exactChats = useCallback(
     (parentMessageId: string | null | undefined, assistantMessageId: string | null | undefined) => {
       if (
@@ -299,6 +301,7 @@ export function WorkSelectionProvider({
   const value = useMemo<WorkSelection>(
     () => ({
       references,
+      workReferences,
       accountId,
       activeEditorKey,
       editorDirty,
@@ -510,6 +513,7 @@ export function WorkSelectionProvider({
     }),
     [
       references,
+      workReferences,
       accountId,
       activeEditorKey,
       editorDirty,

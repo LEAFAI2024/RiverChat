@@ -1,7 +1,9 @@
 import React from 'react';
+import { ContentTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { WorkReference } from '~/components/Chat/Selection/work';
 import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
+import { referencesFromMessages } from '~/components/Chat/Selection/work';
 import { a as MarkdownAnchor } from '../MarkdownComponents';
 import remarkWorkReferences from '../remarkWorkReferences';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -120,6 +122,47 @@ test('turns an explicitly linked source-backed Subtask ID into an in-chat editor
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
   fireEvent.click(button);
   expect(mockOpenForEditing).toHaveBeenCalledWith(subtask);
+});
+
+test('keeps an earlier tool result linked after the assistant reply is reloaded', () => {
+  const references = referencesFromMessages([
+    {
+      isCreatedByUser: false,
+      isUserSubmitted: false,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            name: 'leaf_get_captured_task',
+            output: JSON.stringify({
+              success: true,
+              data: {
+                capture_id: 'capture-task-2104',
+                group_id: '764',
+                task_id: 2104,
+                name: 'Visitor access restriction',
+                subtasks: [{ subtask_id: 9458, payload: { action: 'Record the restriction' } }],
+              },
+            }),
+          },
+        },
+      ],
+    },
+    {
+      isCreatedByUser: false,
+      isUserSubmitted: false,
+      content: [
+        {
+          type: ContentTypes.TEXT,
+          text: '[9458 · Step 1](http://127.0.0.1:33090/c/chat-id)',
+        },
+      ],
+    },
+  ]);
+
+  renderMarkdown('[9458 · Step 1](http://127.0.0.1:33090/c/chat-id)', references);
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  expect(screen.getByRole('button')).toHaveTextContent('9458 · Step 1');
 });
 
 test('does not navigate when an explicit work-ID link has no verified source reference', () => {
