@@ -13,7 +13,13 @@ import { LeafWorkService } from '../work/service';
 import { LeafRemoteClient } from '../mcp/tools';
 import { LeafWorkStore } from '../work/store';
 
-jest.mock('pg', () => ({ Pool: jest.fn(() => ({ on: jest.fn(), end: jest.fn() })) }));
+jest.mock('pg', () => ({
+  Pool: jest.fn(() => ({
+    on: jest.fn(),
+    end: jest.fn(),
+    query: jest.fn().mockResolvedValue({ rows: [], rowCount: 0 }),
+  })),
+}));
 jest.mock('../../app/shutdown', () => ({ registerShutdownTask: jest.fn() }));
 jest.mock('../foundation/service', () => ({ LeafFoundation: jest.fn(() => ({})) }));
 jest.mock('../foundation/client', () => ({ AccessRightClient: jest.fn() }));

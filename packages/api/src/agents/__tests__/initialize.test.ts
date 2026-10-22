@@ -406,7 +406,8 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
   });
 
   test('passes the effective configured tool-output cap into the LEAF work SQL tool', async () => {
-    const { agent, req, res, loadTools, db } = createMocks({ provider: 'leaf' });
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
     req.config = { endpoints: { all: { maxToolResultChars: 1_024 } } } as never;
     res.locals = {
       leafWorkToolPort: jest.fn().mockResolvedValue({
