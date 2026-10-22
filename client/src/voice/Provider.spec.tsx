@@ -21,7 +21,6 @@ import { NaturalVoiceProvider, useNaturalVoice } from './Provider';
 import mockTranslations from '~/locales/en/translation.json';
 import useChatFunctions from '~/hooks/Chat/useChatFunctions';
 import NaturalVoiceButton from './Button';
-import NaturalVoiceOption from './Option';
 import { createVoiceRoom } from './room';
 import VoiceSettings from './Settings';
 import store from '~/store';
@@ -463,21 +462,22 @@ it('blocks a failed saved-room read without substituting the account selection',
   mockBoundError = true;
   render(
     <NaturalVoiceProvider index={36}>
-      <NaturalVoiceOption />
+      <Controls />
     </NaturalVoiceProvider>,
   );
-  expect(screen.getByRole('switch')).toBeDisabled();
-  expect(screen.getByText(mockTranslations.com_ui_voice_requires_group)).toBeVisible();
+  expect(
+    screen.queryByRole('button', { name: 'Start voice conversation' }),
+  ).not.toBeInTheDocument();
   expect(mockCreate).not.toHaveBeenCalled();
 });
 it('offers new-chat bootstrap without opening capture before the user clicks', () => {
   mockConversation.conversationId = 'new';
   render(
     <NaturalVoiceProvider index={36}>
-      <NaturalVoiceOption />
+      <Controls />
     </NaturalVoiceProvider>,
   );
-  expect(screen.getByRole('switch')).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeEnabled();
   expect(mockCreate).not.toHaveBeenCalled();
   expect(mockMicrophone).not.toHaveBeenCalled();
 });
@@ -592,12 +592,12 @@ it('explains why native capture blocks natural voice rather than reporting disco
   render(
     <NaturalVoiceProvider index={36}>
       <Controls />
-      <NaturalVoiceOption />
     </NaturalVoiceProvider>,
   );
   fireEvent.click(screen.getByText('Native busy'));
-  expect(screen.getByRole('switch')).toBeDisabled();
-  expect(screen.getByText(mockTranslations.com_ui_voice_native_busy)).toBeVisible();
+  expect(
+    screen.queryByRole('button', { name: 'Start voice conversation' }),
+  ).not.toBeInTheDocument();
   expect(mockCreate).not.toHaveBeenCalled();
 });
 it('ends natural voice when native dictation takes ownership of capture', async () => {
@@ -618,7 +618,6 @@ it('returns to the original microphone when End closes the voice session', async
   render(
     <NaturalVoiceProvider index={36}>
       <Controls />
-      <NaturalVoiceOption />
     </NaturalVoiceProvider>,
   );
   fireEvent.click(screen.getByText('Toggle'));
@@ -629,42 +628,38 @@ it('returns to the original microphone when End closes the voice session', async
     ),
   );
   const end = screen.getByRole('button', { name: 'End voice conversation' });
-  const toggle = screen.getByRole('switch', { name: 'Natural Voice Conversation' });
-  expect(toggle).toHaveAttribute('aria-checked', 'true');
+  expect(screen.getByTestId('voice-enabled')).toHaveTextContent('true');
   expect(end).toHaveAttribute('aria-pressed', 'true');
   fireEvent.click(end);
   await waitFor(() => {
-    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
     expect(screen.getByText('Microphone mode')).toBeVisible();
   });
   expect(screen.queryByRole('button', { name: 'Start voice conversation' })).toBeVisible();
 });
 
 it.each(['server', 'media'])(
-  'keeps the switch Off after %s cleanup fails and never starts a second capture',
+  'keeps voice inactive after %s cleanup fails and never starts a second capture',
   async (failure) => {
     render(
       <NaturalVoiceProvider index={41}>
         <Controls />
-        <NaturalVoiceOption />
       </NaturalVoiceProvider>,
     );
     fireEvent.click(screen.getByText('Toggle'));
-    await waitFor(() => expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true'));
+    await waitFor(() => expect(screen.getByTestId('voice-enabled')).toHaveTextContent('true'));
     if (failure === 'server') mockClose.mockRejectedValue(new Error('close failed'));
     else mockDispose.mockRejectedValue(new Error('dispose failed'));
     fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       mockTranslations.com_ui_voice_cleanup_failed,
     );
-    expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
     expect(
       screen.getByText(failure === 'server' ? 'Microphone mode' : 'Waveform mode'),
     ).toBeVisible();
     fireEvent.click(screen.getByText('Toggle'));
-    await waitFor(() =>
-      expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false'),
-    );
+    await waitFor(() => expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false'));
     expect(mockCreate).toHaveBeenCalledTimes(1);
     expect(mockMicrophone).toHaveBeenCalledTimes(1);
   },
@@ -739,7 +734,6 @@ it('settles startup when Room setup throws before a session can be created', asy
   render(
     <NaturalVoiceProvider index={48}>
       <Controls />
-      <NaturalVoiceOption />
     </NaturalVoiceProvider>,
   );
 
@@ -750,7 +744,7 @@ it('settles startup when Room setup throws before a session can be created', asy
   expect(alert).not.toHaveTextContent('VOICE_UNCLASSIFIED_ERROR');
   expect(alert).not.toHaveTextContent('private upstream payload');
   expect(screen.queryByText('Connecting', { selector: 'p[role="status"]' })).toBeNull();
-  expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
+  expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
   expect(mockCreate).not.toHaveBeenCalled();
 });
 it('announces connecting, listening, speaking, and ending without changing the chat layout', async () => {
@@ -1066,7 +1060,6 @@ it.each(['TERMINAL_TURN_REJECTED', 'VOICE_NATIVE_CANCELLATION_FAILED'])(
     const { container } = render(
       <NaturalVoiceProvider index={45}>
         <Controls />
-        <NaturalVoiceOption />
       </NaturalVoiceProvider>,
     );
     fireEvent.click(screen.getByText('Toggle'));
@@ -1094,10 +1087,7 @@ it.each(['TERMINAL_TURN_REJECTED', 'VOICE_NATIVE_CANCELLATION_FAILED'])(
       'title',
       'Listening',
     );
-    expect(screen.getByRole('switch', { name: 'Natural Voice Conversation' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
+    expect(screen.getByTestId('voice-enabled')).toHaveTextContent('true');
     expect(mockClose).not.toHaveBeenCalled();
     errorLog.mockRestore();
   },

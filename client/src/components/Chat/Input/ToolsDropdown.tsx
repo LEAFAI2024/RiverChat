@@ -17,12 +17,11 @@ import {
   useAgentCapabilities,
 } from '~/hooks';
 import { useBadgeRowContext } from '~/Providers';
-import NaturalVoiceOption from '~/voice/Option';
 import { cn } from '~/utils';
 
 interface ToolsDropdownProps {
   disabled?: boolean;
-  voiceOnly?: boolean;
+  showTools?: boolean;
   additionalItems?: MenuItemProps[];
 }
 
@@ -32,7 +31,7 @@ const getMainLandmark = () => document.querySelector<HTMLElement>('main');
 
 const ToolsDropdown = ({
   disabled,
-  voiceOnly = false,
+  showTools = true,
   additionalItems = [],
 }: ToolsDropdownProps) => {
   const localize = useLocalize();
@@ -299,12 +298,7 @@ const ToolsDropdown = ({
     });
   }
 
-  const voiceItem: MenuItemProps = {
-    id: 'natural-voice-conversation',
-    hideOnClick: false,
-    render: (props) => <NaturalVoiceOption {...props} />,
-  };
-  const visibleItems = voiceOnly ? [voiceItem] : [...dropdownItems, ...additionalItems, voiceItem];
+  const visibleItems = showTools ? [...dropdownItems, ...additionalItems] : additionalItems;
   const menuTrigger = (
     <TooltipAnchor
       render={
@@ -313,7 +307,7 @@ const ToolsDropdown = ({
           id="tools-dropdown-button"
           aria-label={localize('com_ui_tools')}
           className={cn(
-            'hover:bg-surface-composer-hover focus-visible:ring-text-primary size-theme-control rounded-theme-control-round duration-theme-fast focus-visible:ring-opacity-50 flex items-center justify-center p-1 transition-colors focus-visible:ring-2 focus-visible:outline-none',
+            'hover:bg-surface-composer-hover focus-visible:ring-text-primary/50 size-theme-control rounded-theme-control-round duration-theme-fast flex items-center justify-center p-1 transition-colors focus-visible:ring-2 focus-visible:outline-none',
             isPopoverActive && 'bg-surface-composer-hover',
           )}
         >
@@ -340,7 +334,7 @@ const ToolsDropdown = ({
       preserveTabOrder={false}
       unmountOnHide={true}
       trigger={menuTrigger}
-      items={dropdownItems}
+      items={visibleItems}
       iconClassName="mr-0"
     />
   );

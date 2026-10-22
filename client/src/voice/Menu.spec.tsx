@@ -25,4 +25,29 @@ describe('composer tools menu', () => {
     expect(screen.queryByText('Natural Voice Conversation')).not.toBeInTheDocument();
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   });
+
+  it('renders additional actions while keeping the old Live Voice switch absent', async () => {
+    render(
+      <main>
+        <ToolsDropdown additionalItems={[{ id: 'artifacts', label: 'Artifacts' }]} />
+      </main>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    expect(await screen.findByText('Artifacts')).toBeVisible();
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+  });
+
+  it('shows only additional actions when ordinary tools are unavailable', async () => {
+    render(
+      <main>
+        <ToolsDropdown
+          showTools={false}
+          additionalItems={[{ id: 'artifacts', label: 'Artifacts' }]}
+        />
+      </main>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    expect(await screen.findByText('Artifacts')).toBeVisible();
+    expect(screen.queryByTestId('tools-menu-skills')).not.toBeInTheDocument();
+  });
 });

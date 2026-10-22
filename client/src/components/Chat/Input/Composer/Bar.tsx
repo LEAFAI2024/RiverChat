@@ -4,8 +4,8 @@ import { Mic, Plus, Check, Square, ChevronDown, X } from 'lucide-react';
 import { IconButton, TooltipAnchor, SendIcon } from '@librechat/client';
 import type { TConversation, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { PaletteEntry, PaletteMode } from '~/hooks/Input/usePaletteEntries';
-import type { Dictation } from '~/hooks/Input/useDictation';
 import type { ExtendedFile, FileSetter, MenuItemProps } from '~/common';
+import type { Dictation } from '~/hooks/Input/useDictation';
 import usePaletteEntries from '~/hooks/Input/usePaletteEntries';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import useToolFavorites from '~/hooks/Input/useToolFavorites';
@@ -469,11 +469,13 @@ function Bar({
             setFilesLoading={setFilesLoading}
             canAttach={canAttach}
           />
-          <ToolsDropdown
-            voiceOnly={!showTools}
-            disabled={disabled || dictating}
-            additionalItems={additionalItems}
-          />
+          {(showTools || additionalItems.length > 0) && (
+            <ToolsDropdown
+              showTools={showTools}
+              disabled={disabled || dictating}
+              additionalItems={additionalItems}
+            />
+          )}
         </span>
         {/* A box rather than `contents` so it has something to move: the split
             only puts chips here when they all fit on this line, so wrapping as
