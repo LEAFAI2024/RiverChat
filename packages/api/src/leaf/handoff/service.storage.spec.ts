@@ -1,0 +1,216 @@
+import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createMethods, createModels } from '@librechat/data-schemas';
+import type { WorkOrderDetailResponse } from 'librechat-data-provider';
+import type { AuthContext } from '../foundation/types';
+import { WorkHandoffService } from './service';
+
+const sender: AuthContext = {
+  tenantId: 'team-one',
+  riverUserId: new mongoose.Types.ObjectId().toString(),
+  leafUserId: '11',
+  sessionId: 'sender-session',
+};
+const recipient: AuthContext = {
+  tenantId: 'team-one',
+  riverUserId: new mongoose.Types.ObjectId().toString(),
+  leafUserId: '22',
+  sessionId: 'recipient-session',
+};
+const unrelated: AuthContext = {
+  tenantId: 'team-one',
+  riverUserId: new mongoose.Types.ObjectId().toString(),
+  leafUserId: '33',
+  sessionId: 'unrelated-session',
+};
+const models = createModels(mongoose);
+const methods = createMethods(mongoose);
+let mongo: MongoMemoryServer;
+let source: WorkOrderDetailResponse;
+let recipientAuthorized = true;
+
+const service = new WorkHandoffService({
+  store: methods,
+  drafts: methods,
+  workOrders: {
+    get: async (actor, groupId, workOrderId) => {
+      if (
+        groupId !== '764' ||
+        workOrderId !== '1164' ||
+        actor.tenantId !== sender.tenantId ||
+        actor.riverUserId === unrelated.riverUserId ||
+        (actor.riverUserId === recipient.riverUserId && !recipientAuthorized)
+      ) {
+        throw new Error('SYNTHETIC_WORK_ORDER_NOT_AUTHORIZED');
+      }
+      return source;
+    },
+  },
+  findRecipient: async (tenantId, userId) =>
+    tenantId === sender.tenantId && userId === recipient.riverUserId
+      ? { tenantId, provider: 'leaf' }
+      : null,
+  canUseAgent: async (actor, agentId) =>
+    (actor.userId === sender.riverUserId && agentId === 'work-agent') ||
+    (actor.userId === recipient.riverUserId && agentId === 'service-agent'),
+  canReceiveWork: async (actor, groupId, workOrderId) =>
+    actor.tenantId === sender.tenantId &&
+    groupId === '764' &&
+    workOrderId === '1164' &&
+    (actor.userId === sender.riverUserId ||
+      (actor.userId === recipient.riverUserId && recipientAuthorized)),
+  leaseMs: 60_000,
+});
+
+beforeAll(async () => {
+  mongo = await MongoMemoryServer.create();
+  await mongoose.connect(mongo.getUri());
+  await Promise.all([models.WorkHandoff.init(), models.WorkHandoffDraft.init()]);
+});
+
+beforeEach(() => {
+  recipientAuthorized = true;
+  source = {
+    groupId: '764',
+    sourceReadAt: '2026-10-22T00:00:00.000Z',
+    completeness: 'full',
+    order: {
+      id: 1164,
+      groupId: '764',
+      title: 'Equipment replaced; testing pending',
+      status: 'pending',
+      priority: 'medium',
+      createdBy: 'system',
+    },
+  };
+});
+
+afterEach(async () => {
+  await Promise.all([models.WorkHandoff.deleteMany({}), models.WorkHandoffDraft.deleteMany({})]);
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+async function createAndClaim() {
+  const handoffId = randomUUID();
+  const handoff = await service.create(sender, {
+    id: handoffId,
+    recipientUserId: recipient.riverUserId,
+    senderAgentId: 'work-agent',
+    recipientAgentId: 'service-agent',
+    groupId: '764',
+    workOrderId: '1164',
+    instruction: 'Draft a supervisor update; do not contact residents.',
+  });
+  const claim = await service.claim(recipient, handoffId, handoff.revision);
+  if (claim.status !== 'updated') throw new Error('SYNTHETIC_CLAIM_FAILED');
+  return { handoffId, claim };
+}
+
+it('persists a two-user handoff through claim, draft, completion and sender result without exposing other users', async () => {
+  const { handoffId, claim } = await createAndClaim();
+  await expect(service.listReceived(unrelated, '764')).resolves.toMatchObject({ records: [] });
+  await expect(service.read(unrelated, handoffId)).rejects.toThrow('WORK_HANDOFF_NOT_FOUND');
+  await expect(service.claim(unrelated, handoffId, claim.record.revision)).rejects.toThrow(
+    'WORK_HANDOFF_NOT_FOUND',
+  );
+  await expect(service.read({ ...recipient, tenantId: 'team-two' }, handoffId)).rejects.toThrow(
+    'WORK_HANDOFF_NOT_FOUND',
+  );
+  await expect(service.readSent(unrelated, handoffId)).rejects.toThrow('WORK_HANDOFF_NOT_FOUND');
+  await expect(service.claim(recipient, handoffId, 0)).resolves.toMatchObject({
+    status: 'conflict',
+  });
+
+  const draft = await service.saveDraft(recipient, {
+    id: randomUUID(),
+    handoffId,
+    revision: claim.record.revision,
+    claimToken: claim.claimToken,
+    content:
+      'Supervisor draft: replacement completed; safety testing remains. Do not notify residents.',
+  });
+  const completion = await service.complete(
+    recipient,
+    handoffId,
+    claim.record.revision,
+    claim.claimToken,
+    `draft:${draft.id}`,
+  );
+  expect(completion).toMatchObject({ status: 'updated', record: { status: 'completed' } });
+  const sent = await service.readSentResult(sender, handoffId);
+  expect(sent).toMatchObject({
+    content: draft.content,
+    deliveryState: 'unverified',
+  });
+  await expect(service.readSentResult(unrelated, handoffId)).rejects.toThrow(
+    'WORK_HANDOFF_NOT_FOUND',
+  );
+});
+
+it('does not complete from a stale Work Order or after recipient authority is revoked', async () => {
+  const first = await createAndClaim();
+  const firstDraft = await service.saveDraft(recipient, {
+    id: randomUUID(),
+    handoffId: first.handoffId,
+    revision: first.claim.record.revision,
+    claimToken: first.claim.claimToken,
+    content: 'Draft based on the original Work Order',
+  });
+  source = {
+    ...source,
+    order: { ...source.order!, title: 'Source changed after draft' },
+  };
+  await expect(
+    service.complete(
+      recipient,
+      first.handoffId,
+      first.claim.record.revision,
+      first.claim.claimToken,
+      `draft:${firstDraft.id}`,
+    ),
+  ).rejects.toThrow('WORK_HANDOFF_SOURCE_CHANGED');
+  await expect(service.readSentResult(sender, first.handoffId)).rejects.toThrow(
+    'WORK_HANDOFF_RESULT_UNAVAILABLE',
+  );
+
+  const second = await createAndClaim();
+  recipientAuthorized = false;
+  await expect(service.read(recipient, second.handoffId)).rejects.toThrow(
+    'SYNTHETIC_WORK_ORDER_NOT_AUTHORIZED',
+  );
+  await expect(
+    service.complete(
+      recipient,
+      second.handoffId,
+      second.claim.record.revision,
+      second.claim.claimToken,
+      `draft:${randomUUID()}`,
+    ),
+  ).rejects.toThrow('SYNTHETIC_WORK_ORDER_NOT_AUTHORIZED');
+});
+
+it('persists a sender cancellation request and fences a running recipient from completion', async () => {
+  const { handoffId, claim } = await createAndClaim();
+  const cancellation = await service.cancel(sender, handoffId, claim.record.revision);
+  expect(cancellation).toMatchObject({
+    status: 'updated',
+    record: { status: 'cancel_requested' },
+  });
+  await expect(
+    service.complete(
+      recipient,
+      handoffId,
+      claim.record.revision,
+      claim.claimToken,
+      `draft:${randomUUID()}`,
+    ),
+  ).rejects.toThrow('WORK_HANDOFF_CLAIM_NOT_CURRENT');
+  await expect(service.readSentResult(sender, handoffId)).rejects.toThrow(
+    'WORK_HANDOFF_RESULT_UNAVAILABLE',
+  );
+});
