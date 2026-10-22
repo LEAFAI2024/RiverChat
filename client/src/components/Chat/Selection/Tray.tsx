@@ -12,12 +12,23 @@ import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useLocalize from '~/hooks/useLocalize';
 import { useWorkSelection } from './context';
 
-type EditableWorkReference = WorkReference & { kind: 'task' | 'subtask' };
+type TaskReference = Omit<WorkReference, 'kind'> & { kind: 'task' };
+type SubtaskReference = Omit<WorkReference, 'kind' | 'taskId'> & {
+  kind: 'subtask';
+  taskId: number;
+};
+type EditableWorkReference = TaskReference | SubtaskReference;
+type WorkOrderReference = Omit<WorkReference, 'kind'> & { kind: 'work_order' };
+type EditableReference = EditableWorkReference | WorkOrderReference;
 
-function isEditableWorkReference(
-  reference: WorkReference,
-): reference is WorkReference & { kind: 'task' | 'subtask' | 'work_order' } {
-  return ['task', 'subtask', 'work_order'].includes(reference.kind);
+function isEditableWorkReference(reference: WorkReference): reference is EditableReference {
+  if (reference.kind === 'task') {
+    return true;
+  }
+  if (reference.kind === 'subtask' && typeof reference.taskId === 'number') {
+    return true;
+  }
+  return reference.kind === 'work_order';
 }
 
 function SelectedWorkEditor({
@@ -25,7 +36,7 @@ function SelectedWorkEditor({
   accountId,
   active,
 }: {
-  reference: WorkReference;
+  reference: EditableReference;
   accountId: string;
   active: boolean;
 }) {
@@ -59,7 +70,7 @@ function SelectedWorkOrderEditor({
   accountId,
   active,
 }: {
-  reference: WorkReference & { kind: 'work_order' };
+  reference: WorkOrderReference;
   accountId: string;
   active: boolean;
 }) {
@@ -101,7 +112,7 @@ function RequestedWorkOrderEditor({
   accountId,
   onClose,
 }: {
-  reference: WorkReference & { kind: 'work_order' };
+  reference: WorkOrderReference;
   accountId: string;
   onClose: () => void;
 }) {

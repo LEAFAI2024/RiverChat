@@ -108,9 +108,9 @@ test('opens the exact selected Task editor from the chat reference tray', () => 
   });
   render(
     <MemoryRouter>
-      <WorkSelectionProvider>
+      <WorkSelectionProvider accountId="account-1">
         <WorkSelectionResults name="leaf_search_captured_tasks" output={output} />
-        <WorkSelectionTray accountId="account-1" />
+        <WorkSelectionTray />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
@@ -133,9 +133,9 @@ test('opens a source-verified Task directly from its chat result label', () => {
   });
   render(
     <MemoryRouter>
-      <WorkSelectionProvider>
+      <WorkSelectionProvider accountId="account-1">
         <WorkSelectionResults name="leaf_search_captured_tasks" output={output} />
-        <WorkSelectionTray accountId="account-1" />
+        <WorkSelectionTray />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
@@ -179,9 +179,9 @@ test('keeps a dirty editor open when another source result is selected', () => {
   });
   render(
     <MemoryRouter>
-      <WorkSelectionProvider>
+      <WorkSelectionProvider accountId="account-1">
         <WorkSelectionResults name="leaf_search_captured_tasks" output={twoTasks} />
-        <WorkSelectionTray accountId="account-1" />
+        <WorkSelectionTray />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
@@ -215,9 +215,9 @@ test('opens the parent Task and exact Subtask editor from the chat reference tra
   });
   render(
     <MemoryRouter>
-      <WorkSelectionProvider>
+      <WorkSelectionProvider accountId="account-1">
         <WorkSelectionResults name="leaf_search_captured_tasks" output={taskWithSubtask} />
-        <WorkSelectionTray accountId="account-1" />
+        <WorkSelectionTray />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
@@ -241,7 +241,7 @@ test('opens the selected Work Order in the shared chat interaction panel', () =>
   });
   render(
     <MemoryRouter>
-      <WorkSelectionProvider>
+      <WorkSelectionProvider accountId="account-1">
         <WorkSelectionResults
           name="leaf_query_local_work_sql"
           output={JSON.stringify({
@@ -265,7 +265,7 @@ test('opens the selected Work Order in the shared chat interaction panel', () =>
         <button type="button" onClick={() => undefined}>
           composer stays available
         </button>
-        <WorkSelectionTray accountId="account-1" />
+        <WorkSelectionTray />
       </WorkSelectionProvider>
     </MemoryRouter>,
   );
