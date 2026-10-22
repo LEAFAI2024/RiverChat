@@ -336,10 +336,11 @@ export default function ScheduleDialog({
   }, [chatConversationsData?.pages, conversationProjectId, selectedAgentId, selectedChatRecord]);
   const chatConversationItems = useMemo(
     () =>
-      chatConversations.map((conversation) => ({
-        label: conversation.title || conversation.conversationId,
-        value: conversation.conversationId,
-      })),
+      chatConversations.flatMap((conversation) => {
+        const id = conversation.conversationId;
+        if (typeof id !== 'string' || id.trim() === '') return [];
+        return [{ label: conversation.title || id, value: id }];
+      }),
     [chatConversations],
   );
   const selectedChatLabel =

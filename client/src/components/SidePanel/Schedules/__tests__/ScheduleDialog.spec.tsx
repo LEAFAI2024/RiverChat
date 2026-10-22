@@ -41,6 +41,10 @@ let mockLimits: {
 
 /** A project the paged list has NOT loaded, resolved by its own by-id read. */
 let mockFetchedProject: { _id: string; name: string } | undefined;
+let mockConversationId: string | null = 'chat-1';
+let mockAdditionalConversationId: string | null | undefined;
+let mockSelectedConversationId: string | null = 'chat-1';
+let mockSelectedConversationTitle = 'Tasks / Work Orders';
 
 jest.mock('~/data-provider', () => ({
   useProjectQuery: (projectId?: string | null) => ({
@@ -59,7 +63,7 @@ jest.mock('~/data-provider', () => ({
         {
           conversations: [
             {
-              conversationId: 'chat-1',
+              conversationId: mockConversationId,
               agent_id: 'agent-1',
               endpoint: 'agents',
               title: 'Tasks / Work Orders',
@@ -67,6 +71,19 @@ jest.mock('~/data-provider', () => ({
               chatProjectId: 'proj-1',
               lastResponseMessageId: 'assistant-message-1',
             },
+            ...(mockAdditionalConversationId === undefined
+              ? []
+              : [
+                  {
+                    conversationId: mockAdditionalConversationId,
+                    agent_id: 'agent-1',
+                    endpoint: 'agents',
+                    title: 'Unidentified conversation',
+                    isArchived: false,
+                    chatProjectId: 'proj-1',
+                    lastResponseMessageId: 'assistant-message-2',
+                  },
+                ]),
           ],
           nextCursor: null,
         },
@@ -83,10 +100,10 @@ jest.mock('~/data-provider', () => ({
     data:
       id === 'chat-1'
         ? {
-            conversationId: 'chat-1',
+            conversationId: mockSelectedConversationId,
             agent_id: 'agent-1',
             endpoint: 'agents',
-            title: 'Tasks / Work Orders',
+            title: mockSelectedConversationTitle,
             isArchived: false,
             chatProjectId: 'proj-1',
             lastResponseMessageId: 'assistant-message-1',
@@ -186,6 +203,10 @@ describe('ScheduleDialog', () => {
     mockUseClockFormat.mockReturnValue(true);
     mockUseWeekStart.mockReturnValue(0);
     mockFetchedProject = undefined;
+    mockConversationId = 'chat-1';
+    mockAdditionalConversationId = undefined;
+    mockSelectedConversationId = 'chat-1';
+    mockSelectedConversationTitle = 'Tasks / Work Orders';
     createMutationOptions = undefined;
   });
 
@@ -226,6 +247,61 @@ describe('ScheduleDialog', () => {
         chatProjectId: 'proj-1',
       }),
     );
+  });
+
+  it.each([null, '', '   '])(
+    'does not offer or submit a conversation with an invalid source ID (%p)',
+    async (invalidId) => {
+      mockConversationId = invalidId;
+      mockLimits = {
+        maxPerUser: 10,
+        minIntervalMinutes: 0,
+        requireProject: true,
+        projectId: 'proj-1',
+      };
+      const user = userEvent.setup();
+      renderDialog();
+      const dialog = screen.getByRole('dialog');
+
+      await fillRequiredFields(user);
+      await user.click(
+        within(dialog).getByRole('radio', { name: 'com_ui_schedule_target_existing' }),
+      );
+
+      expect(within(dialog).getByText('com_ui_schedule_no_chats')).toBeInTheDocument();
+      await user.click(within(dialog).getByRole('combobox', { name: 'com_ui_schedule_chat' }));
+      expect(
+        within(dialog).queryByRole('option', { name: 'Tasks / Work Orders' }),
+      ).not.toBeInTheDocument();
+      expect(within(dialog).getByRole('button', { name: 'com_ui_create' })).toBeDisabled();
+      expect(mockMutate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a valid chat selectable while excluding invalid list and selected-chat records', async () => {
+    mockAdditionalConversationId = null;
+    mockSelectedConversationId = null;
+    mockSelectedConversationTitle = 'Invalid selected conversation';
+    const user = userEvent.setup();
+    renderDialog(
+      storedSchedule({
+        target: 'existing',
+        chatProjectId: 'proj-1',
+        chatConversationId: 'chat-1',
+      }),
+    );
+    const dialog = screen.getByRole('dialog');
+
+    await user.click(within(dialog).getByRole('combobox', { name: 'com_ui_schedule_chat' }));
+    expect(
+      await within(dialog).findByRole('option', { name: 'Tasks / Work Orders' }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('option', { name: 'Unidentified conversation' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('option', { name: 'Invalid selected conversation' }),
+    ).not.toBeInTheDocument();
   });
 
   it('closes before opening the agent that owns an admission failure', async () => {
