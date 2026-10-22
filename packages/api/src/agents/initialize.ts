@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
-import { Providers } from '@librechat/agents';
 import { createModels, logger } from '@librechat/data-schemas';
+import { calculateMaxToolResultChars, Providers } from '@librechat/agents';
 import {
   Tools,
   Constants,
@@ -1638,6 +1638,25 @@ export async function initializeAgent(
     agent.provider = options.provider;
   }
 
+  const agentMaxContextNum = Number(agentMaxContextTokens) || DEFAULT_MAX_CONTEXT_TOKENS;
+  const maxOutputTokensNum = Number(maxOutputTokens) || 0;
+  const baseContextTokens = Math.max(0, agentMaxContextNum - maxOutputTokensNum);
+  const effectiveMaxContextTokens = initializeContextLimit(baseContextTokens, maxContextTokens);
+  const endpointConfigs = appConfig?.endpoints;
+  const providerConfig =
+    customEndpointConfig ?? endpointConfigs?.[agent.provider as keyof typeof endpointConfigs];
+  const providerMaxToolResultChars =
+    providerConfig != null &&
+    typeof providerConfig === 'object' &&
+    !Array.isArray(providerConfig) &&
+    'maxToolResultChars' in providerConfig
+      ? (providerConfig.maxToolResultChars as number | undefined)
+      : undefined;
+  const maxToolResultCharsResolved =
+    providerMaxToolResultChars ??
+    endpointConfigs?.all?.maxToolResultChars ??
+    calculateMaxToolResultChars(effectiveMaxContextTokens);
+
   const deliveryRouting = resolveTurnDeliveryRouting({
     agent: {
       provider: agent.provider,
@@ -2353,7 +2372,10 @@ export async function initializeAgent(
     );
     const workTools: StructuredToolInterface[] =
       typeof res.locals?.leafWorkToolPort === 'function'
-        ? createLeafWorkAssistantTools(res.locals.leafWorkToolPort as LeafWorkToolPort)
+        ? createLeafWorkAssistantTools(
+            res.locals.leafWorkToolPort as LeafWorkToolPort,
+            maxToolResultCharsResolved,
+          )
         : [];
     workTools.push(...notebookTools);
     if (
@@ -2811,10 +2833,6 @@ export async function initializeAgent(
     }
   }
 
-  const agentMaxContextNum = Number(agentMaxContextTokens) || DEFAULT_MAX_CONTEXT_TOKENS;
-  const maxOutputTokensNum = Number(maxOutputTokens) || 0;
-  const baseContextTokens = Math.max(0, agentMaxContextNum - maxOutputTokensNum);
-
   const toMongoFiles = (files: Array<TFile | undefined> | undefined): IMongoFile[] =>
     (files ?? []).filter((a): a is TFile => a != null).map((a) => a as unknown as IMongoFile);
 
@@ -2884,18 +2902,6 @@ export async function initializeAgent(
       ? finalAttachments
       : requestAttachments.concat(agentContextAttachments);
 
-  const endpointConfigs = appConfig?.endpoints;
-  const providerConfig =
-    customEndpointConfig ?? endpointConfigs?.[agent.provider as keyof typeof endpointConfigs];
-  const providerMaxToolResultChars =
-    providerConfig != null &&
-    typeof providerConfig === 'object' &&
-    !Array.isArray(providerConfig) &&
-    'maxToolResultChars' in providerConfig
-      ? (providerConfig.maxToolResultChars as number | undefined)
-      : undefined;
-  const maxToolResultCharsResolved =
-    providerMaxToolResultChars ?? endpointConfigs?.all?.maxToolResultChars;
   const fileAuthoringToolNames = new Set(
     (toolDefinitions ?? [])
       .filter((toolDefinition) => isFileAuthoringToolDefinition(toolDefinition))
@@ -2951,7 +2957,7 @@ export async function initializeAgent(
     provisionState,
     provisionWarnings:
       provisionWarnings != null && provisionWarnings.length > 0 ? provisionWarnings : undefined,
-    maxContextTokens: initializeContextLimit(baseContextTokens, maxContextTokens),
+    maxContextTokens: effectiveMaxContextTokens,
     primedCodeFiles,
     endpointTokenConfig: options.endpointTokenConfig,
     instructionsPromptFacts,

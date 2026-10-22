@@ -205,7 +205,7 @@ it('local SQL requires category READ before accessing Group inventory', async ()
   const { runtime, getRoleByName } = setup({});
   const res = response();
   await runtime.addConversationWorkContext(chatRequest(), res, 'chat');
-  const [query] = createLeafWorkAssistantTools(res.locals.leafWorkToolPort);
+  const [query] = createLeafWorkAssistantTools(res.locals.leafWorkToolPort, 200_000);
   const result = JSON.parse(
     await query.invoke({
       groupId: '1',
@@ -223,7 +223,7 @@ it('local SQL checks conversation Group before accessing inventory', async () =>
   const { runtime } = setup({ LEAF_TASKS: bits });
   const res = response();
   await runtime.addConversationWorkContext(chatRequest(), res, 'chat');
-  const [query] = createLeafWorkAssistantTools(res.locals.leafWorkToolPort);
+  const [query] = createLeafWorkAssistantTools(res.locals.leafWorkToolPort, 200_000);
   const result = JSON.parse(
     await query.invoke({
       groupId: '9',
@@ -240,7 +240,7 @@ it('local SQL does not fall back to personal captures when the central read fail
   const { runtime } = setup({ LEAF_TASKS: bits });
   const res = response();
   await runtime.addConversationWorkContext(chatRequest(), res, 'chat');
-  const [query] = createLeafWorkAssistantTools(res.locals.leafWorkToolPort);
+  const [query] = createLeafWorkAssistantTools(res.locals.leafWorkToolPort, 200_000);
   const result = JSON.parse(
     await query.invoke({
       groupId: '1',
@@ -257,7 +257,7 @@ it('a Work Order-only role cannot query Task or Subtask data', async () => {
   const { runtime } = setup({ LEAF_WORK_ORDERS: bits });
   const res = response();
   await runtime.addConversationWorkContext(chatRequest(), res, 'chat');
-  const [query] = createLeafWorkAssistantTools(res.locals.leafWorkToolPort);
+  const [query] = createLeafWorkAssistantTools(res.locals.leafWorkToolPort, 200_000);
   const result = JSON.parse(
     await query.invoke({
       groupId: '1',

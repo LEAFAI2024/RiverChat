@@ -141,7 +141,7 @@ it('does not expand an existing non-direct caller policy after discovery', () =>
 
 it('keeps the BB SQL schema and request-scoped executor restrictions unchanged', async () => {
   const invoke = jest.fn(async () => ({ rows: [] }));
-  const [work] = createLeafWorkAssistantTools(invoke);
+  const [work] = createLeafWorkAssistantTools(invoke, 200_000);
   const response = {};
   bindLeafExecutionTools(response, 'test', [work]);
   const result = discoverLeafTools([work]);

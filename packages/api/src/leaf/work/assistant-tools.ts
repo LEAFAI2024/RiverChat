@@ -22,26 +22,81 @@ const querySchema = z
 
 export type LeafWorkSqlInput = z.infer<typeof querySchema>;
 export type LeafWorkToolPort = (input: LeafWorkSqlInput) => Promise<unknown>;
-export function createLeafWorkAssistantTools(invoke: LeafWorkToolPort) {
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+const minimumToolResult = JSON.stringify({
+  success: false,
+  code: 'WORK_SQL_RESULT_BUDGET_TOO_SMALL',
+});
+
+function boundedResult(value: unknown, maxResultChars: number): string {
+  const output = JSON.stringify(value) ?? minimumToolResult;
+  return output.length <= maxResultChars ? output : minimumToolResult;
+}
+
+export function createLeafWorkAssistantTools(invoke: LeafWorkToolPort, maxResultChars: number) {
+  if (!Number.isFinite(maxResultChars) || maxResultChars < minimumToolResult.length) {
+    throw new RangeError('LEAF work SQL requires a result budget large enough for a typed error');
+  }
+
   return [
     tool(
       async (input) => {
         try {
           const result = await invoke(querySchema.parse(input));
-          if (result == null)
-            return JSON.stringify({ success: false, code: 'WORK_SQL_EMPTY_RESULT' });
-          return JSON.stringify({ success: true, data: result });
-        } catch (error) {
-          return JSON.stringify({
+          if (result == null) {
+            return boundedResult({ success: false, code: 'WORK_SQL_EMPTY_RESULT' }, maxResultChars);
+          }
+          const output = JSON.stringify({ success: true, data: result });
+          if (output.length <= maxResultChars) return output;
+
+          const source = record(result);
+          const referenceData =
+            source?.scope === 'authorized_group_system_captures' &&
+            typeof source.groupId === 'string' &&
+            Array.isArray(source.selectableReferences)
+              ? {
+                  scope: source.scope,
+                  groupId: source.groupId,
+                  selectableReferences: source.selectableReferences,
+                }
+              : undefined;
+          const oversized = JSON.stringify({
             success: false,
-            code: error instanceof FoundationError ? error.code : 'WORK_SQL_UNAVAILABLE',
+            code: 'WORK_SQL_RESULT_TOO_LARGE',
+            ...(referenceData == null ? {} : { data: referenceData }),
           });
+          if (oversized.length <= maxResultChars) return oversized;
+
+          const referencesTooLarge = JSON.stringify({
+            success: false,
+            code: 'WORK_SQL_REFERENCES_TOO_LARGE',
+          });
+          return referencesTooLarge.length <= maxResultChars
+            ? referencesTooLarge
+            : boundedResult(
+                { success: false, code: 'WORK_SQL_REFERENCES_TOO_LARGE' },
+                maxResultChars,
+              );
+        } catch (error) {
+          return boundedResult(
+            {
+              success: false,
+              code: error instanceof FoundationError ? error.code : 'WORK_SQL_UNAVAILABLE',
+            },
+            maxResultChars,
+          );
         }
       },
       {
         name: 'leaf_query_local_work_sql',
         description:
-          'Run one read-only SQLite SELECT SQL query against locally stored, Group-scoped LEAF data. Request one or more sources: tasks, work_orders, company_data. The tasks source includes subtasks(id,task_id,work_order_id,group_id,status,source_json). Tasks and work_orders expose their IDs, Group/House links, dates, title, status and source_json. Work Orders also expose assignment_complete (1=verified source assignee list, 0=not captured). For selectable chat references in detail/list queries, SELECT the actual record ID AS leaf_ref_id and a literal leaf_ref_kind of task, subtask, or work_order; for a subtask also SELECT its task_id AS leaf_ref_task_id. The server verifies each ID against the authorized snapshot before offering a selection. Do not add reference columns to aggregate-only rows. With the separate PMS ASSIGN_USER read right, work_orders also exposes work_order_assignees(work_order_id,group_id,name,is_current_user); without that right this table is unavailable. The server computes is_current_user from its authenticated LEAF session, never from chat text or tool arguments; query WHERE is_current_user=1 to answer "mine" and COUNT(DISTINCT work_order_id) for a count. Never ask the user for their own ID or name to resolve "mine"; if the server cannot verify the session identity, say it cannot be verified and do not use a supplied, guessed, or cached identity. The assignment source name is not proof of the logged-in user display name; do not claim a verified self name without trusted session data. A coworker name is only a search condition, never the authenticated principal. Query coworkers by name within the authorized Group; do not infer identity when names are ambiguous. Missing assignment capture is unknown, not zero. Source zero IDs become NULL because they are not links. Join tasks to subtasks by task_id, then work_orders by BOTH work_orders.id=subtasks.work_order_id AND work_orders.subtask_id=subtasks.id when both source links exist. The result includes workOrderSubtaskLinks when both sources are authorized; unmatched links are not verified relationships. Use positive house_id to compare records for a known House ID. Source-specific fields vary: inspect JSON with json_extract/json_each or search source_json with LIKE. Use SQL for detail, counts, joins and percentages. Company data exposes application_form_submissions(submission_id,group_id,thread_id,form_id,form_title,form_kind,submitted_at,source,platform,record_status,source_read_at,data_json), application_form_definitions(form_id,thread_id,group_id,title,form_kind,schema_json), company_profiles (submitted Business Operating Hours Form answers) and vendor_contacts (submitted Vendor Staff Registration Form answers). Form answers remain in source JSON and schemas expose their verified field labels; inspect with json_extract/json_each rather than guessing field names. Preview rows are explicitly marked record_status=preview in application_form_submissions and excluded from company_profiles/vendor_contacts; never report them as real registrations or hours. Use company_data only with LEAF_WIKI READ access for the selected Group. Ordinary and historical queries use the local snapshot. Set refresh=true only when the user explicitly asks for latest/current data or a count through the present; it attempts a full Group sync before the local query. Check sourceCompleteness and sync status before claiming complete totals; a failed or partial sync never means zero. Maximum 100 result rows; SQLite is isolated, read-only, time-bounded and has no access to the main database or live source.',
+          'Run one read-only SQLite SELECT SQL query against locally stored, Group-scoped LEAF data. Request one or more sources: tasks, work_orders, company_data. The tasks source includes subtasks(id,task_id,work_order_id,group_id,status,source_json). Tasks and work_orders expose their IDs, Group/House links, dates, title, status and source_json. Work Orders also expose assignment_complete (1=verified source assignee list, 0=not captured). For selectable chat references in detail/list queries, SELECT the actual record ID AS leaf_ref_id and a literal leaf_ref_kind of task, subtask, or work_order; for a subtask also SELECT its task_id AS leaf_ref_task_id. The server verifies each ID against the authorized snapshot before offering a selection. Do not add reference columns to aggregate-only rows. With the separate PMS ASSIGN_USER read right, work_orders also exposes work_order_assignees(work_order_id,group_id,name,is_current_user); without that right this table is unavailable. The server computes is_current_user from its authenticated LEAF session, never from chat text or tool arguments; query WHERE is_current_user=1 to answer "mine" and COUNT(DISTINCT work_order_id) for a count. Never ask the user for their own ID or name to resolve "mine"; if the server cannot verify the session identity, say it cannot be verified and do not use a supplied, guessed, or cached identity. The assignment source name is not proof of the logged-in user display name; do not claim a verified self name without trusted session data. A coworker name is only a search condition, never the authenticated principal. Query coworkers by name within the authorized Group; do not infer identity when names are ambiguous. Missing assignment capture is unknown, not zero. Source zero IDs become NULL because they are not links. Join tasks to subtasks by task_id, then work_orders by BOTH work_orders.id=subtasks.work_order_id AND work_orders.subtask_id=subtasks.id when both source links exist. The result includes workOrderSubtaskLinks when both sources are authorized; unmatched links are not verified relationships. Use positive house_id to compare records for a known House ID. Source-specific fields vary: inspect JSON with json_extract/json_each or search source_json with LIKE. Use SQL for detail, counts, joins and percentages. Company data exposes application_form_submissions(submission_id,group_id,thread_id,form_id,form_title,form_kind,submitted_at,source,platform,record_status,source_read_at,data_json), application_form_definitions(form_id,thread_id,group_id,title,form_kind,schema_json), company_profiles (submitted Business Operating Hours Form answers) and vendor_contacts (submitted Vendor Staff Registration Form answers). Form answers remain in source JSON and schemas expose their verified field labels; inspect with json_extract/json_each rather than guessing field names. Preview rows are explicitly marked record_status=preview in application_form_submissions and excluded from company_profiles/vendor_contacts; never report them as real registrations or hours. Use company_data only with LEAF_WIKI READ access for the selected Group. Ordinary and historical queries use the local snapshot. Set refresh=true only when the user explicitly asks for latest/current data or a count through the present; it attempts a full Group sync before the query. Check sourceCompleteness and sync status before claiming complete totals; a failed or partial sync never means zero. Maximum 100 result rows; SQLite is isolated, read-only, time-bounded and has no access to the main database or live source. If the complete query result exceeds the available output budget, the tool returns WORK_SQL_RESULT_TOO_LARGE and does not return partial rows; narrow the SQL query. It may include source-verified selectableReferences so exact Task, Subtask and Work Order IDs remain clickable.',
         schema: querySchema,
       },
     ),

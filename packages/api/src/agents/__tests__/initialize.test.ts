@@ -404,6 +404,55 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     }
     expect(resolveLeafExecutionTools(res, provider, agent.id, ['leaf_list_tasks'])).toEqual([]);
   });
+
+  test('passes the effective configured tool-output cap into the LEAF work SQL tool', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({ provider: 'leaf' });
+    req.config = { endpoints: { all: { maxToolResultChars: 1_024 } } } as never;
+    res.locals = {
+      leafWorkToolPort: jest.fn().mockResolvedValue({
+        scope: 'authorized_group_system_captures',
+        groupId: '764',
+        rows: [{ title: 'x'.repeat(3_000) }],
+        selectableReferences: [
+          {
+            kind: 'task',
+            groupId: '764',
+            id: 2032,
+            sourceId: 'system:task:2032',
+            label: 'Work Permit Application - A-4-2',
+          },
+        ],
+      }),
+    };
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+
+    expect(result.maxToolResultChars).toBe(1_024);
+    const [workSql] = resolveLeafExecutionTools(res, 'leaf', agent.id, [
+      'leaf_query_local_work_sql',
+    ]);
+    const output = await workSql.invoke({
+      groupId: '764',
+      sources: ['tasks'],
+      sql: 'SELECT * FROM tasks',
+    });
+    expect(output.length).toBeLessThanOrEqual(1_024);
+    expect(JSON.parse(output)).toMatchObject({
+      success: false,
+      code: 'WORK_SQL_RESULT_TOO_LARGE',
+      data: { selectableReferences: [{ kind: 'task', id: 2032 }] },
+    });
+  });
 });
 
 describe('initializeAgent — LEAF discovery opt-in', () => {

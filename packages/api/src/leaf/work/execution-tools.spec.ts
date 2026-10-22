@@ -4,7 +4,7 @@ import { createLeafWorkAssistantTools } from './assistant-tools';
 it('executes only requested tools owned by the authenticated primary agent and request', async () => {
   const response = {};
   const invoke = jest.fn().mockResolvedValue({ rows: [{ task_id: 1902 }] });
-  bindLeafExecutionTools(response, 'primary', createLeafWorkAssistantTools(invoke));
+  bindLeafExecutionTools(response, 'primary', createLeafWorkAssistantTools(invoke, 200_000));
   expect(resolveLeafExecutionTools({}, 'leaf', 'primary', ['leaf_query_local_work_sql'])).toEqual(
     [],
   );
