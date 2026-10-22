@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import { Router } from 'express';
 import { PermissionTypes } from 'librechat-data-provider';
 import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
+import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
@@ -50,6 +51,7 @@ import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/po
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
+import { createLeafReportGenerationTool } from '../mcp/report-generation';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
 import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { selectableWorkSqlReferences } from '../work/sql-references';
@@ -765,7 +767,30 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           }
           return remoteClient.call(name, input, owner);
         };
-        res.locals.leafRemoteTools = createLeafRemoteTools(remotePort);
+        const assistantTools: StructuredToolInterface[] = createLeafRemoteTools(remotePort);
+        if (options.env.LEAF_REPORT_GENERATION_URL) {
+          assistantTools.push(
+            createLeafReportGenerationTool(
+              options.env.LEAF_REPORT_GENERATION_URL,
+              async (groupId) => {
+                await ready;
+                await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, 'READ');
+                const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
+                if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(groupId))
+                  throw new FoundationError('GROUP_NOT_AUTHORIZED');
+                const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+                if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+                const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+                await foundation.createScope(owner, {
+                  type: 'single',
+                  groupIds: [groupId],
+                  permission: { moduleCode: 'MODULE__PMS', capability: 'read' },
+                });
+              },
+            ),
+          );
+        }
+        res.locals.leafRemoteTools = assistantTools;
       }
       if (options.env.LEAF_WORK_MCP_URL) {
         const communityReader = new LeafCommunityReadClient(options.env.LEAF_WORK_MCP_URL);
