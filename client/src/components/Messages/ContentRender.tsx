@@ -1,7 +1,7 @@
 import { useCallback, useMemo, memo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
-import { Constants, ContentTypes } from 'librechat-data-provider';
+import { Constants } from 'librechat-data-provider';
 import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { TMessageProps, TMessageIcon, TMessageChatContext } from '~/common';
 import {
@@ -164,12 +164,7 @@ const ContentRender = memo(function ContentRender({
 
   const { hasParallelContent } = useContentMetadata(msg);
   const inlineWorkReferences = useMemo(
-    () =>
-      referencesFromAssistantMessage(
-        msg?.isCreatedByUser,
-        msg?.isUserSubmitted,
-        msg?.content,
-      ),
+    () => referencesFromAssistantMessage(msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content),
     [msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content],
   );
 
