@@ -90,7 +90,7 @@ export function createLeafReportGenerationTool(
   serviceUrl: string,
   authorizeGroup: (groupId: string) => Promise<void>,
   fetchImpl: typeof fetch = fetch,
-) {
+): DynamicStructuredTool {
   const origin = reportServiceOrigin(serviceUrl);
   return new DynamicStructuredTool({
     name: 'leaf_generate_report',

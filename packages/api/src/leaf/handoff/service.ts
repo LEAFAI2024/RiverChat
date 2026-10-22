@@ -6,6 +6,7 @@ import type {
   LeafCancelSentHandoffResult,
   LeafReceivedHandoffsPage,
   LeafAdministrativeHandoffsPage,
+  LeafReassignSentHandoffResult,
   LeafSentHandoffDetail,
   LeafSentHandoffResult,
 } from 'librechat-data-provider';
@@ -771,7 +772,11 @@ export class WorkHandoffService {
       : result;
   }
 
-  async reassignPending(sender: AuthContext, id: string, body: unknown) {
+  async reassignPending(
+    sender: AuthContext,
+    id: string,
+    body: unknown,
+  ): Promise<LeafReassignSentHandoffResult | { status: 'not_found' | 'conflict' }> {
     const parsed = z
       .object({
         revision: z.number().int().nonnegative().safe(),
