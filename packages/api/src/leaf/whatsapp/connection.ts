@@ -696,10 +696,10 @@ export class WhatsAppConnections {
       if (recovery) this.reportRecoveryCode('WHATSAPP_RECOVERY_ROW_FAILED');
       throw new FoundationError('WHATSAPP_CONNECTION_STOPPED');
     }
-    // Company-line stores can be provisioned before a phone has linked them.
-    // Start the explicit QR auth flow on first use; legacy operator bindings
-    // still use sync unless they were created as registered accounts.
-    const pairingProcess = !row.authenticated && (row.registered || binding.companyLine === true);
+    // This path is reached only after the authenticated owner explicitly starts
+    // the connection. An unverified account needs QR pairing before it can send;
+    // startup recovery remains limited to rows already marked authenticated.
+    const pairingProcess = !row.authenticated;
     const lease = await this.observeRecoveryStage(recovery, 'WHATSAPP_RECOVERY_CLAIM_FAILED', () =>
       this.registry.claim(binding, authorize),
     );

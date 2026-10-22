@@ -1009,7 +1009,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     await connections.disconnect(owner, binding.accountId, check);
     await expect(connections.assertReady(binding)).rejects.toThrow('NOT_READY');
   });
-  test('legacy operator binding becomes authenticated only on sync connected and recovers', async () => {
+  test('legacy personal binding pairs only on explicit connect and recovers after authentication', async () => {
     await mkdir(binding.storePath, { recursive: true });
     const row = registry.rows.get(binding.accountId)!;
     row.registered = false;
@@ -1028,23 +1028,41 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       );
     connections = construct();
     expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    await expect(connections.state(owner, binding.accountId)).resolves.toMatchObject({
+      phase: 'idle',
+      verifiedConnected: false,
+    });
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
     await connections.connect(owner, binding.accountId, check);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
+      config,
+      binding.storePath,
+      true,
+    );
+    expect(row.authenticated).toBe(false);
+    event('qr_code', { code: 'synthetic-personal-QR' });
+    await settle();
+    expect(await connections.state(owner, binding.accountId)).toMatchObject({
+      phase: 'pairing',
+      qrCode: 'synthetic-personal-QR',
+      verifiedConnected: false,
+    });
+    event('connected');
+    await waitFor(() => jest.mocked(receiver.spawnWhatsAppReceiver).mock.calls.length === 2);
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
       config,
       binding.storePath,
       false,
     );
-    expect(row.authenticated).toBe(false);
-    await expect(connections.assertReady(binding)).rejects.toThrow('NOT_READY');
+    expect(row.authenticated).toBe(true);
     event('connected');
     await waitFor(() => row.state.phase === 'connected');
-    expect(row.authenticated).toBe(true);
     await connections.assertReady(binding);
     await connections.shutdown();
     expect(await registry.recoverable()).toEqual([row]);
     connections = construct();
     await connections.recover();
-    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(2);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(3);
     expect(receiver.spawnWhatsAppReceiver).toHaveBeenLastCalledWith(
       config,
       binding.storePath,
