@@ -11,7 +11,7 @@ import type {
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
-import type { WorkHandoffServiceDependencies } from '../handoff/service';
+import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
 import type { LeafFeatureDependencies } from '../features/permissions';
 import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CommunityToolPort } from '../work/community-tools';
@@ -51,9 +51,9 @@ import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/po
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
+import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
-import { createWorkHandoffRuntimeService } from '../handoff/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
@@ -184,7 +184,7 @@ export interface LeafRuntimeOptions
   findOwnedComposerFiles?: ComposerFileLookup;
   detectWhatsAppUploadType?: WhatsAppUploadTypeDetector;
   whatsappCompanyLineAdmin?: WhatsAppCompanyLineAdminRuntimeOptions;
-  handoff?: Omit<WorkHandoffServiceDependencies, 'workOrders' | 'canReceiveWork'>;
+  handoff?: WorkHandoffRuntimeDependencies;
 }
 
 export function requiredLeafAccessSecret(env: Record<string, string | undefined>): string {
@@ -1223,7 +1223,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     bridge,
   );
   const handoffs = options.handoff
-    ? createWorkHandoffRuntimeService(options.handoff, workOrders, foundation)
+    ? createWorkHandoffServiceResolver(options.handoff, workOrders, foundation)
     : undefined;
   router.use(
     createLeafRouter({

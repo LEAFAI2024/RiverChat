@@ -1,5 +1,5 @@
+import { createWorkHandoffRuntimeService, createWorkHandoffServiceResolver } from './runtime';
 import { workOrderReadPermission } from '../workorders/permissions';
-import { createWorkHandoffRuntimeService } from './runtime';
 
 describe('runtime handoff authorization', () => {
   it('reads an authorized Work Order and saves the handoff after the recipient Group check', async () => {
@@ -140,4 +140,86 @@ describe('runtime handoff authorization', () => {
       expect(store.createWorkHandoff).not.toHaveBeenCalled();
     },
   );
+});
+
+describe('runtime handoff configuration', () => {
+  function resolver(loadConfig: jest.Mock) {
+    const store = {
+      createWorkHandoff: jest.fn(),
+      getReceivedWorkHandoff: jest.fn(),
+      getSentWorkHandoff: jest.fn(),
+      claimWorkHandoff: jest.fn(),
+      cancelWorkHandoff: jest.fn(),
+      updateWorkHandoff: jest.fn(),
+    };
+    const workOrders = { get: jest.fn() };
+    const foundation = { verifyUserGroupRead: jest.fn() };
+    const resolve = createWorkHandoffServiceResolver(
+      {
+        store,
+        drafts: { saveWorkHandoffDraft: jest.fn(), verifyWorkHandoffDraft: jest.fn() },
+        findRecipient: jest.fn(),
+        canUseAgent: jest.fn(),
+        loadConfig,
+      },
+      workOrders,
+      foundation,
+    );
+    return { resolve, loadConfig, store, workOrders, foundation };
+  }
+
+  it('keeps handoff unavailable when the deployment config does not explicitly enable it', async () => {
+    const f = resolver(
+      jest
+        .fn()
+        .mockResolvedValue({ config: { leafHandoff: { enabled: false, claimLeaseMs: 60_000 } } }),
+    );
+    await expect(f.resolve()).rejects.toMatchObject({ code: 'WORK_HANDOFF_DISABLED' });
+    expect(f.loadConfig).toHaveBeenCalledWith({ baseOnly: true });
+    expect(f.store.createWorkHandoff).not.toHaveBeenCalled();
+    expect(f.workOrders.get).not.toHaveBeenCalled();
+  });
+
+  it('uses the AppService config shape and retries a config outage', async () => {
+    const failure = new Error('synthetic config outage');
+    const loadConfig = jest
+      .fn()
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue({ config: { leafHandoff: { enabled: true, claimLeaseMs: 90_000 } } });
+    const f = resolver(loadConfig);
+    await expect(f.resolve()).rejects.toBe(failure);
+    const service = await f.resolve();
+    await expect(f.resolve()).resolves.toBe(service);
+    expect(loadConfig).toHaveBeenCalledTimes(3);
+    expect(loadConfig).toHaveBeenNthCalledWith(3, { baseOnly: true });
+  });
+
+  it('applies the lease default when the validated YAML omits it', async () => {
+    const f = resolver(jest.fn().mockResolvedValue({ config: { leafHandoff: { enabled: true } } }));
+    const service = await f.resolve();
+    await expect(f.resolve()).resolves.toBe(service);
+  });
+
+  it('honors disabling and lease changes after the config cache is refreshed', async () => {
+    const loadConfig = jest
+      .fn()
+      .mockResolvedValueOnce({ config: { leafHandoff: { enabled: true, claimLeaseMs: 60_000 } } })
+      .mockResolvedValueOnce({ config: { leafHandoff: { enabled: false, claimLeaseMs: 60_000 } } })
+      .mockResolvedValue({ config: { leafHandoff: { enabled: true, claimLeaseMs: 90_000 } } });
+    const f = resolver(loadConfig);
+    const first = await f.resolve();
+    await expect(f.resolve()).rejects.toMatchObject({ code: 'WORK_HANDOFF_DISABLED' });
+    const changed = await f.resolve();
+    expect(changed).not.toBe(first);
+    await expect(f.resolve()).resolves.toBe(changed);
+    expect(loadConfig).toHaveBeenCalledTimes(4);
+  });
+
+  it('rejects invalid configured leases instead of constructing an active service', async () => {
+    const f = resolver(
+      jest.fn().mockResolvedValue({ config: { leafHandoff: { enabled: true, claimLeaseMs: 0 } } }),
+    );
+    await expect(f.resolve()).rejects.toThrow('INVALID_WORK_HANDOFF_LEASE');
+    expect(f.store.createWorkHandoff).not.toHaveBeenCalled();
+  });
 });

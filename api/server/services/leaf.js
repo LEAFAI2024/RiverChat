@@ -1,7 +1,10 @@
 const { Types } = require('mongoose');
-const { logger } = require('@librechat/data-schemas');
-const { createLeafRuntime, invalidateCachedAuthUserDoc } = require('@librechat/api');
-const { SystemCapabilities } = require('@librechat/data-schemas');
+const { logger, SystemCapabilities, tenantStorage } = require('@librechat/data-schemas');
+const {
+  createLeafRuntime,
+  createWorkHandoffAuthority,
+  invalidateCachedAuthUserDoc,
+} = require('@librechat/api');
 const {
   CacheKeys,
   SystemRoles,
@@ -19,10 +22,21 @@ const {
   getAgent,
   getRoleByName,
   findUsers,
+  createWorkHandoff,
+  getReceivedWorkHandoff,
+  getSentWorkHandoff,
+  claimWorkHandoff,
+  cancelWorkHandoff,
+  updateWorkHandoff,
+  saveWorkHandoffDraft,
+  verifyWorkHandoffDraft,
+  getUserPrincipals,
+  hasPermission,
 } = require('~/models');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { getModelsConfig } = require('~/server/controllers/ModelController');
+const { getAppConfig } = require('~/server/services/Config');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
@@ -34,6 +48,26 @@ function escapeRegex(value) {
 module.exports = createLeafRuntime({
   env: process.env,
   getRoleByName,
+  handoff: {
+    ...createWorkHandoffAuthority({
+      tenantStorage,
+      findUser,
+      getAgent,
+      getRoleByName,
+      getUserPrincipals,
+      hasPermission,
+    }),
+    store: {
+      createWorkHandoff,
+      getReceivedWorkHandoff,
+      getSentWorkHandoff,
+      claimWorkHandoff,
+      cancelWorkHandoff,
+      updateWorkHandoff,
+    },
+    drafts: { saveWorkHandoffDraft, verifyWorkHandoffDraft },
+    loadConfig: getAppConfig,
+  },
   // Reuse the installed byte-based detector; uploaded browser MIME is not authority.
   detectWhatsAppUploadType: async (path) => (await import('file-type')).fileTypeFromFile(path),
   whatsappCompanyLineAdmin: {

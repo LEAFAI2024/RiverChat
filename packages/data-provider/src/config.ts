@@ -4137,6 +4137,13 @@ export const configSchema = z.object({
   memory: memorySchema.optional(),
   summarization: summarizationConfigSchema.optional(),
   skillSync: skillSyncConfigSchema,
+  leafHandoff: z
+    .object({
+      enabled: z.boolean().default(false),
+      claimLeaseMs: z.number().int().min(1_000).max(3_600_000).default(60_000),
+    })
+    .strict()
+    .default(() => ({ enabled: false, claimLeaseMs: 60_000 })),
   skillDeletion: z
     .object({
       /** Enable only after every server that can write Skill files uses upload intents. */

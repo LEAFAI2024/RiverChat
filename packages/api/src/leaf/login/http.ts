@@ -79,7 +79,7 @@ export interface LeafHttpOptions {
   work?: LeafWorkService;
   workStore?: LeafWorkStore;
   workOrders?: WorkOrderService;
-  handoffs?: WorkHandoffService;
+  handoffs?: WorkHandoffService | (() => Promise<WorkHandoffService>);
   getOwnedConversation?: (riverUserId: string, conversationId: string) => Promise<boolean>;
   publicOrigin: string;
   secureCookies: boolean;
@@ -225,7 +225,8 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
             if (code === 'WORK_ORDER_SOURCE_UNAVAILABLE') statusCode = 503;
           }
           if (req.baseUrl.endsWith('/handoffs')) {
-            if (code === 'WORK_HANDOFF_NOT_FOUND') statusCode = 404;
+            if (code === 'WORK_HANDOFF_NOT_FOUND' || code === 'WORK_HANDOFF_DISABLED')
+              statusCode = 404;
             else if (
               code === 'WORK_HANDOFF_CONFLICT' ||
               code === 'WORK_HANDOFF_SOURCE_CHANGED' ||

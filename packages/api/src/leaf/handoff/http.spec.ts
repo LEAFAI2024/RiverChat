@@ -21,7 +21,7 @@ const draftId = 'e2ef7357-5452-4011-8e9b-975905cc3224';
 const claimToken = '8247852a-9112-4363-93b9-d39f8da092a8';
 const origin = 'https://fixture.example';
 
-function setup() {
+function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
   const service = {
     create: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
     read: jest.fn(async () => ({ id: handoffId, status: 'pending' })),
@@ -53,7 +53,7 @@ function setup() {
       drafts: {} as LeafHttpOptions['drafts'],
       bridge: { context } as unknown as LeafHttpOptions['bridge'],
       foundation: {} as LeafHttpOptions['foundation'],
-      handoffs: service as unknown as WorkHandoffService,
+      handoffs: resolveHandoffs ?? (service as unknown as WorkHandoffService),
       publicOrigin: origin,
       secureCookies: true,
       ready: Promise.resolve(),
@@ -77,6 +77,33 @@ function setup() {
       .set('Cookie', 'leaf_bridge=session-one');
   return { app, api, service, context };
 }
+
+it('does not read a LEAF session or write when handoff is disabled by deployment config', async () => {
+  const f = setup(async () => {
+    throw new FoundationError('WORK_HANDOFF_DISABLED');
+  });
+  const response = await f.api('post', '/').send({ id: handoffId });
+  expect(response.status).toBe(404);
+  expect(response.body).toMatchObject({
+    success: false,
+    error_code: 'WORK_HANDOFF_DISABLED',
+    write_allowed: false,
+  });
+  expect(f.context).not.toHaveBeenCalled();
+  expect(f.service.create).not.toHaveBeenCalled();
+});
+
+it('reports a config read failure as non-success without exposing its diagnostic', async () => {
+  const f = setup(async () => {
+    throw new Error('synthetic secret config payload');
+  });
+  const response = await f.api('get', `/received/${handoffId}`);
+  expect(response.status).toBe(500);
+  expect(response.body.error_code).toBe('LEAF_INTEGRATION_FAILED');
+  expect(response.text).not.toContain('synthetic secret config payload');
+  expect(f.context).not.toHaveBeenCalled();
+  expect(f.service.read).not.toHaveBeenCalled();
+});
 
 it('requires native auth, session cookie and same-origin write before dispatch', async () => {
   const f = setup();
