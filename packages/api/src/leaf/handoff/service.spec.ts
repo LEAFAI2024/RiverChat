@@ -47,6 +47,7 @@ function fixture() {
   const listReceivedWorkHandoffs = jest.fn();
   const listSentWorkHandoffs = jest.fn();
   const getSentWorkHandoff = jest.fn();
+  const getScopedWorkHandoff = jest.fn();
   const claimWorkHandoff = jest.fn();
   const cancelWorkHandoff = jest.fn();
   const pauseWorkHandoff = jest.fn();
@@ -69,6 +70,7 @@ function fixture() {
       listReceivedWorkHandoffs,
       listSentWorkHandoffs,
       getSentWorkHandoff,
+      getScopedWorkHandoff,
       claimWorkHandoff,
       cancelWorkHandoff,
       pauseWorkHandoff,
@@ -90,6 +92,7 @@ function fixture() {
     listReceivedWorkHandoffs,
     listSentWorkHandoffs,
     getSentWorkHandoff,
+    getScopedWorkHandoff,
     claimWorkHandoff,
     cancelWorkHandoff,
     pauseWorkHandoff,
@@ -791,4 +794,79 @@ it('does not overwrite a cancellation or a fenced claim conflict', async () => {
     status: 'conflict',
   });
   expect(f.updateWorkHandoff).toHaveBeenCalledTimes(1);
+});
+
+it('reads full cross-user handoff content only after admin authorization, source access and durable audit', async () => {
+  const f = fixture();
+  const admin = { ...sender, riverUserId: '507f1f77bcf86cd799439099' };
+  const record = { ...input, tenantId: sender.tenantId, instruction: input.instruction };
+  f.getScopedWorkHandoff.mockResolvedValue(record);
+  const authorize = jest.fn(async () => true);
+  const audit = jest.fn(async () => undefined);
+  await expect(
+    f.service.readAdministrative(
+      admin,
+      { id: input.id, groupId: input.groupId, workOrderId: input.workOrderId },
+      { authorize, audit },
+    ),
+  ).resolves.toBe(record);
+  expect(authorize).toHaveBeenCalledWith(admin, input.groupId, input.workOrderId);
+  expect(f.get).toHaveBeenCalledWith(admin, input.groupId, input.workOrderId);
+  expect(f.getScopedWorkHandoff).toHaveBeenCalledWith({
+    actor: { tenantId: admin.tenantId, userId: admin.riverUserId },
+    id: input.id,
+    groupId: input.groupId,
+    workOrderId: input.workOrderId,
+  });
+  expect(audit).toHaveBeenCalledWith({
+    tenantId: admin.tenantId,
+    actorUserId: admin.riverUserId,
+    handoffId: input.id,
+    groupId: input.groupId,
+    workOrderId: input.workOrderId,
+  });
+});
+
+it('fails closed on denied admin access or a failed audit write', async () => {
+  const f = fixture();
+  const scope = { id: input.id, groupId: input.groupId, workOrderId: input.workOrderId };
+  f.getScopedWorkHandoff.mockResolvedValue({ ...input });
+  const audit = jest.fn(async () => undefined);
+  await expect(
+    f.service.readAdministrative(sender, scope, {
+      authorize: async () => false,
+      audit,
+    }),
+  ).rejects.toThrow('WORK_HANDOFF_NOT_FOUND');
+  expect(f.getScopedWorkHandoff).not.toHaveBeenCalled();
+  expect(audit).not.toHaveBeenCalled();
+  await expect(
+    f.service.readAdministrative(sender, scope, {
+      authorize: async () => true,
+      audit: async () => {
+        throw new Error('AUDIT_UNAVAILABLE');
+      },
+    }),
+  ).rejects.toThrow('AUDIT_UNAVAILABLE');
+});
+
+it('does not expose administrative content when the current Work Order read fails or scope has no record', async () => {
+  const f = fixture();
+  const scope = { id: input.id, groupId: input.groupId, workOrderId: input.workOrderId };
+  const audit = jest.fn(async () => undefined);
+  const controls = { authorize: async () => true, audit };
+  f.get.mockRejectedValueOnce(new Error('WORK_ORDER_READ_DENIED'));
+  await expect(f.service.readAdministrative(sender, scope, controls)).rejects.toThrow(
+    'WORK_ORDER_READ_DENIED',
+  );
+  expect(f.getScopedWorkHandoff).not.toHaveBeenCalled();
+  f.getScopedWorkHandoff.mockResolvedValueOnce(null);
+  await expect(f.service.readAdministrative(sender, scope, controls)).rejects.toThrow(
+    'WORK_HANDOFF_NOT_FOUND',
+  );
+  f.getScopedWorkHandoff.mockResolvedValueOnce({ ...input, groupId: '772' });
+  await expect(f.service.readAdministrative(sender, scope, controls)).rejects.toThrow(
+    'WORK_HANDOFF_NOT_FOUND',
+  );
+  expect(audit).not.toHaveBeenCalled();
 });
