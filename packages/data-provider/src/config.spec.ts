@@ -112,6 +112,25 @@ describe('skill deletion worker config', () => {
   });
 });
 
+describe('LEAF work handoff config', () => {
+  it('stays disabled by default and accepts an explicit bounded claim lease', () => {
+    expect(configSchema.parse({ version: '1.0' }).leafHandoff).toEqual({
+      enabled: false,
+      claimLeaseMs: 60_000,
+    });
+    expect(
+      configSchema.parse({ version: '1.0', leafHandoff: { enabled: true, claimLeaseMs: 90_000 } })
+        .leafHandoff,
+    ).toEqual({ enabled: true, claimLeaseMs: 90_000 });
+  });
+
+  it.each([0, 999, 3_600_001, 1.5])('rejects an invalid claim lease %s', (claimLeaseMs) => {
+    expect(configSchema.safeParse({ version: '1.0', leafHandoff: { claimLeaseMs } }).success).toBe(
+      false,
+    );
+  });
+});
+
 describe('Notebook daily log schedule config', () => {
   it('defaults to automatic Singapore-time generation and accepts an override', () => {
     expect(configSchema.parse({ version: '1.0' }).notebook.dailyLog).toEqual({
