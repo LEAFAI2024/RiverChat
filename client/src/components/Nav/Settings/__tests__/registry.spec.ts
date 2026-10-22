@@ -30,6 +30,7 @@ const settingsContext: SettingsContextValue = {
   mascotAllowed: true,
   engineTTS: 'browser',
   langfuseConnectionAccess: false,
+  hasNextcloudEmailAccess: false,
   adminPanelURL: '',
   replyTabBadgeAllowed: true,
   replyNotificationsAllowed: true,
@@ -65,6 +66,13 @@ describe('settings registry', () => {
     expect(entry).toMatchObject({ tab: 'general', section: 'admin' });
     expect(entry?.show?.(settingsContext)).toBe(false);
     expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
+  });
+
+  it('shows the Email account connection only with Nextcloud Email access', () => {
+    const entry = registry.find((setting) => setting.id === 'nextcloudEmailConnection');
+    expect(entry).toMatchObject({ tab: 'account', section: 'connections' });
+    expect(entry?.show?.(settingsContext)).toBe(false);
+    expect(entry?.show?.({ ...settingsContext, hasNextcloudEmailAccess: true })).toBe(true);
   });
 
   it('references a valid tab and section for every entry', () => {

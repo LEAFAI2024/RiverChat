@@ -34,6 +34,22 @@ export function useSettingsContext(): SettingsContextValue {
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.USE,
   });
+  const hasNextcloudEmailUse = useHasAccess({
+    permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+    permission: Permissions.USE,
+  });
+  const hasNextcloudEmailRead = useHasAccess({
+    permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+    permission: Permissions.READ,
+  });
+  const hasMCPServerAccess = useHasAccess({
+    permissionType: PermissionTypes.MCP_SERVERS,
+    permission: Permissions.USE,
+  });
+  const hasNextcloudEmailAccess =
+    hasNextcloudEmailUse === true &&
+    hasNextcloudEmailRead === true &&
+    hasMCPServerAccess === true;
 
   const balanceEnabled = startupConfig?.balance?.enabled === true;
   const langfuseConnectionAccess = startupConfig?.langfuseConnectionAccess === true;
@@ -97,6 +113,7 @@ export function useSettingsContext(): SettingsContextValue {
       mascotAllowed,
       engineTTS,
       langfuseConnectionAccess,
+      hasNextcloudEmailAccess,
       adminPanelURL,
       replyTabBadgeAllowed,
       replyNotificationsAllowed,
@@ -126,6 +143,7 @@ export function useSettingsContext(): SettingsContextValue {
       mascotAllowed,
       engineTTS,
       langfuseConnectionAccess,
+      hasNextcloudEmailAccess,
       adminPanelURL,
       replyTabBadgeAllowed,
       replyNotificationsAllowed,

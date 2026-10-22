@@ -27,6 +27,7 @@ import ConversationModeSwitch from '../SettingsTabs/Speech/ConversationModeSwitc
 import EnableTwoFactorItem from '../SettingsTabs/Account/TwoFactorAuthentication';
 import LangfuseConnection from '../SettingsTabs/Integrations/LangfuseConnection';
 import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
+import EmailConnection from '../SettingsTabs/Integrations/EmailConnection';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
@@ -809,6 +810,15 @@ export const registry: SettingEntry[] = [
     keywords: ['langfuse', 'observability', 'tracing', 'telemetry', 'traces'],
     show: (ctx) => ctx.langfuseConnectionAccess,
     Component: LangfuseConnection,
+  },
+  {
+    id: 'nextcloudEmailConnection',
+    tab: SettingsTabValues.ACCOUNT,
+    section: 'connections',
+    labelKey: 'com_ui_settings_label_email_account',
+    keywords: ['email', 'mail', 'imap', 'smtp', 'nextcloud', 'connect', 'account'],
+    show: (ctx) => ctx.hasNextcloudEmailAccess,
+    Component: EmailConnection,
   },
   // Data controls · Danger zone
   {

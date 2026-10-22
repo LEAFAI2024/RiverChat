@@ -111,7 +111,12 @@ export function useMCPServerManager({
   const mcpServersReady = useCatalogReady('mcpServers');
   const mcpEnabled = canUseMcp && mcpServersReady;
 
-  const { data: loadedServers, isLoading } = useMCPServersQuery({ enabled: mcpEnabled });
+  const {
+    data: loadedServers,
+    isLoading,
+    isError: isServerListError,
+    refetch: refetchServerList,
+  } = useMCPServersQuery({ enabled: mcpEnabled });
   const mcpToolsReady = useCatalogReady('mcpTools');
   const { data: discoveredMCPTools } = useMCPToolsQuery({
     enabled:
@@ -859,10 +864,13 @@ export function useMCPServerManager({
   return useMemo(
     () => ({
       availableMCPServers,
+      mcpServersReady,
       /** MCP servers filtered for chat menu selection (chatMenu !== false && !consumeOnly) */
       selectableServers,
       availableMCPServersMap: loadedServers,
       isLoading,
+      isServerListError,
+      refetchServerList,
       connectionStatus,
       initializeServer,
       cancelOAuthFlow,
@@ -893,9 +901,12 @@ export function useMCPServerManager({
     }),
     [
       availableMCPServers,
+      mcpServersReady,
       selectableServers,
       loadedServers,
       isLoading,
+      isServerListError,
+      refetchServerList,
       connectionStatus,
       initializeServer,
       cancelOAuthFlow,
