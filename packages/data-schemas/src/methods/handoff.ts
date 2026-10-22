@@ -53,6 +53,13 @@ export interface WorkHandoffMethods {
     sender: WorkHandoffActor;
     id: string;
   }) => Promise<WorkHandoffRecord | null>;
+  /** For a separately authorized administrator; never infer permission from this storage lookup. */
+  getScopedWorkHandoff: (params: {
+    actor: WorkHandoffActor;
+    id: string;
+    groupId: string;
+    workOrderId: string;
+  }) => Promise<WorkHandoffRecord | null>;
   claimWorkHandoff: (params: {
     recipient: WorkHandoffActor;
     id: string;
@@ -395,6 +402,20 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
       if (!/^\S{1,256}$/.test(id)) throw new Error('INVALID_WORK_HANDOFF_ID');
       const row = await model()
         .findOne({ tenantId: sender.tenantId, senderUser: sender.userId, id })
+        .exec();
+      return row ? toRecord(row) : null;
+    },
+    getScopedWorkHandoff: async ({ actor, id, groupId, workOrderId }) => {
+      requireActor(actor);
+      if (
+        !/^\S{1,256}$/.test(id) ||
+        !/^[1-9]\d*$/.test(groupId) ||
+        !/^[1-9]\d*$/.test(workOrderId)
+      ) {
+        throw new Error('INVALID_WORK_HANDOFF_SCOPE');
+      }
+      const row = await model()
+        .findOne({ tenantId: actor.tenantId, groupId, workOrderId, id })
         .exec();
       return row ? toRecord(row) : null;
     },

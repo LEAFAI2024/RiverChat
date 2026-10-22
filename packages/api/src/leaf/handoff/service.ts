@@ -55,6 +55,7 @@ export interface WorkHandoffServiceDependencies {
     | 'listReceivedWorkHandoffs'
     | 'listSentWorkHandoffs'
     | 'getSentWorkHandoff'
+    | 'getScopedWorkHandoff'
     | 'claimWorkHandoff'
     | 'cancelWorkHandoff'
     | 'pauseWorkHandoff'
@@ -301,6 +302,73 @@ export class WorkHandoffService {
 
   async read(recipient: AuthContext, id: string): Promise<WorkHandoffRecord> {
     return (await this.readAuthorized(recipient, id)).record;
+  }
+
+  /** The caller must supply admin authorization, an admin-scoped source reader and durable audit. */
+  async readAdministrative(
+    actor: AuthContext,
+    scope: { id: string; groupId: string; workOrderId: string },
+    controls: {
+      authorize: (actor: AuthContext, groupId: string, workOrderId: string) => Promise<boolean>;
+      readSource: (
+        actor: AuthContext,
+        groupId: string,
+        workOrderId: string,
+      ) => Promise<{ tenantId: string; detail: WorkOrderDetailResponse }>;
+      audit: (event: {
+        tenantId: string;
+        actorUserId: string;
+        handoffId: string;
+        groupId: string;
+        workOrderId: string;
+        senderUserId: string;
+        recipientUserId: string;
+      }) => Promise<void>;
+    },
+  ): Promise<WorkHandoffRecord> {
+    if (
+      !z.string().uuid().safeParse(scope.id).success ||
+      !positiveId.safeParse(scope.groupId).success ||
+      !positiveId.safeParse(scope.workOrderId).success
+    ) {
+      throw new FoundationError('INVALID_WORK_HANDOFF_SCOPE');
+    }
+    if (!(await controls.authorize(actor, scope.groupId, scope.workOrderId))) {
+      throw new FoundationError('WORK_HANDOFF_NOT_FOUND');
+    }
+    const source = await controls.readSource(actor, scope.groupId, scope.workOrderId);
+    if (
+      source.tenantId !== actor.tenantId ||
+      source.detail.completeness !== 'full' ||
+      source.detail.groupId !== scope.groupId ||
+      !source.detail.order ||
+      String(source.detail.order.id) !== scope.workOrderId ||
+      String(source.detail.order.groupId) !== scope.groupId
+    ) {
+      throw new FoundationError('WORK_HANDOFF_SOURCE_UNAVAILABLE');
+    }
+    const record = await this.deps.store.getScopedWorkHandoff({
+      actor: { tenantId: actor.tenantId, userId: actor.riverUserId },
+      ...scope,
+    });
+    if (
+      !record ||
+      record.id !== scope.id ||
+      record.groupId !== scope.groupId ||
+      record.workOrderId !== scope.workOrderId
+    ) {
+      throw new FoundationError('WORK_HANDOFF_NOT_FOUND');
+    }
+    await controls.audit({
+      tenantId: actor.tenantId,
+      actorUserId: actor.riverUserId,
+      handoffId: scope.id,
+      groupId: scope.groupId,
+      workOrderId: scope.workOrderId,
+      senderUserId: record.senderUserId,
+      recipientUserId: record.recipientUserId,
+    });
+    return record;
   }
 
   async claim(

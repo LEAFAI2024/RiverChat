@@ -173,6 +173,29 @@ it('shows the work only to its exact recipient and tenant', async () => {
   ).resolves.toEqual({ records: [] });
 });
 
+it('requires the exact tenant, Group and Work Order for an administrative storage lookup', async () => {
+  await methods.createWorkHandoff({ sender, input });
+  const actor = { tenantId: sender.tenantId, userId: otherUserId };
+  const scope = {
+    actor,
+    id: input.id,
+    groupId: input.groupId,
+    workOrderId: input.workOrderId,
+  };
+  await expect(methods.getScopedWorkHandoff(scope)).resolves.toMatchObject({
+    id: input.id,
+    instruction: input.instruction,
+  });
+  await expect(
+    methods.getScopedWorkHandoff({ ...scope, actor: { ...actor, tenantId: 'team-two' } }),
+  ).resolves.toBeNull();
+  await expect(methods.getScopedWorkHandoff({ ...scope, groupId: '772' })).resolves.toBeNull();
+  await expect(methods.getScopedWorkHandoff({ ...scope, workOrderId: '1165' })).resolves.toBeNull();
+  await expect(methods.getScopedWorkHandoff({ ...scope, groupId: '' })).rejects.toThrow(
+    'INVALID_WORK_HANDOFF_SCOPE',
+  );
+});
+
 it('pages past 50 completed records to find older pending work', async () => {
   await methods.createWorkHandoff({ sender, input });
   await WorkHandoff.insertMany(
