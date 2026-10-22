@@ -768,10 +768,11 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           return remoteClient.call(name, input, owner);
         };
         const assistantTools: StructuredToolInterface[] = createLeafRemoteTools(remotePort);
-        if (options.env.LEAF_REPORT_GENERATION_URL) {
+        if (options.env.LEAF_REPORT_GENERATION_URL && options.env.LEAF_REPORT_GENERATION_TOKEN) {
           assistantTools.push(
             createLeafReportGenerationTool(
               options.env.LEAF_REPORT_GENERATION_URL,
+              options.env.LEAF_REPORT_GENERATION_TOKEN,
               async (groupId) => {
                 await ready;
                 await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, 'READ');

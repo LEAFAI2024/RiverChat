@@ -1,11 +1,15 @@
 import { createLeafReportGenerationTool } from './report-generation';
 
-const serviceUrl = 'http://54.218.143.104:8081';
+const serviceUrl = 'https://reports.example.com';
+const serviceToken = 'test-report-api-token-is-at-least-thirty-two';
+const jobId = '9c6d4d16-a824-4f8f-8671-c5a5f62c6400';
 const input = {
   groupId: '764',
   dateFrom: '2026-10-21',
   dateTo: '2026-10-21',
 };
+const markdownPath = `/report-artifacts/${jobId}/markdown?expires=1792700000&signature=${'a'.repeat(64)}`;
+const pdfPath = `/report-artifacts/${jobId}/pdf?expires=1792700000&signature=${'b'.repeat(64)}`;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -18,47 +22,57 @@ function mockFetch(): jest.MockedFunction<typeof fetch> {
   return jest.fn() as unknown as jest.MockedFunction<typeof fetch>;
 }
 
-test('creates, waits for, and returns the source Markdown and PDF links for an authorized Group', async () => {
+test('creates, polls, and returns the source Markdown plus signed PDF and Markdown links', async () => {
   const authorize = jest.fn(async () => {});
   const fetchMock = mockFetch()
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
     .mockResolvedValueOnce(
       jsonResponse({
-        job_id: 'report-1',
-        status: 'queued',
-        report_type: 'ai_manager_daily_operations_report',
-        report_period: 'daily',
+        job_id: jobId,
+        status: 'succeeded',
+        report_type: 'daily_property_operations',
+        artifact_urls: { markdown: markdownPath, pdf: pdfPath },
       }),
     )
-    .mockResolvedValueOnce(jsonResponse({ job_id: 'report-1', status: 'succeeded' }))
     .mockResolvedValueOnce(new Response('# Daily report', { status: 200 }));
-  const tool = createLeafReportGenerationTool(serviceUrl, authorize, fetchMock);
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, authorize, fetchMock);
 
   const result = JSON.parse(await tool.invoke(input));
 
   expect(authorize).toHaveBeenCalledWith('764');
   expect(fetchMock).toHaveBeenCalledTimes(3);
-  expect(String(fetchMock.mock.calls[0][0])).toBe(`${serviceUrl}/report-generation/jobs`);
+  expect(String(fetchMock.mock.calls[0][0])).toBe(`${serviceUrl}/report-jobs`);
+  expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({
+    Authorization: `Bearer ${serviceToken}`,
+  });
   expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
-    id_group: 764,
+    id_group: '764',
     date_from: '2026-10-21',
     date_to: '2026-10-21',
   });
+  expect(String(fetchMock.mock.calls[1][0])).toBe(`${serviceUrl}/report-jobs/${jobId}`);
+  expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({
+    Authorization: `Bearer ${serviceToken}`,
+  });
+  expect(String(fetchMock.mock.calls[2][0])).toBe(`${serviceUrl}${markdownPath}`);
   expect(result).toEqual({
     success: true,
-    jobId: 'report-1',
+    jobId,
     status: 'succeeded',
-    reportType: 'ai_manager_daily_operations_report',
-    reportPeriod: 'daily',
+    reportType: 'daily_property_operations',
+    dateFrom: input.dateFrom,
+    dateTo: input.dateTo,
     markdown: '# Daily report',
-    markdownUrl: `${serviceUrl}/report-generation/jobs/report-1/file?format=md`,
-    pdfUrl: `${serviceUrl}/report-generation/jobs/report-1/file?format=pdf`,
+    markdownUrl: `${serviceUrl}${markdownPath}`,
+    pdfUrl: `${serviceUrl}${pdfPath}`,
   });
 });
 
-test('does not call the external service when Group authorization fails', async () => {
+test('does not call the report service when Group authorization fails', async () => {
   const fetchMock = mockFetch();
   const tool = createLeafReportGenerationTool(
     serviceUrl,
+    serviceToken,
     async () => {
       throw new Error('denied');
     },
@@ -72,49 +86,88 @@ test('does not call the external service when Group authorization fails', async 
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-test('reports a failed job and does not fetch a report artifact', async () => {
+test('reports a failed job without returning artifact links', async () => {
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: 'report-2', status: 'queued' }))
-    .mockResolvedValueOnce(jsonResponse({ job_id: 'report-2', status: 'failed' }));
-  const tool = createLeafReportGenerationTool(serviceUrl, async () => {}, fetchMock);
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'failed' }));
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
 
   expect(JSON.parse(await tool.invoke(input))).toEqual({
     success: false,
-    jobId: 'report-2',
+    jobId,
     code: 'REPORT_JOB_FAILED',
   });
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-test('rejects an API response whose polled job ID differs from the created job', async () => {
+test('rejects a polled job whose ID differs from the created job', async () => {
+  const otherJobId = '8c6d4d16-a824-4f8f-8671-c5a5f62c6401';
   const fetchMock = mockFetch()
-    .mockResolvedValueOnce(jsonResponse({ job_id: 'report-3', status: 'queued' }))
-    .mockResolvedValueOnce(jsonResponse({ job_id: 'other-job', status: 'succeeded' }));
-  const tool = createLeafReportGenerationTool(serviceUrl, async () => {}, fetchMock);
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(jsonResponse({ job_id: otherJobId, status: 'succeeded' }));
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
 
   expect(JSON.parse(await tool.invoke(input))).toEqual({
     success: false,
-    jobId: 'report-3',
+    jobId,
     code: 'REPORT_JOB_ID_MISMATCH',
+  });
+});
+
+test('does not report success when a succeeded job has no signed artifacts', async () => {
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'succeeded' }));
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  expect(JSON.parse(await tool.invoke(input))).toEqual({
+    success: false,
+    jobId,
+    status: 'succeeded',
+    code: 'REPORT_ARTIFACTS_UNAVAILABLE',
   });
   expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
-test('validates date ranges before making an API request', async () => {
-  const fetchMock = mockFetch();
-  const tool = createLeafReportGenerationTool(serviceUrl, async () => {}, fetchMock);
+test('does not follow report artifact URLs outside the configured service origin', async () => {
+  const fetchMock = mockFetch()
+    .mockResolvedValueOnce(jsonResponse({ job_id: jobId, status: 'queued' }))
+    .mockResolvedValueOnce(
+      jsonResponse({
+        job_id: jobId,
+        status: 'succeeded',
+        artifact_urls: {
+          markdown: `https://attacker.example${markdownPath}`,
+          pdf: pdfPath,
+        },
+      }),
+    );
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
 
-  await expect(
-    tool.invoke({ ...input, dateFrom: '2026-10-22', dateTo: '2026-10-21' }),
-  ).rejects.toThrow();
+  expect(JSON.parse(await tool.invoke(input))).toEqual({
+    success: false,
+    jobId,
+    code: 'REPORT_ARTIFACT_URL_INVALID',
+  });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+test('validates dates before making a report request', async () => {
+  const fetchMock = mockFetch();
+  const tool = createLeafReportGenerationTool(serviceUrl, serviceToken, async () => {}, fetchMock);
+
+  await expect(tool.invoke({ ...input, dateFrom: '2026-10-22', dateTo: '2026-10-21' })).rejects.toThrow();
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-test('rejects unencrypted, non-documented report API destinations', () => {
+test('requires HTTPS and a service token of at least 32 characters', () => {
   expect(() =>
-    createLeafReportGenerationTool('http://reports.example.com', async () => {}),
+    createLeafReportGenerationTool('http://reports.example.com', serviceToken, async () => {}),
   ).toThrow('REPORT_API_URL_INVALID');
   expect(() =>
-    createLeafReportGenerationTool('https://reports.example.com/api', async () => {}),
+    createLeafReportGenerationTool(`${serviceUrl}/api`, serviceToken, async () => {}),
   ).toThrow('REPORT_API_URL_INVALID');
+  expect(() => createLeafReportGenerationTool(serviceUrl, 'short', async () => {})).toThrow(
+    'REPORT_API_TOKEN_NOT_CONFIGURED',
+  );
 });
