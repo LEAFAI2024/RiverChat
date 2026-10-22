@@ -159,7 +159,10 @@ export function parseSystemAssignees(
               name: z.string().trim().min(1),
               state: z.literal('active'),
               reassigned: z.union([z.literal(0), z.literal(false)]),
-              id_group: z.number().int().positive().safe(),
+              // The official assignee source is keyed by exact Work Order ID and omits Group ID.
+              // Keep validating the Group whenever the source supplies it; the sync caller has
+              // already verified this Work Order's Group from its exact detail response.
+              id_group: z.number().int().positive().safe().optional(),
             })
             .passthrough(),
         ),
@@ -167,7 +170,11 @@ export function parseSystemAssignees(
     })
     .safeParse(source);
   if (!parsed.success) throw new FoundationError('INVALID_WORK_RESPONSE');
-  if (parsed.data.data.assignees.some((row) => String(row.id_group) !== groupId))
+  if (
+    parsed.data.data.assignees.some(
+      (row) => row.id_group !== undefined && String(row.id_group) !== groupId,
+    )
+  )
     throw new FoundationError('WORK_SOURCE_MISMATCH');
   const ids = new Set(parsed.data.data.assignees.map((row) => row.id_feedback_assignee));
   if (ids.size !== parsed.data.data.assignees.length)

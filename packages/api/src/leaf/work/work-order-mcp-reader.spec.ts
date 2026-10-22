@@ -303,7 +303,7 @@ describe('LeafWorkOrderMcpReader', () => {
     ).rejects.toThrow('INVALID_WORK_RESPONSE');
   });
 
-  test('rejects a non-empty assignee response when a row has no Group ID', async () => {
+  test('accepts exact Work Order assignee rows when the source omits Group ID', async () => {
     const text = JSON.stringify({
       status: 'success',
       status_code: 200,
@@ -323,8 +323,7 @@ describe('LeafWorkOrderMcpReader', () => {
     });
     const reader = new LeafWorkOrderMcpReader(endpoint, responseFor(text));
 
-    await expect(reader.readAssigneesForSystem('764', 1016)).rejects.toThrow(
-      'INVALID_WORK_RESPONSE',
-    );
+    const result = await reader.readAssigneesForSystem('764', 1016);
+    expect(result.assignees).toEqual([{ assignmentId: 9, userId: 27, name: 'Teow' }]);
   });
 });
