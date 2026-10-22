@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { QueryKeys, apiBaseUrl, dataService, request } from 'librechat-data-provider';
+import { QueryKeys, dataService } from 'librechat-data-provider';
 import type {
   LeafAdministrativeHandoffDetail,
   LeafAdministrativeHandoffsPage,
@@ -42,8 +42,7 @@ export function useAdministrativeHandoffs(accountId: string, open: boolean, curs
     async () => {
       const session = captureLeafSession(accountId);
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
-      const url = `${apiBaseUrl()}/api/auth/leaf/handoffs/admin${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
-      const result = await request.get<LeafAdministrativeHandoffsPage>(url);
+      const result = await dataService.getLeafAdministrativeHandoffs(undefined, cursor);
       if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
       if (
         !result ||

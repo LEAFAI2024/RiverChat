@@ -13,10 +13,23 @@ import {
   leafWorkCapture,
   leafWorkOrder,
   leafWorkOrderReferences,
+  leafAdministrativeHandoffs,
   leafTaskConversations,
   messages,
   messagesList,
 } from '../src/api-endpoints';
+
+describe('administrative handoff list endpoint', () => {
+  it('supports tenant-wide paging without a Group and preserves exact Group requests', () => {
+    expect(leafAdministrativeHandoffs()).toBe('/api/auth/leaf/handoffs/admin');
+    expect(leafAdministrativeHandoffs(undefined, 'cursor/a')).toBe(
+      '/api/auth/leaf/handoffs/admin?cursor=cursor%2Fa',
+    );
+    expect(leafAdministrativeHandoffs('764', 'cursor/a')).toBe(
+      '/api/auth/leaf/handoffs/admin?groupId=764&cursor=cursor%2Fa',
+    );
+  });
+});
 
 describe('message list transport', () => {
   it('keeps a conversation page on the cursor-enabled query route', () => {

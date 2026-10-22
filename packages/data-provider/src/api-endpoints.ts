@@ -279,8 +279,8 @@ export const leafCompleteReceivedHandoff = (id: string) =>
   `${leafReceivedHandoffDetail(id)}/complete`;
 export const leafSentHandoffs = (groupId: string, cursor?: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent?groupId=${encodeURIComponent(groupId)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-export const leafAdministrativeHandoffs = (groupId: string, cursor?: string) =>
-  `${BASE_URL}/api/auth/leaf/handoffs/admin?groupId=${encodeURIComponent(groupId)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const leafAdministrativeHandoffs = (groupId?: string, cursor?: string) =>
+  `${BASE_URL}/api/auth/leaf/handoffs/admin${groupId ? `?groupId=${encodeURIComponent(groupId)}` : ''}${cursor ? `${groupId ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : ''}`;
 export const leafAdministrativeHandoffAccess = () =>
   `${BASE_URL}/api/auth/leaf/handoffs/admin/access`;
 export const leafAdministrativeHandoffDetail = (id: string, groupId: string, workOrderId: string) =>

@@ -494,7 +494,7 @@ export const getLeafSentHandoffs = (
   cursor?: string,
 ): Promise<LeafSentHandoffsPage> => request.get(endpoints.leafSentHandoffs(groupId, cursor));
 export const getLeafAdministrativeHandoffs = (
-  groupId: string,
+  groupId?: string,
   cursor?: string,
 ): Promise<LeafAdministrativeHandoffsPage> =>
   request.get(endpoints.leafAdministrativeHandoffs(groupId, cursor));
