@@ -1,0 +1,110 @@
+import React from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import '@testing-library/jest-dom/extend-expect';
+import { Permissions, PermissionTypes, SystemRoles } from 'librechat-data-provider';
+import AdminSettingsDialog from './AdminSettingsDialog';
+
+const mockMutate = jest.fn();
+const mockRetryRoleList = jest.fn();
+const mockRetryRole = jest.fn();
+const mockRoleState = {
+  selectedRole: SystemRoles.USER,
+  isSelectedCustomRole: false,
+  isCustomRoleLoading: false,
+  isCustomRoleError: false,
+  isRoleListLoading: false,
+  isRoleListError: false,
+  isRoleLoading: false,
+  isRoleError: false,
+  isRoleReady: true,
+  retryRoleList: mockRetryRoleList,
+  retryRole: mockRetryRole,
+  defaultValues: { [Permissions.USE]: false, [Permissions.READ]: false },
+  roleDropdownItems: [{ label: SystemRoles.USER, onClick: jest.fn() }],
+};
+
+jest.mock('@ariakit/react', () => ({
+  MenuButton: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button type="button" {...props}>
+      {children}
+    </button>
+  ),
+}));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  useAuthContext: () => ({ user: { role: 'ADMIN' } }),
+  useRoleSelector: () => mockRoleState,
+}));
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  DropdownPopup: ({ trigger }: { trigger: React.ReactNode }) => trigger,
+}));
+
+describe('AdminSettingsDialog role loading safeguards', () => {
+  const mutation = { mutate: mockMutate, isLoading: false };
+
+  beforeEach(() => {
+    mockMutate.mockReset();
+    mockRetryRoleList.mockReset();
+    mockRetryRole.mockReset();
+    Object.assign(mockRoleState, {
+      isRoleListLoading: false,
+      isRoleListError: false,
+      isRoleLoading: false,
+      isRoleError: false,
+      isRoleReady: true,
+    });
+  });
+
+  function renderDialog() {
+    return render(
+      <AdminSettingsDialog
+        permissionType={PermissionTypes.NEXTCLOUD_EMAIL}
+        sectionKey="com_ui_nextcloud_email"
+        permissions={[
+          { permission: Permissions.USE, labelKey: 'com_ui_nextcloud_allow_use' },
+          { permission: Permissions.READ, labelKey: 'com_ui_nextcloud_allow_read' },
+          { permission: Permissions.CREATE, labelKey: 'com_ui_nextcloud_allow_create' },
+          { permission: Permissions.UPDATE, labelKey: 'com_ui_nextcloud_allow_update' },
+          { permission: Permissions.DELETE, labelKey: 'com_ui_nextcloud_allow_delete' },
+        ]}
+        menuId="nextcloud-role-dropdown"
+        mutation={mutation}
+      />,
+    );
+  }
+
+  it('prevents saving while role data is loading', () => {
+    mockRoleState.isRoleListLoading = true;
+    mockRoleState.isRoleReady = false;
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_admin_settings' }));
+
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('shows a retry action and prevents saving when role loading fails', () => {
+    mockRoleState.isRoleError = true;
+    mockRoleState.isRoleReady = false;
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_admin_settings' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_permissions_failed_load');
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRetryRoleList).toHaveBeenCalledTimes(1);
+    expect(mockRetryRole).toHaveBeenCalledTimes(1);
+  });
+
+  it('prevents saving when the role list fails and permits retrying the list', () => {
+    mockRoleState.isRoleListError = true;
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_admin_settings' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_permissions_failed_load');
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRetryRoleList).toHaveBeenCalledTimes(1);
+  });
+});

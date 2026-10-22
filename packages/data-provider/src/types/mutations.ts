@@ -281,6 +281,12 @@ export type UpdatePermVars<T> = {
   updates: Partial<T>;
 };
 
+export type UpdateNextcloudRolePermissionsVars = {
+  roleName: string;
+  permissionType: p.PermissionTypes.NEXTCLOUD_EMAIL | p.PermissionTypes.NEXTCLOUD_FILES;
+  updates: Partial<p.TLeafFeaturePermissions>;
+};
+
 export type UpdatePromptPermVars = UpdatePermVars<p.TPromptPermissions>;
 export type UpdateMemoryPermVars = UpdatePermVars<p.TMemoryPermissions>;
 export type UpdateAgentPermVars = UpdatePermVars<p.TAgentPermissions>;

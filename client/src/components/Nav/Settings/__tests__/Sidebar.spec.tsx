@@ -16,6 +16,7 @@ const ctx: SettingsContextValue = {
   hasPrompts: false,
   isLocalProvider: true,
   isLeafProvider: false,
+  isAdmin: false,
   emailEnabled: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,

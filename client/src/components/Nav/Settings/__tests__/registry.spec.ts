@@ -18,6 +18,7 @@ const settingsContext: SettingsContextValue = {
   hasPrompts: false,
   isLocalProvider: true,
   isLeafProvider: false,
+  isAdmin: false,
   emailEnabled: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,
@@ -57,6 +58,13 @@ describe('settings registry', () => {
   it('has unique ids', () => {
     const ids = registry.map((e) => e.id);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('shows Nextcloud role access controls to admins only', () => {
+    const entry = registry.find((setting) => setting.id === 'nextcloudAccess');
+    expect(entry).toMatchObject({ tab: 'general', section: 'admin' });
+    expect(entry?.show?.(settingsContext)).toBe(false);
+    expect(entry?.show?.({ ...settingsContext, isAdmin: true })).toBe(true);
   });
 
   it('references a valid tab and section for every entry', () => {

@@ -4,6 +4,7 @@ import {
   AgentCapabilities,
   Permissions,
   PermissionTypes,
+  SystemRoles,
   isTwoFactorPolicyProvider,
 } from 'librechat-data-provider';
 import type { SettingsContextValue } from './types';
@@ -39,6 +40,7 @@ export function useSettingsContext(): SettingsContextValue {
   const adminPanelURL = startupConfig?.adminPanelURL ?? '';
   const isLocalProvider = user?.provider === 'local';
   const isLeafProvider = user?.provider === 'leaf';
+  const isAdmin = user?.role === SystemRoles.ADMIN;
   const emailEnabled = startupConfig?.emailEnabled === true;
   const allowEmailChange = startupConfig?.allowEmailChange === true;
   const passkeyLoginEnabled = startupConfig?.passkeyLoginEnabled === true;
@@ -83,6 +85,7 @@ export function useSettingsContext(): SettingsContextValue {
       hasPrompts: hasPromptsBool,
       isLocalProvider,
       isLeafProvider,
+      isAdmin,
       emailEnabled,
       allowEmailChange,
       passkeyLoginEnabled,
@@ -111,6 +114,7 @@ export function useSettingsContext(): SettingsContextValue {
       hasPromptsBool,
       isLocalProvider,
       isLeafProvider,
+      isAdmin,
       emailEnabled,
       allowEmailChange,
       passkeyLoginEnabled,

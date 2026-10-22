@@ -5,6 +5,7 @@ import { ChevronDown, ShieldEllipsis } from 'lucide-react';
 import { Permissions, SystemRoles } from 'librechat-data-provider';
 import {
   Label,
+  Alert,
   Button,
   Switch,
   OGDialog,
@@ -138,6 +139,13 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
     isSelectedCustomRole,
     isCustomRoleLoading,
     isCustomRoleError,
+    isRoleListLoading,
+    isRoleListError,
+    isRoleLoading,
+    isRoleError,
+    isRoleReady,
+    retryRoleList,
+    retryRole,
     defaultValues,
     roleDropdownItems,
   } = useRoleSelector(permissionType);
@@ -186,7 +194,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
     <Button
       size="sm"
       variant="outline"
-      className="relative h-9 w-full font-medium"
+      className="relative h-9 w-full"
       aria-label={localize('com_ui_admin_settings')}
     >
       <ShieldEllipsis className="size-5 cursor-pointer" aria-hidden="true" />
@@ -221,6 +229,23 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
 
           <form onSubmit={handleSubmit(onSubmit)}>
             <div className="space-y-4 p-4 sm:p-6">
+              {(isRoleListError || isRoleError) && (
+                <Alert variant="error" role="alert">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <span className="flex-1">{localize('com_ui_permissions_failed_load')}</span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        void Promise.all([retryRoleList(), retryRole()]);
+                      }}
+                    >
+                      {localize('com_ui_retry')}
+                    </Button>
+                  </div>
+                </Alert>
+              )}
               <div className="border-border-light bg-surface-secondary grid gap-3 rounded-xl border p-4 sm:grid-cols-[minmax(0,1fr)_9rem] sm:items-center">
                 <span id={roleLabelId} className="text-text-primary text-sm font-semibold">
                   {localize('com_ui_role_select')}
@@ -293,16 +318,20 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
               </div>
             </div>
 
-            <OGDialogFooter className="bg-transparent px-4 py-4 sm:px-6">
+            <OGDialogFooter className="px-4 py-4 sm:px-6">
               <Button
                 type="submit"
                 variant="submit"
                 disabled={
                   isSubmitting ||
                   isLoading ||
+                  isRoleListLoading ||
+                  isRoleListError ||
+                  isRoleLoading ||
+                  isRoleError ||
+                  !isRoleReady ||
                   (isSelectedCustomRole && (isCustomRoleLoading || isCustomRoleError))
                 }
-                className="font-bold"
                 aria-label={localize('com_ui_save')}
               >
                 {localize('com_ui_save')}

@@ -1813,6 +1813,14 @@ export function getRole(roleName: string): Promise<r.TRole> {
   return request.get(endpoints.getRole(roleName));
 }
 
+export function updateNextcloudRolePermissions(
+  variables: m.UpdateNextcloudRolePermissionsVars,
+): Promise<{ role: r.TRole }> {
+  return request.patch(endpoints.updateAdminRolePermissions(variables.roleName), {
+    permissions: { [variables.permissionType]: variables.updates },
+  });
+}
+
 export function updatePromptPermissions(
   variables: m.UpdatePromptPermVars,
 ): Promise<m.UpdatePermResponse> {

@@ -8,22 +8,29 @@ export function useRoleSelector(permissionType: PermissionTypes) {
   const { user, roles } = useAuthContext();
   const [selectedRole, setSelectedRole] = useState<string>(SystemRoles.USER);
 
-  const { data: roleList } = useListRoles({
-    enabled: user?.role === SystemRoles.ADMIN,
-  });
+  const {
+    data: roleList,
+    isLoading: isRoleListLoading,
+    isError: isRoleListError,
+    refetch: retryRoleList,
+  } = useListRoles({ enabled: user?.role === SystemRoles.ADMIN });
 
   const isSelectedCustomRole = !isSystemRoleName(selectedRole);
 
   const {
-    data: customRoleData = null,
-    isLoading: isCustomRoleLoading,
-    isError: isCustomRoleError,
-  } = useGetRole(isSelectedCustomRole ? selectedRole : '_', { enabled: isSelectedCustomRole });
+    data: selectedRoleData = null,
+    isLoading: isRoleLoading,
+    isError: isRoleError,
+    refetch: retryRole,
+  } = useGetRole(selectedRole, {
+    enabled: user?.role === SystemRoles.ADMIN,
+    refetchOnMount: true,
+  });
 
   const resolvePermissions = useCallback(
     (role: string, customData: TRole | null) => {
       const isCustom = !isSystemRoleName(role);
-      if (isCustom && customData?.permissions?.[permissionType]) {
+      if (customData?.permissions?.[permissionType]) {
         return customData.permissions[permissionType];
       }
       if (!isCustom && roles?.[role]?.permissions?.[permissionType]) {
@@ -38,8 +45,8 @@ export function useRoleSelector(permissionType: PermissionTypes) {
   );
 
   const defaultValues = useMemo(
-    () => resolvePermissions(selectedRole, customRoleData),
-    [resolvePermissions, selectedRole, customRoleData],
+    () => resolvePermissions(selectedRole, selectedRoleData),
+    [resolvePermissions, selectedRole, selectedRoleData],
   );
 
   const availableRoleNames = useMemo(() => {
@@ -56,8 +63,15 @@ export function useRoleSelector(permissionType: PermissionTypes) {
     selectedRole,
     setSelectedRole,
     isSelectedCustomRole,
-    isCustomRoleLoading,
-    isCustomRoleError,
+    isCustomRoleLoading: isSelectedCustomRole && isRoleLoading,
+    isCustomRoleError: isSelectedCustomRole && isRoleError,
+    isRoleListLoading,
+    isRoleListError,
+    isRoleLoading,
+    isRoleError,
+    isRoleReady: selectedRoleData != null && !isRoleError,
+    retryRoleList,
+    retryRole,
     defaultValues,
     roleDropdownItems,
   };

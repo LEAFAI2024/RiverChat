@@ -35,6 +35,7 @@ import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import { EngineSTTSetting, EngineTTSSetting } from './SpeechControls';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
+import NextcloudAccess from '../SettingsTabs/General/NextcloudAccess';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import AdvancedPrompts from '../SettingsTabs/Chat/AdvancedPrompts';
@@ -61,14 +62,14 @@ import { autoScrollAtom } from '~/store/autoScroll';
 import Avatar from '../SettingsTabs/Account/Avatar';
 import ConnectedAccounts from './ConnectedAccounts';
 import CodeEnvironments from './CodeEnvironments';
+import LeafAccessStatus from './LeafAccessStatus';
 import About from '../SettingsTabs/About/About';
 import ApiKeys from '../SettingsTabs/ApiKeys';
+import VoiceSettings from '~/voice/Settings';
 import MemoryToggle from './MemoryToggle';
 import { TTSEndpoints } from '~/common';
-import store from '~/store';
-import LeafAccessStatus from './LeafAccessStatus';
 import Connections from './Connections';
-import VoiceSettings from '~/voice/Settings';
+import store from '~/store';
 
 const { GENERAL, CHAT, SPEECH, DATA, ACCOUNT, ABOUT } = SettingsTabValues;
 
@@ -300,6 +301,15 @@ export const registry: SettingEntry[] = [
     keywords: ['admin', 'panel', 'dashboard'],
     Component: AdminPanel,
     show: (ctx) => ctx.adminPanelURL !== '',
+  },
+  {
+    id: 'nextcloudAccess',
+    tab: GENERAL,
+    section: 'admin',
+    labelKey: 'com_ui_nextcloud_access',
+    keywords: ['nextcloud', 'email', 'files', 'role', 'permissions'],
+    Component: NextcloudAccess,
+    show: (ctx) => ctx.isAdmin,
   },
   {
     id: 'leafAccessStatus',

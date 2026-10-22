@@ -42,6 +42,48 @@ export const useListRoles = (
   });
 };
 
+export const useUpdateNextcloudRolePermissionsMutation = (
+  permissionType: t.PermissionTypes.NEXTCLOUD_EMAIL | t.PermissionTypes.NEXTCLOUD_FILES,
+  options?: t.MutationOptions<
+    { role: t.TRole },
+    Omit<t.UpdateNextcloudRolePermissionsVars, 'permissionType'>,
+    unknown,
+    t.TError | undefined
+  >,
+): UseMutationResult<
+  { role: t.TRole },
+  t.TError | undefined,
+  Omit<t.UpdateNextcloudRolePermissionsVars, 'permissionType'>,
+  unknown
+> => {
+  const queryClient = useQueryClient();
+  const { onMutate, onSuccess, onError } = options ?? {};
+  return useMutation(
+    (variables) => {
+      return dataService.updateNextcloudRolePermissions({ ...variables, permissionType });
+    },
+    {
+      onSuccess: (data, variables, context) => {
+        queryClient.invalidateQueries([QueryKeys.roles]);
+        queryClient.invalidateQueries([QueryKeys.rolesList]);
+        if (onSuccess) {
+          onSuccess(data, variables, context);
+        }
+      },
+      onError: (...args) => {
+        const error = args[0];
+        if (error != null) {
+          console.error('Failed to update Nextcloud role permissions:', error);
+        }
+        if (onError) {
+          onError(...args);
+        }
+      },
+      onMutate,
+    },
+  );
+};
+
 export const useUpdatePromptPermissionsMutation = (
   options?: t.UpdatePromptPermOptions,
 ): UseMutationResult<
