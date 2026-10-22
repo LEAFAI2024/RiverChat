@@ -264,6 +264,68 @@ describe('browser speech recognition', () => {
     expect(setText).toHaveBeenNthCalledWith(2, 'Hello there', 24);
   });
 
+  it('keeps earlier final words while a later phrase is interim', () => {
+    const setText = jest.fn();
+    const { result, rerender } = renderHook(() =>
+      useSpeechToTextBrowser(setText, jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(33));
+    act(() => emitAudioEvent('audiostart'));
+    mockFinalTranscript = 'I need to fly';
+    rerender();
+    mockInterimTranscript = 'from Kuala Lumpur';
+    rerender();
+    mockFinalTranscript = 'I need to fly from Kuala Lumpur';
+    mockInterimTranscript = '';
+    rerender();
+
+    expect(setText).toHaveBeenNthCalledWith(1, 'I need to fly', 33);
+    expect(setText).toHaveBeenNthCalledWith(2, 'I need to fly from Kuala Lumpur', 33);
+    expect(setText).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not duplicate a committed phrase echoed in the next interim result', () => {
+    const setText = jest.fn();
+    const { result, rerender } = renderHook(() =>
+      useSpeechToTextBrowser(setText, jest.fn(), jest.fn(), -1),
+    );
+
+    act(() => result.current.startRecording(34));
+    act(() => emitAudioEvent('audiostart'));
+    mockFinalTranscript = '我要去';
+    rerender();
+    mockInterimTranscript = '我要去吉隆坡';
+    rerender();
+
+    expect(setText).toHaveBeenLastCalledWith('我要去吉隆坡', 34);
+  });
+
+  it('keeps the final sentence delivered as recognition stops', async () => {
+    const setText = jest.fn();
+    const onTranscriptionSettled = jest.fn();
+    const { result, rerender } = renderHook(() =>
+      useSpeechToTextBrowser(setText, jest.fn(), onTranscriptionSettled, -1),
+    );
+
+    act(() => result.current.startRecording(35));
+    act(() => emitAudioEvent('audiostart'));
+    mockFinalTranscript = 'I need to fly';
+    rerender();
+    mockInterimTranscript = 'from Kuala Lumpur';
+    rerender();
+
+    mockStop.mockImplementationOnce(async () => {
+      mockFinalTranscript = 'I need to fly from Kuala Lumpur';
+      mockInterimTranscript = '';
+      rerender();
+    });
+    await act(async () => result.current.stopRecording());
+
+    expect(setText).toHaveBeenLastCalledWith('I need to fly from Kuala Lumpur', 35);
+    expect(onTranscriptionSettled).toHaveBeenCalledWith(35);
+  });
+
   it('sends the final transcript after the configured auto-send delay', () => {
     jest.useFakeTimers();
     const onTranscriptionComplete = jest.fn();
