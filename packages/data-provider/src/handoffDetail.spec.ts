@@ -10,6 +10,7 @@ import {
   leafSentHandoffDetail,
   leafSentHandoffResult,
   leafReviseSentHandoff,
+  leafPrecreateEligibleRecipients,
 } from './api-endpoints';
 
 it('encodes the handoff ID in the received-detail path', () => {
@@ -22,6 +23,12 @@ it('encodes the handoff ID in the received-detail path', () => {
   );
   expect(leafCompleteReceivedHandoff('id/a b')).toBe(
     '/api/auth/leaf/handoffs/received/id%2Fa%20b/complete',
+  );
+});
+
+it('encodes every pre-create recipient-discovery scope parameter', () => {
+  expect(leafPrecreateEligibleRecipients('76/4', '11 64', 'agent&b')).toBe(
+    '/api/auth/leaf/handoffs/recipients?groupId=76%2F4&workOrderId=11%2064&recipientAgentId=agent%26b',
   );
 });
 

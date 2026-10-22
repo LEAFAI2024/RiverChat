@@ -87,6 +87,16 @@ function setup(
         { userId: '507f1f77bcf86cd799439088', leafUserId: '22', name: 'Verified colleague' },
       ],
     })),
+    eligibleRecipients: jest.fn(async () => ({
+      groupId: '764',
+      workOrderId: '1164',
+      recipientAgentId: 'agent-b',
+      completeness: 'source_limited',
+      limit: 200,
+      recipients: [
+        { userId: '507f1f77bcf86cd799439088', leafUserId: '22', name: 'Verified colleague' },
+      ],
+    })),
   };
   const context = jest.fn(async (_nativeId: string, sessionId: string) => {
     if (sessionId !== 'session-one') throw new FoundationError('SESSION_INVALID');
@@ -326,6 +336,47 @@ it('serves recipient discovery only through authenticated handoff scope', async 
   expect(f.service.eligibleForSent).toHaveBeenCalledWith(owner, handoffId);
   f.service.eligibleForSent.mockRejectedValueOnce(new FoundationError('WORK_HANDOFF_NOT_FOUND'));
   expect((await f.api('get', `/sent/${handoffId}/recipients`)).status).toBe(404);
+});
+
+it('discovers eligible recipients before creation only with authenticated, complete scope', async () => {
+  const f = setup();
+  const path = '/recipients?groupId=764&workOrderId=1164&recipientAgentId=agent-b';
+  const response = await f.api('get', path);
+  expect(response.status).toBe(200);
+  expect(response.body.recipients).toEqual([
+    { userId: '507f1f77bcf86cd799439088', leafUserId: '22', name: 'Verified colleague' },
+  ]);
+  expect(f.service.eligibleRecipients).toHaveBeenCalledWith(owner, '764', '1164', 'agent-b');
+
+  expect((await request(f.app).get(`/api/auth/leaf/handoffs${path}`)).status).toBe(401);
+  expect(
+    (await request(f.app).get(`/api/auth/leaf/handoffs${path}`).set('Authorization', 'Unit native'))
+      .status,
+  ).toBe(401);
+  expect((await f.api('get', '/recipients?groupId=764&workOrderId=1164')).status).toBe(400);
+  expect(
+    (
+      await f.api(
+        'get',
+        '/recipients?groupId=764&groupId=772&workOrderId=1164&recipientAgentId=agent-b',
+      )
+    ).status,
+  ).toBe(400);
+  expect(f.service.eligibleRecipients).toHaveBeenCalledTimes(1);
+
+  f.service.eligibleRecipients.mockRejectedValueOnce(
+    new FoundationError('WORK_HANDOFF_SENDER_NOT_AUTHORIZED'),
+  );
+  const denied = await f.api('get', path);
+  expect(denied.status).toBe(403);
+  expect(denied.body.recipients).toBeUndefined();
+
+  f.service.eligibleRecipients.mockRejectedValueOnce(
+    new FoundationError('WORK_HANDOFF_RECIPIENT_DISCOVERY_UNAVAILABLE'),
+  );
+  const unavailable = await f.api('get', path);
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.body.recipients).toBeUndefined();
 });
 
 it('rejects mismatched draft IDs and malformed completion without a write', async () => {

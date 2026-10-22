@@ -98,6 +98,23 @@ export function createWorkHandoffRouter(options: {
     }),
   );
   router.get(
+    '/recipients',
+    options.handle(async (req, res) => {
+      const { groupId, workOrderId, recipientAgentId } = req.query;
+      if (
+        typeof groupId !== 'string' ||
+        typeof workOrderId !== 'string' ||
+        typeof recipientAgentId !== 'string'
+      )
+        throw new FoundationError('INVALID_RECIPIENT_SCOPE');
+      res.json(
+        await (
+          await service()
+        ).eligibleRecipients(await options.context(req), groupId, workOrderId, recipientAgentId),
+      );
+    }),
+  );
+  router.get(
     '/received',
     options.handle(async (req, res) => {
       const cursor = req.query.cursor;

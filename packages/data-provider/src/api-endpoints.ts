@@ -294,6 +294,12 @@ export const leafResumeSentHandoff = (id: string) =>
 export const leafSentHandoffDetail = (id: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}`;
 export const leafEligibleRecipients = (id: string) => `${leafSentHandoffDetail(id)}/recipients`;
+export const leafPrecreateEligibleRecipients = (
+  groupId: string,
+  workOrderId: string,
+  recipientAgentId: string,
+) =>
+  `${BASE_URL}/api/auth/leaf/handoffs/recipients?groupId=${encodeURIComponent(groupId)}&workOrderId=${encodeURIComponent(workOrderId)}&recipientAgentId=${encodeURIComponent(recipientAgentId)}`;
 export const leafReassignSentHandoff = (id: string) => `${leafSentHandoffDetail(id)}/recipient`;
 export const leafSentHandoffResult = (id: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}/result`;

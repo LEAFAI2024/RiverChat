@@ -527,6 +527,12 @@ export const getLeafSentHandoffDetail = (id: string): Promise<LeafSentHandoffDet
   request.get(endpoints.leafSentHandoffDetail(id));
 export const getLeafEligibleRecipients = (id: string): Promise<LeafEligibleRecipients> =>
   request.get(endpoints.leafEligibleRecipients(id));
+export const getLeafPrecreateEligibleRecipients = (
+  groupId: string,
+  workOrderId: string,
+  recipientAgentId: string,
+): Promise<LeafEligibleRecipients> =>
+  request.get(endpoints.leafPrecreateEligibleRecipients(groupId, workOrderId, recipientAgentId));
 export const reassignLeafSentHandoff = (
   id: string,
   revision: number,
