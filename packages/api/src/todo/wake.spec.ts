@@ -32,7 +32,7 @@ function harness(
   authorizeWork?: (
     scope: TodoWakeScope,
     work: NonNullable<TodoWakeSnapshot['work']>,
-  ) => Promise<void>,
+  ) => Promise<boolean>,
 ) {
   let current: TodoWakeSnapshot | null = snapshot();
   let now = dueAt;
@@ -180,7 +180,7 @@ it('blocks a work-linked wake when current Group authority has no verifier', asy
 });
 
 it('requires current Group authority for the exact work reference before host admission', async () => {
-  const authorizeWork = jest.fn(async () => undefined);
+  const authorizeWork = jest.fn(async () => true);
   const h = harness(authorizeWork);
   const work = { groupId: 'group-1', taskId: 'task-1', workOrderId: 'order-1' };
   const queued = prepareTodoWake(snapshot({ action: 'resume_work', work }), scope, ingress);
@@ -190,9 +190,16 @@ it('requires current Group authority for the exact work reference before host ad
   expect(authorizeWork).toHaveBeenCalledWith(scope, work);
   expect(h.fetcher).toHaveBeenCalledTimes(1);
 
-  const denied = new Error('GROUP_NOT_AUTHORIZED');
-  authorizeWork.mockRejectedValueOnce(denied);
-  await expect(h.dispatch(queued.envelope)).rejects.toBe(denied);
+  authorizeWork.mockResolvedValueOnce(false);
+  await expect(h.dispatch(queued.envelope)).rejects.toMatchObject({
+    code: 'TODO_WAKE_WORK_DENIED',
+    retryable: false,
+  });
+  expect(h.fetcher).toHaveBeenCalledTimes(1);
+
+  const unavailable = new Error('AUTHORITY_UNAVAILABLE');
+  authorizeWork.mockRejectedValueOnce(unavailable);
+  await expect(h.dispatch(queued.envelope)).rejects.toBe(unavailable);
   expect(h.fetcher).toHaveBeenCalledTimes(1);
 });
 
