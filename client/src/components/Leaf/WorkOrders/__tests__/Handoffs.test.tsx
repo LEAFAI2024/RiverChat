@@ -106,6 +106,44 @@ it('loads one instruction only after its detail is opened and unmounts it on clo
   expect(screen.queryByText('Do not message residents.')).not.toBeInTheDocument();
 });
 
+it.each([
+  ['data', 'com_ui_wo_handoff_waiting_data'],
+  ['approval', 'com_ui_wo_handoff_waiting_approval'],
+  ['external_receipt', 'com_ui_wo_handoff_waiting_receipt'],
+  [undefined, 'com_ui_wo_handoff_waiting_unknown'],
+])('shows the waiting gate %s only after expansion', (waitingReason, expected) => {
+  query.mockReturnValue({
+    data: { records: [{ ...page.records[0], status: 'waiting' }] },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffs>);
+  detailQuery.mockReturnValue({
+    data: {
+      ...page.records[0],
+      status: 'waiting',
+      waitingReason,
+      senderUserId: 'sender-one',
+      recipientUserId: 'synthetic-owner',
+      senderAgentId: 'maintenance-agent',
+      recipientAgentId: 'service-agent',
+      instruction: 'Wait for approval before sending.',
+      createdAt: '2026-10-22T01:00:00.000Z',
+    },
+    isError: false,
+    isFetching: false,
+  } as ReturnType<typeof useReceivedHandoffDetail>);
+  show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_received_handoffs' }));
+  expect(screen.queryByText(expected)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  expect(screen.getByRole('status')).toHaveTextContent(expected);
+  expect(
+    screen.queryByRole('button', { name: 'com_ui_wo_handoff_submit_draft' }),
+  ).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_view_for' }));
+  expect(screen.queryByText(expected)).not.toBeInTheDocument();
+});
+
 it('shows a retryable error without presenting stale records', () => {
   const refetch = jest.fn();
   query.mockReturnValue({

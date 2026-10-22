@@ -26,6 +26,11 @@ const statusKeys: Record<string, TranslationKeys> = {
   needs_attention: 'com_ui_wo_handoff_status_needs_attention',
   cancelled: 'com_ui_wo_handoff_status_cancelled',
 };
+const waitingKeys: Record<string, TranslationKeys> = {
+  data: 'com_ui_wo_handoff_waiting_data',
+  approval: 'com_ui_wo_handoff_waiting_approval',
+  external_receipt: 'com_ui_wo_handoff_waiting_receipt',
+};
 
 function HandoffDetail({
   accountId,
@@ -67,6 +72,14 @@ function HandoffDetail({
           <p>
             {localize(statusKeys[detail.data.status] ?? 'com_ui_wo_handoff_status_unrecognized')}
           </p>
+          {detail.data.status === 'waiting' && (
+            <p role="status" className="text-text-secondary text-sm">
+              {localize(
+                (detail.data.waitingReason && waitingKeys[detail.data.waitingReason]) ||
+                  'com_ui_wo_handoff_waiting_unknown',
+              )}
+            </p>
+          )}
           <p className="whitespace-pre-wrap">{detail.data.instruction}</p>
           <p className="text-text-secondary text-sm">
             {localize('com_ui_wo_handoff_created', {
