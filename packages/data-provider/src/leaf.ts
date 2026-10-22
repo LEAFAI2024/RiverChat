@@ -32,6 +32,21 @@ export interface LeafAdministrativeHandoffsPage {
   }>;
   nextCursor?: string;
 }
+export interface LeafAdministrativeHandoffDetail {
+  id: string;
+  revision: number;
+  senderUserId: string;
+  recipientUserId: string;
+  senderAgentId: string;
+  recipientAgentId: string;
+  groupId: string;
+  workOrderId: string;
+  instruction: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  waitingReason?: 'data' | 'approval' | 'external_receipt';
+}
 export interface LeafSentHandoffDetail {
   id: string;
   revision: number;

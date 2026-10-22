@@ -149,6 +149,19 @@ it('keeps the admin list absent by default and routes scoped discovery when enab
   expect(JSON.stringify(failedAudit.body)).not.toContain(handoffId);
 });
 
+it('reports only the current administrative capability without reading handoff records', async () => {
+  const disabled = setup();
+  expect((await disabled.api('get', '/admin/access')).status).toBe(404);
+  const authorize = jest.fn(async () => false);
+  const enabled = setup(undefined, undefined, () => ({ authorize, audit: jest.fn() }));
+  expect((await enabled.api('get', '/admin/access')).body).toEqual({ allowed: false });
+  authorize.mockResolvedValueOnce(true);
+  expect((await enabled.api('get', '/admin/access')).body).toEqual({ allowed: true });
+  expect(authorize).toHaveBeenCalledWith(owner);
+  expect(enabled.service.listAdministrative).not.toHaveBeenCalled();
+  expect(enabled.service.readAdministrative).not.toHaveBeenCalled();
+});
+
 it('routes an exact administrative read through scoped controls before returning content', async () => {
   const authorize = jest.fn(async () => true);
   const readSource = jest.fn();

@@ -42,6 +42,13 @@ export function createWorkHandoffRouter(options: {
   const getAdminListControls = options.adminListControls;
   if (getAdminListControls) {
     router.get(
+      '/admin/access',
+      options.handle(async (req, res) => {
+        const actor = await options.context(req);
+        res.json({ allowed: await getAdminListControls(req).authorize(actor) });
+      }),
+    );
+    router.get(
       '/admin',
       options.handle(async (req, res) => {
         const groupId = req.query.groupId;

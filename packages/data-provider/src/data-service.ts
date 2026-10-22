@@ -25,6 +25,8 @@ import type {
   LeafReceivedHandoffDraft,
   LeafCompleteReceivedHandoffResult,
   LeafSentHandoffsPage,
+  LeafAdministrativeHandoffsPage,
+  LeafAdministrativeHandoffDetail,
   LeafSentHandoffDetail,
   LeafSentHandoffResult,
   LeafReviseSentHandoffResult,
@@ -491,6 +493,19 @@ export const getLeafSentHandoffs = (
   groupId: string,
   cursor?: string,
 ): Promise<LeafSentHandoffsPage> => request.get(endpoints.leafSentHandoffs(groupId, cursor));
+export const getLeafAdministrativeHandoffs = (
+  groupId: string,
+  cursor?: string,
+): Promise<LeafAdministrativeHandoffsPage> =>
+  request.get(endpoints.leafAdministrativeHandoffs(groupId, cursor));
+export const getLeafAdministrativeHandoffAccess = (): Promise<{ allowed: boolean }> =>
+  request.get(endpoints.leafAdministrativeHandoffAccess());
+export const getLeafAdministrativeHandoffDetail = (
+  id: string,
+  groupId: string,
+  workOrderId: string,
+): Promise<LeafAdministrativeHandoffDetail> =>
+  request.get(endpoints.leafAdministrativeHandoffDetail(id, groupId, workOrderId));
 export const cancelLeafSentHandoff = (
   id: string,
   revision: number,

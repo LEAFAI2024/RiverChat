@@ -41,6 +41,7 @@ import {
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import { currentContext } from '~/data-provider/Leaf/context';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import AdministrativeHandoffs from './AdministrativeHandoffs';
 import { useLeafLifecycle } from '~/data-provider/Leaf';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -975,6 +976,11 @@ function AccountOrders({ accountId }: { accountId: string }) {
             />
             <SentHandoffs
               key={`${accountId}-${active.groupId}-sent-handoffs`}
+              accountId={accountId}
+              groupId={active.groupId}
+            />
+            <AdministrativeHandoffs
+              key={`${accountId}-${active.groupId}-admin-handoffs`}
               accountId={accountId}
               groupId={active.groupId}
             />

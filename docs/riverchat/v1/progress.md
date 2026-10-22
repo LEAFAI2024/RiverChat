@@ -1,5 +1,9 @@
 # RC-V1-BUILD-001 implementation record
 
+## 2026-10-22 — P3 manager handoff entry (independent batch)
+
+- Added a capability-gated manager entry in Work Orders for metadata discovery and audited exact handoff reads. Details, changed paths, tests, failures and open P3 work are in `p3-admin-ui-20261022.md`. This batch is not deployed or an end-to-end P3 acceptance.
+
 ## 2026-10-22 — P3 received handoff detail (independent batch)
 
 - Worktree `v1-p3-handoff-detail`, branch `codex/v1-p3-handoff-detail`, based on received-queue commit `73e7d107ead05c6bf6814e66de5fc2a5398f2019`. No shared checkout or production data changed.
