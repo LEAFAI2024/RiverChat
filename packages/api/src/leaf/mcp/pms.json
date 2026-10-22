@@ -83,7 +83,10 @@
         "ai_subtasks_id": { "type": "string" },
         "parent_ai_tasks_id": { "type": "string" },
         "action": { "type": "string" },
-        "status": { "enum": ["pending", "inprogress", "require_approval", "completed", "failed"], "type": "string" },
+        "status": {
+          "enum": ["pending", "inprogress", "require_approval", "completed", "failed"],
+          "type": "string"
+        },
         "priority": { "enum": ["high", "medium", "low"], "type": "string" },
         "approval": { "enum": ["review", "approved", "rejected"], "type": "string" }
       },

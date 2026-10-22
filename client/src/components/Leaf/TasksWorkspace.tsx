@@ -243,7 +243,7 @@ function TaskIndex({
 
                   return (
                     <TableRow key={task.capture_id}>
-                      <TableRowHeader size="compact" className="whitespace-nowrap align-top">
+                      <TableRowHeader size="compact" className="align-top whitespace-nowrap">
                         <button
                           type="button"
                           aria-label={taskLabel}
@@ -267,16 +267,16 @@ function TaskIndex({
                           </p>
                         )}
                       </TableCell>
-                      <TableCell size="compact" className="whitespace-nowrap align-top">
+                      <TableCell size="compact" className="align-top whitespace-nowrap">
                         {task.status}
                       </TableCell>
-                      <TableCell size="compact" className="max-w-48 break-words align-top">
+                      <TableCell size="compact" className="max-w-48 align-top break-words">
                         {priorityText}
                       </TableCell>
-                      <TableCell size="compact" className="whitespace-nowrap align-top">
+                      <TableCell size="compact" className="align-top whitespace-nowrap">
                         <WorkDate value={task.task_payload.entry_date} />
                       </TableCell>
-                      <TableCell size="compact" className="whitespace-nowrap align-top">
+                      <TableCell size="compact" className="align-top whitespace-nowrap">
                         <WorkDate value={task.task_payload.end_date} />
                       </TableCell>
                       <TableCell size="compact" className="align-top">
@@ -308,7 +308,7 @@ function TaskIndex({
                               {workOrderIds.map((workOrderId) => (
                                 <li key={workOrderId}>
                                   <Link
-                                    className="text-text-primary whitespace-nowrap font-medium underline underline-offset-4"
+                                    className="text-text-primary font-medium whitespace-nowrap underline underline-offset-4"
                                     aria-label={localize('com_ui_leaf_work_order_reference_link', {
                                       id: String(workOrderId),
                                     })}
@@ -946,7 +946,7 @@ function SnapshotMetadata({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
       <dt className="text-text-secondary text-xs font-medium">{label}</dt>
-      <dd className="break-words text-sm">{value}</dd>
+      <dd className="text-sm break-words">{value}</dd>
     </div>
   );
 }
@@ -956,9 +956,9 @@ function JsonFields({ value }: { value: LeafWorkObject }) {
     <dl className="grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2">
       {Object.entries(value).map(([field, content]) => (
         <div key={field} className="min-w-0">
-          <dt className="text-text-secondary break-all text-xs font-medium">{field}</dt>
-          <dd className="min-w-0 break-words text-sm">
-            <pre className="whitespace-pre-wrap break-words font-sans text-sm">
+          <dt className="text-text-secondary text-xs font-medium break-all">{field}</dt>
+          <dd className="min-w-0 text-sm break-words">
+            <pre className="font-sans text-sm break-words whitespace-pre-wrap">
               {typeof content === 'object' && content !== null
                 ? JSON.stringify(content, null, 2)
                 : String(content)}
@@ -989,7 +989,7 @@ function WorkOrderTaskReference({
         >
           {localize('com_ui_leaf_work_task_id', { id: String(task.task_id) })}
         </Link>
-        {task.name && <h3 className="break-words text-base font-medium">{task.name}</h3>}
+        {task.name && <h3 className="text-base font-medium break-words">{task.name}</h3>}
         {task.status && <p className="text-text-secondary text-sm">{task.status}</p>}
         {task.subtasks_may_be_truncated && (
           <p className="text-text-secondary text-sm">
@@ -1026,9 +1026,9 @@ function WorkOrderTaskReference({
             <dl className="grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2">
               {Object.entries(subtask.payload).map(([field, value]) => (
                 <div key={field} className="min-w-0">
-                  <dt className="text-text-secondary break-all text-xs font-medium">{field}</dt>
-                  <dd className="min-w-0 break-words text-sm">
-                    <pre className="whitespace-pre-wrap break-words font-sans text-sm">
+                  <dt className="text-text-secondary text-xs font-medium break-all">{field}</dt>
+                  <dd className="min-w-0 text-sm break-words">
+                    <pre className="font-sans text-sm break-words whitespace-pre-wrap">
                       {typeof value === 'object' && value !== null
                         ? JSON.stringify(value, null, 2)
                         : String(value)}

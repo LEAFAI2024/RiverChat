@@ -38,10 +38,7 @@ const exactWorkOrder = JSON.stringify({
 const fixtures: Array<[string, RemoteInput['arguments']]> = [
   ['get_ai_task_details', { ai_tasks_id: '17' }],
   ['update_ai_task', { ai_tasks_id: '17', status: 'inprogress' }],
-  [
-    'update_ai_subtask',
-    { ai_subtasks_id: '21', parent_ai_tasks_id: '17', status: 'inprogress' },
-  ],
+  ['update_ai_subtask', { ai_subtasks_id: '21', parent_ai_tasks_id: '17', status: 'inprogress' }],
   ['get_users_by_group', { for_work_order_assignee: 1, limit: 200 }],
   ['get_main_category', {}],
   ['get_feedback_category', {}],
@@ -136,18 +133,18 @@ function mockHttp(...responses: HttpFixture[]) {
       response.noBody
         ? null
         : (response.rawBody ??
-            JSON.stringify({
-              jsonrpc: response.jsonrpc ?? '2.0',
-              id: response.id === undefined ? rpc.id : response.id,
-              ...(response.error ? { error: response.error } : {}),
-              result: {
-                ...(response.isError === undefined ? {} : { isError: response.isError }),
-                ...(response.structuredContent === undefined
-                  ? {}
-                  : { structuredContent: response.structuredContent }),
-                content: [{ type: 'text', text: response.text }],
-              },
-            })),
+          JSON.stringify({
+            jsonrpc: response.jsonrpc ?? '2.0',
+            id: response.id === undefined ? rpc.id : response.id,
+            ...(response.error ? { error: response.error } : {}),
+            result: {
+              ...(response.isError === undefined ? {} : { isError: response.isError }),
+              ...(response.structuredContent === undefined
+                ? {}
+                : { structuredContent: response.structuredContent }),
+              content: [{ type: 'text', text: response.text }],
+            },
+          })),
       {
         status: response.status ?? 200,
         headers: { 'Content-Type': 'application/json' },
@@ -1193,7 +1190,11 @@ describe('PMS scope and ownership preflights', () => {
       { text: '{"ok":true,"updated_rows":1}' },
     );
     const input = fixture('update_ai_task');
-    const result = await client(fetchMock).call(toolName('update_ai_task'), input, ownerAuthContext);
+    const result = await client(fetchMock).call(
+      toolName('update_ai_task'),
+      input,
+      ownerAuthContext,
+    );
     expect(result).toMatchObject({ sourceTool: 'update_ai_task', groupId: '764' });
     expect(sent(fetchMock).map(({ name }) => name)).toEqual([
       'get_ai_task_details',

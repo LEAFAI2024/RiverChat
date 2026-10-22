@@ -938,8 +938,7 @@ export class LeafRemoteClient {
       return { sourceTool: remote, groupId: group, observedAt: new Date().toISOString(), result };
     }
     if (remote === 'update_ai_task' || remote === 'update_ai_subtask') {
-      const taskId =
-        remote === 'update_ai_task' ? args.ai_tasks_id : args.parent_ai_tasks_id;
+      const taskId = remote === 'update_ai_task' ? args.ai_tasks_id : args.parent_ai_tasks_id;
       if (typeof taskId !== 'string' || !taskId.trim())
         throw new FoundationError('MCP_RESOURCE_SCOPE_NOT_VERIFIED');
       const cursorSet = new Set<string>();
@@ -954,15 +953,11 @@ export class LeafRemoteClient {
           ai_tasks_id: taskId,
           include_subtasks: remote === 'update_ai_subtask',
           subtask_limit: 200,
-          ...(remote === 'update_ai_subtask' && cursor !== null
-            ? { subtask_cursor: cursor }
-            : {}),
+          ...(remote === 'update_ai_subtask' && cursor !== null ? { subtask_cursor: cursor } : {}),
         });
         const detailRows = rows(detail);
         const task =
-          detailRows.length === 1
-            ? argumentsSchema.safeParse(detailRows[0].ai_tasks)
-            : undefined;
+          detailRows.length === 1 ? argumentsSchema.safeParse(detailRows[0].ai_tasks) : undefined;
         if (
           detailRows.length !== 1 ||
           !task?.success ||

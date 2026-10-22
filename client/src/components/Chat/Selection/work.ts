@@ -244,8 +244,7 @@ export function contactChannelsFromTool(
   const data = object(result?.data);
   if (result?.success !== true || !data) return new Map();
   const source = object(data);
-  const isGroupUsers =
-    name === 'leaf_get_group_users' || name === 'leaf_find_group_users_by_role';
+  const isGroupUsers = name === 'leaf_get_group_users' || name === 'leaf_find_group_users_by_role';
   if (
     !source ||
     !groupId(source.groupId) ||

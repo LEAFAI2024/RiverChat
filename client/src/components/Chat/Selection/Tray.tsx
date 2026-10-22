@@ -30,21 +30,9 @@ function SelectedWorkEditor({
   active: boolean;
 }) {
   if (reference.kind === 'work_order')
-    return (
-      <SelectedWorkOrderEditor
-        reference={reference}
-        accountId={accountId}
-        active={active}
-      />
-    );
+    return <SelectedWorkOrderEditor reference={reference} accountId={accountId} active={active} />;
   if (reference.kind !== 'task' && reference.kind !== 'subtask') return null;
-  return (
-    <SelectedTaskEditor
-      reference={reference}
-      accountId={accountId}
-      active={active}
-    />
-  );
+  return <SelectedTaskEditor reference={reference} accountId={accountId} active={active} />;
 }
 
 function SelectedTaskEditor({
@@ -62,11 +50,7 @@ function SelectedTaskEditor({
   });
   if (!canUpdateTasks || !accountId) return null;
   return (
-    <AuthorizedSelectedWorkEditor
-      reference={reference}
-      accountId={accountId}
-      active={active}
-    />
+    <AuthorizedSelectedWorkEditor reference={reference} accountId={accountId} active={active} />
   );
 }
 

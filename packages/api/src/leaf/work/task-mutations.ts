@@ -5,8 +5,14 @@ import type { AuthContext } from '../foundation/types';
 import type { LeafRemoteClient } from '../mcp/tools';
 import { FoundationError } from '../foundation/types';
 
-const groupIdSchema = z.string().regex(/^[1-9]\d*$/).refine((value) => Number.isSafeInteger(+value));
-const taskIdSchema = z.string().regex(/^[1-9]\d*$/).refine((value) => Number.isSafeInteger(+value));
+const groupIdSchema = z
+  .string()
+  .regex(/^[1-9]\d*$/)
+  .refine((value) => Number.isSafeInteger(+value));
+const taskIdSchema = z
+  .string()
+  .regex(/^[1-9]\d*$/)
+  .refine((value) => Number.isSafeInteger(+value));
 const taskPatchSchema = z
   .object({
     name: z.string().trim().min(1).max(500).optional(),
@@ -34,7 +40,8 @@ const subtaskPatchSchema = z
 function confirmWrite(value: unknown): LeafTaskMutationResponse {
   if (!value || typeof value !== 'object' || !('result' in value))
     throw new FoundationError('LEAF_TASK_WRITE_OUTCOME_UNKNOWN');
-  const result = (value as { result?: { content?: { text?: string }[]; isError?: boolean } }).result;
+  const result = (value as { result?: { content?: { text?: string }[]; isError?: boolean } })
+    .result;
   if (result?.isError || !Array.isArray(result?.content) || result.content.length !== 1)
     throw new FoundationError('LEAF_TASK_WRITE_OUTCOME_UNKNOWN');
   try {

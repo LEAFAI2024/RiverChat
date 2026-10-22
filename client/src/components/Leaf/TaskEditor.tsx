@@ -99,152 +99,142 @@ export default function TaskEditor({
     }
   };
 
-  const title = localize(
-    isSubtask ? 'com_ui_leaf_task_edit_subtask' : 'com_ui_leaf_task_edit',
-  );
+  const title = localize(isSubtask ? 'com_ui_leaf_task_edit_subtask' : 'com_ui_leaf_task_edit');
   const form = (
-          <div className="space-y-4">
-            <div className="space-y-1">
-              <Label htmlFor={`${inputPrefix}-status`}>
-                {localize('com_ui_leaf_tasks_column_status')}
-              </Label>
-              <select
-                id={`${inputPrefix}-status`}
-                className="bg-surface-primary border-border-medium w-full rounded-md border p-2"
-                value={status}
-                onChange={(event) => {
-                  setStatus(event.target.value);
-                  markDirty();
-                }}
-              >
-                <option value="">—</option>
-                {(isSubtask
-                  ? ['pending', 'inprogress', 'require_approval', 'completed', 'failed']
-                  : ['pending', 'inprogress', 'completed', 'failed']
-                ).map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <Label htmlFor={`${inputPrefix}-priority`}>
-                {localize('com_ui_leaf_tasks_column_priority')}
-              </Label>
-              <select
-                id={`${inputPrefix}-priority`}
-                className="bg-surface-primary border-border-medium w-full rounded-md border p-2"
-                value={priority}
-                onChange={(event) => {
-                  setPriority(event.target.value);
-                  markDirty();
-                }}
-              >
-                <option value="">—</option>
-                {['high', 'medium', 'low'].map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {isSubtask ? (
-              <>
-                <div className="space-y-1">
-                  <Label htmlFor={`${inputPrefix}-action`}>
-                    {localize('com_ui_leaf_task_action')}
-                  </Label>
-                  <Textarea
-                    id={`${inputPrefix}-action`}
-                    rows={4}
-                    value={action}
-                    onChange={(event) => {
-                      setAction(event.target.value);
-                      markDirty();
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${inputPrefix}-approval`}>
-                    {localize('com_ui_leaf_task_approval')}
-                  </Label>
-                  <select
-                    id={`${inputPrefix}-approval`}
-                    className="bg-surface-primary border-border-medium w-full rounded-md border p-2"
-                    value={approval}
-                    onChange={(event) => {
-                      setApproval(event.target.value);
-                      markDirty();
-                    }}
-                  >
-                    <option value="">—</option>
-                    {['review', 'approved', 'rejected'].map((value) => (
-                      <option key={value} value={value}>
-                        {value}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="space-y-1">
-                  <Label htmlFor={`${inputPrefix}-name`}>
-                    {localize('com_ui_leaf_task_name')}
-                  </Label>
-                  <Input
-                    id={`${inputPrefix}-name`}
-                    value={name}
-                    onChange={(event) => {
-                      setName(event.target.value);
-                      markDirty();
-                    }}
-                  />
-                </div>
-                <div className="space-y-1">
-                  <Label htmlFor={`${inputPrefix}-description`}>
-                    {localize('com_ui_leaf_task_description')}
-                  </Label>
-                  <Textarea
-                    id={`${inputPrefix}-description`}
-                    rows={5}
-                    value={description}
-                    onChange={(event) => {
-                      setDescription(event.target.value);
-                      markDirty();
-                    }}
-                  />
-                </div>
-              </>
-            )}
-            {update.isError && <p role="alert">{localize('com_ui_leaf_task_update_error')}</p>}
-            {update.isSuccess && (
-              <p role="status">
-                {localize(
-                  update.data.snapshotRefreshed
-                    ? 'com_ui_leaf_task_update_success'
-                    : 'com_ui_leaf_task_update_refresh_pending',
-                )}
-              </p>
-            )}
-            <div className="flex justify-end gap-2">
-              <Button
-                variant="outline"
-                className={floating ? 'hidden' : undefined}
-                onClick={closeEditor}
-              >
-                {localize('com_ui_cancel')}
-              </Button>
-              <Button
-                variant="submit"
-                disabled={update.isLoading || update.isSuccess}
-                onClick={() => void save()}
-              >
-                {localize(update.isLoading ? 'com_ui_saving' : 'com_ui_save')}
-              </Button>
-            </div>
+    <div className="space-y-4">
+      <div className="space-y-1">
+        <Label htmlFor={`${inputPrefix}-status`}>
+          {localize('com_ui_leaf_tasks_column_status')}
+        </Label>
+        <select
+          id={`${inputPrefix}-status`}
+          className="bg-surface-primary border-border-medium w-full rounded-md border p-2"
+          value={status}
+          onChange={(event) => {
+            setStatus(event.target.value);
+            markDirty();
+          }}
+        >
+          <option value="">—</option>
+          {(isSubtask
+            ? ['pending', 'inprogress', 'require_approval', 'completed', 'failed']
+            : ['pending', 'inprogress', 'completed', 'failed']
+          ).map((value) => (
+            <option key={value} value={value}>
+              {value}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="space-y-1">
+        <Label htmlFor={`${inputPrefix}-priority`}>
+          {localize('com_ui_leaf_tasks_column_priority')}
+        </Label>
+        <select
+          id={`${inputPrefix}-priority`}
+          className="bg-surface-primary border-border-medium w-full rounded-md border p-2"
+          value={priority}
+          onChange={(event) => {
+            setPriority(event.target.value);
+            markDirty();
+          }}
+        >
+          <option value="">—</option>
+          {['high', 'medium', 'low'].map((value) => (
+            <option key={value} value={value}>
+              {value}
+            </option>
+          ))}
+        </select>
+      </div>
+      {isSubtask ? (
+        <>
+          <div className="space-y-1">
+            <Label htmlFor={`${inputPrefix}-action`}>{localize('com_ui_leaf_task_action')}</Label>
+            <Textarea
+              id={`${inputPrefix}-action`}
+              rows={4}
+              value={action}
+              onChange={(event) => {
+                setAction(event.target.value);
+                markDirty();
+              }}
+            />
           </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${inputPrefix}-approval`}>
+              {localize('com_ui_leaf_task_approval')}
+            </Label>
+            <select
+              id={`${inputPrefix}-approval`}
+              className="bg-surface-primary border-border-medium w-full rounded-md border p-2"
+              value={approval}
+              onChange={(event) => {
+                setApproval(event.target.value);
+                markDirty();
+              }}
+            >
+              <option value="">—</option>
+              {['review', 'approved', 'rejected'].map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="space-y-1">
+            <Label htmlFor={`${inputPrefix}-name`}>{localize('com_ui_leaf_task_name')}</Label>
+            <Input
+              id={`${inputPrefix}-name`}
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+                markDirty();
+              }}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={`${inputPrefix}-description`}>
+              {localize('com_ui_leaf_task_description')}
+            </Label>
+            <Textarea
+              id={`${inputPrefix}-description`}
+              rows={5}
+              value={description}
+              onChange={(event) => {
+                setDescription(event.target.value);
+                markDirty();
+              }}
+            />
+          </div>
+        </>
+      )}
+      {update.isError && <p role="alert">{localize('com_ui_leaf_task_update_error')}</p>}
+      {update.isSuccess && (
+        <p role="status">
+          {localize(
+            update.data.snapshotRefreshed
+              ? 'com_ui_leaf_task_update_success'
+              : 'com_ui_leaf_task_update_refresh_pending',
+          )}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button variant="outline" className={floating ? 'hidden' : undefined} onClick={closeEditor}>
+          {localize('com_ui_cancel')}
+        </Button>
+        <Button
+          variant="submit"
+          disabled={update.isLoading || update.isSuccess}
+          onClick={() => void save()}
+        >
+          {localize(update.isLoading ? 'com_ui_saving' : 'com_ui_save')}
+        </Button>
+      </div>
+    </div>
   );
 
   if (floating) {

@@ -210,30 +210,24 @@ export function useLeafWorkTask(accountId: string, groupId: string | undefined, 
 
 export function useUpdateLeafTask(accountId: string, groupId: string, taskId: number) {
   const queryClient = useQueryClient();
-  return useMutation(
-    async (input: { subtaskId?: number; data: LeafTaskMutationRequest }) => {
-      if (!groupId || !Number.isSafeInteger(taskId) || taskId < 1)
-        throw new Error('LEAF_WORK_TASK_ID_REQUIRED');
-      const session = captureLeafSession(accountId);
-      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
-      const response =
-        input.subtaskId === undefined
-          ? await dataService.updateLeafWorkTask(groupId, taskId, input.data)
-          : await dataService.updateLeafWorkSubtask(groupId, taskId, input.subtaskId, input.data);
-      if (
-        !response ||
-        response.submitted !== true ||
-        typeof response.snapshotRefreshed !== 'boolean'
-      )
-        throw new Error('LEAF_TASK_UPDATE_RESPONSE_INVALID');
-      await Promise.all([
-        queryClient.invalidateQueries([QueryKeys.leafWorkTask, accountId, groupId, taskId]),
-        queryClient.invalidateQueries([QueryKeys.leafWorkTasks, accountId, groupId]),
-      ]);
-      if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
-      return response;
-    },
-  );
+  return useMutation(async (input: { subtaskId?: number; data: LeafTaskMutationRequest }) => {
+    if (!groupId || !Number.isSafeInteger(taskId) || taskId < 1)
+      throw new Error('LEAF_WORK_TASK_ID_REQUIRED');
+    const session = captureLeafSession(accountId);
+    if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+    const response =
+      input.subtaskId === undefined
+        ? await dataService.updateLeafWorkTask(groupId, taskId, input.data)
+        : await dataService.updateLeafWorkSubtask(groupId, taskId, input.subtaskId, input.data);
+    if (!response || response.submitted !== true || typeof response.snapshotRefreshed !== 'boolean')
+      throw new Error('LEAF_TASK_UPDATE_RESPONSE_INVALID');
+    await Promise.all([
+      queryClient.invalidateQueries([QueryKeys.leafWorkTask, accountId, groupId, taskId]),
+      queryClient.invalidateQueries([QueryKeys.leafWorkTasks, accountId, groupId]),
+    ]);
+    if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');
+    return response;
+  });
 }
 
 export function useLeafTaskConversations(

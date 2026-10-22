@@ -43,7 +43,11 @@ test('passes the parent task context for the remote Subtask ownership preflight'
 
   await expect(
     service.updateSubtask(owner, '764', '17', '21', { status: 'completed' }),
-  ).resolves.toEqual({ submitted: true, sourceTool: 'update_ai_subtask', snapshotRefreshed: false });
+  ).resolves.toEqual({
+    submitted: true,
+    sourceTool: 'update_ai_subtask',
+    snapshotRefreshed: false,
+  });
   expect(call).toHaveBeenCalledWith(
     'leaf_pms_update_ai_subtask',
     {
@@ -63,7 +67,9 @@ test('does not report success when PMS does not confirm a changed row', async ()
   });
   const service = new LeafTaskMutationService({ call }, { createScope: jest.fn() });
 
-  await expect(service.updateTask(owner, '764', '17', { status: 'completed' })).rejects.toMatchObject({
+  await expect(
+    service.updateTask(owner, '764', '17', { status: 'completed' }),
+  ).rejects.toMatchObject({
     code: 'LEAF_TASK_WRITE_OUTCOME_UNKNOWN',
   });
 });

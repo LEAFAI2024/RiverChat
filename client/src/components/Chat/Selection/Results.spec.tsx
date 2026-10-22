@@ -100,7 +100,12 @@ test('selects a captured Task and shows a removable reference beside the compose
 });
 
 test('opens the exact selected Task editor from the chat reference tray', () => {
-  mockUseLeafWorkTask.mockReturnValue({ isLoading: false, isError: false, isSuccess: true, data: { task_id: 2032 } });
+  mockUseLeafWorkTask.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    isSuccess: true,
+    data: { task_id: 2032 },
+  });
   render(
     <MemoryRouter>
       <WorkSelectionProvider>
@@ -184,9 +189,7 @@ test('keeps a dirty editor open when another source result is selected', () => {
   fireEvent.click(screen.getByRole('button', { name: 'mark editor dirty' }));
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit Task #2033: Second task' }));
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2032');
-  expect(screen.getByRole('status')).toHaveTextContent(
-    'com_ui_leaf_work_editor_switch_blocked',
-  );
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_leaf_work_editor_switch_blocked');
 });
 
 test('opens the parent Task and exact Subtask editor from the chat reference tray', () => {
@@ -492,26 +495,24 @@ test('adds a source-verified PMS contact by clicking its name', () => {
       <WorkSelectionProvider>
         <WorkSelectionResults
           name="leaf_get_group_users"
-          output={
-            JSON.stringify({
-              success: true,
-              data: {
-                sourceTool: 'get_users_by_group',
-                groupId: '764',
-                completeness: 'bounded_source_response',
-                content: [
-                  JSON.stringify([
-                    {
-                      id_user: 162088,
-                      legalname: 'Chan Ee Lin',
-                      phonenumber: '+60 16-415 4938',
-                      email: 'chan@example.test',
-                    },
-                  ]),
-                ],
-              },
-            })
-          }
+          output={JSON.stringify({
+            success: true,
+            data: {
+              sourceTool: 'get_users_by_group',
+              groupId: '764',
+              completeness: 'bounded_source_response',
+              content: [
+                JSON.stringify([
+                  {
+                    id_user: 162088,
+                    legalname: 'Chan Ee Lin',
+                    phonenumber: '+60 16-415 4938',
+                    email: 'chan@example.test',
+                  },
+                ]),
+              ],
+            },
+          })}
         />
         <WorkSelectionTray />
       </WorkSelectionProvider>

@@ -1,5 +1,10 @@
 export type LeafRefreshReason =
-  'open' | 'foreground' | 'daily' | 'manual' | 'reconnect' | 'high-risk';
+  | 'open'
+  | 'foreground'
+  | 'daily'
+  | 'manual'
+  | 'reconnect'
+  | 'high-risk';
 export interface LeafReceivedHandoffsPage {
   records: Array<{
     id: string;
