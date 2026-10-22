@@ -151,7 +151,7 @@ function InlineWorkReferenceLink({
   return (
     <button
       type="button"
-      className="text-text-primary cursor-pointer underline decoration-dotted underline-offset-2"
+      className="text-link cursor-pointer underline decoration-dotted underline-offset-2"
       aria-label={`${localize('com_ui_edit')} ${localize(
         kind === 'task'
           ? 'com_ui_leaf_work_type_task'

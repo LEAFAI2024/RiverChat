@@ -118,6 +118,7 @@ test('turns an explicitly linked source-backed Subtask ID into an in-chat editor
   const button = screen.getByRole('button', {
     name: 'com_ui_edit com_ui_leaf_work_type_subtask #9458',
   });
+  expect(button).toHaveClass('text-link', 'underline');
   expect(button).toHaveTextContent('9458 · Step 1');
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
   fireEvent.click(button);
