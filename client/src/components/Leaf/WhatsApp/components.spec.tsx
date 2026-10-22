@@ -12,6 +12,7 @@ import type {
   WhatsAppAccountsResponse,
   WhatsAppAccount,
   WhatsAppChat,
+  WhatsAppConnectionState,
   WhatsAppMessage,
   WhatsAppSyncResponse,
 } from 'librechat-data-provider';
@@ -587,6 +588,59 @@ test('page remount restores the owned remembered account and starts one new auto
     '/api/auth/leaf/whatsapp/accounts/second/sync',
     '/api/auth/leaf/whatsapp/accounts/second/sync',
   ]);
+});
+
+test('opening an eligible WhatsApp account starts it and displays first-pairing QR inline', async () => {
+  const connectableAccounts: WhatsAppAccountsResponse = {
+    accounts: [account],
+    preferredAccountId: account.id,
+    capabilities: { ...capabilities, manualSend: true },
+  };
+  let connectionState: WhatsAppConnectionState = {
+    accountId: account.id,
+    phase: 'idle',
+    desiredRunning: false,
+    verifiedConnected: false,
+  };
+  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
+    if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };
+    if (url === '/api/auth/leaf/whatsapp/features')
+      return { data: { connections: true, dailySummary: false, manualSend: true } };
+    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
+      return { data: { connection: connectionState } };
+    return workspaceResponse(url, connectableAccounts.accounts);
+  });
+  const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+    if (url === '/api/auth/leaf/whatsapp/accounts/personal/sync') return { data: syncResult };
+    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connect') {
+      expect(body).toBe(JSON.stringify({ consent: true }));
+      connectionState = {
+        accountId: account.id,
+        phase: 'pairing',
+        desiredRunning: true,
+        verifiedConnected: false,
+        qrCode: 'test-pairing-qr',
+        qrExpiresAt: '2099-01-01T00:00:00.000Z',
+      };
+      return { data: { connection: connectionState } };
+    }
+    throw new Error(`UNEXPECTED_AUTO_CONNECT_POST:${url}`);
+  });
+
+  mount(<Workspace />);
+
+  expect(await screen.findByTitle(translation.com_ui_whatsapp_scan_qr)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(
+      post.mock.calls.filter(
+        ([url]) => url === '/api/auth/leaf/whatsapp/accounts/personal/connect',
+      ),
+    ).toHaveLength(1),
+  );
+  expect(get).toHaveBeenCalledWith(
+    '/api/auth/leaf/whatsapp/accounts/personal/connection',
+    expect.anything(),
+  );
 });
 
 test.each(['foreign-account', ''])(

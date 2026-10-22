@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
+import { QRCodeSVG } from 'qrcode.react';
 import { Menu, RefreshCw, Settings2, X } from 'lucide-react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -16,12 +17,15 @@ import {
 import type { WhatsAppAccount, WhatsAppChat } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import {
+  useWhatsAppConnection,
+  useWhatsAppConnectionAction,
+} from '~/data-provider/Leaf/whatsappConnection';
+import {
   useWhatsAppAccounts,
   useWhatsAppSession,
   useWhatsAppSync,
 } from '~/data-provider/Leaf/whatsapp';
 import { parseContactChatLink, useContactChat } from '~/data-provider/Leaf/contactChat';
-import { useWhatsAppConnection } from '~/data-provider/Leaf/whatsappConnection';
 import ApprovalHistory from '~/components/Chat/Selection/ApprovalHistory';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -136,6 +140,7 @@ function AccountActions({
 function Inbox({
   userId,
   account,
+  connectionEnabled,
   mediaEnabled,
   requestedChatId,
   clearContactLink,
@@ -148,6 +153,7 @@ function Inbox({
 }: {
   userId: string;
   account: WhatsAppAccount;
+  connectionEnabled: boolean;
   mediaEnabled: boolean;
   requestedChatId?: string;
   clearContactLink: () => void;
@@ -168,6 +174,41 @@ function Inbox({
     isAxiosError<{ error_code?: string }>(contactChat.error) &&
     contactChat.error.response?.data?.error_code === 'WHATSAPP_CHAT_NOT_FOUND';
   const connection = useWhatsAppConnection(userId, account.id);
+  const connectionAction = useWhatsAppConnectionAction(userId, account.id);
+  const autoConnectStarted = useRef(false);
+  const { mutate: startConnection, isLoading: startingConnection } = connectionAction;
+  const canConnect = account.kind === 'personal' || account.assignedToCurrentUser;
+  useEffect(() => {
+    const state = connection.data;
+    if (
+      !connectionEnabled ||
+      !canConnect ||
+      !connection.active ||
+      connection.isLoading ||
+      connection.isError ||
+      !state ||
+      startingConnection ||
+      autoConnectStarted.current
+    )
+      return;
+
+    const recoveryNeeded =
+      state.phase === 'idle' ||
+      (state.desiredRunning && ['stopped', 'failed', 'expired'].includes(state.phase));
+    if (!recoveryNeeded) return;
+
+    autoConnectStarted.current = true;
+    startConnection({ kind: 'start' });
+  }, [
+    canConnect,
+    connection.active,
+    connection.data,
+    connection.isError,
+    connection.isLoading,
+    connectionEnabled,
+    startConnection,
+    startingConnection,
+  ]);
   const live =
     connection.active &&
     !connection.isError &&
@@ -257,6 +298,21 @@ function Inbox({
         <div
           className={`${chat || requestedChatId ? 'flex' : 'hidden md:flex'} min-h-0 min-w-0 flex-col overflow-hidden md:col-start-2 md:row-start-2`}
         >
+          {connection.data?.phase === 'pairing' && connection.data.qrCode && (
+            <section className="border-border-light flex shrink-0 items-center gap-4 border-b p-4">
+              <div className="bg-surface-qr rounded-theme-control shrink-0 p-2">
+                <QRCodeSVG
+                  value={connection.data.qrCode}
+                  size={144}
+                  className="h-auto max-w-full"
+                  title={localize('com_ui_whatsapp_scan_qr')}
+                />
+              </div>
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_whatsapp_scan_qr')}
+              </p>
+            </section>
+          )}
           {chat && connectionFailure}
           {chat && (
             <div className="min-h-0 flex-1">
@@ -592,6 +648,7 @@ function AccountWorkspace({ userId }: { userId: string }) {
           key={selected.id}
           userId={userId}
           account={selected}
+          connectionEnabled={accounts.data?.capabilities.manualSend === true}
           mediaEnabled={accounts.data?.capabilities.mediaRetrieval === true}
           requestedChatId={contactLink?.accountId === selected.id ? contactLink.chatId : undefined}
           clearContactLink={() => {
