@@ -126,6 +126,19 @@ export function createWorkHandoffRouter(options: {
       );
     }),
   );
+  for (const action of ['pause', 'resume'] as const) {
+    router.post(
+      `/sent/:id/${action}`,
+      options.handle(async (req, res) => {
+        const input = revision.safeParse(req.body);
+        if (!input.success) throw new FoundationError('INVALID_WORK_HANDOFF_REVISION');
+        const actor = await options.context(req);
+        const id = String(req.params.id);
+        const handoff = await service();
+        res.json(transitionResult(await handoff[action](actor, id, input.data.revision)));
+      }),
+    );
+  }
   router.get(
     '/sent/:id',
     options.handle(async (req, res) => {

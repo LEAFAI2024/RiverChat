@@ -71,6 +71,16 @@ export interface WorkHandoffMethods {
     id: string;
     revision: number;
   }) => Promise<WorkHandoffTransition>;
+  pauseWorkHandoff: (params: {
+    sender: WorkHandoffActor;
+    id: string;
+    revision: number;
+  }) => Promise<WorkHandoffTransition>;
+  resumeWorkHandoff: (params: {
+    sender: WorkHandoffActor;
+    id: string;
+    revision: number;
+  }) => Promise<WorkHandoffTransition>;
   revisePendingWorkHandoff: (params: {
     sender: WorkHandoffActor;
     id: string;
@@ -427,7 +437,8 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
       if (
         current.status !== 'pending' &&
         current.status !== 'running' &&
-        current.status !== 'waiting'
+        current.status !== 'waiting' &&
+        current.status !== 'paused'
       ) {
         return { status: 'conflict' };
       }
@@ -439,6 +450,43 @@ export function createWorkHandoffMethods(mongoose: typeof import('mongoose')): W
         from: current.status,
         to: current.status === 'running' ? 'cancel_requested' : 'cancelled',
       });
+    },
+    pauseWorkHandoff: async ({ sender, id, revision }) => {
+      requireActor(sender);
+      if (!/^\S{1,256}$/.test(id) || !Number.isSafeInteger(revision) || revision < 0) {
+        throw new Error('INVALID_WORK_HANDOFF_TRANSITION');
+      }
+      const scope = { tenantId: sender.tenantId, senderUser: sender.userId, id };
+      const row = await model()
+        .findOneAndUpdate(
+          { ...scope, __v: revision, status: 'pending' },
+          { $set: { status: 'paused' }, $inc: { __v: 1 } },
+          { new: true, runValidators: true },
+        )
+        .exec();
+      if (row) return { status: 'updated', record: toRecord(row) };
+      const current = await model().findOne(scope).select('id').exec();
+      return { status: current ? 'conflict' : 'not_found' };
+    },
+    resumeWorkHandoff: async ({ sender, id, revision }) => {
+      requireActor(sender);
+      if (!/^\S{1,256}$/.test(id) || !Number.isSafeInteger(revision) || revision < 0) {
+        throw new Error('INVALID_WORK_HANDOFF_TRANSITION');
+      }
+      const scope = { tenantId: sender.tenantId, senderUser: sender.userId, id };
+      const row = await model()
+        .findOneAndUpdate(
+          { ...scope, __v: revision, status: 'paused' },
+          {
+            $set: { status: 'pending' },
+            $inc: { __v: 1 },
+          },
+          { new: true, runValidators: true },
+        )
+        .exec();
+      if (row) return { status: 'updated', record: toRecord(row) };
+      const current = await model().findOne(scope).select('id').exec();
+      return { status: current ? 'conflict' : 'not_found' };
     },
     revisePendingWorkHandoff: async ({ sender, id, revision, instruction }) => {
       requireActor(sender);

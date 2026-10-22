@@ -1,16 +1,21 @@
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
+  useCancelSentHandoff,
+  useSentHandoffs,
+  useSetSentHandoffPaused,
+} from '../../../../data-provider/Leaf/sentHandoffs';
+import {
   useReviseSentHandoff,
   useSentHandoffDetail,
 } from '../../../../data-provider/Leaf/sentInstruction';
-import { useCancelSentHandoff, useSentHandoffs } from '../../../../data-provider/Leaf/sentHandoffs';
 import { useSentHandoffResult } from '../../../../data-provider/Leaf/sentResult';
 import SentHandoffs from '../SentHandoffs';
 
 jest.mock('../../../../data-provider/Leaf/sentHandoffs', () => ({
   useSentHandoffs: jest.fn(),
   useCancelSentHandoff: jest.fn(),
+  useSetSentHandoffPaused: jest.fn(),
 }));
 jest.mock('../../../../hooks/useLocalize', () => () => (key: string) => key);
 jest.mock('../../../../data-provider/Leaf/sentInstruction', () => ({
@@ -23,6 +28,7 @@ jest.mock('../../../../data-provider/Leaf/sentResult', () => ({
 
 const query = jest.mocked(useSentHandoffs);
 const cancel = jest.mocked(useCancelSentHandoff);
+const pause = jest.mocked(useSetSentHandoffPaused);
 const detail = jest.mocked(useSentHandoffDetail);
 const revise = jest.mocked(useReviseSentHandoff);
 const savedResult = jest.mocked(useSentHandoffResult);
@@ -75,6 +81,12 @@ beforeEach(() => {
     reset: jest.fn(),
     mutate: jest.fn(),
   } as unknown as ReturnType<typeof useCancelSentHandoff>);
+  pause.mockReturnValue({
+    isLoading: false,
+    isError: false,
+    reset: jest.fn(),
+    mutate: jest.fn(),
+  } as unknown as ReturnType<typeof useSetSentHandoffPaused>);
   query.mockReturnValue({
     data: { records: [record] },
     isFetching: false,
@@ -82,6 +94,68 @@ beforeEach(() => {
     dataUpdatedAt: Date.now(),
     refetch: jest.fn(),
   } as unknown as ReturnType<typeof useSentHandoffs>);
+});
+
+it('offers pause only for unclaimed work and resume only after confirmed pause', () => {
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'pending' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  const view = show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_pause_for' }));
+  expect(pause.mock.results[0].value.mutate).toHaveBeenCalledWith({
+    id,
+    revision: 2,
+    workOrderId: '1164',
+    action: 'pause',
+  });
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'paused', revision: 3 }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  view.rerender(
+    <MemoryRouter>
+      <SentHandoffs accountId="synthetic-owner" groupId="764" />
+    </MemoryRouter>,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoff_resume_for' }));
+  expect(pause.mock.results[0].value.mutate).toHaveBeenCalledWith({
+    id,
+    revision: 3,
+    workOrderId: '1164',
+    action: 'resume',
+  });
+});
+
+it('hides pause retry after an unconfirmed response until a fresh list read', async () => {
+  pause.mockReturnValue({
+    isLoading: false,
+    isError: true,
+    reset: jest.fn(),
+    mutate: jest.fn(),
+  } as unknown as ReturnType<typeof useSetSentHandoffPaused>);
+  query.mockReturnValue({
+    data: { records: [{ ...record, status: 'pending' }] },
+    isFetching: false,
+    isError: false,
+    dataUpdatedAt: Date.now(),
+    refetch: jest.fn(async () => ({ isSuccess: true })),
+  } as unknown as ReturnType<typeof useSentHandoffs>);
+  show();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_sent_handoffs' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_wo_handoff_pause_unconfirmed');
+  expect(
+    screen.queryByRole('button', { name: 'com_ui_wo_handoff_pause_for' }),
+  ).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_handoffs_refresh' }));
+  await waitFor(() => expect(pause.mock.results[0].value.reset).toHaveBeenCalled());
 });
 
 it('shows a completed result only after an explicit click and labels delivery unverified', () => {

@@ -45,6 +45,10 @@ export interface LeafCancelSentHandoffResult {
     status: 'cancelled' | 'cancel_requested';
   };
 }
+export interface LeafSentHandoffTransitionResult {
+  status: 'updated';
+  record: LeafSentHandoffDetail;
+}
 export interface LeafReceivedHandoffDetail {
   id: string;
   revision: number;

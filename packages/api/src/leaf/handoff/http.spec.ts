@@ -41,6 +41,14 @@ function setup(resolveHandoffs?: () => Promise<WorkHandoffService>) {
       status: 'updated',
       record: { id: handoffId, status: 'cancelled' },
     })),
+    pause: jest.fn(async () => ({
+      status: 'updated',
+      record: { id: handoffId, status: 'paused' },
+    })),
+    resume: jest.fn(async () => ({
+      status: 'updated',
+      record: { id: handoffId, status: 'pending' },
+    })),
     readSent: jest.fn(async () => ({
       id: handoffId,
       status: 'pending',
@@ -248,6 +256,22 @@ it('reads and revises sender instruction, rejecting malformed payloads and confl
   f.service.revisePending.mockResolvedValueOnce({ status: 'conflict' } as never);
   const conflict = await f.api('post', `/sent/${handoffId}/instruction`).send(body);
   expect(conflict.status).toBe(409);
+});
+
+it('validates pause/resume revisions and exposes conflicts as non-success', async () => {
+  const f = setup();
+  const pause = await f.api('post', `/sent/${handoffId}/pause`).send({ revision: 0 });
+  expect(pause.status).toBe(200);
+  expect(pause.body.record.status).toBe('paused');
+  expect(f.service.pause).toHaveBeenCalledWith(owner, handoffId, 0);
+  const resume = await f.api('post', `/sent/${handoffId}/resume`).send({ revision: 1 });
+  expect(resume.status).toBe(200);
+  expect(f.service.resume).toHaveBeenCalledWith(owner, handoffId, 1);
+  expect(
+    (await f.api('post', `/sent/${handoffId}/pause`).send({ revision: 1, extra: true })).status,
+  ).toBe(400);
+  f.service.resume.mockResolvedValueOnce({ status: 'conflict' } as never);
+  expect((await f.api('post', `/sent/${handoffId}/resume`).send({ revision: 1 })).status).toBe(409);
 });
 
 it('serves the authorized sender result as a delivery-unverified draft and fails closed when absent', async () => {

@@ -24,6 +24,7 @@ import type {
   LeafSentHandoffResult,
   LeafReviseSentHandoffResult,
   LeafCancelSentHandoffResult,
+  LeafSentHandoffTransitionResult,
 } from './leaf';
 import type {
   WorkOrderListResponse,
@@ -457,6 +458,16 @@ export const cancelLeafSentHandoff = (
   revision: number,
 ): Promise<LeafCancelSentHandoffResult | { status: 'conflict' | 'not_found' }> =>
   request.post(endpoints.leafCancelSentHandoff(id), { revision });
+export const pauseLeafSentHandoff = (
+  id: string,
+  revision: number,
+): Promise<LeafSentHandoffTransitionResult> =>
+  request.post(endpoints.leafPauseSentHandoff(id), { revision });
+export const resumeLeafSentHandoff = (
+  id: string,
+  revision: number,
+): Promise<LeafSentHandoffTransitionResult> =>
+  request.post(endpoints.leafResumeSentHandoff(id), { revision });
 export const getLeafSentHandoffDetail = (id: string): Promise<LeafSentHandoffDetail> =>
   request.get(endpoints.leafSentHandoffDetail(id));
 export const getLeafSentHandoffResult = (id: string): Promise<LeafSentHandoffResult> =>

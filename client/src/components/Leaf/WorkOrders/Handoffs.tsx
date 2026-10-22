@@ -18,6 +18,7 @@ const statusKeys: Record<string, TranslationKeys> = {
   pending: 'com_ui_wo_handoff_status_pending',
   running: 'com_ui_wo_handoff_status_running',
   waiting: 'com_ui_wo_handoff_status_waiting',
+  paused: 'com_ui_wo_handoff_status_paused',
   completed: 'com_ui_wo_handoff_status_completed',
   failed: 'com_ui_wo_handoff_status_failed',
   cancel_requested: 'com_ui_wo_handoff_status_cancel_requested',

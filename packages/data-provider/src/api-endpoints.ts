@@ -274,6 +274,10 @@ export const leafSentHandoffs = (groupId: string, cursor?: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent?groupId=${encodeURIComponent(groupId)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
 export const leafCancelSentHandoff = (id: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}/cancel`;
+export const leafPauseSentHandoff = (id: string) =>
+  `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}/pause`;
+export const leafResumeSentHandoff = (id: string) =>
+  `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}/resume`;
 export const leafSentHandoffDetail = (id: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}`;
 export const leafSentHandoffResult = (id: string) =>

@@ -49,6 +49,8 @@ function fixture() {
   const getSentWorkHandoff = jest.fn();
   const claimWorkHandoff = jest.fn();
   const cancelWorkHandoff = jest.fn();
+  const pauseWorkHandoff = jest.fn();
+  const resumeWorkHandoff = jest.fn();
   const revisePendingWorkHandoff = jest.fn();
   const updateWorkHandoff = jest.fn();
   const saveWorkHandoffDraft = jest.fn();
@@ -69,6 +71,8 @@ function fixture() {
       getSentWorkHandoff,
       claimWorkHandoff,
       cancelWorkHandoff,
+      pauseWorkHandoff,
+      resumeWorkHandoff,
       revisePendingWorkHandoff,
       updateWorkHandoff,
     },
@@ -88,6 +92,8 @@ function fixture() {
     getSentWorkHandoff,
     claimWorkHandoff,
     cancelWorkHandoff,
+    pauseWorkHandoff,
+    resumeWorkHandoff,
     revisePendingWorkHandoff,
     updateWorkHandoff,
     get,
@@ -247,6 +253,31 @@ it('does not cancel an absent or differently owned handoff', async () => {
   expect(f.canUseAgent).not.toHaveBeenCalled();
   expect(f.get).not.toHaveBeenCalled();
   expect(f.cancelWorkHandoff).not.toHaveBeenCalled();
+});
+
+it('checks sender authority before pause/resume and returns only sender-safe detail', async () => {
+  const f = fixture();
+  const current = { ...input, senderUserId: sender.riverUserId, status: 'pending', revision: 0 };
+  f.getSentWorkHandoff.mockResolvedValue(current);
+  f.pauseWorkHandoff.mockResolvedValue({
+    status: 'updated',
+    record: { ...current, status: 'paused', revision: 1, resultRef: 'private-result' },
+  });
+  await expect(f.service.pause(sender, input.id, 0)).resolves.toMatchObject({
+    status: 'updated',
+    record: { status: 'paused', revision: 1 },
+  });
+  expect(await f.service.pause(sender, input.id, 0)).not.toHaveProperty('record.resultRef');
+  f.resumeWorkHandoff.mockResolvedValue({ status: 'conflict' });
+  await expect(f.service.resume(sender, input.id, 0)).resolves.toEqual({ status: 'conflict' });
+  f.canUseAgent.mockResolvedValueOnce(false);
+  await expect(f.service.pause(sender, input.id, 0)).rejects.toThrow(
+    'WORK_HANDOFF_AGENT_NOT_AUTHORIZED',
+  );
+  f.getSentWorkHandoff.mockResolvedValueOnce(null);
+  await expect(f.service.resume(sender, input.id, 0)).rejects.toThrow('WORK_HANDOFF_NOT_FOUND');
+  expect(f.pauseWorkHandoff).toHaveBeenCalledTimes(2);
+  expect(f.resumeWorkHandoff).toHaveBeenCalledTimes(1);
 });
 
 it('rechecks sender authority and Work Order before revising only a pending instruction', async () => {
