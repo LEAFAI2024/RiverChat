@@ -25,17 +25,21 @@ import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import useChatFunctions from '~/hooks/Chat/useChatFunctions';
 import useSteerConvert from '~/hooks/Chat/useSteerConvert';
 import { resolveAbortSteerTarget } from '~/utils';
+import { stopNativeVoice } from '~/voice/native';
 import useNewConvo from '~/hooks/useNewConvo';
 import { getMessageCacheIds } from './cache';
 import { useAbortCleanup } from './abort';
 import store from '~/store';
-import { stopNativeVoice } from '~/voice/native';
 
 /** The live attachments map the stream and preview polling write. */
 const useLiveAttachments = () => useRecoilValue(store.messageAttachmentsMap);
 
 // this to be set somewhere else
-export default function useChatHelpers(index = 0, paramId?: string): ChatContract {
+export default function useChatHelpers(
+  index = 0,
+  paramId?: string,
+  ensureLatest?: () => Promise<boolean>,
+): ChatContract {
   const clearAllSubmissions = useClearSubmissions();
   const [files, setFiles] = useAtom(filesFamily(index));
   const [filesLoading, setFilesLoading] = useState(false);
@@ -125,6 +129,13 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
     (messages: TMessage[]) => {
       const messageCacheIds = getMessageCacheIds({ queryParam, conversationId, messages });
       for (const messageCacheId of messageCacheIds) {
+        queryClient.setQueryData([QueryKeys.messagePageState, messageCacheId], {
+          mode: 'latest',
+        });
+        queryClient.removeQueries({
+          queryKey: [QueryKeys.messagePageNewerCursor, messageCacheId],
+          exact: true,
+        });
         queryClient.setQueryData<TMessage[]>([QueryKeys.messages, messageCacheId], messages);
       }
     },
@@ -163,7 +174,31 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
 
   const askRef = useRef(_ask);
   askRef.current = _ask;
-  const ask: typeof _ask = useCallback((...args) => askRef.current(...args), []);
+  const ensureLatestRef = useRef(ensureLatest);
+  ensureLatestRef.current = ensureLatest;
+  const catchUpPending = useRef<string | null>(null);
+  const ask: typeof _ask = useCallback(
+    (...args) => {
+      const pageState = queryClient.getQueryData<{ mode?: string }>([
+        QueryKeys.messagePageState,
+        queryParam,
+      ]);
+      if (pageState?.mode !== 'older' && pageState?.mode !== 'newer') {
+        return askRef.current(...args);
+      }
+      if (!ensureLatestRef.current || catchUpPending.current === queryParam) return false;
+      catchUpPending.current = queryParam;
+      const requestedConversation = queryParam;
+      void ensureLatestRef
+        .current()
+        .catch(() => false)
+        .finally(() => {
+          if (catchUpPending.current === requestedConversation) catchUpPending.current = null;
+        });
+      return false;
+    },
+    [queryClient, queryParam],
+  );
 
   const regenerateRef = useRef(_regenerate);
   regenerateRef.current = _regenerate;

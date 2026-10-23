@@ -7,7 +7,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import type { TMessage, TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { completeProgressiveRowMounts } from '~/hooks/Messages/useProgressiveRowMount';
+import {
+  completeProgressiveRowMounts,
+  prepareVirtualizedRowsForCapture,
+} from '~/hooks/Messages/useProgressiveRowMount';
 import { ScreenshotProvider, useScreenshot } from '~/hooks/ScreenshotContext';
 import useExportConversation from '../useExportConversation';
 
@@ -21,6 +24,7 @@ jest.mock('downloadjs', () => jest.fn());
 jest.mock('html-to-image', () => ({ toCanvas: jest.fn() }));
 jest.mock('~/hooks/Messages/useProgressiveRowMount', () => ({
   completeProgressiveRowMounts: jest.fn(),
+  prepareVirtualizedRowsForCapture: jest.fn(async () => jest.fn()),
 }));
 
 const sourceId = '11111111-1111-4111-8111-111111111111';
@@ -37,7 +41,11 @@ function Target() {
   const { conversationId } = useParams();
   const { screenshotTargetRef } = useScreenshot();
   return (
-    <div key={conversationId} ref={screenshotTargetRef} data-conversation-id={conversationId} />
+    <div data-message-scroll-anchor>
+      <div key={conversationId} ref={screenshotTargetRef} data-conversation-id={conversationId}>
+        <div className="message-render" id="screenshot-anchor" />
+      </div>
+    </div>
   );
 }
 function setup() {
@@ -51,6 +59,7 @@ function setup() {
     () => {
       const { conversationId } = useParams();
       const navigate = useNavigate();
+      const { captureScreenshot } = useScreenshot();
       const { exportConversation } = useExportConversation({
         conversation: { conversationId } as TConversation,
         filename: 'screenshot',
@@ -59,7 +68,7 @@ function setup() {
         exportBranches: false,
         recursive: false,
       });
-      return { navigate, exportConversation };
+      return { navigate, exportConversation, captureScreenshot };
     },
     {
       wrapper: ({ children }: { children: ReactNode }) => (
@@ -101,6 +110,7 @@ function canvas() {
 }
 beforeEach(() => {
   jest.mocked(completeProgressiveRowMounts).mockResolvedValue(undefined);
+  jest.mocked(prepareVirtualizedRowsForCapture).mockResolvedValue(jest.fn());
   jest.mocked(toCanvas).mockResolvedValue(canvas());
 });
 
@@ -111,6 +121,49 @@ it('downloads an unchanged unprotected capture', async () => {
   });
   expect(toCanvas).toHaveBeenCalledWith(target, expect.anything());
   expect(download).toHaveBeenCalledTimes(1);
+});
+
+it('restores virtualized rows to the latest viewport after the user scrolls during capture', async () => {
+  let finish!: (result: HTMLCanvasElement) => void;
+  jest.mocked(toCanvas).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  let anchorTop = 100;
+  const restoreRows = jest.fn(() => {
+    anchorTop = 250;
+  });
+  jest.mocked(prepareVirtualizedRowsForCapture).mockResolvedValueOnce(restoreRows);
+  const rafCallbacks: FrameRequestCallback[] = [];
+  const requestAnimationFrame = jest
+    .spyOn(window, 'requestAnimationFrame')
+    .mockImplementation((callback) => {
+      rafCallbacks.push(callback);
+      return rafCallbacks.length;
+    });
+  const { result, target } = setup();
+  const scrollable = target.parentElement!;
+  const anchor = target.querySelector<HTMLElement>('.message-render')!;
+  Object.defineProperties(scrollable, {
+    scrollTop: { configurable: true, writable: true, value: 0 },
+    getBoundingClientRect: {
+      configurable: true,
+      value: () => ({ top: 0, bottom: 500 }),
+    },
+  });
+  anchor.getBoundingClientRect = () => ({ top: anchorTop, bottom: anchorTop + 40 }) as DOMRect;
+
+  const capture = result.current.captureScreenshot();
+  await act(async () => Promise.resolve());
+  anchorTop = 150;
+  await act(async () => {
+    finish(canvas());
+    await capture;
+  });
+  expect(restoreRows).toHaveBeenCalledTimes(1);
+  expect(rafCallbacks).toHaveLength(1);
+  rafCallbacks.shift()?.(0);
+  expect(rafCallbacks).toHaveLength(1);
+  rafCallbacks.shift()?.(0);
+  expect(scrollable.scrollTop).toBe(100);
+  requestAnimationFrame.mockRestore();
 });
 
 it('rejects navigation to a protected transcript during progressive mounting', async () => {

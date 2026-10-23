@@ -109,6 +109,51 @@ describe('retainMessages', () => {
     expect(isCached(queryClient, 'on-screen')).toBe(false);
   });
 
+  it('caps every conversation cache update and retains the active history window', () => {
+    const boundedStop = retainMessages(queryClient, {
+      isPinned: () => true,
+      messageLimit: 3,
+    });
+    const rows = (ids: string[]) =>
+      ids.map((messageId) => ({ messageId, conversationId: 'bounded' }) as TMessage);
+
+    queryClient.setQueryData([QueryKeys.messages, 'bounded'], rows(['1', '2', '3', '4', '5']));
+    expect(
+      queryClient
+        .getQueryData<TMessage[]>([QueryKeys.messages, 'bounded'])
+        ?.map((message) => message.messageId),
+    ).toEqual(['3', '4', '5']);
+
+    queryClient.setQueryData([QueryKeys.messagePageState, 'bounded'], { mode: 'older' });
+    queryClient.setQueryData([QueryKeys.messages, 'bounded'], rows(['0', '1', '2', '3', '4']));
+    expect(
+      queryClient
+        .getQueryData<TMessage[]>([QueryKeys.messages, 'bounded'])
+        ?.map((message) => message.messageId),
+    ).toEqual(['0', '1', '2']);
+    boundedStop();
+  });
+
+  it('bounds a 10,000-message history to the configured conversation window', () => {
+    const boundedStop = retainMessages(queryClient, {
+      isPinned: () => true,
+      messageLimit: 120,
+    });
+    const rows = Array.from({ length: 10_000 }, (_, index) => ({
+      messageId: `large-${index}`,
+      conversationId: 'large-history',
+      text: `Synthetic message ${index}`,
+    })) as TMessage[];
+
+    queryClient.setQueryData([QueryKeys.messages, 'large-history'], rows);
+
+    const retained = queryClient.getQueryData<TMessage[]>([QueryKeys.messages, 'large-history']);
+    expect(retained).toHaveLength(120);
+    expect(retained?.[0].messageId).toBe('large-9880');
+    expect(retained?.at(-1)?.messageId).toBe('large-9999');
+    boundedStop();
+  });
+
   it('restarts the clock when a left conversation is opened again', () => {
     visit(queryClient, 'a');
     jest.advanceTimersByTime(TTL / 2);

@@ -1,7 +1,10 @@
 import { createContext, useRef, useContext, RefObject, ReactNode } from 'react';
 import { toCanvas } from 'html-to-image';
 import { ThemeContext, isDark, readThemeColor } from '@librechat/client';
-import { completeProgressiveRowMounts } from '~/hooks/Messages/useProgressiveRowMount';
+import {
+  completeProgressiveRowMounts,
+  prepareVirtualizedRowsForCapture,
+} from '~/hooks/Messages/useProgressiveRowMount';
 
 type ScreenshotContextType = {
   ref?: RefObject<HTMLDivElement>;
@@ -106,12 +109,41 @@ export const useScreenshot = () => {
       }
     };
     assertTarget();
+    const scrollable = node.closest<HTMLElement>('[data-message-scroll-anchor]');
+    const viewport = scrollable?.getBoundingClientRect();
+    const anchor =
+      scrollable && viewport
+        ? Array.from(scrollable.querySelectorAll<HTMLElement>('.message-render[id]')).find(
+            (element) => {
+              const rect = element.getBoundingClientRect();
+              return rect.bottom > viewport.top && rect.top < viewport.bottom;
+            },
+          )
+        : undefined;
     /** Pin the transcript before mounting or cloning can yield to navigation. */
     await completeProgressiveRowMounts();
-    assertTarget();
-    const image = await takeScreenShot(node);
-    assertTarget();
-    return image;
+    const restoreVirtualizedRows = await prepareVirtualizedRowsForCapture();
+    try {
+      assertTarget();
+      const image = await takeScreenShot(node);
+      assertTarget();
+      return image;
+    } finally {
+      /** Capture the viewport after asynchronous cloning, not at start: the user may have
+       *  continued reading while the screenshot was being prepared. */
+      const anchorPosition = anchor?.getBoundingClientRect().top;
+      restoreVirtualizedRows();
+      if (scrollable && anchor?.id && anchorPosition != null) {
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const restoredAnchor = document.getElementById(anchor.id);
+            if (restoredAnchor && scrollable.contains(restoredAnchor)) {
+              scrollable.scrollTop += restoredAnchor.getBoundingClientRect().top - anchorPosition;
+            }
+          }),
+        );
+      }
+    }
   };
 
   return { screenshotTargetRef: ref, captureScreenshot };

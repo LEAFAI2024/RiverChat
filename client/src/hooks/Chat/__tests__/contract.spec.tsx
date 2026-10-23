@@ -1,7 +1,7 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { renderHook } from '@testing-library/react';
-import { RetentionMode } from 'librechat-data-provider';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { QueryKeys, RetentionMode } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TConversation, TModelSpec } from 'librechat-data-provider';
 import type { MutableSnapshot } from 'recoil';
@@ -11,6 +11,8 @@ import useTemporaryChat from '~/hooks/Conversations/useTemporaryChat';
 import useChatHelpers from '../useChatHelpers';
 import useTokenLimits from '../useTokenLimits';
 import store from '~/store';
+
+const mockAsk = jest.fn(() => undefined);
 
 /** No `useGetStartupConfig`: a hook that still read the deployment config directly would throw. */
 jest.mock('~/data-provider', () => ({
@@ -27,7 +29,7 @@ jest.mock('~/hooks/Messages/useLatestMessage', () => ({
 
 jest.mock('~/hooks/Chat/useChatFunctions', () => ({
   __esModule: true,
-  default: () => ({ ask: jest.fn(), regenerate: jest.fn() }),
+  default: () => ({ ask: mockAsk, regenerate: jest.fn() }),
 }));
 
 jest.mock('~/hooks/useNewConvo', () => ({
@@ -43,8 +45,8 @@ jest.mock('~/hooks/Chat/useSteerConvert', () => ({
 function createWrapper(
   initializeState?: (snapshot: MutableSnapshot) => void,
   settings: ChatSettings = defaultChatSettings,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 ) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return function Wrapper({ children }: { children: React.ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
@@ -59,8 +61,12 @@ function createWrapper(
 function renderChatHelpers(
   paramId?: string,
   initializeState?: (snapshot: MutableSnapshot) => void,
+  ensureLatest?: () => Promise<boolean>,
+  queryClient?: QueryClient,
 ) {
-  return renderHook(() => useChatHelpers(0, paramId), { wrapper: createWrapper(initializeState) });
+  return renderHook(() => useChatHelpers(0, paramId, ensureLatest), {
+    wrapper: createWrapper(initializeState, defaultChatSettings, queryClient),
+  });
 }
 
 describe('useChatHelpers contract members', () => {
@@ -83,6 +89,47 @@ describe('useChatHelpers contract members', () => {
     });
 
     expect(result.current.messagesKey).toBe('convo-1');
+  });
+
+  it('catches up from historical messages before forwarding a composer submission', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData([QueryKeys.messagePageState, 'convo-2'], { mode: 'older' });
+    let finishCatchUp!: (value: boolean) => void;
+    const ensureLatest = jest.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishCatchUp = (value) => {
+            if (value) {
+              queryClient.setQueryData([QueryKeys.messagePageState, 'convo-2'], {
+                mode: 'latest',
+              });
+            }
+            resolve(value);
+          };
+        }),
+    );
+    mockAsk.mockClear();
+    const { result } = renderChatHelpers('convo-2', undefined, ensureLatest, queryClient);
+    const draft = { text: 'keep this draft' };
+
+    act(() => {
+      expect(result.current.ask(draft)).toBe(false);
+      expect(result.current.ask(draft)).toBe(false);
+    });
+    expect(ensureLatest).toHaveBeenCalledTimes(1);
+    expect(mockAsk).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finishCatchUp(true);
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      act(() => {
+        result.current.ask(draft);
+      });
+      expect(mockAsk).toHaveBeenCalledTimes(1);
+    });
+    expect(mockAsk).toHaveBeenCalledWith(draft);
   });
 });
 

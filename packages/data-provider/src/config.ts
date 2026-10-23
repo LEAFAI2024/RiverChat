@@ -2612,6 +2612,8 @@ export const DEFAULT_COMPOSER_RECENT_FILES = 5;
 export const DEFAULT_HISTORY_CACHE_TTL_MS = 60_000;
 /** Most recently left conversations whose message history keeps that grace. */
 export const DEFAULT_HISTORY_CACHE_RECENT = 1;
+/** Maximum full message records retained while paging through one conversation. */
+export const DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT = 120;
 
 const mcpServersSchema = z
   .object({
@@ -2645,7 +2647,10 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
+  | 'maxRecords'
+  | 'maxContentLength'
+  | 'requestsPerMinute'
+  | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -3106,6 +3111,13 @@ export const interfaceSchema = z
     /** How many of the most recently left conversations keep that grace; older ones are
      *  released at the next conversation switch. */
     historyCacheRecent: z.number().int().min(0).max(20).default(DEFAULT_HISTORY_CACHE_RECENT),
+    /** Maximum message records held in one conversation's browser cache while paging history. */
+    historyMessageCacheLimit: z
+      .number()
+      .int()
+      .min(40)
+      .max(500)
+      .default(DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT),
   })
   .default({
     modelSelect: true,
@@ -3196,6 +3208,7 @@ export const interfaceSchema = z
     composerRecentFiles: DEFAULT_COMPOSER_RECENT_FILES,
     historyCacheTtlMs: DEFAULT_HISTORY_CACHE_TTL_MS,
     historyCacheRecent: DEFAULT_HISTORY_CACHE_RECENT,
+    historyMessageCacheLimit: DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT,
   });
 
 export type TInterfaceConfig = z.infer<typeof interfaceSchema>;
@@ -5815,7 +5828,7 @@ export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariabl
  * Does not infer or default any endpoint type when absent.
  */
 export function getEndpointField<
-  K extends (TConfig[keyof TConfig] extends never ? never : keyof TConfig),
+  K extends TConfig[keyof TConfig] extends never ? never : keyof TConfig,
 >(
   endpointsConfig: TEndpointsConfig | undefined | null,
   endpoint: EModelEndpoint | string | null | undefined,

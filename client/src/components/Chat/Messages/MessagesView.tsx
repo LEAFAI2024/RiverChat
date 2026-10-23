@@ -49,9 +49,9 @@ function MessagesViewContent({
     firstId?: string;
     conversationId?: string;
     completedOlderRequest: number;
-    anchor?: { element: HTMLElement; documentOffset: number };
+    anchors: Array<{ element: HTMLElement; documentOffset: number }>;
   } | null>(null);
-  const jumpToLatestAfterFetch = useRef<{ conversationId: string; revision: number } | null>(null);
+  const beforeNewerPage = useRef<{ height: number; completedRequest: number } | null>(null);
 
   const {
     conversation,
@@ -71,28 +71,6 @@ function MessagesViewContent({
     _messagesTree?.[0]?.conversationId ?? (messagesKey || conversationId);
 
   useLayoutEffect(() => {
-    const pendingJump = jumpToLatestAfterFetch.current;
-    if (pendingJump) {
-      if (pendingJump.conversationId !== renderedConversationId) {
-        jumpToLatestAfterFetch.current = null;
-      } else if (olderMessages?.isLoadingLatest) {
-        return;
-      } else if (olderMessages?.loadLatestError) {
-        jumpToLatestAfterFetch.current = null;
-      } else if (
-        (olderMessages?.latestPageRevision ?? pendingJump.revision) > pendingJump.revision
-      ) {
-        const scrollable = scrollableRef.current;
-        if (scrollable) {
-          scrollable.scrollTop = scrollable.scrollHeight;
-        }
-        jumpToLatestAfterFetch.current = null;
-        beforePrepend.current = null;
-        return;
-      } else {
-        jumpToLatestAfterFetch.current = null;
-      }
-    }
     const snapshot = beforePrepend.current;
     const scrollable = scrollableRef.current;
     if (!snapshot || !scrollable) return;
@@ -107,34 +85,29 @@ function MessagesViewContent({
       setIsPrepending(false);
       return;
     }
-    if (snapshot.anchor) {
-      const original = snapshot.anchor.element;
-      const replacement = original.id ? document.getElementById(original.id) : null;
-      let liveAnchor: HTMLElement | null = null;
-      if (original.isConnected && scrollable.contains(original)) {
-        liveAnchor = original;
-      } else if (replacement && scrollable.contains(replacement)) {
-        liveAnchor = replacement;
-      }
-      if (liveAnchor) {
-        const offset = liveAnchor.getBoundingClientRect().top + scrollable.scrollTop;
-        scrollable.scrollTop += offset - snapshot.anchor.documentOffset;
-      } else {
-        scrollable.scrollTop += scrollable.scrollHeight - snapshot.height;
-      }
-    } else {
+    const liveAnchor = snapshot.anchors
+      .map(({ element, documentOffset }) => {
+        const replacement = element.id ? document.getElementById(element.id) : null;
+        let liveElement: HTMLElement | null = null;
+        if (element.isConnected && scrollable.contains(element)) {
+          liveElement = element;
+        } else if (replacement && scrollable.contains(replacement)) {
+          liveElement = replacement;
+        }
+        return liveElement ? { element: liveElement, documentOffset } : null;
+      })
+      .find((anchor) => anchor != null);
+    if (liveAnchor) {
+      const offset = liveAnchor.element.getBoundingClientRect().top + scrollable.scrollTop;
+      scrollable.scrollTop += offset - liveAnchor.documentOffset;
+    } else if (snapshot.anchors.length === 0) {
+      // In non-virtualized/test renderers there may be no measurable row at all. Only use the
+      // height delta in that case; with a captured anchor, cache eviction makes net height unsafe.
       scrollable.scrollTop += scrollable.scrollHeight - snapshot.height;
     }
     beforePrepend.current = null;
     setIsPrepending(false);
-  }, [
-    messages,
-    scrollableRef,
-    renderedConversationId,
-    olderMessages?.isLoadingLatest,
-    olderMessages?.loadLatestError,
-    olderMessages?.latestPageRevision,
-  ]);
+  }, [messages, scrollableRef, renderedConversationId]);
 
   useEffect(() => {
     if (
@@ -160,42 +133,113 @@ function MessagesViewContent({
     }
   }, [isPrepending, messages, olderMessages?.completedOlderRequest]);
 
-  const loadOlder = () => {
+  const loadOlderPage = olderMessages?.loadOlder;
+  const completedOlderRequest = olderMessages?.completedOlderRequest ?? 0;
+  const loadOlder = useCallback(() => {
     const scrollable = scrollableRef.current;
-    if (!scrollable || mountWindow != null || !olderMessages?.loadOlder()) return;
+    if (isEditingRef.current || !scrollable || !loadOlderPage?.()) return;
     const viewport = scrollable.getBoundingClientRect();
-    let anchor: { element: HTMLElement; documentOffset: number } | undefined;
+    const anchors: Array<{ element: HTMLElement; documentOffset: number }> = [];
     for (const element of scrollable.querySelectorAll<HTMLElement>('.message-render[id]')) {
       const row = element.getBoundingClientRect();
       if (row.bottom <= viewport.top || row.top >= viewport.bottom) continue;
-      anchor = { element, documentOffset: row.top + scrollable.scrollTop };
-      break;
+      anchors.push({ element, documentOffset: row.top + scrollable.scrollTop });
     }
     beforePrepend.current = {
       height: scrollable.scrollHeight,
       firstId: messages?.[0]?.messageId,
       conversationId: messages?.[0]?.conversationId ?? undefined,
-      completedOlderRequest: olderMessages.completedOlderRequest ?? 0,
-      anchor,
+      completedOlderRequest,
+      anchors,
     };
     setIsPrepending(true);
-  };
+  }, [completedOlderRequest, loadOlderPage, messages, scrollableRef]);
 
-  const loadLatest = () => {
-    if (isEditingRef.current) return;
-    const targetConversationId = renderedConversationId;
-    const revision = olderMessages?.latestPageRevision ?? 0;
-    if (targetConversationId && olderMessages?.loadLatest?.(() => !isEditingRef.current)) {
-      beforePrepend.current = null;
-      setIsPrepending(false);
-      jumpToLatestAfterFetch.current = { conversationId: targetConversationId, revision };
+  const loadNewerPage = olderMessages?.loadNewer;
+  const completedNewerRequest = olderMessages?.completedNewerRequest ?? 0;
+  const loadNewer = useCallback(() => {
+    const scrollable = scrollableRef.current;
+    if (isEditingRef.current || !scrollable || !loadNewerPage?.()) return;
+    beforeNewerPage.current = {
+      height: scrollable.scrollHeight,
+      completedRequest: completedNewerRequest,
+    };
+    setIsPrepending(false);
+  }, [completedNewerRequest, loadNewerPage, scrollableRef]);
+
+  const hasOlder = olderMessages?.hasOlder;
+  const isLoadingOlder = olderMessages?.isLoadingOlder;
+  const hasNewer = olderMessages?.hasNewer;
+  const isLoadingNewer = olderMessages?.isLoadingNewer;
+  const handleMessageScroll = useCallback(() => {
+    debouncedHandleScroll();
+    const scrollable = scrollableRef.current;
+    if (!scrollable) return;
+    if (isEditingRef.current || isPrepending) return;
+    if (scrollable.scrollTop <= 48 && hasOlder && !isLoadingOlder) {
+      loadOlder();
+      return;
     }
-  };
+    const remaining = scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop;
+    if (remaining <= 48 && hasNewer && !isLoadingNewer) {
+      loadNewer();
+    }
+  }, [
+    debouncedHandleScroll,
+    hasNewer,
+    hasOlder,
+    isLoadingNewer,
+    isLoadingOlder,
+    isPrepending,
+    loadNewer,
+    loadOlder,
+    scrollableRef,
+  ]);
+
+  useEffect(() => {
+    const scrollable = scrollableRef.current;
+    if (!scrollable) return;
+
+    handleMessageScroll();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', handleMessageScroll);
+      return () => window.removeEventListener('resize', handleMessageScroll);
+    }
+
+    const observer = new ResizeObserver(handleMessageScroll);
+    observer.observe(scrollable);
+    const content = contentRef.current;
+    if (content) observer.observe(content);
+    return () => observer.disconnect();
+  }, [contentRef, handleMessageScroll, messages, renderedConversationId, scrollableRef]);
+
+  useLayoutEffect(() => {
+    const snapshot = beforeNewerPage.current;
+    const scrollable = scrollableRef.current;
+    if (
+      !snapshot ||
+      !scrollable ||
+      (olderMessages?.completedNewerRequest ?? 0) <= snapshot.completedRequest
+    ) {
+      return;
+    }
+    beforeNewerPage.current = null;
+    if (olderMessages?.loadNewerError) return;
+    scrollable.scrollTop += scrollable.scrollHeight - snapshot.height;
+    handleMessageScroll();
+  }, [
+    messages,
+    scrollableRef,
+    olderMessages?.completedNewerRequest,
+    olderMessages?.loadNewerError,
+    handleMessageScroll,
+  ]);
 
   const fileMap = useFileMapContext();
   const threadRows = useThreadRows(FLAT_THREAD ? messages : null, conversationId, fileMap);
   const isSubmitting = useIsSubmitting(index);
   const { showScrollButton, maximizeChatSpace } = useChatSurface();
+  const navigateToVirtualMessageRef = useRef<((messageId: string) => boolean) | null>(null);
   const autoScroll = useAtomValue(autoScrollAtom);
 
   /** Direct measurement for the one trigger the observer cannot serve: after a messages
@@ -252,7 +296,7 @@ function MessagesViewContent({
    *  tree has no message to name its owner, so the route's key stands in. */
   const treeConversationId = _messagesTree?.[0]?.conversationId ?? (messagesKey || conversationId);
   const mountWindow = useProgressiveRowMount({
-    tailDepth: latestMessageDepth,
+    tailDepth: FLAT_THREAD ? undefined : latestMessageDepth,
     anchorBottom: autoScroll || isSubmitting,
     isSubmitting,
     conversationId: treeConversationId,
@@ -279,7 +323,7 @@ function MessagesViewContent({
           <div
             className="scrollbar-gutter-stable overflow-y-auto"
             data-message-scroll-anchor
-            onScroll={debouncedHandleScroll}
+            onScroll={handleMessageScroll}
             ref={scrollableRef}
             style={
               {
@@ -290,37 +334,57 @@ function MessagesViewContent({
             }
           >
             <div ref={contentRef} className="flex flex-col pt-14 pb-9">
-              {(olderMessages?.hasOlder ||
+              {(olderMessages?.isLoadingOlder ||
+                olderMessages?.isLoadingNewer ||
+                olderMessages?.isLoadingLatest ||
                 olderMessages?.loadOlderError ||
-                olderMessages?.hasLoadedOlder) && (
-                <div className="flex flex-col items-center gap-2 pb-4">
+                olderMessages?.loadNewerError ||
+                olderMessages?.loadLatestError) && (
+                <div className="absolute top-16 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2">
                   <div className="flex flex-wrap items-center justify-center gap-2">
-                    {(olderMessages.hasOlder || olderMessages.loadOlderError) && (
+                    {olderMessages.loadOlderError && (
                       <Button
                         variant="outline"
+                        aria-label={localize('com_ui_load_older_messages')}
                         onClick={loadOlder}
-                        disabled={
-                          olderMessages.isLoadingOlder ||
-                          olderMessages.isLoadingLatest ||
-                          isPrepending ||
-                          mountWindow != null
-                        }
+                        disabled={olderMessages.isLoadingOlder || olderMessages.isLoadingLatest}
                       >
-                        {localize('com_ui_load_older_messages')}
+                        {localize('com_ui_retry')}
                       </Button>
                     )}
-                    {olderMessages.hasLoadedOlder && (
+                    {olderMessages.loadNewerError && (
                       <Button
                         variant="outline"
-                        onClick={loadLatest}
-                        disabled={!olderMessages.canLoadLatest || isEditing}
+                        aria-label={localize('com_ui_load_newer_messages')}
+                        onClick={loadNewer}
+                        disabled={olderMessages.isLoadingNewer || isEditing}
                       >
-                        {localize('com_ui_back_to_latest_messages')}
+                        {localize('com_ui_retry')}
+                      </Button>
+                    )}
+                    {olderMessages.loadLatestError && olderMessages.loadLatest && (
+                      <Button
+                        variant="outline"
+                        aria-label={localize('com_ui_back_to_latest_messages')}
+                        onClick={() => olderMessages.loadLatest?.()}
+                        disabled={olderMessages.isLoadingLatest || isEditing}
+                      >
+                        {localize('com_ui_retry')}
                       </Button>
                     )}
                   </div>
+                  {(olderMessages.isLoadingOlder ||
+                    olderMessages.isLoadingNewer ||
+                    olderMessages.isLoadingLatest) && (
+                    <p role="status" aria-live="polite">
+                      {localize('com_ui_loading')}
+                    </p>
+                  )}
                   {olderMessages.loadOlderError && (
                     <p role="alert">{localize('com_ui_load_older_messages_error')}</p>
+                  )}
+                  {olderMessages.loadNewerError && (
+                    <p role="alert">{localize('com_ui_load_newer_messages_error')}</p>
                   )}
                   {olderMessages.loadLatestError && (
                     <p role="alert">{localize('com_ui_back_to_latest_messages_error')}</p>
@@ -350,6 +414,8 @@ function MessagesViewContent({
                           rows={threadRows}
                           setCurrentEditId={setCurrentEditId}
                           currentEditId={currentEditId ?? null}
+                          scrollableRef={scrollableRef}
+                          navigationRef={navigateToVirtualMessageRef}
                         />
                       ) : (
                         <MultiMessage
@@ -399,7 +465,13 @@ function MessagesViewContent({
             onNearBottomChange={handleNearBottom}
           />
 
-          <MessageNav scrollableRef={scrollableRef} />
+          <MessageNav
+            scrollableRef={scrollableRef}
+            virtualRows={FLAT_THREAD ? (threadRows ?? undefined) : undefined}
+            navigateToMessage={(messageId) =>
+              navigateToVirtualMessageRef.current?.(messageId) ?? false
+            }
+          />
         </div>
       </div>
     </>
@@ -434,10 +506,14 @@ type OlderMessages = {
   canLoadLatest?: boolean;
   isLoadingOlder: boolean;
   completedOlderRequest?: number;
+  completedNewerRequest?: number;
   loadOlderError: boolean;
   loadOlder: () => boolean;
+  hasNewer?: boolean;
+  isLoadingNewer?: boolean;
+  loadNewerError?: boolean;
+  loadNewer?: () => boolean;
   isLoadingLatest?: boolean;
   loadLatestError?: boolean;
-  latestPageRevision?: number;
   loadLatest?: (canReplace?: () => boolean) => boolean;
 };

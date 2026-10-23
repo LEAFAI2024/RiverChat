@@ -16,6 +16,8 @@ export {
   useRowMountWindow,
   useProgressiveRowMount,
   completeProgressiveRowMounts,
+  prepareVirtualizedRowsForCapture,
+  registerVirtualizedRowCapture,
 } from './useProgressiveRowMount';
 export type { RowMountWindow } from './useProgressiveRowMount';
 export { default as useMessageActions } from './useMessageActions';

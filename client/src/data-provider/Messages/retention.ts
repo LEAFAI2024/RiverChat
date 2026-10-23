@@ -3,9 +3,11 @@ import {
   Constants,
   QueryKeys,
   DEFAULT_HISTORY_CACHE_RECENT,
+  DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT,
   DEFAULT_HISTORY_CACHE_TTL_MS,
 } from 'librechat-data-provider';
 import type { Query, QueryClient } from '@tanstack/react-query';
+import type { TMessage } from 'librechat-data-provider';
 
 /** Gives a route change time to mount the next view before anything unobserved is judged. */
 export const RELEASE_SETTLE_MS = 1_000;
@@ -24,7 +26,11 @@ export type MessagesRetentionOptions = {
   recent?: number;
   /** How long a left conversation's history stays cached. */
   ttlMs?: number;
+  /** Maximum full message rows retained for any one conversation. */
+  messageLimit?: number;
 };
+
+type MessagePageState = { mode: 'latest' | 'older' | 'newer' };
 
 type IdleHistory = {
   query: Query;
@@ -46,6 +52,21 @@ function historyConversationId(query: Query): string | null {
     root !== QueryKeys.messages ||
     typeof conversationId !== 'string' ||
     isPlaceholderId(conversationId)
+  ) {
+    return null;
+  }
+  return conversationId;
+}
+
+/** The new-chat alias can receive a long live stream before the server assigns its id. */
+function messageCacheId(query: Query): string | null {
+  const [root, conversationId] = query.queryKey;
+  if (
+    query.queryKey.length !== 2 ||
+    root !== QueryKeys.messages ||
+    typeof conversationId !== 'string' ||
+    conversationId === Constants.PENDING_CONVO ||
+    conversationId === Constants.SEARCH
   ) {
     return null;
   }
@@ -90,6 +111,7 @@ export function retainMessages(
     isExempt = () => false,
     recent = DEFAULT_HISTORY_CACHE_RECENT,
     ttlMs = DEFAULT_HISTORY_CACHE_TTL_MS,
+    messageLimit = DEFAULT_HISTORY_MESSAGE_CACHE_LIMIT,
   }: MessagesRetentionOptions,
 ): () => void {
   const cache = queryClient.getQueryCache();
@@ -166,19 +188,72 @@ export function retainMessages(
   /** Full tool-call parts fetched for a conversation's previews leave with its history, so a
    *  released conversation does not keep its largest content alive under another key. */
   const releaseToolCallParts = (conversationId: string) => {
+    queryClient.removeQueries({ queryKey: [QueryKeys.messagePageState, conversationId] });
+    queryClient.removeQueries({ queryKey: [QueryKeys.messagePageCursor, conversationId] });
+    queryClient.removeQueries({ queryKey: [QueryKeys.messagePageNewerCursor, conversationId] });
+    queryClient.removeQueries({ queryKey: [QueryKeys.messageRecentIds, conversationId] });
     queryClient.removeQueries({
       queryKey: [QueryKeys.toolCallPart, conversationId],
       predicate: (query) => query.getObserversCount() === 0,
     });
   };
 
+  const boundConversationCache = (query: Query): void => {
+    const conversationId = messageCacheId(query);
+    const messages = query.state.data as TMessage[] | undefined;
+    if (conversationId == null || !Array.isArray(messages) || messages.length <= messageLimit) {
+      return;
+    }
+    const pageState = queryClient.getQueryData<MessagePageState>([
+      QueryKeys.messagePageState,
+      conversationId,
+    ]);
+    const retained =
+      pageState?.mode === 'older' ? messages.slice(0, messageLimit) : messages.slice(-messageLimit);
+    const retainedIds = new Set(retained.map((message) => message.messageId));
+    const evictedIds = new Set(
+      messages
+        .filter((message) => !retainedIds.has(message.messageId))
+        .map((message) => message.messageId),
+    );
+    queryClient.setQueryData(query.queryKey, retained);
+    queryClient.removeQueries({
+      queryKey: [QueryKeys.toolCallPart, conversationId],
+      predicate: (partQuery) =>
+        partQuery.getObserversCount() === 0 &&
+        typeof partQuery.queryKey[2] === 'string' &&
+        evictedIds.has(partQuery.queryKey[2]),
+    });
+  };
+
+  cache.findAll([QueryKeys.messages]).forEach(boundConversationCache);
+
   const unsubscribe = cache.subscribe((event) => {
+    if (event.type === 'updated') {
+      boundConversationCache(event.query);
+      return;
+    }
     if (
       event.type !== 'added' &&
       event.type !== 'observerAdded' &&
       event.type !== 'observerRemoved' &&
       event.type !== 'removed'
     ) {
+      return;
+    }
+    if (event.type === 'observerRemoved' && event.query.queryKey[0] === QueryKeys.toolCallPart) {
+      const conversationId = event.query.queryKey[1];
+      const messageId = event.query.queryKey[2];
+      if (
+        typeof conversationId === 'string' &&
+        typeof messageId === 'string' &&
+        event.query.getObserversCount() === 0
+      ) {
+        const messages = queryClient.getQueryData<TMessage[]>([QueryKeys.messages, conversationId]);
+        if (!messages?.some((message) => message.messageId === messageId)) {
+          cache.remove(event.query);
+        }
+      }
       return;
     }
     const conversationId = historyConversationId(event.query);

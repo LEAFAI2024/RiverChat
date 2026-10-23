@@ -187,6 +187,18 @@ export function useProgressiveRowMount({
 }
 
 const activeCompleters = new Set<() => Promise<void>>();
+const activeVirtualizedCaptures = new Set<() => Promise<() => void>>();
+
+export function registerVirtualizedRowCapture(prepare: () => Promise<() => void>): () => void {
+  activeVirtualizedCaptures.add(prepare);
+  return () => activeVirtualizedCaptures.delete(prepare);
+}
+
+/** Temporarily render virtualized rows in normal flow so screenshot cloning includes the thread. */
+export async function prepareVirtualizedRowsForCapture(): Promise<() => void> {
+  const restore = await Promise.all([...activeVirtualizedCaptures].map((prepare) => prepare()));
+  return () => restore.forEach((release) => release());
+}
 
 /**
  * Forces every in-flight progressive mount to completion and resolves after

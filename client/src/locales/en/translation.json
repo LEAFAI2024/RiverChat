@@ -4705,6 +4705,8 @@
   "com_ui_voice_output_download": "Download received audio",
   "com_ui_load_older_messages": "Load older messages",
   "com_ui_load_older_messages_error": "Older messages could not be loaded. Try again.",
+  "com_ui_load_newer_messages": "Load newer messages",
+  "com_ui_load_newer_messages_error": "Newer messages could not be loaded. Try again.",
   "com_ui_back_to_latest_messages": "Back to latest messages",
   "com_ui_back_to_latest_messages_error": "Latest messages could not be loaded. Try again."
 }

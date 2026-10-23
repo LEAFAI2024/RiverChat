@@ -4,6 +4,7 @@ import { ChevronUp, ChevronDown } from 'lucide-react';
 import { ContentTypes } from 'librechat-data-provider';
 import { pxToRem, useRemScale } from '@librechat/client';
 import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { ThreadRow } from '~/utils/thread';
 import type { TranslationKeys } from '~/hooks';
 import { useMessagesConversation, useMessagesSubmission } from '~/Providers';
 import { parseWakeupMessage } from './Content/Parts/wakeup';
@@ -162,7 +163,40 @@ export function previewTextFor(
   return localize(isPending ? 'com_ui_generating' : 'com_ui_message_nav_no_preview');
 }
 
-function getMessageEntries(root: ParentNode, messagesById: Map<string, TMessage>): MessageEntry[] {
+function getMessageEntries(
+  root: ParentNode,
+  messagesById: Map<string, TMessage>,
+  virtualRows?: ThreadRow[],
+): MessageEntry[] {
+  if (virtualRows) {
+    const embeddedSteers = new Map<string, HTMLElement[]>();
+    const renderedRows = new Map(
+      Array.from(root.querySelectorAll<HTMLElement>('.message-render[id]')).map((node) => [
+        node.id,
+        node,
+      ]),
+    );
+    const steerNodes = root.querySelectorAll<HTMLElement>(`[${STEER_RENDER_ATTRIBUTE}]`);
+    for (const node of steerNodes) {
+      const messageId = node.closest<HTMLElement>('.message-render')?.id;
+      if (!messageId) continue;
+      const entries = embeddedSteers.get(messageId) ?? [];
+      entries.push(node);
+      embeddedSteers.set(messageId, entries);
+    }
+    const entries: MessageEntry[] = [];
+    for (const row of virtualRows) {
+      const message = row.message;
+      entries.push(buildEntry(message.messageId, message, renderedRows.get(message.messageId)));
+      for (const steer of embeddedSteers.get(message.messageId) ?? []) {
+        entries.push(buildSteerEntry(steer, steer.id));
+      }
+    }
+    if (root.querySelector('#' + MESSAGES_END_ID)) {
+      entries.push({ id: MESSAGES_END_ID, isUser: false, preview: '', isEnd: true });
+    }
+    return entries;
+  }
   const nodes = root.querySelectorAll<HTMLElement>(ENTRY_NODE_SELECTOR);
   const entries: MessageEntry[] = [];
   const seen = new Set<string>();
@@ -367,7 +401,15 @@ const chevronButtonClasses = cn(
   'focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-border-xheavy',
 );
 
-function MessageNav({ scrollableRef }: { scrollableRef: React.RefObject<HTMLDivElement> }) {
+function MessageNav({
+  scrollableRef,
+  virtualRows,
+  navigateToMessage,
+}: {
+  scrollableRef: React.RefObject<HTMLDivElement>;
+  virtualRows?: ThreadRow[];
+  navigateToMessage?: (messageId: string) => boolean;
+}) {
   const localize = useLocalize();
   const { conversationId } = useMessagesConversation();
   const { isSubmitting } = useMessagesSubmission();
@@ -592,7 +634,7 @@ function MessageNav({ scrollableRef }: { scrollableRef: React.RefObject<HTMLDivE
     }
     refreshTimerRef.current = setTimeout(() => {
       const root = scrollableRef.current ?? document;
-      const next = getMessageEntries(root, messagesByIdRef.current);
+      const next = getMessageEntries(root, messagesByIdRef.current, virtualRows);
       setEntries((prev) => {
         if (
           prev.length === next.length &&
@@ -604,7 +646,7 @@ function MessageNav({ scrollableRef }: { scrollableRef: React.RefObject<HTMLDivE
       });
       reconcileObservedElements();
     }, 200);
-  }, [scrollableRef, reconcileObservedElements]);
+  }, [scrollableRef, reconcileObservedElements, virtualRows]);
 
   useEffect(() => {
     refreshEntries();
@@ -619,6 +661,7 @@ function MessageNav({ scrollableRef }: { scrollableRef: React.RefObject<HTMLDivE
       }
       const el = resolveEntryEl(id);
       if (!el) {
+        navigateToMessage?.(id);
         return;
       }
       const container = el.closest<HTMLElement>('.scrollbar-gutter-stable');
@@ -649,7 +692,7 @@ function MessageNav({ scrollableRef }: { scrollableRef: React.RefObject<HTMLDivE
 
       requestAnimationFrame(step);
     },
-    [resolveEntryEl, scrollableRef],
+    [resolveEntryEl, scrollableRef, navigateToMessage],
   );
 
   const scrollToImmediate = useCallback(
@@ -664,6 +707,9 @@ function MessageNav({ scrollableRef }: { scrollableRef: React.RefObject<HTMLDivE
       }
       const el = resolveEntryEl(id);
       if (!el) {
+        if (navigateToMessage?.(id)) {
+          requestAnimationFrame(() => requestAnimationFrame(() => scrollToImmediate(id)));
+        }
         return;
       }
       const container = el.closest<HTMLElement>('.scrollbar-gutter-stable');
@@ -674,7 +720,7 @@ function MessageNav({ scrollableRef }: { scrollableRef: React.RefObject<HTMLDivE
       const scrollMargin = scrollMarginRef.current || readScrollMargin(el);
       container.scrollTop = computeTargetScroll(container, el, scrollMargin);
     },
-    [resolveEntryEl, scrollableRef],
+    [resolveEntryEl, scrollableRef, navigateToMessage],
   );
 
   const focusMessage = useCallback((id: string) => {
@@ -696,10 +742,14 @@ function MessageNav({ scrollableRef }: { scrollableRef: React.RefObject<HTMLDivE
       }
       scrollToStart(id);
       if (!isTerminusId(id)) {
-        focusMessage(id);
+        if (resolveEntryEl(id)) {
+          focusMessage(id);
+        } else if (navigateToMessage?.(id)) {
+          requestAnimationFrame(() => requestAnimationFrame(() => focusMessage(id)));
+        }
       }
     },
-    [scrollToStart, focusMessage],
+    [scrollToStart, focusMessage, resolveEntryEl, navigateToMessage],
   );
 
   const handleColumnClick = useCallback(() => {

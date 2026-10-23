@@ -1,7 +1,9 @@
 export enum QueryKeys {
   whatsappCompanySetup = 'whatsappCompanySetup',
   messagePageCursor = 'messagePageCursor',
+  messagePageNewerCursor = 'messagePageNewerCursor',
   messageRecentIds = 'messageRecentIds',
+  messagePageState = 'messagePageState',
   workOrders = 'workOrders',
   leafReceivedHandoffs = 'leafReceivedHandoffs',
   leafReceivedHandoffDetail = 'leafReceivedHandoffDetail',

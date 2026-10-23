@@ -414,6 +414,8 @@ export const clearMessagesCache = (
     queryClient.removeQueries([QueryKeys.messages, convoId], { exact: true });
     queryClient.removeQueries([QueryKeys.messagePageCursor, convoId], { exact: true });
     queryClient.removeQueries([QueryKeys.messageRecentIds, convoId], { exact: true });
+    queryClient.removeQueries([QueryKeys.messagePageState, convoId], { exact: true });
+    queryClient.removeQueries([QueryKeys.messagePageNewerCursor, convoId], { exact: true });
   }
 
   queryClient.setQueryData<TMessage[]>([QueryKeys.messages, Constants.NEW_CONVO], []);
@@ -451,6 +453,8 @@ export const clearDeletedConversationMessagesCache = (
   queryClient.removeQueries([QueryKeys.messages, conversationId], { exact: true });
   queryClient.removeQueries([QueryKeys.messagePageCursor, conversationId], { exact: true });
   queryClient.removeQueries([QueryKeys.messageRecentIds, conversationId], { exact: true });
+  queryClient.removeQueries([QueryKeys.messagePageState, conversationId], { exact: true });
+  queryClient.removeQueries([QueryKeys.messagePageNewerCursor, conversationId], { exact: true });
 
   if (!newConversationAliasesDeleted) {
     return;

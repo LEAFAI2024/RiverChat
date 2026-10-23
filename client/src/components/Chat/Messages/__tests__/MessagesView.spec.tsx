@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 
 let mockMessagesKey = 'convo-1';
@@ -135,11 +135,11 @@ describe('MessagesView pending steers', () => {
     mockScrollableRef.current = null;
   });
 
-  it('shows older-page retry and preserves scroll position only after a prepend', () => {
+  it('automatically loads older pages at the top and preserves scroll position only after a prepend', () => {
     const loadOlder = jest.fn(() => true);
     const olderMessages = {
       hasOlder: true,
-      isLoadingOlder: false,
+      isLoadingOlder: true,
       loadOlderError: false,
       loadOlder,
     };
@@ -155,10 +155,18 @@ describe('MessagesView pending steers', () => {
     if (!scrollable) return;
     let height = 500;
     Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, get: () => height });
-    scrollable.scrollTop = 120;
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_load_older_messages' }));
+    scrollable.scrollTop = 0;
+    olderMessages.isLoadingOlder = false;
+    rerender(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
     expect(loadOlder).toHaveBeenCalledTimes(1);
 
+    olderMessages.isLoadingOlder = true;
     height = 540;
     rerender(
       <MessagesView
@@ -167,9 +175,11 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
-    expect(scrollable.scrollTop).toBe(120);
+    expect(scrollable.scrollTop).toBe(0);
 
     height = 700;
+    olderMessages.isLoadingOlder = false;
+    olderMessages.hasOlder = false;
     const withOlder = [
       { messageId: 'old', conversationId: 'convo-1' },
       ...messageTree,
@@ -177,7 +187,7 @@ describe('MessagesView pending steers', () => {
     rerender(
       <MessagesView messagesTree={withOlder} messages={withOlder} olderMessages={olderMessages} />,
     );
-    expect(scrollable.scrollTop).toBe(320);
+    expect(scrollable.scrollTop).toBe(200);
     rerender(
       <MessagesView
         messagesTree={withOlder}
@@ -188,155 +198,17 @@ describe('MessagesView pending steers', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_load_older_messages_error');
   });
 
-  it('returns to the latest page and scrolls only after that page commits', () => {
-    const loadLatest = jest.fn(() => true);
+  it('automatically loads newer pages at the bottom without a jump-to-latest button', () => {
+    const loadNewer = jest.fn(() => true);
     const olderMessages = {
       hasOlder: false,
-      hasLoadedOlder: true,
-      canLoadLatest: true,
+      hasNewer: true,
       isLoadingOlder: false,
-      completedOlderRequest: 0,
+      isLoadingNewer: true,
       loadOlderError: false,
+      loadNewerError: false,
       loadOlder: jest.fn(() => false),
-      isLoadingLatest: false,
-      loadLatestError: false,
-      latestPageRevision: 0,
-      loadLatest,
-    };
-    const { rerender } = render(
-      <MessagesView
-        messagesTree={messageTree}
-        messages={messageTree}
-        olderMessages={olderMessages}
-      />,
-    );
-    const scrollable = mockScrollableRef.current;
-    expect(scrollable).not.toBeNull();
-    if (!scrollable) return;
-    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 900 });
-    scrollable.scrollTop = 120;
-
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_back_to_latest_messages' }));
-    expect(loadLatest).toHaveBeenCalledTimes(1);
-    expect(scrollable.scrollTop).toBe(120);
-
-    rerender(
-      <MessagesView
-        messagesTree={messageTree}
-        messages={messageTree}
-        olderMessages={{
-          ...olderMessages,
-          isLoadingLatest: false,
-          latestPageRevision: 1,
-        }}
-      />,
-    );
-    expect(scrollable.scrollTop).toBe(900);
-  });
-
-  it('does not jump to latest when the fetch fails', () => {
-    const olderMessages = {
-      hasOlder: false,
-      hasLoadedOlder: true,
-      canLoadLatest: true,
-      isLoadingOlder: false,
-      completedOlderRequest: 0,
-      loadOlderError: false,
-      loadOlder: jest.fn(() => false),
-      isLoadingLatest: false,
-      loadLatestError: false,
-      latestPageRevision: 0,
-      loadLatest: jest.fn(() => true),
-    };
-    const { rerender } = render(
-      <MessagesView
-        messagesTree={messageTree}
-        messages={messageTree}
-        olderMessages={olderMessages}
-      />,
-    );
-    const scrollable = mockScrollableRef.current;
-    expect(scrollable).not.toBeNull();
-    if (!scrollable) return;
-    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 900 });
-    scrollable.scrollTop = 120;
-
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_back_to_latest_messages' }));
-    rerender(
-      <MessagesView
-        messagesTree={messageTree}
-        messages={messageTree}
-        olderMessages={{ ...olderMessages, loadLatestError: true }}
-      />,
-    );
-
-    expect(scrollable.scrollTop).toBe(120);
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_back_to_latest_messages_error');
-  });
-
-  it('protects a message edit started before or during a latest-page request', () => {
-    const loadLatest = jest.fn((_canReplace?: () => boolean) => true);
-    const olderMessages = {
-      hasOlder: false,
-      hasLoadedOlder: true,
-      canLoadLatest: true,
-      isLoadingOlder: false,
-      loadOlderError: false,
-      loadOlder: jest.fn(() => false),
-      loadLatest,
-    };
-    render(
-      <MessagesView
-        messagesTree={messageTree}
-        messages={messageTree}
-        olderMessages={olderMessages}
-      />,
-    );
-    const latestButton = screen.getByRole('button', { name: 'com_ui_back_to_latest_messages' });
-    fireEvent.click(latestButton);
-    const canReplace = loadLatest.mock.calls[0][0];
-    expect(canReplace?.()).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit' }));
-    expect(canReplace?.()).toBe(false);
-    expect(latestButton).toBeDisabled();
-    fireEvent.click(latestButton);
-    expect(loadLatest).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not start latest-page loading while a message edit is already open', () => {
-    const loadLatest = jest.fn(() => true);
-    render(
-      <MessagesView
-        messagesTree={messageTree}
-        messages={messageTree}
-        olderMessages={{
-          hasOlder: false,
-          hasLoadedOlder: true,
-          canLoadLatest: true,
-          isLoadingOlder: false,
-          loadOlderError: false,
-          loadOlder: jest.fn(() => false),
-          loadLatest,
-        }}
-      />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit' }));
-    const latestButton = screen.getByRole('button', { name: 'com_ui_back_to_latest_messages' });
-    expect(latestButton).toBeDisabled();
-    fireEvent.click(latestButton);
-    expect(loadLatest).not.toHaveBeenCalled();
-  });
-
-  it('does not jump an empty destination when an old latest request finishes', () => {
-    const olderMessages = {
-      hasOlder: false,
-      hasLoadedOlder: true,
-      canLoadLatest: true,
-      isLoadingOlder: false,
-      loadOlderError: false,
-      loadOlder: jest.fn(() => false),
-      latestPageRevision: 0,
-      loadLatest: jest.fn(() => true),
+      loadNewer,
     };
     const { rerender } = render(
       <MessagesView
@@ -347,23 +219,24 @@ describe('MessagesView pending steers', () => {
     );
     const scrollable = mockScrollableRef.current!;
     Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 900 });
-    scrollable.scrollTop = 120;
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_back_to_latest_messages' }));
-    mockMessagesKey = 'convo-2';
+    Object.defineProperty(scrollable, 'clientHeight', { configurable: true, value: 500 });
+    scrollable.scrollTop = 400;
+    olderMessages.isLoadingNewer = false;
     rerender(
       <MessagesView
-        messagesTree={[]}
-        messages={[]}
-        olderMessages={{ ...olderMessages, latestPageRevision: 1 }}
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
       />,
     );
-    expect(scrollable.scrollTop).toBe(120);
+    expect(loadNewer).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'com_ui_load_newer_messages' })).toBeNull();
   });
 
   it('does not apply an old scroll snapshot to a different conversation', () => {
     const olderMessages = {
       hasOlder: true,
-      isLoadingOlder: false,
+      isLoadingOlder: true,
       loadOlderError: false,
       loadOlder: jest.fn(() => true),
     };
@@ -379,10 +252,18 @@ describe('MessagesView pending steers', () => {
     if (!scrollable) return;
     let height = 500;
     Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, get: () => height });
-    scrollable.scrollTop = 120;
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_load_older_messages' }));
+    scrollable.scrollTop = 0;
+    olderMessages.isLoadingOlder = false;
+    rerender(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
 
     height = 700;
+    olderMessages.isLoadingOlder = true;
     const anotherConversation = [{ messageId: 'other', conversationId: 'convo-2' }] as TMessage[];
     rerender(
       <MessagesView
@@ -391,13 +272,13 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
-    expect(scrollable.scrollTop).toBe(120);
+    expect(scrollable.scrollTop).toBe(0);
   });
 
   it('keeps a visible message in place when the total height does not grow after prepend', () => {
     const olderMessages = {
       hasOlder: true,
-      isLoadingOlder: false,
+      isLoadingOlder: true,
       loadOlderError: false,
       loadOlder: jest.fn(() => true),
     };
@@ -417,13 +298,30 @@ describe('MessagesView pending steers', () => {
     scrollable.getBoundingClientRect = () => ({ top: 0, bottom: 500 }) as DOMRect;
     let rowTop = 100;
     anchor.getBoundingClientRect = () => ({ top: rowTop, bottom: rowTop + 40 }) as DOMRect;
-    scrollable.scrollTop = 120;
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_load_older_messages' }));
+    scrollable.scrollTop = 0;
+    olderMessages.isLoadingOlder = false;
+    rerender(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
     expect(scrollable.style.getPropertyValue('--message-scroll-anchor')).toBe('none');
-    expect(screen.getByRole('button', { name: 'com_ui_load_older_messages' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'com_ui_load_older_messages' })).toBeNull();
 
     scrollable.scrollTop = 150;
-    rowTop = 270;
+    olderMessages.isLoadingOlder = true;
+    rerender(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    rowTop = 120;
+    olderMessages.isLoadingOlder = false;
+    olderMessages.hasOlder = false;
     const withOlder = [
       { messageId: 'old', conversationId: 'convo-1' },
       ...messageTree,
@@ -431,15 +329,15 @@ describe('MessagesView pending steers', () => {
     rerender(
       <MessagesView messagesTree={withOlder} messages={withOlder} olderMessages={olderMessages} />,
     );
-    expect(scrollable.scrollTop).toBe(350);
+    expect(scrollable.scrollTop).toBe(320);
     expect(scrollable.style.getPropertyValue('--message-scroll-anchor')).toBe('auto');
-    expect(screen.getByRole('button', { name: 'com_ui_load_older_messages' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'com_ui_load_older_messages' })).toBeNull();
   });
 
   it('restores native anchoring when an immediately settled page adds no new row', () => {
     const olderMessages = {
       hasOlder: true,
-      isLoadingOlder: false,
+      isLoadingOlder: true,
       loadOlderError: false,
       completedOlderRequest: 0,
       loadOlder: jest.fn(() => true),
@@ -454,8 +352,18 @@ describe('MessagesView pending steers', () => {
     const scrollable = mockScrollableRef.current;
     expect(scrollable).not.toBeNull();
     if (!scrollable) return;
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_load_older_messages' }));
+    scrollable.scrollTop = 0;
+    olderMessages.isLoadingOlder = false;
+    rerender(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
     expect(scrollable.style.getPropertyValue('--message-scroll-anchor')).toBe('none');
+    olderMessages.isLoadingOlder = true;
+    olderMessages.hasOlder = false;
     rerender(
       <MessagesView
         messagesTree={messageTree}
@@ -466,8 +374,34 @@ describe('MessagesView pending steers', () => {
     expect(scrollable.style.getPropertyValue('--message-scroll-anchor')).toBe('auto');
   });
 
-  it('waits for progressive mounting before allowing older-page insertion', () => {
+  it('automatically loads older pages even when recursive progressive mounting is active', () => {
     mockMountWindow = { start: 0, end: 15 };
+    const loadOlder = jest.fn(() => true);
+    const olderMessages = {
+      hasOlder: true,
+      isLoadingOlder: true,
+      loadOlderError: false,
+      loadOlder,
+    };
+    const { rerender } = render(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    olderMessages.isLoadingOlder = false;
+    rerender(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads an initial older page when the first page does not overflow the viewport', () => {
     const loadOlder = jest.fn(() => true);
     render(
       <MessagesView
@@ -476,10 +410,60 @@ describe('MessagesView pending steers', () => {
         olderMessages={{ hasOlder: true, isLoadingOlder: false, loadOlderError: false, loadOlder }}
       />,
     );
-    const button = screen.getByRole('button', { name: 'com_ui_load_older_messages' });
-    expect(button).toBeDisabled();
-    fireEvent.click(button);
-    expect(loadOlder).not.toHaveBeenCalled();
+
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('remeasures the paging edge after the scroll container changes size', () => {
+    const originalObserver = global.ResizeObserver;
+    let notify: ResizeObserverCallback | undefined;
+    global.ResizeObserver = class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        notify = callback;
+      }
+
+      observe() {}
+
+      disconnect() {}
+
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const loadOlder = jest.fn(() => true);
+      const olderMessages = {
+        hasOlder: false,
+        isLoadingOlder: false,
+        loadOlderError: false,
+        loadOlder,
+      };
+      const { rerender } = render(
+        <MessagesView
+          messagesTree={messageTree}
+          messages={messageTree}
+          olderMessages={olderMessages}
+        />,
+      );
+      const scrollable = mockScrollableRef.current!;
+      Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 1000 });
+      Object.defineProperty(scrollable, 'clientHeight', { configurable: true, value: 500 });
+      scrollable.scrollTop = 400;
+
+      olderMessages.hasOlder = true;
+      rerender(
+        <MessagesView
+          messagesTree={messageTree}
+          messages={messageTree}
+          olderMessages={olderMessages}
+        />,
+      );
+      scrollable.scrollTop = 0;
+      act(() => notify?.([], {} as ResizeObserver));
+
+      expect(loadOlder).toHaveBeenCalledTimes(1);
+    } finally {
+      global.ResizeObserver = originalObserver;
+    }
   });
 
   it('keeps the failed-steer surface mounted in the recursive renderer', () => {

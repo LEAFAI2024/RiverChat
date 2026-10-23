@@ -109,8 +109,8 @@ function ChatView({
     loadOlder: () => boolean;
     isLoadingLatest?: boolean;
     loadLatestError?: boolean;
-    latestPageRevision?: number;
     loadLatest?: (canReplace?: () => boolean) => boolean;
+    ensureLatest?: () => Promise<boolean>;
   };
   /** The route is loading another conversation, or failed to. */
   routePending?: boolean;
@@ -163,7 +163,7 @@ function ChatView({
     return dataTree?.length === 0 ? null : (dataTree ?? null);
   }, [messages, fileMap]);
 
-  const chatHelpers = useChatHelpers(index, conversationId);
+  const chatHelpers = useChatHelpers(index, conversationId, olderMessages?.ensureLatest);
   const addedChatHelpers = useAddedResponse();
 
   const activeConversation =

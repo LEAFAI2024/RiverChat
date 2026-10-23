@@ -23,6 +23,8 @@ type ActiveJobs = {
   activeJobIds?: string[];
 };
 
+type MessagePageState = { mode: 'latest' | 'older' | 'newer' };
+
 function isUnhydratedMessage(message: t.TMessage) {
   const messageId = message.messageId ?? '';
   return message.createdAt == null || message.updatedAt == null || messageId.endsWith('_');
@@ -101,6 +103,7 @@ export async function fetchRecentConversationMessages(
     { toolPreviews: true },
   );
   queryClient?.setQueryData([QueryKeys.messagePageCursor, conversationId], page.nextCursor);
+  queryClient?.removeQueries({ queryKey: [QueryKeys.messagePageNewerCursor, conversationId] });
   queryClient?.setQueryData(
     [QueryKeys.messageRecentIds, conversationId],
     page.messages.map((message) => message.messageId),
@@ -136,7 +139,7 @@ export function useOlderMessages(
 ) {
   const queryClient = useQueryClient();
   const [completedOlderRequest, setCompletedOlderRequest] = useState(0);
-  const [latestPageRevision, setLatestPageRevision] = useState(0);
+  const [completedNewerRequest, setCompletedNewerRequest] = useState(0);
   const conversationIdRef = useRef(conversationId);
   const requestGeneration = useRef(0);
   const pendingPageRequest = useRef<number | null>(null);
@@ -166,6 +169,14 @@ export function useOlderMessages(
   const { data: cursor } = useQuery<string | null>(cursorKey, () => Promise.resolve(null), {
     enabled: false,
   });
+  const newerCursorKey = [QueryKeys.messagePageNewerCursor, conversationId];
+  const { data: newerCursor } = useQuery<string | null>(
+    newerCursorKey,
+    () => Promise.resolve(null),
+    {
+      enabled: false,
+    },
+  );
   const messageKey = [QueryKeys.messages, conversationId];
   const { data: messages } = useQuery<t.TMessage[]>(messageKey, {
     enabled: false,
@@ -176,7 +187,12 @@ export function useOlderMessages(
   });
   const firstRecentIndex =
     messages?.findIndex((message) => recentIds?.includes(message.messageId)) ?? -1;
-  const hasLoadedOlder = firstRecentIndex > 0;
+  const pageStateKey = [QueryKeys.messagePageState, conversationId];
+  const { data: pageState } = useQuery<MessagePageState>(pageStateKey, () => ({ mode: 'latest' }), {
+    enabled: false,
+  });
+  const hasLoadedOlder =
+    pageState?.mode === 'older' || pageState?.mode === 'newer' || firstRecentIndex > 0;
   const mutation = useMutation(
     async ({
       conversationId: requestedId,
@@ -205,8 +221,15 @@ export function useOlderMessages(
       if (!current?.length) return false;
       const present = new Set(current.map((message) => message.messageId));
       const older = page.messages.reverse().filter((message) => !present.has(message.messageId));
+      queryClient.setQueryData<MessagePageState>([QueryKeys.messagePageState, requestedId], {
+        mode: 'older',
+      });
       queryClient.setQueryData<t.TMessage[]>(messageKey, [...older, ...current]);
       queryClient.setQueryData(requestedCursorKey, page.nextCursor);
+      queryClient.setQueryData(
+        [QueryKeys.messagePageNewerCursor, requestedId],
+        page.oppositeCursor,
+      );
       return true;
     },
     {
@@ -224,6 +247,62 @@ export function useOlderMessages(
       },
     },
   );
+  const newerMutation = useMutation(
+    async ({
+      requestedId,
+      cursor: pageCursor,
+      generation,
+    }: {
+      requestedId: string;
+      cursor: string;
+      generation: number;
+    }) => {
+      const page = await dataService.listMessages(
+        {
+          conversationId: requestedId,
+          pageSize: OLDER_MESSAGE_PAGE_SIZE,
+          cursor: pageCursor,
+          sortDirection: 'asc',
+        },
+        { toolPreviews: true },
+      );
+      if (
+        !isMounted.current ||
+        conversationIdRef.current !== requestedId ||
+        requestGeneration.current !== generation
+      ) {
+        return false;
+      }
+      if (queryClient.getQueryData<string | null>(newerCursorKeyFor(requestedId)) !== pageCursor)
+        return false;
+      const key = messageKeyFor(requestedId);
+      const current = queryClient.getQueryData<t.TMessage[]>(key);
+      if (!current?.length) return false;
+      const present = new Set(current.map((message) => message.messageId));
+      const newer = page.messages.filter((message) => !present.has(message.messageId));
+      queryClient.setQueryData<MessagePageState>([QueryKeys.messagePageState, requestedId], {
+        mode: 'newer',
+      });
+      queryClient.setQueryData<t.TMessage[]>(key, [...current, ...newer]);
+      queryClient.setQueryData(newerCursorKeyFor(requestedId), page.nextCursor);
+      queryClient.setQueryData([QueryKeys.messagePageCursor, requestedId], page.oppositeCursor);
+      return true;
+    },
+    {
+      cacheTime: 0,
+      onSettled: (_page, _error, { requestedId, generation }) => {
+        if (pendingPageRequest.current === generation) pendingPageRequest.current = null;
+        if (
+          isMounted.current &&
+          conversationIdRef.current === requestedId &&
+          requestGeneration.current === generation
+        ) {
+          setCompletedNewerRequest((completed) => completed + 1);
+        }
+      },
+    },
+  );
+  const resetNewerMutation = newerMutation.reset;
   const latestMutation = useMutation(
     async ({ requestedId, generation }: { requestedId: string; generation: number }) => {
       const page = await dataService.listMessages(
@@ -245,6 +324,9 @@ export function useOlderMessages(
         return false;
       }
       const recent = [...page.messages].reverse();
+      queryClient.setQueryData<MessagePageState>([QueryKeys.messagePageState, requestedId], {
+        mode: 'latest',
+      });
       queryClient.setQueryData<t.TMessage[]>(messageKeyFor(requestedId), recent);
       const retained = new Set(recent.map((message) => message.messageId));
       const evicted = new Set(
@@ -258,6 +340,10 @@ export function useOlderMessages(
           typeof query.queryKey[2] === 'string' && evicted.has(query.queryKey[2]),
       });
       queryClient.setQueryData([QueryKeys.messagePageCursor, requestedId], page.nextCursor);
+      queryClient.removeQueries({
+        queryKey: [QueryKeys.messagePageNewerCursor, requestedId],
+        exact: true,
+      });
       queryClient.setQueryData(
         recentIdsKeyFor(requestedId),
         recent.map((message) => message.messageId),
@@ -266,15 +352,6 @@ export function useOlderMessages(
     },
     {
       cacheTime: 0,
-      onSuccess: (committed, { requestedId, generation }) => {
-        if (
-          committed &&
-          isMounted.current &&
-          conversationIdRef.current === requestedId &&
-          requestGeneration.current === generation
-        )
-          setLatestPageRevision((revision) => revision + 1);
-      },
       onSettled: (_page, _error, { generation }) => {
         if (pendingPageRequest.current === generation) pendingPageRequest.current = null;
         if (latestSnapshot.current?.generation === generation) latestSnapshot.current = null;
@@ -286,10 +363,36 @@ export function useOlderMessages(
   useEffect(() => {
     resetMutation();
     resetLatestMutation();
-  }, [conversationId, resetMutation, resetLatestMutation]);
+    resetNewerMutation();
+  }, [conversationId, resetMutation, resetLatestMutation, resetNewerMutation]);
   const canLoadLatest =
     hasLoadedOlder &&
     !mutation.isLoading &&
+    !latestMutation.isLoading &&
+    !isStreaming &&
+    !hasActiveJob(queryClient, conversationId);
+  const ensureLatest = async (): Promise<boolean> => {
+    if (!hasLoadedOlder) return true;
+    if (!canLoadLatest || pendingPageRequest.current != null) return false;
+    const generation = ++requestGeneration.current;
+    pendingPageRequest.current = generation;
+    latestSnapshot.current = {
+      generation,
+      messages: queryClient.getQueryData<t.TMessage[]>(messageKey),
+      recentIds: queryClient.getQueryData<string[]>(recentIdsKey),
+    };
+    resetMutation();
+    try {
+      return await latestMutation.mutateAsync({ requestedId: conversationId, generation });
+    } catch {
+      return false;
+    }
+  };
+  const canLoadNewer =
+    typeof newerCursor === 'string' &&
+    newerCursor.length > 0 &&
+    !mutation.isLoading &&
+    !newerMutation.isLoading &&
     !latestMutation.isLoading &&
     !isStreaming &&
     !hasActiveJob(queryClient, conversationId);
@@ -298,17 +401,23 @@ export function useOlderMessages(
     hasLoadedOlder,
     isLoadingOlder: mutation.isLoading,
     completedOlderRequest,
+    completedNewerRequest,
     loadOlderError: mutation.isError,
+    hasNewer: typeof newerCursor === 'string' && newerCursor.length > 0,
+    isLoadingNewer: newerMutation.isLoading,
+    loadNewerError: newerMutation.isError,
     isLoadingLatest: latestMutation.isLoading,
     loadLatestError: latestMutation.isError,
-    latestPageRevision,
     canLoadLatest,
+    ensureLatest,
     loadOlder: (): boolean => {
       if (
         typeof cursor === 'string' &&
         cursor.length > 0 &&
         !mutation.isLoading &&
         !latestMutation.isLoading &&
+        !isStreamingRef.current &&
+        !hasActiveJob(queryClient, conversationId) &&
         pendingPageRequest.current == null
       ) {
         const generation = ++requestGeneration.current;
@@ -317,6 +426,13 @@ export function useOlderMessages(
         return true;
       }
       return false;
+    },
+    loadNewer: (): boolean => {
+      if (!canLoadNewer || pendingPageRequest.current != null) return false;
+      const generation = ++requestGeneration.current;
+      pendingPageRequest.current = generation;
+      newerMutation.mutate({ requestedId: conversationId, cursor: newerCursor!, generation });
+      return true;
     },
     loadLatest: (canReplace?: () => boolean): boolean => {
       if (
@@ -348,6 +464,10 @@ function messageKeyFor(conversationId: string) {
 
 function recentIdsKeyFor(conversationId: string) {
   return [QueryKeys.messageRecentIds, conversationId];
+}
+
+function newerCursorKeyFor(conversationId: string) {
+  return [QueryKeys.messagePageNewerCursor, conversationId];
 }
 
 /**
@@ -482,6 +602,15 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
         return currentMessages;
       }
 
+      if (
+        currentMessages?.length &&
+        queryClient.getQueryData<MessagePageState>([QueryKeys.messagePageState, id])?.mode ===
+          'older'
+      ) {
+        completeMessagesReplyFetch(queryClient, id, request, false);
+        return currentMessages;
+      }
+
       const mergedPage = mergeRecentMessagePage(
         result,
         currentMessages,
@@ -506,7 +635,14 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
       const acceptedServerResult = stableMessages === mergedPage.messages;
       completeMessagesReplyFetch(queryClient, id, request, acceptedServerResult);
       if (acceptedServerResult && !mergedPage.keptOlder) {
+        queryClient.setQueryData<MessagePageState>([QueryKeys.messagePageState, id], {
+          mode: 'latest',
+        });
         queryClient.setQueryData([QueryKeys.messagePageCursor, id], nextCursor);
+        queryClient.removeQueries({
+          queryKey: [QueryKeys.messagePageNewerCursor, id],
+          exact: true,
+        });
       }
       if (acceptedServerResult) {
         queryClient.setQueryData(

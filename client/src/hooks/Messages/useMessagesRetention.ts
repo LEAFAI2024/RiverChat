@@ -32,6 +32,7 @@ export default function useMessagesRetention(): void {
   const { data: startupConfig } = useGetStartupConfig();
   const ttlMs = startupConfig?.interface?.historyCacheTtlMs;
   const recent = startupConfig?.interface?.historyCacheRecent;
+  const messageLimit = startupConfig?.interface?.historyMessageCacheLimit;
   const routeConversationId = useMatch('/c/:conversationId')?.params.conversationId;
   const routeConversationIdRef = useRef(routeConversationId);
   routeConversationIdRef.current = routeConversationId;
@@ -41,11 +42,12 @@ export default function useMessagesRetention(): void {
       retainMessages(queryClient, {
         ttlMs,
         recent,
+        messageLimit,
         isPinned: (conversationId) =>
           conversationId === routeConversationIdRef.current ||
           hasActiveJob(queryClient, conversationId),
         isExempt: (conversationId) => carriesAssistantThread(queryClient, conversationId),
       }),
-    [queryClient, ttlMs, recent],
+    [queryClient, ttlMs, recent, messageLimit],
   );
 }
