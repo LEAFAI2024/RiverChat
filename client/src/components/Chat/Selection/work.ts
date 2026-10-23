@@ -481,8 +481,11 @@ export function referencesFromAssistantMessage(
         continue;
       const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
       const previous = byKey.get(key);
-      if (previous && !sameVerifiedReference(previous, reference)) conflicts.add(key);
-      else byKey.set(key, reference);
+      if (previous) {
+        if (!sameVerifiedReference(previous, reference)) conflicts.add(key);
+      } else {
+        byKey.set(key, reference);
+      }
     }
   }
   return [...byKey.entries()]
@@ -508,8 +511,11 @@ export function referencesFromMessages(
     )) {
       const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
       const previous = byKey.get(key);
-      if (previous && !sameVerifiedReference(previous, reference)) conflicts.add(key);
-      else byKey.set(key, reference);
+      if (previous) {
+        if (!sameVerifiedReference(previous, reference)) conflicts.add(key);
+      } else {
+        byKey.set(key, reference);
+      }
     }
   }
   return [...byKey.entries()]
@@ -525,8 +531,11 @@ export function mergeWorkReferences(...groups: Array<readonly WorkReference[]>):
     for (const reference of group) {
       const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
       const previous = byKey.get(key);
-      if (previous && !sameVerifiedReference(previous, reference)) conflicts.add(key);
-      else byKey.set(key, reference);
+      if (previous) {
+        if (!sameVerifiedReference(previous, reference)) conflicts.add(key);
+      } else {
+        byKey.set(key, reference);
+      }
     }
   }
   return [...byKey.entries()]

@@ -157,7 +157,7 @@ test('keeps a verified reference when the same captured record has a refreshed l
 });
 
 test(
-  'retains identical source-backed work IDs across repeated SQL tool results with changed labels',
+  'retains the first verified label across repeated SQL tool results for one source record',
   () => {
     const toolPart = (label: string) => ({
       type: ContentTypes.TOOL_CALL as const,
@@ -289,7 +289,10 @@ test('collects verified work references across loaded messages and drops conflic
           type: ContentTypes.TOOL_CALL,
           tool_call: {
             name: 'leaf_get_captured_task',
-            output: JSON.stringify({ success: true, data: { ...task, name: 'Different task' } }),
+            output: JSON.stringify({
+              success: true,
+              data: { ...task, capture_id: 'different-source-id', name: 'Different task' },
+            }),
           },
         },
       ],
