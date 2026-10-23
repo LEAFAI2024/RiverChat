@@ -30,8 +30,9 @@ export function createVoiceRoom(
   let media: ReturnType<typeof createVoiceMedia> | undefined;
   let audioLevel: ReturnType<typeof createVoiceAudioLevelChannel> | undefined;
   let activeSpeakersHandler:
-    | ((speakers: Array<{ sid: string; audioLevel: number }>) => void)
-    | undefined;
+    ((speakers: Array<{ sid: string; audioLevel: number }>) => void) | undefined;
+  let reconnectingHandler: (() => void) | undefined;
+  let reconnectedHandler: (() => void) | undefined;
   let closed = false;
   let connectionSignal: AbortSignal | undefined;
   let unsubscribeTranscriptions: (() => void) | undefined;
@@ -43,8 +44,7 @@ export function createVoiceRoom(
   let benchmark: ReturnType<typeof createVoicePcmBenchmark> | undefined;
   let recordingDestination: MediaStreamAudioDestinationNode | undefined;
   let openingStream:
-    | { identity: string; reader: TextStreamReader; receive: () => void }
-    | undefined;
+    { identity: string; reader: TextStreamReader; receive: () => void } | undefined;
   let disposingMedia: Promise<void> | undefined;
   const senderSnapshots = new Set<'ready' | 'before_close'>();
   const disconnectingRooms = new WeakMap<Room, Promise<void>>();
@@ -288,6 +288,18 @@ export function createVoiceRoom(
           activeRoom.off(RoomEvent.ActiveSpeakersChanged, speakersHandler);
           if (activeSpeakersHandler === speakersHandler) activeSpeakersHandler = undefined;
         });
+      const reconnecting = reconnectingHandler;
+      if (activeRoom && reconnecting)
+        attempt('reconnecting_listener_remove', () => {
+          activeRoom.off(RoomEvent.Reconnecting, reconnecting);
+          if (reconnectingHandler === reconnecting) reconnectingHandler = undefined;
+        });
+      const reconnected = reconnectedHandler;
+      if (activeRoom && reconnected)
+        attempt('reconnected_listener_remove', () => {
+          activeRoom.off(RoomEvent.Reconnected, reconnected);
+          if (reconnectedHandler === reconnected) reconnectedHandler = undefined;
+        });
       attempt('participant_connected_listener_remove', () =>
         activeRoom?.off(RoomEvent.ParticipantConnected, participantConnected),
       );
@@ -394,6 +406,12 @@ export function createVoiceRoom(
       const owned = makeRoom();
       room = owned;
       owned.on(RoomEvent.ParticipantConnected, participantConnected);
+      reconnectingHandler = () =>
+        mark('room.reconnecting', undefined, undefined, false, outputRequestId ?? activeRequestId);
+      reconnectedHandler = () =>
+        mark('room.reconnected', undefined, undefined, false, outputRequestId ?? activeRequestId);
+      owned.on(RoomEvent.Reconnecting, reconnectingHandler);
+      owned.on(RoomEvent.Reconnected, reconnectedHandler);
       if (recordingFile) {
         owned.on(RoomEvent.ParticipantDisconnected, participantDisconnected);
       }

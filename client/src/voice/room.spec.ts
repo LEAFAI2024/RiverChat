@@ -517,6 +517,87 @@ it('records native playback transitions without changing playback and removes ob
   fixture.element.dispatchEvent(new Event('waiting'));
   expect(info).not.toHaveBeenCalled();
 });
+it('persists correlated reconnect events and removes their listeners on Off', async () => {
+  const fixture = setup();
+  const requestId = crypto.randomUUID();
+  const voiceSessionId = crypto.randomUUID();
+  const conversationId = crypto.randomUUID();
+  const on = jest.spyOn(fixture.room, 'on');
+  const off = jest.spyOn(fixture.room, 'off');
+  const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
+  await fixture.voice.ports.connect(
+    { ...grant, sessionId: voiceSessionId },
+    { ...context, conversationId },
+    new AbortController().signal,
+  );
+  const reconnectingHandler = on.mock.calls
+    .filter(([event]) => event === RoomEvent.Reconnecting)
+    .at(-1)?.[1];
+  const reconnectedHandler = on.mock.calls
+    .filter(([event]) => event === RoomEvent.Reconnected)
+    .at(-1)?.[1];
+  expect(reconnectingHandler).toEqual(expect.any(Function));
+  expect(reconnectedHandler).toEqual(expect.any(Function));
+
+  fixture.voice.setActiveRequestId(requestId);
+  persist.mockClear();
+
+  fixture.room.emit(RoomEvent.Reconnecting);
+  fixture.room.emit(RoomEvent.Reconnected);
+  expect(persist.mock.calls.map(([entry]) => entry)).toEqual([
+    expect.objectContaining({
+      voice_session_id: voiceSessionId,
+      conversation_id: conversationId,
+      event: 'room.reconnecting',
+      request_id: requestId,
+    }),
+    expect.objectContaining({
+      voice_session_id: voiceSessionId,
+      conversation_id: conversationId,
+      event: 'room.reconnected',
+      request_id: requestId,
+    }),
+  ]);
+
+  fixture.voice.setActiveRequestId(undefined, requestId);
+  fixture.room.emit(RoomEvent.Reconnecting);
+  expect(persist.mock.calls.at(-1)?.[0]).not.toHaveProperty('request_id');
+
+  await fixture.voice.ports.disposeMedia();
+  expect(off).toHaveBeenCalledWith(RoomEvent.Reconnecting, reconnectingHandler);
+  expect(off).toHaveBeenCalledWith(RoomEvent.Reconnected, reconnectedHandler);
+  persist.mockClear();
+  fixture.room.emit(RoomEvent.Reconnecting);
+  fixture.room.emit(RoomEvent.Reconnected);
+  expect(persist).not.toHaveBeenCalled();
+});
+it('retries reconnect listener cleanup after a synchronous Off failure', async () => {
+  const { voice, room, disconnect } = setup();
+  const on = jest.spyOn(room, 'on');
+  await voice.ports.connect(grant, context, new AbortController().signal);
+  const reconnectingHandler = on.mock.calls
+    .filter(([event]) => event === RoomEvent.Reconnecting)
+    .at(-1)?.[1];
+  const originalOff = room.off;
+  let failed = false;
+  const off = jest.spyOn(room, 'off').mockImplementation((...args) => {
+    if (args[0] === RoomEvent.Reconnecting && args[1] === reconnectingHandler && !failed) {
+      failed = true;
+      throw new Error('reconnecting listener removal failed');
+    }
+    return originalOff.apply(room, args);
+  });
+
+  await expect(voice.ports.disposeMedia()).rejects.toThrow('VOICE_ROOM_CLEANUP_FAILED');
+  const ownListenerRemovals = () =>
+    off.mock.calls.filter(
+      ([event, listener]) => event === RoomEvent.Reconnecting && listener === reconnectingHandler,
+    );
+  expect(ownListenerRemovals()).toHaveLength(1);
+  await voice.ports.disposeMedia();
+  expect(ownListenerRemovals()).toHaveLength(2);
+  expect(disconnect).toHaveBeenCalledTimes(1);
+});
 it('does not let a stale cancellation clear a newer request PCM correlation', async () => {
   const originalContext = window.AudioContext;
   const originalStream = window.MediaStream;
@@ -581,10 +662,11 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
     for (let index = 0; index < 12; index++) await Promise.resolve();
     expect(fixture.voice.getBridge()?.getAgentIdentity()).toBe(participant.identity);
 
-    const requestId = 'current-request';
-    fixture.voice.setActiveRequestId('older-request');
+    const requestId = crypto.randomUUID();
+    const olderRequestId = crypto.randomUUID();
+    fixture.voice.setActiveRequestId(olderRequestId);
     fixture.voice.setActiveRequestId(requestId);
-    fixture.voice.setActiveRequestId(undefined, 'older-request');
+    fixture.voice.setActiveRequestId(undefined, olderRequestId);
     const track = new RemoteAudioTrack(
       { id: 'request-correlation', readyState: 'live' } as MediaStreamTrack,
       'request-correlation',
@@ -619,6 +701,20 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
       { event: 'benchmark.remote_start', request_id: requestId },
       { event: 'benchmark.remote_end', request_id: requestId },
     ]);
+
+    const newerRequestId = crypto.randomUUID();
+    fixture.voice.setActiveRequestId(newerRequestId);
+    fixture.room.emit(RoomEvent.Reconnecting);
+    expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({
+      event: 'room.reconnecting',
+      request_id: requestId,
+    });
+    fixture.room.emit(RoomEvent.Reconnected);
+    expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({
+      event: 'room.reconnected',
+      request_id: requestId,
+    });
+    fixture.voice.setActiveRequestId(requestId);
 
     // An amplitude dip is a speech pause, not the end of the request.
     fixture.element.dispatchEvent(new Event('waiting'));
@@ -740,13 +836,13 @@ it('continues Room cleanup and retries listener removal after a synchronous off 
 
   await expect(voice.ports.disposeMedia()).rejects.toThrow('VOICE_ROOM_CLEANUP_FAILED');
   expect(disconnect).toHaveBeenCalledTimes(1);
-  expect(off).toHaveBeenCalledTimes(11);
+  expect(off).toHaveBeenCalledTimes(13);
   room.emit(RoomEvent.ActiveSpeakersChanged, []);
   expect(hooks.onError).not.toHaveBeenCalled();
 
   await voice.ports.disposeMedia();
   expect(disconnect).toHaveBeenCalledTimes(1);
-  expect(off).toHaveBeenCalledTimes(22);
+  expect(off).toHaveBeenCalledTimes(24);
 });
 it('does not connect or capture on construction; registers SDK before explicit connect', async () => {
   const { voice, connect, room } = setup();
