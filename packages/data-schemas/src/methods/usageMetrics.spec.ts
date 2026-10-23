@@ -127,6 +127,72 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
   expect(result.breakdowns.users.some((user) => user.userId === userIdB.toString())).toBe(false);
 });
 
+it('breaks out single-Group, multi-Group, and unattributed usage without double counting', async () => {
+  const userId = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create({
+      user: userId,
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      groupId: '764',
+      groupScopeType: 'single',
+      rawAmount: -100,
+      tokenValue: -1_000_000,
+      createdAt: new Date('2026-10-02T10:00:00.000Z'),
+    });
+  });
+
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create({
+      user: userId,
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      groupScopeType: 'multi',
+      rawAmount: -200,
+      tokenValue: -2_000_000,
+      createdAt: new Date('2026-10-03T10:00:00.000Z'),
+    });
+  });
+
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create({
+      user: userId,
+      tokenType: 'prompt',
+      model: 'gpt-6-luna',
+      rawAmount: -300,
+      tokenValue: -3_000_000,
+      createdAt: new Date('2026-10-04T10:00:00.000Z'),
+    });
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ from, to }),
+  );
+
+  expect(result.breakdowns.groups).toEqual([
+    expect.objectContaining({ groupId: '764', estimatedCostUsd: 1, transactionRows: 1 }),
+  ]);
+  expect(result.breakdowns.multiGroupScope).toMatchObject({
+    estimatedCostUsd: 2,
+    transactionRows: 1,
+  });
+  expect(result.breakdowns.unattributed).toMatchObject({
+    estimatedCostUsd: 3,
+    transactionRows: 1,
+  });
+  expect(result.estimatedCostUsd).toBe(6);
+
+  const filtered = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ from, to, groupId: '764' }),
+  );
+  expect(filtered.estimatedCostUsd).toBe(1);
+  expect(filtered.breakdowns.groups).toEqual([
+    expect.objectContaining({ groupId: '764', estimatedCostUsd: 1 }),
+  ]);
+  expect(filtered.breakdowns.multiGroupScope.transactionRows).toBe(1);
+  expect(filtered.breakdowns.unattributed.transactionRows).toBe(1);
+});
+
 it('applies user/model filters and rejects an unscoped or system read', async () => {
   const userId = new mongoose.Types.ObjectId();
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {
@@ -153,7 +219,7 @@ it('applies user/model filters and rejects an unscoped or system read', async ()
   await expect(methods.getUsageMetrics({ from, to })).rejects.toThrow(
     'USAGE_METRICS_TENANT_SCOPE_REQUIRED',
   );
-  await expect(
-    runAsSystem(() => methods.getUsageMetrics({ from, to })),
-  ).rejects.toThrow('USAGE_METRICS_TENANT_SCOPE_REQUIRED');
+  await expect(runAsSystem(() => methods.getUsageMetrics({ from, to }))).rejects.toThrow(
+    'USAGE_METRICS_TENANT_SCOPE_REQUIRED',
+  );
 });

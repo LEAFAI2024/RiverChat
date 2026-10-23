@@ -14,4 +14,6 @@ export interface TransactionData {
   messageId?: string;
   inputTokenCount?: number;
   rateDetail?: Record<string, number>;
+  groupId?: string;
+  groupScopeType?: 'single' | 'multi';
 }

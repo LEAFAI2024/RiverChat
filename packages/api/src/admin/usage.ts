@@ -17,11 +17,10 @@ type QueryParams = {
   to?: unknown;
   userId?: unknown;
   model?: unknown;
+  groupId?: unknown;
 };
 
-type ParsedUsageQuery =
-  | { ok: true; value: UsageMetricsQuery }
-  | { ok: false; error: string };
+type ParsedUsageQuery = { ok: true; value: UsageMetricsQuery } | { ok: false; error: string };
 
 function parseDay(value: unknown): Date | null {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -68,9 +67,17 @@ function parseUsageQuery(query: QueryParams, now: Date): ParsedUsageQuery {
     }
   }
 
+  let groupId: string | undefined;
+  if (query.groupId != null) {
+    if (typeof query.groupId !== 'string' || !/^[1-9][0-9]*$/.test(query.groupId)) {
+      return { ok: false, error: 'groupId must be a positive Group ID.' };
+    }
+    groupId = query.groupId;
+  }
+
   return {
     ok: true,
-    value: { from: parsedFrom, to: exclusiveTo, userId, model },
+    value: { from: parsedFrom, to: exclusiveTo, userId, model, groupId },
   };
 }
 

@@ -241,6 +241,8 @@ import {
   type UsageMetricsUser,
   type UsageMetricsModel,
   type UsageMetricsDay,
+  type UsageMetricsGroup,
+  type UsageMetricsContext,
   type UsageMetricsSnapshot,
 } from './usageMetrics';
 
@@ -710,6 +712,8 @@ export type {
   UsageMetricsUser,
   UsageMetricsModel,
   UsageMetricsDay,
+  UsageMetricsGroup,
+  UsageMetricsContext,
   UsageMetricsSnapshot,
   ContextMetricsMethods,
 };

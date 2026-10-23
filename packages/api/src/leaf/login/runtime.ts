@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import { Router } from 'express';
 import { PermissionTypes, leafFeaturePermissionsSchema } from 'librechat-data-provider';
-import { WhatsAppCompanyPolicyStore, WhatsAppAccessStore } from '@librechat/data-schemas';
+import { WhatsAppCompanyPolicyStore, WhatsAppAccessStore, bindLeafGroupIds } from '@librechat/data-schemas';
 import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
@@ -725,6 +725,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         isNew,
         req.body?.leafRoom,
       );
+      bindLeafGroupIds(res.locals.leafScope.groupIds);
       return true;
     } catch (error) {
       const code = error instanceof FoundationError ? error.code : 'LEAF_CONVERSATION_SCOPE_FAILED';

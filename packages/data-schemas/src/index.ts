@@ -125,6 +125,8 @@ export {
   getRequestId,
   getRequestMethod,
   getRequestPath,
+  getLeafGroupIds,
+  bindLeafGroupIds,
   runAsSystem,
   scopedCacheKey,
   SYSTEM_TENANT_ID,

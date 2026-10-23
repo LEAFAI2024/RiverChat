@@ -11,6 +11,7 @@ export interface UsageMetricsQuery {
   to: Date;
   userId?: string;
   model?: string;
+  groupId?: string;
 }
 
 export interface UsageMetricsAmount {
@@ -35,6 +36,14 @@ export interface UsageMetricsDay extends UsageMetricsAmount {
   date: string;
 }
 
+export interface UsageMetricsGroup extends UsageMetricsAmount {
+  groupId: string;
+}
+
+export interface UsageMetricsContext extends UsageMetricsAmount {
+  context: string;
+}
+
 export interface UsageMetricsSnapshot extends UsageMetricsAmount {
   tenantId: string;
   currency: 'USD';
@@ -47,6 +56,11 @@ export interface UsageMetricsSnapshot extends UsageMetricsAmount {
     models: UsageMetricsModel[];
     modelsTruncated: boolean;
     days: UsageMetricsDay[];
+    groups: UsageMetricsGroup[];
+    groupsTruncated: boolean;
+    contexts: UsageMetricsContext[];
+    multiGroupScope: UsageMetricsAmount;
+    unattributed: UsageMetricsAmount;
   };
 }
 
@@ -72,11 +86,23 @@ interface AggregateDay extends AggregateAmount {
   date: string;
 }
 
+interface AggregateGroup extends AggregateAmount {
+  groupId: string;
+}
+
+interface AggregateContext extends AggregateAmount {
+  context: string;
+}
+
 interface UsageMetricsFacets {
   totals: AggregateAmount[];
   users: AggregateUser[];
   models: AggregateModel[];
   days: AggregateDay[];
+  groups: AggregateGroup[];
+  contexts: AggregateContext[];
+  multiGroupScope: AggregateAmount[];
+  unattributed: AggregateAmount[];
 }
 
 export interface UsageMetricsMethods {
@@ -139,9 +165,19 @@ export function createUsageMetricsMethods(
     if (query.model) {
       match.model = query.model;
     }
+    if (query.groupId) {
+      if (!/^[1-9][0-9]*$/.test(query.groupId)) {
+        throw new Error('USAGE_METRICS_GROUP_ID_INVALID');
+      }
+    }
+
+    const groupFilter: PipelineStage[] = query.groupId
+      ? [{ $match: { groupId: query.groupId } }]
+      : [];
 
     const userModel = mongoose.models.User;
     const userStages: PipelineStage.Facet['$facet'][string] = [
+      ...groupFilter,
       {
         $group: {
           _id: '$user',
@@ -170,10 +206,7 @@ export function createUsageMetricsMethods(
               {
                 $match: {
                   $expr: {
-                    $and: [
-                      { $eq: ['$_id', '$$usageUserId'] },
-                      { $eq: ['$tenantId', tenantId] },
-                    ],
+                    $and: [{ $eq: ['$_id', '$$usageUserId'] }, { $eq: ['$tenantId', tenantId] }],
                   },
                 },
               },
@@ -187,10 +220,7 @@ export function createUsageMetricsMethods(
             _id: 0,
             userId: { $toString: '$_id' },
             name: {
-              $ifNull: [
-                { $arrayElemAt: ['$__user.name', 0] },
-                { $toString: '$_id' },
-              ],
+              $ifNull: [{ $arrayElemAt: ['$__user.name', 0] }, { $toString: '$_id' }],
             },
             username: { $ifNull: [{ $arrayElemAt: ['$__user.username', 0] }, null] },
             estimatedCostUsd: 1,
@@ -254,6 +284,7 @@ export function createUsageMetricsMethods(
       {
         $facet: {
           totals: [
+            ...groupFilter,
             {
               $group: {
                 _id: null,
@@ -271,6 +302,7 @@ export function createUsageMetricsMethods(
           ],
           users: userStages,
           models: [
+            ...groupFilter,
             {
               $group: {
                 _id: { $ifNull: ['$model', 'unknown'] },
@@ -300,6 +332,7 @@ export function createUsageMetricsMethods(
             },
           ],
           days: [
+            ...groupFilter,
             {
               $group: {
                 _id: '$__day',
@@ -324,6 +357,99 @@ export function createUsageMetricsMethods(
                 outputTokens: 1,
                 transactionRows: 1,
                 unpricedRows: 1,
+              },
+            },
+          ],
+          groups: [
+            { $match: { groupId: { $type: 'string' } } },
+            {
+              $group: {
+                _id: '$groupId',
+                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                inputTokens: {
+                  $sum: { $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0] },
+                },
+                outputTokens: {
+                  $sum: { $cond: [{ $eq: ['$tokenType', 'completion'] }, '$__tokens', 0] },
+                },
+                transactionRows: { $sum: 1 },
+                unpricedRows: { $sum: '$__unpriced' },
+              },
+            },
+            { $sort: { estimatedCostUsd: -1, _id: 1 } },
+            { $limit: MAX_USAGE_BREAKDOWN_ROWS + 1 },
+            {
+              $project: {
+                _id: 0,
+                groupId: '$_id',
+                estimatedCostUsd: 1,
+                inputTokens: 1,
+                outputTokens: 1,
+                transactionRows: 1,
+                unpricedRows: 1,
+              },
+            },
+          ],
+          contexts: [
+            ...groupFilter,
+            {
+              $group: {
+                _id: { $ifNull: ['$context', 'unclassified'] },
+                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                inputTokens: {
+                  $sum: { $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0] },
+                },
+                outputTokens: {
+                  $sum: { $cond: [{ $eq: ['$tokenType', 'completion'] }, '$__tokens', 0] },
+                },
+                transactionRows: { $sum: 1 },
+                unpricedRows: { $sum: '$__unpriced' },
+              },
+            },
+            { $sort: { estimatedCostUsd: -1, _id: 1 } },
+            {
+              $project: {
+                _id: 0,
+                context: '$_id',
+                estimatedCostUsd: 1,
+                inputTokens: 1,
+                outputTokens: 1,
+                transactionRows: 1,
+                unpricedRows: 1,
+              },
+            },
+          ],
+          multiGroupScope: [
+            { $match: { groupScopeType: 'multi' } },
+            {
+              $group: {
+                _id: null,
+                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                inputTokens: {
+                  $sum: { $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0] },
+                },
+                outputTokens: {
+                  $sum: { $cond: [{ $eq: ['$tokenType', 'completion'] }, '$__tokens', 0] },
+                },
+                transactionRows: { $sum: 1 },
+                unpricedRows: { $sum: '$__unpriced' },
+              },
+            },
+          ],
+          unattributed: [
+            { $match: { groupId: { $exists: false }, groupScopeType: { $exists: false } } },
+            {
+              $group: {
+                _id: null,
+                estimatedCostUsd: { $sum: '$__estimatedCostUsd' },
+                inputTokens: {
+                  $sum: { $cond: [{ $eq: ['$tokenType', 'prompt'] }, '$__tokens', 0] },
+                },
+                outputTokens: {
+                  $sum: { $cond: [{ $eq: ['$tokenType', 'completion'] }, '$__tokens', 0] },
+                },
+                transactionRows: { $sum: 1 },
+                unpricedRows: { $sum: '$__unpriced' },
               },
             },
           ],
@@ -364,6 +490,17 @@ export function createUsageMetricsMethods(
           ...normalizeAmount(day),
           date: day.date,
         })),
+        groups: (facets?.groups ?? []).slice(0, MAX_USAGE_BREAKDOWN_ROWS).map((group) => ({
+          ...normalizeAmount(group),
+          groupId: group.groupId,
+        })),
+        groupsTruncated: (facets?.groups ?? []).length > MAX_USAGE_BREAKDOWN_ROWS,
+        contexts: (facets?.contexts ?? []).map((context) => ({
+          ...normalizeAmount(context),
+          context: context.context,
+        })),
+        multiGroupScope: normalizeAmount(facets?.multiGroupScope[0] ?? {}),
+        unattributed: normalizeAmount(facets?.unattributed[0] ?? {}),
       },
     };
   }

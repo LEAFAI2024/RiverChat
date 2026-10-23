@@ -35,6 +35,23 @@ function createSnapshot(): UsageMetricsSnapshot {
       models: [],
       modelsTruncated: false,
       days: [],
+      groups: [],
+      groupsTruncated: false,
+      contexts: [],
+      multiGroupScope: {
+        estimatedCostUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        transactionRows: 0,
+        unpricedRows: 0,
+      },
+      unattributed: {
+        estimatedCostUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        transactionRows: 0,
+        unpricedRows: 0,
+      },
     },
   };
 }
@@ -55,6 +72,7 @@ describe('createAdminUsageHandlers', () => {
       to: new Date('2026-10-21T00:00:00.000Z'),
       userId: undefined,
       model: undefined,
+      groupId: undefined,
     });
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith(createSnapshot());
@@ -79,8 +97,34 @@ describe('createAdminUsageHandlers', () => {
       to: new Date('2026-10-08T00:00:00.000Z'),
       userId: '507f1f77bcf86cd799439011',
       model: 'gpt-6-luna',
+      groupId: undefined,
     });
   });
+
+  it('passes a validated Group filter to the tenant-scoped metrics query', async () => {
+    const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
+    const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+    const res = createResponse();
+
+    await handlers.getUsage({ query: { groupId: '764' } } as unknown as ServerRequest, res);
+
+    expect(getUsageMetrics).toHaveBeenCalledWith(expect.objectContaining({ groupId: '764' }));
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it.each(['0', '-1', '7.64', 'abc', ['764']])(
+    'rejects an invalid Group filter without querying: %j',
+    async (groupId) => {
+      const getUsageMetrics = jest.fn();
+      const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+      const res = createResponse();
+
+      await handlers.getUsage({ query: { groupId } } as unknown as ServerRequest, res);
+
+      expect(getUsageMetrics).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(400);
+    },
+  );
 
   it.each(['2026-02-30', '10/01/2026', ['2026-10-01']])(
     'rejects malformed dates without querying: %s',
@@ -110,7 +154,9 @@ describe('createAdminUsageHandlers', () => {
       res,
     );
     await handlers.getUsage(
-      { query: { from: '2026-10-01', to: '2026-10-07', userId: 'not-an-id' } } as unknown as ServerRequest,
+      {
+        query: { from: '2026-10-01', to: '2026-10-07', userId: 'not-an-id' },
+      } as unknown as ServerRequest,
       res,
     );
 

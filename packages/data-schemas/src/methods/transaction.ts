@@ -13,6 +13,7 @@ import type {
 } from '~/types';
 import type { ITransaction } from '~/schema/transaction';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { getLeafGroupIds } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
 const cancelRate = 1.15;
@@ -68,6 +69,26 @@ export interface TxData {
   readTokens?: number;
   balance?: { enabled?: boolean };
   transactions?: { enabled?: boolean };
+  groupId?: string;
+  groupScopeType?: 'single' | 'multi';
+}
+
+function withLeafGroupScope<T extends object>(
+  data: T,
+): T & { groupId?: string; groupScopeType?: 'single' | 'multi' } {
+  const {
+    groupId: _untrustedGroupId,
+    groupScopeType: _untrustedScopeType,
+    ...unscopedData
+  } = data as T & { groupId?: string; groupScopeType?: 'single' | 'multi' };
+  const groupIds = getLeafGroupIds();
+  if (!groupIds) return unscopedData as T;
+  return {
+    ...unscopedData,
+    ...(groupIds.length === 1
+      ? { groupId: groupIds[0], groupScopeType: 'single' as const }
+      : { groupScopeType: 'multi' as const }),
+  };
 }
 
 /** Return value from a successful transaction that also updates the balance */
@@ -615,7 +636,7 @@ export function createTransactionMethods(
     }
 
     const Transaction = mongoose.models.Transaction;
-    const transaction = new Transaction(txData);
+    const transaction = new Transaction(withLeafGroupScope(txData));
     transaction.endpointTokenConfig = txData.endpointTokenConfig;
     transaction.inputTokenCount = txData.inputTokenCount;
     calculateTokenValue(transaction);
@@ -651,7 +672,7 @@ export function createTransactionMethods(
     }
 
     const Transaction = mongoose.models.Transaction;
-    const transaction = new Transaction(txData);
+    const transaction = new Transaction(withLeafGroupScope(txData));
     transaction.endpointTokenConfig = txData.endpointTokenConfig;
     transaction.inputTokenCount = txData.inputTokenCount;
 
@@ -770,7 +791,7 @@ export function createTransactionMethods(
     }
     try {
       const Transaction = mongoose.models.Transaction;
-      await Transaction.insertMany(docs);
+      await Transaction.insertMany(docs.map((doc) => withLeafGroupScope(doc)));
     } catch (error) {
       logger.error('[bulkInsertTransactions] Error inserting transaction docs:', error);
       throw error;

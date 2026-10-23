@@ -6,6 +6,8 @@ export interface TenantContext {
   requestId?: string;
   requestMethod?: string;
   requestPath?: string;
+  /** Set only after a LEAF conversation's Group scope is verified server-side. */
+  leafGroupIds?: readonly string[];
 }
 
 /** Sentinel value for deliberate cross-tenant system operations */
@@ -42,6 +44,33 @@ export function getRequestMethod(): string | undefined {
 /** Returns the safe request path from async context, or undefined if none is set */
 export function getRequestPath(): string | undefined {
   return tenantStorage.getStore()?.requestPath;
+}
+
+/** Returns the verified LEAF Group scope for the current request, if present. */
+export function getLeafGroupIds(): readonly string[] | undefined {
+  return tenantStorage.getStore()?.leafGroupIds;
+}
+
+/**
+ * Binds a verified conversation Group scope to the current authenticated request.
+ * The caller must obtain these IDs from the server-owned conversation binding,
+ * never directly from request input.
+ */
+export function bindLeafGroupIds(groupIds: readonly string[]): void {
+  const current = tenantStorage.getStore();
+  if (!current?.tenantId || current.tenantId === SYSTEM_TENANT_ID || !current.userId) {
+    throw new Error('LEAF_GROUP_SCOPE_REQUEST_CONTEXT_REQUIRED');
+  }
+  if (
+    !Array.isArray(groupIds) ||
+    groupIds.length === 0 ||
+    groupIds.length > 500 ||
+    new Set(groupIds).size !== groupIds.length ||
+    groupIds.some((id) => !/^[1-9][0-9]*$/.test(id))
+  ) {
+    throw new Error('LEAF_GROUP_SCOPE_INVALID');
+  }
+  tenantStorage.enterWith({ ...current, leafGroupIds: [...groupIds] });
 }
 
 /**

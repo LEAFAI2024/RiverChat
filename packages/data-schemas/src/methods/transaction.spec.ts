@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { IBalance } from '..';
 import type { ITransaction } from '~/schema/transaction';
 import type { TxData } from './transaction';
+import { bindLeafGroupIds, getLeafGroupIds, tenantStorage } from '~/config/tenantContext';
 import { createTxMethods, tokenValues, premiumTokenValues, defaultRate } from './tx';
 import { matchModelName, findMatchingPattern } from './test-helpers';
 import { createSpendTokensMethods } from './spendTokens';
@@ -446,6 +447,47 @@ describe('NaN Handling Tests', () => {
 });
 
 describe('Transactions Config Tests', () => {
+  test('persists only server-bound Group scope and rejects caller-supplied Group attribution', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    await tenantStorage.run(
+      { tenantId: 'tenant-group-test', userId: userId.toString() },
+      async () => {
+        bindLeafGroupIds(['764']);
+        await createTransaction({
+          user: userId,
+          conversationId: 'verified-group-conversation',
+          tokenType: 'prompt',
+          model: 'gpt-6-luna',
+          rawAmount: -10,
+          groupId: '999',
+          groupScopeType: 'multi',
+        });
+      },
+    );
+
+    const verified = await Transaction.findOne({ conversationId: 'verified-group-conversation' });
+    expect(verified).toMatchObject({ groupId: '764', groupScopeType: 'single' });
+
+    await tenantStorage.run({ tenantId: 'tenant-group-test' }, async () => {
+      await createTransaction({
+        user: userId,
+        conversationId: 'unverified-group-conversation',
+        tokenType: 'prompt',
+        model: 'gpt-6-luna',
+        rawAmount: -10,
+        groupId: '999',
+        groupScopeType: 'single',
+      });
+      expect(getLeafGroupIds()).toBeUndefined();
+    });
+
+    const unverified = await Transaction.findOne({
+      conversationId: 'unverified-group-conversation',
+    });
+    expect(unverified?.groupId).toBeUndefined();
+    expect(unverified?.groupScopeType).toBeUndefined();
+  });
+
   test('createTransaction should not save when transactions.enabled is false', async () => {
     // Arrange
     const userId = new mongoose.Types.ObjectId();

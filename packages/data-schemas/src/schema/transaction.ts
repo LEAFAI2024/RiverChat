@@ -18,6 +18,8 @@ export interface ITransaction extends Document {
   createdAt?: Date;
   updatedAt?: Date;
   tenantId?: string;
+  groupId?: string;
+  groupScopeType?: 'single' | 'multi';
 }
 
 const transactionSchema: Schema<ITransaction> = new Schema(
@@ -58,6 +60,14 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     tenantId: {
       type: String,
       index: true,
+    },
+    groupId: {
+      type: String,
+      index: true,
+    },
+    groupScopeType: {
+      type: String,
+      enum: ['single', 'multi'],
     },
   },
   {
