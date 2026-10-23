@@ -68,6 +68,7 @@ function retainSessionCleanup(client: QueryClient) {
       ]),
     );
   for (const query of client.getQueryCache().findAll([QueryKeys.leafContext])) {
+    if (query.queryKey.length !== 2 || typeof query.queryKey[1] !== 'string') continue;
     const context = query.state.data as LeafContext | undefined;
     if (context) contextVersions.set(context.accountId, contextVersion(context));
   }
@@ -75,10 +76,15 @@ function retainSessionCleanup(client: QueryClient) {
   const unsubscribeCache = client.getQueryCache().subscribe((event) => {
     if (!event) return;
     const key = event.query.queryKey;
-    if (event.type === 'updated' && key[0] === QueryKeys.leafContext) {
+    if (
+      event.type === 'updated' &&
+      key[0] === QueryKeys.leafContext &&
+      key.length === 2 &&
+      typeof key[1] === 'string'
+    ) {
       const context = event.query.state.data as LeafContext | undefined;
       if (event.query.state.status === 'error') {
-        retireOrderQueries(client, key[1] as string);
+        retireOrderQueries(client, key[1]);
       } else if (event.query.state.status === 'success' && context) {
         const version = contextVersion(context);
         const previous = contextVersions.get(context.accountId);

@@ -7,7 +7,7 @@ import type {
   WorkOrderListResponse,
   WorkOrderCategoriesResponse,
 } from '../../../../packages/data-provider/src/workorders';
-import type { LeafContext } from '../../../../packages/data-provider/src/leaf';
+import type { LeafContext, LeafDraft } from '../../../../packages/data-provider/src/leaf';
 import {
   useWorkOrderAssign,
   useWorkOrderList,
@@ -184,6 +184,27 @@ test('unmounting a category hook preserves a mounted list and the whole Group ca
   ).toHaveLength(2);
   expect(owner.result.current.data).toEqual(responseA);
   expect(list).toHaveBeenCalledTimes(1);
+});
+
+test('work-order cache cleanup ignores nested LeafContext query data', async () => {
+  const options = setup();
+  const draftsKey = [QueryKeys.leafContext, accountA, 'drafts'];
+  const savedDraft: LeafDraft = {
+    id: 'draft-1',
+    room: { type: 'single', groupIds: [groupA] },
+    text: 'Check the reported issue.',
+    updatedAt: sourceReadAt,
+  };
+  options.client.setQueryData(draftsKey, [savedDraft]);
+
+  const hook = renderHook(() => useWorkOrderList(accountA, groupA), options);
+  await waitFor(() => expect(hook.result.current.data).toEqual(responseA));
+
+  const updatedDraft: LeafDraft = { ...savedDraft, text: 'Issue inspected.' };
+  expect(() => {
+    options.client.setQueryData(draftsKey, [updatedDraft]);
+  }).not.toThrow();
+  expect(options.client.getQueryData(draftsKey)).toEqual([updatedDraft]);
 });
 
 test('all hooks may unmount and remount in the same generation without fetching the fresh list twice', async () => {
