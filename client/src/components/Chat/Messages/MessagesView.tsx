@@ -18,10 +18,19 @@ import { RowMountProvider, useProgressiveRowMount } from '~/hooks/Messages';
 import { useChatSurface } from '~/components/Chat/Subagents/surface';
 import useThreadRows from '~/hooks/Messages/useThreadRows';
 import PendingSteers from './Content/Parts/PendingSteers';
-import { autoScrollAtom } from '~/store/autoScroll';
 import { FLAT_THREAD, ThreadList } from './Thread';
 import { fontSizeAtom } from '~/store/fontSize';
 import MultiMessage from './MultiMessage';
+
+function getWheelDistance(deltaY: number, deltaMode: number, pageHeight: number): number {
+  if (deltaMode === WheelEvent.DOM_DELTA_LINE) {
+    return Math.abs(deltaY * 40);
+  }
+  if (deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+    return Math.abs(deltaY * pageHeight);
+  }
+  return Math.abs(deltaY);
+}
 import ScrollButton from './ScrollButton';
 import PendingTurn from './PendingTurn';
 import MessageNav from './MessageNav';
@@ -44,6 +53,10 @@ function MessagesViewContent({
   const isEditingRef = useRef(isEditing);
   isEditingRef.current = isEditing;
   const [isPrepending, setIsPrepending] = useState(false);
+  const underfilledAttemptRef = useRef<string | null>(null);
+  const previousScrollTopRef = useRef<number | null>(null);
+  const pointerScrollingRef = useRef(false);
+  const touchYRef = useRef<number | null>(null);
   const beforePrepend = useRef<{
     height: number;
     firstId?: string;
@@ -69,6 +82,10 @@ function MessagesViewContent({
   const { index, latestMessageId, latestMessageDepth, messagesKey } = useChatContext();
   const renderedConversationId =
     _messagesTree?.[0]?.conversationId ?? (messagesKey || conversationId);
+
+  useEffect(() => {
+    underfilledAttemptRef.current = null;
+  }, [conversationId, renderedConversationId]);
 
   useLayoutEffect(() => {
     const snapshot = beforePrepend.current;
@@ -135,9 +152,11 @@ function MessagesViewContent({
 
   const loadOlderPage = olderMessages?.loadOlder;
   const completedOlderRequest = olderMessages?.completedOlderRequest ?? 0;
-  const loadOlder = useCallback(() => {
+  const loadOlder = useCallback((): boolean => {
     const scrollable = scrollableRef.current;
-    if (isEditingRef.current || !scrollable || !loadOlderPage?.()) return;
+    if (isEditingRef.current || beforePrepend.current || !scrollable || !loadOlderPage?.()) {
+      return false;
+    }
     const viewport = scrollable.getBoundingClientRect();
     const anchors: Array<{ element: HTMLElement; documentOffset: number }> = [];
     for (const element of scrollable.querySelectorAll<HTMLElement>('.message-render[id]')) {
@@ -153,6 +172,7 @@ function MessagesViewContent({
       anchors,
     };
     setIsPrepending(true);
+    return true;
   }, [completedOlderRequest, loadOlderPage, messages, scrollableRef]);
 
   const loadNewerPage = olderMessages?.loadNewer;
@@ -171,12 +191,114 @@ function MessagesViewContent({
   const isLoadingOlder = olderMessages?.isLoadingOlder;
   const hasNewer = olderMessages?.hasNewer;
   const isLoadingNewer = olderMessages?.isLoadingNewer;
+  const loadOlderFromInput = useCallback(
+    (upwardDistance: number) => {
+      const scrollable = scrollableRef.current;
+      if (
+        scrollable &&
+        scrollable.scrollTop - upwardDistance <= 48 &&
+        hasOlder &&
+        !isLoadingOlder &&
+        !isEditingRef.current &&
+        !isPrepending
+      ) {
+        loadOlder();
+      }
+    },
+    [hasOlder, isLoadingOlder, isPrepending, loadOlder, scrollableRef],
+  );
+  const handleTouchStart = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    touchYRef.current = event.touches[0]?.clientY ?? null;
+  }, []);
+  const handleTouchMove = useCallback(
+    (event: React.TouchEvent<HTMLDivElement>) => {
+      const touchY = event.touches[0]?.clientY;
+      if (touchY == null || touchYRef.current == null) return;
+      if (touchY > touchYRef.current) {
+        loadOlderFromInput(touchY - touchYRef.current);
+      }
+      touchYRef.current = touchY;
+    },
+    [loadOlderFromInput],
+  );
+  const handleScrollKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>) => {
+      const scrollable = scrollableRef.current;
+      if (!scrollable) return;
+      if (event.key === 'Home') {
+        loadOlderFromInput(Number.POSITIVE_INFINITY);
+      } else if (event.key === 'PageUp') {
+        loadOlderFromInput(scrollable.clientHeight);
+      } else if (event.key === 'ArrowUp') {
+        loadOlderFromInput(40);
+      }
+    },
+    [loadOlderFromInput, scrollableRef],
+  );
+  const handleInitialLayout = useCallback(() => {
+    debouncedHandleScroll();
+    const scrollable = scrollableRef.current;
+    if (
+      conversationId != null &&
+      renderedConversationId != null &&
+      renderedConversationId !== conversationId
+    ) {
+      return;
+    }
+    if (
+      !scrollable ||
+      isEditingRef.current ||
+      isPrepending ||
+      beforePrepend.current != null ||
+      scrollable.clientHeight === 0
+    ) {
+      return;
+    }
+    const distanceFromBottom =
+      scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop;
+    if (hasNewer && !isLoadingNewer && distanceFromBottom <= 48) {
+      loadNewer();
+      return;
+    }
+    if (scrollable.scrollHeight > scrollable.clientHeight + 1 || !hasOlder || isLoadingOlder) {
+      return;
+    }
+    /** A short first page has no scrollbar for the reader to reach the history
+     *  boundary. Fill the viewport while preserving the latest-end anchor. */
+    const attemptKey = `${conversationId ?? ''}:${renderedConversationId ?? ''}:${messages?.[0]?.messageId ?? 'empty'}`;
+    if (underfilledAttemptRef.current === attemptKey) return;
+    if (loadOlder()) {
+      underfilledAttemptRef.current = attemptKey;
+    }
+  }, [
+    debouncedHandleScroll,
+    conversationId,
+    hasNewer,
+    hasOlder,
+    isLoadingOlder,
+    isLoadingNewer,
+    isPrepending,
+    loadOlder,
+    loadNewer,
+    messages,
+    renderedConversationId,
+    scrollableRef,
+  ]);
   const handleMessageScroll = useCallback(() => {
     debouncedHandleScroll();
     const scrollable = scrollableRef.current;
     if (!scrollable) return;
     if (isEditingRef.current || isPrepending) return;
-    if (scrollable.scrollTop <= 48 && hasOlder && !isLoadingOlder) {
+    const previousScrollTop = previousScrollTopRef.current;
+    previousScrollTopRef.current = scrollable.scrollTop;
+    const movedTowardOlder = previousScrollTop != null && scrollable.scrollTop < previousScrollTop;
+    if (
+      scrollable.scrollTop <= 48 &&
+      hasOlder &&
+      !isLoadingOlder &&
+      pointerScrollingRef.current &&
+      movedTowardOlder
+    ) {
       loadOlder();
       return;
     }
@@ -200,18 +322,21 @@ function MessagesViewContent({
     const scrollable = scrollableRef.current;
     if (!scrollable) return;
 
-    handleMessageScroll();
+    /** Initial layout and content reflow are not reader gestures. A full page
+     *  must not load history merely because it opened at scrollTop 0; the one
+     *  exception is a short page with no scrollbar to reach the history edge. */
+    handleInitialLayout();
     if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', handleMessageScroll);
-      return () => window.removeEventListener('resize', handleMessageScroll);
+      window.addEventListener('resize', handleInitialLayout);
+      return () => window.removeEventListener('resize', handleInitialLayout);
     }
 
-    const observer = new ResizeObserver(handleMessageScroll);
+    const observer = new ResizeObserver(handleInitialLayout);
     observer.observe(scrollable);
     const content = contentRef.current;
     if (content) observer.observe(content);
     return () => observer.disconnect();
-  }, [contentRef, handleMessageScroll, messages, renderedConversationId, scrollableRef]);
+  }, [contentRef, handleInitialLayout, messages, renderedConversationId, scrollableRef]);
 
   useLayoutEffect(() => {
     const snapshot = beforeNewerPage.current;
@@ -240,7 +365,6 @@ function MessagesViewContent({
   const isSubmitting = useIsSubmitting(index);
   const { showScrollButton, maximizeChatSpace } = useChatSurface();
   const navigateToVirtualMessageRef = useRef<((messageId: string) => boolean) | null>(null);
-  const autoScroll = useAtomValue(autoScrollAtom);
 
   /** Direct measurement for the one trigger the observer cannot serve: after a messages
    *  revalidation commits, the end marker may sit where no threshold was crossed, so no
@@ -297,7 +421,10 @@ function MessagesViewContent({
   const treeConversationId = _messagesTree?.[0]?.conversationId ?? (messagesKey || conversationId);
   const mountWindow = useProgressiveRowMount({
     tailDepth: FLAT_THREAD ? undefined : latestMessageDepth,
-    anchorBottom: autoScroll || isSubmitting,
+    /** Opening always starts at the newest page. `autoScroll` only controls
+     *  whether an in-flight response follows the reader; it must not choose
+     *  which end of an existing conversation is mounted first. */
+    anchorBottom: true,
     isSubmitting,
     conversationId: treeConversationId,
     scrollableRef,
@@ -324,6 +451,29 @@ function MessagesViewContent({
             className="scrollbar-gutter-stable overflow-y-auto"
             data-message-scroll-anchor
             onScroll={handleMessageScroll}
+            onWheel={(event) => {
+              if (event.deltaY < 0) {
+                const scrollable = event.currentTarget;
+                loadOlderFromInput(
+                  getWheelDistance(event.deltaY, event.deltaMode, scrollable.clientHeight),
+                );
+              }
+            }}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={() => {
+              touchYRef.current = null;
+            }}
+            onKeyDown={handleScrollKeyDown}
+            onPointerDown={(event) => {
+              pointerScrollingRef.current = event.target === event.currentTarget;
+            }}
+            onPointerUp={() => {
+              pointerScrollingRef.current = false;
+            }}
+            onPointerCancel={() => {
+              pointerScrollingRef.current = false;
+            }}
             ref={scrollableRef}
             style={
               {

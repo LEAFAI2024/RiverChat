@@ -1,11 +1,12 @@
 import React from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 
 let mockMessagesKey = 'convo-1';
 let mockMaximizeChatSpace = false;
 let mockFlatThread = false;
 let mockMountWindow: { start: number; end: number } | null = null;
+let mockProgressiveAnchorBottom: boolean | undefined;
 const mockScrollableRef = { current: null as HTMLDivElement | null };
 
 jest.mock('jotai', () => ({
@@ -41,7 +42,10 @@ jest.mock('~/Providers', () => ({
 
 jest.mock('~/hooks/Messages', () => ({
   RowMountProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useProgressiveRowMount: () => mockMountWindow,
+  useProgressiveRowMount: ({ anchorBottom }: { anchorBottom: boolean }) => {
+    mockProgressiveAnchorBottom = anchorBottom;
+    return mockMountWindow;
+  },
 }));
 
 jest.mock('~/hooks/Messages/useThreadRows', () => ({
@@ -126,13 +130,115 @@ const messageTree = [
   },
 ] as unknown as TMessage[];
 
+function scrollUpToTop(scrollable: HTMLDivElement, deltaY = -100): void {
+  fireEvent.wheel(scrollable, { deltaY });
+}
+
 describe('MessagesView pending steers', () => {
   beforeEach(() => {
     mockMessagesKey = 'convo-1';
     mockMaximizeChatSpace = false;
     mockFlatThread = false;
     mockMountWindow = null;
+    mockProgressiveAnchorBottom = undefined;
     mockScrollableRef.current = null;
+  });
+
+  it('starts long conversations from the latest end independently of stream auto-follow', () => {
+    render(<MessagesView messagesTree={messageTree} messages={messageTree} />);
+
+    /** useAtomValue is deliberately mocked false above: opening at the latest
+     *  message must not depend on the separate stream-follow preference. */
+    expect(mockProgressiveAnchorBottom).toBe(true);
+  });
+
+  it('loads older pages when the reader scrolls toward the history boundary, not during initial layout', () => {
+    const loadOlder = jest.fn(() => true);
+    render(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={{
+          hasOlder: true,
+          isLoadingOlder: false,
+          loadOlderError: false,
+          loadOlder,
+        }}
+      />,
+    );
+
+    Object.defineProperty(mockScrollableRef.current!, 'scrollHeight', {
+      configurable: true,
+      value: 500,
+    });
+    Object.defineProperty(mockScrollableRef.current!, 'clientHeight', {
+      configurable: true,
+      value: 300,
+    });
+    expect(loadOlder).not.toHaveBeenCalled();
+
+    mockScrollableRef.current!.scrollTop = 100;
+    scrollUpToTop(mockScrollableRef.current!, -60);
+
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not load older pages for a programmatic scroll event at the top', () => {
+    const loadOlder = jest.fn(() => true);
+    render(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={{
+          hasOlder: true,
+          isLoadingOlder: false,
+          loadOlderError: false,
+          loadOlder,
+        }}
+      />,
+    );
+
+    const scrollable = mockScrollableRef.current!;
+    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 500 });
+    Object.defineProperty(scrollable, 'clientHeight', { configurable: true, value: 300 });
+    scrollable.scrollTop = 0;
+    fireEvent.scroll(scrollable);
+
+    expect(loadOlder).not.toHaveBeenCalled();
+
+    scrollUpToTop(scrollable);
+
+    expect(loadOlder).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not treat a later programmatic jump as the result of an unrelated upward gesture', () => {
+    const loadOlder = jest.fn(() => true);
+    render(
+      <MessagesView
+        messagesTree={messageTree}
+        messages={messageTree}
+        olderMessages={{
+          hasOlder: true,
+          isLoadingOlder: false,
+          loadOlderError: false,
+          loadOlder,
+        }}
+      />,
+    );
+
+    const scrollable = mockScrollableRef.current!;
+    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 500 });
+    Object.defineProperty(scrollable, 'clientHeight', { configurable: true, value: 300 });
+    scrollable.scrollTop = 100;
+    fireEvent.scroll(scrollable);
+    fireEvent.wheel(scrollable, { deltaY: -10 });
+
+    expect(loadOlder).not.toHaveBeenCalled();
+
+    scrollable.scrollTop = 0;
+    fireEvent.scroll(scrollable);
+
+    expect(loadOlder).not.toHaveBeenCalled();
   });
 
   it('automatically loads older pages at the top and preserves scroll position only after a prepend', () => {
@@ -164,6 +270,7 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
+    scrollUpToTop(scrollable);
     expect(loadOlder).toHaveBeenCalledTimes(1);
 
     olderMessages.isLoadingOlder = true;
@@ -261,6 +368,7 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
+    scrollUpToTop(scrollable);
 
     height = 700;
     olderMessages.isLoadingOlder = true;
@@ -307,6 +415,7 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
+    scrollUpToTop(scrollable);
     expect(scrollable.style.getPropertyValue('--message-scroll-anchor')).toBe('none');
     expect(screen.queryByRole('button', { name: 'com_ui_load_older_messages' })).toBeNull();
 
@@ -361,6 +470,7 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
+    scrollUpToTop(scrollable);
     expect(scrollable.style.getPropertyValue('--message-scroll-anchor')).toBe('none');
     olderMessages.isLoadingOlder = true;
     olderMessages.hasOlder = false;
@@ -374,7 +484,7 @@ describe('MessagesView pending steers', () => {
     expect(scrollable.style.getPropertyValue('--message-scroll-anchor')).toBe('auto');
   });
 
-  it('automatically loads older pages even when recursive progressive mounting is active', () => {
+  it('loads older pages on reader scroll even when recursive progressive mounting is active', () => {
     mockMountWindow = { start: 0, end: 15 };
     const loadOlder = jest.fn(() => true);
     const olderMessages = {
@@ -398,11 +508,26 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
+    const scrollable = mockScrollableRef.current!;
+    scrollUpToTop(scrollable);
     expect(loadOlder).toHaveBeenCalledTimes(1);
   });
 
   it('loads an initial older page when the first page does not overflow the viewport', () => {
     const loadOlder = jest.fn(() => true);
+    const originalObserver = global.ResizeObserver;
+    let notify: ResizeObserverCallback | undefined;
+    global.ResizeObserver = class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        notify = callback;
+      }
+
+      observe() {}
+
+      disconnect() {}
+
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
     render(
       <MessagesView
         messagesTree={messageTree}
@@ -410,6 +535,17 @@ describe('MessagesView pending steers', () => {
         olderMessages={{ hasOlder: true, isLoadingOlder: false, loadOlderError: false, loadOlder }}
       />,
     );
+
+    Object.defineProperty(mockScrollableRef.current!, 'scrollHeight', {
+      configurable: true,
+      value: 200,
+    });
+    Object.defineProperty(mockScrollableRef.current!, 'clientHeight', {
+      configurable: true,
+      value: 400,
+    });
+    act(() => notify?.([], {} as ResizeObserver));
+    global.ResizeObserver = originalObserver;
 
     expect(loadOlder).toHaveBeenCalledTimes(1);
   });
@@ -460,6 +596,9 @@ describe('MessagesView pending steers', () => {
       scrollable.scrollTop = 0;
       act(() => notify?.([], {} as ResizeObserver));
 
+      expect(loadOlder).not.toHaveBeenCalled();
+
+      scrollUpToTop(scrollable);
       expect(loadOlder).toHaveBeenCalledTimes(1);
     } finally {
       global.ResizeObserver = originalObserver;

@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect } from 'react';
+import { useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 import { useAtomValue } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
@@ -41,6 +41,9 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
    *  flight knows not to re-pin them when it lands. */
   const glideInterruptedRef = useRef(false);
   const glideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const glideLandRef = useRef<(() => void) | null>(null);
+  const nativeSmoothActiveRef = useRef(false);
+  const nativeSmoothEndRef = useRef<(() => void) | null>(null);
   /** Seeded below zero rather than at 0 so the first event after mount is read as
    *  "no previous sample" instead of as a jump down from the top. Every
    *  programmatic move writes the position it left the thread at, so this stands
@@ -53,6 +56,7 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
   const landedConversationRef = useRef<string | null>(null);
   const { conversation, conversationId } = useMessagesConversation();
   const { setAbortScroll, isSubmitting, abortScroll } = useMessagesSubmission();
+  const previousAutoScrollRef = useRef(autoScroll);
 
   const getIsNearBottom = useCallback(() => {
     const scrollEl = scrollableRef.current;
@@ -154,7 +158,11 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
     rememberScrollPosition();
   };
 
-  const { scrollToRef: scrollToBottom, handleSmoothToRef } = useScrollToRef({
+  const {
+    scrollToRef: scrollToBottom,
+    handleSmoothToRef: scrollSmoothToRef,
+    cancelSmoothToRef,
+  } = useScrollToRef({
     targetRef: messagesEndRef,
     callback: scrollCallback,
     smoothCallback: () => {
@@ -162,6 +170,77 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
       setAbortScroll(false);
     },
   });
+
+  const cancelGlide = useCallback(
+    (interruptNativeSmooth = false) => {
+      const scrollEl = scrollableRef.current;
+      const land = glideLandRef.current;
+      const shouldInterruptFollow =
+        land != null || glideTimerRef.current != null || isGlidingRef.current;
+      const shouldInterruptMotion = shouldInterruptFollow || nativeSmoothActiveRef.current;
+      if (
+        !interruptNativeSmooth &&
+        !land &&
+        glideTimerRef.current == null &&
+        !isGlidingRef.current &&
+        nativeSmoothEndRef.current == null
+      ) {
+        return;
+      }
+      if (interruptNativeSmooth && nativeSmoothActiveRef.current) {
+        cancelSmoothToRef();
+      }
+      if (scrollEl && land) {
+        scrollEl.removeEventListener('scrollend', land);
+      }
+      if (scrollEl && nativeSmoothEndRef.current) {
+        scrollEl.removeEventListener('scrollend', nativeSmoothEndRef.current);
+      }
+      nativeSmoothEndRef.current = null;
+      nativeSmoothActiveRef.current = false;
+      glideLandRef.current = null;
+      isGlidingRef.current = false;
+      glideInterruptedRef.current = true;
+      if (glideTimerRef.current != null) {
+        clearTimeout(glideTimerRef.current);
+        glideTimerRef.current = null;
+      }
+      if (scrollEl && (shouldInterruptFollow || (interruptNativeSmooth && shouldInterruptMotion))) {
+        /** `instant` interrupts the browser's native smooth-scroll animation at its
+         *  current position; clearing our follow timer alone would let it keep moving. */
+        if (typeof scrollEl.scrollTo === 'function') {
+          scrollEl.scrollTo({ top: scrollEl.scrollTop, behavior: 'instant' });
+        }
+      }
+    },
+    [cancelSmoothToRef],
+  );
+
+  const handleSmoothToRef = useCallback<React.MouseEventHandler<HTMLButtonElement>>(
+    (event) => {
+      cancelGlide(true);
+      const scrollEl = scrollableRef.current;
+      if (scrollEl) {
+        const onSmoothEnd = () => {
+          nativeSmoothActiveRef.current = false;
+          nativeSmoothEndRef.current = null;
+        };
+        nativeSmoothActiveRef.current = true;
+        nativeSmoothEndRef.current = onSmoothEnd;
+        scrollEl.addEventListener('scrollend', onSmoothEnd, { once: true });
+      }
+      scrollSmoothToRef(event);
+    },
+    [cancelGlide, scrollSmoothToRef],
+  );
+
+  useLayoutEffect(() => {
+    if (previousAutoScrollRef.current && !autoScroll) {
+      scrollToBottom?.cancel();
+      cancelGlide();
+    }
+    previousAutoScrollRef.current = autoScroll;
+  }, [autoScroll, cancelGlide, scrollToBottom]);
 
   /**
    * Ride the bottom of the thread.
@@ -204,6 +283,9 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
     const land = () => {
       isGlidingRef.current = false;
       scrollEl.removeEventListener('scrollend', land);
+      if (glideLandRef.current === land) {
+        glideLandRef.current = null;
+      }
       if (glideTimerRef.current != null) {
         clearTimeout(glideTimerRef.current);
         glideTimerRef.current = null;
@@ -226,6 +308,7 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
       }
       lastScrollTopRef.current = scrollEl.scrollTop;
     };
+    glideLandRef.current = land;
     scrollEl.addEventListener('scrollend', land, { once: true });
     glideTimerRef.current = setTimeout(land, glideTimeout);
     scrollEl.scrollTo({ top: target, behavior: 'smooth' });
@@ -280,11 +363,11 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
        *  could never resume the ride while the button, which touches no wheel,
        *  always could. Whether the reader is riding the stream is answered here by
        *  where they actually are and which way they were going. */
-      if (shouldFollowResize && isSubmitting && isStuckRef.current) {
+      if (autoScroll && shouldFollowResize && isSubmitting && isStuckRef.current) {
         followBottom();
       }
     },
-    [clampScrollToContent, followBottom, getIsNearBottom, isSubmitting],
+    [autoScroll, clampScrollToContent, followBottom, getIsNearBottom, isSubmitting],
   );
 
   useEffect(() => {
@@ -341,8 +424,12 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
      *  `scroll` for the arrival handler to answer: the last tick of scrolling down
      *  to the newest word leaves the ride vetoed with nothing left to lift it.
      *  Scrolling down is never an intent to abandon the stream. */
+    let previousTouchY: number | null = null;
+    let pointerIsDown = false;
+    let previousScrollTop = scrollEl.scrollTop;
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY < 0) {
+        cancelGlide(true);
         isStuckRef.current = false;
         glideInterruptedRef.current = true;
         return;
@@ -353,23 +440,71 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
        *  stick. */
       window.requestAnimationFrame(() => setAbortScroll(false));
     };
+    const onTouchStart = (event: TouchEvent) => {
+      previousTouchY = event.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const nextTouchY = event.touches[0]?.clientY;
+      if (nextTouchY != null && previousTouchY != null && nextTouchY > previousTouchY) {
+        cancelGlide(true);
+      }
+      previousTouchY = nextTouchY ?? null;
+    };
+    const onTouchEnd = () => {
+      previousTouchY = null;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) {
+        cancelGlide(true);
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      pointerIsDown = event.target === scrollEl;
+    };
+    const onPointerUp = () => {
+      pointerIsDown = false;
+    };
+    const onScroll = () => {
+      if (pointerIsDown && scrollEl.scrollTop < previousScrollTop) {
+        cancelGlide(true);
+      }
+      previousScrollTop = scrollEl.scrollTop;
+    };
 
     scrollEl.addEventListener('wheel', onWheel, { passive: true });
+    scrollEl.addEventListener('touchstart', onTouchStart, { passive: true });
+    scrollEl.addEventListener('touchmove', onTouchMove, { passive: true });
+    scrollEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    scrollEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    scrollEl.addEventListener('keydown', onKeyDown);
+    scrollEl.addEventListener('pointerdown', onPointerDown);
+    scrollEl.addEventListener('pointerup', onPointerUp);
+    scrollEl.addEventListener('pointercancel', onPointerUp);
+    scrollEl.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       scrollEl.removeEventListener('wheel', onWheel);
+      scrollEl.removeEventListener('touchstart', onTouchStart);
+      scrollEl.removeEventListener('touchmove', onTouchMove);
+      scrollEl.removeEventListener('touchend', onTouchEnd);
+      scrollEl.removeEventListener('touchcancel', onTouchEnd);
+      scrollEl.removeEventListener('keydown', onKeyDown);
+      scrollEl.removeEventListener('pointerdown', onPointerDown);
+      scrollEl.removeEventListener('pointerup', onPointerUp);
+      scrollEl.removeEventListener('pointercancel', onPointerUp);
+      scrollEl.removeEventListener('scroll', onScroll);
     };
-  }, [setAbortScroll]);
+  }, [cancelGlide, setAbortScroll]);
 
-  useEffect(
-    () => () => {
-      if (glideTimerRef.current != null) {
-        clearTimeout(glideTimerRef.current);
-      }
-    },
-    [],
-  );
+  useLayoutEffect(() => () => cancelGlide(), [cancelGlide]);
 
   useEffect(() => {
+    if (!autoScroll) {
+      scrollToBottom?.cancel();
+      cancelGlide();
+      wasSubmittingRef.current = isSubmitting;
+      return;
+    }
+
     if (!messagesTree || messagesTree.length === 0) {
       return;
     }
@@ -391,7 +526,7 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
      *  spent it against a closed gate: by the time the flag cleared there was no
      *  start left to honour and the reader was still detached, so the answer they
      *  had just asked for streamed on offscreen. */
-    if (isSubmitting && abortScroll !== true) {
+    if (autoScroll && isSubmitting && abortScroll !== true) {
       wasSubmittingRef.current = true;
       /** Sending re-attaches: the reader asked for this answer, so take them to it.
        *  The one long trip of a turn, and the only one worth animating. */
@@ -410,9 +545,18 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
     return () => {
       if (abortScroll === true) {
         scrollToBottom && scrollToBottom.cancel();
+        cancelGlide();
       }
     };
-  }, [isSubmitting, messagesTree, scrollToBottom, abortScroll, followBottom]);
+  }, [
+    autoScroll,
+    isSubmitting,
+    messagesTree,
+    scrollToBottom,
+    abortScroll,
+    followBottom,
+    cancelGlide,
+  ]);
 
   /**
    * Land on the newest message when a conversation is opened.
@@ -430,13 +574,6 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
    * has scrolled away back to the bottom.
    */
   useEffect(() => {
-    if (!autoScroll) {
-      /** Switching the setting off releases the landing, so switching it back
-       *  on while the same conversation is open honours it again. */
-      landedConversationRef.current = null;
-      return;
-    }
-
     if (conversationId == null || conversationId === Constants.NEW_CONVO) {
       return;
     }
@@ -466,7 +603,7 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
 
     landedConversationRef.current = conversationId;
     scrollToBottom();
-  }, [autoScroll, conversationId, messagesTree, scrollToBottom]);
+  }, [conversationId, messagesTree, scrollToBottom]);
 
   return {
     conversation,

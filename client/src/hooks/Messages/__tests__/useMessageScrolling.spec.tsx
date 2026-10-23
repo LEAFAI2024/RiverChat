@@ -17,6 +17,7 @@ const mockScrollToBottom = jest.fn() as MockScrollToBottom;
 mockScrollToBottom.cancel = jest.fn();
 mockScrollToBottom.flush = jest.fn();
 const mockHandleSmoothToRef = jest.fn();
+const mockCancelSmoothToRef = jest.fn();
 let mockScrollCallback: (() => void) | undefined;
 
 jest.mock('~/hooks/useScrollToRef', () => ({
@@ -26,6 +27,7 @@ jest.mock('~/hooks/useScrollToRef', () => ({
     return {
       scrollToRef: mockScrollToBottom,
       handleSmoothToRef: mockHandleSmoothToRef,
+      cancelSmoothToRef: mockCancelSmoothToRef,
     };
   },
 }));
@@ -142,13 +144,16 @@ function createContextValue(
 }
 
 function ScrollingHarness({ messagesTree }: { messagesTree?: TMessage[] | null }) {
-  const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll } =
+  const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll, handleSmoothToRef } =
     useMessageScrolling(messagesTree);
 
   return (
-    <div ref={scrollableRef} onScroll={debouncedHandleScroll} data-testid="scrollable">
-      <div ref={contentRef} data-testid="content">
-        <div ref={messagesEndRef} data-testid="end" />
+    <div>
+      <button type="button" onClick={handleSmoothToRef} data-testid="jump-to-latest"></button>
+      <div ref={scrollableRef} onScroll={debouncedHandleScroll} data-testid="scrollable">
+        <div ref={contentRef} data-testid="content">
+          <div ref={messagesEndRef} data-testid="end" />
+        </div>
       </div>
     </div>
   );
@@ -157,17 +162,30 @@ function ScrollingHarness({ messagesTree }: { messagesTree?: TMessage[] | null }
 function renderScrolling({
   contextOverrides,
   messagesTree,
+  autoScroll = true,
 }: {
   contextOverrides?: Partial<MessagesViewContextValue>;
   messagesTree?: TMessage[] | null;
+  autoScroll?: boolean;
 } = {}) {
-  return render(
+  const store = createStore();
+  store.set(autoScrollAtom, autoScroll);
+  const renderTree = (overrides = contextOverrides) => (
     <RecoilRoot>
-      <MessagesViewContext.Provider value={createContextValue(contextOverrides)}>
-        <ScrollingHarness messagesTree={messagesTree} />
-      </MessagesViewContext.Provider>
-    </RecoilRoot>,
+      <Provider store={store}>
+        <MessagesViewContext.Provider value={createContextValue(overrides)}>
+          <ScrollingHarness messagesTree={messagesTree} />
+        </MessagesViewContext.Provider>
+      </Provider>
+    </RecoilRoot>
   );
+  const result = render(renderTree());
+  return {
+    ...result,
+    store,
+    rerenderContext: (overrides: Partial<MessagesViewContextValue>) =>
+      result.rerender(renderTree(overrides)),
+  };
 }
 
 describe('useMessageScrolling resize reconciliation', () => {
@@ -178,6 +196,7 @@ describe('useMessageScrolling resize reconciliation', () => {
     mockScrollToBottom.cancel.mockClear();
     mockScrollToBottom.flush.mockClear();
     mockHandleSmoothToRef.mockClear();
+    mockCancelSmoothToRef.mockClear();
     mockReconcileMessageContentLayout.mockClear();
     mockScrollCallback = undefined;
     (global as unknown as { ResizeObserver: typeof MockResizeObserver }).ResizeObserver =
@@ -264,6 +283,63 @@ describe('useMessageScrolling resize reconciliation', () => {
     });
 
     expect(mockScrollToBottom).not.toHaveBeenCalled();
+  });
+
+  it('does not follow a streaming response when auto-follow is disabled', () => {
+    renderScrolling({ autoScroll: false });
+
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 700;
+
+    act(() => {
+      MockResizeObserver.last()?.trigger();
+    });
+
+    expect(scrollable.scrollTop).toBe(700);
+  });
+
+  it('cancels an in-progress smooth follow when auto-follow is disabled', () => {
+    const { store, rerenderContext } = renderScrolling({
+      contextOverrides: { isSubmitting: false },
+      messagesTree: [message],
+    });
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 0;
+    const scrollTo = jest.fn();
+    scrollable.scrollTo = scrollTo;
+
+    rerenderContext({ isSubmitting: true });
+    expect(scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' });
+
+    mockScrollToBottom.cancel.mockClear();
+    act(() => {
+      store.set(autoScrollAtom, false);
+    });
+
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 0, behavior: 'instant' });
+    expect(mockScrollToBottom.cancel).toHaveBeenCalled();
+  });
+
+  it('removes the manual smooth-scroll listener when the conversation unmounts', () => {
+    const { unmount } = renderScrolling({ autoScroll: false });
+    const scrollable = screen.getByTestId('scrollable');
+    const addEventListener = jest.spyOn(scrollable, 'addEventListener');
+    const removeEventListener = jest.spyOn(scrollable, 'removeEventListener');
+
+    fireEvent.click(screen.getByTestId('jump-to-latest'));
+
+    const scrollEndListener = addEventListener.mock.calls.find(
+      ([type]) => type === 'scrollend',
+    )?.[1];
+    expect(scrollEndListener).toEqual(expect.any(Function));
+
+    unmount();
+
+    expect(removeEventListener).toHaveBeenCalledWith('scrollend', scrollEndListener);
   });
 
   it('judges the first scroll against a real previous position, not against the top', () => {
@@ -692,9 +768,34 @@ describe('useMessageScrolling navigation landing', () => {
     expect(mockScrollToBottom).toHaveBeenCalledTimes(2);
   });
 
-  it('stays put when the setting is off', () => {
+  it('lands on the newest message even when stream auto-follow is off', () => {
     renderLanding('conversation-2', treeFor('conversation-2'), false);
 
-    expect(mockScrollToBottom).not.toHaveBeenCalled();
+    expect(mockScrollToBottom).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useMessageScrolling scroll interruption', () => {
+  beforeEach(() => {
+    mockScrollToBottom.mockClear();
+    mockScrollToBottom.cancel.mockClear();
+    mockHandleSmoothToRef.mockClear();
+    mockCancelSmoothToRef.mockClear();
+  });
+
+  it('cancels button smooth-scroll when the reader immediately scrolls upward', () => {
+    renderScrolling({ autoScroll: false });
+    const scrollable = screen.getByTestId('scrollable');
+    const scrollTo = jest.fn();
+    scrollable.scrollTo = scrollTo;
+
+    fireEvent.click(screen.getByTestId('jump-to-latest'));
+    expect(mockHandleSmoothToRef).toHaveBeenCalledTimes(1);
+    mockCancelSmoothToRef.mockClear();
+
+    fireEvent.wheel(scrollable, { deltaY: -100 });
+
+    expect(mockCancelSmoothToRef).toHaveBeenCalledTimes(1);
+    expect(scrollTo).toHaveBeenCalledWith({ top: scrollable.scrollTop, behavior: 'instant' });
   });
 });

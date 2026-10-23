@@ -5,6 +5,7 @@ import useScrollToRef from '../useScrollToRef';
 
 const followLabel = 'Follow';
 const jumpLabel = 'Jump';
+const interruptLabel = 'Interrupt';
 const scrollActions = [
   { label: followLabel, behavior: 'instant', interval: 145 },
   { label: jumpLabel, behavior: 'smooth', interval: 750 },
@@ -21,7 +22,7 @@ function Harness({
 }) {
   const localRef = useRef<HTMLDivElement>(null);
   const targetRef = suppliedRef ?? localRef;
-  const { scrollToRef, handleSmoothToRef } = useScrollToRef({
+  const { scrollToRef, handleSmoothToRef, cancelSmoothToRef } = useScrollToRef({
     targetRef,
     callback,
     smoothCallback,
@@ -30,6 +31,7 @@ function Harness({
     <div>
       <button onClick={() => scrollToRef?.()}>{followLabel}</button>
       <button onClick={handleSmoothToRef}>{jumpLabel}</button>
+      <button onClick={cancelSmoothToRef}>{interruptLabel}</button>
       <div ref={targetRef} data-testid="end" />
     </div>
   );
@@ -58,6 +60,22 @@ describe('useScrollToRef lifecycle', () => {
     act(() => jest.advanceTimersByTime(1000));
     expect(callback.mock.calls.length + smoothCallback.mock.calls.length).toBe(1);
     expect(scroll).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels queued smooth scrolling when the reader interrupts it', () => {
+    const callback = jest.fn();
+    const smoothCallback = jest.fn();
+    render(<Harness callback={callback} smoothCallback={smoothCallback} />);
+    const scroll = jest.fn();
+    screen.getByTestId('end').scrollIntoView = scroll;
+
+    fireEvent.click(screen.getByText(jumpLabel));
+    fireEvent.click(screen.getByText(jumpLabel));
+    fireEvent.click(screen.getByText(interruptLabel));
+    act(() => jest.advanceTimersByTime(1000));
+
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(smoothCallback).toHaveBeenCalledTimes(1);
   });
 
   it.each(['Follow', 'Jump'])('uses the latest callback for pending %s work', (button) => {
