@@ -507,6 +507,23 @@ export function referencesFromMessages(
     .map(([, reference]) => reference);
 }
 
+/** Merge conversation and current-message evidence without allowing conflicts to resolve by order. */
+export function mergeWorkReferences(...groups: Array<readonly WorkReference[]>): WorkReference[] {
+  const byKey = new Map<string, WorkReference>();
+  const conflicts = new Set<string>();
+  for (const group of groups) {
+    for (const reference of group) {
+      const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
+      const previous = byKey.get(key);
+      if (previous && JSON.stringify(previous) !== JSON.stringify(reference)) conflicts.add(key);
+      else byKey.set(key, reference);
+    }
+  }
+  return [...byKey.entries()]
+    .filter(([key]) => !conflicts.has(key))
+    .map(([, reference]) => reference);
+}
+
 /** References are shown next to the composer and sent as explicit IDs, never as guessed identities. */
 export function withSelectedReferences(text: string, references: SelectedReference[]): string {
   if (references.length === 0 || !text.trim()) return text;

@@ -7,6 +7,7 @@ import {
   referencesFromTool,
   referencesFromAssistantMessage,
   referencesFromMessages,
+  mergeWorkReferences,
 } from './work';
 import { WorkSelectionProvider, useWorkSelection } from './context';
 
@@ -85,6 +86,30 @@ test('retains exact source references from the typed oversized SQL result only',
       JSON.stringify({ success: false, code: 'WORK_SQL_REFERENCES_TOO_LARGE', data: output }),
     ),
   ).toEqual([]);
+});
+
+test('keeps verified references from the current message when conversation references are empty', () => {
+  const currentMessageReference = {
+    kind: 'subtask' as const,
+    groupId: '764',
+    id: 9436,
+    taskId: 2095,
+    sourceId: 'system:subtask:2095:9436',
+    label: 'Inspect, document, and clear the boxes.',
+  };
+  expect(mergeWorkReferences([], [currentMessageReference])).toEqual([currentMessageReference]);
+});
+
+test('drops conflicting references instead of choosing the first source', () => {
+  const first = {
+    kind: 'subtask' as const,
+    groupId: '764',
+    id: 9436,
+    taskId: 2095,
+    sourceId: 'system:subtask:2095:9436',
+    label: 'Verified label',
+  };
+  expect(mergeWorkReferences([first], [{ ...first, taskId: 2096 }])).toEqual([]);
 });
 
 test('extracts only source-backed captured work from the intended tool', () => {

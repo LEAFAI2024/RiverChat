@@ -54,8 +54,24 @@ function textContent(node: MarkdownNode): string | undefined {
   return parts.some((part) => part === undefined) ? undefined : parts.join('');
 }
 
+function isInternalChatUrl(value: string | undefined): boolean {
+  if (!value) return false;
+  try {
+    const url = new URL(
+      value,
+      typeof window === 'undefined' ? 'http://localhost' : window.location.href,
+    );
+    if (!/^\/c\//.test(url.pathname)) return false;
+    const isLoopback = ['localhost', '127.0.0.1', '::1'].includes(url.hostname);
+    return isLoopback || (typeof window !== 'undefined' && url.origin === window.location.origin);
+  } catch {
+    return false;
+  }
+}
+
 function linkedWorkReference(node: MarkdownNode): MarkdownNode {
   if (node.url?.startsWith('leaf-work:')) return node;
+  if (!isInternalChatUrl(node.url)) return node;
   const label = textContent(node)?.trim();
   if (!label) return node;
   workReferencePattern.lastIndex = 0;

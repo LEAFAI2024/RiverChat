@@ -11,12 +11,15 @@ import {
   areMessageFieldsEqual,
   getHeaderPrefixForScreenReader,
 } from '~/utils';
+import {
+  mergeWorkReferences,
+  referencesFromAssistantMessage,
+} from '~/components/Chat/Selection/work';
 import { revealOnRowHoverClasses, messageFooterClasses } from '~/components/Chat/Messages/styles';
 import { useLocalize, useAttachments, useMessageActions, useContentMetadata } from '~/hooks';
 import ResumeAuthorHeader from '~/components/Chat/Messages/Content/Parts/ResumeAuthorHeader';
 import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
 import ToolCallLimitNotice from '~/components/Chat/Messages/Content/ToolCallLimitNotice';
-import { referencesFromAssistantMessage } from '~/components/Chat/Selection/work';
 import { ErrorSourceProvider } from '~/components/Messages/Content/Error/source';
 import Elapsed, { shouldShowElapsed } from '~/components/Chat/Messages/Elapsed';
 import { getHeaderHoverLabel } from '~/components/Chat/Messages/ui/HeaderLabel';
@@ -167,8 +170,10 @@ const ContentRender = memo(function ContentRender({
   const { hasParallelContent } = useContentMetadata(msg);
   const inlineWorkReferences = useMemo(
     () =>
-      workSelection?.workReferences ??
-      referencesFromAssistantMessage(msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content),
+      mergeWorkReferences(
+        workSelection?.workReferences ?? [],
+        referencesFromAssistantMessage(msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content),
+      ),
     [msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content, workSelection?.workReferences],
   );
 

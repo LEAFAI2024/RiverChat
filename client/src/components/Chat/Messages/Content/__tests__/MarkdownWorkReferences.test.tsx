@@ -166,6 +166,50 @@ test('keeps an earlier tool result linked after the assistant reply is reloaded'
   expect(screen.getByRole('button')).toHaveTextContent('9458 · Step 1');
 });
 
+test('renders plain task and subtask references from the current verified tool result', () => {
+  const references = referencesFromMessages([
+    {
+      isCreatedByUser: false,
+      isUserSubmitted: false,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            name: 'leaf_get_captured_task',
+            output: JSON.stringify({
+              success: true,
+              data: {
+                capture_id: 'capture-task-2095',
+                group_id: '764',
+                task_id: 2095,
+                name: 'Unauthorised storage',
+                subtasks: [
+                  {
+                    subtask_id: 9436,
+                    payload: { action: 'Inspect, document, and clear the boxes.' },
+                  },
+                ],
+              },
+            }),
+          },
+        },
+      ],
+    },
+  ]);
+
+  renderMarkdown(
+    'Parent task 2095 · 9436 · Step 1 · Medium — Inspect, document, and clear the boxes.',
+    references,
+  );
+
+  const button = screen.getByRole('button', {
+    name: 'com_ui_edit com_ui_leaf_work_type_subtask #9436',
+  });
+  expect(button).toHaveClass('text-link', 'underline');
+  fireEvent.click(button);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(references.find(({ id }) => id === 9436));
+});
+
 test('does not navigate when an explicit work-ID link has no verified source reference', () => {
   renderMarkdown('[Subtask #18](http://127.0.0.1:33090/c/chat-id)', []);
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
