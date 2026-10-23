@@ -36,6 +36,11 @@ jest.mock('~/Providers', () => ({
   useAssistantsMapContext: () => mockAssistantMap,
 }));
 
+jest.mock('~/components/Endpoints/ConvoIcon', () => ({
+  __esModule: true,
+  default: () => <span data-testid="convo-icon" />,
+}));
+
 jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: { interface: mockInterfaceConfig } }),
   useGetEndpointsQuery: () => ({ data: {} }),
@@ -103,12 +108,50 @@ describe('Landing agent contact', () => {
     mockAssistantMap = undefined;
   });
 
-  it('uses the LEAF assistant face instead of a provider mark on the landing screen', () => {
+  it('uses the LEAF assistant face for the default landing screen', () => {
     const { container } = renderLanding();
 
     const icon = container.querySelector('svg[data-mood="neutral"]');
     expect(icon).toBeInTheDocument();
     expect(icon?.querySelector('rect')).toHaveAttribute('style', 'fill: var(--brand-leaf);');
+  });
+
+  it('preserves the selected agent icon on the landing screen', () => {
+    mockConversation = { endpoint: 'agents', agent_id: 'agent-1' };
+    mockAgentsMap = { 'agent-1': { id: 'agent-1', name: 'Portal Remote Agent' } };
+
+    renderLanding();
+
+    expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
+    expect(document.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
+  });
+
+  it('preserves a selected assistant icon on the landing screen', () => {
+    mockConversation = { endpoint: 'assistants', assistant_id: 'assistant-1' };
+    mockAssistantMap = { 'assistant-1': { id: 'assistant-1', name: 'Custom Assistant' } };
+
+    renderLanding();
+
+    expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
+    expect(document.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
+  });
+
+  it('preserves an explicit conversation icon on the landing screen', () => {
+    mockConversation = { endpoint: 'openAI', iconURL: 'https://example.com/custom.png' };
+
+    renderLanding();
+
+    expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
+    expect(document.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
+  });
+
+  it('preserves the selected model-spec icon on the landing screen', () => {
+    mockConversation = { endpoint: 'openAI', spec: 'custom-spec' };
+
+    renderLanding();
+
+    expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
+    expect(document.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
   });
 
   it('shows contact for the selected agent from agentsMap', () => {
@@ -236,7 +279,7 @@ describe('Landing temporary chat empty state', () => {
 
     expect(screen.getByText('Welcome')).toBeInTheDocument();
     expect(screen.queryByText('Temporary Chat')).not.toBeInTheDocument();
-    expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
+    expect(document.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
   });
 });
 

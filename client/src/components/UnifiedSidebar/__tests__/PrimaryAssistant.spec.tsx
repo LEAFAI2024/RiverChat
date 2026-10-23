@@ -76,12 +76,26 @@ describe('PrimaryAssistant', () => {
   it('saves a user-defined assistant display name and uses it as the entry label', () => {
     renderAssistant();
 
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_rename_leaf_assistant' }));
+    const renameButton = screen.getByRole('button', { name: 'com_ui_rename_leaf_assistant' });
+    fireEvent.click(renameButton);
     const input = screen.getByRole('textbox', { name: 'com_ui_leaf_assistant_name_placeholder' });
     fireEvent.change(input, { target: { value: 'Facilities Helper' } });
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_assistant_save_name' }));
 
     expect(screen.getByRole('link', { name: 'Facilities Helper' })).toBeInTheDocument();
     expect(localStorage.getItem('leafAssistantName')).toBe('"Facilities Helper"');
+    expect(document.activeElement).toBe(renameButton);
+  });
+
+  it('returns focus to the rename trigger when editing is cancelled with Escape', () => {
+    renderAssistant();
+
+    const renameButton = screen.getByRole('button', { name: 'com_ui_rename_leaf_assistant' });
+    fireEvent.click(renameButton);
+    const input = screen.getByRole('textbox', { name: 'com_ui_leaf_assistant_name_placeholder' });
+    fireEvent.keyDown(input, { key: 'Escape' });
+
+    expect(screen.getByRole('link', { name: 'com_ui_leaf_assistant' })).toBeInTheDocument();
+    expect(document.activeElement).toBe(renameButton);
   });
 });

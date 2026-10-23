@@ -11,6 +11,7 @@ import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
 import { useLocalize, useAuthContext, useGreeting } from '~/hooks';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import AgentContact from '~/components/Agents/AgentContact';
+import ConvoIcon from '~/components/Endpoints/ConvoIcon';
 
 const containerClassName =
   'relative flex h-full items-center justify-center rounded-full bg-presentation text-text-primary';
@@ -89,6 +90,15 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const descriptionIsHTML = isHtmlDescription(description);
   const selectedAgent =
     isAgent && conversation?.agent_id != null ? agentsMap?.[conversation.agent_id] : undefined;
+  const hasSelectedAssistant = conversation?.assistant_id != null;
+  const hasSelectedModelSpec = Boolean(conversation?.spec);
+  const hasExplicitConversationIcon = Boolean(conversation?.iconURL);
+  const showLeafAssistantIcon =
+    !isTemporary &&
+    !isAgent &&
+    !hasSelectedAssistant &&
+    !hasSelectedModelSpec &&
+    !hasExplicitConversationIcon;
 
   const customWelcome =
     typeof startupConfig?.interface?.customWelcome === 'string'
@@ -151,8 +161,19 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
                 <div className={containerClassName}>
                   <HatGlasses className="text-text-primary h-2/3 w-2/3" aria-hidden="true" />
                 </div>
-              ) : (
+              ) : showLeafAssistantIcon ? (
                 <AssistantFaceIcon className="size-full" size={40} />
+              ) : (
+                <ConvoIcon
+                  agentsMap={agentsMap}
+                  assistantMap={assistantMap}
+                  conversation={conversation}
+                  endpointsConfig={endpointsConfig}
+                  containerClassName={containerClassName}
+                  context="landing"
+                  className="text-text-primary h-2/3 w-2/3"
+                  size={41}
+                />
               )}
             </div>
             {startupConfig?.showBirthdayIcon && (

@@ -80,7 +80,6 @@ export default function PrimaryAssistant({ onNavigate, mood = 'neutral' }: Prima
             <Check className="size-4" aria-hidden="true" />
           </button>
           <button
-            ref={renameButtonRef}
             type="button"
             className="hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 focus-visible:ring-2 focus-visible:outline-none"
             aria-label={localize('com_ui_leaf_assistant_cancel_rename')}
@@ -102,6 +101,7 @@ export default function PrimaryAssistant({ onNavigate, mood = 'neutral' }: Prima
             <span className="truncate">{label}</span>
           </a>
           <button
+            ref={renameButtonRef}
             type="button"
             className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 opacity-100 focus-visible:ring-2 focus-visible:outline-none md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
             aria-label={localize('com_ui_rename_leaf_assistant')}
