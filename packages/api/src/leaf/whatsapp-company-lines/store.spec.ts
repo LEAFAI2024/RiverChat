@@ -739,4 +739,42 @@ describe('WhatsApp company-line PostgreSQL store', () => {
     expect(pool.calls[0].sql).toContain('WHERE l.tenant_id=$1 AND l.line_id=$2');
     expect(pool.calls[0].values).toEqual([tenantId, lineId]);
   });
+
+  test('lists requested lines within the tenant and skips empty access lists', async () => {
+    const pool = new ScriptedPool();
+    pool.handler = (sql) =>
+      sql.includes('FROM leaf_whatsapp_company.lines')
+        ? rows([
+            {
+              tenant_id: tenantId,
+              line_id: lineId,
+              display_name: 'Facilities line',
+              created_by_user_id: 'admin-user',
+              created_at: timestamp,
+              ...currentLineRow(),
+            },
+          ])
+        : rows([]);
+    const store = new WhatsAppCompanyLineStore(pool);
+
+    await expect(store.listLinesByIds(tenantId, [lineId])).resolves.toMatchObject([
+      { line: { tenantId, lineId, lifecycle: 'pending_verification' } },
+    ]);
+    expect(pool.calls[0].values).toEqual([tenantId, [lineId]]);
+    expect(pool.calls[0].sql).toContain('l.line_id=ANY($2::uuid[])');
+
+    pool.calls.length = 0;
+    await expect(store.listLinesByIds(tenantId, [])).resolves.toEqual([]);
+    expect(pool.calls).toEqual([]);
+  });
+
+  test('rejects invalid requested line IDs before querying', async () => {
+    const pool = new ScriptedPool();
+    const store = new WhatsAppCompanyLineStore(pool);
+
+    await expect(store.listLinesByIds(tenantId, ['not-a-uuid'])).rejects.toMatchObject({
+      code: 'INVALID_LINE_ID',
+    });
+    expect(pool.calls).toEqual([]);
+  });
 });

@@ -501,6 +501,29 @@ export class WhatsAppCompanyLineStore {
     }
   }
 
+  async listLinesByIds(
+    tenantId: string,
+    lineIds: readonly string[],
+  ): Promise<WhatsAppCompanyLineSummary[]> {
+    requireTenantId(tenantId);
+    if (!Array.isArray(lineIds) || lineIds.some((lineId) => !uuidPattern.test(lineId))) {
+      throw new WhatsAppCompanyLineError('INVALID_LINE_ID');
+    }
+    if (lineIds.length === 0) return [];
+    const client = await this.pool.connect();
+    try {
+      const rows = await client.query<LineRow>(
+        `${lineSelect}
+          WHERE l.tenant_id=$1 AND l.line_id=ANY($2::uuid[]) AND g.lifecycle <> 'retired'
+          ORDER BY l.created_at DESC,l.line_id`,
+        [tenantId, [...lineIds]],
+      );
+      return rows.rows.map((row) => this.summary(row));
+    } finally {
+      client.release();
+    }
+  }
+
   async listAssignedLines(
     tenantId: string,
     platformUserId: string,

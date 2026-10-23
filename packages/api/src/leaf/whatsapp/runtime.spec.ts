@@ -2,11 +2,7 @@ import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
-import {
-  WhatsAppAccessStore,
-  WhatsAppCompanyPolicyStore,
-  WhatsAppEnrollmentStore,
-} from '@librechat/data-schemas';
+import { WhatsAppAccessStore, WhatsAppCompanyPolicyStore } from '@librechat/data-schemas';
 import type { PoolClient } from 'pg';
 import type {
   WhatsAppCompanyLineDataScope,
@@ -181,9 +177,15 @@ describe('company account assignment visibility', () => {
     const listLines = jest
       .spyOn(CompanyLineStore.prototype, 'listLines')
       .mockResolvedValue([assigned, unassigned]);
+    const listLinesByIds = jest
+      .spyOn(CompanyLineStore.prototype, 'listLinesByIds')
+      .mockResolvedValue([assigned]);
     const listAssignedLines = jest
       .spyOn(CompanyLineStore.prototype, 'listAssignedLines')
       .mockResolvedValue([assigned]);
+    jest
+      .spyOn(WhatsAppAccessStore.prototype, 'projectMemberLineIds')
+      .mockResolvedValue([assignedLineId]);
     jest
       .spyOn(CompanyLineStore.prototype, 'listCompanyProviderAccountReferences')
       .mockResolvedValue([assignedAccountId, unassignedAccountId]);
@@ -233,6 +235,7 @@ describe('company account assignment visibility', () => {
         expect.objectContaining({ id: assignedAccountId, assignedToCurrentUser: true }),
       ]);
       expect(listLines).toHaveBeenCalledTimes(1);
+      expect(listLinesByIds).toHaveBeenCalledWith(tenantId, [assignedLineId]);
       jest.mocked(WhatsAppCompanyPolicyStore.prototype.get).mockResolvedValue(null);
       const missingPolicy = await request(app).get('/accounts').expect(409);
       expect(missingPolicy.body).toMatchObject({

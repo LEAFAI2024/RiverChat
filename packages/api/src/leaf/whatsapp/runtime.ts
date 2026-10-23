@@ -305,7 +305,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       owner,
       id,
       client,
-      companyLineStore.listCurrentHolderLines(owner.tenantId, owner.riverUserId, client),
+      companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId, client),
     );
   const canPairCompanyAccount = async (
     owner: WhatsAppOwner,
@@ -316,7 +316,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     const [projectLineIds, enrollment, lines] = await Promise.all([
       companyAccessStore.projectMemberLineIds(owner.tenantId, owner.riverUserId, client),
       companyEnrollmentStore.byAccount(owner.tenantId, accountId, client),
-      companyLineStore.listCurrentHolderLines(owner.tenantId, owner.riverUserId, client),
+      companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId, client),
     ]);
     const line = lines.find(
       ({ line }) =>
@@ -436,21 +436,27 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   const initialMode = async (binding: WhatsAppBinding): Promise<'off' | 'draft'> =>
     connections && (await connections.isRegistered(binding, binding.accountId)) ? 'off' : 'draft';
   const preferredAccount = async (owner: WhatsAppOwner) => connections?.preferredAccount(owner);
+  const listVisibleCompanyLines = async (
+    owner: WhatsAppOwner,
+    companyAdminRead: boolean,
+  ): Promise<WhatsAppCompanyLineSummary[]> => {
+    if (companyAdminRead) return companyLineStore.listLines(owner.tenantId);
+    const projectLineIds = await companyAccessStore.projectMemberLineIds(
+      owner.tenantId,
+      owner.riverUserId,
+    );
+    if (projectLineIds.length === 0) return [];
+    return companyLineStore.listLinesByIds(owner.tenantId, projectLineIds);
+  };
   const companyLines: NonNullable<WhatsAppHttpOptions['companyLines']> = {
     async listAccounts(owner: WhatsAppOwner, companyAdminRead: boolean) {
-      const [allLines, assignedLines, projectLineIds] = await Promise.all([
-        companyLineStore.listLines(owner.tenantId),
+      const [visibleLines, assignedLines] = await Promise.all([
+        listVisibleCompanyLines(owner, companyAdminRead),
         companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId),
-        companyAdminRead
-          ? Promise.resolve(undefined)
-          : companyAccessStore.projectMemberLineIds(owner.tenantId, owner.riverUserId),
       ]);
       const assignedLineIds = new Set(assignedLines.map(({ line }) => line.lineId));
-      const projectLineIdSet = projectLineIds === undefined ? undefined : new Set(projectLineIds);
-      const currentLines = allLines.filter(
-        ({ line }) =>
-          ['active', 'disconnected'].includes(line.lifecycle) &&
-          (companyAdminRead || projectLineIdSet?.has(line.lineId) === true),
+      const currentLines = visibleLines.filter(({ line }) =>
+        ['active', 'disconnected'].includes(line.lifecycle),
       );
       const policies = await Promise.all(
         currentLines.map(({ line }) => companyPolicyStore.get(line.tenantId, line.lineId)),
@@ -482,16 +488,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     isCompanyAccount: (owner: WhatsAppOwner, accountId: string) =>
       companyLineStore.isCompanyProviderAccountReference(owner.tenantId, accountId),
     async resolveReadScope(owner: WhatsAppOwner, accountId: string, companyAdminRead: boolean) {
-      const [allLines, projectLineIds] = await Promise.all([
-        companyLineStore.listLines(owner.tenantId),
-        companyAdminRead
-          ? Promise.resolve(undefined)
-          : companyAccessStore.projectMemberLineIds(owner.tenantId, owner.riverUserId),
-      ]);
-      const projectLineIdSet = projectLineIds === undefined ? undefined : new Set(projectLineIds);
-      const visibleLines = allLines.filter(
-        ({ line }) => companyAdminRead || projectLineIdSet?.has(line.lineId) === true,
-      );
+      const visibleLines = await listVisibleCompanyLines(owner, companyAdminRead);
       const matches = visibleLines.filter(
         ({ line }) =>
           line.phoneIdentity?.evidence.providerAccountReference === accountId &&
