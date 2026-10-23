@@ -1,11 +1,12 @@
 import React from 'react';
 import { dataService } from 'librechat-data-provider';
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { WorkReference } from '~/components/Chat/Selection/work';
 import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
+import PreviewReferenceLoader from '~/components/Chat/Selection/PreviewReferenceLoader';
 import { WorkSelectionProvider } from '~/components/Chat/Selection/context';
 import { referencesFromMessages } from '~/components/Chat/Selection/work';
 import { a as MarkdownAnchor } from '../MarkdownComponents';
@@ -47,7 +48,10 @@ jest.mock('~/utils', () => ({
 
 jest.mock('~/components/Chat/Selection/context', () => ({
   ...jest.requireActual('~/components/Chat/Selection/context'),
-  useWorkSelection: () => ({ openForEditing: mockOpenForEditing }),
+  useWorkSelection: () => ({
+    ...jest.requireActual('~/components/Chat/Selection/context').useWorkSelection(),
+    openForEditing: mockOpenForEditing,
+  }),
 }));
 
 jest.mock('~/hooks/Roles/useHasAccess', () => ({
@@ -339,6 +343,7 @@ test('loads truncated authorized tool detail and turns plain task IDs into edito
   render(
     <QueryClientProvider client={queryClient}>
       <WorkSelectionProvider messages={messages}>
+        <PreviewReferenceLoader message={messages[0]} />
         <MarkdownBlocks
           content="Parent task 2124 · 9512 · Step 1"
           streaming={false}
@@ -364,6 +369,16 @@ test('loads truncated authorized tool detail and turns plain task IDs into edito
       expect.objectContaining({ kind: 'task', groupId: '764', id: 2124 }),
     ),
   );
+  const [, cachedReferences] = queryClient.getQueriesData<WorkReference[]>([
+    QueryKeys.toolCallPart,
+  ])[0];
+  expect(cachedReferences).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: 'task', id: 2124 }),
+      expect.objectContaining({ kind: 'subtask', id: 9512 }),
+    ]),
+  );
+  expect(cachedReferences).not.toHaveProperty('tool_call');
   expect(getPart).toHaveBeenCalledWith({
     conversationId: 'conversation-1',
     messageId: 'assistant-1',

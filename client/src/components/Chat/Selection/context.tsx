@@ -1,14 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { z } from 'zod';
-import { useQueries } from '@tanstack/react-query';
-import {
-  ContentTypes,
-  QueryKeys,
-  dataService,
-  getToolCallPreviewRevision,
-  hasToolCallPreview,
-} from 'librechat-data-provider';
-import type { FullToolCall } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { SelectedReference, WorkReference } from './work';
@@ -17,84 +9,12 @@ import {
   mergeWorkReferences,
   referenceKey,
   referencesFromMessages,
-  referencesFromTool,
 } from './work';
 import { InlineWorkReferencesProvider } from './inlineReferences';
 
 const submittedSelections = new Map<string, SelectedReference[]>();
 const invalidSubmittedSelections = new Set<string>();
 const MAX_SELECTED_REFERENCES = 100;
-const WORK_REFERENCE_TOOLS = new Set([
-  'leaf_query_local_work_sql',
-  'leaf_search_captured_tasks',
-  'leaf_get_captured_task',
-  'leaf_get_captured_work_order_references',
-  'leaf_get_captured_work_order',
-]);
-type PreviewReferencePart = {
-  conversationId: string;
-  messageId: string;
-  partIndex: number;
-  toolCallId: string;
-  stepId?: string;
-  agentId?: string;
-  revision: string;
-};
-
-function PreviewReferenceLoader({
-  parts,
-  onLoaded,
-}: {
-  parts: PreviewReferencePart[];
-  onLoaded: (references: WorkReference[]) => void;
-}) {
-  const queries = useQueries({
-    queries: parts.map((part) => ({
-      queryKey: [
-        QueryKeys.toolCallPart,
-        part.conversationId,
-        part.messageId,
-        part.toolCallId,
-        part.stepId ?? '',
-        part.agentId ?? '',
-        part.revision,
-      ],
-      queryFn: () =>
-        dataService.getToolCallPart({
-          conversationId: part.conversationId,
-          messageId: part.messageId,
-          partIndex: part.partIndex,
-          toolCallId: part.toolCallId,
-          stepId: part.stepId,
-          agentId: part.agentId,
-        }),
-      staleTime: Infinity,
-      retry: 1,
-      refetchOnWindowFocus: false,
-      refetchOnReconnect: false,
-      refetchOnMount: false,
-    })),
-  });
-  const serializedReferences = JSON.stringify(
-    mergeWorkReferences(
-      ...queries.map(({ data }) => {
-        const call = data?.tool_call;
-        if (!call || !WORK_REFERENCE_TOOLS.has(call.name ?? '') || typeof call.output !== 'string')
-          return [];
-        return referencesFromTool(call.name ?? '', call.output).filter(
-          (reference): reference is WorkReference =>
-            reference.kind === 'task' ||
-            reference.kind === 'subtask' ||
-            reference.kind === 'work_order',
-        );
-      }),
-    ),
-  );
-  useEffect(() => {
-    onLoaded(JSON.parse(serializedReferences) as WorkReference[]);
-  }, [onLoaded, serializedReferences]);
-  return null;
-}
 const unchangedText = (value: string) =>
   value === value.trim() &&
   Array.from(value).every((character) => {
@@ -298,6 +218,7 @@ function selectionForAssistant(
 type WorkSelection = {
   references: SelectedReference[];
   workReferences: WorkReference[];
+  registerPreviewReferences: (key: string, references: WorkReference[]) => void;
   accountId: string;
   activeEditorKey: string | null;
   editorDirty: boolean;
@@ -356,73 +277,28 @@ export function WorkSelectionProvider({
   } | null>(null);
   const [persistenceError, setPersistenceError] = useState(false);
   const [selectionEdited, setSelectionEdited] = useState(false);
-  const [hydratedReferenceState, setHydratedReferenceState] = useState<{
-    key: string;
-    references: WorkReference[];
-  }>();
+  const [hydratedReferenceState, setHydratedReferenceState] = useState<
+    Record<string, WorkReference[]>
+  >({});
   const sourceMessages = useMemo(
     () => new Map(messages.map((message) => [message.messageId, message])),
     [messages],
   );
-  const previewReferenceParts = useMemo(() => {
-    const pending: PreviewReferencePart[] = [];
-    for (const message of messages) {
-      if (
-        message.isCreatedByUser !== false ||
-        message.isUserSubmitted === true ||
-        !message.conversationId ||
-        !message.messageId
-      )
-        continue;
-      for (const [partIndex, part] of (message.content ?? []).entries()) {
-        if (part?.type !== ContentTypes.TOOL_CALL) continue;
-        const call = part.tool_call as FullToolCall;
-        if (
-          !WORK_REFERENCE_TOOLS.has(call.name ?? '') ||
-          !hasToolCallPreview(call) ||
-          call.outputTruncated !== true ||
-          typeof call.id !== 'string' ||
-          !call.id
-        )
-          continue;
-        pending.push({
-          conversationId: message.conversationId,
-          messageId: message.messageId,
-          partIndex,
-          toolCallId: call.id,
-          ...(typeof call.stepId === 'string' ? { stepId: call.stepId } : {}),
-          ...(typeof part.agentId === 'string' ? { agentId: part.agentId } : {}),
-          revision: getToolCallPreviewRevision(call),
-        });
-      }
-    }
-    return pending;
-  }, [messages]);
-  const previewReferenceKey = useMemo(
-    () =>
-      JSON.stringify(
-        previewReferenceParts.map(
-          ({ conversationId, messageId, toolCallId, stepId, agentId, revision }) =>
-            [conversationId, messageId, toolCallId, stepId ?? '', agentId ?? '', revision].join(
-              '\u0000',
-            ),
-        ),
-      ),
-    [previewReferenceParts],
-  );
-  const onPreviewReferencesLoaded = useCallback(
-    (loaded: WorkReference[]) =>
-      setHydratedReferenceState({ key: previewReferenceKey, references: loaded }),
-    [previewReferenceKey],
-  );
-  const hydratedReferences = useMemo(
-    () =>
-      hydratedReferenceState?.key === previewReferenceKey ? hydratedReferenceState.references : [],
-    [hydratedReferenceState, previewReferenceKey],
-  );
+  const registerPreviewReferences = useCallback((key: string, loaded: WorkReference[]) => {
+    setHydratedReferenceState((current) => {
+      if (JSON.stringify(current[key] ?? []) === JSON.stringify(loaded)) return current;
+      const next = { ...current, [key]: loaded };
+      const keys = Object.keys(next);
+      if (keys.length > 100) delete next[keys[0]];
+      return next;
+    });
+  }, []);
   const workReferences = useMemo(() => {
-    return mergeWorkReferences(referencesFromMessages(messages), hydratedReferences);
-  }, [messages, hydratedReferences]);
+    return mergeWorkReferences(
+      referencesFromMessages(messages),
+      ...Object.values(hydratedReferenceState),
+    );
+  }, [messages, hydratedReferenceState]);
   const exactChats = useCallback(
     (parentMessageId: string | null | undefined, assistantMessageId: string | null | undefined) => {
       if (
@@ -450,6 +326,7 @@ export function WorkSelectionProvider({
     () => ({
       references,
       workReferences,
+      registerPreviewReferences,
       accountId,
       activeEditorKey,
       editorDirty,
@@ -662,6 +539,7 @@ export function WorkSelectionProvider({
     [
       references,
       workReferences,
+      registerPreviewReferences,
       accountId,
       activeEditorKey,
       editorDirty,
@@ -676,13 +554,6 @@ export function WorkSelectionProvider({
   return (
     <WorkSelectionContext.Provider value={value}>
       <InlineWorkReferencesProvider references={workReferences}>
-        {previewReferenceParts.length > 0 && (
-          <PreviewReferenceLoader
-            key={previewReferenceKey}
-            parts={previewReferenceParts}
-            onLoaded={onPreviewReferencesLoaded}
-          />
-        )}
         {children}
       </InlineWorkReferencesProvider>
     </WorkSelectionContext.Provider>

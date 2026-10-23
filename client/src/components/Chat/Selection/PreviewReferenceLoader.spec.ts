@@ -1,0 +1,95 @@
+import type { ToolCallPartResponse } from 'librechat-data-provider';
+import type { PreviewReferencePart } from './PreviewReferenceLoader';
+import { hydrateWorkReferences } from './PreviewReferenceLoader';
+
+const parts = (count: number): PreviewReferencePart[] =>
+  Array.from({ length: count }, (_, index) => ({
+    conversationId: 'conversation-1',
+    messageId: 'assistant-1',
+    partIndex: index,
+    toolCallId: `tool-${index}`,
+    revision: `revision-${index}`,
+  }));
+
+function toolResult(part: PreviewReferencePart): ToolCallPartResponse {
+  const id = part.partIndex + 100;
+  return {
+    conversationId: part.conversationId,
+    messageId: part.messageId,
+    partIndex: part.partIndex,
+    tool_call: {
+      id: part.toolCallId,
+      name: 'leaf_query_local_work_sql',
+      output: JSON.stringify({
+        success: true,
+        data: {
+          scope: 'authorized_group_system_captures',
+          groupId: '764',
+          selectableReferences: [
+            {
+              kind: 'task',
+              groupId: '764',
+              id,
+              sourceId: `system:task:${id}`,
+              label: `Task ${id}`,
+            },
+          ],
+        },
+      }),
+    },
+  } as ToolCallPartResponse;
+}
+
+test('hydrates every work result while limiting each batch to two concurrent requests', async () => {
+  let active = 0;
+  let maximumActive = 0;
+  const fetchPart = jest.fn(async (part: PreviewReferencePart) => {
+    active++;
+    maximumActive = Math.max(maximumActive, active);
+    await Promise.resolve();
+    active--;
+    return toolResult(part);
+  });
+
+  const result = await hydrateWorkReferences(parts(5), fetchPart, () => true);
+
+  expect(fetchPart).toHaveBeenCalledTimes(5);
+  expect(maximumActive).toBe(2);
+  expect(result.map(({ id }) => id)).toEqual([100, 101, 102, 103, 104]);
+});
+
+test('limits requests across simultaneously visible messages to two globally', async () => {
+  let active = 0;
+  let maximumActive = 0;
+  const fetchPart = async (part: PreviewReferencePart) => {
+    active++;
+    maximumActive = Math.max(maximumActive, active);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    active--;
+    return toolResult(part);
+  };
+
+  await Promise.all([
+    hydrateWorkReferences(parts(5), fetchPart, () => true),
+    hydrateWorkReferences(
+      parts(5).map((part) => ({ ...part, messageId: 'assistant-2' })),
+      fetchPart,
+      () => true,
+    ),
+  ]);
+
+  expect(maximumActive).toBe(2);
+});
+
+test('does not start another batch after the visible message changes', async () => {
+  let current = true;
+  const fetchPart = jest.fn(async (part: PreviewReferencePart) => {
+    if (fetchPart.mock.calls.length === 2) current = false;
+    return toolResult(part);
+  });
+
+  await expect(hydrateWorkReferences(parts(5), fetchPart, () => current)).rejects.toThrow(
+    'Work reference hydration paused',
+  );
+  expect(fetchPart).toHaveBeenCalledTimes(2);
+});

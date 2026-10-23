@@ -1,5 +1,6 @@
 import React from 'react';
 import type { TMessageProps } from '~/common';
+import PreviewReferenceLoader from '~/components/Chat/Selection/PreviewReferenceLoader';
 import { useMessageProcess, useMemoizedChatContext } from '~/hooks';
 import { areMessageRowPropsEqual } from '~/utils';
 import ContentRender from './ContentRender';
@@ -37,6 +38,7 @@ function MessageContent(props: TMessageProps) {
   return (
     <MessageContainer handleScroll={handleScroll}>
       <div className="m-auto justify-center px-4 py-1 sm:px-0">
+        <PreviewReferenceLoader message={message} />
         <ContentRender
           {...props}
           chatContext={chatContext}

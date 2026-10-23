@@ -11,6 +11,7 @@ import {
 } from '~/utils';
 import { useLocalize, useAttachments, useMessageHelpers, useContentMetadata } from '~/hooks';
 import ResumeAuthorHeader from '~/components/Chat/Messages/Content/Parts/ResumeAuthorHeader';
+import PreviewReferenceLoader from '~/components/Chat/Selection/PreviewReferenceLoader';
 import { ErrorSourceProvider } from '~/components/Messages/Content/Error/source';
 import { getHeaderHoverLabel } from '~/components/Chat/Messages/ui/HeaderLabel';
 import { revealOnRowHoverClasses, messageFooterClasses } from './styles';
@@ -115,6 +116,7 @@ function MessageParts(props: TMessageProps) {
       onTouchMove={handleScroll}
     >
       <div className="m-auto justify-center px-4 py-1 sm:px-0">
+        <PreviewReferenceLoader message={message} />
         <MessageRow
           id={messageId ?? ''}
           icon={author.icon}
