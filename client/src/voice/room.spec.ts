@@ -620,6 +620,28 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
       { event: 'benchmark.remote_end', request_id: requestId },
     ]);
 
+    // An amplitude dip is a speech pause, not the end of the request.
+    fixture.element.dispatchEvent(new Event('waiting'));
+    expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({
+      event: 'playback.waiting',
+      request_id: requestId,
+    });
+    amplitude = 0.1;
+    nextFrame!(40);
+    const resumedStart = info.mock.calls
+      .filter(([label]) => label === '[NaturalVoice] Media event')
+      .map(([, payload]) => JSON.parse(payload as string))
+      .filter((entry) => entry.event === 'benchmark.remote_start')
+      .at(-1);
+    expect(resumedStart).toMatchObject({ request_id: requestId });
+    fixture.element.dispatchEvent(new Event('waiting'));
+    expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({
+      event: 'playback.waiting',
+      request_id: requestId,
+    });
+    amplitude = 0;
+    nextFrame!(44);
+
     fixture.voice.setActiveRequestId(undefined, requestId);
     const priorCallCount = info.mock.calls.length;
     amplitude = 0.1;

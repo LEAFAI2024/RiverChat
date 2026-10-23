@@ -145,11 +145,7 @@ export function createVoiceRoom(
     };
     console.info('[NaturalVoice] Media event', JSON.stringify(entry));
     persistVoiceEvent(entry);
-    if (
-      event === 'benchmark.remote_end' ||
-      event === 'benchmark.remote_track_removed' ||
-      event === 'benchmark.remote_unavailable'
-    ) {
+    if (event === 'benchmark.remote_track_removed' || event === 'benchmark.remote_unavailable') {
       if (activeRequestId === outputRequestId) activeRequestId = undefined;
       outputRequestId = undefined;
     }
