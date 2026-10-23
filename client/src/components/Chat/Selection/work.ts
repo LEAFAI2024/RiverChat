@@ -333,6 +333,14 @@ export function workTypeLabel(reference: WorkReference): TranslationKeys {
   return workTypeLabelKeys[reference.kind];
 }
 
+function sameVerifiedReference(previous: WorkReference, next: WorkReference): boolean {
+  return (
+    previous.sourceId === next.sourceId &&
+    previous.taskId === next.taskId &&
+    previous.houseId === next.houseId
+  );
+}
+
 /** Only typed, source-captured results become selectable; arbitrary model prose does not. */
 export function referencesFromTool(
   name: string,
@@ -473,7 +481,7 @@ export function referencesFromAssistantMessage(
         continue;
       const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
       const previous = byKey.get(key);
-      if (previous && JSON.stringify(previous) !== JSON.stringify(reference)) conflicts.add(key);
+      if (previous && !sameVerifiedReference(previous, reference)) conflicts.add(key);
       else byKey.set(key, reference);
     }
   }
@@ -500,7 +508,7 @@ export function referencesFromMessages(
     )) {
       const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
       const previous = byKey.get(key);
-      if (previous && JSON.stringify(previous) !== JSON.stringify(reference)) conflicts.add(key);
+      if (previous && !sameVerifiedReference(previous, reference)) conflicts.add(key);
       else byKey.set(key, reference);
     }
   }
@@ -517,7 +525,7 @@ export function mergeWorkReferences(...groups: Array<readonly WorkReference[]>):
     for (const reference of group) {
       const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
       const previous = byKey.get(key);
-      if (previous && JSON.stringify(previous) !== JSON.stringify(reference)) conflicts.add(key);
+      if (previous && !sameVerifiedReference(previous, reference)) conflicts.add(key);
       else byKey.set(key, reference);
     }
   }

@@ -139,6 +139,68 @@ test('drops conflicting references instead of choosing the first source', () => 
   expect(mergeWorkReferences([first], [{ ...first, taskId: 2096 }])).toEqual([]);
 });
 
+test('keeps a verified reference when the same captured record has a refreshed label', () => {
+  const first = {
+    kind: 'subtask' as const,
+    groupId: '764',
+    id: 9436,
+    taskId: 2095,
+    sourceId: 'system:subtask:2095:9436',
+    label: 'Inspect, document, and clear the boxes.',
+  };
+  expect(
+    mergeWorkReferences([first], [{ ...first, label: 'Inspect and clear the boxes.' }]),
+  ).toEqual([first]);
+  expect(
+    mergeWorkReferences([first], [{ ...first, sourceId: 'system:subtask:2096:9436' }]),
+  ).toEqual([]);
+});
+
+test(
+  'retains identical source-backed work IDs across repeated SQL tool results with changed labels',
+  () => {
+    const toolPart = (label: string) => ({
+      type: ContentTypes.TOOL_CALL as const,
+      tool_call: {
+        name: 'leaf_query_local_work_sql',
+        output: JSON.stringify({
+          success: true,
+          data: {
+            scope: 'authorized_group_system_captures',
+            groupId: '764',
+            selectableReferences: [
+              {
+                kind: 'subtask',
+                groupId: '764',
+                id: 9436,
+                taskId: 2095,
+                sourceId: 'system:subtask:2095:9436',
+                label,
+              },
+            ],
+          },
+        }),
+      },
+    });
+
+    expect(
+      referencesFromAssistantMessage(false, false, [
+        toolPart('Earlier label'),
+        toolPart('Current label'),
+      ]),
+    ).toEqual([
+      {
+        kind: 'subtask',
+        groupId: '764',
+        id: 9436,
+        taskId: 2095,
+        sourceId: 'system:subtask:2095:9436',
+        label: 'Earlier label',
+      },
+    ]);
+  },
+);
+
 test('extracts only source-backed captured work from the intended tool', () => {
   const output = JSON.stringify({
     success: true,
