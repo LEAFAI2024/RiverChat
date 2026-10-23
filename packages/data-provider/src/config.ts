@@ -2464,6 +2464,8 @@ const speechTab = z
           autoTranscribeAudio: z.boolean().optional(),
           decibelValue: z.number().optional(),
           autoSendText: z.number().optional(),
+          /** Bound a stop requested while browser speech recognition restarts. */
+          browserRestartStopTimeoutMs: z.number().int().min(500).max(30_000).default(5000),
         }),
       )
       .optional(),
@@ -2643,10 +2645,7 @@ export const traceViewerDefaults = {
 } as const;
 
 type TraceViewerLimitField =
-  | 'maxRecords'
-  | 'maxContentLength'
-  | 'requestsPerMinute'
-  | 'requestTimeoutMs';
+  'maxRecords' | 'maxContentLength' | 'requestsPerMinute' | 'requestTimeoutMs';
 
 /** Inclusive bounds for the numeric `interface.traceViewer` fields. */
 export const traceViewerLimits: Readonly<
@@ -5754,7 +5753,7 @@ export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariabl
  * Does not infer or default any endpoint type when absent.
  */
 export function getEndpointField<
-  K extends TConfig[keyof TConfig] extends never ? never : keyof TConfig,
+  K extends (TConfig[keyof TConfig] extends never ? never : keyof TConfig),
 >(
   endpointsConfig: TEndpointsConfig | undefined | null,
   endpoint: EModelEndpoint | string | null | undefined,

@@ -347,6 +347,8 @@ function Bar({
     dictationStatus = localize('com_ui_transcribing');
   } else if (dictation.starting) {
     dictationStatus = localize('com_ui_microphone_requesting');
+  } else if (dictation.restarting) {
+    dictationStatus = localize('com_ui_microphone_reconnecting');
   } else if (dictating) {
     dictationStatus = localize('com_ui_listening');
   }

@@ -1671,6 +1671,25 @@ describe('agent background task config', () => {
 });
 
 describe('speechTab schema', () => {
+  it('bounds the browser recognizer restart-stop timeout with an explicit default', () => {
+    const speechToText = (browserRestartStopTimeoutMs?: number) => ({
+      version: '1.0',
+      speech: { speechTab: { speechToText: { browserRestartStopTimeoutMs } } },
+    });
+    const defaultConfig = configSchema.parse(speechToText());
+    const configured = configSchema.parse(speechToText(2500));
+
+    expect(defaultConfig.speech?.speechTab?.speechToText).toMatchObject({
+      browserRestartStopTimeoutMs: 5000,
+    });
+    expect(configured.speech?.speechTab?.speechToText).toMatchObject({
+      browserRestartStopTimeoutMs: 2500,
+    });
+    for (const invalid of [0, 499, 30_001, 1000.5]) {
+      expect(configSchema.safeParse(speechToText(invalid)).success).toBe(false);
+    }
+  });
+
   it.each(['browser', 'external', 'openai', 'azureOpenAI', 'elevenlabs'])(
     'accepts the speech-to-text engine "%s"',
     (engineSTT) => {

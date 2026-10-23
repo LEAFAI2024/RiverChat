@@ -21,6 +21,12 @@ type SpeechRecognitionModule = Partial<SpeechRecognitionController> & {
   default?: Partial<SpeechRecognitionController>;
 };
 type PendingCapture = { generation: number; takeId?: number };
+type PendingStop = {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+};
 const CJK_CHARACTER = /[\u2E80-\u2FFF\u3000-\u30FF\u3100-\u31FF\u3400-\u9FFF\uF900-\uFAFF]/u;
 const STARTS_WITH_PUNCTUATION_OR_SYMBOL = /^[\p{P}\p{S}]/u;
 
@@ -54,6 +60,20 @@ const hasSpeechRecognitionController = (
   typeof controller?.startListening === 'function' &&
   typeof controller.stopListening === 'function';
 
+const abortNativeRecognition = (recognition: EventTarget | null) => {
+  if (!recognition) return;
+  if ('continuous' in recognition && typeof recognition.continuous === 'boolean') {
+    recognition.continuous = false;
+  }
+  if ('abort' in recognition && typeof recognition.abort === 'function') {
+    try {
+      recognition.abort();
+    } catch {
+      console.error('[SpeechToText] Browser recognizer native abort failed');
+    }
+  }
+};
+
 const speechRecognitionModule = SpeechRecognitionImport as SpeechRecognitionModule;
 const SpeechRecognition = hasSpeechRecognitionController(speechRecognitionModule)
   ? speechRecognitionModule
@@ -80,10 +100,39 @@ const useSpeechToTextBrowser = (
   const abortCompletionRef = useRef<Promise<void> | null>(null);
   const startCompletionRef = useRef<Promise<void> | null>(null);
   const detachAudioEventsRef = useRef<(() => void) | null>(null);
+  const recognitionRef = useRef<EventTarget | null>(null);
+  const pendingStopRef = useRef<PendingStop | null>(null);
+  const stopRecordingRef = useRef<(() => Promise<void>) | null>(null);
+  const inFlightStopRef = useRef<Promise<void> | null>(null);
+  const capturePhaseRef = useRef<'idle' | 'starting' | 'capturing' | 'restarting' | 'stopping'>(
+    'idle',
+  );
   const timeoutRef = useRef<NodeJS.Timeout | null>();
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
-  const [capturePhase, setCapturePhase] = useState<'idle' | 'starting' | 'capturing'>('idle');
+  const [capturePhase, setCapturePhase] = useState<
+    'idle' | 'starting' | 'capturing' | 'restarting' | 'stopping'
+  >('idle');
   const [languageSTT] = useRecoilState<string>(store.languageSTT);
+  // The static value covers clients talking to a server that predates the config field.
+  const configuredStopTimeoutMs = Number(speechConfig?.browserRestartStopTimeoutMs ?? 5000);
+  const stopTimeoutMs =
+    Number.isInteger(configuredStopTimeoutMs) &&
+    configuredStopTimeoutMs >= 500 &&
+    configuredStopTimeoutMs <= 30_000
+      ? configuredStopTimeoutMs
+      : 5000;
+
+  const failStop = useCallback(() => {
+    recognizerQuarantinedRef.current = true;
+    discardTranscriptUntilCaptureRef.current = true;
+    captureGenerationRef.current += 1;
+    ownsRecordingRef.current = false;
+    activeTakeIdRef.current = undefined;
+    capturePhaseRef.current = 'idle';
+    setCapturePhase('idle');
+    abortNativeRecognition(recognitionRef.current);
+    console.error('[SpeechToText] Browser recognizer could not stop cleanly');
+  }, []);
 
   const {
     listening,
@@ -103,6 +152,9 @@ const useSpeechToTextBrowser = (
     () => () => {
       captureGenerationRef.current += 1;
       pendingCaptureRef.current = null;
+      if (pendingStopRef.current) clearTimeout(pendingStopRef.current.timer);
+      pendingStopRef.current?.reject(new Error('VOICE_RECOGNIZER_UNMOUNTED'));
+      pendingStopRef.current = null;
       detachAudioEventsRef.current?.();
       detachAudioEventsRef.current = null;
       if (timeoutRef.current) {
@@ -253,17 +305,40 @@ const useSpeechToTextBrowser = (
       return;
     }
     const onAudioStart = () => {
+      if (recognizerQuarantinedRef.current) {
+        abortNativeRecognition(recognitionRef.current);
+        return;
+      }
       if (captureGenerationRef.current === pendingCapture.generation && ownsRecordingRef.current) {
+        capturePhaseRef.current = 'capturing';
         setCapturePhase('capturing');
+        const pendingStop = pendingStopRef.current;
+        if (pendingStop) {
+          pendingStopRef.current = null;
+          clearTimeout(pendingStop.timer);
+          const stop = stopRecordingRef.current;
+          if (stop) {
+            void stop().then(pendingStop.resolve, pendingStop.reject);
+          } else {
+            failStop();
+            pendingStop.reject(new Error('VOICE_RECOGNIZER_STOP_UNAVAILABLE'));
+          }
+        }
       }
     };
     const onAudioEnd = () => {
-      if (captureGenerationRef.current === pendingCapture.generation && ownsRecordingRef.current) {
-        setCapturePhase('starting');
+      if (
+        captureGenerationRef.current === pendingCapture.generation &&
+        ownsRecordingRef.current &&
+        capturePhaseRef.current !== 'stopping'
+      ) {
+        capturePhaseRef.current = 'restarting';
+        setCapturePhase('restarting');
       }
     };
     recognition.addEventListener('audiostart', onAudioStart);
     recognition.addEventListener('audioend', onAudioEnd);
+    recognitionRef.current = recognition;
     detachAudioEventsRef.current?.();
     detachAudioEventsRef.current = () => {
       recognition.removeEventListener('audiostart', onAudioStart);
@@ -311,16 +386,27 @@ const useSpeechToTextBrowser = (
       console.error('[SpeechToText] Browser recognizer start failed');
       showToast({ message: localize('com_ui_speech_start_failed'), status: 'error' });
     }
-  }, [finalTranscript, interimTranscript, languageSTT, localize, pendingCapture, showToast]);
+  }, [
+    failStop,
+    finalTranscript,
+    interimTranscript,
+    languageSTT,
+    localize,
+    pendingCapture,
+    showToast,
+  ]);
 
   const startRecording = useCallback(
     (takeId?: number) => {
+      if (recognizerQuarantinedRef.current) {
+        showToast({ message: localize('com_ui_speech_stop_failed'), status: 'error' });
+        return;
+      }
       if (
         listening ||
         isListeningRef.current ||
         ownsRecordingRef.current ||
-        pendingCaptureRef.current != null ||
-        recognizerQuarantinedRef.current
+        pendingCaptureRef.current != null
       ) {
         return;
       }
@@ -354,6 +440,7 @@ const useSpeechToTextBrowser = (
       }
 
       const nextCapture = { generation: ++captureGenerationRef.current, takeId };
+      capturePhaseRef.current = 'starting';
       setCapturePhase('starting');
       pendingCaptureRef.current = nextCapture;
       setPendingCapture(nextCapture);
@@ -374,23 +461,73 @@ const useSpeechToTextBrowser = (
     ],
   );
 
-  const stopRecording = useCallback(async () => {
+  const stopRecording = useCallback((): Promise<void> => {
     const takeId = activeTakeIdRef.current;
     if (!ownsRecordingRef.current) {
       setStoppedTake({ takeId });
-      return;
+      return Promise.resolve();
     }
-    try {
-      if (hasSpeechRecognitionController(SpeechRecognition)) {
-        await SpeechRecognition.stopListening();
-      }
-    } finally {
-      detachAudioEventsRef.current?.();
-      detachAudioEventsRef.current = null;
-      setCapturePhase('idle');
-      setStoppedTake({ takeId });
+    if (pendingStopRef.current) return pendingStopRef.current.promise;
+    if (inFlightStopRef.current) return inFlightStopRef.current;
+    if (capturePhaseRef.current === 'restarting') {
+      let resolveStop!: () => void;
+      let rejectStop!: (error: Error) => void;
+      const promise = new Promise<void>((resolve, reject) => {
+        resolveStop = resolve;
+        rejectStop = reject;
+      });
+      const pending: PendingStop = {
+        promise,
+        resolve: resolveStop,
+        reject: rejectStop,
+        timer: setTimeout(() => {
+          if (pendingStopRef.current !== pending) return;
+          pendingStopRef.current = null;
+          failStop();
+          rejectStop(new Error('VOICE_RECOGNIZER_RESTART_TIMEOUT'));
+        }, stopTimeoutMs),
+      };
+      pendingStopRef.current = pending;
+      return promise;
     }
-  }, []);
+    const stopGeneration = captureGenerationRef.current;
+    capturePhaseRef.current = 'stopping';
+    setCapturePhase('stopping');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('VOICE_RECOGNIZER_STOP_TIMEOUT')), stopTimeoutMs);
+    });
+    const stopping = Promise.race([
+      Promise.resolve().then(() => {
+        if (!hasSpeechRecognitionController(SpeechRecognition)) {
+          throw new Error('VOICE_RECOGNIZER_STOP_UNAVAILABLE');
+        }
+        return SpeechRecognition.stopListening();
+      }),
+      timeout,
+    ])
+      .then(() => {
+        if (captureGenerationRef.current !== stopGeneration) {
+          throw new Error('VOICE_RECOGNIZER_STOP_CANCELLED');
+        }
+        detachAudioEventsRef.current?.();
+        detachAudioEventsRef.current = null;
+        capturePhaseRef.current = 'idle';
+        setCapturePhase('idle');
+        setStoppedTake({ takeId });
+      })
+      .catch((error: Error) => {
+        if (captureGenerationRef.current === stopGeneration) failStop();
+        throw error;
+      })
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+        if (inFlightStopRef.current === stopping) inFlightStopRef.current = null;
+      });
+    inFlightStopRef.current = stopping;
+    return stopping;
+  }, [failStop, stopTimeoutMs]);
+  stopRecordingRef.current = stopRecording;
 
   /**
    * Drops the take without emitting a transcript. `abortListening` discards the
@@ -401,8 +538,12 @@ const useSpeechToTextBrowser = (
     const ownsRecording = ownsRecordingRef.current;
     const hasPendingCapture = pendingCaptureRef.current != null;
     if (!ownsRecording && !hasPendingCapture) return;
+    const wasRestarting = capturePhaseRef.current === 'restarting';
 
     captureGenerationRef.current += 1;
+    if (pendingStopRef.current) clearTimeout(pendingStopRef.current.timer);
+    pendingStopRef.current?.reject(new Error('VOICE_RECOGNIZER_CANCELLED'));
+    pendingStopRef.current = null;
     pendingCaptureRef.current = null;
     setPendingCapture(null);
     if (timeoutRef.current) {
@@ -412,12 +553,19 @@ const useSpeechToTextBrowser = (
     lastDisplayedTranscript.current = null;
     detachAudioEventsRef.current?.();
     detachAudioEventsRef.current = null;
+    capturePhaseRef.current = 'idle';
     setCapturePhase('idle');
     ownsRecordingRef.current = false;
     discardTranscriptUntilCaptureRef.current = true;
     activeTakeIdRef.current = undefined;
 
     if (!ownsRecording) return;
+
+    if (wasRestarting) {
+      abortNativeRecognition(recognitionRef.current);
+      resetTranscriptRef.current();
+      return;
+    }
 
     if (hasSpeechRecognitionController(SpeechRecognition)) {
       const stopOwnedRecognizer = () =>
@@ -475,6 +623,7 @@ const useSpeechToTextBrowser = (
     isListening,
     isLoading: false,
     isStarting: capturePhase === 'starting',
+    isRestarting: capturePhase === 'restarting',
     startRecording,
     stopRecording,
     abortRecording: abortListening,

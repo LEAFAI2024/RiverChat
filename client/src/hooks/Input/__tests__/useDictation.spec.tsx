@@ -17,6 +17,7 @@ const mockStart = jest.fn();
 const mockStop = jest.fn();
 const mockAbort = jest.fn();
 let mockIsListening: boolean;
+let mockIsRestarting: boolean;
 let mockIsLoading: boolean;
 
 jest.mock('../useSpeechToText', () => ({
@@ -31,6 +32,7 @@ jest.mock('../useSpeechToText', () => ({
     mockOnTranscriptionSettled = settled;
     return {
       isListening: mockIsListening,
+      isRestarting: mockIsRestarting,
       isLoading: mockIsLoading,
       startRecording: mockStart,
       stopRecording: mockStop,
@@ -131,9 +133,11 @@ const settle = async (rerender: () => void) => {
 describe('useDictation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockStop.mockReset();
     jest.useFakeTimers();
     mockSpeechEndpoint = 'browser';
     mockIsListening = false;
+    mockIsRestarting = false;
     mockIsLoading = false;
   });
 
@@ -171,6 +175,41 @@ describe('useDictation', () => {
     act(() => mockOnTranscriptionSettled());
 
     expect(ask).toHaveBeenCalledWith({ text: 'final words' });
+  });
+
+  it('keeps stop available while the continuous recognizer restarts', () => {
+    const { result, rerender } = setup();
+    act(() => result.current.start());
+    mockIsRestarting = true;
+    act(() => rerender());
+
+    expect(result.current.active).toBe(true);
+    expect(result.current.restarting).toBe(true);
+    act(() => result.current.stopToComposer());
+    expect(mockStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not send a take when the browser recognizer fails to stop', async () => {
+    mockStop.mockRejectedValueOnce(new Error('VOICE_RECOGNIZER_STOP_TIMEOUT'));
+    const { result, rerender, currentText } = setup({ draft: 'existing draft' });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('dictated words'));
+    act(() => result.current.stopAndSend());
+
+    await act(async () => Promise.resolve());
+    mockIsListening = false;
+    act(() => rerender());
+    act(() => mockOnTranscriptionComplete('late words'));
+
+    expect(ask).not.toHaveBeenCalled();
+    expect(currentText()).toBe('existing draft dictated words');
+    expect(result.current.transcribing).toBe(false);
+    expect(mockShowToast).toHaveBeenCalledWith({
+      message: 'com_ui_speech_stop_failed',
+      status: 'error',
+    });
   });
 
   it('preserves typed composer text while later speech recognition results settle', async () => {

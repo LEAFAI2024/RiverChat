@@ -2171,6 +2171,8 @@
   "com_ui_link_refreshed": "Link updated",
   "com_ui_listening": "Listening",
   "com_ui_microphone_requesting": "Requesting microphone access",
+  "com_ui_microphone_reconnecting": "Reconnecting microphone",
+  "com_ui_speech_stop_failed": "Recording could not be stopped. Refresh this page before using the microphone again.",
   "com_ui_live": "live",
   "com_ui_load_more": "Load more",
   "com_ui_loading": "Loading...",

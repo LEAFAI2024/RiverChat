@@ -12,6 +12,7 @@ const useSpeechToText = (
   isLoading?: boolean;
   isListening?: boolean;
   isStarting?: boolean;
+  isRestarting?: boolean;
   stopRecording: () => void | Promise<void>;
   startRecording: (takeId?: number) => void | Promise<void>;
   /** Ends capture without producing a transcript. */
@@ -24,6 +25,7 @@ const useSpeechToText = (
     isListening: speechIsListeningBrowser,
     isLoading: speechIsLoadingBrowser,
     isStarting: speechIsStartingBrowser,
+    isRestarting: speechIsRestartingBrowser,
     startRecording: startSpeechRecordingBrowser,
     stopRecording: stopSpeechRecordingBrowser,
     abortRecording: abortSpeechRecordingBrowser,
@@ -51,6 +53,7 @@ const useSpeechToText = (
   const isListening = externalSpeechToText ? speechIsListeningExternal : speechIsListeningBrowser;
   const isLoading = externalSpeechToText ? speechIsLoadingExternal : speechIsLoadingBrowser;
   const isStarting = externalSpeechToText ? speechIsStartingExternal : speechIsStartingBrowser;
+  const isRestarting = !externalSpeechToText && speechIsRestartingBrowser;
 
   const startRecording = externalSpeechToText
     ? startSpeechRecordingExternal
@@ -67,6 +70,7 @@ const useSpeechToText = (
     isLoading,
     isListening,
     isStarting,
+    isRestarting,
     stopRecording,
     startRecording,
     abortRecording,

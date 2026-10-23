@@ -16,6 +16,7 @@ type StopMode = 'compose' | 'send' | 'cancel';
 export interface Dictation {
   active: boolean;
   starting: boolean;
+  restarting: boolean;
   transcribing: boolean;
   /** The composer is free, but a discarded external request still owns STT. */
   startDisabled: boolean;
@@ -240,10 +241,18 @@ export default function useDictation({
     },
     [getValues, setValue],
   );
-  const { isListening, isLoading, isStarting, startRecording, stopRecording, abortRecording } =
-    useSpeechToText(setText, onTranscriptionComplete, onTranscriptionSettled, autoSendText);
+  const {
+    isListening,
+    isLoading,
+    isStarting,
+    isRestarting,
+    startRecording,
+    stopRecording,
+    abortRecording,
+  } = useSpeechToText(setText, onTranscriptionComplete, onTranscriptionSettled, autoSendText);
 
-  const active = isListening === true;
+  const restarting = isRestarting === true;
+  const active = isListening === true || restarting;
   const starting = isStarting === true;
   const captureStartedRef = useRef(false);
   captureStartedRef.current = active || starting || settling;
@@ -320,9 +329,20 @@ export default function useDictation({
       if (mode === 'send') {
         setPendingSend(true);
       }
-      stopRecording();
+      const onStopFailed = () => {
+        if (modeRef.current === 'cancel') return;
+        spentRef.current = true;
+        setPendingSend(false);
+        setSettling(false);
+        showToast({ message: localize('com_ui_speech_stop_failed'), status: 'error' });
+      };
+      try {
+        void Promise.resolve(stopRecording()).catch(onStopFailed);
+      } catch {
+        onStopFailed();
+      }
     },
-    [stopRecording],
+    [localize, showToast, stopRecording],
   );
 
   /* A real abort, not a stop that throws the result away. The token invalidates
@@ -385,6 +405,7 @@ export default function useDictation({
     () => ({
       active,
       starting,
+      restarting,
       transcribing: !discarded && ((isLoading === true && !starting) || settling),
       startDisabled: disabled || isLoading === true || settling,
       elapsed,
@@ -397,6 +418,7 @@ export default function useDictation({
     [
       active,
       starting,
+      restarting,
       discarded,
       disabled,
       isLoading,
