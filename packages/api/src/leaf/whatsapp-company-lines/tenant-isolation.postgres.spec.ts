@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
-import { WhatsAppCompanyLineDataStore } from './line-data';
+import { randomUUID } from 'node:crypto';
 import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
+import { WhatsAppCompanyLineDataStore } from './line-data';
 import { WhatsAppCompanyLineStore } from './store';
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
@@ -66,6 +66,18 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
         [tenantId, targetLineId],
       );
       await client.query(
+        'DELETE FROM leaf_whatsapp_company.number_user_assignment_events WHERE tenant_id=$1 AND line_id=$2',
+        [tenantId, targetLineId],
+      );
+      await client.query(
+        'DELETE FROM leaf_whatsapp_company.number_user_assignments WHERE tenant_id=$1 AND line_id=$2',
+        [tenantId, targetLineId],
+      );
+      await client.query(
+        'DELETE FROM leaf_whatsapp_company.project_lines WHERE tenant_id=$1 AND line_id=$2',
+        [tenantId, targetLineId],
+      );
+      await client.query(
         'DELETE FROM leaf_whatsapp_company.staff_profiles WHERE tenant_id=$1 AND staff_profile_id=$2',
         [tenantId, targetProfileId],
       );
@@ -81,6 +93,9 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
         'DELETE FROM leaf_whatsapp_company.lines WHERE tenant_id=$1 AND line_id=$2',
         [tenantId, targetLineId],
       );
+      await client.query('DELETE FROM leaf_foundation.memberships WHERE tenant_id=$1', [tenantId]);
+      await client.query('DELETE FROM leaf_foundation.projects WHERE tenant_id=$1', [tenantId]);
+      await client.query('DELETE FROM leaf_foundation.identities WHERE tenant_id=$1', [tenantId]);
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK');
@@ -151,6 +166,39 @@ integration('WhatsApp company-line PostgreSQL tenant isolation', () => {
       reason: 'isolated tenant-boundary test',
       occurredAt: timestamp,
     });
+    const groupId = `company-line-isolation-group-${marker}`;
+    await pool.query(
+      `INSERT INTO leaf_foundation.identities
+        (tenant_id,river_user_id,leaf_user_id,email,name,verified_at)
+       VALUES ($1,$2,$2,$3,$4,$5)
+       ON CONFLICT (tenant_id,river_user_id) DO NOTHING`,
+      [tenantId, userId, `${userId}@example.invalid`, `Synthetic ${marker} reader`, timestamp],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.projects
+        (tenant_id,group_id,source_name,source_scope,first_observed_at,last_observed_at)
+       VALUES ($1,$2,$3,'membership_observation',$4,$4)
+       ON CONFLICT (tenant_id,group_id) DO NOTHING`,
+      [tenantId, groupId, `Synthetic ${marker} project`, timestamp],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.memberships
+        (tenant_id,river_user_id,group_id,name,roles,verified_at)
+       VALUES ($1,$2,$3,$4,'[]',$5)`,
+      [tenantId, userId, groupId, `Synthetic ${marker} project`, timestamp],
+    );
+    await pool.query(
+      `INSERT INTO leaf_whatsapp_company.project_lines
+        (tenant_id,group_id,line_id,enabled,is_default,revision)
+       VALUES ($1,$2,$3,true,true,1)`,
+      [tenantId, groupId, targetLineId],
+    );
+    await pool.query(
+      `INSERT INTO leaf_whatsapp_company.number_user_assignments
+        (tenant_id,line_id,user_id,revision)
+       VALUES ($1,$2,$3,1)`,
+      [tenantId, targetLineId, userId],
+    );
     const sourceLockClient = await pool.connect();
     let sourceLockHeld = false;
     try {

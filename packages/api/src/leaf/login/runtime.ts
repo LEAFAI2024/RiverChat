@@ -1,7 +1,12 @@
 import { Pool } from 'pg';
 import { Router } from 'express';
 import { PermissionTypes, leafFeaturePermissionsSchema } from 'librechat-data-provider';
-import { WhatsAppCompanyPolicyStore, WhatsAppAccessStore, bindLeafGroupIds } from '@librechat/data-schemas';
+import {
+  WhatsAppAccessStore,
+  WhatsAppCompanyPolicyStore,
+  WhatsAppRegistryStore,
+  bindLeafGroupIds,
+} from '@librechat/data-schemas';
 import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
@@ -26,6 +31,7 @@ import {
   createLeafFeatureAuthorizer,
   bindLeafFeatureAuthorizer,
   createLeafFeatureRouteGate,
+  leafFeatureAction,
   authorizeLeafRemoteTool,
   createLeafRequestAuth,
 } from '../features/permissions';
@@ -167,7 +173,8 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends LeafFeatureDependencies,
+  extends
+    LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -511,6 +518,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       );
       return policy.success && policy.data.USE && policy.data.READ && policy.data.UPDATE;
     },
+    authorizeFeature: (req, res, next) => {
+      try {
+        const action = leafFeatureAction(req.method, `/whatsapp${req.path}`);
+        void createLeafFeatureAuthorizer(req, options)(PermissionTypes.LEAF_WHATSAPP, action)
+          .then(() => next())
+          .catch((error: unknown) => sendLeafFeatureError(res, error));
+      } catch (error) {
+        sendLeafFeatureError(res, error);
+      }
+    },
     publicOrigin: publicOrigin.origin,
     requireAuth,
     authorizeCompanyAdminRead: async (req, owner) => {
@@ -543,6 +560,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ...options.whatsappCompanyLineAdmin,
       store: companyLineStore,
       policyStore: new WhatsAppCompanyPolicyStore(pool),
+      registryStore: new WhatsAppRegistryStore(pool),
       accessStore: new WhatsAppAccessStore(pool),
       listEnrollments: (tenantId) => whatsapp.listEnrollments(tenantId),
       enrollLine: (input) => whatsapp.enrollCompanyLine(input),
@@ -859,7 +877,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           await foundation.createScope(owner, {
             type: 'single',
             groupIds: [input.groupId],
-            permission: { moduleCode: definition.moduleCode, capability: 'read' },
+            permission: {
+              moduleCode: definition.moduleCode,
+              capability: 'read',
+            },
           });
           return communityReader.call(name, input);
         };
@@ -1153,7 +1174,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       // captureConversation has already verified ownership and stored this
       // immutable scope in server-only response locals for this request.
       const counts = await work.capturedTaskCountsByGroup(owner, groupIds);
-      const summaries: { groupId: string; summary: LeafWorkAssistantSummary }[] = [];
+      const summaries: {
+        groupId: string;
+        summary: LeafWorkAssistantSummary;
+      }[] = [];
       if (asksAboutWork) {
         for (let index = 0; index < groupIds.length; index += 4) {
           const batch = await Promise.all(
@@ -1198,7 +1222,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       if (error instanceof FoundationError) code = error.code;
       reportFailureSafely(options.reportFailure, code);
       if (code === 'SESSION_INVALID') {
-        res.status(401).json({ success: false, code, error_code: code, write_allowed: false });
+        res.status(401).json({
+          success: false,
+          code,
+          error_code: code,
+          write_allowed: false,
+        });
         return false;
       }
       res.status(503).json({

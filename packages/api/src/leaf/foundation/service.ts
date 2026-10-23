@@ -44,7 +44,12 @@ export interface RefreshResult {
   success: boolean;
   requestId: string;
   reason: RefreshReason;
-  groups: { groupId: string; success: boolean; version?: string; errorCode?: string }[];
+  groups: {
+    groupId: string;
+    success: boolean;
+    version?: string;
+    errorCode?: string;
+  }[];
 }
 export interface ScopeResult {
   scopeId: string;
@@ -110,7 +115,11 @@ export function snapshotGroup(
   if (row.status === 'invalid') return { ...group, state: 'INVALID' };
   if (row.status !== 'ready') return group;
   if (!row.payload || !row.payload_hash || !row.version || !row.captured_at)
-    return { ...group, state: 'INVALID', lastError: 'SNAPSHOT_INTEGRITY_FAILED' };
+    return {
+      ...group,
+      state: 'INVALID',
+      lastError: 'SNAPSHOT_INTEGRITY_FAILED',
+    };
 
   let payload: AccessPayload;
   try {
@@ -120,10 +129,18 @@ export function snapshotGroup(
     return { ...group, state: 'INVALID', lastError: error.code };
   }
   if (payloadHash(payload) !== row.payload_hash)
-    return { ...group, state: 'INVALID', lastError: 'SNAPSHOT_INTEGRITY_FAILED' };
+    return {
+      ...group,
+      state: 'INVALID',
+      lastError: 'SNAPSHOT_INTEGRITY_FAILED',
+    };
   const capturedAt = row.captured_at.getTime();
   if (!Number.isFinite(capturedAt))
-    return { ...group, state: 'INVALID', lastError: 'SNAPSHOT_INTEGRITY_FAILED' };
+    return {
+      ...group,
+      state: 'INVALID',
+      lastError: 'SNAPSHOT_INTEGRITY_FAILED',
+    };
   const age = now.getTime() - capturedAt;
   let state: GroupState['state'] = age < FRESH_AGE_MS ? 'FRESH' : 'CACHED';
   if (age < 0 || age >= cacheMaxAgeMs) state = 'STALE';
@@ -321,7 +338,10 @@ export class LeafFoundation {
         );
       }
       for (const group of identity.memberships ?? []) {
-        const previous = await connection.query<{ roles: string[]; revoked_at: Date | null }>(
+        const previous = await connection.query<{
+          roles: string[];
+          revoked_at: Date | null;
+        }>(
           'SELECT roles,revoked_at FROM leaf_foundation.memberships WHERE tenant_id=$1 AND river_user_id=$2 AND group_id=$3',
           [...this.owner(context), group.groupId],
         );
@@ -346,6 +366,25 @@ export class LeafFoundation {
             group.groupId,
             group.name,
             JSON.stringify(group.roles),
+            this.now(),
+          ],
+        );
+      }
+      if (membershipsVerified && identity.memberships && identity.memberships.length > 0) {
+        await connection.query(
+          `INSERT INTO leaf_foundation.projects AS current_project
+            (tenant_id,group_id,source_name,source_scope,last_observed_at)
+           SELECT $1, source.group_id, source.name, 'membership_observation', $4
+           FROM unnest($2::text[],$3::text[]) AS source(group_id,name)
+           ON CONFLICT (tenant_id,group_id) DO UPDATE SET
+             source_name=EXCLUDED.source_name,
+             source_scope=CASE WHEN current_project.source_scope='authoritative_directory'
+               THEN current_project.source_scope ELSE EXCLUDED.source_scope END,
+             last_observed_at=EXCLUDED.last_observed_at`,
+          [
+            ...this.owner(context),
+            identity.memberships.map(({ groupId }) => groupId),
+            identity.memberships.map(({ name }) => name),
             this.now(),
           ],
         );
@@ -457,7 +496,10 @@ export class LeafFoundation {
     }
     if (leafUserIds.length === 0) return [];
     return this.readOnlyTransaction(async (connection) => {
-      const result = await connection.query<{ leaf_user_id: string; river_user_id: string }>(
+      const result = await connection.query<{
+        leaf_user_id: string;
+        river_user_id: string;
+      }>(
         `SELECT i.leaf_user_id, i.river_user_id FROM leaf_foundation.identities i
          JOIN leaf_foundation.memberships m USING (tenant_id, river_user_id)
          WHERE i.tenant_id=$1 AND m.group_id=$2 AND m.revoked_at IS NULL
@@ -508,7 +550,10 @@ export class LeafFoundation {
     return this.readOnlyTransaction(async (connection) => {
       await this.authenticate(connection, context);
       const groups = await this.readGroups(connection, context);
-      const result = await connection.query<{ definition: RoomRequest; updated_at: Date }>(
+      const result = await connection.query<{
+        definition: RoomRequest;
+        updated_at: Date;
+      }>(
         'SELECT definition,updated_at FROM leaf_foundation.rooms WHERE tenant_id=$1 AND river_user_id=$2',
         this.owner(context),
       );
@@ -580,14 +625,21 @@ export class LeafFoundation {
     return this.transaction(async (connection) => {
       await this.lock(connection, context);
       await this.authenticate(connection, context);
-      const result = await connection.query<{ definition: RoomRequest; updated_at: Date }>(
+      const result = await connection.query<{
+        definition: RoomRequest;
+        updated_at: Date;
+      }>(
         'SELECT definition,updated_at FROM leaf_foundation.rooms WHERE tenant_id=$1 AND river_user_id=$2',
         this.owner(context),
       );
       if (result.rows.length === 0) return null;
       const saved = result.rows[0];
       const state = this.roomState(await this.readGroups(connection, context), saved.definition);
-      return { ...saved.definition, updatedAt: saved.updated_at.toISOString(), state };
+      return {
+        ...saved.definition,
+        updatedAt: saved.updated_at.toISOString(),
+        state,
+      };
     });
   }
 
@@ -816,7 +868,10 @@ export class LeafFoundation {
         scopeId: randomUUID(),
         type: request.type,
         groupIds: [...request.groupIds],
-        snapshotVersions: snapshots.map(({ groupId, version }) => ({ groupId, version })),
+        snapshotVersions: snapshots.map(({ groupId, version }) => ({
+          groupId,
+          version,
+        })),
         expiresAt: new Date(expiry).toISOString(),
       };
       await connection.query(

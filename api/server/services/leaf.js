@@ -104,7 +104,7 @@ module.exports = createLeafRuntime({
       if (query.search !== null) {
         criteria.name = { $regex: escapeRegex(query.search), $options: 'i' };
       }
-      const users = await findUsers(criteria, '_id name', {
+      const users = await findUsers(criteria, '_id name role', {
         limit: query.limit,
         offset: query.offset,
         sort: { name: 1, _id: 1 },
@@ -120,7 +120,14 @@ module.exports = createLeafRuntime({
         ) {
           throw new Error('Platform user directory record is invalid');
         }
-        return { platformUserId, displayName: user.name };
+        if (user.role !== null && user.role !== undefined && typeof user.role !== 'string') {
+          throw new Error('Platform user role record is invalid');
+        }
+        return {
+          platformUserId,
+          displayName: user.name,
+          role: typeof user.role === 'string' ? user.role : null,
+        };
       });
     },
   },

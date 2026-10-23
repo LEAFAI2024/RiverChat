@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS leaf_foundation.memberships (
   PRIMARY KEY (tenant_id, river_user_id, group_id),
   FOREIGN KEY (tenant_id, river_user_id) REFERENCES leaf_foundation.identities
 );
+CREATE TABLE IF NOT EXISTS leaf_foundation.projects (
+  tenant_id text NOT NULL, group_id text NOT NULL,
+  source_name text NOT NULL, source_scope text NOT NULL DEFAULT 'membership_observation'
+    CHECK (source_scope IN ('membership_observation','authoritative_directory')),
+  first_observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  last_observed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (tenant_id, group_id)
+);
 CREATE TABLE IF NOT EXISTS leaf_foundation.snapshots (
   tenant_id text NOT NULL, river_user_id text NOT NULL, group_id text NOT NULL,
   payload jsonb, payload_hash text, version text, captured_at timestamptz,
@@ -64,4 +72,5 @@ CREATE INDEX IF NOT EXISTS leaf_foundation_audit_owner ON leaf_foundation.audits
 INSERT INTO leaf_foundation.migrations (version) VALUES (1) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (2) ON CONFLICT DO NOTHING;
 INSERT INTO leaf_foundation.migrations (version) VALUES (3) ON CONFLICT DO NOTHING;
+INSERT INTO leaf_foundation.migrations (version) VALUES (4) ON CONFLICT DO NOTHING;
 `;

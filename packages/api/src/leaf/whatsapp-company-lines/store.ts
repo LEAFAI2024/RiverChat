@@ -43,8 +43,6 @@ interface LineRow extends IdentityRow {
   readonly display_name: string | null;
   readonly created_by_user_id: string;
   readonly created_at: string;
-  readonly assigned_staff_profile_id: string | null;
-  readonly assigned_staff_display_name: string | null;
 }
 
 interface StaffRow {
@@ -76,8 +74,6 @@ export interface WhatsAppCompanyLineSummary {
   readonly displayName?: string;
   readonly createdByUserId: string;
   readonly createdAt: string;
-  readonly assignedStaffProfileId: string | null;
-  readonly assignedStaffDisplayName: string | null;
 }
 
 export interface CompanyLineAuditInput {
@@ -130,7 +126,6 @@ interface QueryScope {
 const uuidPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 const lineSelect = `SELECT l.tenant_id, l.line_id, l.display_name, l.created_by_user_id,
   to_char(l.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at,
-  assignment.assigned_staff_profile_id, s.display_name AS assigned_staff_display_name,
   g.generation, g.lifecycle, g.e164_phone_number, g.provider_account_reference,
   g.evidence_source_kind, g.evidence_source_reference,
   to_char(g.identity_observed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS identity_observed_at,
@@ -433,13 +428,6 @@ export class WhatsAppCompanyLineStore {
     try {
       const rows = await result.query<LineRow>(
         `${lineSelect}
-          LEFT JOIN LATERAL (
-            SELECT assigned_staff_profile_id FROM leaf_whatsapp_company.line_assignment_events a
-            WHERE a.tenant_id=l.tenant_id AND a.line_id=l.line_id
-            ORDER BY sequence_number DESC LIMIT 1
-          ) assignment ON TRUE
-          LEFT JOIN leaf_whatsapp_company.staff_profiles s
-            ON s.tenant_id=l.tenant_id AND s.staff_profile_id=assignment.assigned_staff_profile_id
           WHERE l.tenant_id=$1 AND l.line_id=$2 AND g.lifecycle <> 'retired'
           ORDER BY g.generation DESC LIMIT 2`,
         [tenantId, lineId],
@@ -448,11 +436,7 @@ export class WhatsAppCompanyLineStore {
       if (rows.rows.length !== 1) {
         throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
       }
-      return this.summary(
-        rows.rows[0],
-        rows.rows[0].assigned_staff_profile_id,
-        rows.rows[0].assigned_staff_display_name,
-      );
+      return this.summary(rows.rows[0]);
     } finally {
       result.release();
     }
@@ -507,20 +491,11 @@ export class WhatsAppCompanyLineStore {
     try {
       const rows = await client.query<LineRow>(
         `${lineSelect}
-          LEFT JOIN LATERAL (
-            SELECT assigned_staff_profile_id FROM leaf_whatsapp_company.line_assignment_events a
-            WHERE a.tenant_id=l.tenant_id AND a.line_id=l.line_id
-            ORDER BY sequence_number DESC LIMIT 1
-          ) assignment ON TRUE
-          LEFT JOIN leaf_whatsapp_company.staff_profiles s
-            ON s.tenant_id=l.tenant_id AND s.staff_profile_id=assignment.assigned_staff_profile_id
           WHERE l.tenant_id=$1 AND g.lifecycle <> 'retired'
           ORDER BY l.created_at DESC,l.line_id`,
         [tenantId],
       );
-      return rows.rows.map((row) =>
-        this.summary(row, row.assigned_staff_profile_id, row.assigned_staff_display_name),
-      );
+      return rows.rows.map((row) => this.summary(row));
     } finally {
       client.release();
     }
@@ -543,32 +518,23 @@ export class WhatsAppCompanyLineStore {
     try {
       const rows = await client.query<LineRow>(
         `${lineSelect}
-          LEFT JOIN LATERAL (
-            SELECT assigned_staff_profile_id FROM leaf_whatsapp_company.line_assignment_events a
-            WHERE a.tenant_id=l.tenant_id AND a.line_id=l.line_id
-            ORDER BY sequence_number DESC LIMIT 1
-          ) assignment ON TRUE
-          LEFT JOIN leaf_whatsapp_company.staff_profiles s
-            ON s.tenant_id=l.tenant_id
-            AND s.staff_profile_id=assignment.assigned_staff_profile_id
+          JOIN leaf_whatsapp_company.number_user_assignments user_assignment
+            ON user_assignment.tenant_id=l.tenant_id AND user_assignment.line_id=l.line_id
           WHERE l.tenant_id=$1 AND g.lifecycle IN ('active','disconnected','pending_verification')
+            AND user_assignment.user_id=$2
             AND EXISTS (
               SELECT 1 FROM leaf_whatsapp_company.project_lines p
-              JOIN leaf_whatsapp_company.line_grants grant_row USING (tenant_id,group_id,line_id)
-              JOIN leaf_foundation.memberships member ON member.tenant_id=grant_row.tenant_id
-                AND member.group_id=grant_row.group_id AND member.river_user_id=grant_row.river_user_id
-                AND member.revoked_at IS NULL
+              JOIN leaf_foundation.memberships member ON member.tenant_id=p.tenant_id
+                AND member.group_id=p.group_id AND member.revoked_at IS NULL
               WHERE p.tenant_id=l.tenant_id AND p.line_id=l.line_id AND p.enabled
-                AND grant_row.river_user_id=$2
+                AND member.river_user_id=$2
                 AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
                   WHERE offboard.tenant_id=p.tenant_id AND offboard.platform_user_id=$2)
             )
           ORDER BY l.display_name NULLS LAST,l.line_id,g.generation DESC`,
         [tenantId, platformUserId],
       );
-      const mapped = rows.rows.map((row) =>
-        this.summary(row, row.assigned_staff_profile_id, row.assigned_staff_display_name),
-      );
+      const mapped = rows.rows.map((row) => this.summary(row));
       const seen = new Set<string>();
       for (const summary of mapped) {
         if (seen.has(summary.line.lineId))
@@ -1292,18 +1258,12 @@ export class WhatsAppCompanyLineStore {
     });
   }
 
-  private summary(
-    row: LineRow,
-    assignedStaffProfileId: string | null,
-    assignedStaffDisplayName: string | null,
-  ): WhatsAppCompanyLineSummary {
+  private summary(row: LineRow): WhatsAppCompanyLineSummary {
     return {
       line: mapGeneration({ tenantId: row.tenant_id, lineId: row.line_id }, row),
       ...(row.display_name === null ? {} : { displayName: row.display_name }),
       createdByUserId: row.created_by_user_id,
       createdAt: row.created_at,
-      assignedStaffProfileId,
-      assignedStaffDisplayName,
     };
   }
 }

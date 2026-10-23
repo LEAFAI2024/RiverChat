@@ -12,6 +12,44 @@ import { createWhatsAppRouter } from './http';
 import { WhatsAppStore } from './store';
 
 describe('WhatsApp HTTP source ownership errors', () => {
+  test('runs the User Role feature gate before reading WhatsApp accounts', async () => {
+    const context = jest.fn();
+    const featureChecks: Array<[string, string]> = [];
+    const app = express();
+    app.use(
+      '/whatsapp',
+      createWhatsAppRouter({
+        pool: {} as Pool,
+        bindings: '[]',
+        publicOrigin: 'http://localhost:33090',
+        requireAuth(_req, _res, next) {
+          next();
+        },
+        authorizeFeature(req, res, _next) {
+          featureChecks.push([req.method, req.path]);
+          res.status(403).json({
+            success: false,
+            error_code: 'LEAF_FEATURE_DENIED',
+            code: 'LEAF_FEATURE_DENIED',
+            write_allowed: false,
+          });
+        },
+        async context() {
+          context();
+          return { tenantId: 'tenant', riverUserId: 'user' };
+        },
+        async authorizeWrite() {},
+        reportFailure() {},
+      }),
+    );
+
+    const response = await request(app).get('/whatsapp/accounts').expect(403);
+
+    expect(response.body.error_code).toBe('LEAF_FEATURE_DENIED');
+    expect(featureChecks).toEqual([['GET', '/accounts']]);
+    expect(context).not.toHaveBeenCalled();
+  });
+
   test.each([
     ['WHATSAPP_SOURCE_UNCLAIMED', 409],
     ['WHATSAPP_BINDING_CONFLICT', 409],
@@ -38,7 +76,11 @@ describe('WhatsApp HTTP source ownership errors', () => {
     );
 
     const response = await request(app).get('/whatsapp/accounts').expect(status);
-    expect(response.body).toEqual({ success: false, error_code: code, write_allowed: false });
+    expect(response.body).toEqual({
+      success: false,
+      error_code: code,
+      write_allowed: false,
+    });
     expect(response.headers['cache-control']).toBe('no-store');
     expect(reported).toEqual([code]);
   });
@@ -142,11 +184,17 @@ describe('WhatsApp source-batch failure diagnostics', () => {
           next();
         },
         async context() {
-          return { tenantId: binding.tenantId, riverUserId: binding.riverUserId };
+          return {
+            tenantId: binding.tenantId,
+            riverUserId: binding.riverUserId,
+          };
         },
         async authorizeWrite() {},
         reportFailure(code, diagnostic) {
-          reports.push({ code, ...(diagnostic === undefined ? {} : { diagnostic }) });
+          reports.push({
+            code,
+            ...(diagnostic === undefined ? {} : { diagnostic }),
+          });
         },
       }),
     );
@@ -177,7 +225,10 @@ describe('WhatsApp source-batch failure diagnostics', () => {
           },
         },
       ]);
-      const serializedFailure = JSON.stringify({ body: response.body, reports });
+      const serializedFailure = JSON.stringify({
+        body: response.body,
+        reports,
+      });
       for (const privateValue of [
         privateSenderId,
         privateMessageText,

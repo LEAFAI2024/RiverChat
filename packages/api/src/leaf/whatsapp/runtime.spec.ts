@@ -171,8 +171,6 @@ describe('company account assignment visibility', () => {
     },
     createdByUserId: riverUserId,
     createdAt: '2026-10-20T00:00:00.000Z',
-    assignedStaffProfileId: null,
-    assignedStaffDisplayName: null,
   });
 
   afterEach(() => jest.restoreAllMocks());

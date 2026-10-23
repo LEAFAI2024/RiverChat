@@ -1,10 +1,13 @@
 # Company phone policy source acceptance — 2026-10-23
 
 > **Historical implementation snapshot.** Its Project/line and per-user grant assumptions are
-> superseded by the corrected independent WhatsApp Number, Company, and LEAF Project model in
+> superseded by the corrected independent WhatsApp Number, Company, PMS/LEAF Project, and User model in
 > `proposal.md`, `design.md`, and `specs/whatsapp-company-lines/spec.md` (2026-10-24). The test and
 > commit evidence below remains historical evidence for that earlier candidate only; it does not
 > prove the corrected Company registry, relationship model, or administration workflows are built.
+> Its fixed Project-membership plus Project/line-grant access rule is also only historical candidate
+> behavior. It is superseded by the tenant-configurable access-policy requirement; relationships are
+> optional inputs and do not establish universal ownership or access defaults.
 
 ## Authority and ownership
 

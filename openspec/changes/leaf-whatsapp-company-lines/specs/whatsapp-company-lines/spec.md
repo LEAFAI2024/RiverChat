@@ -1,8 +1,8 @@
 ## ADDED Requirements
 
-### Requirement: Independent WhatsApp Number, Company, and LEAF Project registries
+### Requirement: Independent WhatsApp Number, Company, Project, and User directories
 
-The system MUST represent WhatsApp Numbers, Companies, and Projects as separate entities with separate stable IDs and lifecycles. A WhatsApp Number MUST NOT be owned by a Project, Company, administrator, or employee. Company names MUST be maintained independently from Number display labels. Projects MUST be synchronized from LEAF and identified by the LEAF Group ID; the WhatsApp feature MUST NOT create substitute Projects.
+The system MUST keep WhatsApp Numbers, Companies, PMS/LEAF Projects, and Users as separate entities with stable identities. A Number MUST NOT be owned by a Project, Company, administrator, or employee. Company names MUST be independent from Number labels. Projects MUST be persisted from PMS/LEAF sync and keyed by LEAF Group ID. Users MUST resolve to canonical system identities.
 
 #### Scenario: An administrator registers records before linking them
 
@@ -10,11 +10,18 @@ The system MUST represent WhatsApp Numbers, Companies, and Projects as separate 
 - **THEN** each record is saved in its own registry with its own stable ID
 - **AND** the Number remains available for later linking without creating a duplicate Number for each Project.
 
-#### Scenario: A Project arrives from LEAF synchronization
+#### Scenario: A Project arrives from PMS/LEAF synchronization
 
-- **WHEN** the LEAF integration synchronizes a Project
+- **WHEN** a trusted PMS/LEAF sync returns a Project
 - **THEN** the registry uses the LEAF Group ID as the Project key and retains the source Project metadata
+- **AND** the system persists the source name and last successful sync/observation time for administration and later reads
 - **AND** WhatsApp administration does not invent a new Project ID or replace the LEAF identity with a display name.
+
+#### Scenario: A user's partial membership sync omits another Project
+
+- **WHEN** an individual user's verified membership response contains only that user's current Projects
+- **THEN** the system upserts the Projects returned by that response
+- **AND** it does not mark any other Project removed or delete its relationships based on that partial response.
 
 #### Scenario: An administrator edits a Company name
 
@@ -22,9 +29,81 @@ The system MUST represent WhatsApp Numbers, Companies, and Projects as separate 
 - **THEN** the Company official name changes independently of linked Number labels and LEAF Project names
 - **AND** a test label such as “Company WhatsApp live test” is not silently treated as the official Company name.
 
-### Requirement: Reusable ID-based entity relationships
+### Requirement: Independent integration resource registries and links
 
-The system MUST persist explicit, auditable Company↔Number, Project↔Company, and Project↔Number relationships by stable IDs. A Project MAY link to multiple Companies and Numbers, and the same Number ID MAY be linked to multiple Companies and Projects. Adding, removing, or changing a relationship MUST NOT duplicate a Number or move, reset, copy, or delete its identity, provider session, history, policy, or analysis data.
+Each Email, Calendar, Document, and WhatsApp resource MUST have a stable internal ID, integration type, provider identity/reference, and protected server-side credential/connection reference. Company, User, and LEAF Project MAY have audited many-to-many links to resources. A link MUST NOT by itself establish ownership or access. WhatsApp's current User↔Number pairing/use assignment is a separate operational record.
+
+#### Scenario: An administrator links one resource to several Projects
+
+- **WHEN** an administrator links the same registered resource to more than one Project
+- **THEN** each Project stores a link to the same resource ID
+- **AND** the system does not clone the provider identity or resource data.
+
+#### Scenario: A resource link does not establish ownership
+
+- **WHEN** an administrator links an Email, Calendar, Document, or WhatsApp resource to a Company, User, or Project
+- **THEN** the link records the configured relationship
+- **AND** it does not assign resource ownership or access outside the configured policy.
+
+### Requirement: LEAF Project context switching resolves configured resources
+
+The app MUST let an authorized User switch among PMS/LEAF Projects under the configured access policy and User Role. A LEAF Group ID MUST remain distinct from LibreChat chat-Project IDs. The selected Project MUST resolve only its configured integration resources. Switching context MUST update the UI and MUST NOT fall back to a resource from the previous Project.
+
+#### Scenario: Company-linked resources and WhatsApp Numbers resolve independently
+
+- **WHEN** Project A links to Company A, Project B links to Company B, the Companies have different Email or Calendar resources, and each Project has an administrator-configured direct WhatsApp Number link
+- **THEN** switching Projects resolves Email and Calendar through the selected Project's configured Company path
+- **AND** it resolves WhatsApp through that Project's direct Number link, which may reference the same Number as another Project or a different Number
+- **AND** changing the Project↔Company link does not silently change the Project↔Number link or copy any provider data.
+
+#### Scenario: Two Projects use different Email and Calendar resources
+
+- **WHEN** an authorized User switches from Project A to Project B and the Projects have different registered Email accounts or Calendars
+- **THEN** Email and Calendar views and tool operations resolve only the resources configured and authorized for the selected Project
+- **AND** switching context does not transfer or copy provider data between the Projects.
+
+#### Scenario: Two Projects use different Documents resources
+
+- **WHEN** an authorized User switches Projects that link different Document resources
+- **THEN** the Documents view and MCP operations resolve the selected Project's configured Document resource(s)
+- **AND** the link does not determine who owns the Documents or grant access outside the configured policy.
+
+#### Scenario: A WhatsApp Number is shared or differs by Project
+
+- **WHEN** Project A and Project B link the same WhatsApp Number, or link different Numbers
+- **THEN** each selected Project resolves the saved Number relationship without creating duplicate Number identities or archives
+- **AND** cross-Project search/history visibility follows an explicit tenant policy; the system does not assume full sharing or isolation.
+
+#### Scenario: A Project has no configured resource or the policy denies it
+
+- **WHEN** the selected Project has no configured resource for an integration, or the User is not authorized for the configured resource
+- **THEN** that integration shows an empty/not-configured or access-denied state
+- **AND** no request falls back to the previous Project's account, resource, or context.
+
+### Requirement: Explicit integration resource resolution paths
+
+Administrators MUST configure each integration's resource resolution path as Project→Company→resource or direct Project→resource. WhatsApp MUST resolve through direct Project↔Number links, independently of Project↔Company. Missing or ambiguous mappings MUST fail closed.
+
+#### Scenario: Company-linked resources and WhatsApp Numbers resolve independently
+
+- **WHEN** Project A links to Company A, Project B links to Company B, the Companies have different Email or Calendar resources, and each Project has an administrator-configured direct WhatsApp Number link
+- **THEN** switching Projects resolves Email and Calendar through the selected Project's configured Company path
+- **AND** it resolves WhatsApp through that Project's direct Number link, which may reference the same Number as another Project or a different Number
+- **AND** changing the Project↔Company link does not silently change the Project↔Number link or copy any provider data.
+
+### Requirement: Trusted Project context for backend and MCP calls
+
+The backend MUST validate the selected LEAF Group against trusted synchronized Projects and current access policy. API and MCP adapters MUST resolve resources from saved links for that context and MUST enforce authorization on each operation. Client-supplied identifiers MUST NOT override server-resolved context.
+
+#### Scenario: A client or MCP tool supplies a different Project/resource ID
+
+- **WHEN** a UI, API, or MCP request supplies a Project/resource identifier that conflicts with trusted active context or configured policy
+- **THEN** the server rejects the request before returning or mutating protected integration data
+- **AND** client-provided identifiers do not override the server-resolved Project/resource context.
+
+### Requirement: Reusable ID-based entity relationships and current user assignment
+
+The system MUST store auditable Company↔Number, Project↔Company, and Project↔Number relationships by stable IDs. PMS/LEAF supplies User↔Project membership. System administration MUST assign a current User to a Number and retain reassignment history. One Number has at most one current User; one User MAY have multiple Numbers. Relationship changes MUST NOT move or delete Number identity, session, history, policy, or analysis.
 
 #### Scenario: An administrator links a Company and multiple Numbers to a Project
 
@@ -44,9 +123,15 @@ The system MUST persist explicit, auditable Company↔Number, Project↔Company,
 - **THEN** the relationship change is audited and takes effect for access checks
 - **AND** the Number's history, identity generation, provider session, policy, and analysis remain with that Number.
 
+#### Scenario: The administrator reassigns a Number to another User
+
+- **WHEN** an administrator changes the current User assigned to a Number
+- **THEN** the previous and next User IDs, actor, reason, and time are retained in assignment history
+- **AND** the Number's identity, provider session, archive, policy, analysis, and Project links stay with the same Number ID.
+
 ### Requirement: System-administration registry and relationship workflows
 
-The system MUST provide authorized administration APIs and usable list/edit pages for Company and Number registries and Project relationships. Ordinary users MUST NOT mutate registries, relationships, or Number policy.
+The system MUST provide authorized administration APIs and usable list/detail/edit pages for Company and Number registries, persisted PMS/LEAF Projects, canonical system Users, and their relationships/assignments. Ordinary users MUST NOT mutate registries, relationships, assignments, or Number policy.
 
 #### Scenario: The Company directory is edited
 
@@ -60,32 +145,65 @@ The system MUST provide authorized administration APIs and usable list/edit page
 - **THEN** the page lists all linked Numbers and supports linking or unlinking registered Number IDs
 - **AND** the administrator can identify the configured default without creating a separate registration form per Project.
 
+#### Scenario: The administrator reviews the Project directory
+
+- **WHEN** an authorized administrator opens the Project list
+- **THEN** the system shows locally persisted PMS/LEAF Projects with source IDs, names, sync freshness, and relationship status
+- **AND** selecting a Project shows its Company, linked Numbers, and current LEAF Users/memberships.
+
+#### Scenario: The administrator reviews Users and current Number use
+
+- **WHEN** an authorized administrator opens the User or Number directory
+- **THEN** the User view shows each canonical user's current User Role, synchronized Projects, and assigned Numbers
+- **AND** the Number view shows its current assigned User and prior audited reassignment history without implying user ownership of Number data.
+
 #### Scenario: An ordinary user calls an administration API
 
 - **WHEN** a user without system-administration permission attempts to create, rename, link, unlink, or change Number policy through a direct API request
 - **THEN** the request is denied before persistent state changes
 - **AND** no client-side control hiding is relied on as the authorization boundary.
 
-### Requirement: User Role and Project access control
+#### Scenario: An ordinary user attempts to reassign a Number
 
-The system MUST determine ordinary WhatsApp access from authenticated tenant context, the user's current LEAF Project membership, an active Project↔Number relationship, and the WhatsApp action allowed by the user's current User Role. User Role MUST grant or deny capability; it MUST NOT make a user the Number owner or grant access to unrelated Projects or Numbers. The system MUST recheck membership and role at privileged API and data boundaries.
+- **WHEN** an ordinary user attempts to update a User↔Number assignment through a direct API request
+- **THEN** the request is denied before persistent state changes
+- **AND** the current assignment and its history remain unchanged.
 
-#### Scenario: A role permits WhatsApp for a Project member
+### Requirement: User Role is a WhatsApp capability gate
 
-- **WHEN** a user is a current member of a LEAF Project, the Project is linked to a Number, and the user's role permits the requested WhatsApp action
-- **THEN** the user can perform only the authorized action against that linked Number
-- **AND** the authorization does not depend on a personal phone selection or per-user ownership record.
+For every WhatsApp action, the system MUST check the authenticated tenant and the user's current User Role capability. A role grants capability; it MUST NOT alone grant access to every Number or permit changes to administrator policy.
 
-#### Scenario: The role or Project membership is revoked
+#### Scenario: The User Role denies an action
 
-- **WHEN** the User Role no longer permits WhatsApp or the user is removed from the LEAF Project
+- **WHEN** a user's role does not permit a requested WhatsApp action
+- **THEN** the server denies that action before protected data is returned or changed.
+
+### Requirement: Tenant-configured WhatsApp data access policy
+
+Each tenant MUST configure the trusted membership, relationship, or assignment facts required for each WhatsApp data action. Existing links and User↔Project membership MUST NOT be product-wide access defaults. A missing, ambiguous, or unresolved policy MUST deny access. Pairing additionally requires the current administrator-managed User↔Number assignment and the role's pairing capability.
+
+#### Scenario: A configured policy allows a User to read a Number
+
+- **WHEN** a User's role permits the requested WhatsApp action and the trusted facts satisfy that tenant's saved access policy for a Number
+- **THEN** the User can perform only the authorized action against that Number
+- **AND** changing the policy's selected facts changes the access decision without changing Number identity or data ownership.
+
+#### Scenario: No access policy has been configured
+
+- **WHEN** an ordinary User requests Number data and no unambiguous tenant access policy applies
+- **THEN** the request is denied before protected data is returned
+- **AND** the system does not infer authorization from an existing Company, Project, Number, or membership link.
+
+#### Scenario: A required policy fact or User Role capability is revoked
+
+- **WHEN** a trusted fact required by the configured policy is revoked
 - **THEN** subsequent Number reads, chat actions, and pairing requests are denied
 - **AND** the Number, its links, and its retained history are not deleted or transferred.
 
 #### Scenario: A client supplies another Group or Number ID
 
-- **WHEN** a request supplies a Project or Number ID that is not authorized by the authenticated membership, role, and saved relationship
-- **THEN** the server denies the request using trusted server-side membership and relationship data
+- **WHEN** a request supplies a Project or Number ID that does not satisfy the tenant's configured access policy and the User Role action
+- **THEN** the server denies the request using trusted server-side policy and source data
 - **AND** the client-supplied IDs do not establish access.
 
 ### Requirement: Number-owned administrator policy and shared archive
@@ -96,7 +214,8 @@ The system MUST persist and enforce one administrator-managed receive, daily-sum
 
 - **WHEN** a Number is linked to Projects A and B
 - **THEN** receiving and summaries follow that Number's single administrator-managed policy
-- **AND** authorized members of either linked Project reach the same Number archive, subject to tenant, membership, relationship, and role checks.
+- **AND** both Projects still refer to the same Number archive
+- **AND** whether a User from either Project may read that archive is decided by the tenant's configured access policy and the User Role action, not by the link alone.
 
 #### Scenario: An ordinary user calls a policy endpoint directly
 
@@ -112,23 +231,23 @@ The system MUST persist and enforce one administrator-managed receive, daily-sum
 
 ### Requirement: Minimal role-authorized pairing and user work page
 
-The ordinary WhatsApp page MUST resolve its Number from the active LEAF Project and administrator-managed links. It MUST show concise status and necessary chat actions, with a short-lived pairing QR only when needed and permitted by the user's role. It MUST NOT expose personal-account selection or user-controlled company/number policy. Later visits MUST reuse a verified connection.
+The ordinary WhatsApp page MUST resolve only Numbers authorized by the active tenant access policy and the user's role. It MUST show concise status and necessary chat actions, with a short-lived pairing QR only when needed, the current User↔Number assignment matches, and the role permits pairing. It MUST NOT expose personal-account selection or user-controlled company/number policy. An unset/ambiguous policy or assignment MUST fail closed. Later visits MUST reuse a verified connection.
 
 #### Scenario: An eligible user opens an unpaired Project Number
 
-- **WHEN** a user with current Project membership and the required User Role action opens a Project with one administrator-selected default Number that needs pairing
+- **WHEN** a User whose role and current User↔Number assignment permit pairing opens an authorized Number that needs pairing
 - **THEN** the page can show a short-lived QR for that exact Number for scanning with the intended WhatsApp phone
 - **AND** the system activates it only after provider identity is verified against the administrator's intended Number.
 
 #### Scenario: No unique administrator-configured default exists
 
-- **WHEN** the Project has no eligible Number or its default is missing/ambiguous
+- **WHEN** the configured access policy does not resolve one eligible Number for the current action or the User's assignment is missing/ambiguous
 - **THEN** the page shows concise administrator-contact guidance
 - **AND** it does not ask the user to select a personal account or resolve administration configuration.
 
 #### Scenario: Pairing fails or access is revoked during pairing
 
-- **WHEN** provider identity verification fails, the QR expires, or role/Project access is revoked while pairing is pending
+- **WHEN** provider identity verification fails, the QR expires, or the role, configured access policy, or current assignment is revoked while pairing is pending
 - **THEN** the connection remains inactive and no protected Number data is disclosed
 - **AND** the user sees a brief safe status with an actionable retry or administrator-contact path, without raw provider errors.
 
@@ -144,9 +263,9 @@ The system MUST store WhatsApp source and derived records under tenant and Numbe
 
 #### Scenario: No eligible user currently has access
 
-- **WHEN** there is no current role-authorized member of any linked Project
+- **WHEN** no current User satisfies the role and the tenant's configured access policy for a Number
 - **THEN** newly persisted and changed source records remain eligible for incremental analysis and backup
-- **AND** ordinary user data access remains denied.
+- **AND** ordinary user data access remains denied until a User satisfies the configured policy.
 
 #### Scenario: Receiver is disconnected
 
@@ -162,7 +281,7 @@ The system MUST represent verified WhatsApp identity changes with explicit Numbe
 
 - **WHEN** a verified Number is linked to a different Project or Company
 - **THEN** its current identity generation and retained history remain under the same Number ID
-- **AND** access changes only through the audited links and current User Role/Project membership.
+- **AND** data access changes only according to the current tenant access policy and User Role, while pairing also follows the current audited User↔Number assignment.
 
 #### Scenario: Number or provider identity is replaced
 
@@ -184,7 +303,7 @@ The system MUST include persisted Number-owned source data and derived analysis 
 
 - **WHEN** a company backup is restored for a Number whose Project links have changed
 - **THEN** source records, identity generation, analysis coverage, provenance, and current relationship records are restored under their respective Number and relationship scopes
-- **AND** the Number remains available only through current authorized links and role checks.
+- **AND** the Number remains available only through the current tenant access policy and role checks.
 
 ### Requirement: Inventoried legacy sources remain protected and readable
 

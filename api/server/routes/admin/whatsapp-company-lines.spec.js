@@ -30,8 +30,24 @@ const mockCreateLeafRuntime = jest.fn((options) => ({
         throw new Error('UNEXPECTED_POLICY_WRITE');
       },
     },
+    registryStore: {
+      listCompanies: async () => [],
+      listProjects: async () => [],
+      listProjectCompanies: async () => [],
+      createCompany: async () => {
+        throw new Error('UNEXPECTED_COMPANY_WRITE');
+      },
+      renameCompany: async () => {
+        throw new Error('UNEXPECTED_COMPANY_WRITE');
+      },
+      setCompanyNumber: async () => {
+        throw new Error('UNEXPECTED_COMPANY_LINK_WRITE');
+      },
+      setProjectCompany: async () => {
+        throw new Error('UNEXPECTED_PROJECT_COMPANY_WRITE');
+      },
+    },
     accessStore: {
-      listGroups: async () => [],
       listProjectLines: async () => [],
       configure: async () => {
         throw new Error('UNEXPECTED_GRANT_WRITE');
@@ -63,13 +79,10 @@ const mockStore = {
       lifecycle: 'pending_verification',
     },
   ]),
-  listStaffProfiles: jest.fn(async () => []),
   inventoryLegacySources: jest.fn(async () => []),
   createLine: jest.fn(async () => undefined),
-  saveStaffProfile: jest.fn(async () => undefined),
   getLine: jest.fn(async () => null),
   verifyIdentity: jest.fn(async () => undefined),
-  assignLine: jest.fn(async () => undefined),
 };
 
 function addUser(userId, userTenantId, heldCapabilities) {

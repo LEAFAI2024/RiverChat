@@ -72,7 +72,11 @@ export interface WhatsAppHttpOptions {
   resolveBindings?: () => Promise<readonly WhatsAppBinding[]>;
   preferredAccount?: (owner: WhatsAppOwner) => Promise<string | undefined>;
   initialMode?: (binding: WhatsAppBinding) => Promise<'off' | 'draft'>;
-  capabilities?: { dailySummary: boolean; manualSend: boolean; mediaRetrieval?: boolean };
+  capabilities?: {
+    dailySummary: boolean;
+    manualSend: boolean;
+    mediaRetrieval?: boolean;
+  };
   authorizeCompanyAdminRead?: (request: Request, owner: WhatsAppOwner) => Promise<boolean>;
   companyLines?: {
     listAccounts: (
@@ -119,6 +123,7 @@ export interface WhatsAppHttpOptions {
   publicOrigin: string;
   requireAuth: RequestHandler;
   context: (request: Request, client?: PoolClient) => Promise<WhatsAppOwner>;
+  authorizeFeature?: RequestHandler;
   authorizeWrite: (request: Request, owner: WhatsAppOwner, client: PoolClient) => Promise<void>;
   assertLegacySourceWritable?: (
     request: Request,
@@ -199,10 +204,15 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
     return { owner, scope, companyAdminRead };
   };
   router.use(options.requireAuth);
+  if (options.authorizeFeature) router.use(options.authorizeFeature);
   router.use((req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     if (req.method !== 'GET' && req.get('origin') !== options.publicOrigin) {
-      res.status(403).json({ success: false, error_code: 'ORIGIN_REJECTED', write_allowed: false });
+      res.status(403).json({
+        success: false,
+        error_code: 'ORIGIN_REJECTED',
+        write_allowed: false,
+      });
       return;
     }
     next();

@@ -8,6 +8,7 @@ import {
   WhatsAppAccessStore,
   WhatsAppCompanyPolicyStore,
   WhatsAppEnrollmentStore,
+  WhatsAppRegistryStore,
   companyChatPreferences,
 } from '@librechat/data-schemas';
 import type { SummaryModel } from '../whatsapp/summaryModel';
@@ -38,6 +39,7 @@ integration(
       connectionTimeoutMillis: 3000,
     });
     const access = new WhatsAppAccessStore(pool);
+    const registry = new WhatsAppRegistryStore(pool);
     const policies = new WhatsAppCompanyPolicyStore(pool);
     const enrollments = new WhatsAppEnrollmentStore(pool);
     const lines = new WhatsAppCompanyLineStore(pool);
@@ -92,6 +94,13 @@ integration(
         );
       }
       await pool.query(
+        `INSERT INTO leaf_foundation.projects
+          (tenant_id,group_id,source_name,source_scope,first_observed_at,last_observed_at)
+         VALUES ($1,'group-a','Synthetic site A','membership_observation',$2,$2),
+                ($1,'group-b','Synthetic site B','membership_observation',$2,$2)`,
+        [tenantId, at],
+      );
+      await pool.query(
         `INSERT INTO leaf_foundation.memberships (tenant_id,river_user_id,group_id,name,roles,verified_at) VALUES ($1,$2,'group-b','Synthetic site B','[]',$3)`,
         [tenantId, userA, at],
       );
@@ -115,51 +124,208 @@ integration(
       });
     });
 
-    const configure = (
-      groupId: string,
-      grants: { userId: string; canPair: boolean }[],
-      expectedRevision = 0,
-    ) =>
+    const configure = (groupId: string, expectedRevision = 0) =>
       access.configure({
         tenantId,
         lineId,
         groupId,
-        grants,
         enabled: true,
         isDefault: true,
         expectedRevision,
         auditId: randomUUID(),
         actorUserId: admin,
-        reason: 'Isolated grant test',
+        reason: 'Isolated Project number link test',
       });
 
-    test('one line is shared across Groups and several users without a staff-profile assignment', async () => {
-      await configure('group-a', [
-        { userId: userA, canPair: true },
-        { userId: userB, canPair: false },
-      ]);
-      await configure('group-b', [{ userId: userA, canPair: true }]);
-      expect(await access.grantedLineIds(tenantId, userA)).toEqual([lineId]);
-      expect(await access.grantedLineIds(tenantId, userB)).toEqual([lineId]);
-      expect(await access.grantedLineIds(tenantId, userB, true)).toEqual([]);
+    test('keeps Company, Number, and LEAF Project records independent while reusing Number links', async () => {
+      const companyId = randomUUID();
+      const created = await registry.createCompany({
+        tenantId,
+        companyId,
+        name: 'Hillcrest Management',
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Register isolated company',
+      });
+      expect(created).toMatchObject({
+        companyId,
+        name: 'Hillcrest Management',
+        revision: 1,
+        numberIds: [],
+      });
+
+      await registry.setCompanyNumber({
+        tenantId,
+        companyId,
+        lineId,
+        enabled: true,
+        expectedRevision: 0,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Link isolated company number',
+      });
+      await registry.setProjectCompany({
+        tenantId,
+        groupId: 'group-a',
+        companyId,
+        enabled: true,
+        expectedRevision: 0,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Link company to Project A',
+      });
+      await registry.setProjectCompany({
+        tenantId,
+        groupId: 'group-b',
+        companyId,
+        enabled: true,
+        expectedRevision: 0,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Link company to Project B',
+      });
+
+      const renamed = await registry.renameCompany({
+        tenantId,
+        companyId,
+        name: 'Hillcrest Property Management',
+        expectedRevision: 1,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Correct official company name',
+      });
+      expect(renamed).toMatchObject({
+        companyId,
+        name: 'Hillcrest Property Management',
+        revision: 2,
+        numberIds: [lineId],
+      });
+      expect(await registry.listProjectCompanies(tenantId)).toEqual(
+        expect.arrayContaining([
+          { groupId: 'group-a', companyId, enabled: true, revision: 1 },
+          { groupId: 'group-b', companyId, enabled: true, revision: 1 },
+        ]),
+      );
+      expect(await registry.listProjects(tenantId)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            groupId: 'group-a',
+            name: 'Synthetic site A',
+            sourceScope: 'membership_observation',
+            activeMemberCount: 2,
+            memberUserIds: [userA, userB].sort(),
+          }),
+          expect.objectContaining({
+            groupId: 'group-b',
+            name: 'Synthetic site B',
+            sourceScope: 'membership_observation',
+            activeMemberCount: 1,
+            memberUserIds: [userA].sort(),
+          }),
+        ]),
+      );
+      const numberRows = await pool.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM leaf_whatsapp_company.lines WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      expect(numberRows.rows).toEqual([{ count: '1' }]);
+      const eventCount = await pool.query<{ count: string }>(
+        `SELECT count(*)::text AS count FROM leaf_whatsapp_company.registry_events WHERE tenant_id=$1`,
+        [tenantId],
+      );
+      expect(eventCount.rows[0]?.count).toBe('5');
+    });
+
+    test('a Number can be reused across Projects while direct User assignment limits WhatsApp access', async () => {
+      await configure('group-a');
+      await configure('group-b');
+      await registry.assignNumberToUser({
+        tenantId,
+        lineId,
+        userId: userA,
+        expectedRevision: 0,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Assign Number to synthetic User',
+      });
+      expect(await access.projectMemberLineIds(tenantId, userA)).toEqual([lineId]);
+      expect(await access.projectMemberLineIds(tenantId, userB)).toEqual([lineId]);
       expect(await lines.listAssignedLines(tenantId, userA)).toHaveLength(1);
-      expect(await lines.listAssignedLines(tenantId, userB)).toHaveLength(1);
+      expect(await lines.listAssignedLines(tenantId, userB)).toEqual([]);
       expect(await lines.listAssignedLines(randomUUID(), userA)).toEqual([]);
-      const groups = await access.listGroups(tenantId);
-      expect(groups.find((group) => group.groupId === 'group-a')?.members).toHaveLength(2);
+      expect(await access.listProjectLines(tenantId)).toHaveLength(2);
       const events = await pool.query(
-        `SELECT grants FROM leaf_whatsapp_company.project_line_events WHERE tenant_id=$1`,
+        `SELECT audit_id FROM leaf_whatsapp_company.project_line_events WHERE tenant_id=$1`,
         [tenantId],
       );
       expect(events.rows).toHaveLength(2);
     });
 
-    test('rejects nonmembers, cross-tenant lines and stale revisions without changing grants', async () => {
-      await expect(configure('group-b', [{ userId: userB, canPair: true }])).rejects.toMatchObject({
+    test('Number assignment supports reassignment and unassignment with revision and audit history', async () => {
+      const first = await registry.assignNumberToUser({
+        tenantId,
+        lineId,
+        userId: userA,
+        expectedRevision: 0,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Assign Number to synthetic User A',
+      });
+      const second = await registry.assignNumberToUser({
+        tenantId,
+        lineId,
+        userId: userB,
+        expectedRevision: first.revision,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Transfer Number to synthetic User B',
+      });
+
+      expect(first).toEqual({ lineId, userId: userA, revision: 1 });
+      expect(second).toEqual({ lineId, userId: userB, revision: 2 });
+      await expect(
+        registry.assignNumberToUser({
+          tenantId,
+          lineId,
+          userId: userA,
+          expectedRevision: 1,
+          auditId: randomUUID(),
+          actorUserId: admin,
+          reason: 'Attempt stale Number assignment',
+        }),
+      ).rejects.toMatchObject({ code: 'WHATSAPP_REGISTRY_CONFLICT' });
+      const unassigned = await registry.assignNumberToUser({
+        tenantId,
+        lineId,
+        userId: null,
+        expectedRevision: second.revision,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Remove current Number assignment',
+      });
+
+      expect(unassigned).toEqual({ lineId, userId: null, revision: 3 });
+      expect(await registry.listNumberUserAssignments(tenantId)).toEqual([
+        { lineId, userId: null, revision: 3 },
+      ]);
+      const history = await pool.query(
+        `SELECT previous_user_id,user_id,revision FROM leaf_whatsapp_company.number_user_assignment_events
+         WHERE tenant_id=$1 AND line_id=$2 ORDER BY revision`,
+        [tenantId, lineId],
+      );
+      expect(history.rows).toEqual([
+        { previous_user_id: null, user_id: userA, revision: 1 },
+        { previous_user_id: userA, user_id: userB, revision: 2 },
+        { previous_user_id: userB, user_id: null, revision: 3 },
+      ]);
+    });
+
+    test('rejects empty Projects, cross-tenant lines and stale revisions', async () => {
+      await expect(configure('group-empty')).rejects.toMatchObject({
         code: 'WHATSAPP_ACCESS_DENIED',
       });
-      await configure('group-a', [{ userId: userA, canPair: true }]);
-      await expect(configure('group-a', [{ userId: userB, canPair: true }])).rejects.toMatchObject({
+      await configure('group-a');
+      await expect(configure('group-a')).rejects.toMatchObject({
         code: 'WHATSAPP_ACCESS_CONFLICT',
       });
       await expect(
@@ -167,7 +333,6 @@ integration(
           tenantId: randomUUID(),
           lineId,
           groupId: 'group-a',
-          grants: [],
           enabled: true,
           isDefault: true,
           expectedRevision: 0,
@@ -176,20 +341,17 @@ integration(
           reason: 'Cross-tenant test',
         }),
       ).rejects.toMatchObject({ code: 'WHATSAPP_ACCESS_DENIED' });
-      expect(await access.grantedLineIds(tenantId, userA, true)).toEqual([lineId]);
-      expect(await access.grantedLineIds(tenantId, userB)).toEqual([]);
+      expect(await access.projectMemberLineIds(tenantId, userA)).toEqual([lineId]);
+      expect(await access.projectMemberLineIds(randomUUID(), userB)).toEqual([]);
     });
 
     test('Group revocation and user offboarding remove access while preserving the line', async () => {
-      await configure('group-a', [
-        { userId: userA, canPair: true },
-        { userId: userB, canPair: true },
-      ]);
+      await configure('group-a');
       await pool.query(
         `UPDATE leaf_foundation.memberships SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND river_user_id=$2`,
         [tenantId, userA],
       );
-      expect(await access.grantedLineIds(tenantId, userA)).toEqual([]);
+      expect(await access.projectMemberLineIds(tenantId, userA)).toEqual([]);
       expect(await lines.listAssignedLines(tenantId, userA)).toEqual([]);
       await lines.offboardPlatformUser({
         tenantId,
@@ -198,7 +360,7 @@ integration(
         reason: 'Isolated offboarding',
         occurredAt: at,
       });
-      expect(await access.grantedLineIds(tenantId, userB)).toEqual([]);
+      expect(await access.projectMemberLineIds(tenantId, userB)).toEqual([]);
       expect(await lines.listAssignedLines(tenantId, userB)).toEqual([]);
       expect(await lines.getLine(tenantId, lineId)).not.toBeNull();
       await expect(
@@ -206,7 +368,6 @@ integration(
           tenantId,
           lineId,
           groupId: 'group-a',
-          grants: [],
           enabled: false,
           isDefault: false,
           expectedRevision: 1,
@@ -214,7 +375,7 @@ integration(
           actorUserId: admin,
           reason: 'Disable after all members leave',
         }),
-      ).resolves.toMatchObject({ enabled: false, grants: [] });
+      ).resolves.toMatchObject({ enabled: false });
     });
 
     test('receiver discovery compares UUID connections with text provider references safely', async () => {
@@ -427,28 +588,15 @@ integration(
     });
 
     test('handover and revoked Group membership cannot erase or read line-owned captured data', async () => {
-      await configure('group-a', [{ userId: userA, canPair: true }]);
-      const holderProfileId = randomUUID();
-      await lines.saveStaffProfile({
-        tenantId,
-        staffProfileId: holderProfileId,
-        displayName: 'Synthetic current holder',
-        platformUserId: userA,
-        status: 'active',
-        auditId: randomUUID(),
-        changedByUserId: admin,
-        reason: 'Synthetic holder assignment for isolation test',
-        occurredAt: at,
-        sourceReference: 'test:project-access-holder',
-      });
-      await lines.assignLine({
+      await configure('group-a');
+      await registry.assignNumberToUser({
         tenantId,
         lineId,
-        assignedStaffProfileId: holderProfileId,
+        userId: userA,
+        expectedRevision: 0,
         auditId: randomUUID(),
-        changedByUserId: admin,
-        reason: 'Synthetic holder assignment for isolation test',
-        occurredAt: at,
+        actorUserId: admin,
+        reason: 'Assign Number before synthetic handover',
       });
       const observation = parseWacliPhoneIdentityObservation(
         {
@@ -525,7 +673,9 @@ integration(
         expect(
           (await data.listChats(scope, { platformUserId: userA }, { includePreferences: true }))
             .items[0],
-        ).toMatchObject({ preferences: { pinned: true, chatId: '12025550124@s.whatsapp.net' } });
+        ).toMatchObject({
+          preferences: { pinned: true, chatId: '12025550124@s.whatsapp.net' },
+        });
         await expect(
           companyChatPreferences(preferenceClient, scope, userA, '12025550124@s.whatsapp.net', {
             dailySummaryEnabled: true,
@@ -539,14 +689,18 @@ integration(
       } finally {
         preferenceClient.release();
       }
-      await configure('group-a', [{ userId: userB, canPair: true }], 1);
-      expect(await lines.listCurrentHolderLines(tenantId, userA)).toHaveLength(1);
-      expect(await lines.listCurrentHolderLines(tenantId, userB)).toHaveLength(0);
-      expect(await lines.listAssignedLines(tenantId, userA)).toEqual([]);
-      await expect(data.listChats(scope, { platformUserId: userA }, {})).resolves.toEqual({
-        items: [],
-        nextCursor: null,
+      await registry.assignNumberToUser({
+        tenantId,
+        lineId,
+        userId: userB,
+        expectedRevision: 1,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Transfer Number to synthetic User B',
       });
+      expect(await lines.listAssignedLines(tenantId, userA)).toEqual([]);
+      expect(await lines.listAssignedLines(tenantId, userB)).toHaveLength(1);
+      expect((await data.listChats(scope, { platformUserId: userA }, {})).items).toHaveLength(1);
       expect((await data.listChats(scope, { platformUserId: userB }, {})).items).toHaveLength(1);
       const privateClient = await pool.connect();
       try {
@@ -554,9 +708,10 @@ integration(
           (await companyChatPreferences(privateClient, scope, userB, '12025550124@s.whatsapp.net'))
             .pinned,
         ).toBe(false);
-        await expect(
-          companyChatPreferences(privateClient, scope, userA, '12025550124@s.whatsapp.net'),
-        ).rejects.toMatchObject({ code: 'WHATSAPP_ACCESS_DENIED' });
+        expect(
+          (await companyChatPreferences(privateClient, scope, userA, '12025550124@s.whatsapp.net'))
+            .pinned,
+        ).toBe(true);
       } finally {
         privateClient.release();
       }
@@ -568,6 +723,7 @@ integration(
         items: [],
         nextCursor: null,
       });
+      expect((await data.listChats(scope, { platformUserId: userA }, {})).items).toHaveLength(1);
       const retained = await pool.query(
         `SELECT count(*)::int AS count FROM leaf_whatsapp_company.messages WHERE tenant_id=$1 AND line_id=$2`,
         [tenantId, lineId],
@@ -576,7 +732,7 @@ integration(
     });
 
     test('company summaries use administrator policy and persist across user handover', async () => {
-      await configure('group-a', [{ userId: userA, canPair: true }]);
+      await configure('group-a');
       const observation = parseWacliPhoneIdentityObservation(
         {
           success: true,
@@ -723,7 +879,7 @@ integration(
       await summaries.tick(due, () => false);
       expect(summarize).toHaveBeenCalledTimes(1);
       expect(reportFailure).not.toHaveBeenCalled();
-      await configure('group-a', [{ userId: userB, canPair: false }], 1);
+      await configure('group-a', 1);
       const client = await pool.connect();
       try {
         expect((await summaries.list(scope, userA, false, client)).items).toEqual([]);
@@ -815,7 +971,12 @@ integration(
         [tenantId, lineId],
       );
       expect(restarted.rows).toEqual([
-        { attempts: 1, policy_revision: 4, time_zone: 'Asia/Singapore', next_date: '2026-10-23' },
+        {
+          attempts: 1,
+          policy_revision: 4,
+          time_zone: 'Asia/Singapore',
+          next_date: '2026-10-23',
+        },
       ]);
       await policies.set({
         tenantId,
@@ -839,7 +1000,12 @@ integration(
         [tenantId, lineId],
       );
       expect(changedZone.rows).toEqual([
-        { attempts: 1, policy_revision: 5, time_zone: 'UTC', next_date: '2026-10-23' },
+        {
+          attempts: 1,
+          policy_revision: 5,
+          time_zone: 'UTC',
+          next_date: '2026-10-23',
+        },
       ]);
     });
   },

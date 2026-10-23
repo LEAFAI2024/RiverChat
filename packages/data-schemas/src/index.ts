@@ -156,11 +156,28 @@ export {
   companyLineAccessSql,
 } from './methods/whatsappAccess';
 export type {
-  WhatsAppProjectGrant,
   WhatsAppProjectLine,
   WhatsAppProjectLineWrite,
   WhatsAppProjectMembers,
 } from './methods/whatsappAccess';
+export {
+  WhatsAppRegistryError,
+  WhatsAppRegistryStore,
+  WHATSAPP_COMPANY_REGISTRY_SCHEMA,
+} from './methods/whatsappRegistry';
+export type {
+  WhatsAppCompanyCreate,
+  WhatsAppCompanyLinkWrite,
+  WhatsAppCompanyNumberLink,
+  WhatsAppCompanyRecord,
+  WhatsAppCompanyWrite,
+  WhatsAppNumberUserAssignment,
+  WhatsAppNumberUserAssignmentWrite,
+  WhatsAppProjectCompanyLink,
+  WhatsAppProjectCompanyWrite,
+  WhatsAppProjectRecord,
+  WhatsAppRegistryErrorCode,
+} from './methods/whatsappRegistry';
 export {
   WhatsAppEnrollmentStore,
   WHATSAPP_COMPANY_ENROLLMENT_SCHEMA,

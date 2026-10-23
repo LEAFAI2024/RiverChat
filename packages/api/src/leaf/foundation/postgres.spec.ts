@@ -67,6 +67,7 @@ integration('durable PostgreSQL foundation', () => {
       'scopes',
       'snapshots',
       'memberships',
+      'projects',
       'sessions',
       'identities',
     ]) {
@@ -84,6 +85,28 @@ integration('durable PostgreSQL foundation', () => {
     await service.bindSession(context, identity, new Date('2027-01-01'));
     await service.refresh(context, 'login', { requestId: requestId() });
     remote.mockClear();
+  });
+
+  test('persists observed PMS Projects independently from each User membership response', async () => {
+    const before = await pool.query<{ group_id: string; source_name: string }>(
+      `SELECT group_id,source_name FROM leaf_foundation.projects WHERE tenant_id=$1 ORDER BY group_id`,
+      [tenant],
+    );
+    expect(before.rows).toEqual([
+      { group_id: '1', source_name: '' },
+      { group_id: '2', source_name: 'Other' },
+    ]);
+
+    await service.bindSession(
+      context,
+      { ...identity, memberships: identity.memberships.slice(0, 1) },
+      new Date('2027-01-01'),
+    );
+    const after = await pool.query<{ group_id: string; source_name: string }>(
+      `SELECT group_id,source_name FROM leaf_foundation.projects WHERE tenant_id=$1 ORDER BY group_id`,
+      [tenant],
+    );
+    expect(after.rows).toEqual(before.rows);
   });
 
   test('offline recipient checks exact tenant, user and Group with a fresh Access Right call', async () => {
@@ -149,7 +172,9 @@ integration('durable PostgreSQL foundation', () => {
   });
   test('open reuses fresh snapshots and refreshes them after the freshness window', async () => {
     const before = await service.listGroups(context);
-    const opened = await service.refresh(context, 'open', { requestId: requestId() });
+    const opened = await service.refresh(context, 'open', {
+      requestId: requestId(),
+    });
     expect(remote).not.toHaveBeenCalled();
     expect(opened.groups).toEqual(
       before.map((group) => ({
@@ -167,14 +192,18 @@ integration('durable PostgreSQL foundation', () => {
       WHERE tenant_id=$1 AND river_user_id=$2 AND group_id='2'`,
       [tenant, context.riverUserId, new Date(time.getTime() - FRESH_AGE_MS)],
     );
-    const partiallyStale = await service.refresh(context, 'open', { requestId: requestId() });
+    const partiallyStale = await service.refresh(context, 'open', {
+      requestId: requestId(),
+    });
     expect(remote).toHaveBeenCalledTimes(1);
     expect(remote).toHaveBeenCalledWith(context.leafUserId, '2');
     expect(partiallyStale.groups.map((group) => group.groupId)).toEqual(['1', '2']);
 
     remote.mockClear();
     time = new Date(time.getTime() + FRESH_AGE_MS);
-    const refreshed = await service.refresh(context, 'open', { requestId: requestId() });
+    const refreshed = await service.refresh(context, 'open', {
+      requestId: requestId(),
+    });
     expect(remote).toHaveBeenCalledTimes(2);
     expect(refreshed.groups.every((group) => group.success)).toBe(true);
   });
@@ -203,13 +232,25 @@ integration('durable PostgreSQL foundation', () => {
         service.selectRoom(context, { type: 'single', groupIds: ['1'] }),
       ).resolves.toMatchObject({ state: 'READY' });
       await expect(
-        service.createScope(context, { type: 'single', groupIds: ['1'], permission }),
+        service.createScope(context, {
+          type: 'single',
+          groupIds: ['1'],
+          permission,
+        }),
       ).resolves.toMatchObject({ groupIds: ['1'] });
       await expect(
-        service.createScope(context, { type: 'single', groupIds: ['2'], permission }),
+        service.createScope(context, {
+          type: 'single',
+          groupIds: ['2'],
+          permission,
+        }),
       ).rejects.toThrow('SNAPSHOT_NOT_USABLE');
       await expect(
-        service.createScope(context, { type: 'all-group', groupIds: ['1', '2'], permission }),
+        service.createScope(context, {
+          type: 'all-group',
+          groupIds: ['1', '2'],
+          permission,
+        }),
       ).rejects.toThrow('SNAPSHOT_NOT_USABLE');
       expect(remote).not.toHaveBeenCalled();
     },
@@ -217,12 +258,20 @@ integration('durable PostgreSQL foundation', () => {
   test('fresh24h and offline72h expire at boundaries without extending capture time', async () => {
     time = new Date(time.getTime() + FRESH_AGE_MS);
     expect((await service.listGroups(context))[0].state).toBe('CACHED');
-    await service.createScope(context, { type: 'all-group', groupIds: ['1', '2'], permission });
+    await service.createScope(context, {
+      type: 'all-group',
+      groupIds: ['1', '2'],
+      permission,
+    });
     time = new Date('2026-09-28T00:00:00Z');
     time = new Date(time.getTime() + MAX_CACHE_AGE_MS);
     expect((await service.listGroups(context))[0].state).toBe('STALE');
     await expect(
-      service.createScope(context, { type: 'single', groupIds: ['1'], permission }),
+      service.createScope(context, {
+        type: 'single',
+        groupIds: ['1'],
+        permission,
+      }),
     ).rejects.toThrow('SNAPSHOT_NOT_USABLE');
   });
   test('shorter explicit application cache limit enforced', async () => {
@@ -239,7 +288,9 @@ integration('durable PostgreSQL foundation', () => {
     const before = (await service.listGroups(context))[0].snapshot;
     time = new Date(time.getTime() + FRESH_AGE_MS + 1);
     remote.mockRejectedValue(new FoundationError('ACCESS_TRANSPORT_FAILED'));
-    const result = await service.refresh(context, 'reconnect', { requestId: requestId() });
+    const result = await service.refresh(context, 'reconnect', {
+      requestId: requestId(),
+    });
     expect(result.success).toBe(false);
     const group = (await service.listGroups(context))[0];
     expect(group.snapshot).toEqual(before);
@@ -252,22 +303,37 @@ integration('durable PostgreSQL foundation', () => {
       packages: [],
     }));
     expect(
-      (await service.refresh(context, 'manual', { requestId: requestId(), groupIds: ['1'] }))
-        .success,
+      (
+        await service.refresh(context, 'manual', {
+          requestId: requestId(),
+          groupIds: ['1'],
+        })
+      ).success,
     ).toBe(false);
     const groups = await service.listGroups(context);
     expect(groups[0].state).toBe('INVALID');
     expect(groups[0].snapshot).toBeUndefined();
     expect(groups[1].state).toBe('FRESH');
     await expect(
-      service.createScope(context, { type: 'all-group', groupIds: ['1', '2'], permission }),
+      service.createScope(context, {
+        type: 'all-group',
+        groupIds: ['1', '2'],
+        permission,
+      }),
     ).rejects.toThrow('SNAPSHOT_NOT_USABLE');
   });
   test('malformed or mismatched refresh clears cached allow', async () => {
     remote.mockImplementation(async () => accessFixture('different', '1'));
-    await service.refresh(context, 'manual', { requestId: requestId(), groupIds: ['1'] });
+    await service.refresh(context, 'manual', {
+      requestId: requestId(),
+      groupIds: ['1'],
+    });
     await expect(
-      service.createScope(context, { type: 'single', groupIds: ['1'], permission }),
+      service.createScope(context, {
+        type: 'single',
+        groupIds: ['1'],
+        permission,
+      }),
     ).rejects.toThrow('SNAPSHOT_NOT_USABLE');
   });
   test('all-group checks each group independently without a remote switch call', async () => {
@@ -279,20 +345,34 @@ integration('durable PostgreSQL foundation', () => {
     expect(scope.snapshotVersions.map((entry) => entry.groupId)).toEqual(['1', '2']);
     expect(remote).not.toHaveBeenCalled();
     await expect(
-      service.createScope(context, { type: 'all-group', groupIds: ['1', 'unlisted'], permission }),
+      service.createScope(context, {
+        type: 'all-group',
+        groupIds: ['1', 'unlisted'],
+        permission,
+      }),
     ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     remote.mockImplementation(async (userId, groupId) => {
       const payload = accessFixture(userId, groupId);
       payload.packages[0].modules[0].actions.disabled = ['all'];
       return payload;
     });
-    await service.refresh(context, 'manual', { requestId: requestId(), groupIds: ['2'] });
+    await service.refresh(context, 'manual', {
+      requestId: requestId(),
+      groupIds: ['2'],
+    });
     await expect(
-      service.createScope(context, { type: 'all-group', groupIds: ['1', '2'], permission }),
+      service.createScope(context, {
+        type: 'all-group',
+        groupIds: ['1', '2'],
+        permission,
+      }),
     ).rejects.toThrow('PERMISSION_DENIED');
   });
   test('room is module-independent, durable and conveys no resource permission', async () => {
-    const room = await service.selectRoom(context, { type: 'all-group', groupIds: ['1', '2'] });
+    const room = await service.selectRoom(context, {
+      type: 'all-group',
+      groupIds: ['1', '2'],
+    });
     expect(room.state).toBe('READY');
     expect(await replica.getSavedRoom(context)).toEqual(room);
     expect(remote).not.toHaveBeenCalled();
@@ -305,7 +385,10 @@ integration('durable PostgreSQL foundation', () => {
     ).rejects.toThrow('HIGH_RISK_ONLINE_REQUIRED');
   });
   test('membership removal revokes cached snapshot and saved room', async () => {
-    await service.selectRoom(context, { type: 'all-group', groupIds: ['1', '2'] });
+    await service.selectRoom(context, {
+      type: 'all-group',
+      groupIds: ['1', '2'],
+    });
     await service.bindSession(
       context,
       { ...identity, memberships: [identity.memberships[0]] },
@@ -314,7 +397,11 @@ integration('durable PostgreSQL foundation', () => {
     expect((await replica.listGroups(context)).map((group) => group.groupId)).toEqual(['1']);
     expect((await replica.getSavedRoom(context))?.state).toBe('REVOKED');
     await expect(
-      service.createScope(context, { type: 'single', groupIds: ['2'], permission }),
+      service.createScope(context, {
+        type: 'single',
+        groupIds: ['2'],
+        permission,
+      }),
     ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
   });
   test('profile-only session binding preserves previously verified memberships and snapshots', async () => {
@@ -346,7 +433,10 @@ integration('durable PostgreSQL foundation', () => {
       new Date('2027-01-01'),
     );
     expect(await service.listGroups(firstLogin)).toEqual([]);
-    const firstLoginIdentity = await pool.query<{ email: string; name: string }>(
+    const firstLoginIdentity = await pool.query<{
+      email: string;
+      name: string;
+    }>(
       'SELECT email,name FROM leaf_foundation.identities WHERE tenant_id=$1 AND river_user_id=$2',
       [tenant, firstLogin.riverUserId],
     );
@@ -354,7 +444,11 @@ integration('durable PostgreSQL foundation', () => {
       { email: 'updated@example.test', name: 'Updated profile name' },
     ]);
     await expect(
-      service.createScope(firstLogin, { type: 'single', groupIds: ['1'], permission }),
+      service.createScope(firstLogin, {
+        type: 'single',
+        groupIds: ['1'],
+        permission,
+      }),
     ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
   });
   test('role change requires a new snapshot rather than reusing cached rights', async () => {
@@ -418,7 +512,12 @@ integration('durable PostgreSQL foundation', () => {
     ] as const) {
       const key = requestId();
       expect(
-        (await service.refresh(context, reason, { requestId: key, groupIds: ['1'] })).success,
+        (
+          await service.refresh(context, reason, {
+            requestId: key,
+            groupIds: ['1'],
+          })
+        ).success,
       ).toBe(true);
       const events = await pool.query<{ event: string }>(
         'SELECT event FROM leaf_foundation.audits WHERE tenant_id=$1 AND event=$2',
@@ -466,7 +565,10 @@ integration('durable PostgreSQL foundation', () => {
       new Date('2027-01-01'),
     );
     const refreshed = (
-      await service.refresh(context, 'manual', { requestId: requestId(), groupIds: ['1'] })
+      await service.refresh(context, 'manual', {
+        requestId: requestId(),
+        groupIds: ['1'],
+      })
     ).groups[0];
     expect(refreshed.success).toBe(true);
     expect(remote).toHaveBeenCalledWith('1', '1');
@@ -494,8 +596,13 @@ integration('durable PostgreSQL foundation', () => {
       (await replica.listGroups(context))[0].snapshot?.payload.packages[0].roles[0].role_code,
     ).toBe('MANAGER');
     expect(
-      (await replica.createScope(context, { type: 'single', groupIds: ['1'], permission }))
-        .groupIds,
+      (
+        await replica.createScope(context, {
+          type: 'single',
+          groupIds: ['1'],
+          permission,
+        })
+      ).groupIds,
     ).toEqual(['1']);
   });
   test('empty Login codes with no MCP packages still fail and clear the old snapshot', async () => {
@@ -524,13 +631,24 @@ integration('durable PostgreSQL foundation', () => {
   test('explicit revoke invalidates allow and transport failures cannot resurrect it', async () => {
     remote.mockRejectedValue(new FoundationError('ACCESS_REVOKED'));
     expect(
-      (await service.refresh(context, 'manual', { requestId: requestId(), groupIds: ['1'] }))
-        .success,
+      (
+        await service.refresh(context, 'manual', {
+          requestId: requestId(),
+          groupIds: ['1'],
+        })
+      ).success,
     ).toBe(false);
     remote.mockRejectedValue(new FoundationError('ACCESS_TRANSPORT_FAILED'));
-    await service.refresh(context, 'reconnect', { requestId: requestId(), groupIds: ['1'] });
+    await service.refresh(context, 'reconnect', {
+      requestId: requestId(),
+      groupIds: ['1'],
+    });
     await expect(
-      service.createScope(context, { type: 'single', groupIds: ['1'], permission }),
+      service.createScope(context, {
+        type: 'single',
+        groupIds: ['1'],
+        permission,
+      }),
     ).rejects.toThrow('GROUP_NOT_AUTHORIZED');
     expect((await service.listGroups(context)).map((group) => group.groupId)).toEqual(['2']);
   });

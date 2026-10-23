@@ -12,7 +12,6 @@ import type {
 } from './admin';
 import type {
   PendingWhatsAppCompanyLine,
-  StaffProfile,
   VerifiedPhoneIdentityEvidence,
 } from './types';
 import { createWhatsAppCompanyLineAdminRouter } from './admin';
@@ -23,7 +22,6 @@ const tenantId = 'tenant-trusted';
 const actorUserId = 'admin-trusted';
 const lineId = '12345678-1234-4234-8234-123456789abc';
 const providerAccountId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-const staffProfileId = '87654321-4321-4321-8321-abcdefabcdef';
 const platformUserId = 'river-user-42';
 const reason = 'Company line ownership setup';
 const occurredAt = '2026-10-12T01:02:03.000Z';
@@ -50,14 +48,6 @@ const identityEvidence: VerifiedPhoneIdentityEvidence = {
   verificationReference: 'admin-confirmation-ref',
 };
 
-const staffProfile: StaffProfile = {
-  tenantId,
-  staffProfileId,
-  displayName: 'Staff member',
-  platformUserId,
-  status: 'active',
-};
-
 type AdminStore = WhatsAppCompanyLineAdminOptions['store'];
 
 function setup() {
@@ -79,46 +69,17 @@ function setup() {
     identityGeneration: 1,
     lifecycle: 'pending_verification',
   }));
-  const listStaffProfiles = jest.fn<
-    ReturnType<AdminStore['listStaffProfiles']>,
-    Parameters<AdminStore['listStaffProfiles']>
-  >(async () => []);
-  const saveStaffProfile = jest.fn<
-    ReturnType<AdminStore['saveStaffProfile']>,
-    Parameters<AdminStore['saveStaffProfile']>
-  >(async (input) => ({
-    tenantId: input.tenantId,
-    staffProfileId: input.staffProfileId,
-    displayName: input.displayName,
-    ...(input.platformUserId === null ? {} : { platformUserId: input.platformUserId }),
-    status: input.status,
-  }));
   const getLine = jest.fn<ReturnType<AdminStore['getLine']>, Parameters<AdminStore['getLine']>>(
     async () => ({
       line: pendingLine,
       createdByUserId: actorUserId,
       createdAt: occurredAt,
-      assignedStaffProfileId: null,
-      assignedStaffDisplayName: null,
     }),
   );
   const verifyIdentity = jest.fn<
     ReturnType<AdminStore['verifyIdentity']>,
     Parameters<AdminStore['verifyIdentity']>
   >(async (_scope, evidence) => verifyWhatsAppCompanyLineIdentity(pendingLine, evidence));
-  const assignLine = jest.fn<
-    ReturnType<AdminStore['assignLine']>,
-    Parameters<AdminStore['assignLine']>
-  >(async (input) => ({
-    auditId: input.auditId,
-    tenantId: input.tenantId,
-    lineId: input.lineId,
-    previousStaffProfileId: null,
-    assignedStaffProfileId: input.assignedStaffProfileId,
-    changedByUserId: input.changedByUserId,
-    reason: input.reason,
-    occurredAt: input.occurredAt,
-  }));
   const policy: WhatsAppCompanyPolicy = {
     receivingEnabled: true,
     dailySummaryEnabled: false,
@@ -128,7 +89,6 @@ function setup() {
   const getPolicy = jest.fn(async () => policy);
   const setPolicy = jest.fn(async () => policy);
   const accessStore: WhatsAppCompanyLineAdminOptions['accessStore'] = {
-    listGroups: jest.fn(async () => []),
     listProjectLines: jest.fn(async () => []),
     configure: jest.fn(async (input) => ({
       groupId: input.groupId,
@@ -136,18 +96,45 @@ function setup() {
       enabled: input.enabled,
       isDefault: input.isDefault,
       revision: input.expectedRevision + 1,
-      grants: input.grants,
+    })),
+  };
+  const registryStore: WhatsAppCompanyLineAdminOptions['registryStore'] = {
+    listCompanies: jest.fn(async () => []),
+    listCompanyNumbers: jest.fn(async () => []),
+    listNumberUserAssignments: jest.fn(async () => []),
+    listProjects: jest.fn(async () => []),
+    listProjectCompanies: jest.fn(async () => []),
+    createCompany: jest.fn(async (input) => ({
+      companyId: input.companyId,
+      name: input.name,
+      revision: 1,
+      numberIds: [],
+    })),
+    renameCompany: jest.fn(async (input) => ({
+      companyId: input.companyId,
+      name: input.name,
+      revision: input.expectedRevision + 1,
+      numberIds: [],
+    })),
+    setCompanyNumber: jest.fn(async () => undefined),
+    setProjectCompany: jest.fn(async (input) => ({
+      groupId: input.groupId,
+      companyId: input.companyId,
+      enabled: input.enabled,
+      revision: input.expectedRevision + 1,
+    })),
+    assignNumberToUser: jest.fn(async (input) => ({
+      lineId: input.lineId,
+      userId: input.userId,
+      revision: input.expectedRevision + 1,
     })),
   };
   const store: jest.Mocked<AdminStore> = {
     listLines,
     inventoryLegacySources,
     createLine,
-    listStaffProfiles,
-    saveStaffProfile,
     getLine,
     verifyIdentity,
-    assignLine,
   };
   const resolveTrustedContext = jest.fn<
     ReturnType<WhatsAppCompanyLineAdminOptions['resolveTrustedContext']>,
@@ -199,6 +186,7 @@ function setup() {
   const options: WhatsAppCompanyLineAdminOptions = {
     store,
     policyStore: { get: getPolicy, set: setPolicy },
+    registryStore,
     accessStore,
     listEnrollments: jest.fn(async () => []),
     enrollLine: jest.fn(async () => ({
@@ -242,6 +230,7 @@ function setup() {
     getPolicy,
     setPolicy,
     accessStore,
+    registryStore,
   };
 }
 
@@ -300,35 +289,163 @@ test('ordinary read permission cannot change company policy', async () => {
   expect(state.setPolicy).not.toHaveBeenCalled();
 });
 
-test('Group data grants cannot enable QR pairing', async () => {
+test('administrator can register and rename an independent Company record', async () => {
   const state = setup();
-  const rejected = await request(state.app)
-    .put(`/admin/whatsapp-company-lines/groups/hillcrest/lines/${lineId}`)
-    .send({
-      enabled: true,
-      isDefault: false,
-      expectedRevision: 0,
-      grants: [{ userId: platformUserId, canPair: true }],
+  const created = await request(state.app)
+    .post('/admin/whatsapp-company-lines/companies')
+    .send({ name: 'Hillcrest Management', reason });
+
+  expect(created.status).toBe(201);
+  expect(created.body.company).toMatchObject({
+    name: 'Hillcrest Management',
+    revision: 1,
+  });
+  expect(state.registryStore.createCompany).toHaveBeenCalledWith(
+    expect.objectContaining({
+      tenantId,
+      companyId: expect.any(String),
+      name: 'Hillcrest Management',
+      actorUserId,
       reason,
-    });
-
-  expect(rejected.status).toBe(400);
-  expect(state.accessStore.configure).not.toHaveBeenCalled();
-
-  const saved = await request(state.app)
-    .put(`/admin/whatsapp-company-lines/groups/hillcrest/lines/${lineId}`)
-    .send({
-      enabled: true,
-      isDefault: false,
-      expectedRevision: 0,
-      grants: [{ userId: platformUserId, canPair: false }],
-      reason,
-    });
-
-  expect(saved.status).toBe(200);
-  expect(state.accessStore.configure).toHaveBeenCalledWith(
-    expect.objectContaining({ grants: [{ userId: platformUserId, canPair: false }] }),
+    }),
   );
+
+  const companyId = created.body.company.companyId as string;
+  const renamed = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/companies/${companyId}`)
+    .send({
+      name: 'Hillcrest Property Management',
+      expectedRevision: 1,
+      reason,
+    });
+
+  expect(renamed.status).toBe(200);
+  expect(state.registryStore.renameCompany).toHaveBeenCalledWith(
+    expect.objectContaining({
+      tenantId,
+      companyId,
+      name: 'Hillcrest Property Management',
+      expectedRevision: 1,
+      actorUserId,
+    }),
+  );
+  expect(state.recordMutationIntent).not.toHaveBeenCalled();
+});
+
+test('administrator reads the locally persisted PMS Project directory', async () => {
+  const state = setup();
+  const response = await request(state.app).get('/admin/whatsapp-company-lines/projects');
+
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({
+    projects: [],
+    sourceCoverage: 'verified_user_membership_observations',
+  });
+  expect(state.registryStore.listProjects).toHaveBeenCalledWith(tenantId);
+});
+
+test('administrator reads Company-Number link revisions for safe edits', async () => {
+  const state = setup();
+  jest
+    .mocked(state.registryStore.listCompanyNumbers)
+    .mockResolvedValue([{ companyId: randomUUID(), lineId, enabled: true, revision: 3 }]);
+  const response = await request(state.app).get('/admin/whatsapp-company-lines/company-numbers');
+
+  expect(response.status).toBe(200);
+  expect(response.body.links).toHaveLength(1);
+  expect(response.body.links[0]).toEqual({
+    companyId: expect.any(String),
+    lineId,
+    enabled: true,
+    revision: 3,
+  });
+  expect(state.registryStore.listCompanyNumbers).toHaveBeenCalledWith(tenantId);
+});
+
+test('administrator reads current Number-to-User assignments', async () => {
+  const state = setup();
+  jest
+    .mocked(state.registryStore.listNumberUserAssignments)
+    .mockResolvedValue([{ lineId, userId: platformUserId, revision: 2 }]);
+
+  const response = await request(state.app).get('/admin/whatsapp-company-lines/number-assignments');
+
+  expect(response.status).toBe(200);
+  expect(response.body.assignments).toEqual([{ lineId, userId: platformUserId, revision: 2 }]);
+  expect(state.registryStore.listNumberUserAssignments).toHaveBeenCalledWith(tenantId);
+});
+
+test('administrator assigns a Number directly to an eligible system User', async () => {
+  const state = setup();
+
+  const response = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/numbers/${lineId}/assignment`)
+    .send({ userId: platformUserId, expectedRevision: 0, reason });
+
+  expect(response.status).toBe(200);
+  expect(state.isEligiblePlatformUser).toHaveBeenCalledWith(
+    { tenantId, actorUserId },
+    platformUserId,
+  );
+  expect(state.registryStore.assignNumberToUser).toHaveBeenCalledWith(
+    expect.objectContaining({
+      tenantId,
+      lineId,
+      userId: platformUserId,
+      expectedRevision: 0,
+      actorUserId,
+      reason,
+    }),
+  );
+  expect(state.recordMutationIntent).not.toHaveBeenCalled();
+});
+
+test('administrator cannot assign a Number to an ineligible system User', async () => {
+  const state = setup();
+  state.isEligiblePlatformUser.mockResolvedValue(false);
+
+  const response = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/numbers/${lineId}/assignment`)
+    .send({ userId: platformUserId, expectedRevision: 0, reason });
+
+  expect(response.status).toBe(404);
+  expect(response.body.error_code).toBe('WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USER_NOT_FOUND');
+  expect(state.registryStore.assignNumberToUser).not.toHaveBeenCalled();
+});
+
+test('administrator links a registered Number and LEAF Project to a Company', async () => {
+  const state = setup();
+  const companyId = randomUUID();
+  const groupId = 'leaf-group-1';
+  const numberLink = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/companies/${companyId}/numbers/${lineId}`)
+    .send({ enabled: true, expectedRevision: 0, reason });
+  const projectLink = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/projects/${groupId}/companies/${companyId}`)
+    .send({ enabled: true, expectedRevision: 0, reason });
+
+  expect(numberLink.status).toBe(200);
+  expect(projectLink.status).toBe(200);
+  expect(state.registryStore.setCompanyNumber).toHaveBeenCalledWith(
+    expect.objectContaining({ tenantId, companyId, lineId, enabled: true }),
+  );
+  expect(state.registryStore.setProjectCompany).toHaveBeenCalledWith(
+    expect.objectContaining({ tenantId, companyId, groupId, enabled: true }),
+  );
+  expect(state.recordMutationIntent).not.toHaveBeenCalled();
+});
+
+test('read-only administrator cannot mutate Company or Project relationships', async () => {
+  const state = setup();
+  state.authorize.mockImplementation(
+    async (_request, _context, permission) => permission === 'read',
+  );
+  const response = await request(state.app)
+    .post('/admin/whatsapp-company-lines/companies')
+    .send({ name: 'Unauthorized Company', reason });
+
+  expect(response.status).toBe(403);
+  expect(state.registryStore.createCompany).not.toHaveBeenCalled();
 });
 
 beforeEach(() => jest.clearAllMocks());
@@ -377,24 +494,21 @@ it('refuses an authenticated but unauthorized principal before accessing the sto
   const state = setup();
   state.authorize.mockResolvedValue(false);
 
-  const result = await request(state.app).get('/admin/whatsapp-company-lines/staff');
+  const result = await request(state.app).get('/admin/whatsapp-company-lines/lines');
 
   expect(result.status).toBe(403);
   expect(result.headers['cache-control']).toBe('no-store');
   expect(result.body.error_code).toBe('WHATSAPP_COMPANY_LINE_ADMIN_FORBIDDEN');
-  expect(state.store.listStaffProfiles).not.toHaveBeenCalled();
+  expect(state.store.listLines).not.toHaveBeenCalled();
 });
 
-it('uses only the tenant from the trusted server context for line and staff reads', async () => {
+it('uses only the tenant from the trusted server context for line reads', async () => {
   const state = setup();
 
   const lines = await request(state.app).get('/admin/whatsapp-company-lines/lines');
-  const staff = await request(state.app).get('/admin/whatsapp-company-lines/staff');
 
   expect(lines.status).toBe(200);
-  expect(staff.status).toBe(200);
   expect(state.store.listLines).toHaveBeenCalledWith(tenantId);
-  expect(state.store.listStaffProfiles).toHaveBeenCalledWith(tenantId);
 });
 
 it('lists only provider account identifiers and labels in a no-store response', async () => {
@@ -407,21 +521,24 @@ it('lists only provider account identifiers and labels in a no-store response', 
   expect(result.body).toEqual({
     accounts: [{ accountId: providerAccountId, label: 'Personal WhatsApp Live' }],
   });
-  expect(state.listProviderAccounts).toHaveBeenCalledWith({ tenantId, actorUserId });
+  expect(state.listProviderAccounts).toHaveBeenCalledWith({
+    tenantId,
+    actorUserId,
+  });
   expect(JSON.stringify(result.body)).not.toContain('storePath');
 });
 
 it('lists eligible platform users in the trusted company scope with only mapping fields', async () => {
   const state = setup();
   state.listEligiblePlatformUsers.mockResolvedValue([
-    { platformUserId, displayName: 'Platform user' },
+    { platformUserId, displayName: 'Platform user', role: 'USER' },
   ]);
 
   const result = await request(state.app).get('/admin/whatsapp-company-lines/users');
 
   expect(result.status).toBe(200);
   expect(result.body).toEqual({
-    users: [{ platformUserId, displayName: 'Platform user' }],
+    users: [{ platformUserId, displayName: 'Platform user', role: 'USER' }],
     offset: 0,
     limit: 50,
     hasMore: false,
@@ -446,7 +563,10 @@ it('shows read-only legacy inventory and keeps unverified or incomplete scopes q
       sourceRecordCounts: [{ recordKind: 'messages', recordCount: 12 }],
       inventoryCompleteness: 'incomplete',
       inventoryGaps: [
-        { source: 'leaf_whatsapp.manual_sends', reason: 'source_table_missing' },
+        {
+          source: 'leaf_whatsapp.manual_sends',
+          reason: 'source_table_missing',
+        },
         { source: 'provider_media', reason: 'external_store_not_inventoried' },
       ],
     },
@@ -467,8 +587,14 @@ it('shows read-only legacy inventory and keeps unverified or incomplete scopes q
         sourceScope: { tenantId, riverUserId: 'legacy-owner' },
         sourceRecordCounts: [{ recordKind: 'messages', recordCount: 12 }],
         inventoryGaps: [
-          { source: 'leaf_whatsapp.manual_sends', reason: 'source_table_missing' },
-          { source: 'provider_media', reason: 'external_store_not_inventoried' },
+          {
+            source: 'leaf_whatsapp.manual_sends',
+            reason: 'source_table_missing',
+          },
+          {
+            source: 'provider_media',
+            reason: 'external_store_not_inventoried',
+          },
         ],
         inventoryCompleteness: 'incomplete',
         disposition: 'quarantined',
@@ -593,7 +719,23 @@ it('does not inventory legacy sources when the inventory audit cannot be written
 it('fails closed if the platform user directory returns an invalid identity', async () => {
   const state = setup();
   state.listEligiblePlatformUsers.mockResolvedValue([
-    { platformUserId: ' ', displayName: 'Platform user' },
+    { platformUserId: ' ', displayName: 'Platform user', role: 'USER' },
+  ]);
+
+  const result = await request(state.app).get('/admin/whatsapp-company-lines/users');
+
+  expect(result.status).toBe(503);
+  expect(result.body).toMatchObject({
+    success: false,
+    error_code: 'WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USERS_UNAVAILABLE',
+    write_allowed: false,
+  });
+});
+
+it('fails closed if the platform user directory returns an invalid role value', async () => {
+  const state = setup();
+  state.listEligiblePlatformUsers.mockResolvedValue([
+    { platformUserId, displayName: 'Platform user', role: ' ' },
   ]);
 
   const result = await request(state.app).get('/admin/whatsapp-company-lines/users');
@@ -734,98 +876,22 @@ it('fails closed when the audit-intent sink cannot record a mutation', async () 
   expect(state.store.createLine).not.toHaveBeenCalled();
 });
 
-it('requires an eligible same-tenant platform user before upserting a linked staff profile', async () => {
-  const state = setup();
-  state.isEligiblePlatformUser.mockResolvedValue(false);
-
-  const result = await request(state.app)
-    .put(`/admin/whatsapp-company-lines/staff/${staffProfileId}`)
-    .send({ displayName: staffProfile.displayName, platformUserId, status: 'active', reason });
-
-  expect(result.status).toBe(404);
-  expect(state.isEligiblePlatformUser).toHaveBeenCalledWith(
-    { tenantId, actorUserId },
-    platformUserId,
-  );
-  expect(state.store.saveStaffProfile).not.toHaveBeenCalled();
-  expect(state.recordMutationIntent).not.toHaveBeenCalled();
-});
-
-it('upserts a manual staff profile with server-owned provenance and audited actor fields', async () => {
+it('does not expose the retired staff-profile Number assignment API', async () => {
   const state = setup();
 
-  const result = await request(state.app)
-    .put(`/admin/whatsapp-company-lines/staff/${staffProfileId}`)
-    .send({
-      displayName: staffProfile.displayName,
-      platformUserId: null,
-      status: 'active',
-      reason,
-    });
-
-  expect(result.status).toBe(200);
-  expect(state.store.saveStaffProfile).toHaveBeenCalledWith(
-    expect.objectContaining({
-      tenantId,
-      staffProfileId,
-      platformUserId: null,
-      sourceReference: expect.stringMatching(/^admin:[\da-f-]{36}$/),
-      changedByUserId: actorUserId,
-      reason,
-    }),
-  );
-  expect(state.recordMutationIntent).toHaveBeenCalledWith(
-    expect.objectContaining({
-      action: 'staff.upsert',
-      tenantId,
-      resourceId: staffProfileId,
-      reason,
-    }),
-  );
-});
-
-it('assigns a line only within trusted tenant scope and records the server actor and reason', async () => {
-  const state = setup();
-
-  const result = await request(state.app)
+  const staffRead = await request(state.app).get('/admin/whatsapp-company-lines/staff');
+  const staffWrite = await request(state.app)
+    .put('/admin/whatsapp-company-lines/staff/87654321-4321-4321-8321-abcdefabcdef')
+    .send({ displayName: 'Teow', platformUserId, status: 'active', reason });
+  const numberWrite = await request(state.app)
     .put(`/admin/whatsapp-company-lines/lines/${lineId}/assignment`)
-    .send({ staffProfileId, reason });
+    .send({ staffProfileId: '87654321-4321-4321-8321-abcdefabcdef', reason });
 
-  expect(result.status).toBe(200);
-  expect(state.store.assignLine).toHaveBeenCalledWith(
-    expect.objectContaining({
-      tenantId,
-      lineId,
-      assignedStaffProfileId: staffProfileId,
-      changedByUserId: actorUserId,
-      reason,
-    }),
-  );
-  expect(state.recordMutationIntent).toHaveBeenCalledWith(
-    expect.objectContaining({ action: 'line.assign', tenantId, resourceId: lineId, reason }),
-  );
-});
-
-it('unassigns through the same audited assignment ledger with a null assignee', async () => {
-  const state = setup();
-
-  const result = await request(state.app)
-    .delete(`/admin/whatsapp-company-lines/lines/${lineId}/assignment`)
-    .send({ reason: 'Employee handover' });
-
-  expect(result.status).toBe(200);
-  expect(state.store.assignLine).toHaveBeenCalledWith(
-    expect.objectContaining({
-      tenantId,
-      lineId,
-      assignedStaffProfileId: null,
-      changedByUserId: actorUserId,
-      reason: 'Employee handover',
-    }),
-  );
-  expect(state.recordMutationIntent).toHaveBeenCalledWith(
-    expect.objectContaining({ action: 'line.unassign', reason: 'Employee handover' }),
-  );
+  expect(staffRead.status).toBe(404);
+  expect(staffWrite.status).toBe(404);
+  expect(numberWrite.status).toBe(404);
+  expect(state.store.listLines).not.toHaveBeenCalled();
+  expect(state.recordMutationIntent).not.toHaveBeenCalled();
 });
 
 it('resolves identity evidence from the server-owned pending generation and rejects resolver scope spoofing', async () => {
@@ -915,8 +981,6 @@ it('refuses identity confirmation when the server-side line is not pending', asy
     line: verifyWhatsAppCompanyLineIdentity(pendingLine, identityEvidence),
     createdByUserId: actorUserId,
     createdAt: occurredAt,
-    assignedStaffProfileId: null,
-    assignedStaffDisplayName: null,
   });
 
   const result = await request(state.app)
