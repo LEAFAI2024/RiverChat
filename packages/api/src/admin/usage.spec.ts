@@ -1,3 +1,4 @@
+import { tenantStorage } from '@librechat/data-schemas';
 import type { UsageMetricsSnapshot } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
@@ -20,6 +21,7 @@ function createRequest(query: Record<string, unknown> = {}, tenantId = 'tenant-1
 function createSnapshot(): UsageMetricsSnapshot {
   return {
     tenantId: 'tenant-1',
+    scope: 'tenant',
     currency: 'USD',
     period: {
       from: '2026-10-01T00:00:00.000Z',
@@ -64,18 +66,31 @@ function createSnapshot(): UsageMetricsSnapshot {
   };
 }
 
-describe('createAdminUsageHandlers', () => {
-  const now = () => new Date('2026-10-20T09:00:00.000Z');
+function createHandlers(getUsageMetrics: jest.Mock, strictTenantIsolation = false) {
+  return createAdminUsageHandlers({
+    getUsageMetrics,
+    strictTenantIsolation,
+    now: () => new Date('2026-10-20T09:00:00.000Z'),
+  });
+}
 
+function runWithRequestTenant<T>(req: ServerRequest, callback: () => Promise<T>): Promise<T> {
+  const tenantId =
+    (req as ServerRequest & { tenantId?: string }).tenantId ?? req.user?.tenantId;
+  return tenantStorage.run({ tenantId }, callback);
+}
+
+describe('createAdminUsageHandlers', () => {
   it('defaults to the latest 30 UTC calendar days and returns the recorded estimate', async () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
-    const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+    const handlers = createHandlers(getUsageMetrics);
     const req = createRequest();
     const res = createResponse();
 
-    await handlers.getUsage(req, res);
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
 
     expect(getUsageMetrics).toHaveBeenCalledWith({
+      scope: { kind: 'tenant', tenantId: 'tenant-1' },
       from: new Date('2026-09-21T00:00:00.000Z'),
       to: new Date('2026-10-21T00:00:00.000Z'),
       userId: undefined,
@@ -88,7 +103,7 @@ describe('createAdminUsageHandlers', () => {
 
   it('parses inclusive date bounds and user/model filters', async () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
-    const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+    const handlers = createHandlers(getUsageMetrics);
     const req = createRequest({
       from: '2026-10-01',
       to: '2026-10-07',
@@ -96,9 +111,10 @@ describe('createAdminUsageHandlers', () => {
       model: 'gpt-6-luna',
     });
 
-    await handlers.getUsage(req, createResponse());
+    await runWithRequestTenant(req, () => handlers.getUsage(req, createResponse()));
 
     expect(getUsageMetrics).toHaveBeenCalledWith({
+      scope: { kind: 'tenant', tenantId: 'tenant-1' },
       from: new Date('2026-10-01T00:00:00.000Z'),
       to: new Date('2026-10-08T00:00:00.000Z'),
       userId: '507f1f77bcf86cd799439011',
@@ -109,12 +125,15 @@ describe('createAdminUsageHandlers', () => {
 
   it('passes a validated Group filter to the tenant-scoped metrics query', async () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
-    const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+    const handlers = createHandlers(getUsageMetrics);
     const res = createResponse();
 
-    await handlers.getUsage(createRequest({ groupId: '764' }), res);
+    const req = createRequest({ groupId: '764' });
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
 
-    expect(getUsageMetrics).toHaveBeenCalledWith(expect.objectContaining({ groupId: '764' }));
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: { kind: 'tenant', tenantId: 'tenant-1' }, groupId: '764' }),
+    );
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
@@ -122,10 +141,11 @@ describe('createAdminUsageHandlers', () => {
     'rejects an invalid Group filter without querying: %j',
     async (groupId) => {
       const getUsageMetrics = jest.fn();
-      const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+      const handlers = createHandlers(getUsageMetrics);
       const res = createResponse();
+      const req = createRequest({ groupId });
 
-      await handlers.getUsage(createRequest({ groupId }), res);
+      await runWithRequestTenant(req, () => handlers.getUsage(req, res));
 
       expect(getUsageMetrics).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(400);
@@ -136,11 +156,11 @@ describe('createAdminUsageHandlers', () => {
     'rejects malformed dates without querying: %s',
     async (from) => {
       const getUsageMetrics = jest.fn();
-      const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+      const handlers = createHandlers(getUsageMetrics);
       const req = createRequest({ from, to: '2026-10-07' });
       const res = createResponse();
 
-      await handlers.getUsage(req, res);
+      await runWithRequestTenant(req, () => handlers.getUsage(req, res));
 
       expect(getUsageMetrics).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(400);
@@ -152,14 +172,13 @@ describe('createAdminUsageHandlers', () => {
 
   it('rejects overlong periods and malformed filters before reading data', async () => {
     const getUsageMetrics = jest.fn();
-    const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+    const handlers = createHandlers(getUsageMetrics);
     const res = createResponse();
 
-    await handlers.getUsage(createRequest({ from: '2025-10-01', to: '2026-10-07' }), res);
-    await handlers.getUsage(
-      createRequest({ from: '2026-10-01', to: '2026-10-07', userId: 'not-an-id' }),
-      res,
-    );
+    const first = createRequest({ from: '2025-10-01', to: '2026-10-07' });
+    const second = createRequest({ from: '2026-10-01', to: '2026-10-07', userId: 'not-an-id' });
+    await runWithRequestTenant(first, () => handlers.getUsage(first, res));
+    await runWithRequestTenant(second, () => handlers.getUsage(second, res));
 
     expect(getUsageMetrics).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenNthCalledWith(1, 400);
@@ -168,10 +187,11 @@ describe('createAdminUsageHandlers', () => {
 
   it('returns a safe error response when the metrics source fails', async () => {
     const getUsageMetrics = jest.fn().mockRejectedValue(new Error('private database detail'));
-    const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+    const handlers = createHandlers(getUsageMetrics);
     const res = createResponse();
 
-    await handlers.getUsage(createRequest(), res);
+    const req = createRequest();
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
 
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({
@@ -181,24 +201,48 @@ describe('createAdminUsageHandlers', () => {
     expect(JSON.stringify(res.json.mock.calls)).not.toContain('private database detail');
   });
 
-  it.each([
-    ['missing tenant', undefined],
-    ['system tenant', '__SYSTEM__'],
-  ])('rejects %s scope', async (_label, tenantId) => {
+  it('allows only the non-strict, tenantless legacy scope and labels it explicitly', async () => {
     const getUsageMetrics = jest.fn();
-    const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+    const handlers = createHandlers(getUsageMetrics);
+    const res = createResponse();
+    const req = { query: {}, user: {} } as unknown as ServerRequest;
+
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
+
+    expect(getUsageMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: { kind: 'legacy_unscoped' } }),
+    );
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
+
+  it.each([
+    ['strict tenant isolation', undefined, true],
+    ['system tenant', '__SYSTEM__', false],
+  ])('rejects %s scope', async (_label, tenantId, strictTenantIsolation) => {
+    const getUsageMetrics = jest.fn();
+    const handlers = createHandlers(getUsageMetrics, strictTenantIsolation);
     const res = createResponse();
     const req =
       tenantId === undefined
         ? ({ query: {}, user: {} } as unknown as ServerRequest)
         : createRequest({}, tenantId);
 
-    await handlers.getUsage(req, res);
+    await runWithRequestTenant(req, () => handlers.getUsage(req, res));
 
     expect(getUsageMetrics).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(403);
-    expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_REQUIRED' }),
-    );
+  });
+
+  it('rejects a request tenant that does not match the active tenant context', async () => {
+    const getUsageMetrics = jest.fn();
+    const handlers = createHandlers(getUsageMetrics);
+    const res = createResponse();
+    const req = createRequest();
+
+    await tenantStorage.run({ tenantId: 'tenant-2' }, () => handlers.getUsage(req, res));
+
+    expect(getUsageMetrics).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_MISMATCH' }));
   });
 });

@@ -10,7 +10,10 @@ const { requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 
 const router = express.Router();
-const handlers = createAdminUsageHandlers({ getUsageMetrics: db.getUsageMetrics });
+const handlers = createAdminUsageHandlers({
+  getUsageMetrics: db.getUsageMetrics,
+  strictTenantIsolation: process.env.TENANT_ISOLATION_STRICT === 'true',
+});
 const errorLogHandlers = createAdminErrorLogHandlers({ logDirectory: getLogDirectory() });
 
 router.use(requireJwtAuth, requireCapability(SystemCapabilities.ACCESS_ADMIN));

@@ -9,6 +9,7 @@ const TENANT_A = 'usage-group-a';
 const TENANT_B = 'usage-group-b';
 const from = new Date('2026-10-01T00:00:00.000Z');
 const to = new Date('2026-10-08T00:00:00.000Z');
+const tenantAScope = { kind: 'tenant' as const, tenantId: TENANT_A };
 
 let server: MongoMemoryServer;
 const Transaction = mongoose.models.Transaction ?? createTransactionModel(mongoose);
@@ -98,7 +99,7 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
   });
 
   const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
-    methods.getUsageMetrics({ from, to }),
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
   );
 
   expect(result).toMatchObject({
@@ -176,7 +177,7 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
   });
 
   const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
-    methods.getUsageMetrics({ from, to }),
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
   );
 
   expect(result.breakdowns.groups).toEqual([
@@ -193,7 +194,7 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
   expect(result.estimatedCostUsd).toBe(6);
 
   const filtered = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
-    methods.getUsageMetrics({ from, to, groupId: '764' }),
+    methods.getUsageMetrics({ scope: tenantAScope, from, to, groupId: '764' }),
   );
   expect(filtered.estimatedCostUsd).toBe(1);
   expect(filtered.activity).toEqual({
@@ -288,7 +289,7 @@ it('counts distinct users and conversations per group from tenant-scoped token a
   });
 
   const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
-    methods.getUsageMetrics({ from, to }),
+    methods.getUsageMetrics({ scope: tenantAScope, from, to }),
   );
 
   expect(result.breakdowns.groups).toEqual(
@@ -321,7 +322,13 @@ it('applies user/model filters and rejects an unscoped or system read', async ()
   });
 
   const filtered = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
-    methods.getUsageMetrics({ from, to, userId: userId.toString(), model: 'selected-model' }),
+    methods.getUsageMetrics({
+      scope: tenantAScope,
+      from,
+      to,
+      userId: userId.toString(),
+      model: 'selected-model',
+    }),
   );
   expect(filtered).toMatchObject({
     transactionRows: 1,
@@ -330,10 +337,94 @@ it('applies user/model filters and rejects an unscoped or system read', async ()
     breakdowns: { users: [expect.objectContaining({ userId: userId.toString() })] },
   });
 
-  await expect(methods.getUsageMetrics({ from, to })).rejects.toThrow(
-    'USAGE_METRICS_TENANT_SCOPE_REQUIRED',
+  await expect(
+    tenantStorage.run({ tenantId: TENANT_A }, async () =>
+      methods.getUsageMetrics({ scope: { kind: 'legacy_unscoped' }, from, to }),
+    ),
+  ).rejects.toThrow('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+  await expect(
+    runAsSystem(() => methods.getUsageMetrics({ scope: tenantAScope, from, to })),
+  ).rejects.toThrow('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+});
+
+it('reads only tenant-field-absent legacy rows for the explicit legacy scope', async () => {
+  const legacyUserId = new mongoose.Types.ObjectId();
+  const tenantAUserId = new mongoose.Types.ObjectId();
+  const tenantBUserId = new mongoose.Types.ObjectId();
+  const nullTenantUserId = new mongoose.Types.ObjectId();
+  const emptyTenantUserId = new mongoose.Types.ObjectId();
+  const transaction = (user: mongoose.Types.ObjectId, tenantId?: string | null) => ({
+    user,
+    ...(tenantId === undefined ? {} : { tenantId }),
+    tokenType: 'prompt',
+    model: 'legacy-model',
+    groupId: '764',
+    rawAmount: -10,
+    tokenValue: -1_000_000,
+    createdAt: new Date('2026-10-02T10:00:00.000Z'),
+  });
+
+  await runAsSystem(async () => {
+    await User.collection.insertMany([
+      {
+        _id: legacyUserId,
+        email: 'legacy@example.test',
+        name: 'Legacy User',
+        username: 'legacy-user',
+      },
+      {
+        _id: tenantAUserId,
+        email: 'tenant-a@example.test',
+        tenantId: TENANT_A,
+        name: 'Tenant A User',
+        username: 'tenant-a',
+      },
+      {
+        _id: tenantBUserId,
+        email: 'tenant-b@example.test',
+        tenantId: TENANT_B,
+        name: 'Tenant B User',
+        username: 'tenant-b',
+      },
+      {
+        _id: nullTenantUserId,
+        email: 'null-tenant@example.test',
+        tenantId: null,
+        name: 'Null Tenant User',
+        username: 'null-tenant',
+      },
+      {
+        _id: emptyTenantUserId,
+        email: 'empty-tenant@example.test',
+        tenantId: '',
+        name: 'Empty Tenant User',
+        username: 'empty-tenant',
+      },
+    ]);
+    await Transaction.collection.insertMany([
+      transaction(legacyUserId),
+      transaction(tenantAUserId, TENANT_A),
+      transaction(tenantBUserId, TENANT_B),
+      transaction(nullTenantUserId, null),
+      transaction(emptyTenantUserId, ''),
+    ]);
+  });
+
+  const result = await tenantStorage.run({}, async () =>
+    methods.getUsageMetrics({ scope: { kind: 'legacy_unscoped' }, from, to }),
   );
-  await expect(runAsSystem(() => methods.getUsageMetrics({ from, to }))).rejects.toThrow(
-    'USAGE_METRICS_TENANT_SCOPE_REQUIRED',
-  );
+
+  expect(result).toMatchObject({ tenantId: null, scope: 'legacy_unscoped', transactionRows: 1 });
+  expect(result.breakdowns.users).toEqual([
+    expect.objectContaining({ userId: legacyUserId.toString(), name: 'Legacy User' }),
+  ]);
+  expect(result.estimatedCostUsd).toBe(1);
+});
+
+it('rejects a tenant scope that does not match the active tenant context', async () => {
+  await expect(
+    tenantStorage.run({ tenantId: TENANT_B }, async () =>
+      methods.getUsageMetrics({ scope: tenantAScope, from, to }),
+    ),
+  ).rejects.toThrow('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
 });

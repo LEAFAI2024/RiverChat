@@ -7,12 +7,17 @@ const INCOMPLETE_COMPLETION_MULTIPLIER = 1.15;
 const MAX_USAGE_BREAKDOWN_ROWS = 100;
 
 export interface UsageMetricsQuery {
+  scope: UsageMetricsScope;
   from: Date;
   to: Date;
   userId?: string;
   model?: string;
   groupId?: string;
 }
+
+export type UsageMetricsScope =
+  | { kind: 'tenant'; tenantId: string }
+  | { kind: 'legacy_unscoped' };
 
 export interface UsageMetricsAmount {
   estimatedCostUsd: number;
@@ -47,7 +52,8 @@ export interface UsageMetricsContext extends UsageMetricsAmount {
 }
 
 export interface UsageMetricsSnapshot extends UsageMetricsAmount {
-  tenantId: string;
+  tenantId: string | null;
+  scope: UsageMetricsScope['kind'];
   currency: 'USD';
   period: { from: string; to: string; timeZone: 'UTC' };
   source: 'recorded_transactions';
@@ -148,8 +154,26 @@ export function createUsageMetricsMethods(
   mongoose: typeof import('mongoose'),
 ): UsageMetricsMethods {
   async function getUsageMetrics(query: UsageMetricsQuery): Promise<UsageMetricsSnapshot> {
-    const tenantId = getTenantId();
-    if (!tenantId || tenantId === SYSTEM_TENANT_ID) {
+    const contextTenantId = getTenantId();
+    let tenantMatch: Record<string, unknown>;
+    let userTenantMatch: Record<string, unknown>;
+    if (query.scope.kind === 'tenant') {
+      if (
+        !query.scope.tenantId ||
+        query.scope.tenantId === SYSTEM_TENANT_ID ||
+        contextTenantId !== query.scope.tenantId
+      ) {
+        throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+      }
+      tenantMatch = { tenantId: query.scope.tenantId };
+      userTenantMatch = { tenantId: query.scope.tenantId };
+    } else if (query.scope.kind === 'legacy_unscoped') {
+      if (contextTenantId !== undefined) {
+        throw new Error('USAGE_METRICS_TENANT_SCOPE_MISMATCH');
+      }
+      tenantMatch = { tenantId: { $exists: false } };
+      userTenantMatch = { tenantId: { $exists: false } };
+    } else {
       throw new Error('USAGE_METRICS_TENANT_SCOPE_REQUIRED');
     }
     if (
@@ -168,7 +192,7 @@ export function createUsageMetricsMethods(
     }
 
     const match: Record<string, unknown> = {
-      tenantId,
+      ...tenantMatch,
       createdAt: { $gte: query.from, $lt: query.to },
       tokenType: { $in: ['prompt', 'completion'] },
     };
@@ -223,8 +247,14 @@ export function createUsageMetricsMethods(
             pipeline: [
               {
                 $match: {
+                  ...userTenantMatch,
                   $expr: {
-                    $and: [{ $eq: ['$_id', '$$usageUserId'] }, { $eq: ['$tenantId', tenantId] }],
+                    $and: [
+                      { $eq: ['$_id', '$$usageUserId'] },
+                      ...(query.scope.kind === 'tenant'
+                        ? [{ $eq: ['$tenantId', query.scope.tenantId] }]
+                        : []),
+                    ],
                   },
                 },
               },
@@ -514,7 +544,8 @@ export function createUsageMetricsMethods(
     );
 
     return {
-      tenantId,
+      tenantId: query.scope.kind === 'tenant' ? query.scope.tenantId : null,
+      scope: query.scope.kind,
       currency: 'USD',
       period: {
         from: query.from.toISOString(),

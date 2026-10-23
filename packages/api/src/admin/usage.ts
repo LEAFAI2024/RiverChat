@@ -1,7 +1,8 @@
-import { logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import { getTenantId, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { UsageMetricsQuery, UsageMetricsSnapshot } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
+import { resolveRequestTenantId } from '~/middleware/tenant';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -9,6 +10,7 @@ const MAX_PERIOD_DAYS = 366;
 
 export interface AdminUsageDeps {
   getUsageMetrics: (query: UsageMetricsQuery) => Promise<UsageMetricsSnapshot>;
+  strictTenantIsolation: boolean;
   now?: () => Date;
 }
 
@@ -20,7 +22,10 @@ type QueryParams = {
   groupId?: unknown;
 };
 
-type ParsedUsageQuery = { ok: true; value: UsageMetricsQuery } | { ok: false; error: string };
+type ParsedUsageQuery = {
+  ok: true;
+  value: Omit<UsageMetricsQuery, 'scope'>;
+} | { ok: false; error: string };
 
 function parseDay(value: unknown): Date | null {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -85,11 +90,20 @@ export function createAdminUsageHandlers(deps: AdminUsageDeps): {
   getUsage: (req: ServerRequest, res: Response) => Promise<Response>;
 } {
   async function getUsage(req: ServerRequest, res: Response): Promise<Response> {
-    const tenantId = req.user?.tenantId;
-    if (!tenantId || tenantId === SYSTEM_TENANT_ID) {
+    const tenantId = resolveRequestTenantId(req);
+    const contextTenantId = getTenantId();
+    if (
+      tenantId === SYSTEM_TENANT_ID ||
+      contextTenantId === SYSTEM_TENANT_ID ||
+      tenantId !== contextTenantId ||
+      (!tenantId && deps.strictTenantIsolation)
+    ) {
       return res.status(403).json({
-        code: 'USAGE_TENANT_SCOPE_REQUIRED',
-        message: 'Usage metrics are unavailable without a tenant scope.',
+        code:
+          tenantId === contextTenantId
+            ? 'USAGE_TENANT_SCOPE_REQUIRED'
+            : 'USAGE_TENANT_SCOPE_MISMATCH',
+        message: 'Usage metrics are unavailable for this request scope.',
       });
     }
 
@@ -99,7 +113,10 @@ export function createAdminUsageHandlers(deps: AdminUsageDeps): {
     }
 
     try {
-      const result = await deps.getUsageMetrics(parsed.value);
+      const result = await deps.getUsageMetrics({
+        ...parsed.value,
+        scope: tenantId ? { kind: 'tenant', tenantId } : { kind: 'legacy_unscoped' },
+      });
       return res.status(200).json(result);
     } catch (error) {
       logger.error('[adminUsage] Failed to read usage metrics', getSafeErrorMetadata(error));
