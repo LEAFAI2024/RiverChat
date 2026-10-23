@@ -73,6 +73,8 @@ export interface AdminCompanyMailboxDeps {
     fields: Record<string, unknown>;
     grantEvents?: CompanyMailboxGrantEvent[];
   }) => Promise<ICompanyMailboxDocument | null>;
+  listGroups: (filter: { tenantId: string; limit: number; offset: number }) => Promise<IGroup[]>;
+  countGroups: (filter: { tenantId: string }) => Promise<number>;
   findGroupById: (
     id: string | Types.ObjectId,
     projection?: Record<string, 0 | 1>,
@@ -88,6 +90,8 @@ export interface AdminCompanyMailboxDeps {
 
 export interface AdminCompanyMailboxHandlers {
   list: (req: ServerRequest, res: Response) => Promise<unknown>;
+  listGroups: (req: ServerRequest, res: Response) => Promise<unknown>;
+  listGroupMembers: (req: ServerRequest, res: Response) => Promise<unknown>;
   create: (req: ServerRequest, res: Response) => Promise<unknown>;
   update: (req: ServerRequest, res: Response) => Promise<unknown>;
 }
@@ -126,6 +130,15 @@ function serializeMailbox(mailbox: ICompanyMailboxDocument): MailboxSummary {
 
 function fail(res: Response, status: number, errorCode: string) {
   return res.status(status).json({ success: false, error_code: errorCode });
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 11000
+  );
 }
 
 export function createAdminCompanyMailboxHandlers(
@@ -189,6 +202,71 @@ export function createAdminCompanyMailboxHandlers(
     } catch (error) {
       logger.error('[adminCompanyMailboxes] list failed', getSafeErrorMetadata(error));
       return fail(res, 500, 'COMPANY_MAILBOX_LIST_FAILED');
+    }
+  }
+
+  async function listGroups(req: ServerRequest, res: Response) {
+    const tenantId = getTenantId(req);
+    if (!tenantId) return fail(res, 403, 'TENANT_CONTEXT_REQUIRED');
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    try {
+      const [groups, total] = await Promise.all([
+        deps.listGroups({ tenantId, limit, offset }),
+        deps.countGroups({ tenantId }),
+      ]);
+      return res.status(200).json({
+        groups: groups.map((group) => ({ id: group._id.toString(), name: group.name })),
+        total,
+        limit,
+        offset,
+      });
+    } catch (error) {
+      logger.error('[adminCompanyMailboxes] group list failed', getSafeErrorMetadata(error));
+      return fail(res, 500, 'COMPANY_MAILBOX_GROUP_LIST_FAILED');
+    }
+  }
+
+  async function listGroupMembers(req: ServerRequest, res: Response) {
+    const tenantId = getTenantId(req);
+    if (!tenantId) return fail(res, 403, 'TENANT_CONTEXT_REQUIRED');
+    if (!isValidObjectIdString(req.params.id)) {
+      return fail(res, 400, 'COMPANY_MAILBOX_GROUP_ID_INVALID');
+    }
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    try {
+      const group = await deps.findGroupById(req.params.id, { memberIds: 1, tenantId: 1 });
+      if (!group || group.tenantId !== tenantId) {
+        return fail(res, 404, 'COMPANY_MAILBOX_GROUP_NOT_FOUND');
+      }
+      const allMemberIds = [...new Set(group.memberIds ?? [])];
+      const memberIds = allMemberIds.slice(offset, offset + limit);
+      const objectIds = memberIds.filter(isValidObjectIdString).map((id) => new Types.ObjectId(id));
+      const users = memberIds.length
+        ? await deps.findUsers(
+            { $or: [{ _id: { $in: objectIds } }, { idOnTheSource: { $in: memberIds } }], tenantId },
+            '_id name email idOnTheSource',
+          )
+        : [];
+      const byMemberId = new Map<string, IUser>();
+      for (const user of users) {
+        if (user.idOnTheSource) byMemberId.set(user.idOnTheSource, user);
+        if (user._id) byMemberId.set(user._id.toString(), user);
+      }
+      const seen = new Set<string>();
+      const members = memberIds.flatMap((memberId) => {
+        const user = byMemberId.get(memberId);
+        if (!user?._id) return [];
+        const userId = user._id.toString();
+        if (seen.has(userId)) return [];
+        seen.add(userId);
+        return [{ userId, name: user.name ?? '', email: user.email ?? '' }];
+      });
+      return res.status(200).json({ members, total: allMemberIds.length, limit, offset });
+    } catch (error) {
+      logger.error('[adminCompanyMailboxes] group members failed', getSafeErrorMetadata(error));
+      return fail(res, 500, 'COMPANY_MAILBOX_GROUP_MEMBERS_FAILED');
     }
   }
 
@@ -258,6 +336,7 @@ export function createAdminCompanyMailboxHandlers(
       return res.status(201).json({ mailbox: serializeMailbox(mailbox) });
     } catch (error) {
       logger.error('[adminCompanyMailboxes] create failed', getSafeErrorMetadata(error));
+      if (isDuplicateKeyError(error)) return fail(res, 409, 'COMPANY_MAILBOX_EMAIL_EXISTS');
       return fail(res, 500, 'COMPANY_MAILBOX_CREATE_FAILED');
     }
   }
@@ -363,9 +442,10 @@ export function createAdminCompanyMailboxHandlers(
       return res.status(200).json({ mailbox: serializeMailbox(mailbox) });
     } catch (error) {
       logger.error('[adminCompanyMailboxes] update failed', getSafeErrorMetadata(error));
+      if (isDuplicateKeyError(error)) return fail(res, 409, 'COMPANY_MAILBOX_EMAIL_EXISTS');
       return fail(res, 500, 'COMPANY_MAILBOX_UPDATE_FAILED');
     }
   }
 
-  return { list, create, update };
+  return { list, listGroups, listGroupMembers, create, update };
 }

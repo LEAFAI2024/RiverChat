@@ -1,5 +1,6 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import '@testing-library/jest-dom/extend-expect';
 import NextcloudAccess from './NextcloudAccess';
 
@@ -12,6 +13,15 @@ jest.mock('@librechat/client', () => ({
 }));
 jest.mock('~/data-provider', () => ({
   useUpdateNextcloudRolePermissionsMutation: (...args: unknown[]) => mockMutationHook(...args),
+}));
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  QueryKeys: { adminCompanyMailboxes: 'adminCompanyMailboxes' },
+  dataService: {
+    listAdminCompanyMailboxes: jest.fn().mockResolvedValue({ mailboxes: [] }),
+    listAdminGroups: jest.fn().mockResolvedValue({ groups: [], total: 0, limit: 100, offset: 0 }),
+    listAdminGroupMembers: jest.fn(),
+  },
 }));
 jest.mock('~/components/ui', () => ({
   AdminSettingsDialog: ({
@@ -41,8 +51,17 @@ describe('NextcloudAccess', () => {
     mockMutationHook.mockReturnValue({ mutate: jest.fn(), isLoading: false });
   });
 
+  const renderSettings = () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <NextcloudAccess />
+      </QueryClientProvider>,
+    );
+  };
+
   it('provides separate role settings for Email and Files and discloses the enforcement boundary', () => {
-    render(<NextcloudAccess />);
+    renderSettings();
 
     expect(screen.getByRole('button', { name: 'com_ui_nextcloud_email' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_nextcloud_files' })).toBeInTheDocument();
@@ -57,5 +76,6 @@ describe('NextcloudAccess', () => {
     );
     expect(mockMutationHook).toHaveBeenNthCalledWith(1, 'NEXTCLOUD_EMAIL', expect.any(Object));
     expect(mockMutationHook).toHaveBeenNthCalledWith(2, 'NEXTCLOUD_FILES', expect.any(Object));
+    expect(screen.getByText('com_ui_company_mailboxes_title')).toBeInTheDocument();
   });
 });

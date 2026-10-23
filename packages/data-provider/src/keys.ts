@@ -92,6 +92,7 @@ export enum QueryKeys {
   marketplaceAgents = 'marketplaceAgents',
   roles = 'roles',
   rolesList = 'rolesList',
+  adminCompanyMailboxes = 'adminCompanyMailboxes',
   conversationTags = 'conversationTags',
   health = 'health',
   userTerms = 'userTerms',

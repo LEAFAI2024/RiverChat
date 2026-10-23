@@ -446,6 +446,19 @@ describe('UserGroup Methods - Detailed Tests', () => {
       expect(groups[0].name).toBe('Gamma');
     });
 
+    test('filters by explicit tenant', async () => {
+      await Group.create({
+        name: 'Other Tenant',
+        source: 'local',
+        memberIds: [],
+        tenantId: 'tenant-b',
+      });
+      const groups = await methods.listGroups({ tenantId: 'tenant-b' });
+
+      expect(groups).toHaveLength(1);
+      expect(groups[0].name).toBe('Other Tenant');
+    });
+
     test('filters by search (name)', async () => {
       const groups = await methods.listGroups({ search: 'alpha' });
 
@@ -500,6 +513,18 @@ describe('UserGroup Methods - Detailed Tests', () => {
       const count = await methods.countGroups({ source: 'local' });
 
       expect(count).toBe(2);
+    });
+
+    test('respects explicit tenant filter', async () => {
+      await Group.create({
+        name: 'Other Tenant',
+        source: 'local',
+        memberIds: [],
+        tenantId: 'tenant-b',
+      });
+      const count = await methods.countGroups({ tenantId: 'tenant-b' });
+
+      expect(count).toBe(1);
     });
 
     test('respects search filter', async () => {

@@ -42,12 +42,15 @@ function setup(overrides: Partial<AdminCompanyMailboxDeps> = {}) {
   const req = {
     user: { _id: actorId, tenantId: 'tenant-a' },
     params: {},
+    query: {},
     body: {},
   } as unknown as ServerRequest;
   const res = { status, json } as unknown as Response;
   const deps: AdminCompanyMailboxDeps = {
     createCompanyMailbox: jest.fn().mockResolvedValue(mailboxDoc()),
     listCompanyMailboxes: jest.fn().mockResolvedValue([]),
+    listGroups: jest.fn().mockResolvedValue([]),
+    countGroups: jest.fn().mockResolvedValue(0),
     findCompanyMailboxById: jest.fn().mockResolvedValue(null),
     updateCompanyMailbox: jest.fn().mockResolvedValue(mailboxDoc()),
     findGroupById: jest.fn().mockResolvedValue({
@@ -91,6 +94,105 @@ const validBody = (groupId: Types.ObjectId, userId: Types.ObjectId) => ({
 });
 
 describe('admin company mailbox handlers', () => {
+  it('rejects missing required creation fields before persisting', async () => {
+    const context = setup();
+
+    await context.handlers.create(context.req, context.res);
+
+    expect(context.status).toHaveBeenCalledWith(400);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'COMPANY_MAILBOX_INPUT_INVALID',
+    });
+    expect(context.deps.createCompanyMailbox).not.toHaveBeenCalled();
+  });
+
+  it('returns a conflict when a mailbox email already exists in the tenant', async () => {
+    const context = setup({
+      createCompanyMailbox: jest.fn().mockRejectedValue({ code: 11000 }),
+    });
+    context.req.body = validBody(
+      context.groupId,
+      context.userId,
+    ) as unknown as typeof context.req.body;
+
+    await context.handlers.create(context.req, context.res);
+
+    expect(context.status).toHaveBeenCalledWith(409);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'COMPANY_MAILBOX_EMAIL_EXISTS',
+    });
+  });
+
+  it('lists only the current tenant groups with bounded pagination', async () => {
+    const context = setup();
+    context.req.query = { limit: '500', offset: '2' } as typeof context.req.query;
+    (context.deps.listGroups as jest.Mock).mockResolvedValue([
+      { _id: context.groupId, name: 'Hillcrest' },
+    ]);
+    (context.deps.countGroups as jest.Mock).mockResolvedValue(101);
+
+    await context.handlers.listGroups(context.req, context.res);
+
+    expect(context.deps.listGroups).toHaveBeenCalledWith({
+      tenantId: 'tenant-a',
+      limit: 100,
+      offset: 2,
+    });
+    expect(context.deps.countGroups).toHaveBeenCalledWith({ tenantId: 'tenant-a' });
+    expect(context.json).toHaveBeenCalledWith({
+      groups: [{ id: context.groupId.toString(), name: 'Hillcrest' }],
+      total: 101,
+      limit: 100,
+      offset: 2,
+    });
+  });
+
+  it('does not reveal a group or its members across tenant boundaries', async () => {
+    const context = setup({
+      findGroupById: jest.fn().mockResolvedValue({
+        _id: new Types.ObjectId(),
+        tenantId: 'tenant-b',
+        memberIds: [new Types.ObjectId().toString()],
+      } as unknown as IGroup),
+    });
+    context.req.params.id = context.groupId.toString();
+
+    await context.handlers.listGroupMembers(context.req, context.res);
+
+    expect(context.status).toHaveBeenCalledWith(404);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'COMPANY_MAILBOX_GROUP_NOT_FOUND',
+    });
+    expect(context.deps.findUsers).not.toHaveBeenCalled();
+  });
+
+  it('returns only current-tenant group members with minimal identity fields', async () => {
+    const context = setup();
+    (context.deps.findUsers as jest.Mock).mockResolvedValue([
+      { _id: context.userId, name: 'A. User', email: 'a@example.com' } as unknown as IUser,
+    ]);
+    context.req.params.id = context.groupId.toString();
+    context.req.query = { limit: '10', offset: '0' } as typeof context.req.query;
+
+    await context.handlers.listGroupMembers(context.req, context.res);
+
+    expect(context.deps.findUsers).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'tenant-a' }),
+      '_id name email idOnTheSource',
+    );
+    expect(context.json).toHaveBeenCalledWith({
+      members: expect.arrayContaining([
+        expect.objectContaining({ name: 'A. User', email: 'a@example.com' }),
+      ]),
+      total: 1,
+      limit: 10,
+      offset: 0,
+    });
+  });
+
   it('creates a stable mailbox, stores only an encrypted secret and audits initial grants', async () => {
     const context = setup();
     context.req.body = validBody(
@@ -294,5 +396,47 @@ describe('admin company mailbox handlers', () => {
         ],
       }),
     );
+  });
+
+  it('rejects stale mailbox edits and does not write', async () => {
+    const context = setup({
+      findCompanyMailboxById: jest.fn().mockResolvedValue(mailboxDoc({ revision: 4 })),
+    });
+    context.req.params.id = new Types.ObjectId().toString();
+    context.req.body = {
+      expectedRevision: 3,
+      reason: 'Concurrent staff handover',
+      displayName: 'Community Services 1',
+    } as unknown as typeof context.req.body;
+
+    await context.handlers.update(context.req, context.res);
+
+    expect(context.status).toHaveBeenCalledWith(409);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'COMPANY_MAILBOX_REVISION_CONFLICT',
+    });
+    expect(context.deps.updateCompanyMailbox).not.toHaveBeenCalled();
+  });
+
+  it('returns a conflict when an edit changes to an email already used in the tenant', async () => {
+    const context = setup({
+      findCompanyMailboxById: jest.fn().mockResolvedValue(mailboxDoc({ revision: 4 })),
+      updateCompanyMailbox: jest.fn().mockRejectedValue({ code: 11000 }),
+    });
+    context.req.params.id = new Types.ObjectId().toString();
+    context.req.body = {
+      expectedRevision: 4,
+      reason: 'Correct mailbox address',
+      emailAddress: 'already-used@example.com',
+    } as unknown as typeof context.req.body;
+
+    await context.handlers.update(context.req, context.res);
+
+    expect(context.status).toHaveBeenCalledWith(409);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'COMPANY_MAILBOX_EMAIL_EXISTS',
+    });
   });
 });

@@ -49,6 +49,13 @@ import type {
   WorkOrderAssignRequest,
 } from './workorders';
 import type {
+  AdminGroupMemberPage,
+  AdminGroupPage,
+  CompanyMailboxInput,
+  CompanyMailboxSummary,
+  CompanyMailboxUpdate,
+} from './company-mailboxes';
+import type {
   NotebookInput,
   NotebookEdit,
   NotebookItem,
@@ -1831,6 +1838,35 @@ export function deleteGitHubSkillSyncCredential(
 /* Roles */
 export function listRoles(): Promise<q.ListRolesResponse> {
   return request.get(`${endpoints.adminRoles()}?limit=200`);
+}
+
+export function listAdminCompanyMailboxes(): Promise<{ mailboxes: CompanyMailboxSummary[] }> {
+  return request.get(endpoints.adminCompanyMailboxes());
+}
+
+export function createAdminCompanyMailbox(
+  input: CompanyMailboxInput,
+): Promise<{ mailbox: CompanyMailboxSummary }> {
+  return request.post(endpoints.adminCompanyMailboxes(), input);
+}
+
+export function updateAdminCompanyMailbox(
+  id: string,
+  input: CompanyMailboxUpdate,
+): Promise<{ mailbox: CompanyMailboxSummary }> {
+  return request.patch(endpoints.adminCompanyMailbox(id), input);
+}
+
+export function listAdminGroups(limit = 100, offset = 0): Promise<AdminGroupPage> {
+  return request.get(endpoints.adminCompanyMailboxGroups(limit, offset));
+}
+
+export function listAdminGroupMembers(
+  id: string,
+  limit = 100,
+  offset = 0,
+): Promise<AdminGroupMemberPage> {
+  return request.get(endpoints.adminCompanyMailboxGroupMembers(id, limit, offset));
 }
 
 export function getRole(roleName: string): Promise<r.TRole> {

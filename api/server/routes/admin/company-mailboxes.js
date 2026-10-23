@@ -25,6 +25,8 @@ router.use((req, res, next) => {
 const handlers = createAdminCompanyMailboxHandlers({
   createCompanyMailbox: db.createCompanyMailbox,
   listCompanyMailboxes: db.listCompanyMailboxes,
+  listGroups: db.listGroups,
+  countGroups: db.countGroups,
   findCompanyMailboxById: db.findCompanyMailboxById,
   updateCompanyMailbox: db.updateCompanyMailbox,
   findGroupById: db.findGroupById,
@@ -36,6 +38,13 @@ const handlers = createAdminCompanyMailboxHandlers({
 });
 
 router.get('/', requireCapability(SystemCapabilities.READ_USERS), handlers.list);
+router.get('/groups', requireCapability(SystemCapabilities.READ_GROUPS), handlers.listGroups);
+router.get(
+  '/groups/:id/members',
+  requireCapability(SystemCapabilities.READ_GROUPS),
+  requireCapability(SystemCapabilities.READ_USERS),
+  handlers.listGroupMembers,
+);
 router.post('/', requireCapability(SystemCapabilities.MANAGE_USERS), handlers.create);
 router.patch('/:id', requireCapability(SystemCapabilities.MANAGE_USERS), handlers.update);
 

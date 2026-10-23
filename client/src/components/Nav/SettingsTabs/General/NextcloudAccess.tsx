@@ -3,6 +3,7 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { PermissionConfig } from '~/components/ui';
 import { useUpdateNextcloudRolePermissionsMutation } from '~/data-provider';
 import { AdminSettingsDialog } from '~/components/ui';
+import CompanyMailboxes from './CompanyMailboxes';
 import { useLocalize } from '~/hooks';
 
 const permissions: PermissionConfig[] = [
@@ -53,6 +54,7 @@ export default function NextcloudAccess() {
         />
       </div>
       <p className="text-text-secondary text-xs">{localize('com_ui_nextcloud_access_notice')}</p>
+      <CompanyMailboxes />
     </div>
   );
 }

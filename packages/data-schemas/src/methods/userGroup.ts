@@ -500,11 +500,12 @@ export function createUserGroupMethods(
       search?: string;
       limit?: number;
       offset?: number;
+      tenantId?: string;
     },
     session?: ClientSession,
   ) => Promise<IGroup[]>;
   countGroups: (
-    filter?: { source?: 'local' | 'entra'; search?: string },
+    filter?: { source?: 'local' | 'entra'; search?: string; tenantId?: string },
     session?: ClientSession,
   ) => Promise<number>;
   deleteGroup: (
@@ -1513,8 +1514,12 @@ export function createUserGroupMethods(
   function buildGroupQuery(filter: {
     source?: 'local' | 'entra';
     search?: string;
+    tenantId?: string;
   }): FilterQuery<IGroup> {
     const query: FilterQuery<IGroup> = {};
+    if (filter.tenantId) {
+      query.tenantId = filter.tenantId;
+    }
     if (filter.source) {
       query.source = filter.source;
     }
@@ -1537,6 +1542,7 @@ export function createUserGroupMethods(
       search?: string;
       limit?: number;
       offset?: number;
+      tenantId?: string;
     } = {},
     session?: ClientSession,
   ): Promise<IGroup[]> {
@@ -1558,7 +1564,7 @@ export function createUserGroupMethods(
    * @param session - Optional MongoDB session for transactions
    */
   async function countGroups(
-    filter: { source?: 'local' | 'entra'; search?: string } = {},
+    filter: { source?: 'local' | 'entra'; search?: string; tenantId?: string } = {},
     session?: ClientSession,
   ): Promise<number> {
     const Group = mongoose.models.Group as Model<IGroup>;

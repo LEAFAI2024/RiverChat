@@ -12,6 +12,7 @@
 
 - `CompanyMailbox` is the durable resource. Mail identity, provider settings, and any future messages/history attach to its stable ID, never to an employee ID.
 - A mailbox can be associated with multiple RiverChat groups; each group association has a current set of authorized RiverChat user IDs. The UI selects users from the group's verified membership list.
+- Mailbox administration reads group and member options through tenant-scoped company-mailbox endpoints. The general admin group list is not reused because its route does not establish this mailbox tenant context. Both group and member options are paginated.
 - An append-only assignment event records the group, users added/removed, admin actor, reason, and timestamp. Editing grants does not copy or move mail data.
 - Connection credentials are encrypted server-side and excluded from default database projections. Read APIs return only `credentialPresent`; credentials are written only by a privileged admin mutation.
 - User-facing mail and MCP APIs must authorize by authenticated tenant, group membership, current user grant, role capability, and requested operation at the server boundary.
@@ -23,7 +24,7 @@ Use an authenticated-encryption format with a random nonce and authentication ta
 
 ## Rollout
 
-1. Add the mailbox registry, admin APIs, group-scoped grant history, and Admin Panel UI.
+1. Add the mailbox registry, admin APIs, group-scoped grant history, and RiverChat administrator settings UI.
 2. Connect the RiverChat full-page Email workspace to only the caller's current mailbox grants.
 3. Add mailbox-aware MCP tools and repeat the same authorization check on every tool call. Validate against a real connected mailbox before claiming AI read/write support.
 

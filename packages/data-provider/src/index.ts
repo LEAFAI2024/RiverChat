@@ -114,6 +114,7 @@ export * from './whatsappConnection';
 export * from './whatsappSummary';
 export * from './whatsappSend';
 export * from './workorders';
+export * from './company-mailboxes';
 export * from './contacts';
 export * from './whatsappCompanyContacts';
 export * from './communitycontacts';
