@@ -81,6 +81,50 @@ test('limits requests across simultaneously visible messages to two globally', a
   expect(maximumActive).toBe(2);
 });
 
+test('drains cancelled queued messages so a later visible message still completes', async () => {
+  const activeResolvers: Array<() => void> = [];
+  let callCount = 0;
+  const fetchPart = jest.fn((part: PreviewReferencePart) => {
+    callCount++;
+    if (callCount <= 2) {
+      return new Promise<ToolCallPartResponse>((resolve) => {
+        activeResolvers.push(() => resolve(toolResult(part)));
+      });
+    }
+    return Promise.resolve(toolResult(part));
+  });
+  let cancelledMessageOne = true;
+  let cancelledMessageTwo = true;
+
+  const active = hydrateWorkReferences(parts(2), fetchPart, () => true);
+  const cancelledOne = hydrateWorkReferences(
+    parts(1).map((part) => ({ ...part, messageId: 'cancelled-1' })),
+    fetchPart,
+    () => cancelledMessageOne,
+  ).catch((error: Error) => error.message);
+  const cancelledTwo = hydrateWorkReferences(
+    parts(1).map((part) => ({ ...part, messageId: 'cancelled-2' })),
+    fetchPart,
+    () => cancelledMessageTwo,
+  ).catch((error: Error) => error.message);
+  const visible = hydrateWorkReferences(
+    parts(1).map((part) => ({ ...part, messageId: 'still-visible' })),
+    fetchPart,
+    () => true,
+  );
+
+  expect(fetchPart).toHaveBeenCalledTimes(2);
+  cancelledMessageOne = false;
+  cancelledMessageTwo = false;
+  activeResolvers.forEach((resolve) => resolve());
+
+  await expect(active).resolves.toHaveLength(2);
+  await expect(cancelledOne).resolves.toBe('Work reference hydration paused');
+  await expect(cancelledTwo).resolves.toBe('Work reference hydration paused');
+  await expect(visible).resolves.toHaveLength(1);
+  expect(fetchPart).toHaveBeenCalledTimes(3);
+});
+
 test('does not start another batch after the visible message changes', async () => {
   let current = true;
   const fetchPart = jest.fn(async (part: PreviewReferencePart) => {

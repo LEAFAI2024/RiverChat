@@ -23,6 +23,13 @@ const referenceTools = new Set([
 let activePartRequests = 0;
 const pendingPartRequests: Array<() => void> = [];
 
+function drainPendingPartRequests() {
+  while (activePartRequests < 2 && pendingPartRequests.length > 0) {
+    const start = pendingPartRequests.shift();
+    start?.();
+  }
+}
+
 function withLimitedPartRequest<T>(
   operation: () => Promise<T>,
   shouldContinue: () => boolean,
@@ -38,7 +45,7 @@ function withLimitedPartRequest<T>(
         .then(resolve, reject)
         .finally(() => {
           activePartRequests--;
-          pendingPartRequests.shift()?.();
+          drainPendingPartRequests();
         });
     };
     if (activePartRequests < 2) start();
