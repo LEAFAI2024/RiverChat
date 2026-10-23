@@ -257,11 +257,12 @@ it.each([true, false])(
     };
     forwardNativeVoice(index, 'conversation', 124, () => [response]);
     await settle();
-    expect(test.bridge.delta).toHaveBeenCalledWith('next', 'next answer');
+    expect(test.bridge.delta).not.toHaveBeenCalledWith('next', 'next answer');
     expect(test.cancelNative).toHaveBeenCalledTimes(1);
     expect(test.cancelNative.mock.calls[0][0].generationCreatedAt).toBe(123);
     finishNativeVoice(index, 'conversation', 124, response, true);
     await settle();
+    expect(test.bridge.delta).toHaveBeenCalledWith('next', 'next answer');
     expect(test.bridge.complete).toHaveBeenCalledWith('next');
     expect(test.bridge.fail).not.toHaveBeenCalled();
     await test.flow.close();
@@ -611,9 +612,10 @@ it.each(['success', 'STALE_TURN_REJECTED', 'TERMINAL_TURN_REJECTED'] as const)(
     forwardNativeVoice(index, 'conversation', 123, () => [oldAnswer]);
     forwardNativeVoice(index, 'conversation', 124, () => [nextAnswer]);
     await settle();
-    expect(test.bridge.delta).toHaveBeenCalledWith('next', 'next answer');
+    expect(test.bridge.delta).not.toHaveBeenCalledWith('next', 'next answer');
     finishNativeVoice(index, 'conversation', 124, nextAnswer, true);
     await settle();
+    expect(test.bridge.delta).toHaveBeenCalledWith('next', 'next answer');
     expect(test.bridge.complete).toHaveBeenCalledWith('next');
     if (outcome !== 'success') {
       expect(test.onError).toHaveBeenCalledWith(
