@@ -1,8 +1,5 @@
 const express = require('express');
-const {
-  createAdminCompanyMailboxHandlers,
-  createCompanyMailboxCryptography,
-} = require('@librechat/api');
+const { createAdminCompanyMailboxRuntime } = require('@librechat/api');
 const { SystemCapabilities, tenantStorage } = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
@@ -14,28 +11,26 @@ router.use((req, res, next) => {
   next();
 });
 router.use(requireJwtAuth, requireCapability(SystemCapabilities.ACCESS_ADMIN));
-router.use((req, res, next) => {
-  const tenantId = req.user?.tenantId;
-  if (typeof tenantId !== 'string' || !tenantId.trim()) {
-    return res.status(403).json({ success: false, error_code: 'TENANT_CONTEXT_REQUIRED' });
-  }
-  return tenantStorage.run({ tenantId }, next);
-});
+const handlers = createAdminCompanyMailboxRuntime(
+  {
+    withTenantContext: (tenantId, next) => tenantStorage.run({ tenantId }, next),
+    createCompanyMailbox: db.createCompanyMailbox,
+    listCompanyMailboxes: db.listCompanyMailboxes,
+    listCompanyMailboxGroups: db.listCompanyMailboxGroups,
+    countCompanyMailboxGroups: db.countCompanyMailboxGroups,
+    findCompanyMailboxById: db.findCompanyMailboxById,
+    updateCompanyMailbox: db.updateCompanyMailbox,
+    findCompanyMailboxGroupById: db.findCompanyMailboxGroupById,
+    findCompanyMailboxGroupMembers: db.findCompanyMailboxGroupMembers,
+    recordAuditEntry: db.recordAuditEntry,
+  },
+  {
+    CREDS_KEY: process.env.CREDS_KEY,
+    AUDIT_LOG_FAIL_CLOSED: process.env.AUDIT_LOG_FAIL_CLOSED,
+  },
+);
 
-const handlers = createAdminCompanyMailboxHandlers({
-  createCompanyMailbox: db.createCompanyMailbox,
-  listCompanyMailboxes: db.listCompanyMailboxes,
-  listGroups: db.listGroups,
-  countGroups: db.countGroups,
-  findCompanyMailboxById: db.findCompanyMailboxById,
-  updateCompanyMailbox: db.updateCompanyMailbox,
-  findGroupById: db.findGroupById,
-  findUsers: db.findUsers,
-  encryptSecret: (plaintext) =>
-    createCompanyMailboxCryptography(process.env.CREDS_KEY ?? '').encrypt(plaintext),
-  recordAuditEntry: db.recordAuditEntry,
-  auditFailClosed: process.env.AUDIT_LOG_FAIL_CLOSED !== 'false',
-});
+router.use(handlers.tenantContext);
 
 router.get('/', requireCapability(SystemCapabilities.READ_USERS), handlers.list);
 router.get('/groups', requireCapability(SystemCapabilities.READ_GROUPS), handlers.listGroups);

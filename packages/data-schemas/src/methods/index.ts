@@ -7,6 +7,9 @@ import type {
   CreateCompanyMailboxInput,
   AssignedCompanyMailbox,
   UpdateCompanyMailboxInput,
+  CompanyMailboxGroup,
+  CompanyMailboxGroupDetails,
+  CompanyMailboxGroupMember,
 } from './companyMailbox';
 import type { ScheduleMCPConsentStorage } from './scheduleConsent';
 import type { NotebookMethods } from './notebook';
@@ -704,6 +707,9 @@ export type {
   CreateCompanyMailboxInput,
   AssignedCompanyMailbox,
   UpdateCompanyMailboxInput,
+  CompanyMailboxGroup,
+  CompanyMailboxGroupDetails,
+  CompanyMailboxGroupMember,
   TodoMethods,
   AgentTriggerProducerLeaseStatus,
   AgentEventActorReceiptMetric,

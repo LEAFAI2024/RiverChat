@@ -1,5 +1,4 @@
 import { Types } from 'mongoose';
-import type { ICompanyMailboxDocument, IGroup, IUser } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { AdminCompanyMailboxDeps } from './companyMailboxes';
 import type { ServerRequest } from '~/types/http';
@@ -7,8 +6,9 @@ import { createAdminCompanyMailboxHandlers } from './companyMailboxes';
 
 function mailboxDoc(overrides: Record<string, unknown> = {}) {
   const id = new Types.ObjectId();
-  const value = {
-    _id: id,
+  return {
+    id: id.toString(),
+    tenantId: 'tenant-a',
     displayName: 'Community Service 1',
     emailAddress: 'service1@example.com',
     imapHost: 'imap.example.com',
@@ -18,19 +18,15 @@ function mailboxDoc(overrides: Record<string, unknown> = {}) {
     smtpPort: 465,
     smtpSecure: true,
     authUsername: 'service1',
-    encryptedAuthSecret: 'v1:private-ciphertext',
     credentialPresent: true,
     grants: [],
     grantHistory: [],
     active: true,
     revision: 1,
-    tenantId: 'tenant-a',
-    createdBy: new Types.ObjectId(),
-    updatedBy: new Types.ObjectId(),
-    toObject: () => ({ ...value, ...overrides }),
+    createdBy: new Types.ObjectId().toString(),
+    updatedBy: new Types.ObjectId().toString(),
     ...overrides,
   };
-  return value as unknown as ICompanyMailboxDocument;
 }
 
 function setup(overrides: Partial<AdminCompanyMailboxDeps> = {}) {
@@ -47,19 +43,21 @@ function setup(overrides: Partial<AdminCompanyMailboxDeps> = {}) {
   } as unknown as ServerRequest;
   const res = { status, json } as unknown as Response;
   const deps: AdminCompanyMailboxDeps = {
+    withTenantContext: jest.fn((_tenantId, next) => next()),
     createCompanyMailbox: jest.fn().mockResolvedValue(mailboxDoc()),
     listCompanyMailboxes: jest.fn().mockResolvedValue([]),
-    listGroups: jest.fn().mockResolvedValue([]),
-    countGroups: jest.fn().mockResolvedValue(0),
+    listCompanyMailboxGroups: jest.fn().mockResolvedValue([]),
+    countCompanyMailboxGroups: jest.fn().mockResolvedValue(0),
     findCompanyMailboxById: jest.fn().mockResolvedValue(null),
     updateCompanyMailbox: jest.fn().mockResolvedValue(mailboxDoc()),
-    findGroupById: jest.fn().mockResolvedValue({
-      _id: groupId,
-      name: 'Hillcrest',
+    findCompanyMailboxGroupById: jest.fn().mockResolvedValue({
+      id: groupId.toString(),
       memberIds: [userId.toString()],
       tenantId: 'tenant-a',
-    } as unknown as IGroup),
-    findUsers: jest.fn().mockResolvedValue([{ _id: userId } as unknown as IUser]),
+    }),
+    findCompanyMailboxGroupMembers: jest
+      .fn()
+      .mockResolvedValue([{ id: userId.toString(), name: '', email: '' }]),
     encryptSecret: jest.fn((secret: string) => `encrypted:${secret}`),
     recordAuditEntry: jest.fn().mockResolvedValue(null),
     auditFailClosed: true,
@@ -94,6 +92,31 @@ const validBody = (groupId: Types.ObjectId, userId: Types.ObjectId) => ({
 });
 
 describe('admin company mailbox handlers', () => {
+  it('fails closed when tenant context is absent before entering tenant-scoped storage', () => {
+    const context = setup();
+    const next = jest.fn();
+    context.req.user = { _id: context.actorId } as typeof context.req.user;
+
+    context.handlers.tenantContext(context.req, context.res, next);
+
+    expect(context.status).toHaveBeenCalledWith(403);
+    expect(context.json).toHaveBeenCalledWith({
+      success: false,
+      error_code: 'TENANT_CONTEXT_REQUIRED',
+    });
+    expect(context.deps.withTenantContext).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('sets the authenticated tenant context before continuing', () => {
+    const context = setup();
+    const next = jest.fn();
+
+    context.handlers.tenantContext(context.req, context.res, next);
+
+    expect(context.deps.withTenantContext).toHaveBeenCalledWith('tenant-a', next);
+  });
+
   it('rejects missing required creation fields before persisting', async () => {
     const context = setup();
 
@@ -128,19 +151,19 @@ describe('admin company mailbox handlers', () => {
   it('lists only the current tenant groups with bounded pagination', async () => {
     const context = setup();
     context.req.query = { limit: '500', offset: '2' } as typeof context.req.query;
-    (context.deps.listGroups as jest.Mock).mockResolvedValue([
-      { _id: context.groupId, name: 'Hillcrest' },
+    (context.deps.listCompanyMailboxGroups as jest.Mock).mockResolvedValue([
+      { id: context.groupId.toString(), name: 'Hillcrest' },
     ]);
-    (context.deps.countGroups as jest.Mock).mockResolvedValue(101);
+    (context.deps.countCompanyMailboxGroups as jest.Mock).mockResolvedValue(101);
 
     await context.handlers.listGroups(context.req, context.res);
 
-    expect(context.deps.listGroups).toHaveBeenCalledWith({
+    expect(context.deps.listCompanyMailboxGroups).toHaveBeenCalledWith({
       tenantId: 'tenant-a',
       limit: 100,
       offset: 2,
     });
-    expect(context.deps.countGroups).toHaveBeenCalledWith({ tenantId: 'tenant-a' });
+    expect(context.deps.countCompanyMailboxGroups).toHaveBeenCalledWith({ tenantId: 'tenant-a' });
     expect(context.json).toHaveBeenCalledWith({
       groups: [{ id: context.groupId.toString(), name: 'Hillcrest' }],
       total: 101,
@@ -151,11 +174,11 @@ describe('admin company mailbox handlers', () => {
 
   it('does not reveal a group or its members across tenant boundaries', async () => {
     const context = setup({
-      findGroupById: jest.fn().mockResolvedValue({
-        _id: new Types.ObjectId(),
+      findCompanyMailboxGroupById: jest.fn().mockResolvedValue({
+        id: new Types.ObjectId().toString(),
         tenantId: 'tenant-b',
         memberIds: [new Types.ObjectId().toString()],
-      } as unknown as IGroup),
+      }),
     });
     context.req.params.id = context.groupId.toString();
 
@@ -166,23 +189,22 @@ describe('admin company mailbox handlers', () => {
       success: false,
       error_code: 'COMPANY_MAILBOX_GROUP_NOT_FOUND',
     });
-    expect(context.deps.findUsers).not.toHaveBeenCalled();
+    expect(context.deps.findCompanyMailboxGroupMembers).not.toHaveBeenCalled();
   });
 
   it('returns only current-tenant group members with minimal identity fields', async () => {
     const context = setup();
-    (context.deps.findUsers as jest.Mock).mockResolvedValue([
-      { _id: context.userId, name: 'A. User', email: 'a@example.com' } as unknown as IUser,
+    (context.deps.findCompanyMailboxGroupMembers as jest.Mock).mockResolvedValue([
+      { id: context.userId.toString(), name: 'A. User', email: 'a@example.com' },
     ]);
     context.req.params.id = context.groupId.toString();
     context.req.query = { limit: '10', offset: '0' } as typeof context.req.query;
 
     await context.handlers.listGroupMembers(context.req, context.res);
 
-    expect(context.deps.findUsers).toHaveBeenCalledWith(
-      expect.objectContaining({ tenantId: 'tenant-a' }),
-      '_id name email idOnTheSource',
-    );
+    expect(context.deps.findCompanyMailboxGroupMembers).toHaveBeenCalledWith('tenant-a', [
+      context.userId.toString(),
+    ]);
     expect(context.json).toHaveBeenCalledWith({
       members: expect.arrayContaining([
         expect.objectContaining({ name: 'A. User', email: 'a@example.com' }),
@@ -203,22 +225,21 @@ describe('admin company mailbox handlers', () => {
     await context.handlers.create(context.req, context.res);
 
     expect(context.deps.encryptSecret).toHaveBeenCalledWith('plaintext-secret');
-    expect(context.deps.findUsers).toHaveBeenCalledWith(
-      expect.objectContaining({ tenantId: 'tenant-a' }),
-      '_id idOnTheSource',
-    );
+    expect(context.deps.findCompanyMailboxGroupMembers).toHaveBeenCalledWith('tenant-a', [
+      context.userId.toString(),
+    ]);
     expect(context.deps.createCompanyMailbox).toHaveBeenCalledWith(
       expect.objectContaining({
         displayName: 'Community Service 1',
         emailAddress: 'service1@example.com',
         encryptedAuthSecret: 'encrypted:plaintext-secret',
-        grants: [{ groupId: context.groupId, userIds: [context.userId] }],
+        grants: [{ groupId: context.groupId.toString(), userIds: [context.userId.toString()] }],
         grantHistory: [
           expect.objectContaining({
-            groupId: context.groupId,
-            addedUserIds: [context.userId],
+            groupId: context.groupId.toString(),
+            addedUserIds: [context.userId.toString()],
             removedUserIds: [],
-            changedBy: context.actorId,
+            changedBy: context.actorId.toString(),
             reason: 'Initial company mailbox setup',
           }),
         ],
@@ -231,7 +252,7 @@ describe('admin company mailbox handlers', () => {
   });
 
   it('rejects users outside the selected group without writing a mailbox', async () => {
-    const context = setup({ findUsers: jest.fn().mockResolvedValue([]) });
+    const context = setup({ findCompanyMailboxGroupMembers: jest.fn().mockResolvedValue([]) });
     context.req.body = validBody(
       context.groupId,
       context.userId,
@@ -249,7 +270,8 @@ describe('admin company mailbox handlers', () => {
 
   it('rejects a group from another tenant without writing a mailbox', async () => {
     const context = setup();
-    (context.deps.findGroupById as jest.Mock).mockResolvedValue({
+    (context.deps.findCompanyMailboxGroupById as jest.Mock).mockResolvedValue({
+      id: context.groupId.toString(),
       memberIds: [context.userId.toString()],
       tenantId: 'tenant-b',
     });
@@ -261,7 +283,7 @@ describe('admin company mailbox handlers', () => {
     await context.handlers.create(context.req, context.res);
 
     expect(context.status).toHaveBeenCalledWith(400);
-    expect(context.deps.findUsers).not.toHaveBeenCalled();
+    expect(context.deps.findCompanyMailboxGroupMembers).not.toHaveBeenCalled();
     expect(context.deps.createCompanyMailbox).not.toHaveBeenCalled();
   });
 
@@ -355,19 +377,18 @@ describe('admin company mailbox handlers', () => {
   it('records changed users and revision-checks a reassignment', async () => {
     const previousUser = new Types.ObjectId();
     const context = setup();
-    (context.deps.findUsers as jest.Mock).mockResolvedValue([
-      { _id: context.userId } as unknown as IUser,
+    (context.deps.findCompanyMailboxGroupMembers as jest.Mock).mockResolvedValue([
+      { id: context.userId.toString(), name: '', email: '' },
     ]);
-    (context.deps.findGroupById as jest.Mock).mockResolvedValue({
-      _id: context.groupId,
-      name: 'Hillcrest',
+    (context.deps.findCompanyMailboxGroupById as jest.Mock).mockResolvedValue({
+      id: context.groupId.toString(),
       memberIds: [context.userId.toString()],
       tenantId: 'tenant-a',
-    } as unknown as IGroup);
+    });
     (context.deps.findCompanyMailboxById as jest.Mock).mockResolvedValue(
       mailboxDoc({
         revision: 4,
-        grants: [{ groupId: context.groupId, userIds: [previousUser] }],
+        grants: [{ groupId: context.groupId.toString(), userIds: [previousUser.toString()] }],
       }),
     );
     const targetId = new Types.ObjectId();
@@ -384,13 +405,15 @@ describe('admin company mailbox handlers', () => {
     expect(context.deps.updateCompanyMailbox).toHaveBeenCalledWith(
       expect.objectContaining({
         expectedRevision: 4,
-        fields: { grants: [{ groupId: context.groupId, userIds: [context.userId] }] },
+        fields: {
+          grants: [{ groupId: context.groupId.toString(), userIds: [context.userId.toString()] }],
+        },
         grantEvents: [
           expect.objectContaining({
-            groupId: context.groupId,
-            addedUserIds: [context.userId],
-            removedUserIds: [previousUser],
-            changedBy: context.actorId,
+            groupId: context.groupId.toString(),
+            addedUserIds: [context.userId.toString()],
+            removedUserIds: [previousUser.toString()],
+            changedBy: context.actorId.toString(),
             reason: 'Staff handover',
           }),
         ],

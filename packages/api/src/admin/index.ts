@@ -2,7 +2,10 @@ export { createAdminConfigHandlers } from './config';
 export { createAdminLangfuseHandlers } from './langfuse';
 export { createAdminGrantsHandlers } from './grants';
 export { createAdminGroupsHandlers } from './groups';
-export { createAdminCompanyMailboxHandlers } from './companyMailboxes';
+export {
+  createAdminCompanyMailboxHandlers,
+  createAdminCompanyMailboxRuntime,
+} from './companyMailboxes';
 export { createCompanyMailboxCryptography } from './companyMailboxCrypto';
 export { createAdminRolesHandlers, createRolePermissionsUpdateHandler } from './roles';
 export { createAdminSkillsSyncAccess, createAdminSkillsSyncHandlers } from './skills';

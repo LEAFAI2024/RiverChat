@@ -14,6 +14,43 @@ export interface CompanyMailboxGrantEvent {
   occurredAt: Date;
 }
 
+export interface CompanyMailboxGrantDTO {
+  groupId: string;
+  userIds: string[];
+}
+
+export interface CompanyMailboxGrantEventDTO {
+  groupId: string;
+  addedUserIds: string[];
+  removedUserIds: string[];
+  changedBy: string;
+  reason: string;
+  occurredAt: string;
+}
+
+export interface CompanyMailboxAdminRecord {
+  id: string;
+  tenantId: string;
+  displayName: string;
+  emailAddress: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecure: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  authUsername: string;
+  credentialPresent: boolean;
+  grants: CompanyMailboxGrantDTO[];
+  grantHistory: CompanyMailboxGrantEventDTO[];
+  active: boolean;
+  revision: number;
+  createdBy: string;
+  updatedBy: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface ICompanyMailbox {
   tenantId?: string;
   displayName: string;

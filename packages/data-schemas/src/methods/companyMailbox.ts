@@ -1,27 +1,32 @@
 import type { Model, Types } from 'mongoose';
 import type {
-  CompanyMailboxGrantEvent,
+  CompanyMailboxAdminRecord,
+  CompanyMailboxGrantDTO,
+  CompanyMailboxGrantEventDTO,
   ICompanyMailbox,
   ICompanyMailboxDocument,
 } from '~/types/companyMailbox';
+import type { IGroup } from '~/types/group';
+import type { IUser } from '~/types/user';
 
 export type CreateCompanyMailboxInput = Omit<
-  ICompanyMailbox,
-  'tenantId' | 'grants' | 'grantHistory' | 'createdAt' | 'updatedAt'
+  CompanyMailboxAdminRecord,
+  'id' | 'createdAt' | 'updatedAt' | 'credentialPresent' | 'grants' | 'grantHistory'
 > & {
-  tenantId: string;
-  grants?: ICompanyMailbox['grants'];
-  grantHistory?: ICompanyMailbox['grantHistory'];
+  encryptedAuthSecret: string;
+  credentialPresent: boolean;
+  grants?: CompanyMailboxGrantDTO[];
+  grantHistory?: CompanyMailboxGrantEventDTO[];
 };
 
 export type UpdateCompanyMailboxInput = {
-  id: Types.ObjectId;
+  id: string;
   tenantId: string;
   expectedRevision: number;
-  updatedBy: Types.ObjectId;
+  updatedBy: string;
   fields: Partial<
     Pick<
-      ICompanyMailbox,
+      CompanyMailboxAdminRecord,
       | 'displayName'
       | 'emailAddress'
       | 'imapHost'
@@ -31,101 +36,260 @@ export type UpdateCompanyMailboxInput = {
       | 'smtpPort'
       | 'smtpSecure'
       | 'authUsername'
-      | 'encryptedAuthSecret'
       | 'credentialPresent'
-      | 'grants'
       | 'active'
     >
-  >;
-  grantEvents?: CompanyMailboxGrantEvent[];
+  > & {
+    encryptedAuthSecret?: string;
+    grants?: CompanyMailboxGrantDTO[];
+  };
+  grantEvents?: CompanyMailboxGrantEventDTO[];
 };
 
-export type AssignedCompanyMailbox = {
+export type AssignedCompanyMailbox = Pick<
+  CompanyMailboxAdminRecord,
+  'id' | 'displayName' | 'emailAddress' | 'active' | 'grants'
+>;
+
+export type CompanyMailboxGroup = { id: string; name: string };
+export type CompanyMailboxGroupDetails = { id: string; tenantId: string; memberIds: string[] };
+export type CompanyMailboxGroupMember = {
   id: string;
-  displayName: string;
-  emailAddress: string;
-  active: boolean;
-  grants: Array<{ groupId: string; userIds: string[] }>;
+  sourceId?: string;
+  name: string;
+  email: string;
 };
 
 export type CompanyMailboxMethods = {
-  createCompanyMailbox: (input: CreateCompanyMailboxInput) => Promise<ICompanyMailboxDocument>;
-  listCompanyMailboxes: (tenantId: string) => Promise<ICompanyMailboxDocument[]>;
+  createCompanyMailbox: (input: CreateCompanyMailboxInput) => Promise<CompanyMailboxAdminRecord>;
+  listCompanyMailboxes: (tenantId: string) => Promise<CompanyMailboxAdminRecord[]>;
   listCompanyMailboxesForUser: (
     tenantId: string,
     userId: string,
   ) => Promise<AssignedCompanyMailbox[]>;
   findCompanyMailboxById: (
-    id: Types.ObjectId,
+    id: string,
     tenantId: string,
-  ) => Promise<ICompanyMailboxDocument | null>;
+  ) => Promise<CompanyMailboxAdminRecord | null>;
   updateCompanyMailbox: (
     input: UpdateCompanyMailboxInput,
-  ) => Promise<ICompanyMailboxDocument | null>;
+  ) => Promise<CompanyMailboxAdminRecord | null>;
+  listCompanyMailboxGroups: (filter: {
+    tenantId: string;
+    limit: number;
+    offset: number;
+  }) => Promise<CompanyMailboxGroup[]>;
+  countCompanyMailboxGroups: (filter: { tenantId: string }) => Promise<number>;
+  findCompanyMailboxGroupById: (
+    id: string,
+    tenantId: string,
+  ) => Promise<CompanyMailboxGroupDetails | null>;
+  findCompanyMailboxGroupMembers: (
+    tenantId: string,
+    memberIds: string[],
+  ) => Promise<CompanyMailboxGroupMember[]>;
 };
+
+function toAdminRecord(
+  mailbox: ICompanyMailboxDocument | (ICompanyMailbox & { _id: Types.ObjectId }),
+): CompanyMailboxAdminRecord {
+  const row = (
+    'toObject' in mailbox ? mailbox.toObject({ versionKey: false }) : mailbox
+  ) as ICompanyMailbox & { _id: Types.ObjectId };
+  if (typeof row.tenantId !== 'string' || !row.tenantId.trim()) {
+    throw new Error('COMPANY_MAILBOX_TENANT_ID_MISSING');
+  }
+  return {
+    id: row._id.toString(),
+    tenantId: row.tenantId,
+    displayName: row.displayName,
+    emailAddress: row.emailAddress,
+    imapHost: row.imapHost,
+    imapPort: row.imapPort,
+    imapSecure: row.imapSecure,
+    smtpHost: row.smtpHost,
+    smtpPort: row.smtpPort,
+    smtpSecure: row.smtpSecure,
+    authUsername: row.authUsername,
+    credentialPresent: Boolean(row.credentialPresent),
+    grants: (row.grants ?? []).map((grant) => ({
+      groupId: grant.groupId.toString(),
+      userIds: grant.userIds.map((userId) => userId.toString()),
+    })),
+    grantHistory: (row.grantHistory ?? []).map((event) => ({
+      groupId: event.groupId.toString(),
+      addedUserIds: event.addedUserIds.map((userId) => userId.toString()),
+      removedUserIds: event.removedUserIds.map((userId) => userId.toString()),
+      changedBy: event.changedBy.toString(),
+      reason: event.reason,
+      occurredAt: new Date(event.occurredAt).toISOString(),
+    })),
+    active: row.active,
+    revision: row.revision,
+    createdBy: row.createdBy.toString(),
+    updatedBy: row.updatedBy.toString(),
+    ...(row.createdAt ? { createdAt: new Date(row.createdAt).toISOString() } : {}),
+    ...(row.updatedAt ? { updatedAt: new Date(row.updatedAt).toISOString() } : {}),
+  };
+}
+
+function toObjectId(mongoose: typeof import('mongoose'), id: string): Types.ObjectId {
+  if (!mongoose.isValidObjectId(id)) throw new TypeError('COMPANY_MAILBOX_OBJECT_ID_INVALID');
+  return new mongoose.Types.ObjectId(id);
+}
+
+function toGrant(mongoose: typeof import('mongoose'), grant: CompanyMailboxGrantDTO) {
+  return {
+    groupId: toObjectId(mongoose, grant.groupId),
+    userIds: grant.userIds.map((id) => toObjectId(mongoose, id)),
+  };
+}
+
+function toGrantEvent(mongoose: typeof import('mongoose'), event: CompanyMailboxGrantEventDTO) {
+  return {
+    groupId: toObjectId(mongoose, event.groupId),
+    addedUserIds: event.addedUserIds.map((id) => toObjectId(mongoose, id)),
+    removedUserIds: event.removedUserIds.map((id) => toObjectId(mongoose, id)),
+    changedBy: toObjectId(mongoose, event.changedBy),
+    reason: event.reason,
+    occurredAt: new Date(event.occurredAt),
+  };
+}
 
 export function createCompanyMailboxMethods(
   mongoose: typeof import('mongoose'),
 ): CompanyMailboxMethods {
   const Mailbox = mongoose.models.CompanyMailbox as Model<ICompanyMailboxDocument>;
+  const Group = mongoose.models.Group as Model<IGroup>;
+  const User = mongoose.models.User as Model<IUser>;
 
   async function createCompanyMailbox(input: CreateCompanyMailboxInput) {
-    return Mailbox.create(input);
+    const row = await Mailbox.create({
+      ...input,
+      createdBy: toObjectId(mongoose, input.createdBy),
+      updatedBy: toObjectId(mongoose, input.updatedBy),
+      grants: (input.grants ?? []).map((grant) => toGrant(mongoose, grant)),
+      grantHistory: (input.grantHistory ?? []).map((event) => toGrantEvent(mongoose, event)),
+    });
+    return toAdminRecord(row);
   }
 
   async function listCompanyMailboxes(tenantId: string) {
-    return Mailbox.find({ tenantId }).sort({ displayName: 1, _id: 1 }).exec();
+    const rows = await Mailbox.find({ tenantId }).sort({ displayName: 1, _id: 1 }).lean().exec();
+    return rows.map((row) => toAdminRecord(row as ICompanyMailbox & { _id: Types.ObjectId }));
   }
 
   async function listCompanyMailboxesForUser(
     tenantId: string,
     userId: string,
   ): Promise<AssignedCompanyMailbox[]> {
-    if (!mongoose.isValidObjectId(userId)) {
-      throw new TypeError('COMPANY_MAILBOX_USER_ID_INVALID');
-    }
-    const rows = await Mailbox.find({
-      tenantId,
-      active: true,
-      'grants.userIds': new mongoose.Types.ObjectId(userId),
-    })
-      .select('_id displayName emailAddress active grants.groupId grants.userIds')
+    if (!mongoose.isValidObjectId(userId)) throw new TypeError('COMPANY_MAILBOX_USER_ID_INVALID');
+    const actorId = toObjectId(mongoose, userId);
+    const rows = await Mailbox.find({ tenantId, active: true, 'grants.userIds': actorId })
+      .select('_id displayName emailAddress active grants')
       .sort({ displayName: 1, _id: 1 })
       .lean()
       .exec();
-    return rows.map((mailbox) => ({
-      id: mailbox._id.toString(),
-      displayName: mailbox.displayName,
-      emailAddress: mailbox.emailAddress,
-      active: mailbox.active,
-      grants: mailbox.grants.map((grant) => ({
+    return rows.map((row) => ({
+      id: row._id.toString(),
+      displayName: row.displayName,
+      emailAddress: row.emailAddress,
+      active: row.active,
+      grants: row.grants.map((grant) => ({
         groupId: grant.groupId.toString(),
         userIds: grant.userIds.map((id) => id.toString()),
       })),
     }));
   }
 
-  async function findCompanyMailboxById(id: Types.ObjectId, tenantId: string) {
-    return Mailbox.findOne({ _id: id, tenantId }).exec();
+  async function findCompanyMailboxById(id: string, tenantId: string) {
+    const row = await Mailbox.findOne({ _id: toObjectId(mongoose, id), tenantId })
+      .lean()
+      .exec();
+    return row ? toAdminRecord(row as ICompanyMailbox & { _id: Types.ObjectId }) : null;
   }
 
   async function updateCompanyMailbox(input: UpdateCompanyMailboxInput) {
-    const update: Record<string, unknown> = {
-      $set: { ...input.fields, updatedBy: input.updatedBy },
-      $inc: { revision: 1 },
-    };
-    if (input.grantEvents?.length) {
-      update.$push = { grantHistory: { $each: input.grantEvents } };
-    }
-    return Mailbox.findOneAndUpdate(
+    const fields = { ...input.fields } as Record<string, unknown>;
+    if (input.fields.grants)
+      fields.grants = input.fields.grants.map((grant) => toGrant(mongoose, grant));
+    if (input.fields.encryptedAuthSecret !== undefined)
+      fields.encryptedAuthSecret = input.fields.encryptedAuthSecret;
+    const row = await Mailbox.findOneAndUpdate(
       {
-        _id: input.id,
+        _id: toObjectId(mongoose, input.id),
         tenantId: input.tenantId,
         revision: input.expectedRevision,
       },
-      update,
+      {
+        $set: { ...fields, updatedBy: toObjectId(mongoose, input.updatedBy) },
+        $inc: { revision: 1 },
+        ...(input.grantEvents?.length
+          ? {
+              $push: {
+                grantHistory: {
+                  $each: input.grantEvents.map((event) => toGrantEvent(mongoose, event)),
+                },
+              },
+            }
+          : {}),
+      },
       { new: true, runValidators: true },
-    ).exec();
+    )
+      .lean()
+      .exec();
+    return row ? toAdminRecord(row as ICompanyMailbox & { _id: Types.ObjectId }) : null;
+  }
+
+  async function listCompanyMailboxGroups(filter: {
+    tenantId: string;
+    limit: number;
+    offset: number;
+  }) {
+    const rows = await Group.find({ tenantId: filter.tenantId })
+      .select('_id name')
+      .sort({ name: 1, _id: 1 })
+      .skip(filter.offset)
+      .limit(filter.limit)
+      .lean()
+      .exec();
+    return rows.map((row) => ({ id: row._id.toString(), name: row.name }));
+  }
+
+  async function countCompanyMailboxGroups(filter: { tenantId: string }) {
+    return Group.countDocuments({ tenantId: filter.tenantId }).exec();
+  }
+
+  async function findCompanyMailboxGroupById(id: string, tenantId: string) {
+    const row = await Group.findOne({ _id: toObjectId(mongoose, id), tenantId })
+      .select('_id tenantId memberIds')
+      .lean()
+      .exec();
+    if (!row || typeof row.tenantId !== 'string' || !row.tenantId.trim()) return null;
+    return { id: row._id.toString(), tenantId: row.tenantId, memberIds: row.memberIds ?? [] };
+  }
+
+  async function findCompanyMailboxGroupMembers(tenantId: string, memberIds: string[]) {
+    if (!memberIds.length) return [];
+    const objectIds = memberIds
+      .filter((id) => mongoose.isValidObjectId(id))
+      .map((id) => new mongoose.Types.ObjectId(id));
+    const rows = await User.find({
+      tenantId,
+      $or: [
+        ...(objectIds.length ? [{ _id: { $in: objectIds } }] : []),
+        { idOnTheSource: { $in: memberIds } },
+      ],
+    })
+      .select('_id idOnTheSource name email')
+      .lean()
+      .exec();
+    return rows.map((row) => ({
+      id: row._id.toString(),
+      ...(row.idOnTheSource ? { sourceId: row.idOnTheSource } : {}),
+      name: row.name ?? '',
+      email: row.email ?? '',
+    }));
   }
 
   return {
@@ -134,5 +298,9 @@ export function createCompanyMailboxMethods(
     listCompanyMailboxesForUser,
     findCompanyMailboxById,
     updateCompanyMailbox,
+    listCompanyMailboxGroups,
+    countCompanyMailboxGroups,
+    findCompanyMailboxGroupById,
+    findCompanyMailboxGroupMembers,
   };
 }

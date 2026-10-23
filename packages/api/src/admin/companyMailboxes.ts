@@ -1,17 +1,19 @@
 import { z } from 'zod';
-import { Types, type FilterQuery } from 'mongoose';
 import { logger, isValidObjectIdString } from '@librechat/data-schemas';
 import type {
-  CompanyMailboxGrantEvent,
+  CompanyMailboxAdminRecord,
+  CompanyMailboxGroup,
+  CompanyMailboxGroupDetails,
+  CompanyMailboxGroupMember,
+  CompanyMailboxGrantDTO,
+  CompanyMailboxGrantEventDTO,
   CreateCompanyMailboxInput,
-  ICompanyMailbox,
-  ICompanyMailboxDocument,
-  IGroup,
-  IUser,
+  UpdateCompanyMailboxInput,
 } from '@librechat/data-schemas';
-import type { Response } from 'express';
+import type { NextFunction, Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { RecordAuditEntry } from './audit';
+import { createCompanyMailboxCryptography } from './companyMailboxCrypto';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createAdminAuditEmitter } from './audit';
 
@@ -44,51 +46,40 @@ const updateBodySchema = mailboxFieldsSchema.partial().extend({
   reason: z.string().trim().min(1).max(1000),
 });
 
-type MailboxSummary = Omit<ICompanyMailbox, 'encryptedAuthSecret' | 'grantHistory'> & {
-  id: string;
-  credentialPresent: boolean;
-  grants: Array<{ groupId: string; userIds: string[] }>;
-  grantHistory: Array<{
-    groupId: string;
-    addedUserIds: string[];
-    removedUserIds: string[];
-    changedBy: string;
-    reason: string;
-    occurredAt: string;
-  }>;
-};
+type MailboxSummary = CompanyMailboxAdminRecord;
 
 export interface AdminCompanyMailboxDeps {
-  createCompanyMailbox: (input: CreateCompanyMailboxInput) => Promise<ICompanyMailboxDocument>;
-  listCompanyMailboxes: (tenantId: string) => Promise<ICompanyMailboxDocument[]>;
+  withTenantContext: (tenantId: string, next: NextFunction) => unknown;
+  createCompanyMailbox: (input: CreateCompanyMailboxInput) => Promise<CompanyMailboxAdminRecord>;
+  listCompanyMailboxes: (tenantId: string) => Promise<CompanyMailboxAdminRecord[]>;
   findCompanyMailboxById: (
-    id: Types.ObjectId,
+    id: string,
     tenantId: string,
-  ) => Promise<ICompanyMailboxDocument | null>;
-  updateCompanyMailbox: (input: {
-    id: Types.ObjectId;
+  ) => Promise<CompanyMailboxAdminRecord | null>;
+  updateCompanyMailbox: (
+    input: UpdateCompanyMailboxInput,
+  ) => Promise<CompanyMailboxAdminRecord | null>;
+  listCompanyMailboxGroups: (filter: {
     tenantId: string;
-    expectedRevision: number;
-    updatedBy: Types.ObjectId;
-    fields: Record<string, unknown>;
-    grantEvents?: CompanyMailboxGrantEvent[];
-  }) => Promise<ICompanyMailboxDocument | null>;
-  listGroups: (filter: { tenantId: string; limit: number; offset: number }) => Promise<IGroup[]>;
-  countGroups: (filter: { tenantId: string }) => Promise<number>;
-  findGroupById: (
-    id: string | Types.ObjectId,
-    projection?: Record<string, 0 | 1>,
-  ) => Promise<IGroup | null>;
-  findUsers: (
-    criteria: FilterQuery<IUser>,
-    fieldsToSelect?: string | string[] | null,
-  ) => Promise<IUser[]>;
+    limit: number;
+    offset: number;
+  }) => Promise<CompanyMailboxGroup[]>;
+  countCompanyMailboxGroups: (filter: { tenantId: string }) => Promise<number>;
+  findCompanyMailboxGroupById: (
+    id: string,
+    tenantId: string,
+  ) => Promise<CompanyMailboxGroupDetails | null>;
+  findCompanyMailboxGroupMembers: (
+    tenantId: string,
+    memberIds: string[],
+  ) => Promise<CompanyMailboxGroupMember[]>;
   encryptSecret: (plaintext: string) => string;
   recordAuditEntry?: RecordAuditEntry;
   auditFailClosed?: boolean;
 }
 
 export interface AdminCompanyMailboxHandlers {
+  tenantContext: (req: ServerRequest, res: Response, next: NextFunction) => unknown;
   list: (req: ServerRequest, res: Response) => Promise<unknown>;
   listGroups: (req: ServerRequest, res: Response) => Promise<unknown>;
   listGroupMembers: (req: ServerRequest, res: Response) => Promise<unknown>;
@@ -101,31 +92,13 @@ function getTenantId(req: ServerRequest): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
-function getActorId(req: ServerRequest): Types.ObjectId | undefined {
+function getActorId(req: ServerRequest): string | undefined {
   const value = req.user?._id?.toString() ?? req.user?.id;
-  return value && isValidObjectIdString(value) ? new Types.ObjectId(value) : undefined;
+  return value && isValidObjectIdString(value) ? value : undefined;
 }
 
-function serializeMailbox(mailbox: ICompanyMailboxDocument): MailboxSummary {
-  const raw = mailbox.toObject({ versionKey: false }) as ICompanyMailbox & { _id: Types.ObjectId };
-  const { _id, encryptedAuthSecret: _secret, grants = [], grantHistory = [], ...fields } = raw;
-  return {
-    ...fields,
-    id: String(_id),
-    credentialPresent: Boolean(raw.credentialPresent),
-    grants: grants.map((grant) => ({
-      groupId: String(grant.groupId),
-      userIds: grant.userIds.map(String),
-    })),
-    grantHistory: grantHistory.map((event) => ({
-      groupId: String(event.groupId),
-      addedUserIds: event.addedUserIds.map(String),
-      removedUserIds: event.removedUserIds.map(String),
-      changedBy: String(event.changedBy),
-      reason: event.reason,
-      occurredAt: new Date(event.occurredAt).toISOString(),
-    })),
-  };
+function serializeMailbox(mailbox: CompanyMailboxAdminRecord): MailboxSummary {
+  return mailbox;
 }
 
 function fail(res: Response, status: number, errorCode: string) {
@@ -153,7 +126,7 @@ export function createAdminCompanyMailboxHandlers(
   async function validateGrants(
     grants: Array<z.infer<typeof groupGrantSchema>>,
     tenantId: string,
-  ): Promise<{ ok: true; value: ICompanyMailbox['grants'] } | { ok: false }> {
+  ): Promise<{ ok: true; value: CompanyMailboxGrantDTO[] } | { ok: false }> {
     const normalized = new Map<string, Set<string>>();
     for (const grant of grants) {
       if (
@@ -162,22 +135,13 @@ export function createAdminCompanyMailboxHandlers(
       ) {
         return { ok: false };
       }
-      const group = await deps.findGroupById(grant.groupId, { memberIds: 1 });
+      const group = await deps.findCompanyMailboxGroupById(grant.groupId, tenantId);
       if (!group || group.tenantId !== tenantId) {
         return { ok: false };
       }
       const memberIds = [...new Set(group.memberIds ?? [])];
-      const memberObjectIds = memberIds
-        .filter(isValidObjectIdString)
-        .map((id) => new Types.ObjectId(id));
-      const users = await deps.findUsers(
-        {
-          $or: [{ _id: { $in: memberObjectIds } }, { idOnTheSource: { $in: memberIds } }],
-          tenantId,
-        },
-        '_id idOnTheSource',
-      );
-      const eligible = new Set(users.map((user) => user._id.toString()));
+      const users = await deps.findCompanyMailboxGroupMembers(tenantId, memberIds);
+      const eligible = new Set(users.map((user) => user.id));
       if (grant.userIds.some((id) => !eligible.has(id))) {
         return { ok: false };
       }
@@ -186,10 +150,7 @@ export function createAdminCompanyMailboxHandlers(
     }
     return {
       ok: true,
-      value: [...normalized].map(([groupId, userIds]) => ({
-        groupId: new Types.ObjectId(groupId),
-        userIds: [...userIds].map((id) => new Types.ObjectId(id)),
-      })),
+      value: [...normalized].map(([groupId, userIds]) => ({ groupId, userIds: [...userIds] })),
     };
   }
 
@@ -205,6 +166,12 @@ export function createAdminCompanyMailboxHandlers(
     }
   }
 
+  function tenantContext(req: ServerRequest, res: Response, next: NextFunction) {
+    const tenantId = getTenantId(req);
+    if (!tenantId) return fail(res, 403, 'TENANT_CONTEXT_REQUIRED');
+    return deps.withTenantContext(tenantId, next);
+  }
+
   async function listGroups(req: ServerRequest, res: Response) {
     const tenantId = getTenantId(req);
     if (!tenantId) return fail(res, 403, 'TENANT_CONTEXT_REQUIRED');
@@ -212,11 +179,11 @@ export function createAdminCompanyMailboxHandlers(
     const offset = Math.max(Number(req.query.offset) || 0, 0);
     try {
       const [groups, total] = await Promise.all([
-        deps.listGroups({ tenantId, limit, offset }),
-        deps.countGroups({ tenantId }),
+        deps.listCompanyMailboxGroups({ tenantId, limit, offset }),
+        deps.countCompanyMailboxGroups({ tenantId }),
       ]);
       return res.status(200).json({
-        groups: groups.map((group) => ({ id: group._id.toString(), name: group.name })),
+        groups,
         total,
         limit,
         offset,
@@ -236,29 +203,25 @@ export function createAdminCompanyMailboxHandlers(
     const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 100);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
     try {
-      const group = await deps.findGroupById(req.params.id, { memberIds: 1, tenantId: 1 });
+      const group = await deps.findCompanyMailboxGroupById(req.params.id, tenantId);
       if (!group || group.tenantId !== tenantId) {
         return fail(res, 404, 'COMPANY_MAILBOX_GROUP_NOT_FOUND');
       }
       const allMemberIds = [...new Set(group.memberIds ?? [])];
       const memberIds = allMemberIds.slice(offset, offset + limit);
-      const objectIds = memberIds.filter(isValidObjectIdString).map((id) => new Types.ObjectId(id));
       const users = memberIds.length
-        ? await deps.findUsers(
-            { $or: [{ _id: { $in: objectIds } }, { idOnTheSource: { $in: memberIds } }], tenantId },
-            '_id name email idOnTheSource',
-          )
+        ? await deps.findCompanyMailboxGroupMembers(tenantId, memberIds)
         : [];
-      const byMemberId = new Map<string, IUser>();
+      const byMemberId = new Map<string, CompanyMailboxGroupMember>();
       for (const user of users) {
-        if (user.idOnTheSource) byMemberId.set(user.idOnTheSource, user);
-        if (user._id) byMemberId.set(user._id.toString(), user);
+        if (user.sourceId) byMemberId.set(user.sourceId, user);
+        byMemberId.set(user.id, user);
       }
       const seen = new Set<string>();
       const members = memberIds.flatMap((memberId) => {
         const user = byMemberId.get(memberId);
-        if (!user?._id) return [];
-        const userId = user._id.toString();
+        if (!user?.id) return [];
+        const userId = user.id;
         if (seen.has(userId)) return [];
         seen.add(userId);
         return [{ userId, name: user.name ?? '', email: user.email ?? '' }];
@@ -297,7 +260,7 @@ export function createAdminCompanyMailboxHandlers(
           removedUserIds: [],
           changedBy: actorId,
           reason,
-          occurredAt,
+          occurredAt: occurredAt.toISOString(),
         })),
         revision: 1,
         active: true,
@@ -308,7 +271,7 @@ export function createAdminCompanyMailboxHandlers(
       try {
         await emitAudit(req, {
           action: 'company_mailbox.created',
-          target: { type: 'company_mailbox', id: String(mailbox._id), name: mailbox.displayName },
+          target: { type: 'company_mailbox', id: mailbox.id, name: mailbox.displayName },
           metadata: {
             emailAddress: mailbox.emailAddress,
             assignedGroupCount: validated.value.length,
@@ -352,7 +315,7 @@ export function createAdminCompanyMailboxHandlers(
     if (!parsed.success) return fail(res, 400, 'COMPANY_MAILBOX_INPUT_INVALID');
 
     try {
-      const current = await deps.findCompanyMailboxById(new Types.ObjectId(id), tenantId);
+      const current = await deps.findCompanyMailboxById(id, tenantId);
       if (!current) return fail(res, 404, 'COMPANY_MAILBOX_NOT_FOUND');
       if (current.revision !== parsed.data.expectedRevision) {
         return fail(res, 409, 'COMPANY_MAILBOX_REVISION_CONFLICT');
@@ -361,26 +324,20 @@ export function createAdminCompanyMailboxHandlers(
       if (deps.auditFailClosed && !deps.recordAuditEntry) {
         return fail(res, 503, 'COMPANY_MAILBOX_AUDIT_UNAVAILABLE');
       }
-      const fields: Record<string, unknown> = { ...rest };
+      const fields: UpdateCompanyMailboxInput['fields'] = { ...rest };
       if (authSecret !== undefined) {
         fields.encryptedAuthSecret = deps.encryptSecret(authSecret);
         fields.credentialPresent = true;
       }
-      let grantEvents: CompanyMailboxGrantEvent[] | undefined;
+      let grantEvents: CompanyMailboxGrantEventDTO[] | undefined;
       if (rawGrants !== undefined) {
         const validated = await validateGrants(rawGrants, tenantId);
         if (!validated.ok) return fail(res, 400, 'COMPANY_MAILBOX_GRANT_INVALID');
         const before = new Map(
-          current.grants.map((grant) => [
-            String(grant.groupId),
-            new Set(grant.userIds.map(String)),
-          ]),
+          current.grants.map((grant) => [grant.groupId, new Set(grant.userIds)]),
         );
         const after = new Map(
-          validated.value.map((grant) => [
-            String(grant.groupId),
-            new Set(grant.userIds.map(String)),
-          ]),
+          validated.value.map((grant) => [grant.groupId, new Set(grant.userIds)]),
         );
         const groupIds = new Set([...before.keys(), ...after.keys()]);
         const occurredAt = new Date();
@@ -392,19 +349,19 @@ export function createAdminCompanyMailboxHandlers(
           const removed = [...oldUsers].filter((userId) => !newUsers.has(userId));
           if (added.length || removed.length) {
             grantEvents.push({
-              groupId: new Types.ObjectId(groupId),
-              addedUserIds: added.map((userId) => new Types.ObjectId(userId)),
-              removedUserIds: removed.map((userId) => new Types.ObjectId(userId)),
+              groupId,
+              addedUserIds: added,
+              removedUserIds: removed,
               changedBy: actorId,
               reason,
-              occurredAt,
+              occurredAt: occurredAt.toISOString(),
             });
           }
         }
         fields.grants = validated.value;
       }
       const mailbox = await deps.updateCompanyMailbox({
-        id: new Types.ObjectId(id),
+        id,
         tenantId,
         expectedRevision,
         updatedBy: actorId,
@@ -447,5 +404,17 @@ export function createAdminCompanyMailboxHandlers(
     }
   }
 
-  return { list, listGroups, listGroupMembers, create, update };
+  return { tenantContext, list, listGroups, listGroupMembers, create, update };
+}
+
+export function createAdminCompanyMailboxRuntime(
+  deps: Omit<AdminCompanyMailboxDeps, 'encryptSecret' | 'auditFailClosed'>,
+  env: Pick<NodeJS.ProcessEnv, 'CREDS_KEY' | 'AUDIT_LOG_FAIL_CLOSED'>,
+): AdminCompanyMailboxHandlers {
+  const cryptography = createCompanyMailboxCryptography(env.CREDS_KEY ?? '');
+  return createAdminCompanyMailboxHandlers({
+    ...deps,
+    encryptSecret: cryptography.encrypt,
+    auditFailClosed: env.AUDIT_LOG_FAIL_CLOSED !== 'false',
+  });
 }
