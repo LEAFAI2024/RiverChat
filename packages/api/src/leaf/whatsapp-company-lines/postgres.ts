@@ -37,7 +37,7 @@ export class PostgresTransactionRollbackError extends Error {
   }
 }
 
-export const COMPANY_LINE_SCHEMA_BOOTSTRAP = [
+export const COMPANY_LINE_SCHEMA_BOOTSTRAP: readonly string[] = [
   'CREATE SCHEMA IF NOT EXISTS leaf_whatsapp_company',
   `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.lines (
     tenant_id text NOT NULL CHECK (length(btrim(tenant_id)) > 0),
