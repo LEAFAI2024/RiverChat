@@ -13,9 +13,13 @@ function createResponse() {
   return response as unknown as Response & typeof response;
 }
 
+function createRequest(query: Record<string, unknown> = {}, tenantId = 'tenant-1') {
+  return { query, user: { tenantId } } as unknown as ServerRequest;
+}
+
 function createSnapshot(): UsageMetricsSnapshot {
   return {
-    tenantId: 'group-1',
+    tenantId: 'tenant-1',
     currency: 'USD',
     period: {
       from: '2026-10-01T00:00:00.000Z',
@@ -62,7 +66,7 @@ describe('createAdminUsageHandlers', () => {
   it('defaults to the latest 30 UTC calendar days and returns the recorded estimate', async () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
     const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
-    const req = { query: {} } as ServerRequest;
+    const req = createRequest();
     const res = createResponse();
 
     await handlers.getUsage(req, res);
@@ -81,14 +85,12 @@ describe('createAdminUsageHandlers', () => {
   it('parses inclusive date bounds and user/model filters', async () => {
     const getUsageMetrics = jest.fn().mockResolvedValue(createSnapshot());
     const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
-    const req = {
-      query: {
-        from: '2026-10-01',
-        to: '2026-10-07',
-        userId: '507f1f77bcf86cd799439011',
-        model: 'gpt-6-luna',
-      },
-    } as unknown as ServerRequest;
+    const req = createRequest({
+      from: '2026-10-01',
+      to: '2026-10-07',
+      userId: '507f1f77bcf86cd799439011',
+      model: 'gpt-6-luna',
+    });
 
     await handlers.getUsage(req, createResponse());
 
@@ -106,7 +108,7 @@ describe('createAdminUsageHandlers', () => {
     const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
     const res = createResponse();
 
-    await handlers.getUsage({ query: { groupId: '764' } } as unknown as ServerRequest, res);
+    await handlers.getUsage(createRequest({ groupId: '764' }), res);
 
     expect(getUsageMetrics).toHaveBeenCalledWith(expect.objectContaining({ groupId: '764' }));
     expect(res.status).toHaveBeenCalledWith(200);
@@ -119,7 +121,7 @@ describe('createAdminUsageHandlers', () => {
       const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
       const res = createResponse();
 
-      await handlers.getUsage({ query: { groupId } } as unknown as ServerRequest, res);
+      await handlers.getUsage(createRequest({ groupId }), res);
 
       expect(getUsageMetrics).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(400);
@@ -131,7 +133,7 @@ describe('createAdminUsageHandlers', () => {
     async (from) => {
       const getUsageMetrics = jest.fn();
       const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
-      const req = { query: { from, to: '2026-10-07' } } as unknown as ServerRequest;
+      const req = createRequest({ from, to: '2026-10-07' });
       const res = createResponse();
 
       await handlers.getUsage(req, res);
@@ -149,14 +151,9 @@ describe('createAdminUsageHandlers', () => {
     const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
     const res = createResponse();
 
+    await handlers.getUsage(createRequest({ from: '2025-10-01', to: '2026-10-07' }), res);
     await handlers.getUsage(
-      { query: { from: '2025-10-01', to: '2026-10-07' } } as unknown as ServerRequest,
-      res,
-    );
-    await handlers.getUsage(
-      {
-        query: { from: '2026-10-01', to: '2026-10-07', userId: 'not-an-id' },
-      } as unknown as ServerRequest,
+      createRequest({ from: '2026-10-01', to: '2026-10-07', userId: 'not-an-id' }),
       res,
     );
 
@@ -170,7 +167,7 @@ describe('createAdminUsageHandlers', () => {
     const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
     const res = createResponse();
 
-    await handlers.getUsage({ query: {} } as ServerRequest, res);
+    await handlers.getUsage(createRequest(), res);
 
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({
@@ -178,5 +175,26 @@ describe('createAdminUsageHandlers', () => {
       message: 'Usage metrics are temporarily unavailable.',
     });
     expect(JSON.stringify(res.json.mock.calls)).not.toContain('private database detail');
+  });
+
+  it.each([
+    ['missing tenant', undefined],
+    ['system tenant', '__SYSTEM__'],
+  ])('rejects %s scope', async (_label, tenantId) => {
+    const getUsageMetrics = jest.fn();
+    const handlers = createAdminUsageHandlers({ getUsageMetrics, now });
+    const res = createResponse();
+    const req =
+      tenantId === undefined
+        ? ({ query: {}, user: {} } as unknown as ServerRequest)
+        : createRequest({}, tenantId);
+
+    await handlers.getUsage(req, res);
+
+    expect(getUsageMetrics).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'USAGE_TENANT_SCOPE_REQUIRED' }),
+    );
   });
 });

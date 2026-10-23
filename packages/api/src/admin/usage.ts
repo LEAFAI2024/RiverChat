@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { UsageMetricsQuery, UsageMetricsSnapshot } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
@@ -85,6 +85,14 @@ export function createAdminUsageHandlers(deps: AdminUsageDeps): {
   getUsage: (req: ServerRequest, res: Response) => Promise<Response>;
 } {
   async function getUsage(req: ServerRequest, res: Response): Promise<Response> {
+    const tenantId = req.user?.tenantId;
+    if (!tenantId || tenantId === SYSTEM_TENANT_ID) {
+      return res.status(403).json({
+        code: 'USAGE_TENANT_SCOPE_REQUIRED',
+        message: 'Usage metrics are unavailable without a tenant scope.',
+      });
+    }
+
     const parsed = parseUsageQuery(req.query as QueryParams, (deps.now ?? (() => new Date()))());
     if (!parsed.ok) {
       return res.status(400).json({ code: 'USAGE_QUERY_INVALID', message: parsed.error });
