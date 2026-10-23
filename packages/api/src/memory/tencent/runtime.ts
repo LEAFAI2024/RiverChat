@@ -184,10 +184,14 @@ export function createTencentMemoryRuntime(
   return {
     drain,
     async reserveBudget() {
-      if (disabled || !deps.turnId || !(await deps.authorize('read'))) {
+      if (disabled) return { ok: false, code: 'MEMORY_DISABLED' };
+      if (!deps.turnId) {
         return { ok: false, code: 'MEMORY_TURN_IDENTITY_UNAVAILABLE' };
       }
       try {
+        if (!(await deps.authorize('read'))) {
+          return { ok: false, code: 'MEMORY_ACCESS_DENIED' };
+        }
         const options = connection();
         return await deps.repository.reserveMemoryCoreBudget({
           owner: owner(),

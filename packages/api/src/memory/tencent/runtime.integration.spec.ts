@@ -123,12 +123,20 @@ it('sends nothing after consent is revoked', async () => {
   const { runtime, remote, authorize } = setup();
   await runtime.capture(refs);
   authorize.mockResolvedValue(false);
+  expect(await runtime.reserveBudget()).toEqual({ ok: false, code: 'MEMORY_ACCESS_DENIED' });
   expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
   expect(remote.capture).not.toHaveBeenCalled();
   expect(await runtime.recall('Bangkok', (text) => text.length)).toMatchObject({
     status: 'disabled',
   });
   expect(remote.search).not.toHaveBeenCalled();
+});
+
+it('does not expose authorization storage exceptions through the budget tool', async () => {
+  const { runtime, authorize } = setup();
+  authorize.mockRejectedValue(new Error('synthetic-private-database-diagnostic'));
+  expect(await runtime.reserveBudget()).toEqual({ ok: false, code: 'MEMORY_SERVICE_UNAVAILABLE' });
+  expect(await mongoose.models.MemoryCoreBudget.countDocuments({})).toBe(0);
 });
 
 it('blocks historical retrieval after an authoritative source is deleted', async () => {
