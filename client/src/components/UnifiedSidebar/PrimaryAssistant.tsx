@@ -103,7 +103,7 @@ export default function PrimaryAssistant({ onNavigate, mood = 'neutral' }: Prima
           <button
             ref={renameButtonRef}
             type="button"
-            className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 opacity-100 focus-visible:ring-2 focus-visible:outline-none md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+            className="text-text-secondary hover:bg-surface-hover focus-visible:ring-border-heavy rounded-md p-1.5 opacity-100 focus-visible:ring-2 focus-visible:outline-none md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100"
             aria-label={localize('com_ui_rename_leaf_assistant')}
             onClick={startEditing}
           >

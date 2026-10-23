@@ -37,7 +37,7 @@ function FloatingAssistant({ index, latestMessage, isComposerFocused }: Floating
     <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex justify-center lg:hidden">
       <div
         className={cn(
-          'leaf-floating-assistant text-text-primary bg-surface-primary/90 flex items-center gap-2 rounded-full border border-border-light px-2.5 py-1.5 shadow-lg backdrop-blur-md',
+          'leaf-floating-assistant text-text-primary bg-surface-primary/90 border-border-light flex items-center gap-2 rounded-full border px-2.5 py-1.5 shadow-lg backdrop-blur-md',
           status === 'idle' && 'leaf-floating-assistant--idle',
           (status === 'working' || status === 'tools') && 'leaf-floating-assistant--working',
         )}
