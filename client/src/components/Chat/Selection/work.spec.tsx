@@ -60,6 +60,33 @@ test('selects only server-verified references from local SQL output', () => {
   ).toEqual([]);
 });
 
+test('keeps server-verified references from detailed SQL results over 512 KiB', () => {
+  const output = JSON.stringify({
+    success: true,
+    data: {
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      rows: [],
+      detail: 'x'.repeat(600 * 1024),
+      selectableReferences: [
+        {
+          kind: 'subtask',
+          groupId: '764',
+          id: 9458,
+          taskId: 2104,
+          sourceId: 'system:subtask:2104:9458',
+          label: 'Record the access restriction in the visitor system.',
+        },
+      ],
+    },
+  });
+
+  expect(output.length).toBeGreaterThan(512 * 1024);
+  expect(referencesFromTool('leaf_query_local_work_sql', output)).toMatchObject([
+    { kind: 'subtask', groupId: '764', id: 9458, taskId: 2104 },
+  ]);
+});
+
 test('retains exact source references from the typed oversized SQL result only', () => {
   const reference = {
     kind: 'task',

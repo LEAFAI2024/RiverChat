@@ -20,6 +20,7 @@ export type WhatsAppChatReference = {
 export type SelectedReference = WorkReference | WhatsAppChatReference;
 
 export const MAX_WHATSAPP_REPLY_RECIPIENTS = 20;
+const MAX_WORK_REFERENCE_OUTPUT_LENGTH = 4 * 1024 * 1024;
 
 const supportedTools = new Set([
   'leaf_query_local_work_sql',
@@ -257,13 +258,13 @@ export function contactChannelsFromTool(
     source.content[0].length > 512 * 1024
   )
     return new Map();
-  const expectedTool = isGroupUsers
-    ? name === 'leaf_get_group_users'
-      ? 'get_users_by_group'
-      : 'find_users_by_group_role'
-    : name === 'leaf_get_house_members'
-      ? 'get_house_members'
-      : 'find_house_members';
+  let expectedTool: string;
+  if (isGroupUsers) {
+    expectedTool =
+      name === 'leaf_get_group_users' ? 'get_users_by_group' : 'find_users_by_group_role';
+  } else {
+    expectedTool = name === 'leaf_get_house_members' ? 'get_house_members' : 'find_house_members';
+  }
   if (source.sourceTool !== expectedTool) return new Map();
   if (!isGroupUsers) {
     if (!groupId(source.houseId)) return new Map();
@@ -337,7 +338,8 @@ export function referencesFromTool(
   name: string,
   output: string | null | undefined,
 ): SelectedReference[] {
-  if (!supportedTools.has(name) || !output || output.length > 512 * 1024) return [];
+  if (!supportedTools.has(name) || !output || output.length > MAX_WORK_REFERENCE_OUTPUT_LENGTH)
+    return [];
   let result: Record<string, unknown> | undefined;
   try {
     result = object(JSON.parse(output));
