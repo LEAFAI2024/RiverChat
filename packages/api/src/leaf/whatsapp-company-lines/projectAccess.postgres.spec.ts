@@ -49,6 +49,10 @@ integration(
     let accountId: string;
     let userA: string;
     let userB: string;
+    let defaultCompanyId: string;
+    let defaultCompanyCreated = false;
+    let defaultCompanyNumberLinked = false;
+    const configuredProjectGroups = new Set<string>();
     const admin = 'synthetic-administrator';
     const at = '2026-10-23T00:00:00.000Z';
 
@@ -80,6 +84,10 @@ integration(
       accountId = randomUUID();
       userA = randomUUID();
       userB = randomUUID();
+      defaultCompanyId = randomUUID();
+      defaultCompanyCreated = false;
+      defaultCompanyNumberLinked = false;
+      configuredProjectGroups.clear();
       for (const [id, name] of [
         [userA, 'Synthetic Zhang'],
         [userB, 'Synthetic Ming'],
@@ -124,8 +132,47 @@ integration(
       });
     });
 
-    const configure = (groupId: string, expectedRevision = 0) =>
-      access.configure({
+    const configure = async (groupId: string, expectedRevision = 0) => {
+      if (groupId === 'group-a' || groupId === 'group-b') {
+        if (!defaultCompanyCreated) {
+          await registry.createCompany({
+            tenantId,
+            companyId: defaultCompanyId,
+            name: 'Synthetic linked Company',
+            auditId: randomUUID(),
+            actorUserId: admin,
+            reason: 'Prepare Project number test',
+          });
+          defaultCompanyCreated = true;
+        }
+        if (!defaultCompanyNumberLinked) {
+          await registry.setCompanyNumber({
+            tenantId,
+            companyId: defaultCompanyId,
+            lineId,
+            enabled: true,
+            expectedRevision: 0,
+            auditId: randomUUID(),
+            actorUserId: admin,
+            reason: 'Register test Number to Company',
+          });
+          defaultCompanyNumberLinked = true;
+        }
+        if (!configuredProjectGroups.has(groupId)) {
+          await registry.setProjectCompany({
+            tenantId,
+            groupId,
+            companyId: defaultCompanyId,
+            enabled: true,
+            expectedRevision: 0,
+            auditId: randomUUID(),
+            actorUserId: admin,
+            reason: 'Link test Project to Company',
+          });
+          configuredProjectGroups.add(groupId);
+        }
+      }
+      return access.configure({
         tenantId,
         lineId,
         groupId,
@@ -136,6 +183,7 @@ integration(
         actorUserId: admin,
         reason: 'Isolated Project number link test',
       });
+    };
 
     test('keeps Company, Number, and LEAF Project records independent while reusing Number links', async () => {
       const companyId = randomUUID();
@@ -234,6 +282,108 @@ integration(
         [tenantId],
       );
       expect(eventCount.rows[0]?.count).toBe('5');
+    });
+
+    test('requires the selected Project Company to own the active Number link', async () => {
+      const companyId = randomUUID();
+      await registry.createCompany({
+        tenantId,
+        companyId,
+        name: 'Synthetic isolated Company',
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Register Company for relationship test',
+      });
+      await registry.setProjectCompany({
+        tenantId,
+        groupId: 'group-a',
+        companyId,
+        enabled: true,
+        expectedRevision: 0,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Link Project to Company',
+      });
+
+      const writeLine = (enabled: boolean, expectedRevision: number) =>
+        access.configure({
+          tenantId,
+          lineId,
+          groupId: 'group-a',
+          enabled,
+          isDefault: enabled,
+          expectedRevision,
+          auditId: randomUUID(),
+          actorUserId: admin,
+          reason: 'Verify Project Company Number relationship',
+        });
+      await expect(writeLine(true, 0)).rejects.toMatchObject({
+        code: 'WHATSAPP_ACCESS_DENIED',
+      });
+
+      await registry.setCompanyNumber({
+        tenantId,
+        companyId,
+        lineId,
+        enabled: true,
+        expectedRevision: 0,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Register Number to Company',
+      });
+      await expect(writeLine(true, 0)).resolves.toMatchObject({
+        groupId: 'group-a',
+        lineId,
+        enabled: true,
+        isDefault: true,
+        revision: 1,
+      });
+      await expect(
+        registry.setCompanyNumber({
+          tenantId,
+          companyId,
+          lineId,
+          enabled: false,
+          expectedRevision: 1,
+          auditId: randomUUID(),
+          actorUserId: admin,
+          reason: 'Attempt to remove an active Project Number',
+        }),
+      ).rejects.toMatchObject({ code: 'WHATSAPP_REGISTRY_CONFLICT' });
+      await expect(
+        registry.setProjectCompany({
+          tenantId,
+          groupId: 'group-a',
+          companyId,
+          enabled: false,
+          expectedRevision: 1,
+          auditId: randomUUID(),
+          actorUserId: admin,
+          reason: 'Attempt to remove active Project Company',
+        }),
+      ).rejects.toMatchObject({ code: 'WHATSAPP_REGISTRY_CONFLICT' });
+
+      await writeLine(false, 1);
+      await registry.setProjectCompany({
+        tenantId,
+        groupId: 'group-a',
+        companyId,
+        enabled: false,
+        expectedRevision: 1,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Remove Project Company after Number',
+      });
+      await registry.setCompanyNumber({
+        tenantId,
+        companyId,
+        lineId,
+        enabled: false,
+        expectedRevision: 1,
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Remove Number from Company after Project',
+      });
     });
 
     test('a Number can be reused across Projects while direct User assignment limits WhatsApp access', async () => {

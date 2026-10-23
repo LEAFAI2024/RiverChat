@@ -669,6 +669,29 @@ export class WhatsAppRegistryStore {
       if ((previous?.revision ?? 0) !== input.expectedRevision)
         throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
       const revision = input.expectedRevision + 1;
+      if (!input.enabled && input.kind === 'project_company') {
+        const activeNumbers = await client.query(
+          `SELECT 1 FROM leaf_whatsapp_company.project_lines
+           WHERE tenant_id=$1 AND group_id=$2 AND enabled LIMIT 1`,
+          [input.tenantId, input.groupId],
+        );
+        if (activeNumbers.rows.length > 0)
+          throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
+      }
+      if (!input.enabled && input.kind === 'company_number') {
+        const activeProjectNumbers = await client.query(
+          `SELECT 1 FROM leaf_whatsapp_company.project_lines project_line
+           JOIN leaf_whatsapp_company.project_companies project_company
+             ON project_company.tenant_id=project_line.tenant_id
+             AND project_company.group_id=project_line.group_id
+           WHERE project_line.tenant_id=$1 AND project_line.line_id=$2
+             AND project_line.enabled AND project_company.company_id=$3 AND project_company.enabled
+           LIMIT 1`,
+          [input.tenantId, input.lineId, input.companyId],
+        );
+        if (activeProjectNumbers.rows.length > 0)
+          throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_CONFLICT');
+      }
       await client.query(input.linkSql, input.linkValues(revision));
       await this.recordEvent(
         client,
