@@ -1,6 +1,6 @@
 import { useRecoilState, useRecoilValue } from 'recoil';
 import ToggleSwitch from '../ToggleSwitch';
-import store from '~/store';
+import store from '~/store/settings';
 
 export default function ConversationModeSwitch({
   onCheckedChange,
@@ -9,13 +9,11 @@ export default function ConversationModeSwitch({
 }) {
   const speechToText = useRecoilValue(store.speechToText);
   const textToSpeech = useRecoilValue(store.textToSpeech);
-  const [, setAutoSendText] = useRecoilState(store.autoSendText);
   const [, setDecibelValue] = useRecoilState(store.decibelValue);
   const [, setAutoTranscribeAudio] = useRecoilState<boolean>(store.autoTranscribeAudio);
 
   const handleCheckedChange = (value: boolean) => {
     setAutoTranscribeAudio(value);
-    setAutoSendText(3);
     setDecibelValue(-45);
     if (onCheckedChange) {
       onCheckedChange(value);
