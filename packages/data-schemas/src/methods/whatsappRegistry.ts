@@ -508,6 +508,13 @@ export class WhatsAppRegistryStore {
       kind: 'company_number',
       entityId: input.companyId,
       linkId: input.lineId,
+      lockKey: JSON.stringify([
+        'leaf.whatsapp.registry-link',
+        input.tenantId,
+        'company_number',
+        input.companyId,
+        input.lineId,
+      ]),
       linkSql: `INSERT INTO leaf_whatsapp_company.company_numbers
           (tenant_id,company_id,line_id,enabled,revision) VALUES ($1,$2,$3,$4,$5)
          ON CONFLICT (tenant_id,company_id,line_id) DO UPDATE SET enabled=EXCLUDED.enabled,revision=EXCLUDED.revision`,
@@ -538,6 +545,12 @@ export class WhatsAppRegistryStore {
       kind: 'project_company',
       entityId: input.companyId,
       linkId: input.groupId,
+      lockKey: JSON.stringify([
+        'leaf.whatsapp.registry-link',
+        input.tenantId,
+        'project_company',
+        input.groupId,
+      ]),
       linkSql: `INSERT INTO leaf_whatsapp_company.project_companies
           (tenant_id,group_id,company_id,enabled,revision) VALUES ($1,$2,$3,$4,$5)
          ON CONFLICT (tenant_id,group_id,company_id) DO UPDATE SET enabled=EXCLUDED.enabled,revision=EXCLUDED.revision`,
@@ -632,6 +645,7 @@ export class WhatsAppRegistryStore {
     readonly kind: 'company_number' | 'project_company';
     readonly entityId: string;
     readonly linkId: string;
+    readonly lockKey: string;
     readonly linkSql: string;
     readonly existsSql: string;
     readonly existsValues: readonly string[];
@@ -644,6 +658,7 @@ export class WhatsAppRegistryStore {
     if (typeof input.enabled !== 'boolean')
       throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
     return this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [input.lockKey]);
       const entity = await client.query(input.existsSql, [...input.existsValues]);
       if (entity.rows.length !== 1) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_NOT_FOUND');
       if (input.kind === 'company_number') {

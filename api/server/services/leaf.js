@@ -5,6 +5,7 @@ const {
   createWhatsAppCompanyLineAdminAccess,
   createWorkHandoffAuthority,
   invalidateCachedAuthUserDoc,
+  mapWhatsAppCompanyLineAdminUsers,
 } = require('@librechat/api');
 const {
   CacheKeys,
@@ -109,26 +110,7 @@ module.exports = createLeafRuntime({
         offset: query.offset,
         sort: { name: 1, _id: 1 },
       });
-      return users.map((user) => {
-        const platformUserId = user._id?.toString();
-        if (
-          typeof platformUserId !== 'string' ||
-          platformUserId.length === 0 ||
-          typeof user.name !== 'string' ||
-          user.name.length === 0 ||
-          user.name.trim() !== user.name
-        ) {
-          throw new Error('Platform user directory record is invalid');
-        }
-        if (user.role !== null && user.role !== undefined && typeof user.role !== 'string') {
-          throw new Error('Platform user role record is invalid');
-        }
-        return {
-          platformUserId,
-          displayName: user.name,
-          role: typeof user.role === 'string' ? user.role : null,
-        };
-      });
+      return mapWhatsAppCompanyLineAdminUsers(users);
     },
   },
   isLeafUser: (req) => req.user?.provider === 'leaf',

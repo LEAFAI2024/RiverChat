@@ -19,6 +19,7 @@ it('resolves Project Number access independently of Company links', async () => 
   expect(statements).toHaveLength(1);
   expect(statements[0]).toContain('leaf_whatsapp_company.project_lines');
   expect(statements[0]).toContain('leaf_foundation.memberships');
+  expect(statements[0]).toContain('ORDER BY p.line_id::text');
   expect(statements[0]).not.toContain('project_companies');
   expect(statements[0]).not.toContain('company_numbers');
 });

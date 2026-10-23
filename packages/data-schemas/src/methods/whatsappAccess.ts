@@ -154,7 +154,7 @@ export class WhatsAppAccessStore {
          WHERE p.tenant_id=$1 AND p.enabled
            AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users o
              WHERE o.tenant_id=m.tenant_id AND o.platform_user_id=m.river_user_id)
-         ORDER BY p.line_id`,
+         ORDER BY p.line_id::text`,
         [tenantId, userId],
       );
       if (result.rows.some((row) => !uuid.test(row.line_id))) {

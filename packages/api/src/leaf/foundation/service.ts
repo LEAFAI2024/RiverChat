@@ -382,7 +382,7 @@ export class LeafFoundation {
                THEN current_project.source_scope ELSE EXCLUDED.source_scope END,
              last_observed_at=EXCLUDED.last_observed_at`,
           [
-            ...this.owner(context),
+            context.tenantId,
             identity.memberships.map(({ groupId }) => groupId),
             identity.memberships.map(({ name }) => name),
             this.now(),

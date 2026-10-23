@@ -236,6 +236,68 @@ integration(
       expect(eventCount.rows[0]?.count).toBe('5');
     });
 
+    test('rejects one of two concurrent first writes to the same Project Company relationship', async () => {
+      const companyId = randomUUID();
+      await registry.createCompany({
+        tenantId,
+        companyId,
+        name: 'Synthetic concurrent Company',
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Register Company for concurrency test',
+      });
+      const write = () =>
+        registry.setProjectCompany({
+          tenantId,
+          groupId: 'group-a',
+          companyId,
+          enabled: true,
+          expectedRevision: 0,
+          auditId: randomUUID(),
+          actorUserId: admin,
+          reason: 'Create Project Company relationship concurrently',
+        });
+
+      const results = await Promise.allSettled([write(), write()]);
+
+      expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter(({ status }) => status === 'rejected')).toHaveLength(1);
+      expect(results.find(({ status }) => status === 'rejected')).toMatchObject({
+        reason: { code: 'WHATSAPP_REGISTRY_CONFLICT' },
+      });
+    });
+
+    test('rejects one of two concurrent first writes to the same Company Number relationship', async () => {
+      const companyId = randomUUID();
+      await registry.createCompany({
+        tenantId,
+        companyId,
+        name: 'Synthetic concurrent Number Company',
+        auditId: randomUUID(),
+        actorUserId: admin,
+        reason: 'Register Company for Number concurrency test',
+      });
+      const write = () =>
+        registry.setCompanyNumber({
+          tenantId,
+          companyId,
+          lineId,
+          enabled: true,
+          expectedRevision: 0,
+          auditId: randomUUID(),
+          actorUserId: admin,
+          reason: 'Create Company Number relationship concurrently',
+        });
+
+      const results = await Promise.allSettled([write(), write()]);
+
+      expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter(({ status }) => status === 'rejected')).toHaveLength(1);
+      expect(results.find(({ status }) => status === 'rejected')).toMatchObject({
+        reason: { code: 'WHATSAPP_REGISTRY_CONFLICT' },
+      });
+    });
+
     test('keeps Project Number access when independent Company links change', async () => {
       const companyId = randomUUID();
       await registry.createCompany({
