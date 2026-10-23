@@ -16,6 +16,7 @@ export async function bootstrapVoiceConversation(
   agentId: string | undefined,
   model: string,
   groupId: string,
+  requestId: string,
   signal: AbortSignal,
 ): Promise<BootstrappedConversation> {
   if (
@@ -32,7 +33,7 @@ export async function bootstrapVoiceConversation(
       model,
       leafRoom: { type: 'single', groupIds: [groupId] },
     },
-    { signal, timeout: 30000 },
+    { signal, timeout: 30000, headers: { 'X-Request-ID': requestId } },
   );
   const parsed = response.safeParse(raw);
   if (

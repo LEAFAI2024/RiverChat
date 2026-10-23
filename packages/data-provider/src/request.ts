@@ -26,7 +26,7 @@ async function _getResponse<T = unknown>(
 async function _post(url: string, data?: any, options?: AxiosRequestConfig) {
   const response = await axios.post(url, JSON.stringify(data), {
     ...options,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...options?.headers, 'Content-Type': 'application/json' },
   });
   return response.data;
 }

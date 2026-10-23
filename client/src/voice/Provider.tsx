@@ -526,6 +526,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
     const principalId = user.id;
     const identity = bootstrapIdentity;
     const controller = new AbortController();
+    const bootstrapRequestId = crypto.randomUUID();
     bootstrapAbort.current = controller;
     requestIdentity.current = identity;
     setBootstrapping(true);
@@ -539,6 +540,7 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
           : undefined,
         conversation.model!,
         groupId,
+        bootstrapRequestId,
         controller.signal,
       );
       if (controller.signal.aborted || identity !== currentBootstrapIdentity.current) return;
@@ -552,8 +554,14 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
       );
       setConversation({ ...conversation, ...saved });
       navigate(`/c/${saved.conversationId}`);
-    } catch {
+    } catch (error) {
       if (!controller.signal.aborted) {
+        logVoiceFailure('bootstrap', error, {
+          failure_scope: 'unscoped',
+          session_state: 'starting',
+          notice_decision: 'shown_no_session',
+          request_id: bootstrapRequestId,
+        });
         clearVoiceBootstrap();
         setEnabled(false);
         setState('failed');

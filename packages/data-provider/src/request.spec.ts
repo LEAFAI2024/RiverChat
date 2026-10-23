@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import axios from 'axios';
+import axios, { AxiosHeaders } from 'axios';
 import { readTwoFactorSetupToken, clearTwoFactorSetupToken } from './twoFactor';
 import { getTokenHeader, setTokenHeader } from './headers-helpers';
 import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from './config';
@@ -125,6 +125,29 @@ describe('two-factor enrollment responses outside the interceptors', () => {
     expect(request.redirectIfTwoFactorSetupPayload('<html>gateway</html>')).toBe(false);
     expect(readTwoFactorSetupToken()).toBe('');
     expect(pushState).not.toHaveBeenCalled();
+  });
+
+  it('preserves caller correlation headers on JSON POST requests', async () => {
+    const post = jest.spyOn(axios, 'post').mockResolvedValue({
+      data: { accepted: true },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+    });
+
+    await request.post(
+      '/api/convos/voice-bootstrap',
+      { endpoint: 'openAI' },
+      {
+        headers: { 'X-Request-ID': 'request-id-for-test' },
+      },
+    );
+
+    expect(post).toHaveBeenCalledTimes(1);
+    const config = post.mock.calls[0][2];
+    expect(config?.headers?.['X-Request-ID']).toBe('request-id-for-test');
+    expect(config?.headers?.['Content-Type']).toBe('application/json');
   });
 
   it('ignores an enrollment body with no usable token', () => {

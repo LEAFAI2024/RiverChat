@@ -33,6 +33,12 @@ describe('natural voice diagnostics', () => {
       ),
     ).toEqual({ phase: 'bridge', error_code: 'VOICE_STREAM_DECODE_FAILED' });
   });
+  it('accepts bootstrap as a diagnostic phase', () => {
+    expect(voiceFailureDetails('bootstrap', new Error('VOICE_BOOTSTRAP_UNAVAILABLE'))).toEqual({
+      phase: 'bootstrap',
+      error_code: 'VOICE_BOOTSTRAP_UNAVAILABLE',
+    });
+  });
   it.each([
     'UNAUTHORIZED_VOICE_SENDER',
     'UNKNOWN_VOICE_CANCELLATION',

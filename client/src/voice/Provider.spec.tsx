@@ -511,7 +511,8 @@ it('persists a new chat on explicit click before routing, without opening the mi
 });
 it('clears the temporary enabled state when new-chat voice bootstrap fails', async () => {
   mockConversation.conversationId = 'new';
-  mockBootstrap.mockRejectedValueOnce(new Error('bootstrap failed'));
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  mockBootstrap.mockRejectedValueOnce(new Error('VOICE_BOOTSTRAP_UNAVAILABLE'));
   render(
     <NaturalVoiceProvider index={36}>
       <Controls />
@@ -521,6 +522,33 @@ it('clears the temporary enabled state when new-chat voice bootstrap fails', asy
   expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false');
   fireEvent.click(screen.getByRole('button', { name: 'Start voice conversation' }));
   await waitFor(() => expect(screen.getByTestId('voice-enabled')).toHaveTextContent('false'));
+  expect(mockMicrophone).not.toHaveBeenCalled();
+  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert')).toHaveTextContent(mockTranslations.com_ui_voice_prepare_failed);
+  const [message, payload] = errorLog.mock.calls[0];
+  const bootstrapCall = mockBootstrap.mock.calls[0];
+  const requestId = bootstrapCall[4];
+  expect(message).toBe('[NaturalVoice] Voice failed');
+  expect(bootstrapCall).toEqual([
+    EModelEndpoint.agents,
+    'agent',
+    'model',
+    '764',
+    expect.stringMatching(/^[0-9a-f-]{36}$/i),
+    expect.any(AbortSignal),
+  ]);
+  expect(JSON.parse(payload as string)).toEqual({
+    timestamp: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    phase: 'bootstrap',
+    error_code: 'VOICE_BOOTSTRAP_UNAVAILABLE',
+    failure_scope: 'unscoped',
+    session_state: 'starting',
+    notice_decision: 'shown_no_session',
+    request_id: requestId,
+    error_type: 'Error',
+  });
+  expect(screen.getByRole('alert')).not.toHaveTextContent('VOICE_BOOTSTRAP_UNAVAILABLE');
+  errorLog.mockRestore();
 });
 it('bootstraps the configured OpenAI model without inventing an Agent', async () => {
   mockConversation.conversationId = 'new';
@@ -543,6 +571,7 @@ it('bootstraps the configured OpenAI model without inventing an Agent', async ()
     undefined,
     'model',
     '764',
+    expect.stringMatching(/^[0-9a-f-]{36}$/i),
     expect.any(AbortSignal),
   );
   expect(mockArmBootstrap).toHaveBeenCalledWith(

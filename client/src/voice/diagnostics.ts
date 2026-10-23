@@ -1,7 +1,14 @@
 import { isAxiosError } from 'axios';
 
 export type VoiceFailurePhase =
-  'bridge' | 'cleanup' | 'media' | 'native' | 'room' | 'session' | 'transcription';
+  | 'bridge'
+  | 'cleanup'
+  | 'media'
+  | 'native'
+  | 'room'
+  | 'session'
+  | 'transcription';
+export type VoiceDiagnosticPhase = VoiceFailurePhase | 'bootstrap';
 
 export type VoiceFailureContext = {
   failure_scope: 'turn' | 'session' | 'unscoped';
@@ -26,7 +33,7 @@ const SDK_ERROR_CODES = new Set([
   'INCOMPLETE_ANSWER',
 ]);
 
-export function voiceFailureDetails(phase: VoiceFailurePhase, error: unknown) {
+export function voiceFailureDetails<P extends VoiceDiagnosticPhase>(phase: P, error: unknown) {
   const serverCode = isAxiosError<{ error_code?: string }>(error)
     ? error.response?.data?.error_code
     : undefined;
@@ -44,8 +51,8 @@ export function voiceFailureDetails(phase: VoiceFailurePhase, error: unknown) {
   } as const;
 }
 
-export function logVoiceFailure(
-  phase: VoiceFailurePhase,
+export function logVoiceFailure<P extends VoiceDiagnosticPhase>(
+  phase: P,
   error: unknown,
   context?: VoiceFailureContext,
 ) {
