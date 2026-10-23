@@ -181,7 +181,6 @@ const ChatForm = memo(function ChatForm({
 }: ChatFormProps) {
   const submitButtonRef = useRef<HTMLButtonElement>(null);
   const textAreaRef = useRef<HTMLTextAreaElement>(null);
-  const noteDictationEditRef = useRef<((text: string) => void) | null>(null);
   /** The palette anchors to the whole composer, not to its own button, so it
    *  spans the composer width and sits flush above it. */
   const composerBoxRef = useRef<HTMLDivElement>(null);
@@ -547,7 +546,6 @@ const ChatForm = memo(function ChatForm({
     required: submittableFileCount === 0,
     onChange: useCallback(
       (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-        noteDictationEditRef.current?.(e.target.value);
         methods.setValue('text', e.target.value, { shouldValidate: true });
       },
       [methods],
@@ -637,7 +635,6 @@ const ChatForm = memo(function ChatForm({
     speechToText: SpeechToText,
     index,
   });
-  noteDictationEditRef.current = dictation.noteManualEdit;
   const dictationBusy = dictation.active || dictation.starting || dictation.transcribing;
   const composerActionState = getComposerActionState({
     hasDraft: hasComposerDraft,
@@ -655,8 +652,7 @@ const ChatForm = memo(function ChatForm({
     setNativeBusy?.(dictationBusy);
   }, [dictationBusy, setNativeBusy]);
   useEffect(() => () => setNativeBusy?.(false), [setNativeBusy]);
-  /** The waveform stands in for the placeholder until words arrive, and is
-   *  then the only thing drawn on that line. */
+  /** Keep the recording waveform visible while the editable draft is empty. */
   const listening = dictation.active && (textValue?.trim() ?? '') === '';
   const uploadingCount = useMemo(() => {
     let count = 0;
@@ -1086,9 +1082,8 @@ const ChatForm = memo(function ChatForm({
                       )}
                     />
                     {listening && (
-                      /* Stands in for the placeholder: same inset, same line, so
-                         it reads as the input listening rather than as a widget
-                         bolted on. Once words arrive the transcript takes over. */
+                      /* The waveform occupies only the empty draft; typing stays
+                         available throughout capture. */
                       <Waveform
                         active={dictation.active}
                         className={cn('pointer-events-none absolute inset-x-5 inset-y-2')}

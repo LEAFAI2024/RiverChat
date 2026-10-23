@@ -9,7 +9,6 @@ import useDictation from '../useDictation';
  * request, sent by the setting, or thrown away, against both engines.
  */
 
-let mockSpeechEndpoint: 'browser' | 'external';
 let mockSetTextCallback: (text: string) => void;
 let mockOnTranscriptionComplete: (text: string) => void;
 let mockOnTranscriptionSettled: () => void;
@@ -39,11 +38,6 @@ jest.mock('../useSpeechToText', () => ({
       abortRecording: mockAbort,
     };
   },
-}));
-
-jest.mock('../useGetAudioSettings', () => ({
-  __esModule: true,
-  default: () => ({ speechToTextEndpoint: mockSpeechEndpoint }),
 }));
 
 const mockShowToast = jest.fn();
@@ -135,7 +129,6 @@ describe('useDictation', () => {
     jest.clearAllMocks();
     mockStop.mockReset();
     jest.useFakeTimers();
-    mockSpeechEndpoint = 'browser';
     mockIsListening = false;
     mockIsRestarting = false;
     mockIsLoading = false;
@@ -244,7 +237,7 @@ describe('useDictation', () => {
       await Promise.resolve();
     });
     expect(result.current.transcribing).toBe(true);
-    expect(currentText()).toBe('draft new words');
+    expect(currentText()).toBe('draft');
     expect(mockShowToast).not.toHaveBeenCalled();
     expect(ask).not.toHaveBeenCalled();
 
@@ -253,19 +246,76 @@ describe('useDictation', () => {
     expect(ask).toHaveBeenCalledWith({ text: 'draft new words' });
   });
 
-  it('preserves typed composer text while later speech recognition results settle', async () => {
+  it('keeps a typed link intact while a Chinese recording settles', async () => {
     const { result, rerender, methods, currentText } = setup();
     act(() => result.current.start());
     mockIsListening = true;
     act(() => rerender());
 
-    act(() => mockSetTextCallback('hello'));
-    act(() => methods.setValue('text', 'hello typed'));
-    act(() => result.current.noteManualEdit('hello typed'));
-    act(() => mockSetTextCallback('hello world'));
+    act(() => mockSetTextCallback('我要到'));
+    act(() => methods.setValue('text', '圖片：https://example.com/photo'));
+    act(() => mockSetTextCallback('我要到吉隆坡。'));
     await settle(rerender);
 
-    expect(currentText()).toBe('hello typed world');
+    expect(currentText()).toBe('圖片：https://example.com/photo 我要到吉隆坡。');
+  });
+
+  it('isolates recognition corrections from text typed while recording', async () => {
+    const { result, rerender, methods, currentText } = setup({ draft: 'typed draft' });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('I need fly'));
+    expect(currentText()).toBe('typed draft');
+    act(() => methods.setValue('text', 'typed draft https://example.com/photo'));
+    act(() => mockSetTextCallback('I need to fly from Kuala Lumpur.'));
+    expect(currentText()).toBe('typed draft https://example.com/photo');
+    act(() => result.current.stopToComposer());
+    await settle(rerender);
+    expect(currentText()).toBe(
+      'typed draft https://example.com/photo I need to fly from Kuala Lumpur.',
+    );
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('preserves text typed after cancel when a discarded result arrives', () => {
+    const { result, methods, currentText } = setup({ draft: 'original draft' });
+    act(() => result.current.start());
+    act(() => result.current.cancel());
+    act(() => methods.setValue('text', 'new text after cancel'));
+    act(() => mockOnTranscriptionComplete('discarded recording'));
+    expect(currentText()).toBe('new text after cancel');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('merges the final external transcript with the latest typed draft', () => {
+    const { result, methods, currentText } = setup({ draft: 'old draft' });
+    act(() => result.current.start());
+    act(() => methods.setValue('text', 'edited draft with a link'));
+    act(() => mockOnTranscriptionComplete('The complete recorded sentence.'));
+    expect(currentText()).toBe('edited draft with a link The complete recorded sentence.');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('does not auto-send a typed draft when recognition only returns whitespace', () => {
+    const { result, currentText } = setup({ draft: 'unsent typed draft', autoSendText: 0 });
+    act(() => result.current.start());
+    act(() => mockOnTranscriptionComplete('   '));
+    expect(currentText()).toBe('unsent typed draft');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('does not send an interim guess when the completed transcript is empty', async () => {
+    const { result, rerender, currentText } = setup({ draft: 'typed draft' });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('an interim guess'));
+    act(() => result.current.stopAndSend());
+    act(() => mockOnTranscriptionComplete('   '));
+    await settle(rerender);
+    expect(currentText()).toBe('typed draft');
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it('owns the Shift+Alt+L shortcut through the dictation lifecycle', () => {
@@ -337,7 +387,6 @@ describe('useDictation', () => {
   });
 
   it('blocks a captured external auto-send callback when the host becomes disabled', async () => {
-    mockSpeechEndpoint = 'external';
     const { result, rerender, currentText, methods, setDisabled } = setup({
       autoSendText: 0,
       draft: 'hi',
@@ -499,7 +548,6 @@ describe('useDictation', () => {
   });
 
   it('keeps the draft when a cancelled external transcription lands anyway', async () => {
-    mockSpeechEndpoint = 'external';
     const { result, rerender, currentText } = setup({ draft: 'my unsent draft' });
     act(() => result.current.start());
     mockIsListening = true;
@@ -517,7 +565,6 @@ describe('useDictation', () => {
   });
 
   it('exits a cancelled external transcription while its request is still loading', () => {
-    mockSpeechEndpoint = 'external';
     const { result, rerender, currentText } = setup({ draft: 'my unsent draft' });
     act(() => result.current.start());
     mockIsListening = false;
@@ -632,7 +679,6 @@ describe('useDictation', () => {
      sending that is the user's own unfinished words going out as if dictated. */
   describe('a take that produced nothing', () => {
     it('stands the armed send down when the transcription fails', async () => {
-      mockSpeechEndpoint = 'external';
       const { result, rerender, currentText } = setup({ draft: 'half a thought' });
       act(() => result.current.start());
       mockIsListening = true;
