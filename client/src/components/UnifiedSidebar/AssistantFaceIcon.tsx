@@ -22,7 +22,7 @@ export default function AssistantFaceIcon({
       viewBox="0 0 48 48"
       className={className}
     >
-      <rect x="1" y="1" width="46" height="46" rx="10" className="fill-surface-action" />
+      <rect x="1" y="1" width="46" height="46" rx="10" style={{ fill: 'var(--brand-leaf)' }} />
       <path
         d="M24 6.5c-9.8 0-17.5 6.7-17.5 15.8 0 5.7 2.9 10.2 8 13l-1.2 5.5 8-4c.9.2 1.8.3 2.7.3 9.8 0 17.5-6.7 17.5-15.8S33.8 6.5 24 6.5Z"
         className="fill-surface-primary stroke-text-primary"

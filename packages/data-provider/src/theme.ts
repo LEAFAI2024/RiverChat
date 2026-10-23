@@ -204,6 +204,7 @@ export const themeBrandTokens = Object.freeze([
   'provider-anthropic',
   'provider-azure',
   'provider-bedrock',
+  'brand-leaf',
   'provider-foreground',
 ] as const);
 

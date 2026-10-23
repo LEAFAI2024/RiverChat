@@ -16,3 +16,4 @@ interface:
           rgb-surface-primary: '12 16 32'
     brands:
       provider-openai: '#10a37f'
+      brand-leaf: '#009bb4'

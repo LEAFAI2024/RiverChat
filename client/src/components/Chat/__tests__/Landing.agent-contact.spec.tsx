@@ -86,8 +86,6 @@ jest.mock('~/utils', () => ({
   },
 }));
 
-jest.mock('~/components/Endpoints/ConvoIcon', () => () => <span data-testid="convo-icon" />);
-
 function renderLanding({ isTemporary = false }: { isTemporary?: boolean } = {}) {
   return render(
     <RecoilRoot>
@@ -103,6 +101,14 @@ describe('Landing agent contact', () => {
     mockConversation = null;
     mockAgentsMap = undefined;
     mockAssistantMap = undefined;
+  });
+
+  it('uses the LEAF assistant face instead of a provider mark on the landing screen', () => {
+    const { container } = renderLanding();
+
+    const icon = container.querySelector('svg[data-mood="neutral"]');
+    expect(icon).toBeInTheDocument();
+    expect(icon?.querySelector('rect')).toHaveAttribute('style', 'fill: var(--brand-leaf);');
   });
 
   it('shows contact for the selected agent from agentsMap', () => {

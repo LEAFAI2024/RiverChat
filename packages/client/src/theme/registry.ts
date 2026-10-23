@@ -469,6 +469,7 @@ export const defaultBrands: IThemeBrands = Object.freeze({
   'provider-anthropic': '#d09a74',
   'provider-azure': 'linear-gradient(0.375turn, #61bde2, #4389d0)',
   'provider-bedrock': '#268672',
+  'brand-leaf': '#009bb4',
   'provider-foreground': '#ffffff',
 });
 
@@ -505,6 +506,7 @@ const highContrastLightBrands: Partial<IThemeBrands> = Object.freeze({
   'provider-anthropic': '#6b3d00',
   'provider-azure': '#00417a',
   'provider-bedrock': '#00504d',
+  'brand-leaf': '#00566f',
   'provider-foreground': '#ffffff',
 });
 
@@ -515,6 +517,7 @@ const highContrastDarkBrands: Partial<IThemeBrands> = Object.freeze({
   'provider-anthropic': '#ffc94d',
   'provider-azure': '#8cc8ff',
   'provider-bedrock': '#5ce6db',
+  'brand-leaf': '#5ce6db',
   'provider-foreground': '#000000',
 });
 

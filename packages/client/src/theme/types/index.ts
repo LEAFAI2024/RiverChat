@@ -847,6 +847,7 @@ export interface IThemeBrands {
   'provider-anthropic': string;
   'provider-azure': string;
   'provider-bedrock': string;
+  'brand-leaf': string;
   'provider-foreground': string;
 }
 

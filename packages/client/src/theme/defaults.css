@@ -388,6 +388,7 @@ html {
   --provider-anthropic: #d09a74;
   --provider-azure: linear-gradient(0.375turn, #61bde2, #4389d0);
   --provider-bedrock: #268672;
+  --brand-leaf: #009bb4;
   --provider-foreground: #ffffff;
 }
 .dark {
@@ -572,6 +573,7 @@ html {
   --provider-anthropic: #d09a74;
   --provider-azure: linear-gradient(0.375turn, #61bde2, #4389d0);
   --provider-bedrock: #268672;
+  --brand-leaf: #009bb4;
   --provider-foreground: #ffffff;
   /* The appearance defaults that differ in dark mode (`darkAppearanceDefaults`). */
   --theme-menu-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.25), 0 4px 6px -4px rgb(0 0 0 / 0.1);

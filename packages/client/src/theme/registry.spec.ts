@@ -1974,22 +1974,24 @@ describe('theme registry', () => {
     expect(resolved.colors['rgb-status-verified']).toBe('26 127 216');
   });
 
-  it('resolves provider brand tokens and lets a theme override them', () => {
+  it('resolves provider and LEAF brand tokens and lets a theme override them', () => {
     const defaults = resolveTheme(libreChatTheme, 'light');
     expect(defaults.brands['provider-anthropic']).toBe('#d09a74');
     expect(defaults.brands['provider-openai']).toBe(defaultBrands['provider-openai']);
+    expect(defaults.brands['brand-leaf']).toBe('#009bb4');
 
     const custom = resolveTheme(
       {
         version: 1,
         name: 'white-label',
         modes: { light: {} },
-        brands: { 'provider-anthropic': '#ffffff' },
+        brands: { 'provider-anthropic': '#ffffff', 'brand-leaf': '#123456' },
       },
       'light',
     );
     expect(custom.brands['provider-anthropic']).toBe('#ffffff');
     expect(custom.brands['provider-openai']).toBe(defaultBrands['provider-openai']);
+    expect(custom.brands['brand-leaf']).toBe('#123456');
   });
 
   it('rejects CSS appended to a provider gradient', () => {

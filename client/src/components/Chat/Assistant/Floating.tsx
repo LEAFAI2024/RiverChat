@@ -1,7 +1,9 @@
 import { memo } from 'react';
+import { useAtomValue } from 'jotai';
 import { useWatch } from 'react-hook-form';
 import { useIsSubmitting } from '@librechat/chat/react';
 import type { TMessage } from 'librechat-data-provider';
+import { assistantNameAtom } from '~/components/UnifiedSidebar/assistantState';
 import AssistantFaceIcon from '~/components/UnifiedSidebar/AssistantFaceIcon';
 import { useChatFormContext } from '~/Providers';
 import { getAssistantStatus } from './presence';
@@ -27,6 +29,8 @@ function FloatingAssistant({ index, latestMessage, isComposerFocused }: Floating
   const draft = useWatch({ control, name: 'text' });
   const isSubmitting = useIsSubmitting(index);
   const localize = useLocalize();
+  const savedName = useAtomValue(assistantNameAtom);
+  const assistantName = savedName.trim() || localize('com_ui_leaf_assistant');
   const status = getAssistantStatus({ draft, isComposerFocused, isSubmitting, latestMessage });
 
   return (
@@ -46,7 +50,7 @@ function FloatingAssistant({ index, latestMessage, isComposerFocused }: Floating
           size={30}
         />
         <span className="flex min-w-0 flex-col leading-tight">
-          <span className="text-sm font-semibold">{localize('com_ui_leaf_assistant')}</span>
+          <span className="text-sm font-semibold">{assistantName}</span>
           <span className="text-text-secondary text-xs">{localize(statusKeys[status])}</span>
         </span>
         {(status === 'working' || status === 'tools') && (
