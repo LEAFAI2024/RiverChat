@@ -19,6 +19,45 @@ const event = {
   engine_initiated: true,
 };
 
+it('preserves bounded microphone counters in mixed batches and durable journal reads', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'riverchat-sender-journal-'));
+  try {
+    const events = [
+      event,
+      { ...event, bytes_sent: 0 },
+      { ...event, packets_sent: Number.MAX_SAFE_INTEGER },
+      { ...event, bytes_sent: 120, packets_sent: 20 },
+    ];
+    const parsed = voiceJournalBatch.parse({ conversation_id: conversationId, events });
+    expect(parsed.events).toEqual(events);
+    await createVoiceJournal(root).append(owner, sessionId, conversationId, parsed.events);
+    const rows = await createVoiceJournal(root).read(owner, sessionId, 0);
+    expect(rows.map((row) => row.event)).toEqual(events);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['bytes_sent', 'packets_sent'])(
+  'rejects invalid %s without accepting a mixed batch',
+  (key) => {
+    for (const value of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '12', null]) {
+      expect(
+        voiceJournalBatch.safeParse({
+          conversation_id: conversationId,
+          events: [event, { ...event, [key]: value }],
+        }).success,
+      ).toBe(false);
+    }
+    expect(
+      voiceJournalBatch.safeParse({
+        conversation_id: conversationId,
+        events: [{ ...event, [key]: 1, unapproved_counter: 2 }],
+      }).success,
+    ).toBe(false);
+  },
+);
+
 it('reads actual appended log files after replacing the service instance', async () => {
   const root = await mkdtemp(join(tmpdir(), 'riverchat-voice-journal-'));
   try {

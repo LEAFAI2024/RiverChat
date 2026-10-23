@@ -50,6 +50,49 @@ afterEach(() => {
   jest.dontMock('librechat-data-provider');
 });
 
+it('restores mixed microphone checkpoints and flushes exact counters with later events', async () => {
+  const events = [
+    { ...entry(), event_id: crypto.randomUUID() },
+    { ...entry(), event_id: crypto.randomUUID(), bytes_sent: 0 },
+    { ...entry(), event_id: crypto.randomUUID(), packets_sent: Number.MAX_SAFE_INTEGER },
+    { ...entry(), event_id: crypto.randomUUID(), bytes_sent: 120, packets_sent: 20 },
+  ];
+  sessionStorage.setItem(storageKey, JSON.stringify({ version: 2, events, failures: {} }));
+  const post = jest.spyOn(request, 'post').mockResolvedValue({ stored: 5 });
+  const journal = loadJournal();
+  journal.persistVoiceEvent(entry(oldSession, 'room.dispose_start'));
+  await journal.flushVoiceEvents(oldSession);
+  const payload = post.mock.calls[0][1].events;
+  expect(payload.slice(0, 4)).toEqual(
+    events.map(
+      ({ voice_session_id: _session, conversation_id: _conversation, ...metadata }) => metadata,
+    ),
+  );
+  expect(payload[4].event).toBe('room.dispose_start');
+  expect(savedJournal()).toMatchObject({ events: [], failures: {} });
+  expect(console.error).not.toHaveBeenCalled();
+});
+
+it.each(['bytes_sent', 'packets_sent'])(
+  'blocks restoration with invalid %s without discarding storage',
+  async (key) => {
+    for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '12', null]) {
+      const saved = JSON.stringify({
+        version: 2,
+        events: [{ ...entry(), event_id: crypto.randomUUID(), [key]: value }],
+        failures: {},
+      });
+      sessionStorage.setItem(storageKey, saved);
+      const post = jest.spyOn(request, 'post').mockResolvedValue({ stored: 1 });
+      loadJournal().persistVoiceEvent(entry());
+      await flushMicrotasks();
+      expect(post).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem(storageKey)).toBe(saved);
+      post.mockRestore();
+    }
+  },
+);
+
 it('sends metadata out of the speech path with keepalive and checks storage acknowledgment', async () => {
   const post = jest.spyOn(request, 'post').mockResolvedValue({ stored: 1 });
   const journal = loadJournal();

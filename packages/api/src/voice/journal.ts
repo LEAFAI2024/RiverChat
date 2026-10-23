@@ -17,6 +17,9 @@ export interface VoiceJournalEvent {
   segment_id?: string;
   duration_ms?: number;
   bytes?: number;
+  /** Observed outbound microphone RTP counters, not PCM or Engine receipt. */
+  bytes_sent?: number;
+  packets_sent?: number;
   pending?: number;
   /** Legacy callback label; does not establish a wire turn.cancel or its cause. */
   engine_initiated?: boolean;
@@ -54,6 +57,8 @@ export const voiceJournalEvent: z.ZodType<VoiceJournalEvent> = z
     segment_id: z.string().min(1).max(128).optional(),
     duration_ms: z.number().finite().nonnegative().optional(),
     bytes: z.number().int().nonnegative().optional(),
+    bytes_sent: z.number().int().nonnegative().safe().optional(),
+    packets_sent: z.number().int().nonnegative().safe().optional(),
     pending: z.number().int().nonnegative().optional(),
     engine_initiated: z.boolean().optional(),
     bridge_callback_initiated: z.boolean().optional(),

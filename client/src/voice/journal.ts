@@ -53,6 +53,8 @@ function isQueuedEntry(value: unknown): value is QueuedEntry {
     'segment_id',
     'duration_ms',
     'bytes',
+    'bytes_sent',
+    'packets_sent',
     'pending',
     'engine_initiated',
     'bridge_callback_initiated',
@@ -100,6 +102,8 @@ function isQueuedEntry(value: unknown): value is QueuedEntry {
     ) &&
     optional('duration_ms', nonNegative) &&
     optional('bytes', nonNegativeInteger) &&
+    optional('bytes_sent', nonNegativeInteger) &&
+    optional('packets_sent', nonNegativeInteger) &&
     optional('pending', nonNegativeInteger) &&
     optional('engine_initiated', (candidate) => typeof candidate === 'boolean') &&
     optional('bridge_callback_initiated', (candidate) => typeof candidate === 'boolean') &&
