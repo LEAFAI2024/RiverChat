@@ -121,6 +121,8 @@ interface ChatFormProps {
   /** Owned by the host: the app-level preference for where the welcome-screen
    *  composer sits. The chat feature only consumes it. */
   centerFormOnLanding: boolean;
+  /** Reports actual composer focus to the mobile floating assistant. */
+  onComposerFocusChange?: (focused: boolean) => void;
   /** Owned by ChatView: whether a footer bar renders under this band. It is an
    *  absolutely positioned bar in a zero-height wrapper, so the clearance here
    *  is the only thing keeping it off the composer. True on the welcome screen,
@@ -169,6 +171,7 @@ const ChatForm = memo(function ChatForm({
   speechSettingsInitialized,
   footerBelow,
   centerFormOnLanding,
+  onComposerFocusChange,
   files,
   setFiles,
   conversation,
@@ -306,11 +309,13 @@ const ChatForm = memo(function ChatForm({
   const handleTextareaFocus = useCallback(() => {
     handleFocusOrClick();
     setIsTextAreaFocused(true);
-  }, [handleFocusOrClick]);
+    onComposerFocusChange?.(true);
+  }, [handleFocusOrClick, onComposerFocusChange]);
 
   const handleTextareaBlur = useCallback(() => {
     setIsTextAreaFocused(false);
-  }, []);
+    onComposerFocusChange?.(false);
+  }, [onComposerFocusChange]);
 
   const answerMode = useAskAnswerMode(conversationId);
   const answerPlaceholder = answerMode.batchMode
@@ -1222,6 +1227,7 @@ function ChatFormWrapper({
   speechSettingsInitialized = false,
   footerBelow,
   centerFormOnLanding,
+  onComposerFocusChange,
 }: {
   index?: number;
   placeholder?: string;
@@ -1233,6 +1239,7 @@ function ChatFormWrapper({
   isLandingPage: boolean;
   footerBelow: boolean;
   centerFormOnLanding: boolean;
+  onComposerFocusChange?: (focused: boolean) => void;
 }) {
   const {
     files,
@@ -1316,6 +1323,7 @@ function ChatFormWrapper({
         isLandingPage={isLandingPage}
         footerBelow={footerBelow}
         centerFormOnLanding={centerFormOnLanding}
+        onComposerFocusChange={onComposerFocusChange}
         files={files}
         setFiles={setFiles}
         conversation={stableConversation}

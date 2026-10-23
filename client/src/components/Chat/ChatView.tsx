@@ -39,6 +39,7 @@ import { composerLiftFamily } from './Input/Composer/state';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { GroupSwitch, WorkPanel } from '~/components/Leaf';
 import { useAuthContext } from '~/hooks/AuthContext';
+import FloatingAssistant from './Assistant/Floating';
 import { AskAnswerHostProvider } from './ask/state';
 import MessagesView from './Messages/MessagesView';
 import ReplySheet from './Selection/ReplySheet';
@@ -114,9 +115,11 @@ function ChatView({
   routePending?: boolean;
 }) {
   const [workOpen, setWorkOpen] = useState(false);
+  const [isComposerFocused, setIsComposerFocused] = useState(false);
   const { conversationId } = useParams();
   const { user } = useAuthContext();
   useEffect(() => setWorkOpen(false), [conversationId]);
+  useEffect(() => setIsComposerFocused(false), [conversationId]);
   const localize = useLocalize();
   const rootSubmission = useAtomValue(submissionByIndex(index));
   const isSubmitting = useIsSubmitting(index);
@@ -285,7 +288,14 @@ function ChatView({
                           {!isLandingPage && chatProjectId && (
                             <ProjectBadge projectId={chatProjectId} />
                           )}
-                          <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
+                          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
+                            {!isLandingPage && (
+                              <FloatingAssistant
+                                index={index}
+                                messages={messages}
+                                isComposerFocused={isComposerFocused}
+                              />
+                            )}
                             <div
                               data-chat-pane={index}
                               style={
@@ -354,6 +364,7 @@ function ChatView({
                                     speechSettingsInitialized={speechSettingsInitialized}
                                     footerBelow={footerBelow}
                                     centerFormOnLanding={centerFormOnLanding}
+                                    onComposerFocusChange={setIsComposerFocused}
                                   />
                                 )}
                                 {/* The generic disclaimer and the policy links are the
