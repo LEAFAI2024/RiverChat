@@ -91,13 +91,11 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const selectedAgent =
     isAgent && conversation?.agent_id != null ? agentsMap?.[conversation.agent_id] : undefined;
   const hasSelectedAssistant = conversation?.assistant_id != null;
-  const hasSelectedModelSpec = Boolean(conversation?.spec);
   const hasExplicitConversationIcon = Boolean(conversation?.iconURL);
   const showLeafAssistantIcon =
     !isTemporary &&
     !isAgent &&
     !hasSelectedAssistant &&
-    !hasSelectedModelSpec &&
     !hasExplicitConversationIcon;
 
   const customWelcome =

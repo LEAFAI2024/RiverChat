@@ -145,13 +145,13 @@ describe('Landing agent contact', () => {
     expect(document.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
   });
 
-  it('preserves the selected model-spec icon on the landing screen', () => {
+  it('uses the LEAF assistant face for a model-spec landing screen', () => {
     mockConversation = { endpoint: 'openAI', spec: 'custom-spec' };
 
     renderLanding();
 
-    expect(screen.getByTestId('convo-icon')).toBeInTheDocument();
-    expect(document.querySelector('svg[data-mood="neutral"]')).not.toBeInTheDocument();
+    expect(document.querySelector('svg[data-mood="neutral"]')).toBeInTheDocument();
+    expect(screen.queryByTestId('convo-icon')).not.toBeInTheDocument();
   });
 
   it('shows contact for the selected agent from agentsMap', () => {
