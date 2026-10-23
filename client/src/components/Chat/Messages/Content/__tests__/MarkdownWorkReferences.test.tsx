@@ -1,8 +1,10 @@
 import React from 'react';
 import { ContentTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
+import type { TMessage } from 'librechat-data-provider';
 import type { WorkReference } from '~/components/Chat/Selection/work';
 import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
+import { WorkSelectionProvider } from '~/components/Chat/Selection/context';
 import { referencesFromMessages } from '~/components/Chat/Selection/work';
 import { a as MarkdownAnchor } from '../MarkdownComponents';
 import remarkWorkReferences from '../remarkWorkReferences';
@@ -42,6 +44,7 @@ jest.mock('~/utils', () => ({
 }));
 
 jest.mock('~/components/Chat/Selection/context', () => ({
+  ...jest.requireActual('~/components/Chat/Selection/context'),
   useWorkSelection: () => ({ openForEditing: mockOpenForEditing }),
 }));
 
@@ -208,6 +211,65 @@ test('renders plain task and subtask references from the current verified tool r
   expect(button).toHaveClass('text-link', 'underline');
   fireEvent.click(button);
   expect(mockOpenForEditing).toHaveBeenCalledWith(references.find(({ id }) => id === 9436));
+});
+
+test('connects conversation source references to the inline renderer', () => {
+  const messages = [
+    {
+      messageId: 'assistant-with-work-result',
+      conversationId: 'conversation-1',
+      parentMessageId: null,
+      text: '',
+      isCreatedByUser: false,
+      isUserSubmitted: false,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            id: 'tool-1',
+            name: 'leaf_query_local_work_sql',
+            output: JSON.stringify({
+              success: true,
+              data: {
+                scope: 'authorized_group_system_captures',
+                groupId: '764',
+                selectableReferences: [
+                  {
+                    kind: 'subtask',
+                    groupId: '764',
+                    id: 9458,
+                    taskId: 2104,
+                    sourceId: 'system:subtask:2104:9458',
+                    label: 'Record the visitor restriction',
+                  },
+                ],
+              },
+            }),
+          },
+        },
+      ],
+    },
+  ] satisfies TMessage[];
+
+  render(
+    <WorkSelectionProvider messages={messages}>
+      <MarkdownBlocks
+        content="9458 · Step 1 · Medium"
+        streaming={false}
+        remarkPlugins={[remarkWorkReferences]}
+        rehypePlugins={[]}
+        components={{ a: MarkdownAnchor }}
+      />
+    </WorkSelectionProvider>,
+  );
+
+  const button = screen.getByRole('button', {
+    name: 'com_ui_edit com_ui_leaf_work_type_subtask #9458',
+  });
+  fireEvent.click(button);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'subtask', groupId: '764', id: 9458, taskId: 2104 }),
+  );
 });
 
 test('does not navigate when an explicit work-ID link has no verified source reference', () => {

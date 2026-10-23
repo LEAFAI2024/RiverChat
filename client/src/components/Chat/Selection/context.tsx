@@ -5,6 +5,7 @@ import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { SelectedReference, WorkReference } from './work';
 import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey, referencesFromMessages } from './work';
+import { InlineWorkReferencesProvider } from './inlineReferences';
 
 const submittedSelections = new Map<string, SelectedReference[]>();
 const invalidSubmittedSelections = new Set<string>();
@@ -525,7 +526,13 @@ export function WorkSelectionProvider({
       userId,
     ],
   );
-  return <WorkSelectionContext.Provider value={value}>{children}</WorkSelectionContext.Provider>;
+  return (
+    <WorkSelectionContext.Provider value={value}>
+      <InlineWorkReferencesProvider references={workReferences}>
+        {children}
+      </InlineWorkReferencesProvider>
+    </WorkSelectionContext.Provider>
+  );
 }
 
 export function useWorkSelection(): WorkSelection | null {
