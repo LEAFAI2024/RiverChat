@@ -107,12 +107,14 @@ async function choose(label: string, name: string) {
   fireEvent.click(await screen.findByRole('option', { name }));
 }
 
-function setup(record?: WorkOrderRecord, showList = false, showDetail = false) {
+function setup(record?: WorkOrderRecord, showList = false, showDetail = false, readOnly = false) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: console.log, warn: console.warn, error: jest.fn() },
   });
-  let content = <WorkOrderForm accountId="owner" groupId="764" order={record} />;
+  let content = (
+    <WorkOrderForm accountId="owner" groupId="764" order={record} readOnly={readOnly} />
+  );
   if (showList) content = <OrdersList accountId="owner" groupId="764" />;
   if (showDetail) content = <OrderDetail accountId="owner" groupId="764" id={1164} />;
   const view = render(
@@ -204,6 +206,30 @@ it('keeps the Work Order source visible but blocks UPDATE and assignment for rea
     permissionType: PermissionTypes.LEAF_WORK_ORDERS,
     permission: Permissions.UPDATE,
   });
+});
+
+it('renders the exact Work Order details read-only without loading mutation controls', () => {
+  mockActionPermissions = {};
+  const readonlyOrder = {
+    ...order,
+    content: 'Recorded inspection evidence',
+    categoryId: 12,
+    date: '2026-10-07',
+    dueDate: '2026-10-08',
+    entryDate: '2026-10-06',
+  };
+  setup(readonlyOrder, false, false, true);
+
+  expect(screen.getByText('Recorded inspection evidence')).toBeInTheDocument();
+  expect(screen.getByText('2026-10-07')).toBeInTheDocument();
+  expect(screen.getByText('2026-10-08')).toBeInTheDocument();
+  expect(screen.getByText('2026-10-06')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_wo_update' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+  expect(categories).not.toHaveBeenCalled();
+  expect(users).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+  expect(assign).not.toHaveBeenCalled();
 });
 
 it('allows CREATE without allowing assignee UPDATE', async () => {

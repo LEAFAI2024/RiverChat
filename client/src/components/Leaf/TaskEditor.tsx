@@ -11,12 +11,14 @@ import {
 import type { LeafTaskMutationRequest, LeafWorkTask } from 'librechat-data-provider';
 import { useUpdateLeafTask } from '~/data-provider/Leaf/work';
 import InteractionPanel from '~/components/InteractionPanel';
+import { SourceFields } from '~/components/Leaf/TaskDetail';
 import useLocalize from '~/hooks/useLocalize';
 
 export default function TaskEditor({
   task,
   accountId,
   subtaskId,
+  readOnly = false,
   autoOpen = false,
   floating = false,
   onClose,
@@ -25,6 +27,7 @@ export default function TaskEditor({
   task: LeafWorkTask;
   accountId: string;
   subtaskId?: number;
+  readOnly?: boolean;
   autoOpen?: boolean;
   floating?: boolean;
   onClose?: () => void;
@@ -41,6 +44,7 @@ export default function TaskEditor({
   const [name, setName] = useState('');
   const autoOpened = useRef(false);
   const update = useUpdateLeafTask(accountId, task.group_id, task.task_id);
+  const resetUpdate = update.reset;
   const isSubtask = subtaskId !== undefined;
   const inputPrefix = `leaf-task-${task.task_id}-${subtaskId ?? 'task'}`;
   const payload = isSubtask
@@ -61,9 +65,9 @@ export default function TaskEditor({
     setAction(typeof payload?.action === 'string' ? payload.action : '');
     setApproval(typeof payload?.approval === 'string' ? payload.approval : '');
     setName(task.name ?? '');
-    update.reset();
+    resetUpdate();
     setOpen(true);
-  }, [payload, task.name, update.reset, onDirtyChange]);
+  }, [payload, task.name, resetUpdate, onDirtyChange]);
   const closeEditor = useCallback(() => {
     setOpen(false);
     onClose?.();
@@ -99,7 +103,43 @@ export default function TaskEditor({
     }
   };
 
-  const title = localize(isSubtask ? 'com_ui_leaf_task_edit_subtask' : 'com_ui_leaf_task_edit');
+  const titleKeys = {
+    view: { task: 'com_ui_leaf_task_view', subtask: 'com_ui_leaf_task_view_subtask' },
+    edit: { task: 'com_ui_leaf_task_edit', subtask: 'com_ui_leaf_task_edit_subtask' },
+  } as const;
+  const titleKey = titleKeys[readOnly ? 'view' : 'edit'][isSubtask ? 'subtask' : 'task'];
+  const title = localize(titleKey);
+  const readOnlyContent = (
+    <div className="space-y-4">
+      <section className="space-y-2">
+        <h3 className="font-medium">{localize('com_ui_leaf_task_name')}</h3>
+        <p className="break-words whitespace-pre-wrap">{task.name}</p>
+      </section>
+      {task.status !== null && (
+        <section className="space-y-2">
+          <h3 className="font-medium">{localize('com_ui_leaf_tasks_column_status')}</h3>
+          <p>{task.status}</p>
+        </section>
+      )}
+      <section className="space-y-2">
+        <h3 className="font-medium">{localize('com_ui_leaf_tasks_source_fields')}</h3>
+        <SourceFields fields={payload ?? {}} canReadWorkOrders={false} />
+      </section>
+      {!isSubtask && task.subtasks.length > 0 && (
+        <section className="space-y-3">
+          <h3 className="font-medium">{localize('com_ui_leaf_tasks_subtasks')}</h3>
+          {task.subtasks.map((subtask) => (
+            <article key={subtask.subtask_id} className="border-border-light border-t pt-3">
+              <h4 className="mb-2 font-medium">
+                {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
+              </h4>
+              <SourceFields fields={subtask.payload} canReadWorkOrders={false} />
+            </article>
+          ))}
+        </section>
+      )}
+    </div>
+  );
   const form = (
     <div className="space-y-4">
       <div className="space-y-1">
@@ -243,9 +283,9 @@ export default function TaskEditor({
         title={title}
         target={`${localize(isSubtask ? 'com_ui_leaf_work_type_subtask' : 'com_ui_leaf_work_type_task')} #${subtaskId ?? task.task_id}`}
         onClose={closeEditor}
-        dirty={dirty}
+        dirty={!readOnly && dirty}
       >
-        {form}
+        {readOnly ? readOnlyContent : form}
       </InteractionPanel>
     ) : null;
   }
@@ -259,7 +299,7 @@ export default function TaskEditor({
         <DialogContent className="max-w-xl" aria-describedby={undefined}>
           <div className="space-y-4 p-6">
             <DialogTitle>{title}</DialogTitle>
-            {form}
+            {readOnly ? readOnlyContent : form}
           </div>
         </DialogContent>
       </Dialog>

@@ -7,7 +7,7 @@ type MarkdownNode = {
 };
 
 const workReferencePattern =
-  /\b(?:Parent\s+)?Task\s+#?(\d+)\b|\bSubtask\s+#?(\d+)\b|\bWork\s+Order\s+#?(\d+)\b|(\d+)\s*·\s*Step\s+\d+\b/gi;
+  /\b(?:Parent\s+)?Task\s+#?(\d+)\b|\bSubtask\s+#?(\d+)\b|\b(?:Work\s+Order|WO)\s+#?(\d+)\b|(\d+)\s*·\s*Step\s+\d+\b/gi;
 
 function referenceKind(match: RegExpExecArray): 'task' | 'subtask' | 'work_order' {
   if (match[2] || match[4]) return 'subtask';

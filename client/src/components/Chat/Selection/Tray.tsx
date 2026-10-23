@@ -2,13 +2,13 @@ import { useState } from 'react';
 import { Button } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { SelectedReference, WorkReference } from './work';
-import { referenceKey, workTypeLabel } from './work';
+import { useWorkOrderDetail } from '~/data-provider/Leaf/workorders';
 import InteractionPanel from '~/components/InteractionPanel';
-import TaskEditor from '~/components/Leaf/TaskEditor';
 import { WorkOrderForm } from '~/components/Leaf/WorkOrders';
 import { useLeafWorkTask } from '~/data-provider/Leaf/work';
-import { useWorkOrderDetail } from '~/data-provider/Leaf/workorders';
+import TaskEditor from '~/components/Leaf/TaskEditor';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { referenceKey, workTypeLabel } from './work';
 import useLocalize from '~/hooks/useLocalize';
 import { useWorkSelection } from './context';
 
@@ -56,11 +56,7 @@ function SelectedTaskEditor({
   accountId: string;
   active: boolean;
 }) {
-  const canUpdateTasks = useHasAccess({
-    permissionType: PermissionTypes.LEAF_TASKS,
-    permission: Permissions.UPDATE,
-  });
-  if (!canUpdateTasks || !accountId) return null;
+  if (!accountId) return null;
   return (
     <AuthorizedSelectedWorkEditor reference={reference} accountId={accountId} active={active} />
   );
@@ -77,25 +73,22 @@ function SelectedWorkOrderEditor({
 }) {
   const localize = useLocalize();
   const selection = useWorkSelection();
-  const canRead = useHasAccess({
-    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
-    permission: Permissions.READ,
-  });
   const canUpdate = useHasAccess({
     permissionType: PermissionTypes.LEAF_WORK_ORDERS,
     permission: Permissions.UPDATE,
   });
 
-  if (!canRead || !canUpdate || !accountId) return null;
+  if (!accountId) return null;
   if (!active) {
     return (
       <Button
         type="button"
         variant="ghost"
         size="sm"
+        aria-label={`${localize('com_ui_wo_view')} ${localize(workTypeLabel(reference))} #${reference.id}: ${reference.label}`}
         onClick={() => selection?.openForEditing(reference)}
       >
-        {localize('com_ui_edit')}
+        {localize('com_ui_wo_view')}
       </Button>
     );
   }
@@ -103,6 +96,7 @@ function SelectedWorkOrderEditor({
     <RequestedWorkOrderEditor
       reference={reference}
       accountId={accountId}
+      canUpdate={canUpdate}
       onClose={() => selection?.closeEditor()}
     />
   );
@@ -111,15 +105,18 @@ function SelectedWorkOrderEditor({
 function RequestedWorkOrderEditor({
   reference,
   accountId,
+  canUpdate,
   onClose,
 }: {
   reference: WorkOrderReference;
   accountId: string;
+  canUpdate: boolean;
   onClose: () => void;
 }) {
   const localize = useLocalize();
   const selection = useWorkSelection();
   const [dirty, setDirty] = useState(false);
+  const [editing, setEditing] = useState(false);
   const order = useWorkOrderDetail(accountId, reference.groupId, reference.id);
   const handleDirtyChange = (nextDirty: boolean) => {
     setDirty(nextDirty);
@@ -138,17 +135,25 @@ function RequestedWorkOrderEditor({
   }
   return (
     <InteractionPanel
-      title={localize('com_ui_edit')}
+      title={localize(editing ? 'com_ui_edit' : 'com_ui_wo_view')}
       target={`${localize('com_ui_leaf_work_type_work_order')} #${reference.id}`}
       onClose={onClose}
       dirty={dirty}
     >
+      {!editing && canUpdate && (
+        <div className="mb-3 flex justify-end">
+          <Button type="button" variant="outline" size="sm" onClick={() => setEditing(true)}>
+            {localize('com_ui_edit')}
+          </Button>
+        </div>
+      )}
       <WorkOrderForm
         key={`${reference.groupId}:${reference.id}`}
         accountId={accountId}
         groupId={reference.groupId}
         order={order.data.order}
         embedded
+        readOnly={!editing}
         onDirtyChange={handleDirtyChange}
       />
     </InteractionPanel>
@@ -176,10 +181,11 @@ function AuthorizedSelectedWorkEditor({
         type="button"
         variant="ghost"
         size="sm"
+        aria-label={`${localize(reference.kind === 'task' ? 'com_ui_leaf_task_view' : 'com_ui_leaf_task_view_subtask')} ${localize(workTypeLabel(reference))} #${reference.id}: ${reference.label}`}
         onClick={() => selection?.openForEditing(reference)}
       >
         {localize(
-          reference.kind === 'task' ? 'com_ui_leaf_task_edit' : 'com_ui_leaf_task_edit_subtask',
+          reference.kind === 'task' ? 'com_ui_leaf_task_view' : 'com_ui_leaf_task_view_subtask',
         )}
       </Button>
     );
@@ -200,6 +206,7 @@ function AuthorizedSelectedWorkEditor({
       task={task.data}
       accountId={accountId}
       subtaskId={reference.kind === 'subtask' ? reference.id : undefined}
+      readOnly
       autoOpen
       floating
       onClose={() => selection?.closeEditor()}

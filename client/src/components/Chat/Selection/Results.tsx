@@ -1,6 +1,5 @@
 import { Link } from 'react-router-dom';
 import { Checkbox } from '@librechat/client';
-import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { SelectedReference, WorkReference } from './work';
 import {
   MAX_WHATSAPP_REPLY_RECIPIENTS,
@@ -10,10 +9,9 @@ import {
   workTypeLabel,
 } from './work';
 import useLocalize from '~/hooks/useLocalize';
-import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { useWorkSelection } from './context';
 
-function isEditableReference(
+function isWorkReference(
   reference: SelectedReference,
 ): reference is WorkReference & { kind: 'task' | 'subtask' | 'work_order' } {
   return ['task', 'subtask', 'work_order'].includes(reference.kind);
@@ -60,18 +58,6 @@ export default function WorkSelectionResults({
 }) {
   const localize = useLocalize();
   const selection = useWorkSelection();
-  const canUpdateTasks = useHasAccess({
-    permissionType: PermissionTypes.LEAF_TASKS,
-    permission: Permissions.UPDATE,
-  });
-  const canReadWorkOrders = useHasAccess({
-    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
-    permission: Permissions.READ,
-  });
-  const canUpdateWorkOrders = useHasAccess({
-    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
-    permission: Permissions.UPDATE,
-  });
   if (!selection) return null;
   const references = uniqueReferences(referencesFromTool(name, output));
   if (references.length === 0) return null;
@@ -118,11 +104,7 @@ export default function WorkSelectionResults({
           reference.kind === 'whatsapp_chat'
             ? reference.label
             : `${localize(workTypeLabel(reference))} #${reference.id}: ${reference.label}`;
-        const canOpenEditor =
-          isEditableReference(reference) &&
-          (reference.kind === 'work_order'
-            ? canReadWorkOrders && canUpdateWorkOrders
-            : canUpdateTasks);
+        const canOpenDetails = isWorkReference(reference);
         return (
           <div
             key={key}
@@ -144,11 +126,11 @@ export default function WorkSelectionResults({
               <button
                 type="button"
                 disabled={anotherGroup || anotherAccount || recipientLimitReached}
-                aria-pressed={canOpenEditor ? undefined : checked}
-                className="text-text-primary text-left underline decoration-dotted underline-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+                aria-pressed={canOpenDetails ? undefined : checked}
+                className="text-text-primary text-left underline decoration-dotted underline-offset-2 disabled:cursor-not-allowed"
                 aria-label={
-                  canOpenEditor
-                    ? `${localize('com_ui_edit')} ${title}`
+                  canOpenDetails
+                    ? `${localize('com_ui_view')} ${title}`
                     : `${localize(
                         checked
                           ? 'com_ui_leaf_remove_reference_from_chat'
@@ -156,7 +138,7 @@ export default function WorkSelectionResults({
                       )}: ${title}`
                 }
                 onClick={() => {
-                  if (canOpenEditor && isEditableReference(reference))
+                  if (canOpenDetails && isWorkReference(reference))
                     selection.openForEditing(reference);
                   else selection.toggle(reference);
                 }}

@@ -14,7 +14,7 @@ jest.mock('~/data-provider/Leaf/work', () => ({
 jest.mock('~/data-provider/Leaf/workorders', () => ({
   useWorkOrderDetail: (...args: unknown[]) => mockUseWorkOrderDetail(...args),
 }));
-jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => true }));
+jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => false }));
 jest.mock('~/components/Leaf/TaskEditor', () => ({
   __esModule: true,
   default: ({
@@ -22,6 +22,7 @@ jest.mock('~/components/Leaf/TaskEditor', () => ({
     subtaskId,
     autoOpen,
     floating,
+    readOnly,
     onClose,
     onDirtyChange,
   }: {
@@ -29,6 +30,7 @@ jest.mock('~/components/Leaf/TaskEditor', () => ({
     subtaskId?: number;
     autoOpen?: boolean;
     floating?: boolean;
+    readOnly?: boolean;
     onClose?: () => void;
     onDirtyChange?: (dirty: boolean) => void;
   }) => (
@@ -38,6 +40,7 @@ jest.mock('~/components/Leaf/TaskEditor', () => ({
       data-subtask-id={subtaskId}
       data-auto-open={String(autoOpen)}
       data-floating={String(floating)}
+      data-read-only={String(readOnly)}
     >
       <button type="button" data-testid="mark-editor-dirty" onClick={() => onDirtyChange?.(true)} />
       <button type="button" data-testid="close-floating-editor" onClick={onClose} />
@@ -45,8 +48,12 @@ jest.mock('~/components/Leaf/TaskEditor', () => ({
   ),
 }));
 jest.mock('~/components/Leaf/WorkOrders', () => ({
-  WorkOrderForm: ({ order }: { order: { id: number } }) => (
-    <div data-testid="selected-work-order-editor" data-order-id={order.id} />
+  WorkOrderForm: ({ order, readOnly }: { order: { id: number }; readOnly?: boolean }) => (
+    <div
+      data-testid="selected-work-order-editor"
+      data-order-id={order.id}
+      data-read-only={String(readOnly)}
+    />
   ),
 }));
 
@@ -113,17 +120,18 @@ test('opens the exact selected Task editor from the chat reference tray', () => 
   fireEvent.click(screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_task #2032' }));
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
+      name: 'com_ui_view com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
     }),
   );
   expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2032');
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-auto-open', 'true');
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-floating', 'true');
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-read-only', 'true');
   fireEvent.click(screen.getByTestId('close-floating-editor'));
   expect(
     screen.getByRole('button', {
-      name: 'com_ui_edit com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
+      name: 'com_ui_view com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
     }),
   ).toBeInTheDocument();
 });
@@ -145,7 +153,7 @@ test('opens a source-verified Task directly from its chat result label', () => {
   );
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
+      name: 'com_ui_view com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
     }),
   );
   expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
@@ -191,13 +199,13 @@ test('keeps a dirty editor open when another source result is selected', () => {
   );
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit com_ui_leaf_work_type_task #2032: First task',
+      name: 'com_ui_view com_ui_leaf_work_type_task #2032: First task',
     }),
   );
   fireEvent.click(screen.getByTestId('mark-editor-dirty'));
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit com_ui_leaf_work_type_task #2033: Second task',
+      name: 'com_ui_view com_ui_leaf_work_type_task #2033: Second task',
     }),
   );
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-task-id', '2032');
@@ -235,7 +243,7 @@ test('opens the parent Task and exact Subtask editor from the chat reference tra
   );
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit com_ui_leaf_work_type_subtask #23: Review application',
+      name: 'com_ui_view com_ui_leaf_work_type_subtask #23: Review application',
     }),
   );
   expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
@@ -281,11 +289,15 @@ test('opens the selected Work Order in the shared chat interaction panel', () =>
   );
   fireEvent.click(
     screen.getByRole('button', {
-      name: 'com_ui_edit com_ui_leaf_work_type_work_order #1110: Inspection at A-4-2',
+      name: 'com_ui_view com_ui_leaf_work_type_work_order #1110: Inspection at A-4-2',
     }),
   );
   expect(mockUseWorkOrderDetail).toHaveBeenLastCalledWith('account-1', '764', 1110);
   expect(screen.getByTestId('selected-work-order-editor')).toHaveAttribute('data-order-id', '1110');
+  expect(screen.getByTestId('selected-work-order-editor')).toHaveAttribute(
+    'data-read-only',
+    'true',
+  );
   expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'false');
   fireEvent.click(screen.getByTestId('composer-stays-available'));
   expect(screen.getByTestId('composer-stays-available')).toBeInTheDocument();

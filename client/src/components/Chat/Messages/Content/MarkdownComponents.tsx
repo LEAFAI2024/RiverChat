@@ -1,6 +1,6 @@
 import React, { memo, useMemo, useRef, useEffect } from 'react';
 import { PermissionTypes, Permissions, apiBaseUrl } from 'librechat-data-provider';
-import type { Components, ExtraProps } from 'react-markdown';
+import type { ExtraProps } from 'react-markdown';
 import type { WorkReference } from '~/components/Chat/Selection/work';
 import {
   handleDoubleClick,
@@ -127,38 +127,21 @@ function InlineWorkReferenceLink({
   const workSelection = useWorkSelection();
   const workReferences = useInlineWorkReferences();
   const localize = useLocalize();
-  const canUpdateTasks = useHasAccess({
-    permissionType: PermissionTypes.LEAF_TASKS,
-    permission: Permissions.UPDATE,
-  });
-  const canReadWorkOrders = useHasAccess({
-    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
-    permission: Permissions.READ,
-  });
-  const canUpdateWorkOrders = useHasAccess({
-    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
-    permission: Permissions.UPDATE,
-  });
   const candidates = workReferences.filter(
     (reference) => reference.kind === kind && reference.groupId === groupId && reference.id === id,
   );
   const reference = candidates.length === 1 ? candidates[0] : undefined;
-  const canEdit =
-    reference != null &&
-    workSelection != null &&
-    (kind === 'work_order' ? canReadWorkOrders && canUpdateWorkOrders : canUpdateTasks);
-  if (!reference || !canEdit || !workSelection) return <span>{children}</span>;
+  const labelKey = {
+    task: 'com_ui_leaf_work_type_task',
+    subtask: 'com_ui_leaf_work_type_subtask',
+    work_order: 'com_ui_leaf_work_type_work_order',
+  }[kind];
+  if (!reference || !workSelection) return <span>{children}</span>;
   return (
     <button
       type="button"
       className="text-link cursor-pointer underline decoration-dotted underline-offset-2"
-      aria-label={`${localize('com_ui_edit')} ${localize(
-        kind === 'task'
-          ? 'com_ui_leaf_work_type_task'
-          : kind === 'subtask'
-            ? 'com_ui_leaf_work_type_subtask'
-            : 'com_ui_leaf_work_type_work_order',
-      )} #${reference.id}`}
+      aria-label={`${localize('com_ui_view')} ${localize(labelKey)} #${reference.id}`}
       onClick={() => workSelection.openForEditing(reference)}
     >
       {children}
@@ -166,10 +149,7 @@ function InlineWorkReferenceLink({
   );
 }
 
-export const a: NonNullable<Components['a']> = memo(function MarkdownAnchor({
-  href,
-  children,
-}: TAnchorProps) {
+export const a = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
   const safeHref = href ?? '';
   const { useUser, useToast } = useMessagePartsHost();
   const user = useUser();

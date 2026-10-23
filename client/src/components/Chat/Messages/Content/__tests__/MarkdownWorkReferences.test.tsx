@@ -105,7 +105,7 @@ test.each([
   [task, 'Task #17'],
   [{ ...task, kind: 'subtask' as const, id: 18 }, 'Subtask #18'],
   [{ ...task, kind: 'work_order' as const, id: 19 }, 'Work Order #19'],
-])('renders a source-backed work ID as an editor button: %s', (reference, content) => {
+])('renders a source-backed work ID as a view button: %s', (reference, content) => {
   renderMarkdown(content, [reference]);
 
   const button = screen.getByRole('button');
@@ -125,7 +125,7 @@ test('turns an explicitly linked source-backed Subtask ID into an in-chat editor
   renderMarkdown('[9458 · Step 1](http://127.0.0.1:33090/c/chat-id)', [subtask]);
 
   const button = screen.getByRole('button', {
-    name: 'com_ui_edit com_ui_leaf_work_type_subtask #9458',
+    name: 'com_ui_view com_ui_leaf_work_type_subtask #9458',
   });
   expect(button).toHaveClass('text-link', 'underline');
   expect(button).toHaveTextContent('9458 · Step 1');
@@ -212,11 +212,50 @@ test('renders plain task and subtask references from the current verified tool r
   );
 
   const button = screen.getByRole('button', {
-    name: 'com_ui_edit com_ui_leaf_work_type_subtask #9436',
+    name: 'com_ui_view com_ui_leaf_work_type_subtask #9436',
   });
   expect(button).toHaveClass('text-link', 'underline');
   fireEvent.click(button);
   expect(mockOpenForEditing).toHaveBeenCalledWith(references.find(({ id }) => id === 9436));
+});
+
+test('links a plain WO abbreviation only when it resolves to one verified Work Order', () => {
+  const workOrder: WorkReference = {
+    kind: 'work_order',
+    groupId: '764',
+    id: 1239,
+    sourceId: 'system:work_order:1239',
+    label: 'Long range reader fault',
+  };
+  renderMarkdown('Linked WO 1239.', [workOrder]);
+
+  const viewButton = screen.getByRole('button', {
+    name: 'com_ui_view com_ui_leaf_work_type_work_order #1239',
+  });
+  expect(viewButton).toHaveTextContent('WO 1239');
+  fireEvent.click(viewButton);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(workOrder);
+});
+
+test('keeps source-backed work references clickable without update permission', () => {
+  mockUseHasAccess.mockReturnValue(false);
+  const subtask: WorkReference = {
+    kind: 'subtask',
+    groupId: '764',
+    taskId: 2104,
+    id: 9458,
+    sourceId: 'capture-subtask-9458',
+    label: 'Record the visitor restriction',
+  };
+
+  renderMarkdown('9458 · Step 1', [subtask]);
+
+  const viewButton = screen.getByRole('button', {
+    name: 'com_ui_view com_ui_leaf_work_type_subtask #9458',
+  });
+  expect(viewButton).toHaveClass('text-link', 'underline');
+  fireEvent.click(viewButton);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(subtask);
 });
 
 test('connects conversation source references to the inline renderer', () => {
@@ -270,7 +309,7 @@ test('connects conversation source references to the inline renderer', () => {
   );
 
   const button = screen.getByRole('button', {
-    name: 'com_ui_edit com_ui_leaf_work_type_subtask #9458',
+    name: 'com_ui_view com_ui_leaf_work_type_subtask #9458',
   });
   fireEvent.click(button);
   expect(mockOpenForEditing).toHaveBeenCalledWith(
@@ -393,11 +432,11 @@ test('loads truncated authorized tool detail and turns plain task IDs into edito
   expect(observedTarget).toHaveAttribute('data-testid', 'message-body');
 
   const taskButton = await screen.findByRole('button', {
-    name: 'com_ui_edit com_ui_leaf_work_type_task #2124',
+    name: 'com_ui_view com_ui_leaf_work_type_task #2124',
   });
   expect(
     await screen.findByRole('button', {
-      name: 'com_ui_edit com_ui_leaf_work_type_subtask #9512',
+      name: 'com_ui_view com_ui_leaf_work_type_subtask #9512',
     }),
   ).toBeInTheDocument();
   fireEvent.click(taskButton);
@@ -458,11 +497,14 @@ test('renders unresolved generated and empty links as inert text, not new-page l
   expect(screen.getByText('empty')).toBeInTheDocument();
 });
 
-test('does not enable the editor when the viewer lacks update permission', () => {
+test('keeps a source-backed work reference viewable without update permission', () => {
   mockUseHasAccess.mockReturnValue(false);
   renderMarkdown('Task #17', [task]);
-  expect(screen.queryByRole('button')).not.toBeInTheDocument();
-  expect(mockOpenForEditing).not.toHaveBeenCalled();
+  const viewButton = screen.getByRole('button', {
+    name: 'com_ui_view com_ui_leaf_work_type_task #17',
+  });
+  fireEvent.click(viewButton);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(task);
 });
 
 test('keeps ordinary safe URLs on react-markdown default handling', () => {

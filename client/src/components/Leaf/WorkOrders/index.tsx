@@ -540,6 +540,69 @@ export function WorkOrderForm({
   groupId,
   order,
   embedded = false,
+  readOnly = false,
+  onDirtyChange,
+}: {
+  accountId: string;
+  groupId: string;
+  order?: WorkOrderRecord;
+  embedded?: boolean;
+  readOnly?: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
+  if (readOnly && order) return <WorkOrderReadOnlyView order={order} />;
+  return (
+    <WorkOrderEditorForm
+      accountId={accountId}
+      groupId={groupId}
+      order={order}
+      embedded={embedded}
+      onDirtyChange={onDirtyChange}
+    />
+  );
+}
+
+function WorkOrderReadOnlyView({ order }: { order: WorkOrderRecord }) {
+  const localize = useLocalize();
+  const fields = [
+    ['com_ui_wo_id', String(order.id)],
+    ['com_ui_wo_requested', order.createdBy],
+    ['com_ui_wo_name', order.title],
+    ['com_ui_wo_status', order.status],
+    ['com_ui_wo_priority', order.priority],
+    ...(order.categoryId === undefined
+      ? []
+      : [['com_ui_wo_category', String(order.categoryId)] as [string, string]]),
+    ...(order.content === undefined || order.content === null
+      ? []
+      : [['com_ui_wo_description', order.content] as [string, string]]),
+    ...(order.date === undefined || order.date === null
+      ? []
+      : [['com_ui_wo_start', order.date] as [string, string]]),
+    ...(order.dueDate === undefined || order.dueDate === null
+      ? []
+      : [['com_ui_wo_due', order.dueDate] as [string, string]]),
+    ...(order.entryDate === undefined
+      ? []
+      : [['com_ui_wo_entry_date', order.entryDate] as [string, string]]),
+  ] as const;
+  return (
+    <dl className="space-y-3">
+      {fields.map(([label, value]) => (
+        <div key={label} className="border-border-light border-b pb-2 last:border-b-0">
+          <dt className="text-text-secondary text-sm">{localize(label as TranslationKeys)}</dt>
+          <dd className="text-text-primary break-words whitespace-pre-wrap">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function WorkOrderEditorForm({
+  accountId,
+  groupId,
+  order,
+  embedded = false,
   onDirtyChange,
 }: {
   accountId: string;
