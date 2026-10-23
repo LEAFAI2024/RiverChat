@@ -1,7 +1,8 @@
 const { Types } = require('mongoose');
-const { logger, SystemCapabilities, tenantStorage } = require('@librechat/data-schemas');
+const { logger, tenantStorage } = require('@librechat/data-schemas');
 const {
   createLeafRuntime,
+  createWhatsAppCompanyLineAdminAccess,
   createWorkHandoffAuthority,
   invalidateCachedAuthUserDoc,
 } = require('@librechat/api');
@@ -84,27 +85,11 @@ module.exports = createLeafRuntime({
   // Reuse the installed byte-based detector; uploaded browser MIME is not authority.
   detectWhatsAppUploadType: async (path) => (await import('file-type')).fileTypeFromFile(path),
   whatsappCompanyLineAdmin: {
-    resolveTrustedContext: async (request) => {
-      const tenantId = process.env.LEAF_TENANT_ID;
-      const actorUserId = request.user?.id ?? request.user?._id?.toString();
-      if (
-        typeof tenantId !== 'string' ||
-        tenantId.length === 0 ||
-        typeof actorUserId !== 'string' ||
-        actorUserId.length === 0 ||
-        request.user?.tenantId !== tenantId
-      ) {
-        return null;
-      }
-      return { tenantId, actorUserId };
-    },
-    authorize: async (request, context, permission) => {
-      if (!request.user?.id || request.user.tenantId !== context.tenantId) return false;
-      return hasCapability(
-        request.user,
-        permission === 'read' ? SystemCapabilities.READ_USERS : SystemCapabilities.MANAGE_USERS,
-      );
-    },
+    ...createWhatsAppCompanyLineAdminAccess({
+      tenantId: process.env.LEAF_TENANT_ID,
+      hasCapability: (request, capability, options) =>
+        hasCapability(request.user, capability, options),
+    }),
     isEligiblePlatformUser: async (context, platformUserId) => {
       if (!Types.ObjectId.isValid(platformUserId)) return false;
       const user = await findUser(

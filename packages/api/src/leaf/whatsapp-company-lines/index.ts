@@ -97,3 +97,4 @@ export type {
   WhatsAppPhoneIdentityConfirmation,
   WhatsAppPhoneIdentityObservation,
 } from './providerIdentity';
+export { createWhatsAppCompanyLineAdminAccess } from './adapter';
