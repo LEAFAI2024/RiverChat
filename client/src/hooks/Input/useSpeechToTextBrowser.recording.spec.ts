@@ -26,18 +26,34 @@ jest.mock('react-speech-recognition', () => ({
     abortListening: () => mockAbort(),
     getRecognition: () => mockRecognizer,
   },
-  useSpeechRecognition: () => ({
-    listening: mockListening,
-    finalTranscript: mockFinalTranscript,
-    interimTranscript: mockInterimTranscript,
-    resetTranscript: () => {
-      mockResetTranscript();
-      mockFinalTranscript = '';
-      mockInterimTranscript = '';
-    },
-    isMicrophoneAvailable: mockAvailable,
-    browserSupportsSpeechRecognition: mockSupported,
-  }),
+  useSpeechRecognition: () => {
+    const { useEffect } = jest.requireActual<typeof import('react')>('react');
+    const finalTranscript = mockFinalTranscript;
+    const interimTranscript = mockInterimTranscript;
+    useEffect(() => {
+      if (!mockRecognizer) return;
+      mockRecognizer.dispatchEvent(
+        Object.assign(new Event('result'), {
+          results: [
+            { 0: { transcript: finalTranscript }, isFinal: true },
+            { 0: { transcript: interimTranscript }, isFinal: false },
+          ],
+        }),
+      );
+    }, [finalTranscript, interimTranscript]);
+    return {
+      listening: mockListening,
+      finalTranscript: mockFinalTranscript,
+      interimTranscript: mockInterimTranscript,
+      resetTranscript: () => {
+        mockResetTranscript();
+        mockFinalTranscript = '';
+        mockInterimTranscript = '';
+      },
+      isMicrophoneAvailable: mockAvailable,
+      browserSupportsSpeechRecognition: mockSupported,
+    };
+  },
 }));
 jest.mock('recoil', () => ({
   useRecoilState: (key: string) => [key === 'language' ? 'zh-TW' : mockAutoTranscribeAudio],
@@ -434,6 +450,7 @@ describe('browser speech recognition', () => {
     mockInterimTranscript = 'Hello';
     rerender();
     mockFinalTranscript = 'Hello there';
+    mockInterimTranscript = '';
     rerender();
 
     expect(setText).toHaveBeenNthCalledWith(1, 'Hello', 24);
@@ -461,7 +478,7 @@ describe('browser speech recognition', () => {
     expect(setText).toHaveBeenCalledTimes(2);
   });
 
-  it('does not duplicate a committed phrase echoed in the next interim result', () => {
+  it('preserves a repeated phrase when the next native result repeats committed words', () => {
     const setText = jest.fn();
     const { result, rerender } = renderHook(() =>
       useSpeechToTextBrowser(setText, jest.fn(), jest.fn(), -1),
@@ -474,7 +491,7 @@ describe('browser speech recognition', () => {
     mockInterimTranscript = '我要去吉隆坡';
     rerender();
 
-    expect(setText).toHaveBeenLastCalledWith('我要去吉隆坡', 34);
+    expect(setText).toHaveBeenLastCalledWith('我要去我要去吉隆坡', 34);
   });
 
   it('keeps the final sentence delivered as recognition stops', async () => {

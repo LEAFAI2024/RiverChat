@@ -23,7 +23,7 @@ let mockDeliverFinal: (transcript: string) => void = () => undefined;
 let mockDeliverInterim: (transcript: string) => void = () => undefined;
 
 jest.mock('react-speech-recognition', () => {
-  const { useState } = jest.requireActual<typeof import('react')>('react');
+  const { useState, useEffect } = jest.requireActual<typeof import('react')>('react');
   return {
     __esModule: true,
     default: {
@@ -37,6 +37,16 @@ jest.mock('react-speech-recognition', () => {
       const [interimTranscript, setInterimTranscript] = useState(mockInterimTranscript);
       mockDeliverFinal = setFinalTranscript;
       mockDeliverInterim = setInterimTranscript;
+      useEffect(() => {
+        mockRecognizer.dispatchEvent(
+          Object.assign(new Event('result'), {
+            results: [
+              { 0: { transcript: finalTranscript }, isFinal: true },
+              { 0: { transcript: interimTranscript }, isFinal: false },
+            ],
+          }),
+        );
+      }, [finalTranscript, interimTranscript]);
       return {
         listening: mockListening,
         finalTranscript,
@@ -110,8 +120,9 @@ describe('useSpeechToTextBrowser', () => {
   });
 
   it('sends a landed transcript once the auto-send delay passes', () => {
-    mockFinalTranscript = 'the words that landed';
-    const { onTranscriptionComplete } = setup();
+    const { result, onTranscriptionComplete } = setup();
+    act(() => result.current.startRecording());
+    act(() => mockDeliverFinal('the words that landed'));
 
     act(() => {
       jest.advanceTimersByTime(AUTO_SEND_SECONDS * 1000);
@@ -241,7 +252,11 @@ describe('useSpeechToTextBrowser', () => {
     });
 
     await act(async () => {
-      mockDeliverFinal('the final words');
+      mockRecognizer.dispatchEvent(
+        Object.assign(new Event('result'), {
+          results: [{ 0: { transcript: 'the final words' }, isFinal: true }],
+        }),
+      );
       finishStop();
       await stopping;
       expect(onTranscriptionSettled).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useGetCustomConfigSpeechQuery } from 'librechat-data-provider/react-query';
 import SpeechRecognitionImport, { useSpeechRecognition } from 'react-speech-recognition';
+import { createTranscriptCollector, joinTranscript } from './transcript';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -27,33 +28,6 @@ type PendingStop = {
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 };
-const CJK_CHARACTER = /[\u2E80-\u2FFF\u3000-\u30FF\u3100-\u31FF\u3400-\u9FFF\uF900-\uFAFF]/u;
-const STARTS_WITH_PUNCTUATION_OR_SYMBOL = /^[\p{P}\p{S}]/u;
-
-const combineTranscriptParts = (
-  finalTranscript: string | null,
-  interimTranscript: string | null,
-) => {
-  const committed = finalTranscript?.trim() ?? '';
-  const draft = interimTranscript?.trim() ?? '';
-  if (!committed) return draft;
-  if (!draft) return committed;
-
-  if (draft.toLocaleLowerCase().startsWith(committed.toLocaleLowerCase())) {
-    return draft;
-  }
-  if (committed.toLocaleLowerCase().startsWith(draft.toLocaleLowerCase())) {
-    return committed;
-  }
-
-  const endsWithCjk = CJK_CHARACTER.test(committed.slice(-1));
-  const startsWithCjkOrPunctuation =
-    CJK_CHARACTER.test(draft.slice(0, 1)) || STARTS_WITH_PUNCTUATION_OR_SYMBOL.test(draft);
-  const separator = endsWithCjk || startsWithCjkOrPunctuation ? '' : ' ';
-
-  return `${committed}${separator}${draft}`;
-};
-
 const hasSpeechRecognitionController = (
   controller?: Partial<SpeechRecognitionController>,
 ): controller is SpeechRecognitionController =>
@@ -101,6 +75,7 @@ const useSpeechToTextBrowser = (
   const startCompletionRef = useRef<Promise<void> | null>(null);
   const detachAudioEventsRef = useRef<(() => void) | null>(null);
   const recognitionRef = useRef<EventTarget | null>(null);
+  const transcriptCollectorRef = useRef<ReturnType<typeof createTranscriptCollector> | null>(null);
   const pendingStopRef = useRef<PendingStop | null>(null);
   const stopRecordingRef = useRef<(() => Promise<void>) | null>(null);
   const inFlightStopRef = useRef<Promise<void> | null>(null);
@@ -136,12 +111,19 @@ const useSpeechToTextBrowser = (
 
   const {
     listening,
-    finalTranscript,
-    resetTranscript,
-    interimTranscript,
+    resetTranscript: resetSDKTranscript,
     isMicrophoneAvailable,
     browserSupportsSpeechRecognition,
-  } = useSpeechRecognition();
+  } = useSpeechRecognition({ transcribing: false });
+  const [{ finalTranscript, interimTranscript }, setTranscript] = useState({
+    finalTranscript: '',
+    interimTranscript: '',
+  });
+  const resetTranscript = useCallback(() => {
+    transcriptCollectorRef.current?.reset();
+    setTranscript({ finalTranscript: '', interimTranscript: '' });
+    resetSDKTranscript();
+  }, [resetSDKTranscript]);
   const isListening = listening && capturePhase === 'capturing';
   const isListeningRef = useRef(listening);
   isListeningRef.current = listening;
@@ -187,14 +169,11 @@ const useSpeechToTextBrowser = (
   );
 
   useEffect(() => {
-    if (
-      discardTranscriptUntilCaptureRef.current ||
-      (finalTranscript == null && interimTranscript == null)
-    ) {
+    if (discardTranscriptUntilCaptureRef.current) {
       return;
     }
 
-    const transcript = combineTranscriptParts(finalTranscript, interimTranscript);
+    const transcript = joinTranscript(finalTranscript, interimTranscript);
     if (transcript === '' || lastDisplayedTranscript.current === transcript) {
       return;
     }
@@ -204,11 +183,7 @@ const useSpeechToTextBrowser = (
   }, [setText, finalTranscript, interimTranscript]);
 
   useEffect(() => {
-    if (
-      discardTranscriptUntilCaptureRef.current ||
-      finalTranscript == null ||
-      finalTranscript === ''
-    ) {
+    if (discardTranscriptUntilCaptureRef.current || finalTranscript === '') {
       return;
     }
 
@@ -218,7 +193,7 @@ const useSpeechToTextBrowser = (
 
     const takeId = activeTakeIdRef.current;
     const captureGeneration = captureGenerationRef.current;
-    const transcript = combineTranscriptParts(finalTranscript, interimTranscript);
+    const transcript = joinTranscript(finalTranscript, interimTranscript);
     timeoutRef.current = setTimeout(() => {
       if (
         captureGenerationRef.current !== captureGeneration ||
@@ -240,8 +215,8 @@ const useSpeechToTextBrowser = (
   }, [autoSendText, finalTranscript, interimTranscript, onTranscriptionComplete, resetTranscript]);
 
   /**
-   * The recognizer's final result lands in `useSpeechRecognition`'s reducer before
-   * `stopListening` resolves, but reaches `setText` only through the effect above.
+   * The native result listener queues its final transcript before `stopListening`
+   * resolves, but reaches `setText` only through the effect above.
    * Settling from an effect declared after it, off a state update queued behind that
    * result, keeps the take busy until the final transcript is in the composer.
    */
@@ -336,13 +311,26 @@ const useSpeechToTextBrowser = (
         setCapturePhase('restarting');
       }
     };
+    const collector = createTranscriptCollector();
+    transcriptCollectorRef.current = collector;
+    const onResult = (event: Event) => {
+      if (captureGenerationRef.current !== pendingCapture.generation || !ownsRecordingRef.current) {
+        return;
+      }
+      setTranscript(collector.read(event));
+    };
+    const onEnd = () => collector.end();
     recognition.addEventListener('audiostart', onAudioStart);
     recognition.addEventListener('audioend', onAudioEnd);
+    recognition.addEventListener('result', onResult);
+    recognition.addEventListener('end', onEnd);
     recognitionRef.current = recognition;
     detachAudioEventsRef.current?.();
     detachAudioEventsRef.current = () => {
       recognition.removeEventListener('audiostart', onAudioStart);
       recognition.removeEventListener('audioend', onAudioEnd);
+      recognition.removeEventListener('result', onResult);
+      recognition.removeEventListener('end', onEnd);
     };
 
     try {
