@@ -34,10 +34,12 @@ describe('LEAF local SQL assistant boundary', () => {
     const [query] = createLeafWorkAssistantTools(invoke, 200_000);
     const input = {
       groupId: '764',
-      sources: ['company_data'],
+      sources: ['company_data'] as ('tasks' | 'work_orders' | 'company_data')[],
       sql: "SELECT json_extract(profile_json,'$.opening') AS opening FROM company_profiles",
     };
-    expect(JSON.parse(await query.invoke(input)).data.rows).toEqual([{ opening: '09:00' }]);
+    const response = await query.invoke(input);
+    if (typeof response !== 'string') throw new Error('Expected JSON response text');
+    expect(JSON.parse(response).data.rows).toEqual([{ opening: '09:00' }]);
     expect(invoke).toHaveBeenCalledWith(input);
     expect(createLeafWorkAssistantTools(invoke, 200_000)).toHaveLength(1);
   });

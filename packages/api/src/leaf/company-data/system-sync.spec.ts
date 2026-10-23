@@ -139,7 +139,7 @@ describe('system-owned Wiki application form sync', () => {
     expect(insertSubmissions[0]?.values).toContain('submitted');
     expect(insertSubmissions[1]?.values).toContain('preview');
     expect(queries.some(({ sql }) => sql.includes('SET active=false'))).toBe(true);
-    expect(queries.at(-2)?.sql).toBe('COMMIT');
+    expect(queries[queries.length - 2]?.sql).toBe('COMMIT');
   });
 
   test('keeps prior active records when source completeness is not established', async () => {

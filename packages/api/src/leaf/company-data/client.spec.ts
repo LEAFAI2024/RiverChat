@@ -2,22 +2,25 @@ import { LeafCompanyFormClient } from './client';
 
 function createFetch(responses: unknown[]) {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
-  const fetchImpl: typeof fetch = async (_input, init) => {
-    const request = JSON.parse(String(init?.body)) as {
-      id: string;
-      params: { name: string; arguments: Record<string, unknown> };
-    };
-    calls.push({ name: request.params.name, args: request.params.arguments });
-    const result = responses.shift();
-    return new Response(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: request.id,
-        result: { content: [{ type: 'text', text: JSON.stringify(result) }] },
-      }),
-      { status: 200, headers: { 'Content-Type': 'application/json' } },
-    );
-  };
+  const fetchImpl: typeof fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body)) as {
+        id: string;
+        params: { name: string; arguments: Record<string, unknown> };
+      };
+      calls.push({ name: request.params.name, args: request.params.arguments });
+      const result = responses.shift();
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: request.id,
+          result: { content: [{ type: 'text', text: JSON.stringify(result) }] },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    },
+    { preconnect: () => {} },
+  );
   return { fetchImpl, calls };
 }
 
@@ -186,7 +189,10 @@ describe('LeafCompanyFormClient', () => {
   });
 
   test('requires a configured system token before making a source call', async () => {
-    const fetchImpl = jest.fn<typeof fetch>();
+    const fetchImpl: typeof fetch = Object.assign(
+      jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>(),
+      { preconnect: () => {} },
+    );
     const client = new LeafCompanyFormClient(
       'https://doc.leaf.com.my/api/ai/sop/mcp',
       () => undefined,

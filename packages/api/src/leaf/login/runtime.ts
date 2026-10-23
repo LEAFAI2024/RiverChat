@@ -362,24 +362,25 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   const voiceSettings = new VoiceSettingsStore(pool);
   const voiceCredentials = new VoiceCredentialsStore(pool, 5000);
   const voiceAdmissions = new VoiceAdmissionsStore(pool);
-  const systemWork = options.env.LEAF_WORK_MCP_URL
+  const workMcpUrl = options.env.LEAF_WORK_MCP_URL;
+  const systemWork = workMcpUrl
     ? new LeafSystemWorkSync(
         pool,
         required('LEAF_TENANT_ID'),
-        new LeafWorkClient(options.env.LEAF_WORK_MCP_URL),
-        new LeafWorkOrderMcpReader(options.env.LEAF_WORK_MCP_URL),
+        new LeafWorkClient(workMcpUrl),
+        new LeafWorkOrderMcpReader(workMcpUrl),
       )
     : null;
-  const workIdPushEnabled =
-    Boolean(options.env.LEAF_WORK_MCP_URL) && Boolean(options.env.LEAF_WORK_PUSH_TOKEN?.trim());
-  const workIdPush = workIdPushEnabled
-    ? new LeafWorkIdPushService(
-        pool,
-        required('LEAF_TENANT_ID'),
-        new LeafWorkClient(options.env.LEAF_WORK_MCP_URL),
-        new LeafWorkOrderMcpReader(options.env.LEAF_WORK_MCP_URL),
-      )
-    : null;
+  const workPushToken = options.env.LEAF_WORK_PUSH_TOKEN?.trim();
+  const workIdPush =
+    workMcpUrl && workPushToken
+      ? new LeafWorkIdPushService(
+          pool,
+          required('LEAF_TENANT_ID'),
+          new LeafWorkClient(workMcpUrl),
+          new LeafWorkOrderMcpReader(workMcpUrl),
+        )
+      : null;
   const companyForms = new LeafCompanyFormSync(
     pool,
     required('LEAF_TENANT_ID'),
@@ -390,10 +391,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   );
   const work = new LeafWorkService(
     workStore,
-    options.env.LEAF_WORK_MCP_URL ? new LeafWorkClient(options.env.LEAF_WORK_MCP_URL) : null,
-    options.env.LEAF_WORK_MCP_URL
-      ? new LeafWorkOrderMcpReader(options.env.LEAF_WORK_MCP_URL)
-      : null,
+    workMcpUrl ? new LeafWorkClient(workMcpUrl) : null,
+    workMcpUrl ? new LeafWorkOrderMcpReader(workMcpUrl) : null,
     systemWork,
   );
   const logBootstrapDiagnosticSafely = (kind: string) => {
