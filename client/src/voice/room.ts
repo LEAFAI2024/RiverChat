@@ -30,7 +30,8 @@ export function createVoiceRoom(
   let media: ReturnType<typeof createVoiceMedia> | undefined;
   let audioLevel: ReturnType<typeof createVoiceAudioLevelChannel> | undefined;
   let activeSpeakersHandler:
-    ((speakers: Array<{ sid: string; audioLevel: number }>) => void) | undefined;
+    | ((speakers: Array<{ sid: string; audioLevel: number }>) => void)
+    | undefined;
   let closed = false;
   let connectionSignal: AbortSignal | undefined;
   let unsubscribeTranscriptions: (() => void) | undefined;
@@ -42,7 +43,8 @@ export function createVoiceRoom(
   let benchmark: ReturnType<typeof createVoicePcmBenchmark> | undefined;
   let recordingDestination: MediaStreamAudioDestinationNode | undefined;
   let openingStream:
-    { identity: string; reader: TextStreamReader; receive: () => void } | undefined;
+    | { identity: string; reader: TextStreamReader; receive: () => void }
+    | undefined;
   let disposingMedia: Promise<void> | undefined;
   const senderSnapshots = new Set<'ready' | 'before_close'>();
   const disconnectingRooms = new WeakMap<Room, Promise<void>>();
@@ -577,6 +579,24 @@ export function createVoiceRoom(
         throw error;
       }
       mark('microphone.ready');
+      try {
+        const track = owned.localParticipant.getTrackPublication(Track.Source.Microphone)?.track
+          ?.mediaStreamTrack;
+        if (!track || typeof track.getSettings !== 'function') {
+          mark('microphone.capture_settings_unavailable', 'VOICE_CAPTURE_SETTINGS_UNAVAILABLE');
+        } else {
+          const settings = track.getSettings();
+          for (const key of ['echoCancellation', 'noiseSuppression', 'autoGainControl'] as const) {
+            const value = settings[key];
+            let status = 'unavailable';
+            if (value === true) status = 'enabled';
+            if (value === false) status = 'disabled';
+            mark(`microphone.capture.${key.toLowerCase()}.${status}`);
+          }
+        }
+      } catch {
+        mark('microphone.capture_settings_unavailable', 'VOICE_CAPTURE_SETTINGS_READ_FAILED');
+      }
       snapshotMicrophoneSender('ready', owned);
       benchmark?.attach(
         'input',

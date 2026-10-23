@@ -129,6 +129,92 @@ function senderPublication(read: LocalAudioTrack['getSenderStats'] | undefined) 
   return publication;
 }
 
+it.each([
+  ['enabled', true],
+  ['disabled', false],
+  ['unavailable', undefined],
+] as const)(
+  'records actual browser capture settings as %s without device identifiers',
+  async (status, value) => {
+    const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
+    const fixture = await readyMicrophoneFixture();
+    const getSettings = jest.fn(() => ({
+      echoCancellation: value,
+      noiseSuppression: value,
+      autoGainControl: value,
+      deviceId: 'PRIVATE_DEVICE_ID',
+      groupId: 'PRIVATE_DEVICE_GROUP',
+    }));
+    const publication = senderPublication(jest.fn().mockResolvedValue(undefined));
+    Object.defineProperty(publication.track, 'mediaStreamTrack', { value: { getSettings } });
+    jest.spyOn(fixture.room.localParticipant, 'getTrackPublication').mockReturnValue(publication);
+    await fixture.voice.ports.startMicrophone(new AbortController().signal);
+    for (const key of ['echocancellation', 'noisesuppression', 'autogaincontrol']) {
+      expect(persist).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: `microphone.capture.${key}.${status}`,
+          voice_session_id: grant.sessionId,
+          conversation_id: context.conversationId,
+        }),
+      );
+    }
+    expect(getSettings).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(persist.mock.calls)).not.toContain('PRIVATE_DEVICE');
+    await fixture.voice.ports.disposeMedia();
+  },
+);
+
+it.each(['missing-track', 'missing-api'] as const)(
+  'records unavailable capture settings without assuming enabled: %s',
+  async (kind) => {
+    const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
+    const fixture = await readyMicrophoneFixture();
+    const publication = senderPublication(jest.fn().mockResolvedValue(undefined));
+    Object.defineProperty(publication.track, 'mediaStreamTrack', { value: {} });
+    jest
+      .spyOn(fixture.room.localParticipant, 'getTrackPublication')
+      .mockReturnValue(kind === 'missing-track' ? undefined : publication);
+    await fixture.voice.ports.startMicrophone(new AbortController().signal);
+    expect(persist).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'microphone.capture_settings_unavailable',
+        error_code: 'VOICE_CAPTURE_SETTINGS_UNAVAILABLE',
+      }),
+    );
+    const settingsEvents = persist.mock.calls
+      .map(([entry]) => entry.event)
+      .filter((name) => name.startsWith('microphone.capture.'));
+    expect(settingsEvents).toEqual([]);
+    await fixture.voice.ports.disposeMedia();
+  },
+);
+
+it('records capture settings read failure without leaking the exception or stopping capture', async () => {
+  const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
+  const fixture = await readyMicrophoneFixture();
+  const publication = senderPublication(jest.fn().mockResolvedValue(undefined));
+  Object.defineProperty(publication.track, 'mediaStreamTrack', {
+    value: {
+      getSettings: () => {
+        throw new Error('PRIVATE_DEVICE_DETAIL');
+      },
+    },
+  });
+  jest.spyOn(fixture.room.localParticipant, 'getTrackPublication').mockReturnValue(publication);
+  await expect(
+    fixture.voice.ports.startMicrophone(new AbortController().signal),
+  ).resolves.toBeUndefined();
+  expect(persist).toHaveBeenCalledWith(
+    expect.objectContaining({
+      event: 'microphone.capture_settings_unavailable',
+      error_code: 'VOICE_CAPTURE_SETTINGS_READ_FAILED',
+    }),
+  );
+  expect(JSON.stringify(persist.mock.calls)).not.toContain('PRIVATE_DEVICE_DETAIL');
+  expect(fixture.disconnect).not.toHaveBeenCalled();
+  await fixture.voice.ports.disposeMedia();
+});
+
 it('records bounded public microphone sender counters at ready and before close', async () => {
   const persist = jest.spyOn(journal, 'persistVoiceEvent').mockImplementation(() => undefined);
   const fixture = await readyMicrophoneFixture();
@@ -417,7 +503,9 @@ it('records native playback transitions without changing playback and removes ob
       '[NaturalVoice] Media event',
       expect.stringContaining(`"event":"playback.${type}","timestamp"`),
     );
-    expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({ request_id: requestId });
+    expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({
+      request_id: requestId,
+    });
   }
   expect(play).not.toHaveBeenCalled();
   expect(pause).not.toHaveBeenCalled();
@@ -944,11 +1032,13 @@ it('retains the failed terminal room disposal event after marking the room close
         JSON.parse(String(entry)) as { event: string; error_code?: string; failure_phase?: string },
     );
   expect(events.map(({ event }) => event)).toContain('room.dispose_failed');
-  expect(events).toContainEqual(expect.objectContaining({
-    event: 'room.cleanup.room_disconnect.failed',
-    error_code: 'VOICE_ROOM_DISCONNECT_FAILED',
-    failure_phase: 'cleanup',
-  }));
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      event: 'room.cleanup.room_disconnect.failed',
+      error_code: 'VOICE_ROOM_DISCONNECT_FAILED',
+      failure_phase: 'cleanup',
+    }),
+  );
 });
 it('reports only the local microphone level and clears the meter when the room closes', async () => {
   const { voice, room } = setup();
