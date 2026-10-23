@@ -50,6 +50,11 @@ export interface UsageMetricsSnapshot extends UsageMetricsAmount {
   period: { from: string; to: string; timeZone: 'UTC' };
   source: 'recorded_transactions';
   estimated: true;
+  /** Distinct identities with recorded prompt/completion usage; not all chat activity. */
+  activity: {
+    usersWithRecordedTokenUsage: number;
+    conversationsWithRecordedTokenUsage: number;
+  };
   breakdowns: {
     users: UsageMetricsUser[];
     usersTruncated: boolean;
@@ -96,6 +101,8 @@ interface AggregateContext extends AggregateAmount {
 
 interface UsageMetricsFacets {
   totals: AggregateAmount[];
+  usersWithRecordedTokenUsage: Array<{ count: number }>;
+  conversationsWithRecordedTokenUsage: Array<{ count: number }>;
   users: AggregateUser[];
   models: AggregateModel[];
   days: AggregateDay[];
@@ -285,6 +292,18 @@ export function createUsageMetricsMethods(
       },
       {
         $facet: {
+          usersWithRecordedTokenUsage: [
+            ...groupFilter,
+            { $match: { user: { $type: 'objectId' } } },
+            { $group: { _id: '$user' } },
+            { $count: 'count' },
+          ],
+          conversationsWithRecordedTokenUsage: [
+            ...groupFilter,
+            { $match: { conversationId: { $type: 'string', $ne: '' } } },
+            { $group: { _id: '$conversationId' } },
+            { $count: 'count' },
+          ],
           totals: [
             ...groupFilter,
             {
@@ -474,6 +493,12 @@ export function createUsageMetricsMethods(
       },
       source: 'recorded_transactions',
       estimated: true,
+      activity: {
+        usersWithRecordedTokenUsage: amount(facets?.usersWithRecordedTokenUsage[0]?.count),
+        conversationsWithRecordedTokenUsage: amount(
+          facets?.conversationsWithRecordedTokenUsage[0]?.count,
+        ),
+      },
       ...totals,
       breakdowns: {
         users: users.slice(0, MAX_USAGE_BREAKDOWN_ROWS).map((user) => ({

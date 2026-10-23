@@ -33,6 +33,10 @@ function createSnapshot(): UsageMetricsSnapshot {
     outputTokens: 3,
     transactionRows: 2,
     unpricedRows: 0,
+    activity: {
+      usersWithRecordedTokenUsage: 1,
+      conversationsWithRecordedTokenUsage: 1,
+    },
     breakdowns: {
       users: [],
       usersTruncated: false,

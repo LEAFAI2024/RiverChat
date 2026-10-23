@@ -45,6 +45,7 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
     await Transaction.create([
       {
         user: userIdA,
+        conversationId: 'conversation-a',
         tokenType: 'prompt',
         model: 'gpt-6-luna',
         rawAmount: -100,
@@ -53,6 +54,7 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
       },
       {
         user: userIdA,
+        conversationId: 'conversation-a',
         tokenType: 'completion',
         model: 'gpt-6-luna',
         context: 'incomplete',
@@ -62,6 +64,7 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
       },
       {
         user: userIdA,
+        conversationId: 'conversation-b',
         tokenType: 'prompt',
         model: 'unpriced-model',
         rawAmount: -20,
@@ -107,6 +110,10 @@ it('aggregates estimated spend by tenant, user, model, and UTC day', async () =>
     outputTokens: 10,
     transactionRows: 3,
     unpricedRows: 1,
+    activity: {
+      usersWithRecordedTokenUsage: 1,
+      conversationsWithRecordedTokenUsage: 2,
+    },
     breakdowns: {
       users: [
         expect.objectContaining({
@@ -132,6 +139,7 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {
     await Transaction.create({
       user: userId,
+      conversationId: 'group-conversation',
       tokenType: 'prompt',
       model: 'gpt-6-luna',
       groupId: '764',
@@ -145,6 +153,7 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {
     await Transaction.create({
       user: userId,
+      conversationId: 'multi-conversation',
       tokenType: 'prompt',
       model: 'gpt-6-luna',
       groupScopeType: 'multi',
@@ -157,6 +166,7 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {
     await Transaction.create({
       user: userId,
+      conversationId: 'unattributed-conversation',
       tokenType: 'prompt',
       model: 'gpt-6-luna',
       rawAmount: -300,
@@ -186,6 +196,10 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
     methods.getUsageMetrics({ from, to, groupId: '764' }),
   );
   expect(filtered.estimatedCostUsd).toBe(1);
+  expect(filtered.activity).toEqual({
+    usersWithRecordedTokenUsage: 1,
+    conversationsWithRecordedTokenUsage: 1,
+  });
   expect(filtered.breakdowns.groups).toEqual([
     expect.objectContaining({ groupId: '764', estimatedCostUsd: 1 }),
   ]);
