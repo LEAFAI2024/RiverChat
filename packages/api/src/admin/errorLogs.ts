@@ -107,7 +107,12 @@ function parseQuery(query: Record<string, unknown>, now: Date): ParsedQuery {
       ? new Date(toDay?.getTime() ?? today.getTime() - 6 * DAY_MS)
       : parseDay(query.from);
   const to = toDay && new Date(toDay.getTime() + DAY_MS);
-  if (!fromDay || !to || fromDay >= to || to.getTime() - fromDay.getTime() > MAX_LOG_DAYS * DAY_MS) {
+  if (
+    !fromDay ||
+    !to ||
+    fromDay >= to ||
+    to.getTime() - fromDay.getTime() > MAX_LOG_DAYS * DAY_MS
+  ) {
     return { ok: false };
   }
 
@@ -127,23 +132,17 @@ function parseQuery(query: Record<string, unknown>, now: Date): ParsedQuery {
 }
 
 async function readLines(filePath: string, compressed: boolean): Promise<AsyncIterable<string>> {
-  const file = createReadStream(filePath, { encoding: 'utf8' });
-  const stream = compressed ? file.pipe(createGunzip()) : file;
+  const file = createReadStream(filePath);
+  const stream = compressed ? file.pipe(createGunzip()) : file.setEncoding('utf8');
   const lines = createInterface({ input: stream, crlfDelay: Infinity });
   return lines;
 }
 
 /** Reads the existing 14-day, rotating Winston error files and emits only safe metadata. */
-export function createAdminErrorLogHandlers(deps: {
-  logDirectory: string;
-  now?: () => Date;
-}): {
+export function createAdminErrorLogHandlers(deps: { logDirectory: string; now?: () => Date }): {
   getErrorLogs: (req: Pick<ServerRequest, 'query'>, res: Response) => Promise<Response>;
 } {
-  async function getErrorLogs(
-    req: Pick<ServerRequest, 'query'>,
-    res: Response,
-  ): Promise<Response> {
+  async function getErrorLogs(req: Pick<ServerRequest, 'query'>, res: Response): Promise<Response> {
     const query = parseQuery(req.query, (deps.now ?? (() => new Date()))());
     if (!query.ok) {
       return res.status(400).json({ code: 'ERROR_LOG_QUERY_INVALID' });

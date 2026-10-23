@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { tmpdir } from 'node:os';
+import { gzipSync } from 'node:zlib';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
@@ -81,6 +82,65 @@ describe('createAdminErrorLogHandlers', () => {
     });
     expect(JSON.stringify(res.json.mock.calls)).not.toContain(rawMessage);
     expect(JSON.stringify(res.json.mock.calls)).not.toContain('private stack');
+  });
+
+  it('reads valid compressed daily error logs as binary before decompressing', async () => {
+    await writeFile(
+      path.join(logs, 'error-2026-10-21.log.gz'),
+      gzipSync(
+        JSON.stringify({
+          level: 'error',
+          timestamp: '2026-10-21T08:00:00.000Z',
+          message: '[scheduler] scheduled task failed',
+          name: 'SchedulerError',
+          code: 'TASK_FAILED',
+        }),
+      ),
+    );
+    const handlers = createAdminErrorLogHandlers({
+      logDirectory: logs,
+      now: () => new Date('2026-10-22T12:00:00.000Z'),
+    });
+    const res = createResponse();
+
+    await handlers.getErrorLogs(
+      { query: { from: '2026-10-21', to: '2026-10-21' } } as Pick<ServerRequest, 'query'>,
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        records: [
+          {
+            timestamp: '2026-10-21T08:00:00.000Z',
+            source: 'scheduler',
+            errorName: 'SchedulerError',
+            errorCode: 'TASK_FAILED',
+            requestId: null,
+          },
+        ],
+        total: 1,
+      }),
+    );
+  });
+
+  it('fails closed without exposing details when a compressed log is corrupt', async () => {
+    await writeFile(path.join(logs, 'error-2026-10-21.log.gz'), Buffer.from('not a gzip file'));
+    const handlers = createAdminErrorLogHandlers({
+      logDirectory: logs,
+      now: () => new Date('2026-10-22T12:00:00.000Z'),
+    });
+    const res = createResponse();
+
+    await handlers.getErrorLogs(
+      { query: { from: '2026-10-21', to: '2026-10-21' } } as Pick<ServerRequest, 'query'>,
+      res,
+    );
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(res.json).toHaveBeenCalledWith({ code: 'ERROR_LOGS_UNAVAILABLE' });
+    expect(JSON.stringify(res.json.mock.calls)).not.toContain('gzip');
   });
 
   it('rejects invalid ranges and unknown query fields without reading logs', async () => {
