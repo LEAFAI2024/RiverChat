@@ -84,7 +84,9 @@ describe('PrimaryAssistant', () => {
 
     expect(screen.getByRole('link', { name: 'Facilities Helper' })).toBeInTheDocument();
     expect(localStorage.getItem('leafAssistantName')).toBe('"Facilities Helper"');
-    expect(document.activeElement).toBe(renameButton);
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'com_ui_rename_leaf_assistant' }),
+    );
   });
 
   it('returns focus to the rename trigger when editing is cancelled with Escape', () => {
@@ -96,6 +98,8 @@ describe('PrimaryAssistant', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
 
     expect(screen.getByRole('link', { name: 'com_ui_leaf_assistant' })).toBeInTheDocument();
-    expect(document.activeElement).toBe(renameButton);
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'com_ui_rename_leaf_assistant' }),
+    );
   });
 });
