@@ -249,3 +249,51 @@ receipts, commands and SHA256 hashes are retained outside the disposable tree at
 `D:/LIN_RD/_records/LibreChat/memorycore-integration-20261023/receipt.md`.
 No source was discarded during the baseline switch; the branch was restored
 clean. Cross-repository adapter-to-gateway verification is the next check.
+
+## Final adapter bridge and handoff
+
+Source follow-up `89518662e1eb9671783753e4b833482c2b371b8b` catches budget
+authorization-storage exceptions at the runtime boundary and distinguishes
+access denial from a missing turn identity. Tests prove diagnostics are not
+exposed and no budget row is written after authorization failure.
+
+At this source: API build, scoped ESLint and **103/103** API/agent tests passed.
+The final 6 GB full API typecheck again has exactly the baseline's 20 diagnostic
+lines, with zero differences, and remains failed overall. Final raw diagnostics
+and `api-final-tests.xml` are retained alongside the original receipts.
+
+Tencent test commit `363dc160bd1ff9fd8e12b89c9375be0ba7f51e7c` adds an explicit
+adapter opt-in. This owner independently ran the 3 gateway suites against the
+actual API build for `89518662e`: **24/24 passed**. API artifact SHA256 is
+`41790645390a414e62eee24ab54b86af8536b529093238c1d4fb24d3806c0281`.
+Real `createMemoryNamespace` and `createTencentMemoryClient` performed readiness,
+capture and search against actual gateway/SQLite/extraction, with two synthetic
+users and one human conversation ID. User-specific agent/session isolation,
+immediate idempotent retries and retries after gateway/client reconstruction
+were verified. The adapter made two synthetic model calls, one per user;
+3016 ms and 3007 ms retry observation windows both stayed at 2 -> 2.
+
+The direct protocol comparison observed three calls (one user's marker twice).
+That repeated extraction is a remaining background-cost investigation, not a
+claimed optimum. Neither scenario supplies provider token usage or real fees;
+neither proves real-model quality or authenticated browser chat acceptance.
+L2/L3 extraction remains unverified.
+
+Final bridge evidence is in
+`D:/LIN_RD/_records/LibreChat/memorycore-integration-20261023/`:
+`gateway-final-tests.json`, `adapter-final-895186.json` and its `.adapter.json`
+companion. The test runner/root/child PIDs and adapter ports were checked absent
+after exit; no browser was launched. Main source is clean and every intended
+file committed. Disposable ignored paths are checkout-local node_modules,
+workspace dist, JUnit files and generated logger/audit files; no private env file
+or uncommitted source exists. Receipts are outside the disposable worktree.
+
+Runtime prerequisites for eventual activation: selected patched SQLite gateway,
+JSONL mirror disabled, owner-bound mapping on every call, matching configured
+service identity/credential, fresh user memory consent/permissions, stable
+foreground turn identity, rebuilt shared packages and API. These are not an
+instruction to switch on real private data now. Automatic outbox restart
+dispatch, native Memory correction/deletion propagation, verified physical
+erasure and old tool-output withdrawal, higher-level profile extraction and
+real-provider/browser acceptance are still not delivered. Existing full
+typecheck diagnostics and unrun Lighthouse remain explicit release gates.
