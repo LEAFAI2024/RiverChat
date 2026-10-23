@@ -5,6 +5,7 @@ export { createMemoryCoreMethods } from './memorycore';
 import type {
   CompanyMailboxMethods,
   CreateCompanyMailboxInput,
+  AssignedCompanyMailbox,
   UpdateCompanyMailboxInput,
 } from './companyMailbox';
 import type { ScheduleMCPConsentStorage } from './scheduleConsent';
@@ -701,6 +702,7 @@ export type {
   NotebookMethods,
   CompanyMailboxMethods,
   CreateCompanyMailboxInput,
+  AssignedCompanyMailbox,
   UpdateCompanyMailboxInput,
   TodoMethods,
   AgentTriggerProducerLeaseStatus,

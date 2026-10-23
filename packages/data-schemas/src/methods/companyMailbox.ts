@@ -40,13 +40,21 @@ export type UpdateCompanyMailboxInput = {
   grantEvents?: CompanyMailboxGrantEvent[];
 };
 
+export type AssignedCompanyMailbox = {
+  id: string;
+  displayName: string;
+  emailAddress: string;
+  active: boolean;
+  grants: Array<{ groupId: string; userIds: string[] }>;
+};
+
 export type CompanyMailboxMethods = {
   createCompanyMailbox: (input: CreateCompanyMailboxInput) => Promise<ICompanyMailboxDocument>;
   listCompanyMailboxes: (tenantId: string) => Promise<ICompanyMailboxDocument[]>;
   listCompanyMailboxesForUser: (
     tenantId: string,
-    userId: Types.ObjectId,
-  ) => Promise<ICompanyMailboxDocument[]>;
+    userId: string,
+  ) => Promise<AssignedCompanyMailbox[]>;
   findCompanyMailboxById: (
     id: Types.ObjectId,
     tenantId: string,
@@ -69,10 +77,32 @@ export function createCompanyMailboxMethods(
     return Mailbox.find({ tenantId }).sort({ displayName: 1, _id: 1 }).exec();
   }
 
-  async function listCompanyMailboxesForUser(tenantId: string, userId: Types.ObjectId) {
-    return Mailbox.find({ tenantId, active: true, 'grants.userIds': userId })
+  async function listCompanyMailboxesForUser(
+    tenantId: string,
+    userId: string,
+  ): Promise<AssignedCompanyMailbox[]> {
+    if (!mongoose.isValidObjectId(userId)) {
+      throw new TypeError('COMPANY_MAILBOX_USER_ID_INVALID');
+    }
+    const rows = await Mailbox.find({
+      tenantId,
+      active: true,
+      'grants.userIds': new mongoose.Types.ObjectId(userId),
+    })
+      .select('_id displayName emailAddress active grants.groupId grants.userIds')
       .sort({ displayName: 1, _id: 1 })
+      .lean()
       .exec();
+    return rows.map((mailbox) => ({
+      id: mailbox._id.toString(),
+      displayName: mailbox.displayName,
+      emailAddress: mailbox.emailAddress,
+      active: mailbox.active,
+      grants: mailbox.grants.map((grant) => ({
+        groupId: grant.groupId.toString(),
+        userIds: grant.userIds.map((id) => id.toString()),
+      })),
+    }));
   }
 
   async function findCompanyMailboxById(id: Types.ObjectId, tenantId: string) {

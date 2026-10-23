@@ -80,6 +80,7 @@ export type { WorkHandoffDraftMethods } from './methods';
 export type {
   CompanyMailboxMethods,
   CreateCompanyMailboxInput,
+  AssignedCompanyMailbox,
   UpdateCompanyMailboxInput,
 } from './methods';
 export { FAVORITE_ITEM_TYPES } from './types/favorite';
