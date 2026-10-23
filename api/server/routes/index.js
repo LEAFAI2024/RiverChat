@@ -8,6 +8,7 @@ const codeEnvironments = require('./code-environments');
 const adminVoice = require('./admin/voice');
 const adminWhatsAppCompanyLines = require('./admin/whatsapp-company-lines');
 const adminCompanyMailboxes = require('./admin/company-mailboxes');
+const companyEmail = require('./company-email');
 const adminLangfuse = require('./admin/langfuse');
 const adminGrants = require('./admin/grants');
 const adminGroups = require('./admin/groups');
@@ -65,6 +66,7 @@ module.exports = {
   adminVoice,
   adminWhatsAppCompanyLines,
   adminCompanyMailboxes,
+  companyEmail,
   adminLangfuse,
   adminGrants,
   adminGroups,

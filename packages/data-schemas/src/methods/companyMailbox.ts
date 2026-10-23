@@ -43,6 +43,10 @@ export type UpdateCompanyMailboxInput = {
 export type CompanyMailboxMethods = {
   createCompanyMailbox: (input: CreateCompanyMailboxInput) => Promise<ICompanyMailboxDocument>;
   listCompanyMailboxes: (tenantId: string) => Promise<ICompanyMailboxDocument[]>;
+  listCompanyMailboxesForUser: (
+    tenantId: string,
+    userId: Types.ObjectId,
+  ) => Promise<ICompanyMailboxDocument[]>;
   findCompanyMailboxById: (
     id: Types.ObjectId,
     tenantId: string,
@@ -63,6 +67,12 @@ export function createCompanyMailboxMethods(
 
   async function listCompanyMailboxes(tenantId: string) {
     return Mailbox.find({ tenantId }).sort({ displayName: 1, _id: 1 }).exec();
+  }
+
+  async function listCompanyMailboxesForUser(tenantId: string, userId: Types.ObjectId) {
+    return Mailbox.find({ tenantId, active: true, 'grants.userIds': userId })
+      .sort({ displayName: 1, _id: 1 })
+      .exec();
   }
 
   async function findCompanyMailboxById(id: Types.ObjectId, tenantId: string) {
@@ -91,6 +101,7 @@ export function createCompanyMailboxMethods(
   return {
     createCompanyMailbox,
     listCompanyMailboxes,
+    listCompanyMailboxesForUser,
     findCompanyMailboxById,
     updateCompanyMailbox,
   };

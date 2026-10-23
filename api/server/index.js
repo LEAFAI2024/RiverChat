@@ -431,6 +431,7 @@ const startServer = async () => {
   app.use('/api/admin/voice', routes.adminVoice);
   app.use('/api/admin/whatsapp-company-lines', routes.adminWhatsAppCompanyLines);
   app.use('/api/admin/company-mailboxes', routes.adminCompanyMailboxes);
+  app.use('/api/company-email', routes.companyEmail);
   app.use('/api/admin/code-environments', routes.adminCodeEnvironments);
   app.use('/api/code-environments', routes.codeEnvironments);
   app.use('/api/admin/langfuse', routes.adminLangfuse);
