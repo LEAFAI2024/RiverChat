@@ -3717,7 +3717,69 @@ export const transactionsSchema = z.object({
 
 export const DEFAULT_MEMORY_MAX_INPUT_TOKENS = 12000;
 
+/** Server-side Tencent MemoryCore connection. The V1 adapter supports SQLite only. */
+export const tencentMemorySchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    endpoint: z.string().url().optional(),
+    apiKey: z.string().min(1).optional(),
+    serviceId: z.string().min(1).optional(),
+    backend: z.literal('sqlite').default('sqlite'),
+    allowInsecureHttp: z.boolean().default(false),
+    timeoutMs: z.number().int().min(100).max(30000).default(3000),
+    maxResults: z.number().int().min(1).max(20).default(3),
+    contextTokenLimit: z.number().int().min(128).max(4096).default(768),
+    maxCallsPerTurn: z.number().int().min(1).max(5).default(2),
+    maxResponseBytes: z.number().int().min(1024).max(1048576).default(262144),
+    maxCaptureChars: z.number().int().min(1).max(8192).default(8192),
+    sourceValidationLimit: z.number().int().min(1).max(10000).default(1000),
+    captureBatchSize: z.number().int().min(1).max(20).default(3),
+    captureLeaseMs: z.number().int().min(1000).max(300000).default(30000),
+    captureMaxAttempts: z.number().int().min(1).max(20).default(5),
+    captureRetryMs: z.number().int().min(1000).max(3600000).default(30000),
+  })
+  .superRefine((value, context) => {
+    if (!value.enabled) return;
+    for (const key of ['endpoint', 'apiKey', 'serviceId'] as const) {
+      if (!value[key]?.trim()) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Enabled Tencent memory requires ${key}`,
+          path: [key],
+        });
+      }
+    }
+    if (!value.endpoint) return;
+    let url: URL;
+    try {
+      url = new URL(value.endpoint);
+    } catch {
+      return;
+    }
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+    if (url.username || url.password || url.search || url.hash) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Memory endpoint must not contain credentials, query parameters or a fragment',
+        path: ['endpoint'],
+      });
+    }
+    if (
+      url.protocol !== 'https:' &&
+      !(url.protocol === 'http:' && (loopback || value.allowInsecureHttp))
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Memory endpoint requires HTTPS or explicitly configured development HTTP',
+        path: ['endpoint'],
+      });
+    }
+  });
+
+export type TencentMemoryConfig = z.infer<typeof tencentMemorySchema>;
+
 export const memorySchema = z.object({
+  tencent: tencentMemorySchema.optional(),
   disabled: z.boolean().optional(),
   validKeys: z.array(z.string()).optional(),
   tokenLimit: z.number().optional(),
