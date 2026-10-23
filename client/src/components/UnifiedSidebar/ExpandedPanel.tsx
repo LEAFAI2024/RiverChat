@@ -9,6 +9,7 @@ import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import { getNextcloudActiveLinkId } from './route';
 import { useLocalize } from '~/hooks';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
@@ -141,7 +142,7 @@ function ExpandedPanel({
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = location.pathname.startsWith('/insights');
   const isTasksRoute = location.pathname.startsWith('/tasks');
-  let routeActiveId: string | undefined;
+  let routeActiveId = getNextcloudActiveLinkId(location.pathname);
   if (isTasksRoute) routeActiveId = 'leaf-tasks';
   else if (location.pathname === '/work-orders' || location.pathname.startsWith('/work-orders/'))
     routeActiveId = 'leaf-work-orders';

@@ -9,6 +9,7 @@ import {
   TwoFactorSetupScreen,
   RequestPasswordReset,
 } from '~/components/Auth';
+import NextcloudWorkspace from '~/components/Leaf/Nextcloud/Workspace';
 import WhatsAppWorkspace from '~/components/Leaf/WhatsApp/Workspace';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
@@ -143,6 +144,14 @@ export const router = createBrowserRouter(
                 {
                   path: 'c/:conversationId',
                   element: <ChatRoute />,
+                },
+                {
+                  path: 'nextcloud/email',
+                  element: <NextcloudWorkspace />,
+                },
+                {
+                  path: 'nextcloud/files',
+                  element: <NextcloudWorkspace />,
                 },
                 {
                   path: 'tasks',

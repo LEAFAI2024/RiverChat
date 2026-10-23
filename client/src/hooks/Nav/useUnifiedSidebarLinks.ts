@@ -123,7 +123,7 @@ export default function useUnifiedSidebarLinks() {
               label: '',
               icon: Mail,
               id: 'nextcloud-email',
-              onClick: () => window.open(nextcloudEmailUrl, '_blank', 'noopener,noreferrer'),
+              onClick: () => navigate('/nextcloud/email'),
             } satisfies NavLink,
           ]
         : []),
@@ -134,7 +134,7 @@ export default function useUnifiedSidebarLinks() {
               label: '',
               icon: Files,
               id: 'nextcloud-files',
-              onClick: () => window.open(nextcloudFilesUrl, '_blank', 'noopener,noreferrer'),
+              onClick: () => navigate('/nextcloud/files'),
             } satisfies NavLink,
           ]
         : []),

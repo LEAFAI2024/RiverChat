@@ -29,6 +29,7 @@ import useSidebarState from '~/hooks/Nav/useSidebarState';
 import { useChatHelpers, useLocalize } from '~/hooks';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { getNextcloudActiveLinkId } from './route';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
 
@@ -79,7 +80,7 @@ function UnifiedSidebar({
   const isTasksRoute = location.pathname.startsWith('/tasks');
   const isWhatsAppRoute =
     location.pathname === '/whatsapp' || location.pathname.startsWith('/whatsapp/');
-  let routeActiveId: string | undefined;
+  let routeActiveId = getNextcloudActiveLinkId(location.pathname);
   if (isTasksRoute) routeActiveId = 'leaf-tasks';
   else if (location.pathname === '/work-orders' || location.pathname.startsWith('/work-orders/'))
     routeActiveId = 'leaf-work-orders';

@@ -117,14 +117,8 @@ it('shows configured Nextcloud links after startup config loads for roles with u
   expect(result.current.find(({ id }) => id === 'nextcloud-email')?.title).toBe(
     'com_ui_nextcloud_email',
   );
-  const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null);
   result.current.find(({ id }) => id === 'nextcloud-email')?.onClick?.();
-  expect(openSpy).toHaveBeenCalledWith(
-    'https://cloud.example.com/apps/mail',
-    '_blank',
-    'noopener,noreferrer',
-  );
-  openSpy.mockRestore();
+  expect(mockNavigate).toHaveBeenCalledWith('/nextcloud/email');
 
   const updatedAuth = authFor('MANAGER');
   updatedAuth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_EMAIL] = {
