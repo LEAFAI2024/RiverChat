@@ -144,6 +144,18 @@ const start = async (begin: () => void) => {
 };
 
 describe('useSpeechToTextExternal', () => {
+  it('exposes the recorder-owned stream only while capturing', async () => {
+    const { stream } = makeStream();
+    mockGetUserMedia.mockResolvedValue(stream);
+    const { result, unmount } = setup();
+    expect(result.current.captureStream).toBeNull();
+    await start(() => result.current.externalStartRecording());
+    expect(result.current.captureStream).toBe(stream);
+    act(() => result.current.externalAbortRecording());
+    expect(result.current.captureStream).toBeNull();
+    expect(mockGetUserMedia).toHaveBeenCalledTimes(1);
+    unmount();
+  });
   beforeEach(() => {
     jest.clearAllMocks();
     FakeMediaRecorder.instances = [];

@@ -1,9 +1,11 @@
 import { act, renderHook } from '@testing-library/react';
+import { captureStream } from './__tests__/captureStream';
 import useSpeechToText from './useSpeechToText';
 
 let mockSpeechToTextEndpoint = 'external';
 let mockBrowserIsListening = false;
 let mockExternalIsListening = false;
+const mockCaptureStream = captureStream();
 
 const mockStartSpeechRecordingBrowser = jest.fn();
 const mockStopSpeechRecordingBrowser = jest.fn();
@@ -29,6 +31,7 @@ jest.mock('./useSpeechToTextExternal', () => ({
   __esModule: true,
   default: () => ({
     isListening: mockExternalIsListening,
+    captureStream: mockCaptureStream,
     isLoading: false,
     externalStartRecording: mockStartSpeechRecordingExternal,
     externalStopRecording: mockStopSpeechRecordingExternal,
@@ -36,6 +39,15 @@ jest.mock('./useSpeechToTextExternal', () => ({
 }));
 
 describe('useSpeechToText', () => {
+  it('exposes only the selected recorder stream, never substitute browser PCM', () => {
+    const { result, rerender } = renderHook(() =>
+      useSpeechToText(jest.fn(), jest.fn(), jest.fn(), -1),
+    );
+    expect(result.current.captureStream).toBe(mockCaptureStream);
+    mockSpeechToTextEndpoint = 'browser';
+    rerender();
+    expect(result.current.captureStream).toBeNull();
+  });
   beforeEach(() => {
     jest.clearAllMocks();
     mockSpeechToTextEndpoint = 'external';

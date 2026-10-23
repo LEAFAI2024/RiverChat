@@ -1081,11 +1081,12 @@ const ChatForm = memo(function ChatForm({
                         'scrollbar-hover transition-[max-height] duration-200 disabled:cursor-not-allowed',
                       )}
                     />
-                    {listening && (
+                    {listening && dictation.captureStream && (
                       /* The waveform occupies only the empty draft; typing stays
                          available throughout capture. */
                       <Waveform
                         active={dictation.active}
+                        stream={dictation.captureStream}
                         className={cn('pointer-events-none absolute inset-x-5 inset-y-2')}
                       />
                     )}

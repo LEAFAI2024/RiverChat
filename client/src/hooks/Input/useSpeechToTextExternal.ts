@@ -410,6 +410,7 @@ const useSpeechToTextExternal = (
 
   return {
     isListening,
+    captureStream: isListening ? audioStream.current : null,
     externalStopRecording,
     externalAbortRecording,
     externalStartRecording,

@@ -18,6 +18,7 @@ const MAX_CATCH_UP_MS = 500;
 interface WaveformProps {
   /** Whether the microphone is running; the levels are sampled from here. */
   active: boolean;
+  stream: MediaStream;
   className?: string;
 }
 
@@ -31,8 +32,8 @@ interface WaveformProps {
  * The bar color is the element's own `text-text-primary`, read from the
  * canvas every frame, so it follows the theme like any other text.
  */
-function Waveform({ active, className }: WaveformProps) {
-  const read = useAudioLevels(active);
+function Waveform({ active, stream, className }: WaveformProps) {
+  const read = useAudioLevels(active, stream);
   const reducedMotion = useReducedMotion();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { ref, width, height } = useElementSize<HTMLDivElement>();
@@ -56,12 +57,18 @@ function Waveform({ active, className }: WaveformProps) {
     let frame = 0;
 
     const draw = (now: number) => {
+      const level = read();
+      if (level === null) {
+        context.clearRect(0, 0, width, height);
+        frame = requestAnimationFrame(draw);
+        return;
+      }
       if (now - sampledAt > MAX_CATCH_UP_MS) {
         sampledAt = now;
       }
       while (now - sampledAt >= SAMPLE_MS) {
         sampledAt += SAMPLE_MS;
-        levels.push(read() ?? 0);
+        levels.push(level);
         levels.shift();
       }
       /* How far the newest bar has slid in since it was sampled. */
@@ -90,7 +97,7 @@ function Waveform({ active, className }: WaveformProps) {
       cancelAnimationFrame(frame);
       context.clearRect(0, 0, width, height);
     };
-  }, [active, width, height, read, reducedMotion]);
+  }, [active, stream, width, height, read, reducedMotion]);
 
   return (
     <div ref={ref} aria-hidden="true" className={cn('overflow-hidden', className)}>

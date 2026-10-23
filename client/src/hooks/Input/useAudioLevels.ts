@@ -7,18 +7,6 @@ const FLOOR_DB = -55;
 const CEILING_DB = -12;
 
 /**
- * The visualiser's microphone is left unprocessed. Automatic gain starts low
- * and ramps over the first seconds, which drew the opening words as a flat
- * line, and noise suppression holds back speech while it learns the room. The
- * recording sent for transcription opens its own stream with its own settings.
- */
-const RAW_AUDIO: MediaTrackConstraints = {
-  autoGainControl: false,
-  noiseSuppression: false,
-  echoCancellation: false,
-};
-
-/**
  * Loudness of one time-domain frame on a 0-1 scale. RMS around the 128
  * midpoint, then decibels, because hearing is logarithmic and a linear mapping
  * left speech drawn as a row of dots.
@@ -43,52 +31,50 @@ interface Tap {
 }
 
 /**
- * The microphone's current loudness, read on demand. Returns a reader rather
- * than a stream of values so the caller samples on its own animation frame and
- * nothing re-renders per sample; the reader answers `null` until the
- * microphone is open.
- *
- * Deliberately opens its own stream rather than reaching into the speech hooks:
- * the browser and external transcription paths are completely different (the
- * Web Speech API never exposes audio at all), and a visualiser has no business
- * interfering with either. The stream is torn down the moment `active` goes
- * false, so the recording indicator does not linger.
+ * Analyse only the recorder-owned stream. Web Speech exposes no PCM stream;
+ * null means unavailable, not measured silence. This hook owns its audio graph,
+ * never microphone permission or the lifetime of the supplied tracks.
  */
-export default function useAudioLevels(active: boolean): () => number | null {
+export default function useAudioLevels(
+  active: boolean,
+  stream: MediaStream | null = null,
+): () => number | null {
   const tapRef = useRef<Tap | null>(null);
 
   useEffect(() => {
-    if (!active) {
+    if (!active || !stream) {
       return;
     }
 
-    let stream: MediaStream | undefined;
     let context: AudioContext | undefined;
+    let source: MediaStreamAudioSourceNode | undefined;
     let cancelled = false;
+    let closing = false;
+    const release = () => {
+      source?.disconnect();
+      source = undefined;
+      if (context && context.state !== 'closed' && !closing) {
+        closing = true;
+        void context.close().catch(() => {
+          console.error('[SpeechToText] Capture visualization cleanup failed');
+        });
+      }
+    };
 
     const start = async () => {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: RAW_AUDIO });
+        context = new AudioContext();
+        if (context.state === 'suspended') await context.resume();
+        if (cancelled) return;
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 1024;
+        source = context.createMediaStreamSource(stream);
+        source.connect(analyser);
+        tapRef.current = { analyser, buffer: new Uint8Array(analyser.fftSize) };
       } catch {
-        /* Permission denied or no device: the trace still draws, just flat. */
-        return;
+        release();
+        console.error('[SpeechToText] Capture visualization unavailable');
       }
-      if (cancelled) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-
-      context = new AudioContext();
-      /* Created after the permission prompt resolved, which is outside the click
-         that started recording, so the browser may hand it over suspended; a
-         suspended graph reads as silence forever. */
-      if (context.state === 'suspended') {
-        void context.resume();
-      }
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 1024;
-      context.createMediaStreamSource(stream).connect(analyser);
-      tapRef.current = { analyser, buffer: new Uint8Array(analyser.fftSize) };
     };
 
     void start();
@@ -96,10 +82,9 @@ export default function useAudioLevels(active: boolean): () => number | null {
     return () => {
       cancelled = true;
       tapRef.current = null;
-      stream?.getTracks().forEach((track) => track.stop());
-      void context?.close();
+      release();
     };
-  }, [active]);
+  }, [active, stream]);
 
   return useCallback(() => {
     const tap = tapRef.current;

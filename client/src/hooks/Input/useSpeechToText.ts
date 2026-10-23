@@ -13,6 +13,7 @@ const useSpeechToText = (
   isListening?: boolean;
   isStarting?: boolean;
   isRestarting?: boolean;
+  captureStream: MediaStream | null;
   stopRecording: () => void | Promise<void>;
   startRecording: (takeId?: number) => void | Promise<void>;
   /** Ends capture without producing a transcript. */
@@ -40,6 +41,7 @@ const useSpeechToText = (
     isListening: speechIsListeningExternal,
     isLoading: speechIsLoadingExternal,
     isStarting: speechIsStartingExternal,
+    captureStream,
     externalStartRecording: startSpeechRecordingExternal,
     externalStopRecording: stopSpeechRecordingExternal,
     externalAbortRecording: abortSpeechRecordingExternal,
@@ -71,6 +73,7 @@ const useSpeechToText = (
     isListening,
     isStarting,
     isRestarting,
+    captureStream: externalSpeechToText ? captureStream : null,
     stopRecording,
     startRecording,
     abortRecording,

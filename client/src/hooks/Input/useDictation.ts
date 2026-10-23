@@ -18,6 +18,7 @@ export interface Dictation {
   /** The composer is free, but a discarded external request still owns STT. */
   startDisabled: boolean;
   elapsed: number;
+  captureStream?: MediaStream | null;
   start: () => void;
   /** Drop the take without changing text typed into the composer. */
   cancel: () => void;
@@ -207,6 +208,7 @@ export default function useDictation({
     isLoading,
     isStarting,
     isRestarting,
+    captureStream,
     startRecording,
     stopRecording,
     abortRecording,
@@ -354,6 +356,7 @@ export default function useDictation({
       transcribing: !discarded && ((isLoading === true && !starting) || settling),
       startDisabled: disabled || isLoading === true || settling,
       elapsed,
+      captureStream,
       start,
       cancel,
       stopToComposer,
@@ -368,6 +371,7 @@ export default function useDictation({
       isLoading,
       settling,
       elapsed,
+      captureStream,
       start,
       cancel,
       stopToComposer,

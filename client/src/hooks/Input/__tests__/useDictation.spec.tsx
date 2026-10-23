@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import type { TAskFunction } from '~/common';
+import { captureStream } from './captureStream';
 import useDictation from '../useDictation';
 
 /**
@@ -18,6 +19,7 @@ const mockAbort = jest.fn();
 let mockIsListening: boolean;
 let mockIsRestarting: boolean;
 let mockIsLoading: boolean;
+let mockCaptureStream: MediaStream | null;
 
 jest.mock('../useSpeechToText', () => ({
   __esModule: true,
@@ -33,6 +35,7 @@ jest.mock('../useSpeechToText', () => ({
       isListening: mockIsListening,
       isRestarting: mockIsRestarting,
       isLoading: mockIsLoading,
+      captureStream: mockCaptureStream,
       startRecording: mockStart,
       stopRecording: mockStop,
       abortRecording: mockAbort,
@@ -132,10 +135,23 @@ describe('useDictation', () => {
     mockIsListening = false;
     mockIsRestarting = false;
     mockIsLoading = false;
+    mockCaptureStream = null;
   });
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('passes the capture identity to the composer and clears it after stop', () => {
+    const stream = captureStream();
+    mockCaptureStream = stream;
+    mockIsListening = true;
+    const { result, rerender } = setup();
+    expect(result.current.captureStream).toBe(stream);
+    mockCaptureStream = null;
+    mockIsListening = false;
+    rerender();
+    expect(result.current.captureStream).toBeNull();
   });
 
   it('sends on stop-and-send even with Auto Send Text off, which reports no transcription', async () => {
