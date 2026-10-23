@@ -33,6 +33,8 @@ function CompanyConnection({
   useEffect(() => {
     if (
       !enabled ||
+      !connection.active ||
+      connection.isError ||
       !account.canPair ||
       !account.policy?.receivingEnabled ||
       !state ||
@@ -42,7 +44,15 @@ function CompanyConnection({
       return;
     attempted.current = true;
     start({ kind: 'start' });
-  }, [enabled, account.canPair, account.policy?.receivingEnabled, start, state]);
+  }, [
+    enabled,
+    connection.active,
+    connection.isError,
+    account.canPair,
+    account.policy?.receivingEnabled,
+    start,
+    state,
+  ]);
 
   useEffect(() => {
     if (!connection.error && !action.error && !state?.errorCode) return;
@@ -99,6 +109,8 @@ function CompanyConnection({
         <p role="status">{localize('com_ui_whatsapp_connection_connected')}</p>
       )}
       {enabled &&
+        connection.active &&
+        !connection.isError &&
         account.canPair &&
         account.policy?.receivingEnabled &&
         state?.phase === 'pairing' &&
@@ -146,7 +158,7 @@ function AccountConnections({ userId }: { userId: string }) {
   const localize = useLocalize();
   const accounts = useWhatsAppCompanySetup(userId);
   const features = useWhatsAppFeatures(userId);
-  const assigned = accounts.data?.lines ?? [];
+  const assigned = accounts.active && !accounts.isError ? (accounts.data?.lines ?? []) : [];
 
   return (
     <section className="text-text-primary min-w-0 space-y-4">

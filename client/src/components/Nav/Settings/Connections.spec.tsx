@@ -28,6 +28,10 @@ const mockAccount: WhatsAppCompanySetupLine = {
 };
 let mockAccounts: WhatsAppCompanySetupLine[] = [mockAccount];
 let mockConnectionsEnabled = true;
+let mockSetupActive = true;
+let mockSetupError = false;
+let mockConnectionActive = true;
+let mockConnectionError = false;
 let mockPhase: 'idle' | 'pairing' | 'connected' = 'connected';
 
 jest.mock('~/hooks/AuthContext', () => ({
@@ -39,10 +43,10 @@ jest.mock('~/hooks/AuthContext', () => ({
 jest.mock('~/data-provider/Leaf/whatsapp', () => ({
   useWhatsAppSession: () => ({ session: { generation: 1 } }),
   useWhatsAppCompanySetup: () => ({
-    active: true,
+    active: mockSetupActive,
     data: { lines: mockAccounts },
     isFetching: false,
-    isError: false,
+    isError: mockSetupError,
   }),
 }));
 jest.mock('~/data-provider/Leaf/whatsappConnection', () => ({
@@ -52,6 +56,7 @@ jest.mock('~/data-provider/Leaf/whatsappConnection', () => ({
     isError: false,
   }),
   useWhatsAppConnection: () => ({
+    active: mockConnectionActive,
     data: {
       accountId: mockAccount.accountId,
       phase: mockPhase,
@@ -62,7 +67,7 @@ jest.mock('~/data-provider/Leaf/whatsappConnection', () => ({
         : {}),
     },
     isLoading: false,
-    isError: false,
+    isError: mockConnectionError,
     refetch: jest.fn(),
   }),
   useWhatsAppConnectionAction: () => ({ mutate: mockStart, isLoading: false, isError: false }),
@@ -75,6 +80,10 @@ beforeAll(async () => {
 beforeEach(() => {
   mockAccounts = [mockAccount];
   mockConnectionsEnabled = true;
+  mockSetupActive = true;
+  mockSetupError = false;
+  mockConnectionActive = true;
+  mockConnectionError = false;
   mockPhase = 'connected';
   mockStart.mockClear();
 });
@@ -156,3 +165,24 @@ test('retains the assigned phone when the receiver feature is unavailable', () =
   expect(screen.getByText('+886912345678')).toBeInTheDocument();
   expect(mockStart).not.toHaveBeenCalled();
 });
+
+test.each(['setup error', 'setup inactive', 'connection error', 'connection inactive'])(
+  '%s hides the previously rendered cached QR',
+  (failure) => {
+    mockPhase = 'pairing';
+    const rendered = mount();
+    const title = 'In WhatsApp, open Linked devices and scan this QR code.';
+    expect(screen.getByTitle(title)).toBeInTheDocument();
+    if (failure === 'setup error') mockSetupError = true;
+    if (failure === 'setup inactive') mockSetupActive = false;
+    if (failure === 'connection error') mockConnectionError = true;
+    if (failure === 'connection inactive') mockConnectionActive = false;
+    rendered.rerender(
+      <I18nextProvider i18n={i18n}>
+        <Connections />
+      </I18nextProvider>,
+    );
+    expect(screen.queryByTitle(title)).not.toBeInTheDocument();
+    expect(mockStart).not.toHaveBeenCalled();
+  },
+);
