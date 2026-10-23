@@ -33,7 +33,7 @@ type MessageRowProps = {
    *  delivered rather than words someone typed. */
   outlined?: boolean;
   className?: string;
-  bodyRef?: RefObject<HTMLDivElement | null>;
+  bodyRef?: RefObject<HTMLDivElement>;
 };
 
 /** `mb-1` keeps the name off its own first line of body text. Static per side:

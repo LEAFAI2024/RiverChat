@@ -13,7 +13,7 @@ const MessageContainer = React.memo(function MessageContainer({
 }: {
   handleScroll: (event?: unknown) => void;
   children: React.ReactNode;
-  bodyRef: RefObject<HTMLDivElement | null>;
+  bodyRef: RefObject<HTMLDivElement>;
 }) {
   return (
     <div

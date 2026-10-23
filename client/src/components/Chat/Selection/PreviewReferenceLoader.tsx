@@ -97,7 +97,7 @@ export default function PreviewReferenceLoader({
   targetRef,
 }: {
   message: TMessage;
-  targetRef?: RefObject<HTMLElement | null>;
+  targetRef?: RefObject<HTMLElement>;
 }) {
   const sentinelRef = useRef<HTMLSpanElement>(null);
   const [visibleKey, setVisibleKey] = useState<string | null>(null);
