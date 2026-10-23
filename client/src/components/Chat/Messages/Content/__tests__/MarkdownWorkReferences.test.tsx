@@ -1,6 +1,8 @@
 import React from 'react';
+import { dataService } from 'librechat-data-provider';
 import { ContentTypes } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { WorkReference } from '~/components/Chat/Selection/work';
 import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
@@ -270,6 +272,106 @@ test('connects conversation source references to the inline renderer', () => {
   expect(mockOpenForEditing).toHaveBeenCalledWith(
     expect.objectContaining({ kind: 'subtask', groupId: '764', id: 9458, taskId: 2104 }),
   );
+});
+
+test('loads truncated authorized tool detail and turns plain task IDs into editor buttons', async () => {
+  const output = JSON.stringify({
+    success: true,
+    data: {
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      selectableReferences: [
+        {
+          kind: 'task',
+          groupId: '764',
+          id: 2124,
+          sourceId: 'system:task:2124',
+          label: 'Follow up on inspection reports',
+        },
+        {
+          kind: 'subtask',
+          groupId: '764',
+          id: 9512,
+          taskId: 2124,
+          sourceId: 'system:subtask:2124:9512',
+          label: 'Contact the contractor',
+        },
+      ],
+    },
+  });
+  const getPart = jest.spyOn(dataService, 'getToolCallPart').mockResolvedValue({
+    conversationId: 'conversation-1',
+    messageId: 'assistant-1',
+    partIndex: 0,
+    tool_call: {
+      id: 'call-1',
+      name: 'leaf_query_local_work_sql',
+      output,
+    },
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const messages = [
+    {
+      messageId: 'assistant-1',
+      conversationId: 'conversation-1',
+      parentMessageId: null,
+      text: '',
+      isCreatedByUser: false,
+      isUserSubmitted: false,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          agentId: 'agent-1',
+          tool_call: {
+            id: 'call-1',
+            name: 'leaf_query_local_work_sql',
+            output: '{"success":true,"data":{"scope":"authorized_group_system_captures"',
+            outputTruncated: true,
+            outputLength: output.length,
+          },
+        },
+      ],
+    },
+  ] satisfies TMessage[];
+
+  render(
+    <QueryClientProvider client={queryClient}>
+      <WorkSelectionProvider messages={messages}>
+        <MarkdownBlocks
+          content="Parent task 2124 · 9512 · Step 1"
+          streaming={false}
+          remarkPlugins={[remarkWorkReferences]}
+          rehypePlugins={[]}
+          components={{ a: MarkdownAnchor }}
+        />
+      </WorkSelectionProvider>
+    </QueryClientProvider>,
+  );
+
+  const taskButton = await screen.findByRole('button', {
+    name: 'com_ui_edit com_ui_leaf_work_type_task #2124',
+  });
+  expect(
+    await screen.findByRole('button', {
+      name: 'com_ui_edit com_ui_leaf_work_type_subtask #9512',
+    }),
+  ).toBeInTheDocument();
+  fireEvent.click(taskButton);
+  await waitFor(() =>
+    expect(mockOpenForEditing).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'task', groupId: '764', id: 2124 }),
+    ),
+  );
+  expect(getPart).toHaveBeenCalledWith({
+    conversationId: 'conversation-1',
+    messageId: 'assistant-1',
+    partIndex: 0,
+    toolCallId: 'call-1',
+    agentId: 'agent-1',
+  });
+  queryClient.clear();
 });
 
 test('does not navigate when an explicit work-ID link has no verified source reference', () => {
