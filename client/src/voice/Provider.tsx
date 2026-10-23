@@ -440,7 +440,12 @@ export function NaturalVoiceProvider({ index, children }: { index: number; child
         {
           update: () => undefined,
           fail: (error) => {
-            logVoiceFailure('transcription', error);
+            const details = logVoiceFailure('transcription', error);
+            if (session.current !== owned) return;
+            owned?.recordFailure(details.phase, details.error_code, {
+              scope: 'session',
+              sessionState: owned.getState(),
+            });
           },
         },
         recordingTest ? recordingFile : undefined,

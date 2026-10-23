@@ -949,6 +949,70 @@ it('keeps the failure notification visible for fifteen seconds', async () => {
     jest.useRealTimers();
   }
 });
+it.each([
+  ['VOICE_TRANSCRIPTION_READ_FAILED', 'VOICE_TRANSCRIPTION_READ_FAILED'],
+  ['private caption payload', 'VOICE_UNCLASSIFIED_ERROR'],
+])(
+  'journals caption failure %s without closing the call or inventing a notice',
+  async (message, code) => {
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    render(
+      <NaturalVoiceProvider index={38}>
+        <Controls />
+      </NaturalVoiceProvider>,
+    );
+    fireEvent.click(screen.getByText('Toggle'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'End voice conversation' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+    act(() => mockCaptionPorts.fail(new Error(message)));
+    const failureCall = mockPersistVoiceEvent.mock.calls.find(
+      ([entry]) => (entry as { event?: string }).event === 'failure.transcription',
+    );
+    expect(failureCall?.[0]).toMatchObject({
+      event: 'failure.transcription',
+      failure_phase: 'transcription',
+      failure_scope: 'session',
+      error_code: code,
+      session_state: 'ready',
+      voice_session_id: 'session',
+      request_id: expect.any(String),
+    });
+    expect(failureCall?.[0]).not.toHaveProperty('notice_decision');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(mockClose).not.toHaveBeenCalled();
+    expect(JSON.stringify(mockPersistVoiceEvent.mock.calls)).not.toContain(
+      'private caption payload',
+    );
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain('private caption payload');
+    errorLog.mockRestore();
+  },
+);
+it('does not attach a released caption callback to a new session', async () => {
+  const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  render(
+    <NaturalVoiceProvider index={38}>
+      <Controls />
+    </NaturalVoiceProvider>,
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(1));
+  const previousCaptions = mockCaptionPorts;
+  fireEvent.click(screen.getByRole('button', { name: 'End voice conversation' }));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Start voice conversation' })).toBeVisible(),
+  );
+  fireEvent.click(screen.getByText('Toggle'));
+  await waitFor(() => expect(mockMicrophone).toHaveBeenCalledTimes(2));
+  mockPersistVoiceEvent.mockClear();
+  act(() => previousCaptions.fail(new Error('VOICE_TRANSCRIPTION_READ_FAILED')));
+  expect(mockPersistVoiceEvent).not.toHaveBeenCalled();
+  expect(mockClose).toHaveBeenCalledTimes(1);
+  errorLog.mockRestore();
+});
 it('journals sanitized bridge failures before close without exposing raw details', async () => {
   const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
   render(

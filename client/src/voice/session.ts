@@ -30,7 +30,7 @@ export type VoiceSessionEvent = {
 export type VoiceFailureMetadata = {
   scope: NonNullable<VoiceSessionEvent['failure_scope']>;
   sessionState: NonNullable<VoiceSessionEvent['session_state']>;
-  noticeDecision: NonNullable<VoiceSessionEvent['notice_decision']>;
+  noticeDecision?: NonNullable<VoiceSessionEvent['notice_decision']>;
   requestId?: string;
 };
 export type SessionPorts = {
@@ -325,7 +325,7 @@ export function createVoiceSession(
           error_code: safeCode,
           failure_scope: metadata.scope,
           session_state: metadata.sessionState,
-          notice_decision: metadata.noticeDecision,
+          ...(metadata.noticeDecision ? { notice_decision: metadata.noticeDecision } : {}),
           ...(requestId ? { request_id: requestId } : {}),
         },
         true,
