@@ -24,6 +24,7 @@ import {
   useScrollFade,
 } from '~/hooks';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
+import PrimaryAssistant from '~/components/UnifiedSidebar/PrimaryAssistant';
 import ProjectsSection from '~/components/Conversations/ProjectsSection';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
@@ -224,6 +225,7 @@ const ConversationsSection = memo(() => {
         role="region"
         aria-label={localize('com_ui_chat_history')}
       >
+        <PrimaryAssistant onNavigate={toggleNav} />
         {/* The search field owns this row alone; filtering and ordering moved beside the
           Chats heading, where the list they act on is labelled. On mobile the field
           itself lives in the drawer's bottom bar, within thumb reach. */}

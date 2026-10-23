@@ -1303,6 +1303,7 @@
   "com_ui_asking_one_question": "Asking 1 question",
   "com_ui_asking_n_questions": "Asking {{0}} questions",
   "com_ui_assistant": "Assistant",
+  "com_ui_leaf_assistant": "LEAF Assistant",
   "com_ui_assistant_delete_error": "There was an error deleting the assistant",
   "com_ui_assistant_deleted": "Successfully deleted assistant",
   "com_ui_assistants": "Assistants",

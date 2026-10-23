@@ -33,12 +33,10 @@ type ProjectsResult = {
   isSuccess: boolean;
   isError?: boolean;
 };
-const mockUseProjectsInfiniteQuery = jest.fn(
-  (): ProjectsResult => ({
-    data: { pages: [{ projects: [], nextCursor: null }], pageParams: [undefined] },
-    isSuccess: true,
-  }),
-);
+const mockUseProjectsInfiniteQuery = jest.fn((): ProjectsResult => ({
+  data: { pages: [{ projects: [], nextCursor: null }], pageParams: [undefined] },
+  isSuccess: true,
+}));
 /** What the chats list asks the server for, captured per render. */
 const mockListParams = jest.fn();
 const mockSetChatsExpanded = jest.fn();
@@ -53,8 +51,7 @@ const mockUseTitleGeneration = jest.fn(() => {
  *  guarantee below depends on. */
 const mockConversationsResult = {
   data: { pages: [{ conversations: [] as unknown[], nextCursor: null }] } as
-    | { pages: Array<{ conversations: unknown[]; nextCursor: string | null }> }
-    | undefined,
+    { pages: Array<{ conversations: unknown[]; nextCursor: string | null }> } | undefined,
   fetchNextPage: jest.fn(),
   refetch: jest.fn(),
   isFetchingNextPage: false,
@@ -158,6 +155,11 @@ jest.mock('~/components/Conversations/ProjectsSection', () => ({
   default: () => <div data-testid="projects-stub" />,
 }));
 
+jest.mock('~/components/UnifiedSidebar/PrimaryAssistant', () => ({
+  __esModule: true,
+  default: () => <div data-testid="primary-assistant-stub" />,
+}));
+
 jest.mock('~/components/Conversations/PinnedSection', () => {
   const { memo } = jest.requireActual('react');
   /** Mirrors the real merged section closely enough for the streaming test:
@@ -245,14 +247,18 @@ const renderSection = (searchQuery = '') =>
   );
 
 describe('ConversationsSection section order', () => {
-  it('renders Pinned between Projects and Chats', async () => {
+  it('keeps the primary assistant above Projects, Pinned and Chats', async () => {
     const { getByTestId } = renderSection();
     await settleRenders();
 
+    const assistant = getByTestId('primary-assistant-stub');
     const projects = getByTestId('projects-stub');
     const pinned = getByTestId('pinned-stub');
     const chats = getByTestId('conversations-stub');
 
+    expect(
+      assistant.compareDocumentPosition(projects) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     expect(
       projects.compareDocumentPosition(pinned) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
