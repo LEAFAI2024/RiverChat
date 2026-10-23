@@ -63,6 +63,7 @@ import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { RepositoryInstructionSource } from '../code/instructions';
 import type { CommunityToolPort } from '../leaf/work/community-tools';
 import type { ResolvedChatProjectContext } from '../projects/context';
+import type { TencentMemoryRuntime } from '../memory/tencent/runtime';
 import type { LeafWorkToolPort } from '../leaf/work/assistant-tools';
 import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
@@ -114,6 +115,11 @@ import {
   resolveAttachedWorkspaceCommandTimeoutDefault,
 } from '~/code/command';
 import {
+  bindTencentMemoryTools,
+  createTencentMemoryTools,
+  tencentMemoryInstructions,
+} from '../memory/tencent/tools';
+import {
   formatChatProjectInstructions,
   hydrateChatProjectContextResources,
 } from '../projects/context';
@@ -151,6 +157,7 @@ import { generateArtifactsPrompt } from '~/prompts';
 import { initializeContextLimit } from './budget';
 import { getProviderConfig } from '~/endpoints';
 import { primeResources } from './resources';
+import Tokenizer from '~/utils/tokenizer';
 
 /**
  * Bytes these files spend against the endpoint's total-size allowance, counting a file
@@ -453,7 +460,8 @@ export function resolveResendToolResources({
 
 function getMaxCatalogSkills(runtime: AgentExecutionContext): number | undefined {
   const endpoints = runtime.appConfig?.endpoints as
-    Record<string, { skills?: { maxCatalogSkills?: number } } | undefined> | undefined;
+    | Record<string, { skills?: { maxCatalogSkills?: number } } | undefined>
+    | undefined;
   return endpoints?.[EModelEndpoint.agents]?.skills?.maxCatalogSkills;
 }
 
@@ -1034,6 +1042,8 @@ export interface InitializeAgentParams {
    *  configured, and the user permitted). When true and the agent lists the `memory`
    *  capability, `set_memory` + `delete_memory` are registered for the LLM. */
   memoryAvailable?: boolean;
+  /** Authenticated, request-scoped private-history service; primary agent only. */
+  tencentMemoryRuntime?: TencentMemoryRuntime;
   /** Per-user skill active/inactive overrides for filtering the skill catalog. */
   skillStates?: Record<string, boolean>;
   /** Admin-configured default for shared skills (`true` = shared skills auto-activate). */
@@ -2358,6 +2368,27 @@ export async function initializeAgent(
   }
 
   let toolDefinitions = loadedToolDefinitions;
+
+  if (
+    isInitialAgent &&
+    res != null &&
+    params.memoryAvailable === true &&
+    params.tencentMemoryRuntime
+  ) {
+    const memorySettings = appConfig?.memory?.tencent;
+    const memoryTools = createTencentMemoryTools({
+      runtime: params.tencentMemoryRuntime,
+      countTokens: (text) => Tokenizer.getTokenCount(text, 'o200k_base'),
+      tokenLimit: memorySettings?.contextTokenLimit ?? 768,
+      maxCalls: memorySettings?.maxCallsPerTurn ?? 2,
+      filters: appConfig?.filters,
+    });
+    const definitions = bindTencentMemoryTools(res, agent.id, memoryTools);
+    toolRegistry ??= new Map();
+    for (const definition of definitions) toolRegistry.set(definition.name, definition);
+    toolDefinitions = [...(toolDefinitions ?? []), ...definitions];
+    appendAdditionalInstructions(agent, tencentMemoryInstructions);
+  }
 
   // LEAF integrations are request-scoped; never expose their callbacks to
   // transport-free runs or secondary agents.

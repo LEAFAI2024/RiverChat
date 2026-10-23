@@ -1,0 +1,169 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createModels, createMemoryCoreMethods } from '@librechat/data-schemas';
+import type { MemoryCoreClient } from './client';
+import { createTencentMemoryRuntime } from './runtime';
+import { TencentMemoryError } from './scope';
+
+let mongo: MongoMemoryServer;
+const identity = { userId: 'synthetic-owner' };
+const refs = { conversationId: 'chat-one', userMessageId: 'u-one', responseMessageId: 'a-one' };
+const config = {
+  enabled: true,
+  endpoint: 'http://127.0.0.1:8420',
+  apiKey: 'synthetic-test-key',
+  serviceId: 'synthetic-deployment',
+};
+
+beforeAll(async () => {
+  mongo = await MongoMemoryServer.create();
+  await mongoose.connect(mongo.getUri());
+  createModels(mongoose);
+  await Promise.all(
+    ['Conversation', 'Message', 'MemoryCoreOwner', 'MemoryCoreCapture'].map((name) =>
+      mongoose.models[name].init(),
+    ),
+  );
+}, 120000);
+beforeEach(async () => {
+  await mongoose.models.MemoryCoreBudget?.deleteMany({});
+  await Promise.all(
+    ['Conversation', 'Message', 'MemoryCoreOwner', 'MemoryCoreCapture'].map((name) =>
+      mongoose.models[name].deleteMany({}),
+    ),
+  );
+  await mongoose.models.Conversation.create({
+    conversationId: refs.conversationId,
+    user: identity.userId,
+    endpoint: 'agents',
+  });
+  await mongoose.models.Message.create(
+    [
+      { messageId: refs.userMessageId, text: 'Bangkok for three days.', isCreatedByUser: true },
+      {
+        messageId: refs.responseMessageId,
+        text: 'Understood.',
+        isCreatedByUser: false,
+        parentMessageId: refs.userMessageId,
+      },
+    ].map((message) => ({
+      ...message,
+      user: identity.userId,
+      conversationId: refs.conversationId,
+    })),
+  );
+});
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo?.stop();
+});
+
+function setup() {
+  const repository = createMemoryCoreMethods(mongoose);
+  const authorize = jest.fn().mockResolvedValue(true);
+  const remote: MemoryCoreClient = {
+    ready: jest.fn(),
+    capture: jest.fn().mockResolvedValue(undefined),
+    search: jest.fn().mockResolvedValue([]),
+    readCore: jest.fn(),
+    listScenarios: jest.fn(),
+    readScenario: jest.fn(),
+  };
+  const runtime = createTencentMemoryRuntime({
+    config,
+    identity,
+    turnId: 'trusted-server-turn-one',
+    repository,
+    authorize,
+    resolveSecret: (value) => value,
+    fetch,
+    createClient: () => remote,
+  });
+  return { runtime, repository, remote, authorize };
+}
+
+it('queues durable source references, delivers once, and survives a new runtime instance', async () => {
+  const first = setup();
+  expect(await first.runtime.capture(refs)).toMatchObject({ status: 'queued' });
+  const second = setup();
+  expect(await second.runtime.drain()).toEqual({ delivered: 1, failed: 0 });
+  expect(second.remote.capture).toHaveBeenCalledWith(
+    expect.objectContaining({
+      conversationId: refs.conversationId,
+      idempotencyKey: expect.any(String),
+      messages: [
+        expect.objectContaining({ role: 'user', content: 'Bangkok for three days.' }),
+        expect.objectContaining({ role: 'assistant', content: 'Understood.' }),
+      ],
+    }),
+  );
+  expect(await second.runtime.drain()).toEqual({ delivered: 0, failed: 0 });
+  expect(second.remote.capture).toHaveBeenCalledTimes(1);
+});
+
+it('preserves the total turn allowance across concurrent calls and recreated resume runtimes', async () => {
+  const first = setup();
+  const resumed = setup();
+  const results = await Promise.all([
+    first.runtime.reserveBudget(),
+    resumed.runtime.reserveBudget(),
+    first.runtime.reserveBudget(),
+    resumed.runtime.reserveBudget(),
+  ]);
+  expect(results.filter((result) => result.ok)).toHaveLength(2);
+  expect(results.reduce((total, result) => total + (result.ok ? result.tokens : 0), 0)).toBe(768);
+  const anotherResume = setup();
+  expect(await anotherResume.runtime.reserveBudget()).toEqual({
+    ok: false,
+    code: 'MEMORY_TURN_BUDGET_REACHED',
+  });
+});
+
+it('sends nothing after consent is revoked', async () => {
+  const { runtime, remote, authorize } = setup();
+  await runtime.capture(refs);
+  authorize.mockResolvedValue(false);
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
+  expect(remote.capture).not.toHaveBeenCalled();
+  expect(await runtime.recall('Bangkok', (text) => text.length)).toMatchObject({
+    status: 'disabled',
+  });
+  expect(remote.search).not.toHaveBeenCalled();
+});
+
+it('blocks historical retrieval after an authoritative source is deleted', async () => {
+  const { runtime, remote } = setup();
+  await runtime.capture(refs);
+  await runtime.drain();
+  await mongoose.models.Message.deleteOne({ messageId: refs.userMessageId });
+  expect(await runtime.recall('Bangkok', (text) => text.length)).toMatchObject({
+    status: 'unavailable',
+    code: 'MEMORY_SOURCE_UNAVAILABLE',
+  });
+  expect(remote.search).not.toHaveBeenCalled();
+});
+
+it('keeps failed network delivery retryable without claiming it was delivered', async () => {
+  const { runtime, repository, remote } = setup();
+  await runtime.capture(refs);
+  jest.mocked(remote.capture).mockRejectedValue(new TencentMemoryError('MEMORY_TIMEOUT'));
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 1 });
+  const owner = { ...identity, deploymentId: config.serviceId };
+  const { generation } = await repository.getOrCreateMemoryCoreOwner(owner);
+  const [capture] = await repository.listMemoryCoreCaptures({ owner, generation, limit: 5 });
+  expect(capture).toMatchObject({ state: 'failed', errorCode: 'MEMORY_TIMEOUT', attempts: 1 });
+  expect(capture.retryAt).toBeInstanceOf(Date);
+  expect(await runtime.drain()).toEqual({ delivered: 0, failed: 0 });
+  expect(remote.capture).toHaveBeenCalledTimes(1);
+});
+
+it('does not send a completed turn whose source became unfinished before delivery', async () => {
+  const { runtime, remote } = setup();
+  await runtime.capture(refs);
+  await mongoose.models.Message.updateOne(
+    { messageId: refs.responseMessageId },
+    { $set: { unfinished: true } },
+  );
+  await expect(runtime.drain()).rejects.toMatchObject({ code: 'MEMORY_SOURCE_UNAVAILABLE' });
+  expect(remote.capture).not.toHaveBeenCalled();
+});

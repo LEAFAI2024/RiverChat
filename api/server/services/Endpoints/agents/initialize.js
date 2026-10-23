@@ -116,6 +116,7 @@ const {
 } = require('./backgroundCompletion');
 const { logViolation } = require('~/cache');
 const db = require('~/models');
+const memoryCore = require('~/server/services/memoryCore');
 const { getAppConfig } = require('~/server/services/Config');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
@@ -530,6 +531,7 @@ const initializeClientWithProvider = async ({
         ),
         toolRegistry: ctx.toolRegistry,
         callerCapabilityProjection,
+        executionContext,
         backgroundToolNames: ctx.backgroundToolNames,
         intentToolNames: ctx.intentToolNames,
         mcpAvailableTools: ctx.mcpAvailableTools,
@@ -783,6 +785,7 @@ const initializeClientWithProvider = async ({
     skillsCapabilityEnabled,
     ephemeralSkillsToggle,
   });
+  const tencentMemoryRuntime = memoryCore.forRequest(req, foregroundRunId);
   const primaryConfig = await initializeAgent(
     {
       useChatProjectContext: true,
@@ -808,6 +811,7 @@ const initializeClientWithProvider = async ({
       statefulSessionsAvailable,
       allowedStatefulCodeEnvironments,
       memoryAvailable,
+      tencentMemoryRuntime,
       skillStates,
       defaultActiveOnShare,
       manualSkills,
@@ -2060,6 +2064,7 @@ const initializeClientWithProvider = async ({
 
   const client = new AgentClient({
     req,
+    tencentMemoryRuntime,
     res,
     sender,
     contentParts,

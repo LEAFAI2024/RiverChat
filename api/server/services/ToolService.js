@@ -50,6 +50,7 @@ const {
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
   isFatalAgentInitializationError,
   resolveLeafExecutionTools,
+  resolveTencentMemoryTools,
   codeExecutionAuthHeaders,
   createLaneGitRecorder,
   resolvePullRequestRecording,
@@ -805,8 +806,8 @@ const createExpectedMCPToolsUnavailableError = (agentName, cause) => {
 const isBuiltInTool = (toolName) =>
   Boolean(
     manifestToolMap[toolName] ||
-    toolkits.some((t) => t.pluginKey === toolName) ||
-    nativeTools.has(toolName),
+      toolkits.some((t) => t.pluginKey === toolName) ||
+      nativeTools.has(toolName),
   );
 
 /**
@@ -2169,10 +2170,12 @@ async function loadToolsForExecution({
   actionsEnabled,
   accessibleMcpServerNames,
   runFileCodeExecutionContext,
+  executionContext,
 }) {
   const appConfig = req.config;
   const allLoadedTools = [];
   allLoadedTools.push(...resolveLeafExecutionTools(res, req.user?.provider, agent?.id, toolNames));
+  allLoadedTools.push(...resolveTencentMemoryTools(res, agent?.id, toolNames, executionContext));
   const runtimeRequestBody = requestBody ?? req.body;
   const mcpRequestScopedConnections = requestScopedConnections ?? getMCPRequestContext(req, res);
   const configurable = {

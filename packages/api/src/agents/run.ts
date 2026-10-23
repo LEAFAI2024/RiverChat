@@ -1925,10 +1925,16 @@ function buildSubagentConfigs(
      */
     const hasBackground = detachedTasksEnabled || (agent.backgroundToolNames?.length ?? 0) > 0;
     const hasInjectedIntent = (agent.intentToolNames?.length ?? 0) > 0;
-    const sanitizedToolRegistry = stripIntentFromToolRegistry(
+    const hasPrivateHistory =
+      agentInput.toolDefinitions?.some((tool) => tool.name === 'search_memory') === true;
+    let sanitizedToolRegistry = stripIntentFromToolRegistry(
       stripBackgroundFromToolRegistry(agentInput.toolRegistry, agent.backgroundToolNames),
       agent.intentToolNames,
     );
+    if (hasPrivateHistory && sanitizedToolRegistry != null) {
+      sanitizedToolRegistry = new Map(sanitizedToolRegistry);
+      sanitizedToolRegistry.delete('search_memory');
+    }
     configs.push({
       self: true,
       type: SELF_SUBAGENT_TYPE,
@@ -1936,7 +1942,7 @@ function buildSubagentConfigs(
       description: `Spawn ${selfName} in an isolated context to handle a focused subtask. Verbose tool output stays in the child's context; only a summary returns.`,
       /** Self-spawn reuses the parent's config, so mirror the parent's recursion limit. */
       maxTurns: resolveSubagentMaxTurns(agentsEConfig, agent),
-      ...(hasBackground || hasInjectedIntent
+      ...(hasBackground || hasInjectedIntent || hasPrivateHistory
         ? {
             agentInputs: {
               ...agentInput,
@@ -1946,7 +1952,7 @@ function buildSubagentConfigs(
                   agent.backgroundToolNames,
                 ),
                 agent.intentToolNames,
-              ),
+              )?.filter((tool) => tool.name !== 'search_memory'),
               /** `registerBackgroundTaskTool` mutates the parent registry after
                * configs are built. Detach its self-child snapshot so the host
                * poll tool cannot appear there through that shared Map. */

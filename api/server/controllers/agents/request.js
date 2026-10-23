@@ -67,6 +67,7 @@ const {
   settleExistingRowsBeforeErrorTurn,
   resolveDisconnectSnapshotMode,
   markAbortedCompactionContent,
+  captureCompletedTencentTurn,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const leaf = process.env.LEAF_LOGIN_ENABLED === 'true' ? require('~/server/services/leaf') : null;
@@ -3270,6 +3271,17 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             finalEvent,
           );
           logAgentMemorySnapshot('after_final_publish', terminalMemoryContext);
+          await captureCompletedTencentTurn({
+            runtime: client.options.tencentMemoryRuntime,
+            conversationId,
+            userMessageId: savedResponseMessage.parentMessageId,
+            responseMessageId: savedResponseMessage.messageId,
+            temporary: reqCtx.isTemporary === true,
+            unfinished: responseIsUnfinished,
+            error: response.error === true,
+            compaction: client.isCompactionTurn?.() === true,
+            report: (event) => logger.info('[memorycore] capture', event),
+          });
           let terminalOutcome = 'completed_without_delta';
           if (publication.persistenceFailed) {
             terminalOutcome = 'error';

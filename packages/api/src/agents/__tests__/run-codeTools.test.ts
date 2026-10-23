@@ -538,6 +538,30 @@ describe('createRun code-tool eager/session wiring', () => {
     expect(selfConfig.agentInputs?.toolRegistry?.has(CHECK_BACKGROUND_TASK_NAME)).toBe(false);
   });
 
+  it('keeps private history on the primary but strips it from same-id self-spawn inputs', async () => {
+    const definition = {
+      name: 'search_memory',
+      description: 'Private history',
+      parameters: { type: 'object' },
+    };
+    const registry = new Map([['search_memory', definition]]);
+    const runConfig = await captureRunConfig(
+      makeAgent({
+        subagents: { enabled: true, allowSelf: true },
+        toolDefinitions: [definition],
+        toolRegistry: registry,
+      }),
+    );
+    const [parent] = (runConfig.graphConfig as { agents: AgentInputs[] }).agents;
+    const [self] = parent.subagentConfigs ?? [];
+    expect(parent.toolDefinitions?.some((tool) => tool.name === 'search_memory')).toBe(true);
+    expect(registry.has('search_memory')).toBe(true);
+    expect(self.agentInputs?.toolDefinitions?.some((tool) => tool.name === 'search_memory')).toBe(
+      false,
+    );
+    expect(self.agentInputs?.toolRegistry?.has('search_memory')).toBe(false);
+  });
+
   it('registers wakeup-aware schema and handle guidance for automatic subagent delivery', async () => {
     const subagentTasks: HostSubagentTaskConfig = {
       store: new InMemorySubagentTaskStore(),

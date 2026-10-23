@@ -17,6 +17,7 @@ const {
   resolveToolApprovalResume,
   recordToolApprovalAllows,
   resolveRequestTenantId,
+  captureCompletedTencentTurn,
   getPluginHookSource,
   resolveAskUserQuestionResume,
   buildResolvedAskUserQuestion,
@@ -722,6 +723,17 @@ async function finalizeResumedTurn({
 
     terminalPublicationStarted = true;
     await GenerationJobManager.publishTerminalClaim(terminalClaim, finalEvent);
+    await captureCompletedTencentTurn({
+      runtime: client?.options?.tencentMemoryRuntime,
+      conversationId,
+      userMessageId: savedResponseMessage.parentMessageId,
+      responseMessageId: savedResponseMessage.messageId,
+      temporary: isTemporary === true,
+      unfinished: responseMessage.unfinished,
+      error: responseMessage.error,
+      compaction: client?.isCompactionTurn?.() === true,
+      report: (event) => logger.info('[memorycore] resumed capture', event),
+    });
   } catch (error) {
     if (!terminalPublicationStarted) {
       try {
