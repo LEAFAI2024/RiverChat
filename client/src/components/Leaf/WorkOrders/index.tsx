@@ -565,36 +565,63 @@ export function WorkOrderForm({
 function WorkOrderReadOnlyView({ order }: { order: WorkOrderRecord }) {
   const localize = useLocalize();
   const fields = [
-    ['com_ui_wo_id', String(order.id)],
     ['com_ui_wo_requested', order.createdBy],
-    ['com_ui_wo_name', order.title],
-    ['com_ui_wo_status', order.status],
-    ['com_ui_wo_priority', order.priority],
     ...(order.categoryId === undefined
       ? []
       : [['com_ui_wo_category', String(order.categoryId)] as [string, string]]),
-    ...(order.content === undefined || order.content === null
-      ? []
-      : [['com_ui_wo_description', order.content] as [string, string]]),
-    ...(order.date === undefined || order.date === null
-      ? []
-      : [['com_ui_wo_start', order.date] as [string, string]]),
-    ...(order.dueDate === undefined || order.dueDate === null
-      ? []
-      : [['com_ui_wo_due', order.dueDate] as [string, string]]),
+    ...(order.date == null ? [] : [['com_ui_wo_start', order.date] as [string, string]]),
+    ...(order.dueDate == null ? [] : [['com_ui_wo_due', order.dueDate] as [string, string]]),
     ...(order.entryDate === undefined
       ? []
       : [['com_ui_wo_entry_date', order.entryDate] as [string, string]]),
   ] as const;
   return (
-    <dl className="space-y-3">
-      {fields.map(([label, value]) => (
-        <div key={label} className="border-border-light border-b pb-2 last:border-b-0">
-          <dt className="text-text-secondary text-sm">{localize(label as TranslationKeys)}</dt>
-          <dd className="text-text-primary break-words whitespace-pre-wrap">{value}</dd>
+    <article className="border-border-medium space-y-5 rounded-lg border p-4 sm:p-5">
+      <header className="space-y-3 border-b pb-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-text-secondary text-xs font-medium">
+              {localize('com_ui_wo_id')}: {order.id}
+            </p>
+            <h2 className="mt-1 text-xl font-semibold break-words">{order.title}</h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <span className="bg-surface-secondary rounded-full border px-3 py-1 text-sm">
+              {order.status}
+            </span>
+            <span className="bg-surface-secondary rounded-full border px-3 py-1 text-sm">
+              {order.priority}
+            </span>
+          </div>
         </div>
-      ))}
-    </dl>
+      </header>
+      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {fields.map(([label, value]) => (
+          <div
+            key={label}
+            className="bg-surface-secondary border-border-light min-w-0 rounded-md border p-3"
+          >
+            <dt className="text-text-secondary text-xs font-medium">
+              {localize(label as TranslationKeys)}
+            </dt>
+            <dd className="text-text-primary mt-1 text-sm break-words whitespace-pre-wrap">
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {order.content != null && order.content !== '' && (
+        <section
+          aria-label={localize('com_ui_wo_description')}
+          className="border-border-light rounded-md border p-3"
+        >
+          <h3 className="text-text-secondary text-xs font-medium">
+            {localize('com_ui_wo_description')}
+          </h3>
+          <p className="mt-1 text-sm break-words whitespace-pre-wrap">{order.content}</p>
+        </section>
+      )}
+    </article>
   );
 }
 
@@ -698,172 +725,198 @@ function WorkOrderEditorForm({
           disabled={!canWrite || submit.isLoading || assignPending || unknown || created}
           className="space-y-5"
         >
-          {order && (
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_wo_requested')}: {order.createdBy} · {localize('com_ui_wo_id')}:{' '}
-              {order.id}
-            </p>
-          )}
-          {!order && (
-            <div className="space-y-3">
-              {categories.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
-              {categories.isError && (
-                <div role="alert">
-                  <p>{localize('com_ui_wo_metadata_error')}</p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={categories.isFetching}
-                    onClick={() => void categories.refetch()}
-                  >
-                    {localize('com_ui_retry')}
-                  </Button>
+          <section
+            aria-label={localize('com_ui_wo_details')}
+            className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
+          >
+            <h2 className="border-b pb-3 text-base font-semibold">
+              {localize('com_ui_wo_details')}
+            </h2>
+            {order && (
+              <p className="text-text-secondary text-sm">
+                {localize('com_ui_wo_requested')}: {order.createdBy} · {localize('com_ui_wo_id')}:{' '}
+                {order.id}
+              </p>
+            )}
+            {!order && (
+              <div className="space-y-3">
+                {categories.isFetching && <p role="status">{localize('com_ui_loading')}</p>}
+                {categories.isError && (
+                  <div role="alert">
+                    <p>{localize('com_ui_wo_metadata_error')}</p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={categories.isFetching}
+                      onClick={() => void categories.refetch()}
+                    >
+                      {localize('com_ui_retry')}
+                    </Button>
+                  </div>
+                )}
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <NamedChoice
+                    label="com_ui_wo_category"
+                    value={values.id_category}
+                    options={categories.isError ? [] : (categories.data?.categories ?? [])}
+                    disabled={!canWrite || !categories.data || categories.isError}
+                    onChange={(value) => {
+                      change('id_category', value);
+                      change('sub_id_category', '');
+                    }}
+                  />
+                  <NamedChoice
+                    label="com_ui_wo_subcategory"
+                    value={values.sub_id_category}
+                    options={category?.subcategories ?? []}
+                    disabled={!canWrite || !category}
+                    onChange={(value) => change('sub_id_category', value)}
+                  />
                 </div>
-              )}
-              <div className="grid gap-4 sm:grid-cols-2">
-                <NamedChoice
-                  label="com_ui_wo_category"
-                  value={values.id_category}
-                  options={categories.isError ? [] : (categories.data?.categories ?? [])}
-                  disabled={!canWrite || !categories.data || categories.isError}
-                  onChange={(value) => {
-                    change('id_category', value);
-                    change('sub_id_category', '');
+              </div>
+            )}
+            <div className="space-y-1">
+              <Label htmlFor="wo-title">{localize('com_ui_wo_name')}</Label>
+              <Input
+                id="wo-title"
+                required
+                maxLength={2000}
+                value={values.title}
+                onChange={(event) => change('title', event.target.value)}
+              />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Choice
+                label="com_ui_wo_status"
+                value={values.status}
+                emptyLabel={order ? 'com_ui_wo_keep' : 'com_ui_wo_default'}
+                disabled={!canWrite}
+                choices={[
+                  ...new Set([
+                    ...(order ? [order.status] : []),
+                    'pending',
+                    'inprogress',
+                    'completed_awaiting_confirmation',
+                    'completed',
+                  ]),
+                ]}
+                onChange={(value) => change('status', value)}
+              />
+              <Choice
+                label="com_ui_wo_priority"
+                value={values.priority}
+                emptyLabel={order ? 'com_ui_wo_keep' : 'com_ui_wo_default'}
+                disabled={!canWrite}
+                choices={[
+                  ...new Set([...(order ? [order.priority] : []), 'low', 'normal', 'high']),
+                ]}
+                onChange={(value) => change('priority', value)}
+              />
+            </div>
+            {order && (
+              <div className="space-y-2">
+                <Label htmlFor="wo-category-source">{localize('com_ui_wo_category')}</Label>
+                <Input
+                  id="wo-category-source"
+                  readOnly
+                  value={
+                    values.id_category === ''
+                      ? localize('com_ui_wo_category_unreturned')
+                      : values.id_category
+                  }
+                />
+                <p className="text-text-secondary text-sm">
+                  {localize('com_ui_wo_category_readonly')}
+                </p>
+              </div>
+            )}
+          </section>
+          <section
+            aria-label={localize('com_ui_wo_description_section')}
+            className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
+          >
+            <h2 className="border-b pb-3 text-base font-semibold">
+              {localize('com_ui_wo_description_section')}
+            </h2>
+            {order && order.content === undefined && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={editContent}
+                  onChange={(event) => {
+                    setEditContent(event.target.checked);
+                    if (!event.target.checked)
+                      setChanged((current) => {
+                        const next = new Set(current);
+                        next.delete('content');
+                        return next;
+                      });
                   }}
                 />
-                <NamedChoice
-                  label="com_ui_wo_subcategory"
-                  value={values.sub_id_category}
-                  options={category?.subcategories ?? []}
-                  disabled={!canWrite || !category}
-                  onChange={(value) => change('sub_id_category', value)}
-                />
-              </div>
-            </div>
-          )}
-          <div className="space-y-1">
-            <Label htmlFor="wo-title">{localize('com_ui_wo_name')}</Label>
-            <Input
-              id="wo-title"
-              required
-              maxLength={2000}
-              value={values.title}
-              onChange={(event) => change('title', event.target.value)}
-            />
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Choice
-              label="com_ui_wo_status"
-              value={values.status}
-              emptyLabel={order ? 'com_ui_wo_keep' : 'com_ui_wo_default'}
-              disabled={!canWrite}
-              choices={[
-                ...new Set([
-                  ...(order ? [order.status] : []),
-                  'pending',
-                  'inprogress',
-                  'completed_awaiting_confirmation',
-                  'completed',
-                ]),
-              ]}
-              onChange={(value) => change('status', value)}
-            />
-            <Choice
-              label="com_ui_wo_priority"
-              value={values.priority}
-              emptyLabel={order ? 'com_ui_wo_keep' : 'com_ui_wo_default'}
-              disabled={!canWrite}
-              choices={[...new Set([...(order ? [order.priority] : []), 'low', 'normal', 'high'])]}
-              onChange={(value) => change('priority', value)}
-            />
-          </div>
-          {order && (
-            <div className="space-y-2">
-              <Label htmlFor="wo-category-source">{localize('com_ui_wo_category')}</Label>
-              <Input
-                id="wo-category-source"
-                readOnly
-                value={
-                  values.id_category === ''
-                    ? localize('com_ui_wo_category_unreturned')
-                    : values.id_category
-                }
-              />
-              <p className="text-text-secondary text-sm">
-                {localize('com_ui_wo_category_readonly')}
-              </p>
-            </div>
-          )}
-          {order && order.content === undefined && (
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={editContent}
-                onChange={(event) => {
-                  setEditContent(event.target.checked);
-                  if (!event.target.checked)
-                    setChanged((current) => {
-                      const next = new Set(current);
-                      next.delete('content');
-                      return next;
-                    });
-                }}
-              />
-              {localize('com_ui_wo_replace_description')}
-            </label>
-          )}
-          {editContent && (
-            <div className="space-y-1">
-              <Label htmlFor="wo-content">{localize('com_ui_wo_description')}</Label>
-              <Textarea
-                id="wo-content"
-                rows={8}
-                value={values.content}
-                onChange={(event) => change('content', event.target.value)}
-              />
-            </div>
-          )}
-          {order && order.date === undefined && order.dueDate === undefined && (
-            <label className="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                checked={editDates}
-                onChange={(event) => {
-                  setEditDates(event.target.checked);
-                  if (!event.target.checked)
-                    setChanged((current) => {
-                      const next = new Set(current);
-                      next.delete('date');
-                      next.delete('due_date');
-                      return next;
-                    });
-                }}
-              />
-              {localize('com_ui_wo_replace_dates')}
-            </label>
-          )}
-          {editDates && (
-            <div className="grid gap-4 sm:grid-cols-2">
+                {localize('com_ui_wo_replace_description')}
+              </label>
+            )}
+            {editContent && (
               <div className="space-y-1">
-                <Label htmlFor="wo-date">{localize('com_ui_wo_start')}</Label>
-                <Input
-                  id="wo-date"
-                  type="date"
-                  value={values.date}
-                  onChange={(event) => change('date', event.target.value)}
+                <Label htmlFor="wo-content">{localize('com_ui_wo_description')}</Label>
+                <Textarea
+                  id="wo-content"
+                  rows={8}
+                  value={values.content}
+                  onChange={(event) => change('content', event.target.value)}
                 />
               </div>
-              <div className="space-y-1">
-                <Label htmlFor="wo-due">{localize('com_ui_wo_due')}</Label>
-                <Input
-                  id="wo-due"
-                  type="date"
-                  value={values.due_date}
-                  onChange={(event) => change('due_date', event.target.value)}
+            )}
+          </section>
+          <section
+            aria-label={localize('com_ui_wo_schedule')}
+            className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"
+          >
+            <h2 className="border-b pb-3 text-base font-semibold">
+              {localize('com_ui_wo_schedule')}
+            </h2>
+            {order && order.date === undefined && order.dueDate === undefined && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={editDates}
+                  onChange={(event) => {
+                    setEditDates(event.target.checked);
+                    if (!event.target.checked)
+                      setChanged((current) => {
+                        const next = new Set(current);
+                        next.delete('date');
+                        next.delete('due_date');
+                        return next;
+                      });
+                  }}
                 />
+                {localize('com_ui_wo_replace_dates')}
+              </label>
+            )}
+            {editDates && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label htmlFor="wo-date">{localize('com_ui_wo_start')}</Label>
+                  <Input
+                    id="wo-date"
+                    type="date"
+                    value={values.date}
+                    onChange={(event) => change('date', event.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="wo-due">{localize('com_ui_wo_due')}</Label>
+                  <Input
+                    id="wo-due"
+                    type="date"
+                    value={values.due_date}
+                    onChange={(event) => change('due_date', event.target.value)}
+                  />
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </section>
           {order && (
             <p className="text-text-secondary text-sm">{localize('com_ui_wo_missing_details')}</p>
           )}

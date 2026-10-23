@@ -97,6 +97,7 @@ test('long Task title and status use wrapping styles', () => {
 test('selects only the exact Subtask and returns to its parent list preserving chat', () => {
   setup('?chat=source-chat');
   fireEvent.click(screen.getByRole('link', { name: 'com_ui_leaf_work_subtask_id:12' }));
+  fireEvent.click(screen.getByText('com_ui_leaf_tasks_more_source_fields'));
   expect(screen.getByText('Roof')).toBeVisible();
   expect(screen.queryByText('Second step')).toBeNull();
   expect(

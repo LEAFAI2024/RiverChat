@@ -62,38 +62,28 @@ function renderTaskDetail(taskToRender: LeafWorkTask = task, canReadWorkOrders =
   );
 }
 
-test('groups only source-present fields and displays their exact provenance paths', () => {
+test('shows a compact task overview and keeps technical source data behind disclosure', () => {
   renderTaskDetail();
 
-  const core = screen.getByRole('region', { name: 'com_ui_leaf_tasks_overview_core' });
-  const assignment = screen.getByRole('region', {
-    name: 'com_ui_leaf_tasks_overview_assignment',
-  });
-  const workflow = screen.getByRole('region', {
-    name: 'com_ui_leaf_tasks_overview_workflow',
-  });
+  const overview = screen.getByRole('region', { name: 'com_ui_leaf_tasks_overview' });
+  const core = within(overview).getByRole('region', { name: 'com_ui_leaf_tasks_overview_core' });
 
-  expect(within(core).getByText('name')).toBeTruthy();
+  expect(within(core).getByText('com_ui_wo_name')).toBeTruthy();
   expect(within(core).getByText('Repair')).toBeTruthy();
-  expect(within(core).getByText('status')).toBeTruthy();
+  expect(within(core).getByText('com_ui_wo_status')).toBeTruthy();
   expect(within(core).getByText('pending')).toBeTruthy();
-  expect(within(core).getByText('com_ui_leaf_tasks_source_path:task_payload.status')).toBeTruthy();
-  expect(within(assignment).getAllByText('assigned_admin')).toHaveLength(2);
-  expect(within(assignment).getAllByText('com_ui_leaf_tasks_source_null')).toHaveLength(2);
   expect(
-    within(assignment).getByText('com_ui_leaf_tasks_source_path:task_payload.assigned_admin'),
-  ).toBeTruthy();
-  expect(
-    within(assignment).getByText('com_ui_leaf_tasks_source_path:source_payload.assigned_admin'),
-  ).toBeTruthy();
-  expect(within(workflow).getByText('rui_index')).toBeTruthy();
-  expect(within(workflow).getByText('156')).toBeTruthy();
-  expect(within(workflow).getByText('sop_reference')).toBeTruthy();
+    within(overview).queryByText('com_ui_leaf_tasks_source_path:task_payload.status'),
+  ).toBeNull();
+  expect(within(overview).getByText('rui_index')).not.toBeVisible();
+  expect(within(overview).queryByText('com_ui_leaf_tasks_source_null')).toBeNull();
+  expect(within(overview).getByText('com_ui_leaf_tasks_more_source_fields')).toBeTruthy();
+  fireEvent.click(screen.getByText('com_ui_leaf_tasks_full_source'));
   expect(screen.getByText('com_ui_leaf_work_payload_integrity_verified')).toBeTruthy();
   expect(screen.queryByText('Open')).toBeNull();
 });
 
-test('does not invent values for missing fields and preserves explicit null source values', () => {
+test('omits missing and null fields from the overview without inventing values', () => {
   renderTaskDetail({
     ...task,
     status: null,
@@ -102,18 +92,15 @@ test('does not invent values for missing fields and preserves explicit null sour
     subtasks: [],
   });
 
-  const assignment = screen.getByRole('region', {
-    name: 'com_ui_leaf_tasks_overview_assignment',
-  });
-  expect(within(assignment).getByText('assigned_admin')).toBeTruthy();
-  expect(within(assignment).getByText('com_ui_leaf_tasks_source_null')).toBeTruthy();
-  expect(within(assignment).queryByText('end_date')).toBeNull();
-  expect(within(assignment).queryByText('expected_completion')).toBeNull();
-  expect(screen.queryByText('com_ui_leaf_tasks_overview_core')).toBeNull();
+  const overview = screen.getByRole('region', { name: 'com_ui_leaf_tasks_overview' });
+  expect(within(overview).queryByText('assigned_admin')).toBeNull();
+  expect(within(overview).queryByText('com_ui_leaf_tasks_source_null')).toBeNull();
+  expect(within(overview).queryByText('com_ui_leaf_tasks_field_expected_completion')).toBeNull();
+  expect(screen.queryByRole('region', { name: 'com_ui_leaf_tasks_overview_core' })).toBeNull();
   expect(screen.queryByText('Open')).toBeNull();
 });
 
-test('shows source-only values without filling absent Task payload fields', () => {
+test('keeps source-only values out of the primary overview instead of merging distinct payloads', () => {
   renderTaskDetail({
     ...task,
     task_payload: {},
@@ -124,20 +111,13 @@ test('shows source-only values without filling absent Task payload fields', () =
     subtasks: [],
   });
 
-  const assignment = screen.getByRole('region', {
-    name: 'com_ui_leaf_tasks_overview_assignment',
-  });
-  expect(within(assignment).getByText('assigned_admin')).toBeTruthy();
-  expect(within(assignment).getByText('Source-only assignee')).toBeTruthy();
-  expect(
-    within(assignment).getByText('com_ui_leaf_tasks_source_path:source_payload.assigned_admin'),
-  ).toBeTruthy();
-  expect(within(assignment).getByText('first_response_due_at')).toBeTruthy();
-  expect(
-    within(assignment).getByText(
-      'com_ui_leaf_tasks_source_path:source_payload.ai_tasks.first_response_due_at',
-    ),
-  ).toBeTruthy();
+  const overview = screen.getByRole('region', { name: 'com_ui_leaf_tasks_overview' });
+  expect(within(overview).queryByText('Source-only assignee')).toBeNull();
+  expect(within(overview).queryByText('first_response_due_at')).toBeNull();
+  expect(screen.getByText('com_ui_leaf_tasks_full_source')).toBeTruthy();
+  fireEvent.click(screen.getByText('com_ui_leaf_tasks_full_source'));
+  expect(screen.getByText('Source-only assignee')).toBeTruthy();
+  expect(screen.getByText('first_response_due_at')).toBeTruthy();
   expect(screen.queryByText('pending')).toBeNull();
 });
 
@@ -145,11 +125,11 @@ test('renders source strings as escaped text and preserves unknown and nested ra
   const { container } = renderTaskDetail();
   expect(screen.getAllByText('<script>alert(1)</script>')).toHaveLength(2);
   expect(container.querySelector('script')).toBeNull();
-  expect(screen.getByText('com_ui_leaf_tasks_source_path:task_payload.description')).toBeTruthy();
+  expect(screen.queryByText('com_ui_leaf_tasks_source_path:task_payload.description')).toBeNull();
 
   fireEvent.click(screen.getByText('com_ui_leaf_tasks_full_source'));
-  expect(screen.getByText('unknown_task_extension')).toBeTruthy();
-  expect(screen.getByText('Preserve me')).toBeTruthy();
+  expect(screen.getAllByText('unknown_task_extension')).toHaveLength(2);
+  expect(screen.getAllByText('Preserve me')).toHaveLength(2);
   expect(screen.getByText('unknown_source_extension')).toBeTruthy();
   expect(screen.getByText('Original response value')).toBeTruthy();
   expect(screen.getByText('source_only_extension')).toBeTruthy();
@@ -168,11 +148,11 @@ test('preserves the available Task payload and provenance when a legacy source r
     subtasks: [],
   });
 
-  expect(screen.getByText('com_ui_leaf_work_legacy')).toBeTruthy();
-  expect(screen.getByText('com_ui_leaf_work_payload_integrity_unverified_legacy')).toBeTruthy();
   expect(screen.getByText('com_ui_leaf_tasks_full_source')).toBeTruthy();
   expect(screen.getByText('com_ui_leaf_tasks_overview_core')).toBeTruthy();
   fireEvent.click(screen.getByText('com_ui_leaf_tasks_full_source'));
+  expect(screen.getByText('com_ui_leaf_work_legacy')).toBeTruthy();
+  expect(screen.getByText('com_ui_leaf_work_payload_integrity_unverified_legacy')).toBeTruthy();
   expect(screen.getAllByText('Captured Task payload remains available')).toHaveLength(2);
   expect(screen.getByText('com_ui_leaf_tasks_source_payload_unavailable')).toBeTruthy();
   expect(screen.getByText('com_ui_leaf_tasks_no_captured_subtasks')).toBeTruthy();

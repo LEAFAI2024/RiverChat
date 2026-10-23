@@ -220,6 +220,9 @@ it('renders the exact Work Order details read-only without loading mutation cont
   };
   setup(readonlyOrder, false, false, true);
 
+  expect(screen.getByRole('article')).toHaveClass('rounded-lg');
+  expect(screen.getByText('com_ui_wo_id: 1164')).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Site inspection' })).toBeVisible();
   expect(screen.getByText('Recorded inspection evidence')).toBeInTheDocument();
   expect(screen.getByText('2026-10-07')).toBeInTheDocument();
   expect(screen.getByText('2026-10-08')).toBeInTheDocument();
@@ -230,6 +233,14 @@ it('renders the exact Work Order details read-only without loading mutation cont
   expect(users).not.toHaveBeenCalled();
   expect(update).not.toHaveBeenCalled();
   expect(assign).not.toHaveBeenCalled();
+});
+
+it('groups editable Work Order fields into readable detail, description, and schedule sections', () => {
+  setup(order);
+
+  expect(screen.getByRole('region', { name: 'com_ui_wo_details' })).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: 'com_ui_wo_description_section' })).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: 'com_ui_wo_schedule' })).toBeInTheDocument();
 });
 
 it('allows CREATE without allowing assignee UPDATE', async () => {
