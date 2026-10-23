@@ -1,10 +1,10 @@
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Chats from './Chats';
@@ -111,18 +111,13 @@ test('uses real primitives, displays exact unread/unknown, preserves server sect
   await userEvent.click(screen.getByRole('button', { name: 'Unpin chat' }));
   await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
   expect(JSON.parse(patch.mock.calls[0][1] as string)).toEqual({ pinned: false });
-  await userEvent.click(
-    within(screen.getByText('Source first').closest('li')!).getByRole('button', {
-      name: 'Include this chat in daily summaries',
-    }),
-  );
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(2));
-  expect(JSON.parse(patch.mock.calls[1][1] as string)).toEqual({ dailySummaryEnabled: true });
-  expect(await screen.findByRole('status')).toHaveTextContent('Included in daily summaries.');
+  expect(
+    screen.queryByRole('button', { name: 'Include this chat in daily summaries' }),
+  ).not.toBeInTheDocument();
   expect(select).not.toHaveBeenCalled();
   await userEvent.click(row);
   expect(select).toHaveBeenCalledWith(first);
-  expect(patch).toHaveBeenCalledTimes(2);
+  expect(patch).toHaveBeenCalledTimes(1);
 });
 
 test('unread filter starts server paging at head; unknown rows are never locally treated as read/unread', async () => {
