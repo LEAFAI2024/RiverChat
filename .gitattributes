@@ -1,6 +1,7 @@
 # Force LF line endings for shell scripts and git hooks (required for cross-platform compatibility)
 .husky/* text eol=lf
 *.sh text eol=lf
+/infrastructure/admin-panel/*.patch text eol=lf
 /infrastructure/admin-panel/whatsapp-company-line-inventory-review.patch text eol=lf
 /infrastructure/admin-panel/voice-role-permission.patch text eol=lf whitespace=-blank-at-eol
 /infrastructure/admin-panel/whatsapp-company-policy.patch text eol=lf whitespace=-blank-at-eol

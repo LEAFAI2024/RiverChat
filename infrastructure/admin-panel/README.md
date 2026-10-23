@@ -35,9 +35,12 @@ The rebuild authority is the pinned upstream commit plus the eight patches in
 this directory, not a `.codex-temp` checkout. Apply `riverchat-features.patch`
 first, then `url-configuration.patch`, `voice-settings.patch`, and finally
 `whatsapp-company-lines.patch`, `whatsapp-company-line-inventory-review.patch`,
-`graceful-shutdown.patch`, `voice-role-permission.patch`, and `whatsapp-company-policy.patch`.
+`graceful-shutdown.patch`, `voice-role-permission.patch`, and
+`whatsapp-company-policy.patch`.
 
-The WhatsApp inventory-review patch is pinned to LF by .gitattributes. Keep it LF-terminated when applying to the pinned source checkout with core.autocrlf=false; patch-file line endings are separate from target file blob hashes.
+All Admin `.patch` files are pinned to LF by `.gitattributes`. Apply them to
+the pinned source checkout with `core.autocrlf=false` so generated source files
+retain the expected line endings.
 The inventory-review patch adds a GET-only, read-only view of saved legacy inventory gaps; it
 does not trigger a new inventory write. The URL patch removes the old local API default
 and the server-to-browser URL fallback. The voice patch adds an administrator
@@ -51,11 +54,13 @@ exits.
 The policy patch adds directories for registered WhatsApp Numbers, Companies,
 observed PMS/LEAF Projects, and canonical system Users. Administrators can
 register multiple Numbers, create Companies, edit their official names, and link
-registered Numbers to Companies. Project details can link a Company and multiple
-Numbers registered to that Company. The Project directory displays locally
-persisted verified membership observations and clearly states that this is not a
-complete company-wide Project list. The User directory shows canonical account
-IDs, roles, synced Project memberships, and audited direct User↔Number assignments.
+registered Numbers to Companies. Project details can independently link one
+Company and multiple registered Numbers. A Number may be linked to multiple
+Projects, and its Company association does not restrict Project links. The Project
+directory displays locally persisted verified membership observations and clearly
+states that this is not a complete company-wide Project list. The User directory
+shows canonical account IDs, roles, synced Project memberships, and audited direct
+User↔Number assignments.
 Older staff-profile assignments remain migration/offboarding evidence and are not
 used as the current User↔Number mapping in this patch.
 

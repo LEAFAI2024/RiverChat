@@ -134,6 +134,9 @@ beforeAll(() => {
   jest.doMock('~/server/middleware', () => ({
     requireJwtAuth: jest.requireActual('~/server/middleware/requireJwtAuth'),
   }));
+  jest.doMock('~/server/services/Config', () => ({
+    getAppConfig: jest.fn(),
+  }));
 
   express = require('express');
   jwt = require('jsonwebtoken');
@@ -142,6 +145,24 @@ beforeAll(() => {
   createWhatsAppCompanyLineAdminRouter =
     require('../../../../packages/api/src/leaf/whatsapp-company-lines/admin').createWhatsAppCompanyLineAdminRouter;
   SystemCapabilities = require('@librechat/data-schemas').SystemCapabilities;
+  jest.doMock('~/server/services/leaf', () =>
+    mockCreateLeafRuntime({
+      whatsappCompanyLineAdmin: {
+        resolveTrustedContext: async (req) =>
+          req.user?.tenantId === tenantId
+            ? { tenantId, actorUserId: req.user.id }
+            : null,
+        authorize: async (_req, context, permission) =>
+          mockHasCapabilityForPrincipals({
+            principals: [{ id: context.actorUserId }],
+            capability:
+              permission === 'read'
+                ? SystemCapabilities.READ_USERS
+                : SystemCapabilities.MANAGE_USERS,
+          }),
+      },
+    }),
+  );
   const router = require('./whatsapp-company-lines');
   const jwtLogin = require('~/strategies/jwtStrategy');
   passport.use('jwt', jwtLogin());
