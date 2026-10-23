@@ -53,9 +53,9 @@ absent before migration; its table map must be empty. Discovery rejects a presen
 but partial or extra-table schema. Isolated PostgreSQL restore must verify that
 the schema remains absent, so version 0 is not a substitute for the version-1
 table comparison. Table-set version 1 is the exact legacy 17-table set. Version 2
-is the current exact 18-table set, which adds `source_scan_state`; discovery
-reports version 1 for the complete legacy set and version 2 for the complete
-current set. Any other present table set fails closed. Both sets are tied to
+is the exact 18-table set, which adds `source_scan_state`. Version 3 adds the
+company line policy table. Discovery reports the exact matching version;
+any other present table set fails closed. These sets are tied to
 `packages/api/src/leaf/whatsapp-company-lines/postgres.ts`; adding or removing a
 schema table requires updating the backup contract and its schema-parity test:
 
@@ -73,6 +73,15 @@ schema table requires updating the backup contract and its schema-parity test:
 - `leaf_whatsapp_company.staff_profile_events`
 - `leaf_whatsapp_company.admin_audit_events`
 - `leaf_whatsapp_company.line_assignment_events`
+- `leaf_whatsapp_company.line_policies` (version 3 only)
+- `leaf_whatsapp_company.project_lines` (version 3 only)
+- `leaf_whatsapp_company.line_grants` (version 3 only)
+- `leaf_whatsapp_company.project_line_events` (version 3 only)
+- `leaf_whatsapp_company.line_enrollment_attempts` (version 3 only)
+- `leaf_whatsapp_company.line_enrollments` (version 3 only)
+- `leaf_whatsapp_company.summary_state` (version 3 only)
+- `leaf_whatsapp_company.daily_summaries` (version 3 only)
+- `leaf_whatsapp_company.user_chat_preferences` (version 3 only)
 - `leaf_whatsapp_company.analysis_work_items`
 - `leaf_whatsapp_company.analysis_checkpoints`
 - `leaf_whatsapp_company.legacy_migration_ledger`

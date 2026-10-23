@@ -27,6 +27,7 @@ const companyAccount: WhatsAppAccount = {
   kind: 'company',
   phoneNumber: '+12025550123',
   assignedToCurrentUser: true,
+  receivingEnabled: true,
   settings: {
     mode: 'off',
     dailySummaryEnabled: false,

@@ -1,9 +1,9 @@
 import type { PoolClient } from 'pg';
 import type { SummaryModel } from './summaryModel';
-import type { WhatsAppBinding } from './types';
 import type { SummaryDueAccount } from './summary';
-import { WhatsAppSummaryStore } from './summary';
+import type { WhatsAppBinding } from './types';
 import { FoundationError } from '../foundation/types';
+import { WhatsAppSummaryStore } from './summary';
 
 export interface WhatsAppSummaryWorkerOptions {
   store: WhatsAppSummaryStore;
@@ -11,6 +11,7 @@ export interface WhatsAppSummaryWorkerOptions {
   resolveBinding: (account: SummaryDueAccount, client: PoolClient) => Promise<WhatsAppBinding>;
   authorizeScheduled: (account: SummaryDueAccount, client: PoolClient) => Promise<void>;
   reportFailure: (code: string) => void;
+  beforeTick?: (now: Date) => Promise<void>;
 }
 
 export interface WhatsAppSummaryTickResult {
@@ -58,6 +59,8 @@ export class WhatsAppSummaryWorker {
 
   private async run(now: Date): Promise<WhatsAppSummaryTickResult[]> {
     const result: WhatsAppSummaryTickResult[] = [];
+    if (this.stopping) throw new FoundationError('WHATSAPP_SUMMARY_WORKER_STOPPED');
+    await this.options.beforeTick?.(now);
     if (this.stopping) throw new FoundationError('WHATSAPP_SUMMARY_WORKER_STOPPED');
     for (const account of await this.options.store.due(now)) {
       if (this.stopping) break;

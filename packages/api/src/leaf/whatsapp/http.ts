@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Router } from 'express';
+import { companyChatPreferences, WhatsAppAccessError } from '@librechat/data-schemas';
 import type {
   WhatsAppAccount,
   WhatsAppChat,
@@ -7,6 +8,7 @@ import type {
   WhatsAppPage,
   WhatsAppPreferredChat,
 } from 'librechat-data-provider';
+import type { WhatsAppPreferenceInput } from 'librechat-data-provider';
 import type { WhatsAppMessageQuery } from 'librechat-data-provider';
 import type { Request, RequestHandler } from 'express';
 import type { Pool, PoolClient } from 'pg';
@@ -129,6 +131,10 @@ export interface WhatsAppHttpOptions {
 
 function statusFor(code: string): number {
   switch (code) {
+    case 'WHATSAPP_COMPANY_POLICY_REQUIRED':
+      return 409;
+    case 'WHATSAPP_COMPANY_POLICY_ADMIN_ONLY':
+      return 403;
     case 'SESSION_INVALID':
       return 401;
     case 'WHATSAPP_ACCOUNT_NOT_FOUND':
@@ -210,6 +216,11 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
         let code = 'WHATSAPP_REQUEST_FAILED';
         if (error instanceof FoundationError) {
           code = error.code;
+        } else if (error instanceof WhatsAppAccessError) {
+          code =
+            error.code === 'WHATSAPP_ACCESS_DENIED'
+              ? 'WHATSAPP_ACCOUNT_NOT_FOUND'
+              : 'WHATSAPP_PREFERENCES_INVALID';
         } else if (error instanceof WhatsAppCompanyLineError) {
           if (error.code === 'CHAT_NOT_FOUND') code = 'WHATSAPP_CHAT_NOT_FOUND';
           if (error.code === 'CURSOR_INVALID') code = 'WHATSAPP_CURSOR_INVALID';
@@ -252,6 +263,52 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
       throw new FoundationError('WHATSAPP_CHAT_NOT_FOUND');
     return parsed.data;
   };
+  const companyPreferences = async (req: Request, input?: WhatsAppPreferenceInput) => {
+    const company = await companyAccess(req);
+    if (!company) return null;
+    if (input && 'dailySummaryEnabled' in input)
+      throw new FoundationError('WHATSAPP_COMPANY_POLICY_ADMIN_ONLY');
+    const client = await options.pool.connect();
+    let active = false;
+    let discard = false;
+    const check = async () => {
+      const current = await options.context(req, client);
+      if (
+        current.tenantId !== company.owner.tenantId ||
+        current.riverUserId !== company.owner.riverUserId
+      )
+        throw new FoundationError('SESSION_INVALID');
+      if (input) await options.authorizeWrite(req, company.owner, client);
+    };
+    try {
+      await client.query('BEGIN');
+      active = true;
+      await check();
+      const result = await companyChatPreferences(
+        client,
+        company.scope,
+        company.owner.riverUserId,
+        chatId(req),
+        input,
+      );
+      await check();
+      await client.query('COMMIT');
+      active = false;
+      return result;
+    } catch (error) {
+      if (active) {
+        try {
+          await client.query('ROLLBACK');
+        } catch {
+          discard = true;
+          throw new FoundationError('WHATSAPP_REQUEST_FAILED');
+        }
+      }
+      throw error;
+    } finally {
+      client.release(discard);
+    }
+  };
   router.get(
     '/accounts',
     handle(async (req) => {
@@ -284,10 +341,7 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
       const companyAccounts = [
         ...((await options.companyLines?.listAccounts(owner, companyAdminRead)) ?? []),
       ];
-      const accounts = [
-        ...personalAccounts,
-        ...companyAccounts,
-      ];
+      const accounts = [...personalAccounts, ...companyAccounts];
       const configuredPreferredAccountId = await options.preferredAccount?.(owner);
       if (
         configuredPreferredAccountId !== undefined &&
@@ -307,14 +361,14 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
         assignedCompanyAccounts.length === 1
           ? assignedCompanyAccounts[0].id
           : preferredAssignedCompany;
-      const preferredAccountId =
-        preferredCompanyAccount ??
-        (assignedCompanyAccounts.length > 1
-          ? undefined
-          : configuredPreferredAccountId !== undefined &&
-              accounts.some((item) => item.id === configuredPreferredAccountId)
-            ? configuredPreferredAccountId
-            : undefined);
+      let preferredAccountId = preferredCompanyAccount;
+      if (
+        preferredAccountId === undefined &&
+        assignedCompanyAccounts.length <= 1 &&
+        configuredPreferredAccountId !== undefined &&
+        accounts.some((item) => item.id === configuredPreferredAccountId)
+      )
+        preferredAccountId = configuredPreferredAccountId;
       return {
         accounts,
         capabilities,
@@ -461,6 +515,8 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
     '/accounts/:accountId/chats/:chatId/preferences',
     handle(async (req) => {
       if (Object.keys(req.query).length) throw new FoundationError('WHATSAPP_PREFERENCES_INVALID');
+      const company = await companyPreferences(req);
+      if (company) return company;
       const { owner, binding } = await account(req);
       return store.preferences(owner, binding.accountId, chatId(req));
     }),
@@ -471,6 +527,8 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
       const input = preferenceInputSchema.safeParse(req.body);
       if (!input.success || Object.keys(req.query).length)
         throw new FoundationError('WHATSAPP_PREFERENCES_INVALID');
+      const company = await companyPreferences(req, input.data);
+      if (company) return company;
       const { owner, binding } = await account(req);
       return store.preferences(
         owner,

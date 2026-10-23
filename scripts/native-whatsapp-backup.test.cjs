@@ -17,6 +17,15 @@ const companySchema = path.join(
   'whatsapp-company-lines',
   'postgres.ts',
 );
+const companyPolicySchema = path.join(
+  __dirname,
+  '..',
+  'packages',
+  'data-schemas',
+  'src',
+  'methods',
+  'whatsappCompanyPolicy.ts',
+);
 const backupContract = path.join(
   __dirname,
   '..',
@@ -82,31 +91,53 @@ function validSnapshot() {
   };
 }
 test('native company snapshot table contract matches every actual PostgreSQL schema table', () => {
-  const source = fs.readFileSync(companySchema, 'utf8');
+  const additionalSchemas = [
+    'whatsappAccess.ts',
+    'whatsappEnrollment.ts',
+    'whatsappSummary.ts',
+    'whatsappPreferences.ts',
+  ].map((file) => path.join(path.dirname(companyPolicySchema), file));
+  const source = [companySchema, companyPolicySchema, ...additionalSchemas]
+    .map((file) => fs.readFileSync(file, 'utf8'))
+    .join('\n');
   const actualKeys = new Map(),
     marker = 'CREATE TABLE IF NOT EXISTS ';
-  for (let offset = 0; (offset = source.indexOf(marker, offset)) >= 0;) {
+  for (let offset = 0; (offset = source.indexOf(marker, offset)) >= 0; ) {
     const nameStart = offset + marker.length,
       open = source.indexOf('(', nameStart),
-      close = source.indexOf('\n  )`', open);
+      close = source.indexOf(')`', open);
     assert.notEqual(open, -1, `schema table opening not found at ${offset}`);
     assert.notEqual(close, -1, `schema table closing not found at ${offset}`);
     const name = source.slice(nameStart, open).trim(),
       body = source.slice(open + 1, close);
     const primaryKey =
-      body.match(/PRIMARY KEY \(([^)]+)\)/) || body.match(/^ {4}([a-z_]+) [^\n]*PRIMARY KEY/m);
+      body.match(/PRIMARY KEY\s*\(([^)]+)\)/) || body.match(/^ {4}([a-z_]+) [^\n]*PRIMARY KEY/m);
     assert.ok(primaryKey, `primary key not found for ${name}`);
     actualKeys.set(name, primaryKey[1].replace(/\s/g, ''));
-    offset = close + 5;
+    offset = close + 2;
   }
   const actual = [...actualKeys.keys()].sort();
   assert.equal(
     actual.length,
-    18,
+    27,
     'update the explicit native backup table contract for every schema addition',
   );
   assert.deepEqual([...worker.COMPANY_TABLES].sort(), actual);
-  const legacy = actual.filter((table) => table !== 'leaf_whatsapp_company.source_scan_state');
+  const legacy = actual.filter(
+    (table) =>
+      table !== 'leaf_whatsapp_company.source_scan_state' &&
+      ![
+        'line_policies',
+        'project_lines',
+        'line_grants',
+        'project_line_events',
+        'line_enrollment_attempts',
+        'line_enrollments',
+        'summary_state',
+        'daily_summaries',
+        'user_chat_preferences',
+      ].some((name) => table === `leaf_whatsapp_company.${name}`),
+  );
   assert.equal(legacy.length, 17);
   assert.deepEqual([...worker.COMPANY_TABLES_V1].sort(), legacy);
   const documented = [
@@ -150,9 +181,9 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
   const snapshot = validSnapshot();
   assert.equal(worker.validateSnapshot(snapshot), snapshot);
 });
-test('legacy v1 snapshots remain valid while v2 requires the source scan state table', () => {
+test('legacy v1 and v2 snapshots remain valid while v3 requires line policies', () => {
   const current = validSnapshot();
-  assert.equal(current.company_table_set_version, 2);
+  assert.equal(current.company_table_set_version, 3);
   assert.equal(worker.validateSnapshot(current), current);
 
   const legacy = {
@@ -163,6 +194,22 @@ test('legacy v1 snapshots remain valid while v2 requires the source scan state t
     ),
   };
   assert.equal(worker.validateSnapshot(legacy), legacy);
+
+  const previous = {
+    ...current,
+    company_table_set_version: 2,
+    company_tables: Object.fromEntries(
+      worker.COMPANY_TABLES_V2.map((table) => [table, current.company_tables[table]]),
+    ),
+  };
+  assert.equal(worker.validateSnapshot(previous), previous);
+
+  const missingPolicy = structuredClone(current);
+  delete missingPolicy.company_tables['leaf_whatsapp_company.line_policies'];
+  assert.throws(
+    () => worker.validateSnapshot(missingPolicy),
+    /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/,
+  );
 
   const missingScanState = structuredClone(current);
   delete missingScanState.company_tables['leaf_whatsapp_company.source_scan_state'];
@@ -268,7 +315,7 @@ test('native snapshot validation fails closed on missing, invented, malformed or
       };
     },
     (snapshot) => {
-      snapshot.company_table_set_version = 3;
+      snapshot.company_table_set_version = 4;
     },
   ]) {
     const snapshot = validSnapshot();
@@ -278,14 +325,14 @@ test('native snapshot validation fails closed on missing, invented, malformed or
 });
 test('company table SQL is read-only, bounded, deterministic and covers the schema set', () => {
   ps(`
- foreach($version in @(1,2)){
+ foreach($version in @(1,2,3)){
    $tables=Get-NativeCompanyTableMap $version
    $sql=Get-NativeCompanyTableSql $version
    if($sql -cne (Get-NativeCompanyTableSql $version)){throw 'COMPANY_TABLE_QUERY_NONDETERMINISTIC'}
    foreach($table in $tables.Keys){$prefix="'$table',(SELECT json_build_object('row_count',count(*),'row_fingerprint'";if(-not $sql.Contains($prefix)){throw 'COMPANY_TABLE_QUERY_MISSING'};$bounded="FROM (SELECT * FROM $table ORDER BY "+$tables[$table]+" LIMIT 100001) r)";if(-not $sql.Contains($bounded)){throw 'COMPANY_TABLE_QUERY_UNBOUNDED'}}
  }
  $script:capturedSql=''
- function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":2,"company_tables":{}}'}
+ function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":3,"company_tables":{}}'}
  [void](Get-NativeSnapshot ('a'*64))
  if($capturedSql -cnotmatch 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' -or $capturedSql -cnotmatch "SET LOCAL TIME ZONE 'UTC';" -or $capturedSql -cnotmatch 'ROLLBACK;' -or $capturedSql -cnotmatch 'company_tables' -or $capturedSql -cnotmatch 'source_scan_state'){throw 'COMPANY_TABLE_QUERY_NOT_READ_ONLY'}
  `);

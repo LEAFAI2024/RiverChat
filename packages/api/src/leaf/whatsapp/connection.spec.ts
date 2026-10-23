@@ -560,6 +560,9 @@ describe('connection lifecycle with synthetic external registry/process', () => 
   let app: express.Express;
   let config: receiver.WhatsAppConnectionConfig;
   let allowPersonalAccountCreation: boolean;
+  let companyAccount: boolean;
+  let companyPairingAllowed: boolean;
+  let verifyConnectedIdentity: jest.Mock<Promise<void>, [WhatsAppBinding, PoolClient]>;
   const check: ConnectionAuthorize = async () => {
     if (revoked) throw new FoundationError('SESSION_INVALID');
   };
@@ -613,6 +616,11 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     backgroundRevoked = false;
     expectShutdownFailure = false;
     allowPersonalAccountCreation = true;
+    companyAccount = false;
+    companyPairingAllowed = true;
+    verifyConnectedIdentity = jest.fn<Promise<void>, [WhatsAppBinding, PoolClient]>(
+      async () => undefined,
+    );
     capture = jest.fn(async (_binding, authorize) => authorize(registry.client));
     report = jest.fn();
     child = syntheticChild();
@@ -631,6 +639,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
         },
         capture,
         reportFailure: report,
+        verifyConnectedIdentity,
       },
       registry,
     );
@@ -656,6 +665,8 @@ describe('connection lifecycle with synthetic external registry/process', () => 
           return { tenantId: owner.tenantId, riverUserId: req.get('x-test-user')! };
         },
         authorizeWrite: async () => check(registry.client),
+        isCompanyAccount: async () => companyAccount,
+        canPairCompanyAccount: async () => companyPairingAllowed,
         reportFailure: report,
       }),
     );
@@ -1009,6 +1020,35 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     await connections.disconnect(owner, binding.accountId, check);
     await expect(connections.assertReady(binding)).rejects.toThrow('NOT_READY');
   });
+  test('company policy resumes an authenticated receiver without QR or a signed-in user', async () => {
+    registry.rows.get(binding.accountId)!.authenticated = true;
+    revoked = true;
+    await connections.resumeCompanyReceiver(owner.tenantId, binding.accountId);
+    expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(true);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledWith(config, binding.storePath, false);
+    expect(registry.companyLineHandoverEnables).toEqual([true]);
+    await connections.resumeCompanyReceiver(owner.tenantId, binding.accountId);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+  });
+
+  test('company policy never initiates unattended pairing for an unauthenticated phone', async () => {
+    await expect(
+      connections.resumeCompanyReceiver(owner.tenantId, binding.accountId),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_CONNECTION_STOPPED' });
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(false);
+  });
+
+  test('company policy resumes only after current background authorization succeeds', async () => {
+    registry.rows.get(binding.accountId)!.authenticated = true;
+    backgroundRevoked = true;
+    await expect(
+      connections.resumeCompanyReceiver(owner.tenantId, binding.accountId),
+    ).rejects.toMatchObject({ code: 'WHATSAPP_OWNER_UNAVAILABLE' });
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+    expect(registry.rows.get(binding.accountId)!.state.desiredRunning).toBe(false);
+  });
+
   test('legacy personal binding pairs only on explicit connect and recovers after authentication', async () => {
     await mkdir(binding.storePath, { recursive: true });
     const row = registry.rows.get(binding.accountId)!;
@@ -2057,6 +2097,55 @@ describe('connection lifecycle with synthetic external registry/process', () => 
       write_allowed: false,
     });
     expect(create).not.toHaveBeenCalled();
+  });
+  test('company QR is hidden after pairing permission is revoked and the in-flight attempt stops', async () => {
+    companyAccount = true;
+    const route = `/whatsapp/accounts/${binding.accountId}`;
+    await request(app)
+      .post(route + '/connect')
+      .set('x-test-user', owner.riverUserId)
+      .set('origin', origin)
+      .send({ consent: true })
+      .expect(200);
+    event('qr_code', { code: 'synthetic-private-company-qr' });
+    await settle();
+    companyPairingAllowed = false;
+    const response = await request(app)
+      .get(route + '/connection')
+      .set('x-test-user', owner.riverUserId)
+      .expect(200);
+    expect(response.body.connection).not.toHaveProperty('qrCode');
+    expect(response.body.connection).not.toHaveProperty('qrExpiresAt');
+    event('connected');
+    await settle();
+    expect(registry.rows.get(binding.accountId)?.authenticated).toBe(false);
+    expect(capture).not.toHaveBeenCalled();
+    expect(registry.rows.get(binding.accountId)?.state.phase).toBe('failed');
+  });
+  test('company pairing permission is required before starting a provider process', async () => {
+    companyAccount = true;
+    companyPairingAllowed = false;
+    const response = await request(app)
+      .post(`/whatsapp/accounts/${binding.accountId}/connect`)
+      .set('x-test-user', owner.riverUserId)
+      .set('origin', origin)
+      .send({ consent: true })
+      .expect(403);
+    expect(response.body.error_code).toBe('WHATSAPP_COMPANY_PAIRING_DENIED');
+    expect(receiver.spawnWhatsAppReceiver).not.toHaveBeenCalled();
+  });
+  test('a rejected phone identity cannot authenticate, start sync or capture messages', async () => {
+    verifyConnectedIdentity.mockRejectedValue(
+      new FoundationError('WHATSAPP_COMPANY_PHONE_MISMATCH'),
+    );
+    await connections.connect(owner, binding.accountId, check);
+    event('connected');
+    await settle();
+    expect(verifyConnectedIdentity).toHaveBeenCalledWith(binding, registry.client);
+    expect(registry.rows.get(binding.accountId)?.authenticated).toBe(false);
+    expect(receiver.spawnWhatsAppReceiver).toHaveBeenCalledTimes(1);
+    expect(capture).not.toHaveBeenCalled();
+    expect(registry.rows.get(binding.accountId)?.state.phase).toBe('failed');
   });
   test.each(['WHATSAPP_CONNECTION_CONFIG_INVALID', 'WHATSAPP_CONNECTION_STORE_INVALID'])(
     'HTTP keeps server-side %s in the service-failure class',

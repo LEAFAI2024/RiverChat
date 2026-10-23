@@ -4,6 +4,19 @@ export * from './common';
 export * from './crypto';
 export * from './schema';
 export * from './utils';
+export {
+  WHATSAPP_COMPANY_POLICY_SCHEMA,
+  WhatsAppCompanyPolicyError,
+  WhatsAppCompanyPolicyRollbackError,
+  WhatsAppCompanyPolicyStore,
+} from './methods/whatsappCompanyPolicy';
+export type {
+  WhatsAppCompanyPolicy,
+  WhatsAppCompanyPolicyWrite,
+  WhatsAppCompanyPolicyPool,
+  WhatsAppCompanyPolicyClient,
+  WhatsAppCompanyPolicyErrorCode,
+} from './methods/whatsappCompanyPolicy';
 export { createModels } from './models';
 export { createMemoryCoreMethods } from './methods/memorycore';
 export type * from './types/memorycore';
@@ -128,3 +141,35 @@ export {
   warnOnMissingSearchTokens,
 } from './migrations';
 export type { SearchTokenBackfillResult } from './migrations';
+export {
+  WhatsAppAccessStore,
+  WhatsAppAccessError,
+  WHATSAPP_COMPANY_ACCESS_SCHEMA,
+  companyLineAccessSql,
+} from './methods/whatsappAccess';
+export type {
+  WhatsAppProjectGrant,
+  WhatsAppProjectLine,
+  WhatsAppProjectLineWrite,
+  WhatsAppProjectMembers,
+} from './methods/whatsappAccess';
+export {
+  WhatsAppEnrollmentStore,
+  WHATSAPP_COMPANY_ENROLLMENT_SCHEMA,
+  WHATSAPP_COMPANY_ENROLLMENT_ATTEMPT_SCHEMA,
+  assertCompanyEnrollmentEvidence,
+} from './methods/whatsappEnrollment';
+export type { WhatsAppLineEnrollment } from './methods/whatsappEnrollment';
+export {
+  WhatsAppCompanySummaryStore,
+  WhatsAppCompanySummaryError,
+  WHATSAPP_COMPANY_SUMMARY_SCHEMA,
+} from './methods/whatsappSummary';
+export type {
+  WhatsAppCompanySummarySchedule,
+  WhatsAppCompanySummarySnapshot,
+} from './methods/whatsappSummary';
+export {
+  companyChatPreferences,
+  WHATSAPP_COMPANY_USER_PREFERENCES_SCHEMA,
+} from './methods/whatsappPreferences';

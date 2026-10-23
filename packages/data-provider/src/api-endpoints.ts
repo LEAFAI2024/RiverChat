@@ -250,6 +250,7 @@ export const models = () => `${BASE_URL}/api/models`;
 export const login = () => `${BASE_URL}/api/auth/login`;
 export const leafLogin = () => `${BASE_URL}/api/auth/leaf/login`;
 export const leafContext = () => `${BASE_URL}/api/auth/leaf/context`;
+export const whatsappCompanySetup = () => `${BASE_URL}/api/auth/leaf/whatsapp/setup`;
 export const leafRoom = () => `${BASE_URL}/api/auth/leaf/room`;
 export const leafRefresh = () => `${BASE_URL}/api/auth/leaf/sync`;
 export const leafDrafts = () => `${BASE_URL}/api/auth/leaf/drafts`;

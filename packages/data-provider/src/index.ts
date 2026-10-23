@@ -107,6 +107,7 @@ export * from './codeEnvRef';
 export * from './leaf';
 export * from './leaf-composer';
 export * from './whatsapp';
+export * from './whatsappSetup';
 export * from './whatsappSearch';
 export * from './whatsappGroup';
 export * from './whatsappConnection';

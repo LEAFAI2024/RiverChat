@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import { Router } from 'express';
-import type { PoolClient } from 'pg';
 import type { Request, RequestHandler } from 'express';
-import type { WhatsAppHttpOptions } from './http';
+import type { PoolClient } from 'pg';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { SummaryModel } from './summaryModel';
+import type { WhatsAppHttpOptions } from './http';
 import { WhatsAppSummaryStore, summaryDateSchema } from './summary';
 import { FoundationError } from '../foundation/types';
 import { WhatsAppStore } from './store';
@@ -16,11 +16,22 @@ export interface WhatsAppSummaryHttpOptions extends Omit<WhatsAppHttpOptions, 'b
     client?: PoolClient,
   ) => Promise<WhatsAppBinding>;
   model: () => SummaryModel;
+  companySummaries?: {
+    list: (
+      owner: WhatsAppOwner,
+      id: string,
+      client: PoolClient,
+      cursor?: string,
+    ) => Promise<object>;
+    settings: (owner: WhatsAppOwner, id: string, client: PoolClient) => Promise<object>;
+  };
 }
 
 function errorStatus(code: string): number {
   if (code === 'SESSION_INVALID') return 401;
   if (code === 'WHATSAPP_ACCOUNT_NOT_FOUND') return 404;
+  if (code === 'WHATSAPP_COMPANY_POLICY_REQUIRED') return 409;
+  if (code === 'WHATSAPP_COMPANY_POLICY_ADMIN_ONLY') return 403;
   if (/RUNNING|CONFLICT|CONSENT_CHANGED|SOURCES_CHANGED/.test(code)) return 409;
   if (/MODEL|CREDENTIALS|TIMEOUT/.test(code)) return 503;
   if (/REQUEST_FAILED|UNLOCK_FAILED/.test(code)) return 500;
@@ -65,7 +76,9 @@ export function createWhatsAppSummaryRouter(options: WhatsAppSummaryHttpOptions)
           binding.accountId !== parsed.data
         )
           throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
-        await initialize();
+        if (binding.companyLine === true && req.method !== 'GET')
+          throw new FoundationError('WHATSAPP_COMPANY_POLICY_ADMIN_ONLY');
+        if (binding.companyLine !== true) await initialize();
         const result = await run(req, owner, parsed.data);
         const current = await options.context(req);
         if (current.tenantId !== owner.tenantId || current.riverUserId !== owner.riverUserId)
@@ -93,8 +106,27 @@ export function createWhatsAppSummaryRouter(options: WhatsAppSummaryHttpOptions)
         binding.accountId !== id
       )
         throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      if (write && binding.companyLine === true)
+        throw new FoundationError('WHATSAPP_COMPANY_POLICY_ADMIN_ONLY');
       if (write) await options.authorizeWrite(req, owner, client);
     };
+  const companyRead = async (
+    req: Request,
+    owner: WhatsAppOwner,
+    id: string,
+    read: (client: PoolClient) => Promise<object>,
+  ) => {
+    if (!options.companySummaries) throw new FoundationError('WHATSAPP_COMPANY_POLICY_REQUIRED');
+    const client = await options.pool.connect();
+    try {
+      await fence(req, owner, id, false)(client);
+      const result = await read(client);
+      await fence(req, owner, id, false)(client);
+      return result;
+    } finally {
+      client.release();
+    }
+  };
   router.get(
     '/accounts/:accountId/summaries',
     handle(async (req, owner, id) => {
@@ -103,6 +135,10 @@ export function createWhatsAppSummaryRouter(options: WhatsAppSummaryHttpOptions)
         .strict()
         .safeParse(req.query);
       if (!query.success) throw new FoundationError('WHATSAPP_CURSOR_INVALID');
+      if ((await options.resolveBinding(owner, id)).companyLine === true)
+        return companyRead(req, owner, id, (client) =>
+          options.companySummaries!.list(owner, id, client, query.data.cursor),
+        );
       return store.list(owner, id, fence(req, owner, id, false), query.data.cursor);
     }),
   );
@@ -119,6 +155,10 @@ export function createWhatsAppSummaryRouter(options: WhatsAppSummaryHttpOptions)
     handle(async (req, owner, id) => {
       if (Object.keys(req.query).length)
         throw new FoundationError('WHATSAPP_SUMMARY_SETTINGS_INVALID');
+      if ((await options.resolveBinding(owner, id)).companyLine === true)
+        return companyRead(req, owner, id, (client) =>
+          options.companySummaries!.settings(owner, id, client),
+        );
       return store.settings(owner, id, fence(req, owner, id, false));
     }),
   );

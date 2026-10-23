@@ -1,3 +1,12 @@
+import {
+  WHATSAPP_COMPANY_POLICY_SCHEMA,
+  WHATSAPP_COMPANY_ACCESS_SCHEMA,
+  WHATSAPP_COMPANY_ENROLLMENT_SCHEMA,
+  WHATSAPP_COMPANY_ENROLLMENT_ATTEMPT_SCHEMA,
+  WHATSAPP_COMPANY_SUMMARY_SCHEMA,
+  WHATSAPP_COMPANY_USER_PREFERENCES_SCHEMA,
+} from '@librechat/data-schemas';
+
 export interface PostgresQueryResult<Row extends object = object> {
   rows: Row[];
   rowCount: number | null;
@@ -38,6 +47,7 @@ export const COMPANY_LINE_SCHEMA_BOOTSTRAP = [
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, line_id)
   )`,
+  WHATSAPP_COMPANY_POLICY_SCHEMA,
   `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.identity_generations (
     tenant_id text NOT NULL,
     line_id uuid NOT NULL,
@@ -463,6 +473,11 @@ export const COMPANY_LINE_SCHEMA_BOOTSTRAP = [
   `CREATE INDEX IF NOT EXISTS whatsapp_company_legacy_migration_source_lookup
     ON leaf_whatsapp_company.legacy_migration_ledger
       (source_tenant_id, source_account_id, observed_at DESC)`,
+  ...WHATSAPP_COMPANY_ACCESS_SCHEMA,
+  WHATSAPP_COMPANY_ENROLLMENT_ATTEMPT_SCHEMA,
+  WHATSAPP_COMPANY_ENROLLMENT_SCHEMA,
+  ...WHATSAPP_COMPANY_SUMMARY_SCHEMA,
+  WHATSAPP_COMPANY_USER_PREFERENCES_SCHEMA,
 ] as const;
 
 const BOOTSTRAP_LOCK_KEY = 'leaf-whatsapp-company-lines:schema-bootstrap:v1';

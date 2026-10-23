@@ -4,6 +4,7 @@ import { FoundationError } from '../foundation/types';
 export interface NativeLeafUser {
   provider: string;
   idOnTheSource?: string;
+  role?: string;
   tenantId?: string;
 }
 

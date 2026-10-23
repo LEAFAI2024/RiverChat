@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { Router } from 'express';
-import { PermissionTypes } from 'librechat-data-provider';
+import { PermissionTypes, leafFeaturePermissionsSchema } from 'librechat-data-provider';
+import { WhatsAppCompanyPolicyStore, WhatsAppAccessStore } from '@librechat/data-schemas';
 import type { AuditLogMethods, SystemCapability } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { Request, RequestHandler, Response } from 'express';
@@ -89,7 +90,12 @@ export type { NativeLeafUser } from './provision';
 
 type WhatsAppCompanyLineAdminRuntimeOptions = Omit<
   WhatsAppCompanyLineAdminOptions,
-  'store' | 'recordMutationIntent'
+  | 'store'
+  | 'policyStore'
+  | 'accessStore'
+  | 'listEnrollments'
+  | 'enrollLine'
+  | 'recordMutationIntent'
 >;
 
 /** Tracks native initialization only; external account connectivity is not readiness. */
@@ -159,8 +165,7 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends
-    LeafFeatureDependencies,
+  extends LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -468,6 +473,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     env: options.env,
     detectUploadType: options.detectWhatsAppUploadType,
     findNativeUser: options.findNativeUser,
+    canPairCompanyUser: async (owner) => {
+      const native = await options.findNativeUser(owner.riverUserId);
+      if (!native || native.provider !== 'leaf' || !native.role) return false;
+      if (!options.getRoleByName) throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
+      const role = await options.getRoleByName(native.role);
+      if (!role) throw new FoundationError('LEAF_ROLE_LOOKUP_UNAVAILABLE');
+      const policy = leafFeaturePermissionsSchema.safeParse(
+        role.permissions?.[PermissionTypes.LEAF_WHATSAPP],
+      );
+      return policy.success && policy.data.USE && policy.data.READ && policy.data.UPDATE;
+    },
     publicOrigin: publicOrigin.origin,
     requireAuth,
     authorizeCompanyAdminRead: async (req, owner) => {
@@ -499,6 +515,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     whatsappCompanyLineAdminRouter = createWhatsAppCompanyLineAdminRouter({
       ...options.whatsappCompanyLineAdmin,
       store: companyLineStore,
+      policyStore: new WhatsAppCompanyPolicyStore(pool),
+      accessStore: new WhatsAppAccessStore(pool),
+      listEnrollments: (tenantId) => whatsapp.listEnrollments(tenantId),
+      enrollLine: (input) => whatsapp.enrollCompanyLine(input),
       ensureReady: () => ready,
       recordMutationIntent: (intent) => companyLineStore.recordAdminAuditEvent(intent),
       listProviderAccounts: (context) => whatsapp.listProviderAccounts(context.tenantId),
@@ -818,15 +838,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         res.locals.leafCommunityToolPort = communityPort;
       }
       const invoke: LeafWorkToolPort = async (input) => {
+        const sourcePermissions = {
+          tasks: PermissionTypes.LEAF_TASKS,
+          work_orders: PermissionTypes.LEAF_WORK_ORDERS,
+          company_data: PermissionTypes.LEAF_WIKI,
+        } as const;
         for (const source of new Set(input.sources)) {
-          await authorizeFeature(
-            source === 'tasks'
-              ? PermissionTypes.LEAF_TASKS
-              : source === 'work_orders'
-                ? PermissionTypes.LEAF_WORK_ORDERS
-                : PermissionTypes.LEAF_WIKI,
-            'READ',
-          );
+          await authorizeFeature(sourcePermissions[source], 'READ');
         }
         await ready;
         const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
@@ -884,13 +902,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             }
           }
           const statuses = Object.values(sourceRefreshStatuses);
-          refreshStatus = statuses.includes('failed')
-            ? 'failed'
-            : statuses.includes('partial')
-              ? 'partial'
-              : statuses.includes('skipped')
-                ? 'skipped'
-                : 'completed';
+          refreshStatus = 'completed';
+          if (statuses.includes('skipped')) refreshStatus = 'skipped';
+          if (statuses.includes('partial')) refreshStatus = 'partial';
+          if (statuses.includes('failed')) refreshStatus = 'failed';
         }
         const [workSnapshot, companySnapshot] = await Promise.all([
           workSources.length > 0 && systemWork
@@ -980,14 +995,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         if (input.sources.includes('company_data'))
           await companyForms.authorizeGroup(owner, input.groupId);
         for (const source of new Set(input.sources))
-          await authorizeFeature(
-            source === 'tasks'
-              ? PermissionTypes.LEAF_TASKS
-              : source === 'work_orders'
-                ? PermissionTypes.LEAF_WORK_ORDERS
-                : PermissionTypes.LEAF_WIKI,
-            'READ',
-          );
+          await authorizeFeature(sourcePermissions[source], 'READ');
         if (assigneeReadAllowed)
           await foundation.createScope(owner, {
             type: 'single',

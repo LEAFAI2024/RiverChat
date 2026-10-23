@@ -78,6 +78,8 @@ export interface StaffProfile {
   readonly status: 'active' | 'inactive';
 }
 
+export type { WhatsAppCompanyPolicy } from 'librechat-data-provider';
+
 export type WhatsAppCompanyLineErrorCode =
   | 'INVALID_LINE_ID'
   | 'INVALID_TENANT_ID'

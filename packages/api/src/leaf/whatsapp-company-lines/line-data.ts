@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { companyLineAccessSql } from '@librechat/data-schemas';
 import type {
   WhatsAppChat,
   WhatsAppChatPreferences,
@@ -258,27 +259,13 @@ function validateAccess(access: WhatsAppCompanyLineDataAccess): void {
     throw new WhatsAppCompanyLineError('INVALID_PLATFORM_USER_ID');
 }
 
-/** Staff reads recheck current assignment in SQL; authorized company admins have line-scoped reads. */
+/** Staff reads recheck active administrator grants and current LEAF Group membership in SQL. */
 function currentAssignmentExists(
   lineAlias: string,
   userPlaceholder: string,
   adminReadPlaceholder: string,
 ): string {
-  return `(${adminReadPlaceholder}::boolean OR EXISTS (
-    SELECT 1 FROM leaf_whatsapp_company.line_assignment_events assignment
-    JOIN leaf_whatsapp_company.staff_profiles staff
-      ON staff.tenant_id=assignment.tenant_id
-      AND staff.staff_profile_id=assignment.assigned_staff_profile_id
-      AND staff.platform_user_id=${userPlaceholder} AND staff.status='active'
-    WHERE assignment.tenant_id=${lineAlias}.tenant_id
-      AND assignment.line_id=${lineAlias}.line_id
-      AND assignment.sequence_number=(
-        SELECT MAX(current_assignment.sequence_number)
-        FROM leaf_whatsapp_company.line_assignment_events current_assignment
-        WHERE current_assignment.tenant_id=assignment.tenant_id
-          AND current_assignment.line_id=assignment.line_id
-      )
-  ))`;
+  return companyLineAccessSql(lineAlias, userPlaceholder, adminReadPlaceholder);
 }
 
 /**
@@ -958,7 +945,7 @@ export class WhatsAppCompanyLineDataStore {
            ${
              includePreferences
                ? `,CASE WHEN preference.chat_id IS NULL THEN false ELSE preference.pinned END AS pinned,
-             CASE WHEN preference.chat_id IS NULL THEN false ELSE preference.daily_summary_enabled END AS daily_summary_enabled,
+             EXISTS(SELECT 1 FROM leaf_whatsapp_company.line_policies policy WHERE policy.tenant_id=c.tenant_id AND policy.line_id=c.line_id AND policy.daily_summary_enabled) AS daily_summary_enabled,
              to_char(preference.read_timestamp AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_timestamp,
              preference.read_message_id,
              CASE WHEN source_state.source_cursor IS NULL OR source_state.source_cursor < 0
@@ -975,9 +962,10 @@ export class WhatsAppCompanyLineDataStore {
              AND g.generation=c.identity_generation
           ${
             includePreferences || unreadOnly
-              ? `LEFT JOIN leaf_whatsapp_company.chat_preferences preference
+              ? `LEFT JOIN leaf_whatsapp_company.user_chat_preferences preference
            ON preference.tenant_id=c.tenant_id AND preference.line_id=c.line_id
              AND preference.identity_generation=c.identity_generation AND preference.chat_id=c.chat_id
+             AND preference.river_user_id=${includePreferences ? '$9' : '$8'}
          LEFT JOIN leaf_whatsapp_company.source_state source_state
            ON source_state.tenant_id=c.tenant_id AND source_state.line_id=c.line_id
              AND source_state.identity_generation=c.identity_generation
@@ -1000,7 +988,7 @@ export class WhatsAppCompanyLineDataStore {
            ${
              includePreferences || unreadOnly
                ? `,preference.chat_id,preference.pinned,
-             preference.daily_summary_enabled,preference.read_timestamp,preference.read_message_id,
+             preference.read_timestamp,preference.read_message_id,
              source_state.source_cursor,unread.count`
                : ''
            }

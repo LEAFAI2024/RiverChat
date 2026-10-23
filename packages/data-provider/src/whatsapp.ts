@@ -29,7 +29,8 @@ export interface WhatsAppCompanyAccount extends WhatsAppAccountBase {
   phoneNumber: string;
   /** False means the account is visible through company-admin read access, not staff assignment. */
   assignedToCurrentUser: boolean;
-  revision: 0;
+  receivingEnabled: boolean;
+  revision: number;
 }
 
 export type WhatsAppAccount = WhatsAppPersonalAccount | WhatsAppCompanyAccount;
@@ -61,7 +62,9 @@ export interface WhatsAppChatPreferences {
 }
 
 export type WhatsAppPreferenceInput =
-  { pinned: boolean } | { dailySummaryEnabled: boolean } | { readPosition: WhatsAppReadPosition };
+  | { pinned: boolean }
+  | { dailySummaryEnabled: boolean }
+  | { readPosition: WhatsAppReadPosition };
 
 export interface WhatsAppMedia {
   type: string;

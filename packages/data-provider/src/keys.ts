@@ -1,4 +1,5 @@
 export enum QueryKeys {
+  whatsappCompanySetup = 'whatsappCompanySetup',
   messagePageCursor = 'messagePageCursor',
   messageRecentIds = 'messageRecentIds',
   workOrders = 'workOrders',

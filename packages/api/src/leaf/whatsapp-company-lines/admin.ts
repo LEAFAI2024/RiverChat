@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
+import { WhatsAppCompanyPolicyError, WhatsAppAccessError } from '@librechat/data-schemas';
+import type {
+  WhatsAppCompanyPolicyStore,
+  WhatsAppAccessStore,
+  WhatsAppLineEnrollment,
+} from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   LegacyWhatsAppMigrationLedgerReviewItem,
@@ -99,6 +105,16 @@ type AdminStore = Pick<
 
 export interface WhatsAppCompanyLineAdminOptions {
   readonly store: AdminStore;
+  readonly policyStore: Pick<WhatsAppCompanyPolicyStore, 'get' | 'set'>;
+  readonly accessStore: Pick<WhatsAppAccessStore, 'listGroups' | 'listProjectLines' | 'configure'>;
+  readonly listEnrollments: (tenantId: string) => Promise<readonly WhatsAppLineEnrollment[]>;
+  readonly enrollLine: (input: {
+    context: WhatsAppCompanyLineAdminContext;
+    lineId: string;
+    phoneNumber: string;
+    expectedAccountId: string | null;
+    reason: string;
+  }) => Promise<WhatsAppLineEnrollment>;
   readonly ensureReady?: () => Promise<void>;
   readonly resolveTrustedContext: (
     request: Request,
@@ -163,6 +179,15 @@ const reasonSchema = z
   .refine((value) => value.trim() === value);
 const phoneSchema = z.string().regex(/^\+[1-9]\d{1,14}$/);
 const emptyQuerySchema = z.object({}).strict();
+const projectLineBodySchema = z
+  .object({
+    enabled: z.boolean(),
+    isDefault: z.boolean(),
+    expectedRevision: z.number().int().min(0).max(2147483646),
+    grants: z.array(z.object({ userId: actorIdSchema, canPair: z.boolean() }).strict()).max(100),
+    reason: reasonSchema,
+  })
+  .strict();
 const platformUserQuerySchema = z
   .object({
     search: z.string().trim().min(1).max(100).optional(),
@@ -215,6 +240,26 @@ const identityConfirmationBodySchema = z
   .object({
     providerAccountId: uuidSchema,
     confirmedPhoneNumber: phoneSchema,
+    reason: reasonSchema,
+  })
+  .strict();
+const policyBodySchema = z
+  .object({
+    receivingEnabled: z.boolean(),
+    dailySummaryEnabled: z.boolean(),
+    timeZone: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine((value) => {
+        try {
+          new Intl.DateTimeFormat('en', { timeZone: value });
+          return value.trim() === value;
+        } catch {
+          return false;
+        }
+      }),
+    expectedRevision: z.number().int().nonnegative().safe(),
     reason: reasonSchema,
   })
   .strict();
@@ -277,6 +322,14 @@ function statusForDomainError(code: WhatsAppCompanyLineError['code']): number {
 }
 
 function sendFailure(response: Response, error: unknown): void {
+  if (error instanceof WhatsAppAccessError) {
+    let status = 503;
+    if (error.code === 'WHATSAPP_ACCESS_INVALID') status = 400;
+    if (error.code === 'WHATSAPP_ACCESS_CONFLICT') status = 409;
+    if (error.code === 'WHATSAPP_ACCESS_DENIED') status = 403;
+    response.status(status).json({ success: false, error_code: error.code, write_allowed: false });
+    return;
+  }
   if (error instanceof AdminHttpError) {
     response.status(error.status).json({
       success: false,
@@ -287,6 +340,19 @@ function sendFailure(response: Response, error: unknown): void {
   }
   if (error instanceof WhatsAppCompanyLineError) {
     response.status(statusForDomainError(error.code)).json({
+      success: false,
+      error_code: error.code,
+      write_allowed: false,
+    });
+    return;
+  }
+  if (error instanceof WhatsAppCompanyPolicyError) {
+    let status = 503;
+    if (error.code === 'COMPANY_LINE_NOT_FOUND') status = 404;
+    if (error.code === 'POLICY_REVISION_CONFLICT' || error.code === 'POLICY_AUDIT_CONFLICT')
+      status = 409;
+    if (error.code === 'POLICY_INVALID') status = 400;
+    response.status(status).json({
       success: false,
       error_code: error.code,
       write_allowed: false,
@@ -376,6 +442,98 @@ export function createWhatsAppCompanyLineAdminRouter(
     await execute(request, response, 'read', async (context) => {
       parseEmptyQuery(request.query);
       response.json(await options.store.listLines(context.tenantId));
+    });
+  });
+
+  router.get('/lines/:lineId/policy', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      const lineId = parseLineId(request.params.lineId);
+      if (!(await options.store.getLine(context.tenantId, lineId))) {
+        throw new AdminHttpError(404, 'COMPANY_LINE_NOT_FOUND');
+      }
+      response.json({ policy: await options.policyStore.get(context.tenantId, lineId) });
+    });
+  });
+
+  router.get('/groups', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      response.json({ groups: await options.accessStore.listGroups(context.tenantId) });
+    });
+  });
+
+  router.get('/enrollments', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      response.json({ enrollments: await options.listEnrollments(context.tenantId) });
+    });
+  });
+
+  router.post('/lines/:lineId/enrollment', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      parseEmptyQuery(request.query);
+      const lineId = parseLineId(request.params.lineId);
+      const input = parseBody(
+        z
+          .object({
+            phoneNumber: phoneSchema,
+            expectedAccountId: uuidSchema.nullable(),
+            reason: reasonSchema,
+          })
+          .strict(),
+        request.body,
+      );
+      response
+        .status(201)
+        .json({ enrollment: await options.enrollLine({ context, lineId, ...input }) });
+    });
+  });
+
+  router.get('/project-lines', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      response.json({ projectLines: await options.accessStore.listProjectLines(context.tenantId) });
+    });
+  });
+
+  router.put('/groups/:groupId/lines/:lineId', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      parseEmptyQuery(request.query);
+      const groupId = parseBody(actorIdSchema, request.params.groupId);
+      const lineId = parseLineId(request.params.lineId);
+      const input = parseBody(projectLineBodySchema, request.body);
+      const eligible = await Promise.all(
+        input.grants.map((grant) => options.isEligiblePlatformUser(context, grant.userId)),
+      );
+      if (eligible.some((allowed) => !allowed))
+        throw new AdminHttpError(404, 'WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USER_NOT_FOUND');
+      const projectLine = await options.accessStore.configure({
+        ...input,
+        groupId,
+        lineId,
+        tenantId: context.tenantId,
+        actorUserId: context.actorUserId,
+        auditId: randomUUID(),
+      });
+      response.json({ projectLine });
+    });
+  });
+
+  router.put('/lines/:lineId/policy', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      parseEmptyQuery(request.query);
+      const lineId = parseLineId(request.params.lineId);
+      const input = parseBody(policyBodySchema, request.body);
+      const policy = await options.policyStore.set({
+        tenantId: context.tenantId,
+        lineId,
+        ...input,
+        auditId: randomUUID(),
+        changedByUserId: context.actorUserId,
+        occurredAt: new Date().toISOString(),
+      });
+      response.json({ policy });
     });
   });
 

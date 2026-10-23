@@ -67,6 +67,7 @@ import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from
 import type { ScheduleMCPConsentView, ConfirmScheduleMCPConsent } from './types/scheduleConsent';
 import type { NotebookDailyInput, NotebookDailyResult } from './notebook';
 import type { TodoInput, TodoEdit, TodoItem, TodoPage } from './todo';
+import type { WhatsAppCompanySetup } from './whatsappSetup';
 import type { TFileConfig } from './file-config';
 import type * as tl from './types/tools';
 import type * as t from './types';
@@ -83,6 +84,7 @@ import {
 } from './notebook';
 import { todoInputSchema, todoEditSchema, todoItemResponseSchema, todoPageSchema } from './todo';
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
+import { whatsappCompanySetupSchema } from './whatsappSetup';
 import * as permissions from './accessPermissions';
 import * as endpoints from './api-endpoints';
 import { uploadEventStream } from './upload';
@@ -97,6 +99,18 @@ import * as sk from './types/skills';
 import * as f from './types/files';
 import * as config from './config';
 import request from './request';
+
+export async function getWhatsAppCompanySetup(): Promise<WhatsAppCompanySetup> {
+  const result = await request.get<WhatsAppCompanySetup>(endpoints.whatsappCompanySetup());
+  const parsed = whatsappCompanySetupSchema.safeParse(result);
+  if (
+    !parsed.success ||
+    new Set(parsed.data.lines.map((line) => line.accountId)).size !== parsed.data.lines.length
+  ) {
+    throw new Error('WHATSAPP_COMPANY_SETUP_INVALID');
+  }
+  return parsed.data;
+}
 import * as s from './schemas';
 import * as r from './roles';
 

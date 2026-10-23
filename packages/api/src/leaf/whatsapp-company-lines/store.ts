@@ -1,6 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { assertCompanyEnrollmentEvidence } from '@librechat/data-schemas';
+import type {
+  IdentifiedWhatsAppCompanyLine,
+  LineAssignmentEvent,
+  PendingWhatsAppCompanyLine,
+  StaffProfile,
+  VerifiedPhoneIdentityEvidence,
+  WhatsAppCompanyLine,
+} from './types';
+import type { WhatsAppCompanyLineDataScope } from './line-data';
 import type { PostgresClient, PostgresPool } from './postgres';
-import { PostgresTransactionRollbackError } from './postgres';
 import {
   createPendingWhatsAppCompanyLine,
   disconnectWhatsAppCompanyLine,
@@ -11,17 +20,9 @@ import {
   validateStaffProfile,
   verifyWhatsAppCompanyLineIdentity,
 } from './domain';
-import type {
-  IdentifiedWhatsAppCompanyLine,
-  LineAssignmentEvent,
-  PendingWhatsAppCompanyLine,
-  StaffProfile,
-  VerifiedPhoneIdentityEvidence,
-  WhatsAppCompanyLine,
-} from './types';
-import { WhatsAppCompanyLineError } from './types';
 import { inventoryLegacyWhatsAppSources } from './legacyInventory';
-import type { WhatsAppCompanyLineDataScope } from './line-data';
+import { PostgresTransactionRollbackError } from './postgres';
+import { WhatsAppCompanyLineError } from './types';
 
 interface IdentityRow {
   readonly generation: number;
@@ -542,16 +543,26 @@ export class WhatsAppCompanyLineStore {
     try {
       const rows = await client.query<LineRow>(
         `${lineSelect}
-          JOIN LATERAL (
+          LEFT JOIN LATERAL (
             SELECT assigned_staff_profile_id FROM leaf_whatsapp_company.line_assignment_events a
             WHERE a.tenant_id=l.tenant_id AND a.line_id=l.line_id
             ORDER BY sequence_number DESC LIMIT 1
           ) assignment ON TRUE
-          JOIN leaf_whatsapp_company.staff_profiles s
+          LEFT JOIN leaf_whatsapp_company.staff_profiles s
             ON s.tenant_id=l.tenant_id
             AND s.staff_profile_id=assignment.assigned_staff_profile_id
-            AND s.platform_user_id=$2 AND s.status='active'
-          WHERE l.tenant_id=$1 AND g.lifecycle IN ('active','disconnected')
+          WHERE l.tenant_id=$1 AND g.lifecycle IN ('active','disconnected','pending_verification')
+            AND EXISTS (
+              SELECT 1 FROM leaf_whatsapp_company.project_lines p
+              JOIN leaf_whatsapp_company.line_grants grant_row USING (tenant_id,group_id,line_id)
+              JOIN leaf_foundation.memberships member ON member.tenant_id=grant_row.tenant_id
+                AND member.group_id=grant_row.group_id AND member.river_user_id=grant_row.river_user_id
+                AND member.revoked_at IS NULL
+              WHERE p.tenant_id=l.tenant_id AND p.line_id=l.line_id AND p.enabled
+                AND grant_row.river_user_id=$2
+                AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+                  WHERE offboard.tenant_id=p.tenant_id AND offboard.platform_user_id=$2)
+            )
           ORDER BY l.display_name NULLS LAST,l.line_id,g.generation DESC`,
         [tenantId, platformUserId],
       );
@@ -580,6 +591,8 @@ export class WhatsAppCompanyLineStore {
          FROM leaf_whatsapp_company.identity_generations
          WHERE tenant_id=$1 AND lifecycle IN ('active','disconnected','retired')
            AND provider_account_reference IS NOT NULL
+         UNION SELECT account_id::text AS provider_account_reference
+           FROM leaf_whatsapp_company.line_enrollment_attempts WHERE tenant_id=$1
          ORDER BY provider_account_reference`,
         [tenantId],
       );
@@ -614,7 +627,9 @@ export class WhatsAppCompanyLineStore {
       const result = await client.query(
         `SELECT 1 FROM leaf_whatsapp_company.identity_generations
          WHERE tenant_id=$1 AND provider_account_reference=$2
-           AND lifecycle IN ('active','disconnected','retired') LIMIT 1`,
+           AND lifecycle IN ('active','disconnected','retired')
+         UNION SELECT 1 FROM leaf_whatsapp_company.line_enrollment_attempts
+           WHERE tenant_id=$1 AND account_id::text=$2 LIMIT 1`,
         [tenantId, providerAccountReference],
       );
       return result.rows.length === 1;
@@ -639,6 +654,7 @@ export class WhatsAppCompanyLineStore {
     return this.transaction(async (client) => {
       await requireLineRow(client, scope, true);
       const pending = await currentGeneration(client, scope, true);
+      await assertCompanyEnrollmentEvidence(client, evidence);
       const verified = verifyWhatsAppCompanyLineIdentity(pending, evidence);
       const result = await client.query(
         `UPDATE leaf_whatsapp_company.identity_generations
@@ -698,6 +714,7 @@ export class WhatsAppCompanyLineStore {
     return this.transaction(async (client) => {
       await requireLineRow(client, scope, true);
       const current = await currentGeneration(client, scope, true);
+      await assertCompanyEnrollmentEvidence(client, evidence);
       const connected = reconnectWhatsAppCompanyLine(current, evidence);
       const result = await client.query(
         `UPDATE leaf_whatsapp_company.identity_generations

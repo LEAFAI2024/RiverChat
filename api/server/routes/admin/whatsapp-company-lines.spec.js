@@ -24,6 +24,23 @@ const mockCreateLeafRuntime = jest.fn((options) => ({
   whatsappCompanyLineAdminRouter: createWhatsAppCompanyLineAdminRouter({
     ...options.whatsappCompanyLineAdmin,
     store: mockStore,
+    policyStore: {
+      get: async () => null,
+      set: async () => {
+        throw new Error('UNEXPECTED_POLICY_WRITE');
+      },
+    },
+    accessStore: {
+      listGroups: async () => [],
+      listProjectLines: async () => [],
+      configure: async () => {
+        throw new Error('UNEXPECTED_GRANT_WRITE');
+      },
+    },
+    listEnrollments: async () => [],
+    enrollLine: async () => {
+      throw new Error('UNEXPECTED_ENROLLMENT');
+    },
     ensureReady: async () => undefined,
     isEligiblePlatformUser: async () => false,
     listEligiblePlatformUsers: async () => [],

@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
+import { WhatsAppCompanyPolicyStore } from '@librechat/data-schemas';
 import type { PoolClient } from 'pg';
 import type {
   WhatsAppCompanyLineDataScope,
@@ -81,6 +82,12 @@ describe('company account assignment visibility', () => {
     jest
       .spyOn(CompanyLineStore.prototype, 'listCompanyProviderAccountReferences')
       .mockResolvedValue([assignedAccountId, unassignedAccountId]);
+    jest.spyOn(WhatsAppCompanyPolicyStore.prototype, 'get').mockResolvedValue({
+      receivingEnabled: true,
+      dailySummaryEnabled: false,
+      timeZone: 'UTC',
+      revision: 1,
+    });
     const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
     let adminRead = true;
     const runtime = createWhatsAppRuntime({
@@ -121,6 +128,14 @@ describe('company account assignment visibility', () => {
         expect.objectContaining({ id: assignedAccountId, assignedToCurrentUser: true }),
       ]);
       expect(listLines).toHaveBeenCalledTimes(1);
+      jest.mocked(WhatsAppCompanyPolicyStore.prototype.get).mockResolvedValue(null);
+      const missingPolicy = await request(app).get('/accounts').expect(409);
+      expect(missingPolicy.body).toMatchObject({
+        success: false,
+        error_code: 'WHATSAPP_COMPANY_POLICY_REQUIRED',
+        write_allowed: false,
+      });
+      expect(missingPolicy.body.accounts).toBeUndefined();
     } finally {
       await pool.end();
     }
@@ -226,10 +241,12 @@ describe('company phone receiving authorization', () => {
   test('first pairing remains tied to authenticated employee until provider identity is verified', async () => {
     const { client, query } = clientWith([]);
     const initialPairing = jest.fn(async () => undefined);
+    const companyPolicy = jest.fn(async () => undefined);
 
-    await authorizeWhatsAppCompanyLineBackground(client, binding, initialPairing);
+    await authorizeWhatsAppCompanyLineBackground(client, binding, initialPairing, companyPolicy);
 
     expect(initialPairing).toHaveBeenCalledTimes(1);
+    expect(companyPolicy).not.toHaveBeenCalled();
     expect(query.mock.calls[0][1]).toEqual([binding.tenantId, binding.accountId]);
   });
 
@@ -245,11 +262,13 @@ describe('company phone receiving authorization', () => {
       },
     ]);
     const initialPairing = jest.fn(async () => undefined);
+    const companyPolicy = jest.fn(async () => undefined);
 
     await expect(
-      authorizeWhatsAppCompanyLineBackground(client, binding, initialPairing),
+      authorizeWhatsAppCompanyLineBackground(client, binding, initialPairing, companyPolicy),
     ).resolves.toBeUndefined();
     expect(initialPairing).not.toHaveBeenCalled();
+    expect(companyPolicy).toHaveBeenCalledWith('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', client);
   });
 
   test('retired or ambiguous provider mappings never fall back to the original employee', async () => {
@@ -264,11 +283,13 @@ describe('company phone receiving authorization', () => {
       },
     ]);
     const initialPairing = jest.fn(async () => undefined);
+    const companyPolicy = jest.fn(async () => undefined);
 
     await expect(
-      authorizeWhatsAppCompanyLineBackground(client, binding, initialPairing),
+      authorizeWhatsAppCompanyLineBackground(client, binding, initialPairing, companyPolicy),
     ).rejects.toMatchObject({ code: 'WHATSAPP_COMPANY_LINE_UNVERIFIED' });
     expect(initialPairing).not.toHaveBeenCalled();
+    expect(companyPolicy).not.toHaveBeenCalled();
   });
 });
 

@@ -1,5 +1,7 @@
 import express from 'express';
 import request from 'supertest';
+import { randomUUID } from 'node:crypto';
+import type { WhatsAppCompanyPolicy } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type {
   WhatsAppCompanyLineAdminOptions,
@@ -117,6 +119,26 @@ function setup() {
     reason: input.reason,
     occurredAt: input.occurredAt,
   }));
+  const policy: WhatsAppCompanyPolicy = {
+    receivingEnabled: true,
+    dailySummaryEnabled: false,
+    timeZone: 'Asia/Singapore',
+    revision: 1,
+  };
+  const getPolicy = jest.fn(async () => policy);
+  const setPolicy = jest.fn(async () => policy);
+  const accessStore: WhatsAppCompanyLineAdminOptions['accessStore'] = {
+    listGroups: jest.fn(async () => []),
+    listProjectLines: jest.fn(async () => []),
+    configure: jest.fn(async (input) => ({
+      groupId: input.groupId,
+      lineId: input.lineId,
+      enabled: input.enabled,
+      isDefault: input.isDefault,
+      revision: input.expectedRevision + 1,
+      grants: input.grants,
+    })),
+  };
   const store: jest.Mocked<AdminStore> = {
     listLines,
     inventoryLegacySources,
@@ -176,6 +198,19 @@ function setup() {
   >(async (_input: WhatsAppCompanyLineIdentityConfirmationInput) => identityEvidence);
   const options: WhatsAppCompanyLineAdminOptions = {
     store,
+    policyStore: { get: getPolicy, set: setPolicy },
+    accessStore,
+    listEnrollments: jest.fn(async () => []),
+    enrollLine: jest.fn(async () => ({
+      tenantId,
+      lineId,
+      generation: 1,
+      accountId: providerAccountId,
+      expectedPhoneNumber: '+12025550123',
+      enrolledByUserId: actorUserId,
+      auditId: randomUUID(),
+      lifecycle: 'pending_verification' as const,
+    })),
     ensureReady,
     resolveTrustedContext,
     authorize,
@@ -204,8 +239,66 @@ function setup() {
     listMigrationLedger,
     recordMutationIntent,
     resolveIdentityConfirmation,
+    getPolicy,
+    setPolicy,
+    accessStore,
   };
 }
+
+test('administrator reads and changes persisted company policy with trusted scope', async () => {
+  const state = setup();
+  const before = await request(state.app).get(
+    `/admin/whatsapp-company-lines/lines/${lineId}/policy`,
+  );
+  expect(before.status).toBe(200);
+  expect(before.body.policy.timeZone).toBe('Asia/Singapore');
+  expect(state.getPolicy).toHaveBeenCalledWith(tenantId, lineId);
+
+  const updated = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/lines/${lineId}/policy`)
+    .send({
+      receivingEnabled: false,
+      dailySummaryEnabled: true,
+      timeZone: 'Asia/Singapore',
+      expectedRevision: 1,
+      reason,
+    });
+  expect(updated.status).toBe(200);
+  expect(state.setPolicy).toHaveBeenCalledWith(
+    expect.objectContaining({
+      tenantId,
+      lineId,
+      receivingEnabled: false,
+      dailySummaryEnabled: true,
+      expectedRevision: 1,
+      changedByUserId: actorUserId,
+      reason,
+    }),
+  );
+  expect(state.authorize).toHaveBeenCalledWith(
+    expect.anything(),
+    { tenantId, actorUserId },
+    'manage',
+  );
+});
+
+test('ordinary read permission cannot change company policy', async () => {
+  const state = setup();
+  state.authorize.mockImplementation(
+    async (_request, _context, permission) => permission === 'read',
+  );
+  const response = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/lines/${lineId}/policy`)
+    .send({
+      receivingEnabled: false,
+      dailySummaryEnabled: false,
+      timeZone: 'UTC',
+      expectedRevision: 1,
+      reason,
+    });
+  expect(response.status).toBe(403);
+  expect(state.setPolicy).not.toHaveBeenCalled();
+});
 
 beforeEach(() => jest.clearAllMocks());
 
