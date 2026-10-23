@@ -45,8 +45,7 @@ export interface MemoryCoreCaptureSources extends MemoryCoreCaptureRefs {
 }
 
 export type MemoryCoreCaptureOutcome =
-  | { state: 'delivered' }
-  | { state: 'failed'; errorCode: string; retryAt?: Date };
+  { state: 'delivered' } | { state: 'failed'; errorCode: string; retryAt?: Date };
 
 export type MemoryCoreSourceInput = MemoryCoreCaptureRefs & {
   owner: MemoryCoreOwner;
@@ -59,10 +58,7 @@ export type MemoryCoreSourceValidation =
   | {
       ok: false;
       code:
-        | 'STALE_GENERATION'
-        | 'SOURCE_UNAVAILABLE'
-        | 'SOURCE_PROTECTED'
-        | 'SOURCE_VERSION_MISMATCH';
+        'STALE_GENERATION' | 'SOURCE_UNAVAILABLE' | 'SOURCE_PROTECTED' | 'SOURCE_VERSION_MISMATCH';
     };
 
 export type MemoryCoreScopeValidation =
@@ -78,6 +74,11 @@ export type MemoryCoreScopeValidation =
     };
 
 export interface MemoryCoreMethods {
+  /** Server-only: turnId must come from trusted server state, never tool/model/client input.
+   * Reservations consume calls permanently, including retries. Changed limits are rejected.
+   * Invalid arguments throw MEMORYCORE_INVALID_ARGUMENT; operational failures propagate.
+   */
+  reserveMemoryCoreBudget(input: MemoryCoreBudgetInput): Promise<MemoryCoreBudgetResult>;
   validateMemoryCoreScope(input: {
     owner: MemoryCoreOwner;
     generation: string;
@@ -132,4 +133,24 @@ export interface MemoryCoreMethods {
     limit: number;
     afterId?: string;
   }): Promise<MemoryCoreCaptureRecord[]>;
+}
+
+export interface MemoryCoreBudgetInput {
+  owner: MemoryCoreOwner;
+  turnId: string;
+  maxCalls: number;
+  tokenLimit: number;
+}
+
+export type MemoryCoreBudgetResult =
+  { ok: true; tokens: number } | { ok: false; code: 'MEMORY_TURN_BUDGET_REACHED' };
+
+export interface MemoryCoreBudgetRecord extends MemoryCoreOwner {
+  turnId: string;
+  maxCalls: number;
+  tokenLimit: number;
+  calls: number;
+  tokens: number;
+  createdAt: Date;
+  updatedAt: Date;
 }

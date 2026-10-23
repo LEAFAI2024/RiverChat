@@ -1,6 +1,7 @@
 import { Schema } from 'mongoose';
 import type { Model } from 'mongoose';
 import type { MemoryCoreCaptureRecord, MemoryCoreOwnerRecord } from '~/types/memorycore';
+import type { MemoryCoreBudgetRecord } from '~/types/memorycore';
 
 type OwnerDocument = MemoryCoreOwnerRecord;
 
@@ -11,6 +12,28 @@ const ownerFields = {
   tenantId: { type: String, default: undefined },
   deploymentId: { type: String, required: true },
 };
+
+const budgetSchema = new Schema<MemoryCoreBudgetRecord>(
+  {
+    ...ownerFields,
+    turnId: { type: String, required: true },
+    maxCalls: { type: Number, required: true },
+    tokenLimit: { type: Number, required: true },
+    calls: { type: Number, required: true },
+    tokens: { type: Number, required: true },
+  },
+  { timestamps: true },
+);
+budgetSchema.index({ deploymentId: 1, tenantId: 1, userId: 1, turnId: 1 }, { unique: true });
+
+export function createMemoryCoreBudgetModel(
+  mongoose: typeof import('mongoose'),
+): Model<MemoryCoreBudgetRecord> {
+  return (
+    mongoose.models.MemoryCoreBudget ??
+    mongoose.model<MemoryCoreBudgetRecord>('MemoryCoreBudget', budgetSchema)
+  );
+}
 
 const ownerSchema = new Schema<OwnerDocument>(
   {

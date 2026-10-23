@@ -12,6 +12,7 @@ import type {
 } from '~/types/memorycore';
 import { createMemoryCoreCaptureModel, createMemoryCoreOwnerModel } from '~/models/memorycore';
 import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
+import { createMemoryCoreBudgetModel } from '~/models/memorycore';
 
 interface SourceRow {
   conversationId: string;
@@ -99,6 +100,7 @@ function isDuplicateKey(error: unknown): boolean {
 export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): MemoryCoreMethods {
   const Owner = createMemoryCoreOwnerModel(mongoose);
   const Capture = createMemoryCoreCaptureModel(mongoose);
+  const Budget = createMemoryCoreBudgetModel(mongoose);
 
   function ownerRecord(row: MemoryCoreOwnerRecord): MemoryCoreOwnerRecord {
     return {
@@ -363,6 +365,60 @@ export function createMemoryCoreMethods(mongoose: typeof import('mongoose')): Me
   }
 
   return {
+    async reserveMemoryCoreBudget({ owner, turnId, maxCalls, tokenLimit }) {
+      if (!owner || typeof owner !== 'object') {
+        throw new Error('MEMORYCORE_INVALID_ARGUMENT');
+      }
+      const filter = { ...ownerPredicate(owner), turnId };
+      requireString(turnId);
+      if (
+        !Number.isSafeInteger(maxCalls) ||
+        maxCalls <= 0 ||
+        !Number.isSafeInteger(tokenLimit) ||
+        tokenLimit <= 0
+      ) {
+        throw new Error('MEMORYCORE_INVALID_ARGUMENT');
+      }
+      const tokens = Math.max(1, Math.floor(tokenLimit / maxCalls));
+      await Budget.init();
+      try {
+        await Budget.updateOne(
+          filter,
+          {
+            $setOnInsert: {
+              userId: owner.userId,
+              deploymentId: owner.deploymentId,
+              ...(owner.tenantId === undefined ? {} : { tenantId: owner.tenantId }),
+              turnId,
+              maxCalls,
+              tokenLimit,
+              calls: 0,
+              tokens: 0,
+            },
+          },
+          { upsert: true },
+        );
+      } catch (error) {
+        if (!isDuplicateKey(error)) {
+          throw error;
+        }
+        // A concurrent first reservation inserted the unique owner/turn row.
+      }
+      const result = await Budget.updateOne(
+        {
+          ...filter,
+          maxCalls,
+          tokenLimit,
+          calls: { $lt: maxCalls },
+          tokens: { $lte: tokenLimit - tokens },
+        },
+        { $inc: { calls: 1, tokens } },
+      );
+      return result.modifiedCount === 1
+        ? { ok: true, tokens }
+        : { ok: false, code: 'MEMORY_TURN_BUDGET_REACHED' };
+    },
+
     async listMemoryCorePendingOwners({ deploymentId, limit, afterId }) {
       requireString(deploymentId);
       const ambient = tenantStorage.getStore();
