@@ -153,7 +153,7 @@ export class WhatsAppCompanyPolicyStore {
          FROM leaf_whatsapp_company.line_policies p
          JOIN leaf_whatsapp_company.identity_generations g USING (tenant_id,line_id)
          JOIN leaf_whatsapp.connections c ON c.tenant_id=g.tenant_id
-           AND c.account_id=g.provider_account_reference
+           AND c.account_id::text=g.provider_account_reference
          WHERE p.receiving_enabled AND g.lifecycle='active'
            AND c.registered AND c.authenticated`,
       );

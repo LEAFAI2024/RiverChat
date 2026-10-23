@@ -217,6 +217,87 @@ integration(
       ).resolves.toMatchObject({ enabled: false, grants: [] });
     });
 
+    test('receiver discovery compares UUID connections with text provider references safely', async () => {
+      const columns = await pool.query(
+        `SELECT table_schema,column_name,data_type FROM information_schema.columns
+         WHERE (table_schema='leaf_whatsapp' AND table_name='connections' AND column_name='account_id')
+            OR (table_schema='leaf_whatsapp_company' AND table_name='identity_generations' AND column_name='provider_account_reference')
+         ORDER BY table_schema`,
+      );
+      expect(columns.rows.map((row: { data_type: string }) => row.data_type)).toEqual([
+        'uuid',
+        'text',
+      ]);
+      expect(await policies.receivingAccounts()).toEqual([]);
+      const auditId = randomUUID();
+      await enrollments.enroll({
+        tenantId,
+        lineId,
+        accountId,
+        expectedAccountId: null,
+        expectedPhoneNumber: '+12025550123',
+        actorUserId: admin,
+        auditId,
+        reason: 'Synthetic receiver discovery',
+        label: 'Synthetic receiver',
+        storePath: join(tmpdir(), accountId),
+        timeZone: 'Asia/Singapore',
+      });
+      const observation = parseWacliPhoneIdentityObservation(
+        {
+          success: true,
+          error: null,
+          data: {
+            authenticated: true,
+            linked_jid: '12025550123@s.whatsapp.net',
+            phone: '12025550123',
+          },
+        },
+        { providerAccountReference: accountId, observedAt: at },
+      );
+      await lines.verifyIdentity(
+        { tenantId, lineId },
+        confirmWhatsAppPhoneIdentity(observation, {
+          tenantId,
+          lineId,
+          identityGeneration: 1,
+          confirmedPhoneNumber: '+12025550123',
+          confirmedByUserId: admin,
+          verificationReference: `admin-enrollment:${auditId}`,
+          verifiedAt: at,
+        }),
+      );
+      expect(await policies.receivingAccounts()).toEqual([]);
+      await pool.query(
+        `UPDATE leaf_whatsapp.connections SET authenticated=true WHERE tenant_id=$1 AND account_id=$2`,
+        [tenantId, accountId],
+      );
+      expect(await policies.receivingAccounts()).toEqual([{ tenantId, accountId }]);
+      await pool.query(
+        `UPDATE leaf_whatsapp.connections SET registered=false WHERE tenant_id=$1 AND account_id=$2`,
+        [tenantId, accountId],
+      );
+      expect(await policies.receivingAccounts()).toEqual([]);
+      await pool.query(
+        `UPDATE leaf_whatsapp.connections SET registered=true WHERE tenant_id=$1 AND account_id=$2`,
+        [tenantId, accountId],
+      );
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.line_policies SET receiving_enabled=false WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      expect(await policies.receivingAccounts()).toEqual([]);
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.line_policies SET receiving_enabled=true WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      await pool.query(
+        `UPDATE leaf_whatsapp_company.identity_generations SET provider_account_reference='synthetic-non-uuid-reference' WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      expect(await policies.receivingAccounts()).toEqual([]);
+    });
+
     test('registers a pending company connection atomically and reserves it from personal writes', async () => {
       const enrolled = await enrollments.enroll({
         tenantId,
