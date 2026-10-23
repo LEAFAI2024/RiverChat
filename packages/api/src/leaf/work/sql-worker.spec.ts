@@ -1,4 +1,8 @@
-import type { CompanyFormDefinition, CompanyFormSqlRow } from '../company-data/types';
+import type {
+  CompanyFormCatalogEntry,
+  CompanyFormDefinition,
+  CompanyFormSqlRow,
+} from '../company-data/types';
 import type { WorkSqlRow } from './system-sync';
 import { executeLocalWorkSql } from './sql-worker';
 
@@ -102,6 +106,26 @@ const companyRows: CompanyFormSqlRow[] = [
     recordStatus: 'submitted',
     dataJson: JSON.stringify({ contact: 'Alex' }),
     sourceReadAt: '2026-10-20T10:00:00.000Z',
+  },
+];
+const companyCatalog: CompanyFormCatalogEntry[] = [
+  ...companyForms.map((form) => ({
+    groupId: form.groupId,
+    threadId: form.threadId,
+    formId: form.formId,
+    title: form.title,
+    submissionCount: form.submissionCount,
+    schemaJson: form.schemaJson,
+    sourceReadAt: form.sourceReadAt,
+  })),
+  {
+    groupId: '764',
+    threadId: 'blank-thread',
+    formId: 'blank-form',
+    title: 'Blank Form',
+    submissionCount: 0,
+    schemaJson: JSON.stringify({ fields: [{ key: 'details' }] }),
+    sourceReadAt: '2026-10-20T00:00:00.000Z',
   },
 ];
 
@@ -408,6 +432,7 @@ describe('isolated LEAF work SQL sandbox', () => {
       rows: [],
       companyForms,
       companyRows,
+      companyCatalog,
       groupId: '764',
       currentUserId: '27',
       assigneeReadAllowed: false,
@@ -424,6 +449,7 @@ describe('isolated LEAF work SQL sandbox', () => {
         rows: [],
         companyForms,
         companyRows,
+        companyCatalog,
         groupId: '764',
         currentUserId: '27',
         assigneeReadAllowed: false,
@@ -437,11 +463,26 @@ describe('isolated LEAF work SQL sandbox', () => {
         rows: [],
         companyForms,
         companyRows,
+        companyCatalog,
         groupId: '764',
         currentUserId: '27',
         assigneeReadAllowed: false,
       }).rows,
     ).toEqual([{ field_label: 'Opening time' }]);
+    expect(
+      executeLocalWorkSql({
+        sql: `SELECT title,submission_count,json_extract(schema_json,'$.fields[0].key') AS field_key
+          FROM application_form_catalog WHERE form_id='blank-form'`,
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows,
+        companyCatalog,
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }).rows,
+    ).toEqual([{ title: 'Blank Form', submission_count: 0, field_key: 'details' }]);
   });
 
   test('company form rows cannot cross the authorized Group or be read without the company_data source', () => {
@@ -461,6 +502,7 @@ describe('isolated LEAF work SQL sandbox', () => {
         rows: [],
         companyForms: [{ ...companyForms[0], groupId: '765' }],
         companyRows: [],
+        companyCatalog,
         groupId: '764',
         currentUserId: '27',
         assigneeReadAllowed: false,
@@ -473,6 +515,23 @@ describe('isolated LEAF work SQL sandbox', () => {
         rows: [],
         companyForms,
         companyRows: [{ ...companyRows[0], groupId: '765' }],
+        companyCatalog,
+        groupId: '764',
+        currentUserId: '27',
+        assigneeReadAllowed: false,
+      }),
+    ).toThrow('invalid company snapshot');
+    expect(() =>
+      executeLocalWorkSql({
+        sql: 'SELECT * FROM company_profiles',
+        sources: ['company_data'],
+        rows: [],
+        companyForms,
+        companyRows: [],
+        companyCatalog: [
+          { ...companyCatalog[0]!, title: 'Different source title' },
+          ...companyCatalog.slice(1),
+        ],
         groupId: '764',
         currentUserId: '27',
         assigneeReadAllowed: false,

@@ -285,6 +285,15 @@ async function createWorkRuntimeFixture(
   );
   track(
     jest.spyOn(LeafCompanyFormSync.prototype, 'exportForSql').mockResolvedValue({
+      catalog: companyFormDefinitions.map((form) => ({
+        groupId: form.groupId,
+        threadId: form.threadId,
+        formId: form.formId,
+        title: form.title,
+        submissionCount: form.submissionCount,
+        schemaJson: form.schemaJson,
+        sourceReadAt: form.sourceReadAt,
+      })),
       forms: companyFormDefinitions,
       rows: [],
       sourceCompleteness: 'complete',
@@ -1134,6 +1143,7 @@ describe('authenticated Wiki company-data SQL access', () => {
         false,
         expect.arrayContaining([expect.objectContaining({ formId: 'hours-form' })]),
         [],
+        expect.arrayContaining([expect.objectContaining({ formId: 'hours-form' })]),
         '901',
       );
       expect(result).toMatchObject({

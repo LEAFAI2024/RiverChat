@@ -1,17 +1,20 @@
 # Wiki company forms in the local SQL snapshot
 
-The service-owned `LeafCompanyFormSync` mirrors only the exact
-`Business Operating Hours Form` and `Vendor Staff Registration Form` from the
-Group-scoped Wiki MCP source. Its PostgreSQL rows are tenant- and Group-scoped
-under `leaf_foundation.application_forms`, `application_form_submissions`, and
-`application_form_sync_runs`. Every submission retains its form IDs, source
+The service-owned `LeafCompanyFormSync` mirrors every Group-scoped Wiki form
+template into `leaf_foundation.application_form_catalog`. Its PostgreSQL rows
+are tenant- and Group-scoped. The separate `application_forms` and
+`application_form_submissions` tables retain submitted-answer data only for the
+exact `Business Operating Hours Form` and `Vendor Staff Registration Form`.
+Every submission retains its form IDs, source
 timestamp, source/platform tags, schema or answer JSON, and integrity hash. The
 sync removes rows no longer in the source only after a complete source read; a
 partial or failed read keeps prior rows and cannot become a complete zero.
 
 The assistant uses the existing `leaf_query_local_work_sql` entry point with
 `sources: ["company_data"]`; this does not add one MCP tool per form. The
-isolated SQLite snapshot exposes `application_form_definitions`,
+isolated SQLite snapshot exposes `application_form_catalog` for all
+source-verified templates (including templates with a source-reported zero
+submission count), `application_form_definitions`,
 `application_form_submissions`, `company_profiles`, and `vendor_contacts`.
 `profile_json` and `contact_json` preserve source answer keys so SQL can use
 `json_extract`/`json_each` together with the verified form schema. The actual

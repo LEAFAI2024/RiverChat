@@ -22,7 +22,7 @@ function createFetch(responses: unknown[]) {
 }
 
 describe('LeafCompanyFormClient', () => {
-  test('reads only the two approved Group forms and explicitly tags preview records', async () => {
+  test('reads every Group template and only approved submissions, tagging previews', async () => {
     const { fetchImpl, calls } = createFetch([
       [
         {
@@ -39,10 +39,24 @@ describe('LeafCompanyFormClient', () => {
           title: 'Vendor Staff Registration Form',
           submission_count: 1,
         },
-        { group_id: '764', thread_id: 'other-thread', form_id: 'other', title: 'Other Form' },
+        {
+          group_id: '764',
+          thread_id: 'other-thread',
+          form_id: 'other',
+          title: 'Other Form',
+          submission_count: 0,
+        },
       ],
       [{ group_id: 764, thread_id: 'hours-thread', form_id: 'hours-form', fields: [] }],
       [{ group_id: 764, thread_id: 'vendor-thread', form_id: 'vendor-form', fields: [] }],
+      [
+        {
+          group_id: 764,
+          thread_id: 'other-thread',
+          form_id: 'other',
+          fields: [{ key: 'details' }],
+        },
+      ],
       [
         {
           group_id: '764',
@@ -83,6 +97,12 @@ describe('LeafCompanyFormClient', () => {
       'business_operating_hours',
       'vendor_registration',
     ]);
+    expect(snapshot.catalog.map(({ title }) => title)).toEqual([
+      'Business Operating Hours Form',
+      'Vendor Staff Registration Form',
+      'Other Form',
+    ]);
+    expect(snapshot.catalog[2]).toMatchObject({ submissionCount: 0, formId: 'other' });
     expect(snapshot.submissions.map(({ recordStatus }) => recordStatus)).toEqual([
       'preview',
       'submitted',
@@ -95,10 +115,11 @@ describe('LeafCompanyFormClient', () => {
       'sop_smartio_list_forms',
       'sop_smartio_get_form',
       'sop_smartio_get_form',
+      'sop_smartio_get_form',
       'sop_smartio_list_submissions',
       'sop_smartio_list_submissions',
     ]);
-    expect(calls[3].args).toMatchObject({ group_id: '764', include_data: true, limit: 200 });
+    expect(calls[4].args).toMatchObject({ group_id: '764', include_data: true, limit: 200 });
   });
 
   test('does not treat a capped submission list as a complete snapshot', async () => {
@@ -137,6 +158,21 @@ describe('LeafCompanyFormClient', () => {
           submission_count: 0,
         },
       ],
+    ]);
+    const client = new LeafCompanyFormClient(
+      'https://doc.leaf.com.my/api/ai/sop/mcp',
+      () => 'test-token',
+      fetchImpl,
+    );
+
+    await expect(client.readGroup('764')).rejects.toMatchObject({
+      code: 'WIKI_FORM_INVENTORY_INCOMPLETE',
+    });
+  });
+
+  test('fails closed when the Wiki omits a form submission count', async () => {
+    const { fetchImpl } = createFetch([
+      [{ group_id: '764', thread_id: 'blank-thread', form_id: 'blank-form', title: 'Blank Form' }],
     ]);
     const client = new LeafCompanyFormClient(
       'https://doc.leaf.com.my/api/ai/sop/mcp',

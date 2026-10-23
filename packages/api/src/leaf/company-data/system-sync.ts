@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import type {
+  CompanyFormCatalogEntry,
   CompanyFormDefinition,
   CompanyFormSnapshot,
   CompanyFormSqlRow,
@@ -78,6 +79,15 @@ export class LeafCompanyFormSync {
     )`);
     await this.pool.query(`CREATE INDEX IF NOT EXISTS application_form_sync_runs_due_lookup
       ON leaf_foundation.application_form_sync_runs (tenant_id,group_id,started_at DESC)`);
+    await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.application_form_catalog (
+      tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
+      title text NOT NULL, submission_count integer NOT NULL CHECK (submission_count >= 0),
+      schema_json text NOT NULL, schema_hash text NOT NULL, source_read_at timestamptz NOT NULL,
+      active boolean NOT NULL DEFAULT true, last_seen_run uuid NOT NULL,
+      PRIMARY KEY (tenant_id,group_id,thread_id,form_id)
+    )`);
+    await this.pool.query(`CREATE INDEX IF NOT EXISTS application_form_catalog_group_lookup
+      ON leaf_foundation.application_form_catalog (tenant_id,group_id,active,title)`);
     await this.pool.query(`CREATE TABLE IF NOT EXISTS leaf_foundation.application_forms (
       tenant_id text NOT NULL, group_id text NOT NULL, thread_id text NOT NULL, form_id text NOT NULL,
       title text NOT NULL,
@@ -211,7 +221,7 @@ export class LeafCompanyFormSync {
             runId,
             snapshot.sourceCompleteness === 'complete' ? 'completed' : 'partial',
             snapshot.sourceCompleteness,
-            snapshot.forms.length,
+            snapshot.catalog.length,
             snapshot.submissions.length,
           ],
         );
@@ -255,10 +265,59 @@ export class LeafCompanyFormSync {
       !Number.isFinite(Date.parse(snapshot.observedAt))
     )
       throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
+    const catalogKeys = new Set<string>();
+    for (const entry of snapshot.catalog) {
+      const key = `${entry.threadId}\u0000${entry.formId}`;
+      let schema: unknown;
+      try {
+        schema = JSON.parse(entry.schemaJson) as unknown;
+      } catch {
+        throw new FoundationError('WIKI_FORM_SCHEMA_INVALID');
+      }
+      if (
+        entry.groupId !== snapshot.groupId ||
+        !groupIdSchema.safeParse(entry.groupId).success ||
+        !entry.threadId.trim() ||
+        !entry.formId.trim() ||
+        !entry.title.trim() ||
+        !Number.isSafeInteger(entry.submissionCount) ||
+        entry.submissionCount < 0 ||
+        !isObject(schema) ||
+        !Number.isFinite(Date.parse(entry.sourceReadAt)) ||
+        catalogKeys.has(key)
+      )
+        throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
+      catalogKeys.add(key);
+      await db.query(
+        `INSERT INTO leaf_foundation.application_form_catalog
+         (tenant_id,group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,
+          source_read_at,active,last_seen_run)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10)
+         ON CONFLICT (tenant_id,group_id,thread_id,form_id) DO UPDATE SET
+          title=EXCLUDED.title,submission_count=EXCLUDED.submission_count,
+          schema_json=EXCLUDED.schema_json,schema_hash=EXCLUDED.schema_hash,
+          source_read_at=EXCLUDED.source_read_at,active=true,last_seen_run=EXCLUDED.last_seen_run`,
+        [
+          this.tenantId,
+          entry.groupId,
+          entry.threadId,
+          entry.formId,
+          entry.title,
+          entry.submissionCount,
+          entry.schemaJson,
+          digest(entry.schemaJson),
+          isoTimestamp(entry.sourceReadAt),
+          runId,
+        ],
+      );
+    }
     const formKeys = new Set<string>();
     const submissionCounts = new Map<string, number>();
     for (const form of snapshot.forms) {
       const formKey = `${form.threadId}\u0000${form.formId}`;
+      const catalogEntry = snapshot.catalog.find(
+        (entry) => entry.threadId === form.threadId && entry.formId === form.formId,
+      );
       let schema: unknown;
       try {
         schema = JSON.parse(form.schemaJson) as unknown;
@@ -272,6 +331,11 @@ export class LeafCompanyFormSync {
         !form.formId.trim() ||
         !form.title.trim() ||
         !formKindSchema.safeParse(form.kind).success ||
+        !catalogKeys.has(formKey) ||
+        !catalogEntry ||
+        catalogEntry.title !== form.title ||
+        catalogEntry.submissionCount !== form.submissionCount ||
+        catalogEntry.schemaJson !== form.schemaJson ||
         !Number.isSafeInteger(form.submissionCount) ||
         form.submissionCount < 0 ||
         !isObject(schema) ||
@@ -383,11 +447,15 @@ export class LeafCompanyFormSync {
       if (
         snapshot.forms.some(
           (form) =>
-            submissionCounts.get(`${form.threadId}\u0000${form.formId}`) !==
-            form.submissionCount,
+            submissionCounts.get(`${form.threadId}\u0000${form.formId}`) !== form.submissionCount,
         )
       )
         throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
+      await db.query(
+        `UPDATE leaf_foundation.application_form_catalog SET active=false
+         WHERE tenant_id=$1 AND group_id=$2 AND last_seen_run<>$3`,
+        [this.tenantId, snapshot.groupId, runId],
+      );
       await db.query(
         `UPDATE leaf_foundation.application_forms SET active=false
          WHERE tenant_id=$1 AND group_id=$2 AND last_seen_run<>$3`,
@@ -443,11 +511,54 @@ export class LeafCompanyFormSync {
     groupId: string,
     db: Pool | PoolClient = this.pool,
   ): Promise<{
+    catalog: CompanyFormCatalogEntry[];
     forms: CompanyFormDefinition[];
     rows: CompanyFormSqlRow[];
     sourceCompleteness: 'complete' | 'not_established';
   }> {
     if (!groupIdSchema.safeParse(groupId).success) throw new FoundationError('INVALID_WIKI_GROUP');
+    const catalogResult = await db.query<{
+      group_id: string;
+      thread_id: string;
+      form_id: string;
+      title: string;
+      submission_count: number;
+      schema_json: string;
+      schema_hash: string;
+      source_read_at: Date | string;
+    }>(
+      `SELECT group_id,thread_id,form_id,title,submission_count,schema_json,schema_hash,source_read_at
+       FROM leaf_foundation.application_form_catalog
+       WHERE tenant_id=$1 AND group_id=$2 AND active=true
+       ORDER BY title,form_id`,
+      [this.tenantId, groupId],
+    );
+    const catalog: CompanyFormCatalogEntry[] = catalogResult.rows.map((row) => {
+      const sourceReadAt = isoTimestamp(row.source_read_at);
+      let schema: unknown;
+      try {
+        schema = JSON.parse(row.schema_json) as unknown;
+      } catch {
+        throw new FoundationError('INVALID_STORED_WIKI_FORM');
+      }
+      if (
+        row.group_id !== groupId ||
+        !isObject(schema) ||
+        !Number.isSafeInteger(row.submission_count) ||
+        row.submission_count < 0 ||
+        digest(row.schema_json) !== row.schema_hash
+      )
+        throw new FoundationError('INVALID_STORED_WIKI_FORM');
+      return {
+        groupId: row.group_id,
+        threadId: row.thread_id,
+        formId: row.form_id,
+        title: row.title,
+        submissionCount: row.submission_count,
+        schemaJson: row.schema_json,
+        sourceReadAt,
+      };
+    });
     const formsResult = await db.query<{
       group_id: string;
       thread_id: string;
@@ -570,13 +681,12 @@ export class LeafCompanyFormSync {
       sync.sourceCompleteness === 'complete' &&
       forms.some(
         (form) =>
-          rows.filter(
-            (row) => row.threadId === form.threadId && row.formId === form.formId,
-          ).length !== form.submissionCount,
+          rows.filter((row) => row.threadId === form.threadId && row.formId === form.formId)
+            .length !== form.submissionCount,
       )
     )
       throw new FoundationError('INVALID_STORED_WIKI_FORM');
-    return { forms, rows, sourceCompleteness: sync.sourceCompleteness };
+    return { catalog, forms, rows, sourceCompleteness: sync.sourceCompleteness };
   }
 
   async syncStatus(

@@ -22,6 +22,7 @@ describe('LEAF local SQL assistant boundary', () => {
     expect(query.description).toContain('A coworker name is only a search condition');
     expect(query.description).toContain('cannot verify');
     expect(query.description).toContain('application_form_submissions');
+    expect(query.description).toContain('application_form_catalog');
     expect(query.description).toContain('company_profiles');
     expect(query.description).toContain('vendor_contacts');
     expect(query.description).toContain('record_status=preview');

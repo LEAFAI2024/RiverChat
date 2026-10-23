@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import type {
   CompanyFormDefinition,
+  CompanyFormCatalogEntry,
   CompanyFormKind,
   CompanyFormSnapshot,
   CompanyFormSubmission,
@@ -109,7 +110,7 @@ function serialize(value: unknown): string {
   }
 }
 
-/** Read-only, Group-scoped mirror of the two approved company application forms. */
+/** Read-only, Group-scoped mirror of Wiki form templates and approved company submissions. */
 export class LeafCompanyFormClient {
   private readonly endpoint: URL;
 
@@ -222,17 +223,16 @@ export class LeafCompanyFormClient {
     )
       throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
 
+    const catalog: CompanyFormCatalogEntry[] = [];
     const targetForms: CompanyFormDefinition[] = [];
     for (const listed of listedForms) {
       const title = formTitle(listed);
-      if (!title) throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
-      const kind = title ? kindForTitle(title) : undefined;
-      if (!kind) continue;
       const threadId = sourceId(listed.thread_id);
       const formId = sourceId(listed.form_id);
       const count = submissionCount(listed.submission_count);
-      if (!threadId || !formId || count === undefined)
+      if (!title || !threadId || !formId || count === undefined)
         throw new FoundationError('WIKI_FORM_INVENTORY_INCOMPLETE');
+      const kind = title ? kindForTitle(title) : undefined;
       const detail = await this.call('sop_smartio_get_form', {
         thread_id: threadId,
         form_id: formId,
@@ -243,6 +243,17 @@ export class LeafCompanyFormClient {
         sourceId(detail[0].form_id) !== formId
       )
         throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
+      const schemaJson = serialize(detail[0]);
+      catalog.push({
+        groupId,
+        threadId,
+        formId,
+        title,
+        submissionCount: count,
+        schemaJson,
+        sourceReadAt: observedAt,
+      });
+      if (!kind) continue;
       targetForms.push({
         groupId,
         threadId,
@@ -250,13 +261,12 @@ export class LeafCompanyFormClient {
         title,
         kind,
         submissionCount: count,
-        schemaJson: serialize(detail[0]),
+        schemaJson,
         sourceReadAt: observedAt,
       });
     }
     if (
-      new Set(targetForms.map((form) => `${form.threadId}\u0000${form.formId}`)).size !==
-      targetForms.length
+      new Set(catalog.map((form) => `${form.threadId}\u0000${form.formId}`)).size !== catalog.length
     )
       throw new FoundationError('WIKI_FORM_SCOPE_NOT_VERIFIED');
 
@@ -316,6 +326,7 @@ export class LeafCompanyFormClient {
     }
     return {
       groupId,
+      catalog,
       forms: targetForms,
       submissions,
       sourceCompleteness: complete ? 'complete' : 'not_established',

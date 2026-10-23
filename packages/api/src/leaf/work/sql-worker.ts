@@ -1,6 +1,10 @@
 import { constants, DatabaseSync } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
-import type { CompanyFormDefinition, CompanyFormSqlRow } from '../company-data/types';
+import type {
+  CompanyFormCatalogEntry,
+  CompanyFormDefinition,
+  CompanyFormSqlRow,
+} from '../company-data/types';
 import type { WorkSqlRow } from './system-sync';
 
 interface WorkSqlRequest {
@@ -10,6 +14,7 @@ interface WorkSqlRequest {
   groupId?: string;
   companyForms?: CompanyFormDefinition[];
   companyRows?: CompanyFormSqlRow[];
+  companyCatalog?: CompanyFormCatalogEntry[];
   currentUserId: string;
   assigneeReadAllowed: boolean;
 }
@@ -90,12 +95,18 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
         !request.groupId ||
         !/^[1-9]\d*$/.test(request.groupId) ||
         !Array.isArray(request.companyForms) ||
-        !Array.isArray(request.companyRows)
+        !Array.isArray(request.companyRows) ||
+        !Array.isArray(request.companyCatalog)
       )
         throw new Error('invalid company snapshot');
       db.exec(`CREATE TABLE application_form_definitions (
         group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
         title TEXT NOT NULL, form_kind TEXT NOT NULL, submission_count INTEGER NOT NULL,
+        source_read_at TEXT NOT NULL, schema_json TEXT NOT NULL
+      )`);
+      db.exec(`CREATE TABLE application_form_catalog (
+        group_id TEXT NOT NULL, thread_id TEXT NOT NULL, form_id TEXT NOT NULL,
+        title TEXT NOT NULL, submission_count INTEGER NOT NULL,
         source_read_at TEXT NOT NULL, schema_json TEXT NOT NULL
       )`);
       db.exec(`CREATE TABLE application_form_submissions (
@@ -118,12 +129,14 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
       )`);
     }
     const inserts = new Map(
-      request.sources.filter((source) => source !== 'company_data').map((source) => [
-        source,
-        db.prepare(`INSERT INTO ${source}
+      request.sources
+        .filter((source) => source !== 'company_data')
+        .map((source) => [
+          source,
+          db.prepare(`INSERT INTO ${source}
           (id,group_id,house_id,subtask_id,entry_date,title,status,source_read_at,source_json,assignment_complete)
           VALUES (?,?,?,?,?,?,?,?,?,?)`),
-      ]),
+        ]),
     );
     const insertAssignee =
       request.sources.includes('work_orders') && request.assigneeReadAllowed
@@ -138,6 +151,9 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
       const definitions = db.prepare(`INSERT INTO application_form_definitions
         (group_id,thread_id,form_id,title,form_kind,submission_count,source_read_at,schema_json)
         VALUES (?,?,?,?,?,?,?,?)`);
+      const catalog = db.prepare(`INSERT INTO application_form_catalog
+        (group_id,thread_id,form_id,title,submission_count,source_read_at,schema_json)
+        VALUES (?,?,?,?,?,?,?)`);
       const submissions = db.prepare(`INSERT INTO application_form_submissions
         (group_id,thread_id,form_id,submission_id,form_title,form_kind,submitted_at,
          source,platform,record_status,source_read_at,data_json)
@@ -151,8 +167,43 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
          source_read_at,contact_json)
         VALUES (?,?,?,?,?,?,?,?,?,?)`);
       const formByKey = new Map<string, CompanyFormDefinition>();
+      const catalogByKey = new Map<string, CompanyFormCatalogEntry>();
+      for (const entry of request.companyCatalog ?? []) {
+        const formKey = `${entry.threadId}\u0000${entry.formId}`;
+        let schema: unknown;
+        try {
+          schema = JSON.parse(entry.schemaJson) as unknown;
+        } catch {
+          throw new Error('invalid company snapshot');
+        }
+        if (
+          entry.groupId !== request.groupId ||
+          !entry.threadId.trim() ||
+          !entry.formId.trim() ||
+          !entry.title.trim() ||
+          !Number.isSafeInteger(entry.submissionCount) ||
+          entry.submissionCount < 0 ||
+          !Number.isFinite(Date.parse(entry.sourceReadAt)) ||
+          schema === null ||
+          typeof schema !== 'object' ||
+          Array.isArray(schema) ||
+          catalogByKey.has(formKey)
+        )
+          throw new Error('invalid company snapshot');
+        catalogByKey.set(formKey, entry);
+        catalog.run(
+          entry.groupId,
+          entry.threadId,
+          entry.formId,
+          entry.title,
+          entry.submissionCount,
+          entry.sourceReadAt,
+          entry.schemaJson,
+        );
+      }
       for (const form of request.companyForms ?? []) {
         const formKey = `${form.threadId}\u0000${form.formId}`;
+        const catalogEntry = catalogByKey.get(formKey);
         let schema: unknown;
         try {
           schema = JSON.parse(form.schemaJson) as unknown;
@@ -165,6 +216,10 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
           !form.formId.trim() ||
           !form.title.trim() ||
           !['business_operating_hours', 'vendor_registration'].includes(form.kind) ||
+          !catalogEntry ||
+          catalogEntry.title !== form.title ||
+          catalogEntry.submissionCount !== form.submissionCount ||
+          catalogEntry.schemaJson !== form.schemaJson ||
           !Number.isSafeInteger(form.submissionCount) ||
           form.submissionCount < 0 ||
           !Number.isFinite(Date.parse(form.sourceReadAt)) ||
@@ -363,7 +418,14 @@ export function executeLocalWorkSql(request: WorkSqlRequest): {
             (table === 'work_order_assignees' &&
               request.assigneeReadAllowed &&
               request.sources.includes('work_orders')) ||
-            (['application_form_definitions', 'application_form_submissions', 'company_profiles', 'vendor_contacts'].includes(table) &&
+            (typeof table === 'string' &&
+              [
+                'application_form_catalog',
+                'application_form_definitions',
+                'application_form_submissions',
+                'company_profiles',
+                'vendor_contacts',
+              ].includes(table) &&
               request.sources.includes('company_data')))
           ? constants.SQLITE_OK
           : constants.SQLITE_DENY;

@@ -1,6 +1,10 @@
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { CompanyFormDefinition, CompanyFormSqlRow } from '../company-data/types';
+import type {
+  CompanyFormCatalogEntry,
+  CompanyFormDefinition,
+  CompanyFormSqlRow,
+} from '../company-data/types';
 import type { WorkSqlRow } from './system-sync';
 import { FoundationError } from '../foundation/types';
 
@@ -24,6 +28,7 @@ export async function executeAuthorizedWorkSql(
   assigneeReadAllowed: boolean,
   companyForms: CompanyFormDefinition[] = [],
   companyRows: CompanyFormSqlRow[] = [],
+  companyCatalog: CompanyFormCatalogEntry[] = [],
   groupId?: string,
 ): Promise<{
   rows: object[];
@@ -51,6 +56,7 @@ export async function executeAuthorizedWorkSql(
       assigneeReadAllowed,
       companyForms,
       companyRows,
+      companyCatalog,
       groupId,
     },
     resourceLimits: { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 16 },

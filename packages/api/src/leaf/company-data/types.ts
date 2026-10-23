@@ -11,6 +11,16 @@ export interface CompanyFormDefinition {
   sourceReadAt: string;
 }
 
+export interface CompanyFormCatalogEntry {
+  groupId: string;
+  threadId: string;
+  formId: string;
+  title: string;
+  submissionCount: number;
+  schemaJson: string;
+  sourceReadAt: string;
+}
+
 export interface CompanyFormSubmission {
   groupId: string;
   threadId: string;
@@ -28,6 +38,7 @@ export interface CompanyFormSubmission {
 
 export interface CompanyFormSnapshot {
   groupId: string;
+  catalog: CompanyFormCatalogEntry[];
   forms: CompanyFormDefinition[];
   submissions: CompanyFormSubmission[];
   sourceCompleteness: 'complete' | 'not_established';

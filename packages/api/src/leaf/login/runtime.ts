@@ -964,6 +964,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
               assigneeReadAllowed,
               companySnapshot?.forms ?? [],
               companyRows,
+              companySnapshot?.catalog ?? [],
               input.groupId,
             )
           : await executeAuthorizedWorkSql(
