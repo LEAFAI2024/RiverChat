@@ -231,3 +231,20 @@ this is not a passing workspace typecheck or completed baseline comparison.
   browser launch requires the separate explicit approval in repository policy.
 - Release decision: **blocked for real private-data activation and release**;
   tested implementation modules do not imply V1 completion.
+
+## Final same-environment baseline comparison
+
+At source `b9578a09`, the clean task checkout was temporarily switched to
+`cb525b2` with the same package-lock/dependencies; baseline provider and schemas
+were rebuilt. API full no-emit check at 6 GB produced 20 diagnostics. After
+restoring `codex/memorycore-chat-integration-20261023` and rebuilding provider,
+schemas and API, the identical check produced the same 20 diagnostic lines:
+`Compare-Object` difference count **0**. Full check remains failed, not green.
+Baseline provider full check reproduced the same two Nextcloud test diagnostics.
+
+The restored exact candidate passed **102/102** API/agent tests across seven
+suites and **11/11** provider tests. Raw JUnit and baseline/candidate typecheck
+receipts, commands and SHA256 hashes are retained outside the disposable tree at
+`D:/LIN_RD/_records/LibreChat/memorycore-integration-20261023/receipt.md`.
+No source was discarded during the baseline switch; the branch was restored
+clean. Cross-repository adapter-to-gateway verification is the next check.
