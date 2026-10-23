@@ -3,7 +3,7 @@ import '@testing-library/jest-dom';
 import { dataService } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
-import { render, screen, waitFor } from 'test/layout-test-utils';
+import { fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
 
@@ -209,8 +209,10 @@ describe('ChatView page heading', () => {
       />,
     );
 
-    screen.getByTestId('focus-composer').click();
-    expect(screen.getByTestId('floating-assistant')).toHaveAttribute('data-focused', 'true');
+    fireEvent.click(screen.getByTestId('focus-composer'));
+    await waitFor(() =>
+      expect(screen.getByTestId('floating-assistant')).toHaveAttribute('data-focused', 'true'),
+    );
 
     mockParams.mockReturnValue({ conversationId: 'convo-2' });
     mockConversation.mockReturnValue({ conversationId: 'convo-2', title: 'Second' });
