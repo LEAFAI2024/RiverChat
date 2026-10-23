@@ -207,6 +207,106 @@ it('breaks out single-Group, multi-Group, and unattributed usage without double 
   expect(filtered.breakdowns.unattributed.transactionRows).toBe(1);
 });
 
+it('counts distinct users and conversations per group from tenant-scoped token activity', async () => {
+  const userA = new mongoose.Types.ObjectId();
+  const userB = new mongoose.Types.ObjectId();
+  const otherTenantUser = new mongoose.Types.ObjectId();
+  await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+    await Transaction.create([
+      {
+        user: userA,
+        conversationId: 'conversation-1',
+        tokenType: 'prompt',
+        groupId: '764',
+        groupScopeType: 'single',
+        rawAmount: -10,
+        tokenValue: -100,
+        createdAt: new Date('2026-10-02T10:00:00.000Z'),
+      },
+      {
+        user: userA,
+        conversationId: 'conversation-1',
+        tokenType: 'completion',
+        groupId: '764',
+        groupScopeType: 'single',
+        rawAmount: -5,
+        tokenValue: -50,
+        createdAt: new Date('2026-10-02T10:00:01.000Z'),
+      },
+      {
+        user: userA,
+        conversationId: 'conversation-2',
+        tokenType: 'prompt',
+        groupId: '764',
+        groupScopeType: 'single',
+        rawAmount: -10,
+        tokenValue: -100,
+        createdAt: new Date('2026-10-03T10:00:00.000Z'),
+      },
+      {
+        user: userB,
+        conversationId: 'conversation-3',
+        tokenType: 'prompt',
+        groupId: '765',
+        groupScopeType: 'single',
+        rawAmount: -10,
+        tokenValue: -100,
+        createdAt: new Date('2026-10-03T10:00:00.000Z'),
+      },
+      {
+        user: userB,
+        conversationId: '',
+        tokenType: 'prompt',
+        groupId: '765',
+        groupScopeType: 'single',
+        rawAmount: -10,
+        tokenValue: -100,
+        createdAt: new Date('2026-10-03T10:00:01.000Z'),
+      },
+      {
+        user: userA,
+        conversationId: 'multi-group-conversation',
+        tokenType: 'prompt',
+        groupScopeType: 'multi',
+        rawAmount: -10,
+        tokenValue: -100,
+        createdAt: new Date('2026-10-03T10:00:02.000Z'),
+      },
+    ]);
+  });
+  await tenantStorage.run({ tenantId: TENANT_B }, async () => {
+    await Transaction.create({
+      user: otherTenantUser,
+      conversationId: 'other-tenant-conversation',
+      tokenType: 'prompt',
+      groupId: '764',
+      groupScopeType: 'single',
+      rawAmount: -10,
+      tokenValue: -100,
+      createdAt: new Date('2026-10-03T10:00:00.000Z'),
+    });
+  });
+
+  const result = await tenantStorage.run({ tenantId: TENANT_A }, async () =>
+    methods.getUsageMetrics({ from, to }),
+  );
+
+  expect(result.breakdowns.groups).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        groupId: '764',
+        usersWithRecordedTokenUsage: 1,
+        conversationsWithRecordedTokenUsage: 2,
+      }),
+      expect.objectContaining({
+        groupId: '765',
+        usersWithRecordedTokenUsage: 1,
+        conversationsWithRecordedTokenUsage: 1,
+      }),
+    ]),
+  );
+});
+
 it('applies user/model filters and rejects an unscoped or system read', async () => {
   const userId = new mongoose.Types.ObjectId();
   await tenantStorage.run({ tenantId: TENANT_A }, async () => {

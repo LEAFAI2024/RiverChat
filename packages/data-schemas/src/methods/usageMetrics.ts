@@ -38,6 +38,8 @@ export interface UsageMetricsDay extends UsageMetricsAmount {
 
 export interface UsageMetricsGroup extends UsageMetricsAmount {
   groupId: string;
+  usersWithRecordedTokenUsage: number;
+  conversationsWithRecordedTokenUsage: number;
 }
 
 export interface UsageMetricsContext extends UsageMetricsAmount {
@@ -95,6 +97,11 @@ interface AggregateGroup extends AggregateAmount {
   groupId: string;
 }
 
+interface AggregateGroupActivity {
+  _id: string;
+  count: number;
+}
+
 interface AggregateContext extends AggregateAmount {
   context: string;
 }
@@ -107,6 +114,8 @@ interface UsageMetricsFacets {
   models: AggregateModel[];
   days: AggregateDay[];
   groups: AggregateGroup[];
+  groupUsers: AggregateGroupActivity[];
+  groupConversations: AggregateGroupActivity[];
   contexts: AggregateContext[];
   multiGroupScope: AggregateAmount[];
   unattributed: AggregateAmount[];
@@ -411,6 +420,21 @@ export function createUsageMetricsMethods(
               },
             },
           ],
+          groupUsers: [
+            { $match: { groupId: { $type: 'string' }, user: { $type: 'objectId' } } },
+            { $group: { _id: { groupId: '$groupId', user: '$user' } } },
+            { $group: { _id: '$_id.groupId', count: { $sum: 1 } } },
+          ],
+          groupConversations: [
+            {
+              $match: {
+                groupId: { $type: 'string' },
+                conversationId: { $type: 'string', $ne: '' },
+              },
+            },
+            { $group: { _id: { groupId: '$groupId', conversationId: '$conversationId' } } },
+            { $group: { _id: '$_id.groupId', count: { $sum: 1 } } },
+          ],
           contexts: [
             ...groupFilter,
             {
@@ -482,6 +506,12 @@ export function createUsageMetricsMethods(
     const totals = normalizeAmount(facets?.totals[0] ?? {});
     const users = facets?.users ?? [];
     const models = facets?.models ?? [];
+    const groupUserCounts = new Map(
+      (facets?.groupUsers ?? []).map(({ _id, count }) => [_id, count]),
+    );
+    const groupConversationCounts = new Map(
+      (facets?.groupConversations ?? []).map(({ _id, count }) => [_id, count]),
+    );
 
     return {
       tenantId,
@@ -520,6 +550,8 @@ export function createUsageMetricsMethods(
         groups: (facets?.groups ?? []).slice(0, MAX_USAGE_BREAKDOWN_ROWS).map((group) => ({
           ...normalizeAmount(group),
           groupId: group.groupId,
+          usersWithRecordedTokenUsage: groupUserCounts.get(group.groupId) ?? 0,
+          conversationsWithRecordedTokenUsage: groupConversationCounts.get(group.groupId) ?? 0,
         })),
         groupsTruncated: (facets?.groups ?? []).length > MAX_USAGE_BREAKDOWN_ROWS,
         contexts: (facets?.contexts ?? []).map((context) => ({
