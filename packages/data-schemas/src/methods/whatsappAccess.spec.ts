@@ -1,0 +1,33 @@
+import type { WhatsAppCompanyPolicyClient, WhatsAppCompanyPolicyPool } from './whatsappCompanyPolicy';
+import { companyLineAccessSql, WhatsAppAccessStore } from './whatsappAccess';
+
+const lineId = '12345678-1234-4234-8234-123456789abc';
+
+it('resolves Project Number access independently of Company links', async () => {
+  const statements: string[] = [];
+  const client: WhatsAppCompanyPolicyClient = {
+    query: async <Row extends object>(sql: string) => {
+      statements.push(sql);
+      return { rows: [{ line_id: lineId } as unknown as Row], rowCount: 1 };
+    },
+    release: jest.fn(),
+  };
+  const pool: WhatsAppCompanyPolicyPool = { connect: async () => client };
+  const store = new WhatsAppAccessStore(pool);
+
+  await expect(store.projectMemberLineIds('tenant-a', 'user-a')).resolves.toEqual([lineId]);
+  expect(statements).toHaveLength(1);
+  expect(statements[0]).toContain('leaf_whatsapp_company.project_lines');
+  expect(statements[0]).toContain('leaf_foundation.memberships');
+  expect(statements[0]).not.toContain('project_companies');
+  expect(statements[0]).not.toContain('company_numbers');
+});
+
+it('applies caller membership checks to direct Project Number relationships', () => {
+  const sql = companyLineAccessSql('line', '$1', '$2');
+
+  expect(sql).toContain('leaf_whatsapp_company.project_lines');
+  expect(sql).toContain('leaf_foundation.memberships');
+  expect(sql).not.toContain('project_companies');
+  expect(sql).not.toContain('company_numbers');
+});
