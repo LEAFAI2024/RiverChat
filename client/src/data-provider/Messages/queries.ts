@@ -130,86 +130,224 @@ export function mergeRecentMessagePage(
   };
 }
 
-export function useOlderMessages(conversationId: string) {
+export function useOlderMessages(
+  conversationId: string,
+  { isStreaming = false }: { isStreaming?: boolean } = {},
+) {
   const queryClient = useQueryClient();
   const [completedOlderRequest, setCompletedOlderRequest] = useState(0);
-  const activeConversationId = useRef(conversationId);
-  const latestOlderRequest = useRef(0);
+  const [latestPageRevision, setLatestPageRevision] = useState(0);
+  const conversationIdRef = useRef(conversationId);
+  const requestGeneration = useRef(0);
+  const pendingPageRequest = useRef<number | null>(null);
+  const latestSnapshot = useRef<{
+    generation: number;
+    messages: t.TMessage[] | undefined;
+    recentIds: string[] | undefined;
+    canReplace?: () => boolean;
+  } | null>(null);
+  const isStreamingRef = useRef(isStreaming);
   const isMounted = useRef(true);
-  if (activeConversationId.current !== conversationId) {
-    activeConversationId.current = conversationId;
-    latestOlderRequest.current += 1;
+  if (conversationIdRef.current !== conversationId) {
+    conversationIdRef.current = conversationId;
+    requestGeneration.current += 1;
+    pendingPageRequest.current = null;
+    latestSnapshot.current = null;
   }
+  isStreamingRef.current = isStreaming;
   useLayoutEffect(() => {
     isMounted.current = true;
     return () => {
       isMounted.current = false;
+      latestSnapshot.current = null;
     };
   }, []);
   const cursorKey = [QueryKeys.messagePageCursor, conversationId];
   const { data: cursor } = useQuery<string | null>(cursorKey, () => Promise.resolve(null), {
     enabled: false,
   });
+  const messageKey = [QueryKeys.messages, conversationId];
+  const { data: messages } = useQuery<t.TMessage[]>(messageKey, {
+    enabled: false,
+  });
+  const recentIdsKey = [QueryKeys.messageRecentIds, conversationId];
+  const { data: recentIds } = useQuery<string[]>(recentIdsKey, {
+    enabled: false,
+  });
+  const firstRecentIndex =
+    messages?.findIndex((message) => recentIds?.includes(message.messageId)) ?? -1;
+  const hasLoadedOlder = firstRecentIndex > 0;
   const mutation = useMutation(
     async ({
       conversationId: requestedId,
       cursor: pageCursor,
+      generation,
     }: {
       conversationId: string;
       cursor: string;
+      generation: number;
       requestId: number;
-    }) =>
-      dataService.listMessages(
+    }) => {
+      const page = await dataService.listMessages(
         { conversationId: requestedId, pageSize: OLDER_MESSAGE_PAGE_SIZE, cursor: pageCursor },
         { toolPreviews: true },
-      ),
+      );
+      if (
+        !isMounted.current ||
+        conversationIdRef.current !== requestedId ||
+        requestGeneration.current !== generation
+      )
+        return false;
+      const requestedCursorKey = [QueryKeys.messagePageCursor, requestedId];
+      if (queryClient.getQueryData<string | null>(requestedCursorKey) !== pageCursor) return false;
+      const messageKey = [QueryKeys.messages, requestedId];
+      const current = queryClient.getQueryData<t.TMessage[]>(messageKey);
+      if (!current?.length) return false;
+      const present = new Set(current.map((message) => message.messageId));
+      const older = page.messages.reverse().filter((message) => !present.has(message.messageId));
+      queryClient.setQueryData<t.TMessage[]>(messageKey, [...older, ...current]);
+      queryClient.setQueryData(requestedCursorKey, page.nextCursor);
+      return true;
+    },
     {
-      onSuccess: (page, { conversationId: requestedId, cursor: pageCursor, requestId }) => {
-        if (
-          !isMounted.current ||
-          activeConversationId.current !== requestedId ||
-          latestOlderRequest.current !== requestId
-        )
-          return;
-        const requestedCursorKey = [QueryKeys.messagePageCursor, requestedId];
-        if (queryClient.getQueryData<string | null>(requestedCursorKey) !== pageCursor) return;
-        const messageKey = [QueryKeys.messages, requestedId];
-        const current = queryClient.getQueryData<t.TMessage[]>(messageKey);
-        if (!current?.length) return;
-        const present = new Set(current.map((message) => message.messageId));
-        const older = page.messages.reverse().filter((message) => !present.has(message.messageId));
-        queryClient.setQueryData<t.TMessage[]>(messageKey, [...older, ...current]);
-        queryClient.setQueryData(requestedCursorKey, page.nextCursor);
-      },
-      onSettled: (_page, _error, { conversationId: requestedId, requestId }) => {
+      cacheTime: 0,
+      onSettled: (_page, _error, { conversationId: requestedId, requestId, generation }) => {
+        if (pendingPageRequest.current === generation) pendingPageRequest.current = null;
         if (
           isMounted.current &&
-          activeConversationId.current === requestedId &&
-          latestOlderRequest.current === requestId
+          conversationIdRef.current === requestedId &&
+          requestGeneration.current === generation &&
+          generation === requestId
         ) {
           setCompletedOlderRequest((completed) => completed + 1);
         }
       },
     },
   );
+  const latestMutation = useMutation(
+    async ({ requestedId, generation }: { requestedId: string; generation: number }) => {
+      const page = await dataService.listMessages(
+        { conversationId: requestedId, pageSize: RECENT_MESSAGE_PAGE_SIZE },
+        { toolPreviews: true },
+      );
+      const snapshot = latestSnapshot.current;
+      if (
+        !isMounted.current ||
+        conversationIdRef.current !== requestedId ||
+        requestGeneration.current !== generation ||
+        snapshot?.generation !== generation ||
+        snapshot.canReplace?.() === false ||
+        isStreamingRef.current ||
+        hasActiveJob(queryClient, requestedId) ||
+        queryClient.getQueryData<t.TMessage[]>(messageKeyFor(requestedId)) !== snapshot.messages ||
+        queryClient.getQueryData<string[]>(recentIdsKeyFor(requestedId)) !== snapshot.recentIds
+      ) {
+        return false;
+      }
+      const recent = [...page.messages].reverse();
+      queryClient.setQueryData<t.TMessage[]>(messageKeyFor(requestedId), recent);
+      const retained = new Set(recent.map((message) => message.messageId));
+      const evicted = new Set(
+        snapshot.messages
+          ?.filter((message) => !retained.has(message.messageId))
+          .map((message) => message.messageId),
+      );
+      queryClient.removeQueries({
+        queryKey: [QueryKeys.toolCallPart, requestedId],
+        predicate: (query) =>
+          typeof query.queryKey[2] === 'string' && evicted.has(query.queryKey[2]),
+      });
+      queryClient.setQueryData([QueryKeys.messagePageCursor, requestedId], page.nextCursor);
+      queryClient.setQueryData(
+        recentIdsKeyFor(requestedId),
+        recent.map((message) => message.messageId),
+      );
+      return true;
+    },
+    {
+      cacheTime: 0,
+      onSuccess: (committed, { requestedId, generation }) => {
+        if (
+          committed &&
+          isMounted.current &&
+          conversationIdRef.current === requestedId &&
+          requestGeneration.current === generation
+        )
+          setLatestPageRevision((revision) => revision + 1);
+      },
+      onSettled: (_page, _error, { generation }) => {
+        if (pendingPageRequest.current === generation) pendingPageRequest.current = null;
+        if (latestSnapshot.current?.generation === generation) latestSnapshot.current = null;
+      },
+    },
+  );
   const resetMutation = mutation.reset;
+  const resetLatestMutation = latestMutation.reset;
   useEffect(() => {
     resetMutation();
-  }, [conversationId, resetMutation]);
+    resetLatestMutation();
+  }, [conversationId, resetMutation, resetLatestMutation]);
+  const canLoadLatest =
+    hasLoadedOlder &&
+    !mutation.isLoading &&
+    !latestMutation.isLoading &&
+    !isStreaming &&
+    !hasActiveJob(queryClient, conversationId);
   return {
     hasOlder: typeof cursor === 'string' && cursor.length > 0,
+    hasLoadedOlder,
     isLoadingOlder: mutation.isLoading,
     completedOlderRequest,
     loadOlderError: mutation.isError,
+    isLoadingLatest: latestMutation.isLoading,
+    loadLatestError: latestMutation.isError,
+    latestPageRevision,
+    canLoadLatest,
     loadOlder: (): boolean => {
-      if (typeof cursor === 'string' && cursor.length > 0 && !mutation.isLoading) {
-        const requestId = ++latestOlderRequest.current;
-        mutation.mutate({ conversationId, cursor, requestId });
+      if (
+        typeof cursor === 'string' &&
+        cursor.length > 0 &&
+        !mutation.isLoading &&
+        !latestMutation.isLoading &&
+        pendingPageRequest.current == null
+      ) {
+        const generation = ++requestGeneration.current;
+        pendingPageRequest.current = generation;
+        mutation.mutate({ conversationId, cursor, requestId: generation, generation });
         return true;
       }
       return false;
     },
+    loadLatest: (canReplace?: () => boolean): boolean => {
+      if (
+        !canLoadLatest ||
+        pendingPageRequest.current != null ||
+        isStreamingRef.current ||
+        hasActiveJob(queryClient, conversationId) ||
+        canReplace?.() === false
+      )
+        return false;
+      const generation = ++requestGeneration.current;
+      pendingPageRequest.current = generation;
+      latestSnapshot.current = {
+        generation,
+        messages: queryClient.getQueryData<t.TMessage[]>(messageKey),
+        recentIds: queryClient.getQueryData<string[]>(recentIdsKey),
+        canReplace,
+      };
+      resetMutation();
+      latestMutation.mutate({ requestedId: conversationId, generation });
+      return true;
+    },
   };
+}
+
+function messageKeyFor(conversationId: string) {
+  return [QueryKeys.messages, conversationId];
+}
+
+function recentIdsKeyFor(conversationId: string) {
+  return [QueryKeys.messageRecentIds, conversationId];
 }
 
 /**

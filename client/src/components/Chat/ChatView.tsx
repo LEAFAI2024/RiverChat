@@ -100,9 +100,15 @@ function ChatView({
     Partial<Pick<QueryObserverResult<TMessage[]>, 'isError' | 'refetch'>>;
   olderMessages?: {
     hasOlder: boolean;
+    hasLoadedOlder?: boolean;
+    canLoadLatest?: boolean;
     isLoadingOlder: boolean;
     loadOlderError: boolean;
     loadOlder: () => boolean;
+    isLoadingLatest?: boolean;
+    loadLatestError?: boolean;
+    latestPageRevision?: number;
+    loadLatest?: (canReplace?: () => boolean) => boolean;
   };
   /** The route is loading another conversation, or failed to. */
   routePending?: boolean;

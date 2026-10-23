@@ -37,6 +37,10 @@
   scroll-margin-top: 4rem;
 }
 
+[data-message-scroll-anchor] {
+  overflow-anchor: var(--message-scroll-anchor, auto);
+}
+
 /* Custom Variables */
 :root {
   --font-size-xs: 0.75rem;

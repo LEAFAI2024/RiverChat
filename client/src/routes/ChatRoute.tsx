@@ -86,7 +86,7 @@ export default function ChatRoute() {
     },
     { isStreaming: isSubmitting },
   );
-  const olderMessages = useOlderMessages(conversationId);
+  const olderMessages = useOlderMessages(conversationId, { isStreaming: isSubmitting });
   const projectIdParam = searchParams.get('projectId');
   const chatProjectId = isValidChatProjectId(projectIdParam) ? projectIdParam : null;
   useIdChangeEffect(conversationId);
