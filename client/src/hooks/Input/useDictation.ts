@@ -325,12 +325,13 @@ export default function useDictation({
         return;
       }
       modeRef.current = mode;
+      const takeId = takeIdRef.current;
       setSettling(true);
       if (mode === 'send') {
         setPendingSend(true);
       }
       const onStopFailed = () => {
-        if (modeRef.current === 'cancel') return;
+        if (takeId !== takeIdRef.current || modeRef.current === 'cancel') return;
         spentRef.current = true;
         setPendingSend(false);
         setSettling(false);

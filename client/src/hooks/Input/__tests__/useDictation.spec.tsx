@@ -212,6 +212,47 @@ describe('useDictation', () => {
     });
   });
 
+  it('ignores an old stop failure after cancel and a new take starts', async () => {
+    let rejectOldStop: (reason: Error) => void = () => undefined;
+    mockStop.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectOldStop = reject;
+        }),
+    );
+    mockStop.mockResolvedValueOnce(undefined);
+    const { result, rerender, currentText } = setup({ draft: 'draft' });
+
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => result.current.stopAndSend());
+    act(() => result.current.cancel());
+    expect(currentText()).toBe('draft');
+
+    mockIsListening = false;
+    act(() => rerender());
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('new words'));
+    act(() => result.current.stopAndSend());
+    expect(result.current.transcribing).toBe(true);
+
+    await act(async () => {
+      rejectOldStop(new Error('old stop failed'));
+      await Promise.resolve();
+    });
+    expect(result.current.transcribing).toBe(true);
+    expect(currentText()).toBe('draft new words');
+    expect(mockShowToast).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+
+    await settle(rerender);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledWith({ text: 'draft new words' });
+  });
+
   it('preserves typed composer text while later speech recognition results settle', async () => {
     const { result, rerender, methods, currentText } = setup();
     act(() => result.current.start());
