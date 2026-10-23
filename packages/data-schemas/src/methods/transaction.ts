@@ -75,14 +75,22 @@ export interface TxData {
 
 function withLeafGroupScope<T extends object>(
   data: T,
-): T & { groupId?: string; groupScopeType?: 'single' | 'multi' } {
+): Omit<T, 'groupId' | 'groupScopeType'> & {
+  groupId?: string;
+  groupScopeType?: 'single' | 'multi';
+} {
   const {
     groupId: _untrustedGroupId,
     groupScopeType: _untrustedScopeType,
     ...unscopedData
   } = data as T & { groupId?: string; groupScopeType?: 'single' | 'multi' };
   const groupIds = getLeafGroupIds();
-  if (!groupIds) return unscopedData as T;
+  if (!groupIds) {
+    return unscopedData as Omit<T, 'groupId' | 'groupScopeType'> & {
+      groupId?: string;
+      groupScopeType?: 'single' | 'multi';
+    };
+  }
   return {
     ...unscopedData,
     ...(groupIds.length === 1

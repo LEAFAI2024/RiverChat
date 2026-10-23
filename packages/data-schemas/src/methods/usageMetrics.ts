@@ -171,7 +171,7 @@ export function createUsageMetricsMethods(
       }
     }
 
-    const groupFilter: PipelineStage[] = query.groupId
+    const groupFilter: PipelineStage.Facet['$facet'][string] = query.groupId
       ? [{ $match: { groupId: query.groupId } }]
       : [];
 
@@ -200,6 +200,8 @@ export function createUsageMetricsMethods(
       userStages.push(
         {
           $lookup: {
+            // MongoDB requires the collection name for $lookup; this only reads model metadata.
+            // eslint-disable-next-line no-restricted-syntax
             from: userModel.collection.name,
             let: { usageUserId: '$_id' },
             pipeline: [
