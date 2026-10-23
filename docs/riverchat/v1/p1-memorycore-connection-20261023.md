@@ -98,7 +98,8 @@ Cost policy: no automatic memory search on tool registration, no separate LLM
 classifier, no default full profile read. Search returns at most three records
 per call, at most two calls per turn, with a shared 768-token memory-content
 budget. Protocol/status strings and tool schema have additional fixed overhead;
-this is not a total-model-cost cap. Profile retrieval is explicit. Background
+counting uses `o200k_base`, not a measured provider invoice. This is not a
+total-model-cost cap. Profile retrieval is explicit. Background
 extraction has separate cost and has not been measured with a real provider.
 
 Executed checks in this tree:
