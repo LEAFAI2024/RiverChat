@@ -65,7 +65,7 @@ export default function AssistantFaceIcon({
           <circle cx="18.2" cy="21" r="1.8" className="fill-text-primary" />
           <circle cx="29.8" cy="21" r="1.8" className="fill-text-primary" />
           <path
-            d="M18 30c1.3 4.8 10.7 4.8 12 0"
+            d="M18 30c1.3-4.8 10.7-4.8 12 0"
             className="stroke-text-primary"
             strokeWidth="2.8"
             strokeLinecap="round"

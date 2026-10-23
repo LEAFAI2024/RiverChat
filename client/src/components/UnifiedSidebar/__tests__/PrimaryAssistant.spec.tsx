@@ -52,4 +52,12 @@ describe('PrimaryAssistant', () => {
     expect(link.querySelector('svg')).toHaveAttribute('data-mood', 'happy');
     expect(link).not.toHaveTextContent(/GOOD|SOSO|BAD|SPECIAL/);
   });
+
+  it('draws a frown for the sad assistant mood', () => {
+    render(<PrimaryAssistant onNavigate={jest.fn()} mood="sad" />);
+
+    const link = screen.getByRole('link', { name: 'com_ui_leaf_assistant' });
+    const strokedPaths = link.querySelectorAll('svg path.stroke-text-primary');
+    expect(strokedPaths[1]).toHaveAttribute('d', 'M18 30c1.3-4.8 10.7-4.8 12 0');
+  });
 });
