@@ -1,9 +1,8 @@
-import { webcrypto } from 'node:crypto';
 import axios from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
+import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
@@ -89,41 +88,15 @@ function setup() {
   );
 }
 
-test('summary schedule starts off and clearly scopes generation to opted-in chats', async () => {
+test('company schedule is read-only and never sends a policy mutation', async () => {
+  const patch = jest.spyOn(axios, 'patch');
+  const post = jest.spyOn(axios, 'post');
   setup();
-  const toggle = await screen.findByRole('switch', { name: 'Enable daily summaries' });
-  expect(toggle).toHaveAttribute('aria-checked', 'false');
   expect(await screen.findByText('Generate daily at 22:00 (Asia/Singapore).')).toBeInTheDocument();
-  expect(
-    screen.getByText(
-      /Only chats you explicitly include are summarized; each chat is excluded by default/,
-    ),
-  ).toBeInTheDocument();
-  expect(screen.queryByLabelText('Summary date')).not.toBeInTheDocument();
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Generate summary' })).not.toBeInTheDocument();
-});
-
-test('enabling the schedule sends the account-scoped revision and remains opt-in', async () => {
-  const patch = jest.spyOn(axios, 'patch').mockResolvedValue({
-    data: {
-      ...initialSettings,
-      enabled: true,
-      revision: 1,
-      enabledAt: '2026-10-09T02:00:00Z',
-      nextDate: '2026-10-09',
-    },
-  });
-  setup();
-  await userEvent.click(await screen.findByRole('switch', { name: 'Enable daily summaries' }));
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-  expect(JSON.parse(patch.mock.calls[0][1] as string)).toEqual({
-    enabled: true,
-    expectedRevision: 0,
-  });
-  expect(await screen.findByRole('switch', { name: 'Enable daily summaries' })).toHaveAttribute(
-    'aria-checked',
-    'true',
-  );
+  expect(patch).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
 });
 
 test('invalid account time zone surfaces a settings error', async () => {

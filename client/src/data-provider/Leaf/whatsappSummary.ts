@@ -1,11 +1,7 @@
 import { z } from 'zod';
 import { request } from 'librechat-data-provider';
-import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
-import type {
-  WhatsAppSummarySettings,
-  WhatsAppSummaryGeneration,
-  WhatsAppDailySummary,
-} from 'librechat-data-provider';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import type { WhatsAppSummarySettings, WhatsAppDailySummary } from 'librechat-data-provider';
 import { useWhatsAppOwnerScope, whatsappAccountUrl } from './whatsappConnection';
 
 const date = z
@@ -80,24 +76,7 @@ export function useWhatsAppSummarySettings(userId: string, accountId: string) {
     },
     { enabled: scope.active, retry: false, cacheTime: 0 },
   );
-  const mutation = useMutation<
-    WhatsAppSummarySettings,
-    Error,
-    { enabled: boolean; expectedRevision: number }
-  >(
-    async (input) => {
-      scope.check();
-      const result = settingsSchema.parse(await request.patch(url, input));
-      scope.check();
-      if (result.enabled !== input.enabled || result.revision !== input.expectedRevision + 1)
-        throw new Error('WHATSAPP_SUMMARY_SETTINGS_RESPONSE_INVALID');
-      await scope.queryClient.invalidateQueries([...scope.key, 'summary-settings']);
-      scope.check();
-      return result;
-    },
-    { retry: false },
-  );
-  return { ...query, data: scope.active ? query.data : undefined, save: mutation };
+  return { ...query, data: scope.active ? query.data : undefined };
 }
 
 export function useWhatsAppSummaries(userId: string, accountId: string) {
@@ -127,23 +106,5 @@ export function useWhatsAppSummaries(userId: string, accountId: string) {
       getNextPageParam: (page) => page.nextCursor ?? undefined,
     },
   );
-  const generate = useMutation<WhatsAppSummaryGeneration, Error, string>(
-    async (selectedDate) => {
-      scope.check();
-      const result = z
-        .union([
-          z.object({ outcome: z.enum(['generated', 'unchanged']), summary }).strict(),
-          z.object({ outcome: z.literal('empty'), date, messageCount: z.literal(0) }).strict(),
-        ])
-        .parse(await request.post(url, { date: date.parse(selectedDate) }));
-      scope.check();
-      if ((result.outcome === 'empty' ? result.date : result.summary.date) !== selectedDate)
-        throw new Error('WHATSAPP_SUMMARY_RESPONSE_INVALID');
-      await scope.queryClient.invalidateQueries([...scope.key, 'summaries']);
-      scope.check();
-      return result;
-    },
-    { retry: false },
-  );
-  return { ...query, data: scope.active ? query.data : undefined, generate };
+  return { ...query, data: scope.active ? query.data : undefined };
 }

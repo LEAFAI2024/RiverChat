@@ -1,5 +1,4 @@
-import { useEffect, useId, useState } from 'react';
-import { Button, Label, Switch } from '@librechat/client';
+import { Button } from '@librechat/client';
 import type { WhatsAppDailySummary } from 'librechat-data-provider';
 import {
   useWhatsAppSummaries,
@@ -29,67 +28,35 @@ function SummaryCard({ summary }: { summary: WhatsAppDailySummary }) {
 
 export default function DailySummary({ userId, accountId }: { userId: string; accountId: string }) {
   const localize = useLocalize();
-  const id = useId();
   const settings = useWhatsAppSummarySettings(userId, accountId);
   const summaries = useWhatsAppSummaries(userId, accountId);
-  const [enabled, setEnabled] = useState(false);
   const savedSummaries = summaries.data?.pages.flatMap((page) => page.items) ?? [];
-
-  useEffect(() => {
-    if (settings.data) setEnabled(settings.data.enabled);
-  }, [settings.data]);
-
-  const changeEnabled = (nextEnabled: boolean) => {
-    const current = settings.data;
-    if (!current) return;
-    setEnabled(nextEnabled);
-    settings.save.reset();
-    settings.save.mutate(
-      { enabled: nextEnabled, expectedRevision: current.revision },
-      {
-        onSuccess: (result) => setEnabled(result.enabled),
-        onError: () => setEnabled(current.enabled),
-      },
-    );
-  };
-
   return (
     <section className="space-y-4 p-2" aria-label={localize('com_ui_whatsapp_daily_summary')}>
       <p className="text-text-secondary text-sm">
-        {localize('com_ui_whatsapp_summary_contact_scope')}
+        {localize('com_ui_whatsapp_company_summary_policy')}
       </p>
-      <div className="flex max-w-xl items-center justify-between gap-4">
-        <div className="space-y-1">
-          <Label htmlFor={`${id}-enabled`}>
-            {localize('com_ui_whatsapp_daily_summary_enable')}
-          </Label>
-          {settings.data && (
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_whatsapp_daily_summary_schedule', {
-                time: settings.data.time,
-                timeZone: settings.data.timeZone,
-              })}
-            </p>
+      {settings.data && (
+        <p className="text-text-secondary text-sm">
+          {localize(
+            settings.data.enabled
+              ? 'com_ui_whatsapp_policy_enabled'
+              : 'com_ui_whatsapp_policy_disabled',
           )}
-        </div>
-        <Switch
-          id={`${id}-enabled`}
-          aria-label={localize('com_ui_whatsapp_daily_summary_enable')}
-          checked={enabled}
-          disabled={!settings.data || settings.isLoading || settings.save.isLoading}
-          onCheckedChange={changeEnabled}
-        />
-      </div>
-      {settings.data?.lastError && (
-        <p role="alert" className="text-text-secondary text-sm break-words">
-          {settings.data.lastError}
+        </p>
+      )}
+      {settings.data && (
+        <p className="text-text-secondary text-sm">
+          {localize('com_ui_whatsapp_daily_summary_schedule', {
+            time: settings.data.time,
+            timeZone: settings.data.timeZone,
+          })}
         </p>
       )}
       <Status
         error={settings.error ?? summaries.error}
         loading={settings.isLoading || summaries.isLoading}
       />
-      <Status error={settings.save.error} loading={settings.save.isLoading} />
       <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_summary_scope')}</p>
       {savedSummaries.length > 0 && (
         <div className="max-h-64 space-y-3 overflow-y-auto">

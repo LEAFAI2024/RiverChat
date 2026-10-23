@@ -168,10 +168,6 @@ export function useWhatsAppPreferences(userId: string, accountId: string, chatId
     [sendAsync, identity],
   );
   const setPinned = useCallback((pinned: boolean) => mutate({ pinned }), [mutate]);
-  const setDailySummaryEnabled = useCallback(
-    (dailySummaryEnabled: boolean) => mutate({ dailySummaryEnabled }),
-    [mutate],
-  );
   const markRead = useCallback(
     (readPosition: WhatsAppReadPosition) => mutate({ readPosition }),
     [mutate],
@@ -197,7 +193,6 @@ export function useWhatsAppPreferences(userId: string, accountId: string, chatId
     mutate,
     mutateAsync,
     setPinned,
-    setDailySummaryEnabled,
     markRead,
     markReadAsync,
   };

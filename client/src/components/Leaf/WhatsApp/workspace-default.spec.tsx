@@ -74,8 +74,11 @@ jest.mock('@librechat/client', () => ({
 
 const personal: WhatsAppAccount = {
   id: 'personal/a',
-  label: 'Preferred personal account',
-  kind: 'personal',
+  label: 'Assigned company number',
+  kind: 'company',
+  phoneNumber: '+12025550123',
+  assignedToCurrentUser: true,
+  receivingEnabled: true,
   revision: 7,
   settings: {
     mode: 'off',
@@ -85,13 +88,20 @@ const personal: WhatsAppAccount = {
     timeZone: 'Asia/Singapore',
   },
 };
-const second: WhatsAppAccount = { ...personal, id: 'second/b', label: 'Second personal account' };
+const second: WhatsAppAccount = {
+  id: 'second/b',
+  label: 'Historical personal archive',
+  kind: 'personal',
+  revision: 1,
+  settings: personal.settings,
+};
 const assignedCompany: WhatsAppAccount = {
   id: 'company/assigned',
   label: 'Taiwan office',
   kind: 'company',
   phoneNumber: '+886912345678',
   assignedToCurrentUser: true,
+  receivingEnabled: false,
   revision: 0,
   settings: {
     mode: 'off',
@@ -113,14 +123,6 @@ const accounts: WhatsAppAccountsResponse = {
 };
 const base = '/api/auth/leaf/whatsapp';
 const accountUrl = (id: string) => `${base}/accounts/${encodeURIComponent(id)}`;
-type TestConnectionState = {
-  accountId: string;
-  phase: string;
-  desiredRunning: boolean;
-  verifiedConnected: boolean;
-  qrCode?: string;
-  qrExpiresAt?: string;
-};
 const chatId = '6011@s.whatsapp.net';
 const messageUrl = (id: string) => `${accountUrl(id)}/chats/${encodeURIComponent(chatId)}/messages`;
 const timestamp = '2026-10-07T01:00:00Z';
@@ -278,11 +280,6 @@ function serveAccounts(
   });
 }
 
-async function selectAccount(label: string) {
-  await userEvent.click(await screen.findByRole('combobox', { name: 'Personal account' }));
-  await userEvent.click(await screen.findByRole('option', { name: `Personal archive · ${label}` }));
-}
-
 test('Contacts deep link opens the exact owned account instead of the preferred account', async () => {
   const get = serveAccounts();
   const serve = get.getMockImplementation()!;
@@ -338,7 +335,7 @@ test('foreign Contacts account never falls back to syncing the preferred account
   const get = serveAccounts();
   const post = jest.spyOn(axios, 'post');
   mount(`/whatsapp?accountId=foreign-account&chatId=${encodeURIComponent(chatId)}`);
-  await screen.findByText(translation.com_ui_whatsapp_select_account);
+  await screen.findByText(translation.com_ui_whatsapp_company_setup_ambiguous);
   await act(async () => {
     await Promise.resolve();
   });
@@ -390,9 +387,9 @@ test.each([true, false])(
     await screen.findByText(`${personal.label} latest source message`);
     if (!initial) {
       failed = true;
-      const connectionQuery = client.getQueryCache().find({
+      const connectionQuery = client.getQueryCache().findAll({
         predicate: (query) => query.queryKey.includes('connection'),
-      });
+      })[0];
       expect(connectionQuery).toBeDefined();
       await act(async () => {
         await client.refetchQueries({
@@ -412,9 +409,7 @@ test.each([true, false])(
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
     failed = false;
-    expect(jest.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual([
-      `${accountUrl(personal.id)}/sync`,
-    ]);
+    expect(axios.post).not.toHaveBeenCalled();
   },
 );
 
@@ -511,7 +506,7 @@ test('an account refresh failure hides stale account choices until retry succeed
 test('the assigned company number takes priority over a remembered personal archive', async () => {
   sessionStorage.setItem('leaf-whatsapp-account:user-A', personal.id);
   serveAccounts({
-    accounts: [personal, assignedCompany],
+    accounts: [second, assignedCompany],
     capabilities: accounts.capabilities,
   });
   mount();
@@ -557,125 +552,6 @@ test('disabled connection feature does not read status or start a WhatsApp conne
   expect(jest.mocked(axios.post).mock.calls.some(([url]) => url.endsWith('/connect'))).toBe(false);
 });
 
-test('an assigned company number connects automatically when WhatsApp opens', async () => {
-  const companyAccounts = {
-    accounts: [assignedCompany],
-    preferredAccountId: assignedCompany.id,
-    capabilities: accounts.capabilities,
-  };
-  let connection: TestConnectionState = {
-    accountId: assignedCompany.id,
-    phase: 'idle' as const,
-    desiredRunning: false,
-    verifiedConnected: false,
-  };
-  const get = serveAccounts(companyAccounts);
-  const serve = get.getMockImplementation()!;
-  const post = jest.mocked(axios.post);
-  post.mockImplementation(async (url) => {
-    if (url === `${accountUrl(assignedCompany.id)}/connect`) {
-      connection = {
-        accountId: assignedCompany.id,
-        phase: 'pairing',
-        desiredRunning: true,
-        verifiedConnected: false,
-        qrCode: 'company-pairing-qr',
-        qrExpiresAt: '2099-01-01T00:00:00.000Z',
-      };
-      return { data: { connection } };
-    }
-    throw new Error(`UNEXPECTED_COMPANY_POST:${url}`);
-  });
-  get.mockImplementation(async (url, config) => {
-    if (url === `${base}/features`)
-      return { data: { connections: true, dailySummary: false, manualSend: false } };
-    if (url === `${accountUrl(assignedCompany.id)}/connection`)
-      return { data: { connection } };
-    return serve(url, config);
-  });
-
-  mount();
-
-  expect(await screen.findByTitle(translation.com_ui_whatsapp_scan_qr)).toBeInTheDocument();
-  expect(post.mock.calls.filter(([url]) => url === `${accountUrl(assignedCompany.id)}/connect`))
-    .toHaveLength(1);
-  expect(post.mock.calls.some(([url]) => url.includes(personal.id))).toBe(false);
-  expect(screen.getByText(assignedCompany.phoneNumber)).toBeInTheDocument();
-});
-
-test('an accepted connection waits for its QR without starting a duplicate connect', async () => {
-  const companyAccounts = {
-    accounts: [assignedCompany],
-    preferredAccountId: assignedCompany.id,
-    capabilities: accounts.capabilities,
-  };
-  let connection: TestConnectionState = {
-    accountId: assignedCompany.id,
-    phase: 'idle',
-    desiredRunning: false,
-    verifiedConnected: false,
-  };
-  const get = serveAccounts(companyAccounts);
-  const serve = get.getMockImplementation()!;
-  let statusReads = 0;
-  get.mockImplementation(async (url, config) => {
-    if (url === `${base}/features`)
-      return { data: { connections: true, dailySummary: false, manualSend: false } };
-    if (url === `${accountUrl(assignedCompany.id)}/connection`) {
-      statusReads += 1;
-      if (connection.desiredRunning && statusReads > 1) {
-        connection = {
-          ...connection,
-          phase: 'pairing',
-          qrCode: 'delayed-company-qr',
-          qrExpiresAt: '2099-01-01T00:00:00.000Z',
-        };
-      }
-      return { data: { connection } };
-    }
-    return serve(url, config);
-  });
-  const post = jest.mocked(axios.post);
-  let connectAttempts = 0;
-  post.mockImplementation(async (url) => {
-    if (url === `${accountUrl(assignedCompany.id)}/connect`) {
-      connectAttempts += 1;
-      connection = { ...connection, desiredRunning: true };
-      return { data: { connection } };
-    }
-    throw new Error(`UNEXPECTED_COMPANY_POST:${url}`);
-  });
-  mount();
-
-  expect(
-    await screen.findByTitle(translation.com_ui_whatsapp_scan_qr, {}, { timeout: 4000 }),
-  ).toBeInTheDocument();
-  expect(connectAttempts).toBe(1);
-  expect(screen.queryByText(translation.com_ui_whatsapp_connect_failed)).not.toBeInTheDocument();
-});
-
-test('an invalid WhatsApp session during history sync shows sign-in guidance', async () => {
-  const get = serveAccounts();
-  const serve = get.getMockImplementation()!;
-  get.mockImplementation(async (url, config) => {
-    if (url === `${base}/features`)
-      return { data: { connections: false, dailySummary: false, manualSend: false } };
-    return serve(url, config);
-  });
-  jest.mocked(axios.post).mockImplementation(async (url) => {
-    if (url === `${accountUrl(personal.id)}/sync`)
-      throw Object.assign(new Error('PRIVATE_SYNC_SESSION_DETAIL'), {
-        isAxiosError: true,
-        response: { status: 401, data: { error_code: 'SESSION_INVALID' } },
-      });
-    throw new Error(`UNEXPECTED_POST:${url}`);
-  });
-  mount();
-
-  const status = await screen.findByText(translation.com_ui_whatsapp_session_required);
-  expect(status).not.toHaveTextContent('PRIVATE_SYNC_SESSION_DETAIL');
-});
-
 test('an explicitly stopped WhatsApp connection stays stopped when the page opens', async () => {
   const get = serveAccounts({
     accounts: [assignedCompany],
@@ -707,154 +583,19 @@ test('an explicitly stopped WhatsApp connection stays stopped when the page open
   expect(jest.mocked(axios.post).mock.calls.some(([url]) => url.endsWith('/connect'))).toBe(false);
 });
 
-test('a later successful status read restarts auto-connect after transient connect and status failures', async () => {
-  jest.useFakeTimers();
-  const companyAccounts = {
-    accounts: [assignedCompany],
-    preferredAccountId: assignedCompany.id,
-    capabilities: accounts.capabilities,
-  };
-  let connection: TestConnectionState = {
-    accountId: assignedCompany.id,
-    phase: 'idle',
-    desiredRunning: false,
-    verifiedConnected: false,
-  };
-  const get = serveAccounts(companyAccounts);
-  const serve = get.getMockImplementation()!;
-  let statusReads = 0;
-  get.mockImplementation(async (url, config) => {
-    if (url === `${base}/features`)
-      return { data: { connections: true, dailySummary: false, manualSend: false } };
-    if (url === `${accountUrl(assignedCompany.id)}/connection`) {
-      statusReads += 1;
-      if (statusReads === 2 || statusReads === 3) {
-        const error = Object.assign(new Error('STATUS_TEMPORARILY_UNAVAILABLE'), {
-          isAxiosError: true,
-        });
-        throw error;
-      }
-      return { data: { connection } };
-    }
-    return serve(url, config);
-  });
-  const post = jest.mocked(axios.post);
-  let connectAttempts = 0;
-  post.mockImplementation(async (url) => {
-    if (url === `${accountUrl(assignedCompany.id)}/connect`) {
-      connectAttempts += 1;
-      if (connectAttempts === 1) {
-        const error = Object.assign(new Error('CONNECT_TEMPORARILY_UNAVAILABLE'), {
-          isAxiosError: true,
-        });
-        throw error;
-      }
-      connection = {
-        ...connection,
-        phase: 'pairing',
-        desiredRunning: true,
-        qrCode: 'recovered-pairing-qr',
-        qrExpiresAt: '2099-01-01T00:00:00.000Z',
-      };
-      return { data: { connection } };
-    }
-    throw new Error(`UNEXPECTED_COMPANY_POST:${url}`);
-  });
-  mount();
-  await screen.findByRole('button', { name: new RegExp(`${assignedCompany.label} chat`) });
-  await screen.findByText(translation.com_ui_whatsapp_connect_failed);
-  await waitFor(() => expect(connectAttempts).toBe(1));
-  await act(async () => {
-    await jest.advanceTimersByTimeAsync(250);
-  });
-  await waitFor(() => expect(statusReads).toBe(3));
-  await act(async () => {
-    await jest.advanceTimersByTimeAsync(5500);
-  });
-
-  expect(connectAttempts).toBe(2);
-  expect(statusReads).toBeGreaterThanOrEqual(4);
-  expect(await screen.findByTitle(translation.com_ui_whatsapp_scan_qr)).toBeInTheDocument();
-});
-
 test('administrator-visible but unassigned lines do not auto-open as the employee account', async () => {
   const adminVisible = { ...assignedCompany, assignedToCurrentUser: false };
   serveAccounts({ accounts: [adminVisible], capabilities: accounts.capabilities });
   mount();
 
   expect(
-    await screen.findByRole('combobox', { name: 'Company WhatsApp number' }),
-  ).toHaveTextContent('Select a company number');
-  expect(screen.getByText(translation.com_ui_whatsapp_no_company_number)).toBeInTheDocument();
+    screen.queryByRole('combobox', { name: 'Company WhatsApp number' }),
+  ).not.toBeInTheDocument();
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_no_company_number),
+  ).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Chats' })).not.toBeInTheDocument();
   expect(axios.post).not.toHaveBeenCalled();
-});
-
-test.each([second.id, 'unowned-stale-id'])(
-  'server preferred account beats remembered %s on entry, including StrictMode replay',
-  async (remembered) => {
-    sessionStorage.setItem('leaf-whatsapp-account:user-A', remembered);
-    const get = serveAccounts();
-    const post = jest.mocked(axios.post);
-    mount();
-    await screen.findByRole('button', { name: new RegExp(`${personal.label} chat`) });
-    expect(screen.queryByRole('combobox', { name: 'Personal account' })).not.toBeInTheDocument();
-    expect(screen.queryByText(`Personal archive · ${second.label}`)).not.toBeInTheDocument();
-    expect(post.mock.calls.map(([url]) => url)).toEqual([`${accountUrl(personal.id)}/sync`]);
-    const scopedReads = get.mock.calls
-      .map(([url]) => url)
-      .filter((url) => url !== `${base}/accounts` && url !== `${base}/features`);
-    expect(scopedReads.length).toBeGreaterThan(0);
-    expect(scopedReads.every((url) => url.startsWith(`${accountUrl(personal.id)}/`))).toBe(true);
-    expect(sessionStorage.getItem('leaf-whatsapp-account:user-A')).toBe(remembered);
-  },
-);
-
-test('server preferred account selection does not depend on readable sessionStorage', async () => {
-  const original = Storage.prototype.getItem;
-  const read = jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (
-    this: Storage,
-    key,
-  ) {
-    if (this === sessionStorage && key === 'leaf-whatsapp-account:user-A')
-      throw new Error('ACCOUNT_PREFERENCE_READ_FAILED');
-    return original.call(this, key);
-  });
-  serveAccounts();
-  mount();
-  await screen.findByRole('button', { name: new RegExp(`${personal.label} chat`) });
-  expect(screen.queryByRole('combobox', { name: 'Personal account' })).not.toBeInTheDocument();
-  expect(read.mock.calls.map(([key]) => key)).not.toContain('leaf-whatsapp-account:user-A');
-  expect(screen.queryByText('ACCOUNT_PREFERENCE_READ_FAILED')).not.toBeInTheDocument();
-  expect(jest.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual([
-    `${accountUrl(personal.id)}/sync`,
-  ]);
-});
-
-test('saving an explicit account choice can fail visibly without reverting to the preferred account', async () => {
-  const original = Storage.prototype.setItem;
-  jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-    if (this === sessionStorage && key === 'leaf-whatsapp-account:user-A' && value === second.id)
-      throw new Error('ACCOUNT_PREFERENCE_WRITE_FAILED');
-    return original.call(this, key, value);
-  });
-  serveAccounts({ accounts: accounts.accounts, capabilities: accounts.capabilities });
-  mount();
-  await selectAccount(personal.label);
-  await screen.findByRole('button', { name: new RegExp(`${personal.label} chat`) });
-  await selectAccount(second.label);
-  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
-  expect(screen.queryByText('ACCOUNT_PREFERENCE_WRITE_FAILED')).not.toBeInTheDocument();
-  expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    second.label,
-  );
-  expect(
-    await screen.findByRole('button', { name: new RegExp(`${second.label} chat`) }),
-  ).toBeEnabled();
-  expect(jest.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual([
-    `${accountUrl(personal.id)}/sync`,
-    `${accountUrl(second.id)}/sync`,
-  ]);
 });
 
 test.each(['foreign-account', '', null, 123])(
@@ -874,18 +615,6 @@ test.each(['foreign-account', '', null, 123])(
     expect(axios.post).not.toHaveBeenCalled();
   },
 );
-
-test('multiple accounts without preferred metadata or a remembered choice remain an explicit selection', async () => {
-  const get = serveAccounts({ accounts: accounts.accounts, capabilities: accounts.capabilities });
-  mount();
-  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Select a personal account',
-  );
-  expect(screen.queryByRole('region', { name: 'Chats' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Participation settings' })).not.toBeInTheDocument();
-  expect(get.mock.calls.every(([url]) => url === `${base}/accounts`)).toBe(true);
-  expect(axios.post).not.toHaveBeenCalled();
-});
 
 test('selected inbox spans both left rows and the compact account toolbar occupies only the right header', async () => {
   serveAccounts();
@@ -921,105 +650,10 @@ test('selected inbox spans both left rows and the compact account toolbar occupi
   expect(
     within(header).queryByRole('combobox', { name: 'Personal account' }),
   ).not.toBeInTheDocument();
-  expect(within(header).getByRole('button', { name: 'Participation settings' })).toHaveClass(
-    'size-8',
-  );
+  expect(within(header).getByRole('button', { name: 'Daily summary' })).toBeInTheDocument();
   expect(within(header).getByRole('button', { name: 'Navigation' })).toHaveClass('size-8');
   expect(within(chats).queryByRole('heading', { name: 'Chats' })).not.toBeInTheDocument();
   expect(screen.getAllByRole('heading', { level: 1, name: 'WhatsApp' })).toHaveLength(1);
-});
-
-test('switching the preferred account retires its pending chat read and every new account request stays scoped', async () => {
-  let finish!: (response: { data: WhatsAppPage<WhatsAppMessage> }) => void;
-  const pending = new Promise<{ data: WhatsAppPage<WhatsAppMessage> }>((resolve) => {
-    finish = resolve;
-  });
-  const get = serveAccounts(
-    { accounts: accounts.accounts, capabilities: accounts.capabilities },
-    false,
-    async (id) => {
-      if (id === personal.id) return pending;
-      return {
-        data: {
-          items: [
-            {
-              id: 'latest',
-              chatId,
-              timestamp,
-              fromMe: false,
-              text: 'Second account exact message',
-            },
-          ],
-          nextCursor: null,
-        },
-      };
-    },
-  );
-  const { client } = mount();
-  await selectAccount(personal.label);
-  await userEvent.click(
-    await screen.findByRole('button', { name: new RegExp(`${personal.label} chat`) }),
-  );
-  await waitFor(() =>
-    expect(get.mock.calls.some(([url]) => url === messageUrl(personal.id))).toBe(true),
-  );
-  const retiredSignal = get.mock.calls.find(([url]) => url === messageUrl(personal.id))?.[1]
-    ?.signal;
-  const beforeSwitch = get.mock.calls.length;
-  await selectAccount(second.label);
-  expect(retiredSignal?.aborted).toBe(true);
-  await userEvent.click(
-    await screen.findByRole('button', { name: new RegExp(`${second.label} chat`) }),
-  );
-  expect(await screen.findByText('Second account exact message')).toBeInTheDocument();
-  await act(async () => {
-    finish({
-      data: {
-        items: [
-          { id: 'latest', chatId, timestamp, fromMe: false, text: 'Retired private message' },
-        ],
-        nextCursor: null,
-      },
-    });
-  });
-  expect(screen.queryByText('Retired private message')).not.toBeInTheDocument();
-  expect(
-    JSON.stringify(
-      client
-        .getQueryCache()
-        .getAll()
-        .map((query) => query.state.data),
-    ),
-  ).not.toContain('Retired private message');
-  const newReads = get.mock.calls
-    .slice(beforeSwitch)
-    .map(([url]) => url)
-    .filter((url) => url.startsWith(`${base}/accounts/`));
-  expect(newReads.length).toBeGreaterThan(0);
-  expect(newReads.every((url) => url.startsWith(`${accountUrl(second.id)}/`))).toBe(true);
-  expect(
-    get.mock.calls
-      .slice(beforeSwitch)
-      .map(([url]) => url)
-      .filter(
-        (url) =>
-          url !== `${base}/accounts` &&
-          url !== `${base}/features` &&
-          !url.startsWith(`${accountUrl(second.id)}/`),
-      ),
-  ).toEqual([]);
-  expect(jest.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual([
-    `${accountUrl(personal.id)}/sync`,
-    `${accountUrl(second.id)}/sync`,
-  ]);
-  await act(async () => {
-    await client.refetchQueries({ predicate: (query) => query.queryKey.includes('accounts') });
-  });
-  expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    second.label,
-  );
-  expect(screen.getByText('Second account exact message')).toBeInTheDocument();
-  expect(axios.post).toHaveBeenCalledTimes(2);
 });
 
 test('preferred connected account polls latest heads without automatically fetching available older cursors', async () => {
@@ -1050,7 +684,5 @@ test('preferred connected account polls latest heads without automatically fetch
   );
   expect(get.mock.calls.some(([url]) => url.includes('cursor='))).toBe(false);
   expect(screen.getByText(`${personal.label} latest source message`)).toBeInTheDocument();
-  expect(jest.mocked(axios.post).mock.calls.map(([url]) => url)).toEqual([
-    `${accountUrl(personal.id)}/sync`,
-  ]);
+  expect(axios.post).not.toHaveBeenCalled();
 });

@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowDownUp, FileText, Pin, PinOff, Search, UserRound, UsersRound, X } from 'lucide-react';
+import { ArrowDownUp, Pin, PinOff, Search, UserRound, UsersRound, X } from 'lucide-react';
 import {
   Button,
   Input,
@@ -41,10 +41,6 @@ function ChatRow({
   const localize = useLocalize();
   const preferences = useWhatsAppPreferences(userId, accountId, chat.id);
   const state = chat.preferences;
-  const summaryChange =
-    preferences.variables && 'dailySummaryEnabled' in preferences.variables
-      ? preferences.variables.dailySummaryEnabled
-      : undefined;
   return (
     <li>
       <div className="flex items-center gap-1">
@@ -109,33 +105,7 @@ function ChatRow({
             <Pin aria-hidden="true" className="size-3.5" />
           )}
         </Button>
-        <Button
-          variant="section-action"
-          size="icon-xs"
-          disabled={preferences.isLoading}
-          aria-label={localize(
-            state.dailySummaryEnabled
-              ? 'com_ui_whatsapp_summary_exclude_chat'
-              : 'com_ui_whatsapp_summary_include_chat',
-          )}
-          aria-pressed={state.dailySummaryEnabled}
-          onClick={() => preferences.setDailySummaryEnabled(!state.dailySummaryEnabled)}
-        >
-          <FileText
-            aria-hidden="true"
-            className={`size-3.5 ${state.dailySummaryEnabled ? 'text-text-primary' : ''}`}
-          />
-        </Button>
       </div>
-      {preferences.isSuccess && summaryChange !== undefined && (
-        <p role="status" className="text-text-secondary px-2 text-xs">
-          {localize(
-            summaryChange
-              ? 'com_ui_whatsapp_summary_chat_included'
-              : 'com_ui_whatsapp_summary_chat_excluded',
-          )}
-        </p>
-      )}
       <Status error={preferences.error} />
     </li>
   );

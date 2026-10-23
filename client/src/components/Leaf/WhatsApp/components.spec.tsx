@@ -1,28 +1,21 @@
-import { StrictMode } from 'react';
 import axios from 'axios';
 import i18next from 'i18next';
 import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
-import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import type {
   WhatsAppAccountsResponse,
   WhatsAppAccount,
-  WhatsAppChat,
-  WhatsAppConnectionState,
   WhatsAppMessage,
-  WhatsAppSyncResponse,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { WhatsAppPreferredChat } from '../../../../../packages/data-provider/src/whatsapp';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import { Message } from './Conversation';
 import Workspace from './Workspace';
-import Settings from './Settings';
 
 Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true });
 const mockAuth = { isAuthenticated: true, user: { id: 'user-A', provider: 'leaf' } };
@@ -81,20 +74,6 @@ const i18n = i18next.createInstance();
 const clients = new Set<QueryClient>();
 const mediaVisibility = new Map<Element, () => void>();
 const intersectionObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
-const syncResult: WhatsAppSyncResponse = {
-  captured: 0,
-  reconciled: 0,
-  sourceCursor: 1,
-  source: 'local_wacli_store',
-};
-
-function connectionError(status?: number) {
-  return Object.assign(new Error('PRIVATE_CONNECT_DIAGNOSTIC'), {
-    isAxiosError: true,
-    ...(status === undefined ? {} : { response: { status } }),
-  });
-}
-
 beforeAll(async () => {
   await i18n.init({
     lng: 'en',
@@ -175,8 +154,6 @@ beforeEach(() => {
   mockAuth.user = { id: 'user-A', provider: 'leaf' };
   beginLeafSession('user-A');
   jest.spyOn(axios, 'post').mockImplementation(async (url) => {
-    if (['personal', 'second'].some((id) => url === `/api/auth/leaf/whatsapp/accounts/${id}/sync`))
-      return { data: syncResult };
     throw new Error(`UNEXPECTED_WORKSPACE_POST:${url}`);
   });
 });
@@ -208,15 +185,6 @@ function mount(children: ReactNode) {
   };
 }
 
-function personalArchiveOption(label: string) {
-  return translation.com_ui_whatsapp_personal_archive_option.replace('{{label}}', label);
-}
-
-async function select(label: string, option: string) {
-  await userEvent.click(screen.getByRole('combobox', { name: label }));
-  await userEvent.click(await screen.findByRole('option', { name: personalArchiveOption(option) }));
-}
-
 function mockWorkspaceAccounts(
   owned = [account, { ...account, id: 'second', label: 'Second account' }],
 ) {
@@ -246,701 +214,65 @@ function workspaceResponse(url: string, owned: WhatsAppAccount[]) {
   throw new Error(`UNEXPECTED_WORKSPACE_GET:${url}`);
 }
 
-function preferredChat(chat: WhatsAppChat, unreadCount: number): WhatsAppPreferredChat {
-  return {
-    ...chat,
-    preferences: {
-      chatId: chat.id,
-      pinned: false,
-      dailySummaryEnabled: false,
-      readPosition: null,
-      unreadCount,
-      unreadScope: 'captured_history',
-    },
-  };
-}
+const companyAccount: WhatsAppAccount = {
+  id: '12345678-1234-1234-1234-123456789abc',
+  kind: 'company',
+  label: 'Company number',
+  revision: 1,
+  phoneNumber: '+12025550123',
+  assignedToCurrentUser: true,
+  receivingEnabled: true,
+  settings: { ...account.settings },
+};
 
-test('multiple accounts require explicit selection and the compact header has no manual Sync button', async () => {
-  mockWorkspaceAccounts();
+test('one assigned company number opens directly without account or policy controls', async () => {
+  mockWorkspaceAccounts([companyAccount, account]);
   const post = jest.spyOn(axios, 'post');
+  const patch = jest.spyOn(axios, 'patch');
   mount(<Workspace />);
-  const selector = await screen.findByRole('combobox', { name: 'Personal account' });
-  expect(selector).toHaveTextContent('Select a personal account');
-  expect(screen.getByText('Personal account', { selector: 'label' })).toHaveClass('sr-only');
-  expect(screen.queryByRole('button', { name: 'Sync captured messages' })).not.toBeInTheDocument();
-  expect(post).not.toHaveBeenCalled();
-  await select('Personal account', 'Personal account');
-  const header = screen.getByRole('banner');
   expect(
-    within(header).queryByRole('button', { name: 'Sync captured messages' }),
-  ).not.toBeInTheDocument();
-  const settings = within(header).getByRole('button', { name: 'Participation settings' });
-  expect(settings).toHaveAttribute('aria-expanded', 'false');
-  await userEvent.hover(settings);
-  fireEvent.mouseMove(settings, { screenX: 1, screenY: 1 });
-  expect(await screen.findByRole('tooltip')).toHaveTextContent(
-    translation.com_ui_whatsapp_settings,
-  );
-  await userEvent.unhover(settings);
-  await userEvent.click(screen.getByRole('button', { name: 'Navigation' }));
-  expect(mockSetSidebarOpen).toHaveBeenCalledWith(true);
-  expect(selector).toHaveClass('min-w-0', 'h-8', 'w-44', 'sm:w-48');
-  expect(selector.parentElement).toHaveClass('ml-auto', 'flex', 'min-w-0', 'items-center');
-  expect(header).toHaveClass('md:col-start-2', 'py-1');
-  const main = screen.getByRole('main');
-  expect(main).toHaveClass('grid', 'md:grid-cols-[var(--whatsapp-list-width)_minmax(0,1fr)]');
-  expect(main.style.getPropertyValue('--whatsapp-list-width')).toBe('352px');
-  expect(post).toHaveBeenCalledTimes(1);
-  expect(post.mock.calls[0][0]).toBe('/api/auth/leaf/whatsapp/accounts/personal/sync');
-  expect(sessionStorage.getItem('leaf-whatsapp-account:user-A')).toBe('personal');
-});
-
-test('automatic sync stays out of the user interface and does not duplicate on rerender', async () => {
-  mockWorkspaceAccounts();
-  let resolveSync: (value: { data: WhatsAppSyncResponse }) => void;
-  const post = jest.spyOn(axios, 'post').mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        resolveSync = resolve;
-      }),
-  );
-  const view = mount(<Workspace />);
-  await screen.findByRole('combobox', { name: 'Personal account' });
-  await select('Personal account', 'Personal account');
-  await screen.findByText('No chats have been captured for this account.');
-  const main = screen.getByRole('main');
-  const inbox = screen.getByRole('region', { name: 'Chats' }).parentElement?.parentElement;
-  expect(main.children).toHaveLength(2);
-  expect(main.lastElementChild).toBe(inbox);
-  expect(inbox).toHaveClass('contents');
-  expect(screen.getByRole('region', { name: 'Chats' }).parentElement).toHaveClass(
-    'md:col-start-1',
-    'md:row-start-1',
-    'md:row-span-2',
-  );
-  expect(screen.queryByRole('button', { name: 'Sync captured messages' })).not.toBeInTheDocument();
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  expect(screen.queryByText('Syncing…')).not.toBeInTheDocument();
-  expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
-  expect(main.children).toHaveLength(2);
-  expect(main.lastElementChild).toBe(inbox);
-  view.rerender(
-    <I18nextProvider i18n={i18n}>
-      <QueryClientProvider client={view.client}>
-        <MemoryRouter>
-          <Workspace />
-        </MemoryRouter>
-      </QueryClientProvider>
-    </I18nextProvider>,
-  );
-  expect(post).toHaveBeenCalledTimes(1);
-  await act(async () => {
-    resolveSync({
-      data: { captured: 17, reconciled: 3, sourceCursor: 20, source: 'local_wacli_store' },
-    });
-  });
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
-  expect(screen.queryByText('PRIVATE_SYNC_DIAGNOSTIC')).not.toBeInTheDocument();
-  expect(main.children).toHaveLength(2);
-  expect(main.lastElementChild).toBe(inbox);
-  expect(post).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal/sync',
-    '{}',
-    expect.any(Object),
-  );
-  await select('Personal account', 'Second account');
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
-  await act(async () => {
-    resolveSync({
-      data: { captured: 0, reconciled: 1, sourceCursor: 21, source: 'local_wacli_store' },
-    });
-  });
-  expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
-  expect(main.children).toHaveLength(2);
-  expect(main.lastElementChild).toBe(
-    screen.getByRole('region', { name: 'Chats' }).parentElement?.parentElement,
-  );
-  expect(post).toHaveBeenCalledTimes(2);
-  await select('Personal account', 'Personal account');
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
-  await act(async () => {
-    resolveSync({
-      data: { captured: 4, reconciled: 2, sourceCursor: 25, source: 'local_wacli_store' },
-    });
-  });
-  expect(post).toHaveBeenCalledTimes(3);
-  expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
-});
-
-test('account switch scopes automatic sync and late results never appear in the interface', async () => {
-  mockWorkspaceAccounts();
-  let resolveFirst: (value: { data: WhatsAppSyncResponse }) => void;
-  const post = jest.spyOn(axios, 'post').mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        resolveFirst = resolve;
-      }),
-  );
-  post.mockResolvedValue({
-    data: { captured: 2, reconciled: 0, sourceCursor: 2, source: 'local_wacli_store' },
-  });
-  mount(<Workspace />);
-  await screen.findByRole('combobox', { name: 'Personal account' });
-  await select('Personal account', 'Personal account');
-  await select('Personal account', 'Second account');
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
-  await act(async () => {
-    resolveFirst({
-      data: { captured: 999, reconciled: 0, sourceCursor: 999, source: 'local_wacli_store' },
-    });
-  });
-  expect(screen.queryByText('Captured: 999. Reconciled: 0.')).not.toBeInTheDocument();
-  expect(screen.queryByText('Captured: 2. Reconciled: 0.')).not.toBeInTheDocument();
-  expect(post.mock.calls[1][0]).toBe('/api/auth/leaf/whatsapp/accounts/second/sync');
-  await select('Personal account', 'Personal account');
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(3));
-});
-
-test('automatic sync failures show a short status without diagnostics or retry controls', async () => {
-  mockWorkspaceAccounts();
-  const post = jest
-    .spyOn(axios, 'post')
-    .mockRejectedValueOnce(new Error('PRIVATE_SYNC_DIAGNOSTIC'));
-  mount(<Workspace />);
-  await screen.findByRole('combobox', { name: 'Personal account' });
-  await select('Personal account', 'Personal account');
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  await act(async () => Promise.resolve());
-  expect(
-    await screen.findByText(translation.com_ui_whatsapp_history_sync_failed),
+    await screen.findByText('No chats have been captured for this account.'),
   ).toBeInTheDocument();
-  await select('Personal account', 'Second account');
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  expect(screen.getByText(companyAccount.phoneNumber!)).toBeInTheDocument();
   expect(
-    screen.queryByText(translation.com_ui_whatsapp_history_sync_failed),
+    within(screen.getByRole('main').querySelector('header')!).queryByRole('combobox'),
   ).not.toBeInTheDocument();
-  expect(screen.queryByText('PRIVATE_SYNC_DIAGNOSTIC')).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-  expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+  expect(screen.queryByText(account.label)).not.toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
+  expect(patch).not.toHaveBeenCalled();
 });
 
-test('one owned account auto-selects and syncs once through StrictMode effect replay', async () => {
-  mockWorkspaceAccounts([account]);
-  let finish!: (response: { data: WhatsAppSyncResponse }) => void;
-  const post = jest.spyOn(axios, 'post').mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  );
-  const { client } = mount(
-    <StrictMode>
-      <Workspace />
-    </StrictMode>,
-  );
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  expect(screen.queryByRole('combobox', { name: 'Personal account' })).not.toBeInTheDocument();
-  expect(screen.getByText('Personal account')).toBeInTheDocument();
-  expect(
-    screen.queryByRole('button', { name: 'Approved WhatsApp replies' }),
-  ).not.toBeInTheDocument();
-  await act(async () => {
-    finish({ data: syncResult });
-  });
-  await screen.findByText('No chats have been captured for this account.');
-  expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
-  expect(screen.queryByText('Syncing…')).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument();
-  expect(post.mock.calls.map(([url]) => url)).toEqual([
-    '/api/auth/leaf/whatsapp/accounts/personal/sync',
+test('several assigned company numbers require administrator resolution instead of a personal picker', async () => {
+  mockWorkspaceAccounts([
+    companyAccount,
+    { ...companyAccount, id: '12345678-1234-1234-1234-123456789abe', phoneNumber: '+12025550124' },
   ]);
-  await act(async () => {
-    await client.refetchQueries({ predicate: (query) => query.queryKey.includes('accounts') });
-  });
-  expect(post).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole('button', { name: 'Sync captured messages' })).not.toBeInTheDocument();
-});
-
-test('page remount restores the owned remembered account and starts one new automatic sync', async () => {
-  mockWorkspaceAccounts();
-  const post = jest.spyOn(axios, 'post');
-  const first = mount(<Workspace />);
-  await screen.findByRole('combobox', { name: 'Personal account' });
-  await select('Personal account', 'Second account');
-  await screen.findByText('No chats have been captured for this account.');
-  expect(sessionStorage.getItem('leaf-whatsapp-account:user-A')).toBe('second');
-  first.unmount();
   mount(<Workspace />);
-  await screen.findByText('No chats have been captured for this account.');
-  expect(screen.getByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    personalArchiveOption('Second account'),
-  );
-  expect(post.mock.calls.map(([url]) => url)).toEqual([
-    '/api/auth/leaf/whatsapp/accounts/second/sync',
-    '/api/auth/leaf/whatsapp/accounts/second/sync',
-  ]);
-});
-
-test.each([
-  { scenario: 'first pairing', phase: 'idle' as const },
-  {
-    scenario: 'reconnect after a failed session',
-    phase: 'failed' as const,
-    lastConnectedAt: '2026-10-22T10:00:00.000Z',
-  },
-])(
-  'opening an eligible WhatsApp account starts $scenario and displays its QR inline',
-  async ({ phase, lastConnectedAt }) => {
-    const connectableAccounts: WhatsAppAccountsResponse = {
-      accounts: [account],
-      preferredAccountId: account.id,
-      capabilities: { ...capabilities, manualSend: false },
-    };
-    let connectionState: WhatsAppConnectionState = {
-      accountId: account.id,
-      phase,
-      desiredRunning: false,
-      verifiedConnected: false,
-      ...(lastConnectedAt ? { lastConnectedAt } : {}),
-    };
-    const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-      if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };
-      if (url === '/api/auth/leaf/whatsapp/features')
-        return { data: { connections: true, dailySummary: false, manualSend: false } };
-      if (url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
-        return { data: { connection: connectionState } };
-      return workspaceResponse(url, connectableAccounts.accounts);
-    });
-    const post = jest.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-      if (url === '/api/auth/leaf/whatsapp/accounts/personal/sync') return { data: syncResult };
-      if (url === '/api/auth/leaf/whatsapp/accounts/personal/connect') {
-        expect(body).toBe(JSON.stringify({ consent: true }));
-        connectionState = {
-          accountId: account.id,
-          phase: 'pairing',
-          desiredRunning: true,
-          verifiedConnected: false,
-          qrCode: 'test-pairing-qr',
-          qrExpiresAt: '2099-01-01T00:00:00.000Z',
-        };
-        return { data: { connection: connectionState } };
-      }
-      throw new Error(`UNEXPECTED_AUTO_CONNECT_POST:${url}`);
-    });
-
-    mount(<Workspace />);
-
-    expect(await screen.findByTitle(translation.com_ui_whatsapp_scan_qr)).toBeInTheDocument();
-    await waitFor(() =>
-      expect(
-        post.mock.calls.filter(
-          ([url]) => url === '/api/auth/leaf/whatsapp/accounts/personal/connect',
-        ),
-      ).toHaveLength(1),
-    );
-    expect(get).toHaveBeenCalledWith(
-      '/api/auth/leaf/whatsapp/accounts/personal/connection',
-      expect.anything(),
-    );
-  },
-);
-
-test('opening WhatsApp retries a failed automatic connection once without adding a button', async () => {
-  const connectableAccounts: WhatsAppAccountsResponse = {
-    accounts: [account],
-    preferredAccountId: account.id,
-    capabilities,
-  };
-  const pairing: WhatsAppConnectionState = {
-    accountId: account.id,
-    phase: 'pairing',
-    desiredRunning: true,
-    verifiedConnected: false,
-    qrCode: 'test-pairing-qr',
-    qrExpiresAt: '2099-01-01T00:00:00.000Z',
-  };
-  let connectionState: WhatsAppConnectionState = {
-    accountId: account.id,
-    phase: 'idle',
-    desiredRunning: false,
-    verifiedConnected: false,
-  };
-  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };
-    if (url === '/api/auth/leaf/whatsapp/features')
-      return { data: { connections: true, dailySummary: false, manualSend: false } };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
-      return { data: { connection: connectionState } };
-    return workspaceResponse(url, connectableAccounts.accounts);
-  });
-  let connectAttempts = 0;
-  const post = jest.spyOn(axios, 'post').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/sync') return { data: syncResult };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connect') {
-      connectAttempts += 1;
-      if (connectAttempts === 1) throw connectionError();
-      connectionState = pairing;
-      return { data: { connection: pairing } };
-    }
-    throw new Error(`UNEXPECTED_AUTO_CONNECT_POST:${url}`);
-  });
-
-  mount(<Workspace />);
-
-  expect(await screen.findByTitle(translation.com_ui_whatsapp_scan_qr)).toBeInTheDocument();
-  await waitFor(() => expect(connectAttempts).toBe(2));
-  expect(screen.queryByText(translation.com_ui_whatsapp_connect_failed)).not.toBeInTheDocument();
-  expect(screen.queryByText('PRIVATE_CONNECT_DIAGNOSTIC')).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-  expect(get).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal/connection',
-    expect.anything(),
-  );
-  expect(post.mock.calls.filter(([url]) => url.endsWith('/connect'))).toHaveLength(2);
-});
-
-test('a failed automatic connection shows one short status after its single retry', async () => {
-  const connectableAccounts: WhatsAppAccountsResponse = {
-    accounts: [account],
-    preferredAccountId: account.id,
-    capabilities,
-  };
-  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };
-    if (url === '/api/auth/leaf/whatsapp/features')
-      return { data: { connections: true, dailySummary: false, manualSend: false } };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
-      return {
-        data: {
-          connection: {
-            accountId: account.id,
-            phase: 'idle',
-            desiredRunning: false,
-            verifiedConnected: false,
-          },
-        },
-      };
-    return workspaceResponse(url, connectableAccounts.accounts);
-  });
-  let connectAttempts = 0;
-  const post = jest.spyOn(axios, 'post').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/sync') return { data: syncResult };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connect') {
-      connectAttempts += 1;
-      throw connectionError();
-    }
-    throw new Error(`UNEXPECTED_AUTO_CONNECT_POST:${url}`);
-  });
-
-  mount(<Workspace />);
-
-  expect(await screen.findByText(translation.com_ui_whatsapp_connect_failed)).toBeInTheDocument();
-  expect(connectAttempts).toBe(2);
-  expect(screen.queryByText('PRIVATE_CONNECT_DIAGNOSTIC')).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-  expect(get).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal/connection',
-    expect.anything(),
-  );
-});
-
-test('a lost connect response checks connection state before any second attempt', async () => {
-  const connectableAccounts: WhatsAppAccountsResponse = {
-    accounts: [account],
-    preferredAccountId: account.id,
-    capabilities,
-  };
-  const pairing: WhatsAppConnectionState = {
-    accountId: account.id,
-    phase: 'pairing',
-    desiredRunning: true,
-    verifiedConnected: false,
-    qrCode: 'test-pairing-qr',
-    qrExpiresAt: '2099-01-01T00:00:00.000Z',
-  };
-  let connectionState: WhatsAppConnectionState = {
-    accountId: account.id,
-    phase: 'idle',
-    desiredRunning: false,
-    verifiedConnected: false,
-  };
-  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };
-    if (url === '/api/auth/leaf/whatsapp/features')
-      return { data: { connections: true, dailySummary: false, manualSend: false } };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
-      return { data: { connection: connectionState } };
-    return workspaceResponse(url, connectableAccounts.accounts);
-  });
-  let connectAttempts = 0;
-  const post = jest.spyOn(axios, 'post').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/sync') return { data: syncResult };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connect') {
-      connectAttempts += 1;
-      connectionState = pairing;
-      throw connectionError();
-    }
-    throw new Error(`UNEXPECTED_AUTO_CONNECT_POST:${url}`);
-  });
-
-  mount(<Workspace />);
-
-  expect(await screen.findByTitle(translation.com_ui_whatsapp_scan_qr)).toBeInTheDocument();
-  expect(connectAttempts).toBe(1);
-  expect(screen.queryByText(translation.com_ui_whatsapp_connect_failed)).not.toBeInTheDocument();
-  expect(screen.queryByText('PRIVATE_CONNECT_DIAGNOSTIC')).not.toBeInTheDocument();
-  expect(post.mock.calls.filter(([url]) => url.endsWith('/connect'))).toHaveLength(1);
   expect(
-    get.mock.calls.filter(([url]) => url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
-      .length,
-  ).toBeGreaterThan(1);
+    await screen.findByText(translation.com_ui_whatsapp_company_setup_ambiguous),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
 });
 
-test('a rejected connect request is not retried automatically', async () => {
-  const connectableAccounts: WhatsAppAccountsResponse = {
-    accounts: [account],
-    preferredAccountId: account.id,
-    capabilities,
-  };
-  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts') return { data: connectableAccounts };
-    if (url === '/api/auth/leaf/whatsapp/features')
-      return { data: { connections: true, dailySummary: false, manualSend: false } };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connection')
-      return {
-        data: {
-          connection: {
-            accountId: account.id,
-            phase: 'idle',
-            desiredRunning: false,
-            verifiedConnected: false,
-          },
-        },
-      };
-    return workspaceResponse(url, connectableAccounts.accounts);
-  });
-  let connectAttempts = 0;
-  const post = jest.spyOn(axios, 'post').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/sync') return { data: syncResult };
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/connect') {
-      connectAttempts += 1;
-      throw connectionError(400);
-    }
-    throw new Error(`UNEXPECTED_AUTO_CONNECT_POST:${url}`);
-  });
-
-  mount(<Workspace />);
-
-  expect(await screen.findByText(translation.com_ui_whatsapp_connect_failed)).toBeInTheDocument();
-  expect(connectAttempts).toBe(1);
-  expect(post.mock.calls.filter(([url]) => url.endsWith('/connect'))).toHaveLength(1);
-  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
-  expect(screen.queryByText('PRIVATE_CONNECT_DIAGNOSTIC')).not.toBeInTheDocument();
-  expect(get).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal/connection',
-    expect.anything(),
-  );
-});
-
-test.each(['foreign-account', ''])(
-  'an unowned remembered ID %s cannot select or sync when multiple accounts require a choice',
-  async (remembered) => {
-    sessionStorage.setItem('leaf-whatsapp-account:user-A', remembered);
-    const persist = jest.spyOn(Storage.prototype, 'setItem');
-    mockWorkspaceAccounts();
-    const post = jest.spyOn(axios, 'post');
-    mount(<Workspace />);
-    expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-      'Select a personal account',
-    );
-    expect(screen.queryByRole('region', { name: 'Chats' })).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole('button', { name: 'Participation settings' }),
-    ).not.toBeInTheDocument();
-    expect(post).not.toHaveBeenCalled();
-    expect(persist).not.toHaveBeenCalled();
-  },
-);
-
-test('single account restoration uses only the owned ID and ignores an unowned saved preference', async () => {
-  sessionStorage.setItem('leaf-whatsapp-account:user-A', 'foreign-account');
-  const persist = jest.spyOn(Storage.prototype, 'setItem');
+test('old personal archives do not become a default company connection', async () => {
   mockWorkspaceAccounts([account]);
   const post = jest.spyOn(axios, 'post');
   mount(<Workspace />);
-  await screen.findByText('No chats have been captured for this account.');
-  expect(screen.queryByRole('combobox', { name: 'Personal account' })).not.toBeInTheDocument();
-  expect(screen.getByText('Personal account')).toBeInTheDocument();
-  expect(screen.queryByText(/Captured:/)).not.toBeInTheDocument();
-  expect(post.mock.calls.map(([url]) => url)).toEqual([
-    '/api/auth/leaf/whatsapp/accounts/personal/sync',
-  ]);
-  expect(persist).not.toHaveBeenCalled();
-  expect(sessionStorage.getItem('leaf-whatsapp-account:user-A')).toBe('foreign-account');
-});
-
-test('remembered account preferences are scoped to the authenticated user', async () => {
-  sessionStorage.setItem('leaf-whatsapp-account:user-A', 'second');
-  mockAuth.user = { id: 'user-B', provider: 'leaf' };
-  beginLeafSession('user-B');
-  mockWorkspaceAccounts();
-  const post = jest.spyOn(axios, 'post');
-  mount(<Workspace />);
-  expect(await screen.findByRole('combobox', { name: 'Personal account' })).toHaveTextContent(
-    'Select a personal account',
-  );
+  expect(
+    await screen.findByText(translation.com_ui_whatsapp_company_setup_ambiguous),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   expect(post).not.toHaveBeenCalled();
 });
 
-test.each([
-  { authenticated: false, provider: 'leaf' },
-  { authenticated: true, provider: 'openid' },
-])(
-  'unauthenticated or non-Leaf user cannot issue account reads or automatic sync %#',
-  async ({ authenticated, provider }) => {
-    mockAuth.isAuthenticated = authenticated;
-    mockAuth.user = { id: 'user-A', provider };
-    const get = mockWorkspaceAccounts([account]);
-    const post = jest.spyOn(axios, 'post');
-    mount(<Workspace />);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(get).not.toHaveBeenCalled();
-    expect(post).not.toHaveBeenCalled();
-    expect(screen.queryByRole('main')).not.toBeInTheDocument();
-  },
-);
-
-test('locked session does not restore a remembered account or issue automatic sync', async () => {
-  sessionStorage.setItem('leaf-whatsapp-account:user-A', 'personal');
-  act(() => lockActiveLeafSession());
-  const get = mockWorkspaceAccounts([account]);
-  const post = jest.spyOn(axios, 'post');
+test('failed account loading shows a safe retry state', async () => {
+  jest.spyOn(axios, 'get').mockRejectedValue(new Error('PRIVATE_DATABASE_DIAGNOSTIC'));
   mount(<Workspace />);
-  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_leaf_session_locked);
-  expect(get).not.toHaveBeenCalled();
-  expect(post).not.toHaveBeenCalled();
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  expect(screen.queryByText('PRIVATE_DATABASE_DIAGNOSTIC')).not.toBeInTheDocument();
 });
-
-test('failed background accounts read retires the selected account and its sync action', async () => {
-  const get = mockWorkspaceAccounts([account]);
-  const post = jest.spyOn(axios, 'post');
-  const { client } = mount(<Workspace />);
-  await screen.findByText('No chats have been captured for this account.');
-  get.mockRejectedValueOnce(new Error('OWNERSHIP_REFRESH_FAILED'));
-  await act(async () => {
-    await client.refetchQueries({ predicate: (query) => query.queryKey.includes('accounts') });
-  });
-  const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_error);
-  expect(alert).not.toHaveTextContent('OWNERSHIP_REFRESH_FAILED');
-  expect(screen.queryByRole('button', { name: 'Participation settings' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('region', { name: 'Chats' })).not.toBeInTheDocument();
-  expect(post).toHaveBeenCalledTimes(1);
-});
-
-test('single assigned account auto-selects without depending on sessionStorage', async () => {
-  const getItem = Storage.prototype.getItem;
-  jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key) {
-    if (this === sessionStorage && key === 'leaf-whatsapp-account:user-A')
-      throw new Error('ACCOUNT_PREFERENCE_READ_FAILED');
-    return getItem.call(this, key);
-  });
-  mockWorkspaceAccounts([account]);
-  const post = jest.spyOn(axios, 'post');
-  mount(<Workspace />);
-  await screen.findByText('No chats have been captured for this account.');
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  expect(screen.queryByRole('combobox', { name: 'Personal account' })).not.toBeInTheDocument();
-  expect(screen.queryByText('ACCOUNT_PREFERENCE_READ_FAILED')).not.toBeInTheDocument();
-  expect(post.mock.calls.map(([url]) => url)).toEqual([
-    '/api/auth/leaf/whatsapp/accounts/personal/sync',
-  ]);
-});
-
-test('sessionStorage write failure is visible while explicit selection still syncs only the owned account', async () => {
-  const setItem = Storage.prototype.setItem;
-  jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
-    if (this === sessionStorage && key === 'leaf-whatsapp-account:user-A')
-      throw new Error('ACCOUNT_PREFERENCE_WRITE_FAILED');
-    return setItem.call(this, key, value);
-  });
-  mockWorkspaceAccounts();
-  const post = jest.spyOn(axios, 'post');
-  mount(<Workspace />);
-  await screen.findByRole('combobox', { name: 'Personal account' });
-  await select('Personal account', 'Second account');
-  const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_error);
-  expect(alert).not.toHaveTextContent('ACCOUNT_PREFERENCE_WRITE_FAILED');
-  await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
-  expect(post.mock.calls.map(([url]) => url)).toEqual([
-    '/api/auth/leaf/whatsapp/accounts/second/sync',
-  ]);
-});
-
-test.each([false, true])(
-  'accounts background refetch with cached data has no loading row (empty=%s)',
-  async (empty) => {
-    const data: WhatsAppAccountsResponse = { accounts: empty ? [] : [account], capabilities };
-    const get = mockWorkspaceAccounts(data.accounts);
-    const { client } = mount(<Workspace />);
-    expect(screen.getByRole('status')).toHaveTextContent('Loading');
-    if (empty) await screen.findByText(translation.com_ui_whatsapp_no_account);
-    else {
-      await screen.findByText('No chats have been captured for this account.');
-      await waitFor(() =>
-        expect(axios.post).toHaveBeenCalledWith(
-          '/api/auth/leaf/whatsapp/accounts/personal/sync',
-          '{}',
-          expect.any(Object),
-        ),
-      );
-      await waitFor(() => expect(client.isFetching()).toBe(0));
-    }
-    const main = screen.getByRole('main');
-    const content = main.lastElementChild;
-    const childCount = main.children.length;
-    let finish!: (response: { data: WhatsAppAccountsResponse }) => void;
-    const response = new Promise<{ data: WhatsAppAccountsResponse }>((resolve) => {
-      finish = resolve;
-    });
-    get.mockImplementation((url) => {
-      if (url !== '/api/auth/leaf/whatsapp/accounts')
-        throw new Error(`UNEXPECTED_BACKGROUND_REQUEST: ${url}`);
-      return response;
-    });
-    let pending!: Promise<void>;
-    act(() => {
-      pending = client.refetchQueries({
-        predicate: (query) => query.queryKey.includes('accounts'),
-      });
-    });
-    await waitFor(() => expect(client.isFetching()).toBe(1));
-    const queries = client.getQueryCache().findAll({
-      predicate: (query) => query.queryKey.includes('accounts'),
-    });
-    expect(queries).toHaveLength(1);
-    expect(queries[0].state.data).toEqual(data);
-    expect(queries[0].state.fetchStatus).toBe('fetching');
-    expect(screen.queryByText('Loading')).not.toBeInTheDocument();
-    expect(main.children).toHaveLength(childCount);
-    expect(main.lastElementChild).toBe(content);
-    await act(async () => {
-      finish({ data });
-      await pending;
-    });
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(screen.queryByText('Loading')).not.toBeInTheDocument();
-    expect(main.children).toHaveLength(childCount);
-    expect(main.lastElementChild).toBe(content);
-  },
-);
 
 test('renders original source text safely and attachment metadata without preview media', () => {
   const { container } = mount(
@@ -1133,226 +465,6 @@ test('attachment details start collapsed and reveal literal filename and MIME wi
   ).toBeNull();
   expect(get).not.toHaveBeenCalled();
   expect(post).not.toHaveBeenCalled();
-});
-
-test('no operator binding is an empty state and performs no pairing or sync', async () => {
-  mockWorkspaceAccounts([]);
-  const post = jest.spyOn(axios, 'post');
-  mount(<Workspace />);
-  expect(screen.getByRole('status')).toHaveTextContent('Loading');
-  expect(await screen.findByText(translation.com_ui_whatsapp_no_account)).toBeInTheDocument();
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
-  expect(post).not.toHaveBeenCalled();
-});
-
-test('failed accounts are shown with retry and never shown as unlinked', async () => {
-  const get = mockWorkspaceAccounts([]).mockRejectedValueOnce(
-    new Error('WHATSAPP_DATABASE_UNAVAILABLE'),
-  );
-  mount(<Workspace />);
-  const alert = await screen.findByRole('alert');
-  expect(alert).toHaveTextContent(translation.com_ui_whatsapp_error);
-  expect(alert).not.toHaveTextContent('WHATSAPP_DATABASE_UNAVAILABLE');
-  expect(screen.queryByText(translation.com_ui_whatsapp_no_account)).not.toBeInTheDocument();
-  get.mockResolvedValueOnce({ data: { accounts: [], capabilities } });
-  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
-  expect(await screen.findByText(translation.com_ui_whatsapp_no_account)).toBeInTheDocument();
-});
-
-test('settings save account-scoped voice transcription alongside participation preferences', async () => {
-  const patch = jest.spyOn(axios, 'patch').mockResolvedValue({
-    data: {
-      ...account,
-      settings: { ...account.settings, mode: 'draft', voiceTranscriptionEnabled: true },
-      revision: 8,
-    },
-  });
-  mount(<Settings userId="user-A" account={account} reload={jest.fn()} />);
-  expect(screen.getByRole('combobox', { name: 'Mode' })).toHaveTextContent('Off');
-  expect(screen.getByLabelText('Account time zone')).toHaveValue(account.settings.timeZone);
-  expect(screen.getByText(/Draft generation is not connected/)).toBeInTheDocument();
-  expect(screen.queryByText(/summaries cannot be enabled here/)).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Save preference' })).toBeDisabled();
-  await userEvent.click(screen.getByRole('combobox', { name: 'Mode' }));
-  expect(screen.getByRole('option', { name: 'Auto (unavailable)' })).toHaveAttribute(
-    'aria-disabled',
-    'true',
-  );
-  await userEvent.click(screen.getByRole('option', { name: 'Draft' }));
-  await userEvent.click(
-    screen.getByRole('switch', { name: 'Enable voice transcription for this account' }),
-  );
-  await userEvent.click(screen.getByRole('button', { name: 'Save preference' }));
-  await waitFor(() => expect(patch).toHaveBeenCalledTimes(1));
-  expect(patch.mock.calls[0][1]).toBe(
-    JSON.stringify({
-      settings: { ...account.settings, mode: 'draft', voiceTranscriptionEnabled: true },
-      expectedRevision: 7,
-    }),
-  );
-  expect(await screen.findByText('Preference saved.')).toBeInTheDocument();
-});
-
-test('conversation has responsive single-pane navigation and resets when the account changes', async () => {
-  const owned = [account, { ...account, id: 'second', label: 'Second account' }];
-  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url === '/api/auth/leaf/whatsapp/accounts/personal/chats/room/messages')
-      return { data: { items: [message], nextCursor: null } };
-    if (
-      owned.some(
-        (item) =>
-          url === `/api/auth/leaf/whatsapp/accounts/${encodeURIComponent(item.id)}/chats/preferred`,
-      )
-    )
-      return {
-        data: {
-          items: [
-            preferredChat(
-              { id: 'room', title: 'Source chat', lastMessageAt: message.timestamp, mode: null },
-              1,
-            ),
-          ],
-          nextCursor: null,
-        },
-      };
-    return workspaceResponse(url, owned);
-  });
-  mount(<Workspace />);
-  await screen.findByRole('combobox', { name: 'Personal account' });
-  await select('Personal account', 'Personal account');
-  await userEvent.click(await screen.findByRole('button', { name: /Source chat/ }));
-  expect((await screen.findByText(/original text/)).textContent).toBe(message.text);
-  const back = screen.getByRole('button', { name: 'Back to chats' });
-  expect(back).toHaveClass('md:hidden');
-  expect(screen.getByRole('region', { name: 'Chats' }).parentElement).toHaveClass(
-    'hidden',
-    'md:flex',
-    'md:row-span-2',
-  );
-  await userEvent.click(back);
-  expect(screen.queryByText(/original text/)).not.toBeInTheDocument();
-  expect(screen.getByRole('region', { name: 'Chats' }).parentElement).toHaveClass('flex');
-  await select('Personal account', 'Second account');
-  await waitFor(() =>
-    expect(get).toHaveBeenCalledWith(
-      '/api/auth/leaf/whatsapp/accounts/second/chats/preferred',
-      expect.any(Object),
-    ),
-  );
-  expect(screen.queryByRole('button', { name: 'Back to chats' })).not.toBeInTheDocument();
-});
-
-test('sync schema failures remain private and do not create a manual retry control', async () => {
-  mockWorkspaceAccounts([account]);
-  const post = jest.spyOn(axios, 'post').mockRejectedValue(
-    new AxiosError(
-      'Request failed with status code 503',
-      'ERR_BAD_RESPONSE',
-      undefined,
-      undefined,
-      {
-        status: 503,
-        statusText: 'Service Unavailable',
-        headers: {},
-        config: { headers: new AxiosHeaders() },
-        data: {
-          success: false,
-          error_code: 'WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED',
-          write_allowed: false,
-        },
-      },
-    ),
-  );
-  mount(<Workspace />);
-  await screen.findByText('No chats have been captured for this account.');
-  const main = screen.getByRole('main');
-  const inbox = screen.getByRole('region', { name: 'Chats' }).parentElement?.parentElement;
-  expect(main.children).toHaveLength(2);
-  expect(main.lastElementChild).toBe(inbox);
-  expect(screen.queryByText(/Captured: 0/)).not.toBeInTheDocument();
-  expect(screen.queryByText(translation.com_ui_whatsapp_sync_error)).not.toBeInTheDocument();
-  expect(screen.queryByText(translation.com_ui_whatsapp_schema_error)).not.toBeInTheDocument();
-  expect(screen.queryByText('WHATSAPP_SOURCE_SCHEMA_UNSUPPORTED')).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument();
-  expect(main.children).toHaveLength(2);
-  expect(main.lastElementChild).toBe(inbox);
-  expect(post).toHaveBeenCalledTimes(1);
-  expect(post.mock.calls.every((call) => call[1] === '{}')).toBe(true);
-});
-
-test('logout removes original messages and account controls synchronously', async () => {
-  mockWorkspaceAccounts([account]);
-  mount(<Workspace />);
-  await screen.findByText('No chats have been captured for this account.');
-  act(() => lockActiveLeafSession());
-  expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
-  expect(screen.getByRole('alert')).toHaveTextContent(translation.com_ui_leaf_session_locked);
-});
-
-test('chat and message load-more buttons follow real cursors and disappear at the last page', async () => {
-  const chat: WhatsAppChat = {
-    id: 'room',
-    title: 'Source chat',
-    lastMessageAt: message.timestamp,
-    mode: null,
-  };
-  const root = '/api/auth/leaf/whatsapp/accounts/personal';
-  const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
-    if (url === `${root}/chats/room/messages`)
-      return { data: { items: [message], nextCursor: 'older/+1' } };
-    if (url === `${root}/chats/room/messages?cursor=older%2F%2B1`)
-      return {
-        data: {
-          items: [
-            {
-              ...message,
-              id: 'older',
-              timestamp: '2026-10-05T01:00:00Z',
-              text: 'Earlier source message',
-              fromMe: true,
-            },
-          ],
-          nextCursor: null,
-        },
-      };
-    if (url === `${root}/chats/preferred`)
-      return { data: { items: [preferredChat(chat, 1)], nextCursor: 'chats/+1' } };
-    if (url === `${root}/chats/preferred?cursor=chats%2F%2B1`)
-      return {
-        data: {
-          items: [preferredChat({ ...chat, id: 'second-room', title: 'Second chat' }, 0)],
-          nextCursor: null,
-        },
-      };
-    return workspaceResponse(url, [account]);
-  });
-  mount(<Workspace />);
-  await screen.findByRole('button', { name: /Source chat/ });
-  await userEvent.click(await screen.findByRole('button', { name: 'Load more chats' }));
-  expect(await screen.findByRole('button', { name: /Second chat/ })).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Load more chats' })).not.toBeInTheDocument();
-  expect(get).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal/chats/preferred?cursor=chats%2F%2B1',
-    expect.any(Object),
-  );
-  await userEvent.click(screen.getByRole('button', { name: /Source chat/ }));
-  await userEvent.click(await screen.findByRole('button', { name: 'Load earlier messages' }));
-  expect(await screen.findByText('Earlier source message')).toBeInTheDocument();
-  const incoming = screen.getByRole('article', { name: 'Incoming' });
-  expect(incoming.closest('ol')?.parentElement).toHaveClass('bg-surface-primary-alt');
-  expect(screen.getByRole('article', { name: 'Outgoing' })).toHaveClass(
-    'ml-auto',
-    'bg-accent-primary/15',
-  );
-  expect(incoming).toHaveClass('mr-auto', 'bg-surface-primary');
-  expect(screen.getByText('5 Oct 2026')).toBeInTheDocument();
-  expect(screen.getByText('6 Oct 2026')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Load earlier messages' })).not.toBeInTheDocument();
-  expect(get).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal/chats/room/messages?cursor=older%2F%2B1',
-    expect.any(Object),
-  );
 });
 
 test('compact bubbles hide direct-chat IDs, preserve group senders and never fabricate delivery', () => {

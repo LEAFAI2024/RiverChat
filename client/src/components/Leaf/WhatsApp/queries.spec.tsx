@@ -8,7 +8,6 @@ import {
   useWhatsAppAccounts,
   useWhatsAppChats,
   useWhatsAppMessages,
-  useWhatsAppSettings,
   useWhatsAppSync,
 } from '~/data-provider/Leaf/whatsapp';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
@@ -244,42 +243,6 @@ test('logout clears query data and retires late responses across A/B/A login', a
   expect(result.current.data?.accounts).toEqual([]);
 });
 
-test('settings send the exact server revision and reject Auto and daily summary writes', async () => {
-  const patch = jest.spyOn(axios, 'patch').mockResolvedValue({
-    data: {
-      ...accounts.accounts[0],
-      settings: { ...accounts.accounts[0].settings, mode: 'draft' },
-      revision: 4,
-    },
-  });
-  const { wrapper } = setup();
-  const { result } = renderHook(() => useWhatsAppSettings('user-A', 'personal/a'), { wrapper });
-  const input = {
-    settings: { ...accounts.accounts[0].settings, mode: 'draft' as const },
-    expectedRevision: 3,
-  };
-  await act(async () => {
-    await result.current.mutateAsync(input);
-  });
-  expect(patch).toHaveBeenCalledWith(
-    '/api/auth/leaf/whatsapp/accounts/personal%2Fa/settings',
-    JSON.stringify(input),
-    expect.any(Object),
-  );
-  await act(async () => {
-    await expect(
-      result.current.mutateAsync({ ...input, settings: { ...input.settings, mode: 'auto' } }),
-    ).rejects.toThrow('WHATSAPP_SETTINGS_UNAVAILABLE');
-    await expect(
-      result.current.mutateAsync({
-        ...input,
-        settings: { ...input.settings, dailySummaryEnabled: true },
-      }),
-    ).rejects.toThrow('WHATSAPP_SETTINGS_UNAVAILABLE');
-  });
-  expect(patch).toHaveBeenCalledTimes(1);
-});
-
 test('sync posts strict {} and exposes unsupported source schema failures', async () => {
   const post = jest
     .spyOn(axios, 'post')
@@ -306,48 +269,6 @@ test('sync posts strict {} and exposes unsupported source schema failures', asyn
   await waitFor(() => expect(result.current.data).toEqual(response));
   act(() => lockActiveLeafSession());
   expect(result.current.data).toBeUndefined();
-});
-
-test('late settings completion cannot report success after logout', async () => {
-  let finishPatch: (response: { data: object }) => void = () => {
-    throw new Error('request not started');
-  };
-  jest.spyOn(axios, 'patch').mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finishPatch = resolve;
-      }),
-  );
-  const { wrapper } = setup();
-  const { result } = renderHook(() => useWhatsAppSettings('user-A', 'personal/a'), { wrapper });
-  let pending: Promise<object>;
-  await act(async () => {
-    pending = result.current.mutateAsync({
-      settings: accounts.accounts[0].settings,
-      expectedRevision: 3,
-    });
-  });
-  act(() => lockActiveLeafSession());
-  await act(async () => {
-    finishPatch({ data: accounts.accounts[0] });
-    await expect(pending).rejects.toThrow('LEAF_CACHE_LOCKED');
-  });
-  expect(result.current.isSuccess).toBe(false);
-});
-
-test('rejects mismatched settings acknowledgements and never reports a saved preference', async () => {
-  jest
-    .spyOn(axios, 'patch')
-    .mockResolvedValue({ data: { ...accounts.accounts[0], id: 'other-account', revision: 4 } });
-  const { wrapper } = setup();
-  const { result } = renderHook(() => useWhatsAppSettings('user-A', 'personal/a'), { wrapper });
-  await act(async () => {
-    await expect(
-      result.current.mutateAsync({ settings: accounts.accounts[0].settings, expectedRevision: 3 }),
-    ).rejects.toThrow('WHATSAPP_SETTINGS_RESPONSE_INVALID');
-  });
-  await waitFor(() => expect(result.current.isError).toBe(true));
-  expect(result.current.isSuccess).toBe(false);
 });
 
 test('late sync completion cannot repopulate data after A/B/A login', async () => {
@@ -389,19 +310,12 @@ test('locked sessions cannot issue reads, manual refetches, settings or sync req
   const { result } = renderHook(
     () => ({
       accounts: useWhatsAppAccounts('user-A'),
-      settings: useWhatsAppSettings('user-A', 'personal/a'),
       sync: useWhatsAppSync('user-A', 'personal/a'),
     }),
     { wrapper },
   );
   await act(async () => {
     await result.current.accounts.refetch();
-    await expect(
-      result.current.settings.mutateAsync({
-        settings: accounts.accounts[0].settings,
-        expectedRevision: 3,
-      }),
-    ).rejects.toThrow('LEAF_CACHE_LOCKED');
     await expect(result.current.sync.mutateAsync()).rejects.toThrow('LEAF_CACHE_LOCKED');
   });
   expect(get).not.toHaveBeenCalled();

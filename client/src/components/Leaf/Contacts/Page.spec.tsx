@@ -644,6 +644,7 @@ test('company contacts keep the exact chat when one contact belongs to two chats
     kind: 'company',
     phoneNumber: '+60123456789',
     assignedToCurrentUser: true,
+    receivingEnabled: false,
     revision: 0,
   };
   const get = jest.spyOn(axios, 'get').mockImplementation(async (url) => {
@@ -689,6 +690,7 @@ test('a revoked company account preference cannot keep an available personal acc
     kind: 'company',
     phoneNumber: '+60123456789',
     assignedToCurrentUser: true,
+    receivingEnabled: false,
     revision: 0,
   };
   let available: WhatsAppAccount[] = [personal, company];

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { isAxiosError } from 'axios';
-import { apiBaseUrl, request } from 'librechat-data-provider';
+import { apiBaseUrl, request, dataService, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   WhatsAppAccountsResponse,
+  WhatsAppCompanySetup,
   WhatsAppSyncResponse,
   WhatsAppSettings,
   WhatsAppAccount,
@@ -16,7 +17,6 @@ import type {
   WhatsAppChatSort,
 } from '../../../../packages/data-provider/src/whatsappGroup';
 import type { WhatsAppMessage } from '../../../../packages/data-provider/src/whatsapp';
-import type { LeafSessionLifetime } from './session';
 import { captureLeafSession, isLeafSessionCurrent, subscribeLeafSession } from './session';
 
 const rootKey = 'leaf-whatsapp';
@@ -45,9 +45,10 @@ function validAccount(account: WhatsAppAccount): boolean {
     validString(account.label) &&
     (account.kind === 'company'
       ? Number.isSafeInteger(account.revision) &&
-        account.revision === 0 &&
+        account.revision >= 0 &&
         validString(account.phoneNumber) &&
-        typeof account.assignedToCurrentUser === 'boolean'
+        typeof account.assignedToCurrentUser === 'boolean' &&
+        typeof account.receivingEnabled === 'boolean'
       : account.kind === 'personal' &&
         Number.isSafeInteger(account.revision) &&
         account.revision > 0) &&
@@ -135,6 +136,27 @@ const queryOptions = {
   refetchOnWindowFocus: false,
   keepPreviousData: false,
 };
+
+export function useWhatsAppCompanySetup(userId: string) {
+  const scope = useScope(userId);
+  const query = useQuery<WhatsAppCompanySetup, Error>(
+    [...scope.key, QueryKeys.whatsappCompanySetup],
+    async () => {
+      scope.check();
+      const result = await dataService.getWhatsAppCompanySetup();
+      scope.check();
+      return result;
+    },
+    {
+      ...queryOptions,
+      enabled: scope.active,
+      refetchOnWindowFocus: true,
+      refetchInterval: 5000,
+      refetchIntervalInBackground: false,
+    },
+  );
+  return { ...query, data: scope.active ? query.data : undefined, active: scope.active };
+}
 
 export function useWhatsAppAccounts(userId: string) {
   const scope = useScope(userId);
@@ -381,51 +403,6 @@ export function useWhatsAppMessages(
   );
 }
 
-export function useWhatsAppSettings(userId: string, accountId: string) {
-  const scope = useScope(userId, accountId);
-  const mutation = useMutation<
-    LeafSessionLifetime,
-    Error,
-    {
-      settings: WhatsAppSettings;
-      expectedRevision: number;
-    }
-  >(async (input) => {
-    scope.check();
-    if (
-      !validString(accountId) ||
-      !validSettings(input.settings) ||
-      input.settings.mode === 'auto' ||
-      input.settings.dailySummaryEnabled ||
-      !Number.isSafeInteger(input.expectedRevision) ||
-      input.expectedRevision < 1
-    )
-      throw new Error('WHATSAPP_SETTINGS_UNAVAILABLE');
-    const result: WhatsAppAccount = await request.patch(`${accountUrl(accountId)}/settings`, input);
-    scope.check();
-    if (
-      !validAccount(result) ||
-      result.id !== accountId ||
-      result.revision !== input.expectedRevision + 1 ||
-      result.settings.mode !== input.settings.mode ||
-      result.settings.dailySummaryEnabled !== input.settings.dailySummaryEnabled ||
-      result.settings.voiceTranscriptionEnabled !== input.settings.voiceTranscriptionEnabled ||
-      result.settings.summaryTime !== input.settings.summaryTime ||
-      result.settings.timeZone !== input.settings.timeZone
-    )
-      throw new Error('WHATSAPP_SETTINGS_RESPONSE_INVALID');
-    await scope.queryClient.invalidateQueries([rootKey, userId, scope.session.generation]);
-    scope.check();
-    return scope.session;
-  });
-  const { reset } = mutation;
-  useEffect(() => reset(), [reset, scope.session.generation]);
-  return {
-    ...mutation,
-    isSuccess: !!mutation.data && isLeafSessionCurrent(mutation.data),
-  };
-}
-
 export function useWhatsAppSync(userId: string, accountId: string) {
   const scope = useScope(userId, accountId);
   const generation = scope.session.generation;
@@ -492,10 +469,7 @@ export function useWhatsAppSync(userId: string, accountId: string) {
           error.response.data?.error_code === 'WHATSAPP_SYNC_RUNNING'
         )
           return true;
-        return (
-          failureCount === 0 &&
-          (error.response === undefined || error.response.status >= 500)
-        );
+        return failureCount === 0 && (error.response === undefined || error.response.status >= 500);
       },
       retryDelay: (failureCount) => Math.min(500 * 2 ** failureCount, 4000),
     },
