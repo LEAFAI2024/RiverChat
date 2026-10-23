@@ -78,7 +78,12 @@ jest.mock('../Input/ChatForm', () => ({
     return (
       <button
         data-testid="focus-composer"
-        onClick={() => (props.onComposerFocusChange as (focused: boolean) => void)?.(true)}
+        onClick={() => {
+          const onComposerFocusChange = props.onComposerFocusChange;
+          if (typeof onComposerFocusChange === 'function') {
+            onComposerFocusChange(true);
+          }
+        }}
       />
     );
   },
