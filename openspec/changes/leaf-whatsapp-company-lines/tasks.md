@@ -1,35 +1,23 @@
-## Execution order confirmed 2026-10-16
+## Corrected target: independent Number, Company, and LEAF Project entities — 2026-10-24
 
-The user deferred actual isolated phone pairing until an authorized test number/operator is
-available, and deferred continuous-analysis requirements/implementation until its detailed
-contract is decided. Those two gates remain unchecked. Proceed with the other source and
-verification work; this does not authorize guessed identity, production migration without
-verified mapping, or formal runtime operations without deployment coordination/writer fencing.
+This is the active completion checklist and supersedes the earlier assumption that a company line is owned/assigned beneath one Project or employee. Existing checked tasks below remain historical evidence for work already performed; they do not complete this corrected model. None of the items in this section is marked complete by the source baseline alone.
 
-## Revised company policy and project workflow (source implementation in progress)
+- [ ] Keep separate stable-ID registries for WhatsApp Numbers and Companies; keep Projects synchronized from LEAF using Group ID. Do not model a Number as owned by a Project, Company, administrator, or user.
+- [ ] Define and persist explicit, audited Company↔Number, Project↔Company, and Project↔Number relationships. Permit multiple links and reuse of the same Number ID across Projects without cloning the Number or archive.
+- [ ] Reconcile LEAF Project synchronization, including source names/metadata and removed or stale Group behavior; WhatsApp administration must not invent Projects.
+- [ ] Build privileged registry APIs for Company/Number create, list, edit, and link management, plus Project relationship editing. Ordinary-user endpoints cannot mutate registries, links, or policy.
+- [ ] Build real system-administration list/edit pages: editable Company official name; a multi-row Number registry with registration, identity/status, and Number policy; synchronized Project details that select Companies and one or more registered Numbers and configure an admin-controlled default when needed.
+- [ ] Keep Company official names separate from Number operational labels. Verify that renaming a Company does not rename a Number or LEAF Project, and that legacy test labels are not silently promoted to Company names.
+- [ ] Derive ordinary access from authenticated tenant, current LEAF Group membership, an active Project↔Number link, and the WhatsApp actions granted to the user's User Role. Reconcile existing per-user line grants/assignee history as legacy authorization evidence, not Number ownership.
+- [ ] Keep Number identity/generation, provider session, archive, receive/daily-summary/time-zone policy, analysis, and backup on the Number. Enforce one effective policy/session/archive even when the Number is linked to multiple Projects; do not represent Project links as message partitions.
+- [ ] Reduce the ordinary WhatsApp page to the admin-resolved Number/status, required chat work, and a short-lived QR only when pairing is needed and the user's role permits it. Remove personal account choice and user-controlled Company/Project/Number/policy settings.
+- [ ] Verify add/edit/list/reload, relinking, same-Number reuse across Projects, multi-Number Project records, role/membership revocation, pairing identity/failure/retry, and the shared-history access consequence with isolated data and sessions.
+- [ ] Inventory existing records and map Company/Number/LEAF Project relationships from verified evidence. Preserve IDs and history; quarantine ambiguous records; do not infer Company links from labels or migrate production records without a reviewed mapping and rollback receipt.
+- [ ] Run focused Jest suites, changed-workspace `npx tsc --noEmit`, scoped import sorting, OpenSpec validation, and required startup/auth/message-loading Lighthouse checks. Obtain independent review of the exact candidate, then integrate a scoped API/Admin batch and provide the user a testable version. No real-account pairing, production send, service restart, or production deployment is implied by source acceptance.
 
-The checked items below record work completed for the earlier single-assignee design. They do not establish project membership, multiple current users, administrator policy, or user-side pairing. Do not deploy the earlier admin patch as the revised experience without completing this section and the paired release gate.
+## Earlier company-line implementation checklist (historical evidence)
 
-2026-10-23 source update: Group/line grants, durable phone enrollment and reset,
-policy persistence, receiver reconciliation, company summaries, and simplified
-user screens have been implemented in the task worktree. Source tests cover
-handover, revoked access, old QR/evidence rejection, summary repair and bounded
-retries. The revised administration patch replaces the single-assignee editor.
-The unchecked acceptance items remain gates until final checks, exact-head review,
-paired integration and the user's authorized live test are recorded. No real
-phone was paired and no production service was deployed or restarted.
-
-- [x] Confirm LEAF Group ID as the project key and current `leaf_foundation.memberships` as the authenticated membership source; use tenant/Group/line association keys while keeping the archive keyed once by tenant/line/generation.
-- [ ] Add administrator-managed project-to-line associations, one default company line per project, multiple current user grants, and audited handover/revocation. Preserve existing assignment history and line data while explicitly reconciling old single-assignee records.
-- [ ] Add explicit WhatsApp use/read/pair controls to the system administration User Role editor and enforce those grants together with current project membership and line grants at API and data boundaries, including offboarding and in-flight pairing.
-- [ ] Persist one tenant/line receiving, daily-summary, and time-zone policy with safe defaults, revision checks, and audit. Define how the existing interface-only `WhatsAppCompanyPolicy` is used rather than treating it as implementation.
-- [ ] Add administrator-only policy read/write API and a functional policy editor to the pinned administration patch; build it with the matching API. Ordinary users must not gain a policy write path through legacy connection or summary endpoints.
-- [ ] Apply persisted line policy to receiver lifecycle and company-line summary scheduling/generation independent of which user is signed in. Verify that disabled receiving and summaries cannot be restarted by ordinary requests.
-- [ ] Create a line-scoped, role/grant-checked pairing flow: a short-lived QR appears on the authorized user's page, simultaneous attempts for one line are serialized, and provider identity is verified before activation. Reuse the verified connection on later visits.
-- [ ] Reduce the ordinary settings page to the assigned number, brief read-only policy/connection status, and a QR only when pairing is needed. Remove ordinary personal-account selection and receiver, summary, and time-zone controls from the company workflow without deleting legacy archives.
-- [ ] Resolve the administered default company line automatically in the WhatsApp work page; show a concise administrator-contact state for missing or ambiguous access, and retain authorized chat operations.
-- [ ] Verify administrator edits/readback, role and project grant boundaries, multiple authorized users, one line across several projects, handover without data movement, pairing failure/retry/revocation, and effective receiver/summary behavior using isolated data and sessions.
-- [ ] Run focused Jest suites, changed-workspace `npx tsc --noEmit`, scoped import sorting, OpenSpec validation, and required startup/auth/message-loading Lighthouse checks. Obtain independent review of the exact candidate, then commit a scoped batch for BB integration. No real account pairing, production send, service restart, or deployment is part of source-only acceptance.
+The checked items below document source work for prior line-assignment and project workflow scopes. The corrected independent-entity requirements above are the active product target; do not treat historical checkmarks or old single-assignee grants as proof that the new Company/Number/Project model is delivered.
 
 ## 1. Earlier identity and access foundation
 

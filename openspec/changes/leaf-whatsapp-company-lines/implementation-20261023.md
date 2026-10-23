@@ -1,5 +1,11 @@
 # Company phone policy source acceptance — 2026-10-23
 
+> **Historical implementation snapshot.** Its Project/line and per-user grant assumptions are
+> superseded by the corrected independent WhatsApp Number, Company, and LEAF Project model in
+> `proposal.md`, `design.md`, and `specs/whatsapp-company-lines/spec.md` (2026-10-24). The test and
+> commit evidence below remains historical evidence for that earlier candidate only; it does not
+> prove the corrected Company registry, relationship model, or administration workflows are built.
+
 ## Authority and ownership
 
 Projects are authenticated LEAF Group IDs. The durable archive key remains

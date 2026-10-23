@@ -1,8 +1,28 @@
-# Design: WhatsApp company lines, project grants, and administrator policy
+# Design: independent WhatsApp Number, Company, and LEAF Project registries
 
 ## Objective
 
-Make the WhatsApp line the durable company-data boundary while project access, staff responsibility, and pairing can change. The same line may serve several projects and several authorized users without duplicating its data.
+Represent WhatsApp Numbers, Companies, and LEAF Projects as independent entities. Administrators link them by stable IDs; link changes affect configuration and access but never reassign or duplicate the number's identity, provider session, history, policy, or analysis.
+
+## Authoritative model correction — 2026-10-24
+
+This section supersedes the earlier design assumption that a company line is created beneath a Project or assigned to a staff owner. The confirmed model has three independent registries:
+
+| Entity | Identity and source | Owns |
+| --- | --- | --- |
+| WhatsApp Number | Stable internal Number/line ID; verified WhatsApp identity and generation | Provider session, one conversation archive, effective receive/summary/time-zone policy, and number lifecycle |
+| Company | Stable Company ID; administrator-maintained official name | Company registry fields and relationship history |
+| Project | LEAF Group ID, synchronized from LEAF | Source project metadata and project membership context; not a WhatsApp-owned project record |
+
+Persist separate ID-based relationships for Company↔Number, Project↔Company, and Project↔Number. All relationships are explicit and auditable; a Number can be referenced by several Companies and Projects without creating copies. The Project administration flow selects a Company and registered Number(s), and the Company administration flow may link registered Numbers. A Project can reference several Numbers. Project is synchronized/read-only with respect to its LEAF identity; WhatsApp administration does not create Project IDs.
+
+Do not infer that a Number is owned by a Company, Project, administrator, or user. Do not make a Company's official name from a Number label such as “Company WhatsApp live test.” The Number can have its own optional operational label.
+
+The effective capture/summary/time-zone policy and conversation history are Number-scoped. If one Number is linked to several Projects, those Projects refer to the same session, policy, and full archive. This proposal's access boundary is tenant + current LEAF Project membership + Project↔Number link + WhatsApp action allowed by the user's User Role. Project links are not message partitions. Sharing therefore grants access to the same Number archive from each authorized linked Project; a future per-Project archive view would require a separately specified source-attribution rule.
+
+User Role grants capability to use WhatsApp and, where configured, request pairing; it does not select a Number or authorize policy edits. Administrators own Number/Company registration, link management, pairing administration, and effective Number policy. Ordinary users see the applicable admin-configured Number, concise status, and a short-lived QR only when pairing is needed; no personal account or policy selector is part of the ordinary workflow.
+
+The logical entity/relationship contracts above are product requirements. Exact table names and migrations must be reconciled against the current PostgreSQL schema before implementation; do not disguise an existing `line_id` or tenant ID as a Company ID.
 
 ## Confirmed Current State
 
@@ -11,9 +31,9 @@ Make the WhatsApp line the durable company-data boundary while project access, s
 - `leaf_whatsapp.accounts`, `chats`, and `messages` include `tenant_id`, `river_user_id`, and `account_id` in their keys and relationships.
 - Daily summary preferences and results also use tenant, RiverChat user, and account scope. Contacts are read from the selected account's source store.
 - The existing Personal WhatsApp proposal explicitly describes personal user ownership. This new proposal changes the target model for company-managed lines; it does not silently rewrite that existing proposal or claim its current records have been migrated.
-- The company-line schema currently records one latest assignee per tenant/line in `line_assignment_events`; it has no project identifier or many-user grant. The current admin patch creates lines, staff profiles, and that single assignment, but no line policy or QR pairing page.
-- The user confirmed that a project is a LEAF Group ID. Current, non-revoked `leaf_foundation.memberships` rows are the locally persisted authenticated Group-membership source. Project associations use `(tenant_id, group_id, line_id)`; authorization must recheck the requesting user's `(tenant_id, river_user_id, group_id)` membership and role before consulting an administrator-managed line grant. A Group name is display text and cannot be an authorization key.
-- `LEAF_WHATSAPP` already has generic role permission bits. The ordinary settings page still shows legacy personal account selection, start/stop receiver actions, and summary controls. The provider connection and summary write routes are user-binding based. The company account response currently returns fixed settings rather than persisted company policy.
+- The reviewed company-line source baseline has `lines` keyed by `(tenant_id, line_id)`, identity generations, `line_policies` keyed by `(tenant_id, line_id)`, `project_lines` keyed by `(tenant_id, group_id, line_id)`, `line_grants`, and project-line audit events. This permits the same line ID to be linked to multiple LEAF Groups. It does not provide the target's independent Company registry and all explicit Company↔Number, Project↔Company, and Project↔Number relationship management flows.
+- The user confirmed that Project is a LEAF Group ID. Current, non-revoked `leaf_foundation.memberships` rows are the locally persisted authenticated Group-membership source. Project associations use the stable Group ID, not its display name; authorization must recheck the requesting user's `(tenant_id, river_user_id, group_id)` membership and User Role action. The target must not require a per-user line ownership/assignment to make the Number usable.
+- `LEAF_WHATSAPP` already has role permission bits. The ordinary settings page and legacy provider paths contain user/account-oriented behavior that must be reconciled with the Number-owned workflow. Existing line-policy storage is not by itself proof that administrator APIs, receiver reconciliation, summaries, and the UI consistently enforce it.
 
 These facts are based on local source review, not a live runtime migration or phone-pairing acceptance.
 
@@ -54,78 +74,73 @@ lines use the separate verified line/generation path and bypass this legacy-sour
 current source inventory is still incomplete, so it neither authorizes migration nor identifies
 records for reassignment.
 
-## Domain Model
+## Entity and relationship contracts
 
-### WhatsApp line
+### Independent registries
 
-Create a tenant-owned `whatsapp_line` (or equivalent domain entity) with:
+- **WhatsApp Number registry:** preserve the stable `line_id`/Number ID, verified E.164 identity evidence, identity generation, lifecycle, provider-session reference, operational label, and timestamps. The phone value is a verified attribute and lookup value, not the sole primary key: numbers can be reassigned, and number text alone never authorizes legacy-data inheritance. Do not persist QR payloads or session secrets as identity evidence.
+- **Company registry:** use an independent stable Company ID and editable official display name. Never derive it from `tenant_id`, `line_id`, a Project name, or the Number's operational label.
+- **Project registry:** synchronize projects from LEAF using the LEAF Group ID as stable key and retain source/provenance and sync state. WhatsApp administration does not create or silently rename source Projects. A Group name is display text, never an authorization key.
+- **Relationships:** store Company↔Number, Project↔Company, and Project↔Number links independently by IDs, with tenant scope, lifecycle/audit metadata, and explicit unlink/relink events. Support the same Number ID in multiple Projects and multiple registered Numbers for one Project. Link editing must not clone identity/data or imply that one registry owns another.
+- **Existing assignments:** treat `line_grants` and earlier staff-assignment events as authorization/audit evidence to reconcile, not Number ownership. User Role + current LEAF Group membership + explicit Project↔Number link determine ordinary access. Do not require a platform user to own a Number. Revoke effective access promptly when role or project membership changes; a role alone cannot expose all tenant numbers.
 
-- A stable internal `line_id` UUID.
-- A verified current E.164 phone number and verification evidence/source.
-- An identity generation/version for a new registration, retirement, or external reassignment.
-- A company-managed lifecycle state such as `active`, `unassigned`, `disconnected`, `retired`, or `quarantined`.
-- Provider store/session reference, display label, and timestamps; secrets and QR payloads are never persisted as identity evidence.
+### Administration and ordinary user flow
 
-The database data key is `(tenant_id, line_id, identity_generation, ...)`. The number is a verified identity attribute and admin lookup key, not the sole primary key: it can change or be reassigned, and a phone number alone must not silently authorize legacy-data inheritance.
+- Administration has distinct Company and Number lists/editors and a synchronized Project list/detail. The Company editor can update the official company name and link registered Numbers. The Number editor registers/renames a Number, handles identity/pairing lifecycle, sets its receive/summary/time-zone policy, and shows linked Projects/Companies. The Project editor selects a registered Company and registered Number(s), supports several entries, and chooses the admin-managed default when the user work flow requires one.
+- Number labels and official Company names are separate fields and views. “Company WhatsApp live test” must not become an official Company name merely because it was an old Number label.
+- Ordinary access is the intersection of authenticated tenant, current LEAF Project membership, an active Project↔Number relationship, and the user's WhatsApp User Role action. Recheck these facts at privileged API/data boundaries. Do not put relationship CRUD or policy writes in ordinary-user endpoints.
+- The ordinary page resolves the admin-configured Number for the current Project. It shows a concise number/status and the QR only when pairing is needed and the user is permitted to perform that step. It retains necessary chat actions, but has no personal account selection or receive/summary/time-zone controls. A missing or ambiguous admin mapping fails closed with concise administrator-contact copy.
 
-### Staff and assignment
+### Number policy, pairing, and shared history
 
-- Keep the authenticated platform user ID as a principal for authorization, not as the owner key for WhatsApp content.
-- Expose registered platform users in administration. Allow administrators to maintain staff display/contact fields when PMS data is absent or stale; do not silently create login credentials.
-- Permit an administrator-managed staff profile without a platform login where business assignment needs it. Such a profile cannot authenticate or gain data access by itself.
-- Keep the existing single-assignee event history as historical source evidence until its migration into the revised access model is explicit. The target model has a tenant-scoped project-to-line association with one administrator-selected default per project, plus audited active user grants for each project/line. A line can belong to multiple projects; several users can have concurrent grants. Grant revocation or offboarding removes access without removing project association, line data, or history.
-- Resolve ordinary access as the intersection of authenticated tenant and project membership, current project/line grant, and the applicable `LEAF_WHATSAPP` User Role action. A role bit alone is not line membership; a grant alone does not override a disabled role. Recheck these facts at each privileged request, including pairing and reads. A staff profile without a login cannot scan a QR or read data.
-- The first user workflow resolves exactly one administrator-selected company line for the active project. If no line is assigned, show a concise administrator-contact state. If the eligible result is ambiguous, fail closed for administrator correction; do not let the user choose a personal or another company's account. Later multi-line switching requires a separate administered rule.
-- At the WhatsApp HTTP boundary, an authenticated tenant administrator must also pass the existing company-line `read` permission (`READ_USERS` in the host adapter) before viewing an unassigned verified line. This grant is read-only and tenant-scoped. The analysis service identity remains independent of staff assignment.
-
-### Role, policy, and pairing
-
-- User Role controls the human actions available on WhatsApp, including access to the work page and whether an assigned user may initiate pairing. System administration alone writes the effective line policy: receiving enabled, daily summary enabled, time zone, and revision. A line has one effective policy regardless of how many projects or users reference it. User Role changes never mutate line policy, and a line policy never grants a user access.
-- Persist policy with the tenant/line key, a safe default, optimistic revision checks, and audited administrator changes. The administration page reads back persisted values. Receiver and summary workers evaluate the current policy for that line, including after handover and when no user is signed in. Ordinary connection and summary mutation routes must reject company-line policy changes even when called directly.
-- The administration area enrolls the line and authorizes project/user grants. An authorized user may request a short-lived QR for that assigned line on the user page. Serialize pairing attempts per line, invalidate stale QR/session responses after a grant, role, generation, or policy change, and never persist QR payloads as identity evidence. The authenticated provider identity must match the intended verified line or remain pending for administrator review. QR scanning does not itself grant a role, project, or line membership.
-- A verified, connected line is reused when an authorized user opens the work page. A failed or expired pairing displays a brief localized status with retry; raw provider errors remain in safe server diagnostics. Connection ownership is line scoped, so ten authorized users do not start ten receivers for the same number.
+- One Number has one effective receive, daily-summary, and time-zone policy regardless of how many Companies or Projects link to it. Only system administration changes policy; User Role grants capabilities and never changes policy. Store safe defaults, revision checks, and audited writes. Receiver and summary workers must enforce the persisted Number policy even when no user is signed in.
+- One Number has one provider session and one pairing lock. A pairing request is short lived and bound to the Number ID and identity generation. Verify the provider-reported identity against the intended Number before activation; keep conflicting/unavailable identity pending and fail closed. QR scanning does not create a Company, Project, or User Role link.
+- A shared Number means one full shared archive. All Project links refer to that same data boundary. Access through Project A does not automatically filter out records associated operationally with Project B. If such filtering is required later, define and verify a source message-to-Project attribution contract first.
+- Employee offboarding or role change removes access only; it does not delete or move the Number, provider state, messages, summaries, analysis, or backups.
 
 ### Company data and work continuity
 
-Chats, participants, contacts, messages, attachment references, summaries, and analysis checkpoints/results are owned by the tenant and line generation. WhatsApp-derived analysis provenance keeps the originating line generation, chat, message IDs, sender identity as provided by the source, and timestamps.
+Chats, participants, contacts, messages, attachment references, summaries, and analysis checkpoints/results are owned by the tenant and Number identity generation. WhatsApp-derived analysis provenance keeps the originating Number generation, chat, message IDs, sender identity as provided by the source, and timestamps.
 
 This change does not create or assign Tasks/Work Orders, link WhatsApp messages to external cases, or implement cross-system case reassignment. AI/Task handoff and case ownership need a separate product and source-contract proposal. Any later integration must preserve immutable originating-line/chat/message provenance and keep case responsibility separate from the WhatsApp line used to send a reply.
 
 ## Analysis and Backup
 
-- Persisted company-line data remains eligible for continuous, incremental analysis regardless of whether a staff user is assigned or the WhatsApp receiver is currently connected.
-- Use durable per-line/source cursors and idempotent processing. Process new or changed messages and active unresolved matters; corrections, removals, and explicit re-analysis update affected results without reprocessing the entire archive on every run.
+- Persisted Number data remains eligible for continuous, incremental analysis regardless of whether any role-authorized user can currently access it or the WhatsApp receiver is connected.
+- Use durable per-Number/source cursors and idempotent processing. Process new or changed messages and active unresolved matters; corrections, removals, and explicit re-analysis update affected results without reprocessing the entire archive on every run.
 - The analysis worker uses a tenant-scoped service identity and records source references, model/config version, coverage, and processing time. It does not require an employee's login to remain active.
-- Include company-line source data and derived analysis in the company backup and restore contract. Employee deletion or reassignment must not cascade-delete these records.
+- Include Number source data and derived analysis plus current registry relationships in the company backup and restore contract. User role or Project/Company relinking must not cascade-delete or transfer these records.
 - Live capture is an independent provider capability: a disconnected session cannot deliver messages that have not reached the local store. Existing records and open work continue through analysis/backup.
-- Retention or permanent erasure is an explicit company data-governance operation, separate from user offboarding or line assignment.
+- Retention or permanent erasure is an explicit company data-governance operation, separate from user access or relationship changes.
 
 ## Lifecycle Rules
 
-1. **Initial enrollment:** an administrator creates/chooses a line, associates it with a project, selects its default, sets its policy, and grants authorized people access. An authorized user scans the QR shown on the user page when pairing is needed. Verify the provider-reported connected number before associating source data with the line. If evidence is unavailable or conflicts, keep the line unverified and do not merge data.
-2. **Employee handover on the same company line:** revoke the former employee's project/line grants and grant the successor access. Keep the line, other projects' grants, history, analysis, backups, and open work; continue processing persisted data while no one is assigned.
-3. **Different number:** create a different line and isolated store/data scope. Do not copy contacts or history implicitly.
-4. **Retirement or number/identity replacement:** close the old generation and preserve it under company retention. Create a new generation for the replacement identity. Carrying history forward requires an explicit, audited company migration decision.
-5. **User disable/delete:** revoke access and retain the line, assignments/audit history, data, analysis, and backups. No foreign-key cascade from user deletion may erase company records.
-6. **PMS synchronization later:** use stable PMS employee IDs where available, record field provenance and sync time, and apply conflict rules so delayed PMS values do not silently overwrite an administrator's manual correction.
+1. **Initial setup:** synchronize the Project from LEAF; create or select an independent Company and Number; persist Company↔Number, Project↔Company, and Project↔Number links; configure Number policy in administration. An eligible user scans a short-lived QR only when pairing is needed. Verify provider-reported identity before activation or data association. If evidence is unavailable or conflicts, keep the Number unverified and do not merge data.
+2. **Project/Company reassignment:** add or remove relationship rows by stable IDs with audit history. Keep Number identity, policy, provider session, history, analysis, and backups unchanged. A relink does not clone or transfer the archive.
+3. **Employee handover:** change LEAF membership or User Role access. Do not bind the Number to a staff owner. Keep the same Number available to other eligible users and linked Projects; continue processing persisted data while no one can use the work page.
+4. **Different number:** create a separate Number ID and isolated identity-generation/data scope. Do not copy contacts or history implicitly.
+5. **Retirement or number/identity replacement:** close the old identity generation and preserve it under the applicable company data-governance policy. Create a new Number or generation for replacement identity. Carrying history forward requires an explicit, audited migration decision.
+6. **Project synchronization:** use the LEAF Group ID and source metadata. A missing or stale LEAF Project must not be fabricated by WhatsApp administration; relationship rows that reference removed Projects require an explicit sync/reconciliation policy.
 
 ## Migration and Rollout
 
-- Inventory every existing WhatsApp account/source store and its current tenant/user scope without reading message bodies for identity inference.
-- Add project association, multiple-grant, and policy storage alongside the existing line identity and non-destructive migration ledger. Reconcile existing single-assignee events explicitly; do not silently infer project membership from them.
+- Inventory every existing WhatsApp account/source store and its current tenant/user scope without reading message bodies for identity inference. Separately inventory existing Company records/labels, LEAF Groups, Number IDs, and their current links.
+- Add/adapt independent Company and Number registries and Project sync metadata. Reconcile existing `(tenant_id, group_id, line_id)` rows as candidate Project↔Number links, not proof of Company↔Number or Project↔Company relationships. Reconcile `line_grants` and earlier single-assignee events as access evidence, not Number ownership.
+- Create explicit, auditable Company↔Number and Project↔Company links, plus Project↔Number links, using reviewed stable IDs. Never infer official Company identity or create missing links from old Number labels.
 - Establish verified phone-to-source evidence through supported provider session metadata and an administrator review step after authorized user pairing. Do not infer a phone from labels, chat names, JIDs of contacts, or the current RiverChat user.
 - Migrate only records with unambiguous source-to-line evidence. Preserve original IDs and row counts; quarantine ambiguous records in their current protected scope until reviewed.
-- Convert data queries, analysis jobs, backup manifests, attachments, and cache keys to line scope. Add authorization tests proving project/grant and role changes alter access but not data ownership.
-- Roll out one line at a time with pre/post counts, backup/restore verification, analysis-cursor checks, and rollback evidence. Do not delete old records or re-pair real accounts as part of source-only implementation.
+- Keep data queries, analysis jobs, backup manifests, attachments, and cache keys on Number/identity-generation scope. Add authorization tests proving Project links and User Role changes alter access but do not change data ownership or create project-specific archive copies.
+- Roll out independently registered records and reviewed relationships with pre/post counts, backup/restore verification, analysis-cursor checks, and rollback evidence. Do not delete old records or re-pair real accounts as part of source-only implementation.
 
 ## Risks and Open Questions
 
 - Pinned wacli v0.20.0 source exposes `linked_jid` in `auth status --json`; its read-only auth-status path reads only the linked-device JID from `session.db`, not message bodies or session secrets ([auth command](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth.go), [read-only status](https://github.com/openclaw/wacli/blob/v0.20.0/cmd/wacli/auth_status_readonly.go)). A read-only check of the configured executable confirmed its response envelope is `{ success, data, error }`; the configured binding currently reports `data.authenticated=false`, so it supplied no linked JID. The source parser now accepts only a successful envelope and reads identity fields from `data`. It does not invoke the provider binary or read a paired session itself. Pairing against an isolated live test session remains unverified. The provider's convenience `phone` field alone is insufficient because it is derived without checking the JID server.
 - Decide which existing WhatsApp account(s) are company-managed lines and which legacy personal archives remain personal/isolated; no automatic classification is safe. The default is no migration until an administrator explicitly classifies an account and its identity is verified.
-- Define the exact admin permission roles and approval requirements for handover. An unassigned line is visible to tenant administrators and the tenant-scoped analysis service; ordinary staff need an explicit current line grant.
+- Define exact administrator permissions for registry/link/policy changes and which `LEAF_WHATSAPP` User Role actions allow ordinary Project members to read or request pairing. Administrators can see every registered Number and its links; ordinary users need current Project membership, an active Project↔Number link, and the required role action.
 - Define analysis output/work queue contract and backup retention/RPO/RTO in their owning specs. Their continuity is required here, but detailed product behavior is not invented by this proposal.
-- Decide whether an unassigned/disconnected line emits an operational alert while the analysis worker continues against stored records.
+- Decide whether an unlinked/disconnected Number emits an operational alert while the analysis worker continues against stored records.
 - Confirm refresh and revocation timing for the existing `leaf_foundation.memberships` bridge during live acceptance. Never use a client-supplied Group ID as the sole authority.
+- Confirm the business visibility consequence of Number reuse across Projects: by default, linked Projects expose the same complete Number archive to their separately authorized members. Project-specific history partitioning is outside this proposal.
 - Confirm how a provider supports repeated QR pairing attempts for one line. This design permits one active line session and serializes pairing; it does not assume that every authorized user must create a separate receiver or source store.
 
 ## Implementation Gate (Current Source State)
@@ -150,5 +165,8 @@ This change does not create or assign Tasks/Work Orders, link WhatsApp messages 
   durable analysis queue does not by itself prove a running AI worker. Backup scripts include
   company-line and derived-state tables in their isolated restore-comparison contract, but
   PostgreSQL-backed restore and live runtime acceptance remain outstanding.
-- No production migration, number pairing, user/line assignment, service restart, or live browser
-  acceptance is authorized by this design record.
+- The reviewed source baseline does not yet satisfy the corrected three-registry model: Company is
+  not an independent managed registry, and Company↔Number and Project↔Company are not first-class
+  administrator workflows. Existing Project↔Number rows do not complete this requirement.
+- This design update is documentation only. It is not evidence of production migration, Number
+  pairing, deployment, service restart, or live browser acceptance.
