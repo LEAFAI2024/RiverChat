@@ -121,16 +121,18 @@ function setup(authenticated = true) {
     join_allowed: false as const,
   });
   const engine = {
-    capabilities: jest.fn(async (): Promise<EngineCapabilities> => ({
-      contract_version: '1' as const,
-      admission_available: true as const,
-      external_answer_supported: true as const,
-      media_ready: false as const,
-      supported_languages: ['en'] as ['en'],
-      session_ttl_seconds: 1800,
-      media_join_available: true,
-      status: 'WORKER_HEALTHY_NOT_CALL_READY' as const,
-    })),
+    capabilities: jest.fn(
+      async (): Promise<EngineCapabilities> => ({
+        contract_version: '1' as const,
+        admission_available: true as const,
+        external_answer_supported: true as const,
+        media_ready: false as const,
+        supported_languages: ['en'] as ['en'],
+        session_ttl_seconds: 1800,
+        media_join_available: true,
+        status: 'WORKER_HEALTHY_NOT_CALL_READY' as const,
+      }),
+    ),
     create: jest.fn(
       async (input: Parameters<ReturnType<typeof createEngineClient>['create']>[0]) => ({
         ...admission(input.request_id),
@@ -220,11 +222,13 @@ function setup(authenticated = true) {
   };
   const settings = { isEnabled: jest.fn(async () => true) };
   const credentials = { client: jest.fn(async () => engine) };
-  const getVoiceConversation = jest.fn(async (): Promise<VoiceConversationIdentity> => ({
-    endpoint: 'agents',
-    model: 'gpt-4o',
-    agentId: 'agent_verified',
-  }));
+  const getVoiceConversation = jest.fn(
+    async (): Promise<VoiceConversationIdentity> => ({
+      endpoint: 'agents',
+      model: 'gpt-4o',
+      agentId: 'agent_verified',
+    }),
+  );
   const canUseVoiceAgent = jest.fn(async () => true);
   const canUseOpenAIModel = jest.fn(async () => true);
   const reportFailure = jest.fn();
@@ -1266,6 +1270,106 @@ it('records the admission configuration phase without exposing thrown details', 
   );
   expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(
     'private service credential detail',
+  );
+});
+
+it('records the failed journal persistence phase without exposing its error message', async () => {
+  const { app, journal, reportFailure } = setup();
+  journal.append.mockRejectedValueOnce(new Error('private journal storage detail'));
+  const event = {
+    event_id: 'ddac9758-395b-4235-94f2-e5f94fe2b564',
+    event: 'room.join_failed',
+    timestamp: '2026-10-10T17:24:23.000Z',
+    elapsed_ms: 250,
+  };
+
+  const result = await request(app)
+    .post(`/voice/admission/${voiceSessionId}/events`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .send({ conversation_id: conversationId, events: [event] })
+    .expect(503);
+
+  expect(result.body.error_code).toBe('VOICE_SERVICE_UNAVAILABLE');
+  expect(reportFailure).toHaveBeenCalledWith(
+    'VOICE_SERVICE_UNAVAILABLE',
+    expect.objectContaining({
+      subsystem: 'voice',
+      phase: 'journal-write-persist',
+      duration_ms: expect.any(Number),
+      error_type: 'Error',
+    }),
+  );
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain('private journal storage detail');
+});
+
+it('records the Engine join phase without exposing its error message', async () => {
+  const { app, engine, reportFailure } = setup();
+  engine.join.mockRejectedValueOnce(new Error('private Engine join detail'));
+
+  const result = await request(app)
+    .post(`/voice/admission/${voiceSessionId}/join`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(503);
+
+  expect(result.body.error_code).toBe('VOICE_SERVICE_UNAVAILABLE');
+  expect(reportFailure).toHaveBeenCalledWith(
+    'VOICE_SERVICE_UNAVAILABLE',
+    expect.objectContaining({
+      subsystem: 'voice',
+      phase: 'admission-join-engine-request',
+      duration_ms: expect.any(Number),
+      error_type: 'Error',
+    }),
+  );
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain('private Engine join detail');
+});
+
+it('records Engine status failures at the status phase without exposing details', async () => {
+  const { app, engine, reportFailure } = setup();
+  engine.status.mockRejectedValueOnce(new Error('private Engine status detail'));
+
+  const result = await request(app)
+    .get(`/voice/admission/${voiceSessionId}`)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(503);
+
+  expect(result.body.error_code).toBe('VOICE_SERVICE_UNAVAILABLE');
+  expect(reportFailure).toHaveBeenCalledWith(
+    'VOICE_SERVICE_UNAVAILABLE',
+    expect.objectContaining({
+      subsystem: 'voice',
+      phase: 'admission-status-engine-read',
+      duration_ms: expect.any(Number),
+      error_type: 'Error',
+    }),
+  );
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain('private Engine status detail');
+});
+
+it('records close persistence failures at the failing persistence phase', async () => {
+  const { app, admissions, reportFailure } = setup();
+  admissions.markClosed.mockRejectedValueOnce(new Error('private close persistence detail'));
+
+  const result = await request(app)
+    .post(`/voice/admission/${voiceSessionId}/close`)
+    .set('Origin', origin)
+    .set('Cookie', 'leaf_bridge=session')
+    .expect(503);
+
+  expect(result.body.error_code).toBe('VOICE_SERVICE_UNAVAILABLE');
+  expect(reportFailure).toHaveBeenCalledWith(
+    'VOICE_SERVICE_UNAVAILABLE',
+    expect.objectContaining({
+      subsystem: 'voice',
+      phase: 'admission-close-admission-persist',
+      duration_ms: expect.any(Number),
+      error_type: 'Error',
+    }),
+  );
+  expect(JSON.stringify(reportFailure.mock.calls)).not.toContain(
+    'private close persistence detail',
   );
 });
 

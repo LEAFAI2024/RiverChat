@@ -180,13 +180,33 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
     res.status(status).json({ success: false, error_code: code, write_allowed: false });
   }
 
+  function createPhaseTracker(initialPhase: string) {
+    let phase = initialPhase;
+    let phaseStartedAt = performance.now();
+    return {
+      enter(nextPhase: string) {
+        phase = nextPhase;
+        phaseStartedAt = performance.now();
+      },
+      failure() {
+        return {
+          phase,
+          diagnostic: { duration_ms: performance.now() - phaseStartedAt },
+        };
+      },
+    };
+  }
+
   async function closeAdmission(
     principal: Awaited<ReturnType<typeof owner>>,
     sessionId: string,
     engine: Awaited<ReturnType<VoiceCredentialsStore['client']>>,
+    enterPhase?: (phase: string) => void,
   ): Promise<EngineAdmission> {
+    enterPhase?.('admission-close-claim');
     const claim = await options.admissions.claimClose(principal, sessionId);
     if (claim.state !== 'claimed') {
+      enterPhase?.('admission-close-status-check');
       const status = await engine.status(sessionId);
       if (status.state !== 'closed')
         throw new FoundationError(
@@ -194,29 +214,35 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
             ? 'VOICE_ADMISSION_CLOSE_STATE_UNCONFIRMED'
             : 'VOICE_ADMISSION_CLOSE_IN_PROGRESS',
         );
+      enterPhase?.('admission-close-reconcile-persist');
       await options.admissions.reconcileClosed(principal, sessionId);
       return status;
     }
 
     let closed: EngineAdmission;
     try {
+      enterPhase?.('admission-close-engine-request');
       closed = await engine.close(sessionId);
     } catch {
       let observed: EngineAdmission;
       try {
+        enterPhase?.('admission-close-outcome-status');
         observed = await engine.status(sessionId);
       } catch {
         throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
       }
       if (observed.state !== 'closed')
         throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
+      enterPhase?.('admission-close-reconcile-persist');
       await options.admissions.reconcileClosed(principal, sessionId);
       return observed;
     }
 
     if (closed.state !== 'closed')
       throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
+    enterPhase?.('admission-close-engine-state-persist');
     await options.admissions.markEngineClosed(principal, sessionId, claim.token);
+    enterPhase?.('admission-close-admission-persist');
     await options.admissions.markClosed(principal, sessionId, claim.token);
     return closed;
   }
@@ -225,41 +251,52 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
     principal: Awaited<ReturnType<typeof owner>>,
     sessionId: string,
     engine: Awaited<ReturnType<VoiceCredentialsStore['client']>>,
+    enterPhase?: (phase: string) => void,
   ): Promise<void> {
     try {
-      await closeAdmission(principal, sessionId, engine);
+      await closeAdmission(principal, sessionId, engine, enterPhase);
     } catch {
       throw new FoundationError('VOICE_ADMISSION_CLOSE_OUTCOME_UNKNOWN');
     }
   }
 
   router.post('/admission/:sessionId/events', async (req, res) => {
+    const phases = createPhaseTracker('journal-write-origin-validation');
     try {
       requireOrigin(req);
+      phases.enter('journal-write-request-validation');
       const session = sessionIdSchema.safeParse(req.params.sessionId);
       const input = voiceJournalBatch.safeParse(req.body);
       if (!session.success || !input.success)
         throw new FoundationError('VOICE_JOURNAL_REQUEST_INVALID');
+      phases.enter('journal-write-session-resolution');
       const principal = await owner(req);
+      phases.enter('journal-write-admission-binding');
       const binding = await options.admissions.get(principal, session.data);
+      phases.enter('journal-write-binding-validation');
       if (binding.conversationId !== input.data.conversation_id)
         throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
       if (binding.closedAt) throw new FoundationError('VOICE_ADMISSION_CLOSED');
       if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
+      phases.enter('journal-write-group-authorization');
       if (!(await options.settings.isEnabled(principal.tenantId, binding.groupId)))
         throw new FoundationError('VOICE_GROUP_DISABLED');
+      phases.enter('journal-write-admission-transaction');
       await options.admissions.withJournalAdmission(principal, session.data, async (binding) => {
         if (binding.conversationId !== input.data.conversation_id)
           throw new FoundationError('VOICE_CONVERSATION_GROUP_DENIED');
+        phases.enter('journal-write-persist');
         await journal.append(principal, session.data, binding.conversationId, input.data.events);
       });
       res.status(201).json({ stored: input.data.events.length });
     } catch (error) {
-      sendFailure(res, error);
+      const failure = phases.failure();
+      sendFailure(res, error, failure.phase, failure.diagnostic);
     }
   });
 
   router.get('/admission/:sessionId/events', async (req, res) => {
+    const phases = createPhaseTracker('journal-read-request-validation');
     try {
       const session = sessionIdSchema.safeParse(req.params.sessionId);
       const offset = z.coerce
@@ -270,15 +307,21 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
         .safeParse(req.query.offset ?? 0);
       if (!session.success || !offset.success)
         throw new FoundationError('VOICE_JOURNAL_REQUEST_INVALID');
+      phases.enter('journal-read-session-resolution');
       const principal = await owner(req);
+      phases.enter('journal-read-admission-binding');
       const binding = await options.admissions.get(principal, session.data);
+      phases.enter('journal-read-binding-validation');
       if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
+      phases.enter('journal-read-group-authorization');
       if (!(await options.settings.isEnabled(principal.tenantId, binding.groupId)))
         throw new FoundationError('VOICE_GROUP_DISABLED');
+      phases.enter('journal-read-persist');
       const events = await journal.read(principal, session.data, offset.data);
       res.json({ events, next_offset: events.length === 500 ? offset.data + 500 : null });
     } catch (error) {
-      sendFailure(res, error);
+      const failure = phases.failure();
+      sendFailure(res, error, failure.phase, failure.diagnostic);
     }
   });
 
@@ -382,13 +425,18 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
   });
 
   router.get('/admission/:sessionId', async (req, res) => {
+    const phases = createPhaseTracker('admission-status-request-validation');
     try {
       const parsed = sessionIdSchema.safeParse(req.params.sessionId);
       if (!parsed.success) throw new FoundationError('VOICE_SESSION_ID_INVALID');
+      phases.enter('admission-status-session-resolution');
       const principal = await owner(req);
+      phases.enter('admission-status-binding-read');
       const binding = await options.admissions.get(principal, parsed.data);
+      phases.enter('admission-status-binding-validation');
       if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
       if (binding.closedAt) throw new FoundationError('VOICE_ADMISSION_CLOSED');
+      phases.enter('admission-status-conversation-authorization');
       const identity = await assertConversation(
         req,
         principal,
@@ -401,28 +449,37 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
         identity.model !== binding.model
       )
         throw new FoundationError('VOICE_CONVERSATION_CHANGED');
-      const status = await (
-        await options.credentials.client(principal.tenantId)
-      ).status(parsed.data);
+      phases.enter('admission-status-engine-configuration');
+      const engine = await options.credentials.client(principal.tenantId);
+      phases.enter('admission-status-engine-read');
+      const status = await engine.status(parsed.data);
       res.json({ ...status, context_ref: binding.conversationId });
     } catch (error) {
-      sendFailure(res, error);
+      const failure = phases.failure();
+      sendFailure(res, error, failure.phase, failure.diagnostic);
     }
   });
 
   router.post('/admission/:sessionId/join', async (req, res) => {
+    const phases = createPhaseTracker('admission-join-origin-validation');
     try {
       requireOrigin(req);
+      phases.enter('admission-join-request-validation');
       const parsed = sessionIdSchema.safeParse(req.params.sessionId);
       if (!parsed.success) throw new FoundationError('VOICE_SESSION_ID_INVALID');
+      phases.enter('admission-join-session-resolution');
       const principal = await owner(req);
+      phases.enter('admission-join-binding-read');
       const binding = await options.admissions.get(principal, parsed.data);
+      phases.enter('admission-join-binding-validation');
       if (binding.cleanupPendingAt) throw new FoundationError('VOICE_ADMISSION_CLEANUP_PENDING');
       if (binding.closedAt) throw new FoundationError('VOICE_ADMISSION_CLOSED');
+      phases.enter('admission-join-engine-configuration');
       const engine = await options.credentials.client(principal.tenantId);
       let engineJoinSucceeded = false;
       let result: { grant: EngineJoin; contextRef: string };
       try {
+        phases.enter('admission-join-lock-and-authorization');
         result = await options.admissions.withOpenAdmission(
           principal,
           parsed.data,
@@ -436,6 +493,7 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
             )
               throw new FoundationError('VOICE_CONVERSATION_CHANGED');
 
+            phases.enter('admission-join-conversation-authorization');
             const identity = await assertConversation(
               req,
               principal,
@@ -450,35 +508,47 @@ export function createVoiceRouter(options: VoiceHttpOptions): Router {
             )
               throw new FoundationError('VOICE_CONVERSATION_CHANGED');
 
+            phases.enter('admission-join-engine-request');
             const grant = await engine.join(parsed.data);
             engineJoinSucceeded = true;
+            phases.enter('admission-join-commit');
             return { grant, contextRef: currentBinding.conversationId };
           },
         );
       } catch (error) {
         if (engineJoinSucceeded) {
-          await compensateUncommittedJoin(principal, parsed.data, engine);
+          const failedPhase = phases.failure().phase;
+          phases.enter('admission-join-compensation');
+          await compensateUncommittedJoin(principal, parsed.data, engine, phases.enter);
+          phases.enter(failedPhase);
         }
         throw error;
       }
       res.json({ ...result.grant, context_ref: result.contextRef });
     } catch (error) {
-      sendFailure(res, error);
+      const failure = phases.failure();
+      sendFailure(res, error, failure.phase, failure.diagnostic);
     }
   });
 
   router.post('/admission/:sessionId/close', async (req, res) => {
+    const phases = createPhaseTracker('admission-close-origin-validation');
     try {
       requireOrigin(req);
+      phases.enter('admission-close-request-validation');
       const parsed = sessionIdSchema.safeParse(req.params.sessionId);
       if (!parsed.success) throw new FoundationError('VOICE_SESSION_ID_INVALID');
+      phases.enter('admission-close-session-resolution');
       const principal = await owner(req);
+      phases.enter('admission-close-binding-read');
       const binding = await options.admissions.get(principal, parsed.data);
+      phases.enter('admission-close-engine-configuration');
       const engine = await options.credentials.client(principal.tenantId);
-      const closed = await closeAdmission(principal, parsed.data, engine);
+      const closed = await closeAdmission(principal, parsed.data, engine, phases.enter);
       res.json({ ...closed, context_ref: binding.conversationId });
     } catch (error) {
-      sendFailure(res, error);
+      const failure = phases.failure();
+      sendFailure(res, error, failure.phase, failure.diagnostic);
     }
   });
 
