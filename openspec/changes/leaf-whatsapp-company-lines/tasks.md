@@ -6,7 +6,32 @@ contract is decided. Those two gates remain unchecked. Proceed with the other so
 verification work; this does not authorize guessed identity, production migration without
 verified mapping, or formal runtime operations without deployment coordination/writer fencing.
 
-## 1. Identity and access model
+## Revised company policy and project workflow (source implementation in progress)
+
+The checked items below record work completed for the earlier single-assignee design. They do not establish project membership, multiple current users, administrator policy, or user-side pairing. Do not deploy the earlier admin patch as the revised experience without completing this section and the paired release gate.
+
+2026-10-23 source update: Group/line grants, durable phone enrollment and reset,
+policy persistence, receiver reconciliation, company summaries, and simplified
+user screens have been implemented in the task worktree. Source tests cover
+handover, revoked access, old QR/evidence rejection, summary repair and bounded
+retries. The revised administration patch replaces the single-assignee editor.
+The unchecked acceptance items remain gates until final checks, exact-head review,
+paired integration and the user's authorized live test are recorded. No real
+phone was paired and no production service was deployed or restarted.
+
+- [x] Confirm LEAF Group ID as the project key and current `leaf_foundation.memberships` as the authenticated membership source; use tenant/Group/line association keys while keeping the archive keyed once by tenant/line/generation.
+- [ ] Add administrator-managed project-to-line associations, one default company line per project, multiple current user grants, and audited handover/revocation. Preserve existing assignment history and line data while explicitly reconciling old single-assignee records.
+- [ ] Add explicit WhatsApp use/read/pair controls to the system administration User Role editor and enforce those grants together with current project membership and line grants at API and data boundaries, including offboarding and in-flight pairing.
+- [ ] Persist one tenant/line receiving, daily-summary, and time-zone policy with safe defaults, revision checks, and audit. Define how the existing interface-only `WhatsAppCompanyPolicy` is used rather than treating it as implementation.
+- [ ] Add administrator-only policy read/write API and a functional policy editor to the pinned administration patch; build it with the matching API. Ordinary users must not gain a policy write path through legacy connection or summary endpoints.
+- [ ] Apply persisted line policy to receiver lifecycle and company-line summary scheduling/generation independent of which user is signed in. Verify that disabled receiving and summaries cannot be restarted by ordinary requests.
+- [ ] Create a line-scoped, role/grant-checked pairing flow: a short-lived QR appears on the authorized user's page, simultaneous attempts for one line are serialized, and provider identity is verified before activation. Reuse the verified connection on later visits.
+- [ ] Reduce the ordinary settings page to the assigned number, brief read-only policy/connection status, and a QR only when pairing is needed. Remove ordinary personal-account selection and receiver, summary, and time-zone controls from the company workflow without deleting legacy archives.
+- [ ] Resolve the administered default company line automatically in the WhatsApp work page; show a concise administrator-contact state for missing or ambiguous access, and retain authorized chat operations.
+- [ ] Verify administrator edits/readback, role and project grant boundaries, multiple authorized users, one line across several projects, handover without data movement, pairing failure/retry/revocation, and effective receiver/summary behavior using isolated data and sessions.
+- [ ] Run focused Jest suites, changed-workspace `npx tsc --noEmit`, scoped import sorting, OpenSpec validation, and required startup/auth/message-loading Lighthouse checks. Obtain independent review of the exact candidate, then commit a scoped batch for BB integration. No real account pairing, production send, service restart, or deployment is part of source-only acceptance.
+
+## 1. Earlier identity and access foundation
 
 - [x] Add the strict linked-device JID parser and injectable identity-confirmation contract; invoking the pinned provider binary/session remains unverified.
 - [ ] Verify identity pairing against the pinned provider binary and an isolated test session; read-only status confirmed the v0.20.0 `{ success, data, error }` envelope and showed the configured binding is unauthenticated, so no linked identity has been verified.
@@ -65,7 +90,7 @@ verified mapping, or formal runtime operations without deployment coordination/w
 
 See observed-inventory-20261016.md for the newer read-only evidence. Two current registry scopes match two store roots; the older unreferenced-root observation above is superseded. Source B has 3,296 SQLite messages, 3,564 contacts and 24 present media files with matching recorded lengths; checksums and ownership remain unverified. Source A fails readonly SQLite open with SQLITE_CANTOPEN; this is not an empty-source result. User cannot yet confirm either source's company ownership, so no migration mapping or production ledger write is authorized.
 
-The paired source is now committed, with typed host integration and restored exact deployed baseline dependencies/contracts/routes. Canonical quality checks passed at 6fb144d (13 suites/181 tests); later baseline repairs require final-source revalidation. Full image and isolated startup/shutdown acceptance remain open. External coordination draft and build history are in D:/LIN_RD/_tmp/LibreChat/whatsapp-company-lines-takeover-20261016. User authorized coordination only; actual writer fence requires a concrete reviewed execution approval.
+The paired source is now committed, with typed host integration and restored exact deployed baseline dependencies/contracts/routes. Canonical quality checks passed at 6fb144d (13 suites/181 tests); later baseline repairs require final-source revalidation. Full image and isolated startup/shutdown acceptance remain open. External coordination draft and build history are in D:/LIN_RD/\_tmp/LibreChat/whatsapp-company-lines-takeover-20261016. User authorized coordination only; actual writer fence requires a concrete reviewed execution approval.
 
 ## Offline scope check — 2026-10-16
 

@@ -4,10 +4,10 @@
 
 The system MUST represent every administrator-enrolled company WhatsApp number as a tenant-owned line with a stable internal ID, a verified current number, and an explicit identity generation. The phone number MUST be confirmed from trustworthy provider pairing/session evidence before source data is associated with the line. A staff user ID MUST NOT be the ownership key for line data, and a bare phone number MUST NOT be sufficient proof to inherit a previous identity generation's data.
 
-#### Scenario: Pairing identifies the authorized line
+#### Scenario: Authorized user pairing identifies the company line
 
-- **WHEN** an administrator pairs a WhatsApp account for a company line
-- **THEN** the system verifies the connected number and records the evidence before importing or associating data
+- **WHEN** a user with the required User Role action and an active project/line grant scans the short-lived QR for the administrator-selected line
+- **THEN** the system verifies the provider-reported connected number and records trusted evidence before importing or associating data
 - **AND** an unavailable or conflicting identity leaves the account unverified and prevents automatic data merge.
 
 #### Scenario: Number or provider identity is replaced
@@ -18,25 +18,68 @@ The system MUST represent every administrator-enrolled company WhatsApp number a
 
 ### Requirement: Administrative user and line assignment
 
-The system MUST let authorized administrators view eligible platform users/staff and assign a company WhatsApp line to a responsible user or mark it unassigned. Assignment changes MUST be auditable and MUST control access/responsibility without changing data ownership. Administrators MUST be able to maintain baseline staff fields when PMS synchronization is unavailable, while preserving field provenance for later synchronization.
+The system MUST let authorized administrators associate company lines with projects, choose each project's default line, and grant several users access to a project/line. One line MAY serve several projects without duplicating data. Grant changes MUST be auditable and MUST NOT change data ownership. Administrators MUST be able to maintain staff records when PMS synchronization is unavailable.
 
-#### Scenario: Administrator assigns a line
+#### Scenario: Administrator grants project access to a line
 
-- **WHEN** an administrator assigns a verified line to an eligible user
-- **THEN** the assignment is visible in the administration area with its verified number and current state
-- **AND** the user's access is derived from tenant and line permissions, not from client-supplied identity.
+- **WHEN** an administrator links one verified line to projects A, B, and C and grants several eligible users access in each project
+- **THEN** each project shows the same verified line and its current authorized users in administration
+- **AND** there is one underlying line archive, receiver, and effective policy
+- **AND** ordinary access requires authenticated tenant/project membership, a current line grant, and the applicable User Role action.
 
 #### Scenario: Employee leaves
 
 - **WHEN** an assigned employee is disabled, deleted, or removed from the line
-- **THEN** the employee loses line access and the line becomes unassigned or is assigned to a successor
+- **THEN** the employee loses their project/line grants and the line can remain available to other granted people or be granted to a successor
 - **AND** no company-line data, analysis, backup, or in-progress case is deleted by that user lifecycle change.
 
 #### Scenario: A stale admin write races account deletion
 
 - **WHEN** an administrator's previously authorized staff-link request arrives after platform-user offboarding has committed
 - **THEN** the write is rejected using the durable tenant-scoped offboarding record
-- **AND** an active staff profile cannot be recreated for that deleted platform identity.
+- **AND** an active staff profile or project/line grant cannot be recreated for that deleted platform identity.
+
+### Requirement: Administrator-owned company policy
+
+The system MUST persist one effective receive, daily-summary, and time-zone policy per company line under tenant scope. Only an authorized system administrator MAY change it. User Role determines whether a person can use and pair an assigned line; it MUST NOT let an ordinary user change the line policy. A policy change MUST be audited and revision checked. The receiver and summary paths MUST use the persisted effective policy rather than a user's preferences or the currently signed-in person.
+
+#### Scenario: Several roles use one number
+
+- **WHEN** users with different roles are granted the same company line across projects
+- **THEN** the line's receiving and summary behavior follows its single administrator-managed policy
+- **AND** each user's available actions follow their current role and project/line grant.
+
+#### Scenario: Ordinary user calls a policy endpoint directly
+
+- **WHEN** an ordinary user sends a direct request to change company receiving, daily summary, or time zone
+- **THEN** the request is denied before any policy or receiver state changes
+- **AND** an authorized administrator can read, change, and read back the persisted policy.
+
+#### Scenario: Role is disabled for a granted user
+
+- **WHEN** administration disables the required WhatsApp role action while the user still has a project/line grant
+- **THEN** the user cannot read or pair the line through the ordinary API
+- **AND** the line's receiving and summary policy remains unchanged for other authorized users.
+
+### Requirement: Minimal user pairing and work page
+
+The ordinary user page MUST show the administrator-selected company number, concise read-only policy/connection status, and a QR only while pairing is required. A user MUST NOT select a personal account, another company number, a receiver mode, a summary policy, or a time zone in that workflow. After verified pairing, later visits MUST use the company line without another manual start action. Pairing MUST be bound to current role and project/line grants and serialized for the line.
+
+#### Scenario: Authorized first pairing
+
+- **WHEN** an authorized user opens an assigned, unpaired line and requests pairing
+- **THEN** the page shows a short-lived QR for that exact line for the user to scan with the authorized phone
+- **AND** the system activates the line only after provider identity is verified against the administrator's intended number.
+
+#### Scenario: No unique approved number
+
+- **WHEN** the current project has no approved line, or more than one eligible default remains unresolved
+- **THEN** the page gives a concise administrator-contact state and does not choose a personal or unrelated account.
+
+#### Scenario: Grant or role is revoked during pairing
+
+- **WHEN** a user loses the required role or project/line grant while a QR is outstanding
+- **THEN** the pairing cannot activate or disclose that line, and the user loses line access on subsequent requests.
 
 ### Requirement: Line-owned conversations and analysis
 
@@ -50,7 +93,7 @@ The system MUST store WhatsApp contacts, chats, messages, attachments, summaries
 
 #### Scenario: A line is unassigned
 
-- **WHEN** no employee is assigned to a company line
+- **WHEN** no employee has a current project/line grant
 - **THEN** newly persisted and changed source records remain eligible for incremental analysis and backup
 - **AND** access is limited to authorized company roles and the tenant-scoped analysis service.
 
@@ -66,8 +109,8 @@ The system MUST support handover of the same company line from one employee to a
 
 #### Scenario: Same company line is handed to a successor
 
-- **WHEN** an administrator revokes employee A and assigns the same verified line to employee B
-- **THEN** employee B receives only the access granted by the new assignment and can continue authorized work from the retained line history
+- **WHEN** an administrator revokes employee A's project/line grants and grants the same verified line to employee B
+- **THEN** employee B receives only the access granted by the new role and project/line membership and can continue authorized work from the retained line history
 - **AND** employee A can no longer read the line after revocation.
 
 #### Scenario: A different number is enrolled
@@ -88,11 +131,11 @@ The system MUST include persisted company-line source data and derived analysis 
 
 ### Requirement: Company-line data authorization
 
-For administrator-enrolled company lines, the system MUST derive tenant identity from authenticated server context and authorize reads/writes against the tenant-owned line and current membership/role grants. It MUST NOT require the current employee user ID to equal the historical data owner. Client-supplied tenant, source path, phone verification, or session identity MUST be rejected as authority. Existing personal or unclassified WhatsApp accounts MUST remain isolated until explicitly classified and migrated.
+The system MUST derive tenant and project membership from authenticated server context and require a current project/line grant and User Role action for company-line reads and writes. The current user ID MUST NOT be the historical data owner key. Client-supplied identity or source details MUST NOT grant access. Personal and unclassified accounts remain isolated until verified classification and migration.
 
 #### Scenario: Authorized successor reads a company line
 
-- **WHEN** a signed-in user has a current authorized assignment to a line in their tenant
+- **WHEN** a signed-in user has current project membership, a grant to the line, and the required User Role action
 - **THEN** the system permits only the data for that line and tenant
 - **AND** another tenant's line or a line without an applicable grant remains inaccessible.
 
@@ -104,12 +147,7 @@ For administrator-enrolled company lines, the system MUST derive tenant identity
 
 ### Requirement: Inventoried legacy sources remain protected and readable
 
-An inventoried legacy WhatsApp source MUST remain readable in its original scope, but MUST NOT be
-mutated by legacy capture/sync or manual-send operations while its latest migration-ledger snapshot
-marks the source read-only. A quarantined source returns `WHATSAPP_ACCOUNT_QUARANTINED`; an
-eligible but not yet migrated source returns `WHATSAPP_ACCOUNT_MIGRATION_READ_ONLY`. The check MUST
-use the authenticated tenant, user, and exact account ID. It MUST NOT disable derived analysis or
-on-demand media reads, and it MUST NOT be treated as authorization to migrate the source.
+An inventoried legacy WhatsApp source MUST remain readable in its original scope, but MUST NOT be mutated by legacy capture/sync or manual sends while its latest ledger snapshot marks it read-only. The gate MUST use the authenticated tenant, user, and exact account ID. Quarantined and eligible-but-unmigrated sources return distinct stable error codes. Derived analysis and on-demand media reads remain available; inventory alone does not authorize migration.
 
 #### Scenario: A quarantined source is accessed
 
