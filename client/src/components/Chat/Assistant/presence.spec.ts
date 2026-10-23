@@ -1,4 +1,5 @@
-import { ContentTypes, type TMessage } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
 import { getAssistantStatus, hasActiveToolCall } from './presence';
 
 describe('assistant presence', () => {
@@ -27,12 +28,12 @@ describe('assistant presence', () => {
       ],
     } as TMessage;
 
-    expect(hasActiveToolCall([toolMessage])).toBe(true);
+    expect(hasActiveToolCall(toolMessage)).toBe(true);
     expect(
       getAssistantStatus({
         isComposerFocused: false,
         isSubmitting: true,
-        messages: [toolMessage],
+        latestMessage: toolMessage,
       }),
     ).toBe('tools');
   });
@@ -61,7 +62,61 @@ describe('assistant presence', () => {
       ],
     } as TMessage;
 
-    expect(hasActiveToolCall([settledToolMessage])).toBe(false);
-    expect(hasActiveToolCall([userMessage])).toBe(false);
+    expect(hasActiveToolCall(settledToolMessage)).toBe(false);
+    expect(hasActiveToolCall(userMessage)).toBe(false);
+    const activeToolMessage = {
+      isCreatedByUser: false,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { type: 'function', function: { output: null } },
+        },
+      ],
+    } as TMessage;
+
+    expect(hasActiveToolCall(activeToolMessage)).toBe(true);
+    expect(hasActiveToolCall(userMessage)).toBe(false);
+  });
+
+  it.each(['completed', 'failed', 'cancelled'] as const)(
+    'treats a %s tool step with empty output as settled',
+    (runStepStatus) => {
+      const terminalToolMessage = {
+        isCreatedByUser: false,
+        content: [
+          {
+            type: ContentTypes.TOOL_CALL,
+            tool_call: {
+              type: 'function',
+              function: { output: '' },
+              runStepStatus,
+            },
+          },
+        ],
+      } as TMessage;
+
+      expect(hasActiveToolCall(terminalToolMessage)).toBe(false);
+    },
+  );
+
+  it('does not show tool activity after submission ends or for whitespace-only drafts', () => {
+    const activeToolMessage = {
+      isCreatedByUser: false,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: { type: 'function', function: { output: null } },
+        },
+      ],
+    } as TMessage;
+
+    expect(
+      getAssistantStatus({
+        draft: '  \n ',
+        isComposerFocused: false,
+        isSubmitting: false,
+        latestMessage: activeToolMessage,
+      }),
+    ).toBe('idle');
   });
 });

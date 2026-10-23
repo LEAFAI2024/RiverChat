@@ -3,7 +3,7 @@ import '@testing-library/jest-dom';
 import { dataService } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
-import { render, screen } from 'test/layout-test-utils';
+import { render, screen, waitFor } from 'test/layout-test-utils';
 import { useResumeOnLoad } from '~/hooks';
 import ChatView from '../ChatView';
 
@@ -11,6 +11,8 @@ const mockParams = jest.fn();
 const mockConversation = jest.fn();
 const mockChatFormProps = jest.fn();
 const mockAskHostSaveDrafts = jest.fn();
+const mockLatestMessage = jest.fn();
+const mockFloatingProps = jest.fn();
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -41,6 +43,9 @@ jest.mock('~/hooks', () => ({
   useQueuedTurnReveal: jest.fn(),
   useScrollbarGutterSeed: jest.fn(),
 }));
+jest.mock('~/hooks/Messages', () => ({
+  useLatestMessage: (...args: unknown[]) => mockLatestMessage(...args),
+}));
 
 jest.mock('../Presentation', () => ({
   __esModule: true,
@@ -70,7 +75,19 @@ jest.mock('../Input/ChatForm', () => ({
   default: (props: Record<string, unknown>) => {
     mockChatFormProps(props);
     mockAskHostSaveDrafts(jest.requireActual('../ask/state').useAskAnswerHost());
-    return <div />;
+    return (
+      <button
+        data-testid="focus-composer"
+        onClick={() => (props.onComposerFocusChange as (focused: boolean) => void)?.(true)}
+      />
+    );
+  },
+}));
+jest.mock('../Assistant/Floating', () => ({
+  __esModule: true,
+  default: (props: { isComposerFocused: boolean }) => {
+    mockFloatingProps(props);
+    return <div data-testid="floating-assistant" data-focused={String(props.isComposerFocused)} />;
   },
 }));
 jest.mock('../Input/ConversationStarters', () => ({ __esModule: true, default: () => <div /> }));
@@ -88,6 +105,8 @@ describe('ChatView page heading', () => {
   beforeEach(() => {
     mockParams.mockReturnValue({});
     mockConversation.mockReturnValue(null);
+    mockLatestMessage.mockReturnValue(null);
+    mockFloatingProps.mockClear();
   });
 
   test('exposes a single h1 to assistive technology', () => {
@@ -148,6 +167,61 @@ describe('ChatView page heading', () => {
     expect(
       screen.queryByRole('heading', { level: 1, name: 'Previous chat' }),
     ).not.toBeInTheDocument();
+  });
+
+  test('passes the branch-selected tail to the floating assistant', () => {
+    const selectedTail = { messageId: 'selected-tail' } as TMessage;
+    mockParams.mockReturnValue({ conversationId: 'convo-1' });
+    mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'Chat' });
+    mockLatestMessage.mockReturnValue(selectedTail);
+
+    render(
+      <ChatView
+        messagesQuery={{
+          data: [{ messageId: 'raw-array-tail' } as TMessage],
+          isLoading: false,
+          isFetching: false,
+        }}
+      />,
+    );
+
+    expect(mockLatestMessage).toHaveBeenCalledWith(0, 'convo-1');
+    expect(mockFloatingProps).toHaveBeenCalledWith(
+      expect.objectContaining({ latestMessage: selectedTail }),
+    );
+  });
+
+  test('resets composer focus when the route changes conversations', async () => {
+    mockParams.mockReturnValue({ conversationId: 'convo-1' });
+    mockConversation.mockReturnValue({ conversationId: 'convo-1', title: 'First' });
+    const { rerender } = render(
+      <ChatView
+        messagesQuery={{
+          data: [{ messageId: 'message-1' } as TMessage],
+          isLoading: false,
+          isFetching: false,
+        }}
+      />,
+    );
+
+    screen.getByTestId('focus-composer').click();
+    expect(screen.getByTestId('floating-assistant')).toHaveAttribute('data-focused', 'true');
+
+    mockParams.mockReturnValue({ conversationId: 'convo-2' });
+    mockConversation.mockReturnValue({ conversationId: 'convo-2', title: 'Second' });
+    rerender(
+      <ChatView
+        messagesQuery={{
+          data: [{ messageId: 'message-2' } as TMessage],
+          isLoading: false,
+          isFetching: false,
+        }}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('floating-assistant')).toHaveAttribute('data-focused', 'false'),
+    );
   });
 });
 

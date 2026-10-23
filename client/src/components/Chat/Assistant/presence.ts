@@ -1,4 +1,5 @@
-import { ContentTypes, type TMessage } from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
 import { getToolMeta } from '../Messages/Content/outcome';
 
 export type AssistantStatus = 'idle' | 'ready' | 'working' | 'tools';
@@ -7,12 +8,11 @@ type GetAssistantStatusOptions = {
   draft?: string;
   isComposerFocused: boolean;
   isSubmitting: boolean;
-  messages?: TMessage[] | null;
+  latestMessage?: TMessage | null;
 };
 
-/** The most recent turn is the only source of live tool activity. */
-export function hasActiveToolCall(messages?: TMessage[] | null): boolean {
-  const latest = messages?.at(-1);
+/** Only the selected branch tail can describe the current turn's live tool activity. */
+export function hasActiveToolCall(latest?: TMessage | null): boolean {
   if (!latest || latest.isCreatedByUser) {
     return false;
   }
@@ -33,10 +33,10 @@ export function getAssistantStatus({
   draft,
   isComposerFocused,
   isSubmitting,
-  messages,
+  latestMessage,
 }: GetAssistantStatusOptions): AssistantStatus {
   if (isSubmitting) {
-    return hasActiveToolCall(messages) ? 'tools' : 'working';
+    return hasActiveToolCall(latestMessage) ? 'tools' : 'working';
   }
   if (isComposerFocused || (draft?.trim().length ?? 0) > 0) {
     return 'ready';

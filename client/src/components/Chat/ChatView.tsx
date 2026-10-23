@@ -40,6 +40,7 @@ import { OwnerTextProvider } from './Messages/PrivateText';
 import { GroupSwitch, WorkPanel } from '~/components/Leaf';
 import { useAuthContext } from '~/hooks/AuthContext';
 import FloatingAssistant from './Assistant/Floating';
+import { useLatestMessage } from '~/hooks/Messages';
 import { AskAnswerHostProvider } from './ask/state';
 import MessagesView from './Messages/MessagesView';
 import ReplySheet from './Selection/ReplySheet';
@@ -155,6 +156,7 @@ function ChatView({
   const fileMap = useFileMapContext();
 
   const { data: messages, isLoading, isFetching, isError, refetch } = messagesQuery;
+  const latestMessage = useLatestMessage(index, conversationId);
   const messagesTree = useMemo(() => {
     if (messages == null) return null;
     const dataTree = buildTree({ messages, fileMap });
@@ -292,7 +294,7 @@ function ChatView({
                             {!isLandingPage && (
                               <FloatingAssistant
                                 index={index}
-                                messages={messages}
+                                latestMessage={latestMessage}
                                 isComposerFocused={isComposerFocused}
                               />
                             )}

@@ -11,7 +11,7 @@ import './Floating.css';
 
 type FloatingAssistantProps = {
   index: number;
-  messages?: TMessage[] | null;
+  latestMessage?: TMessage | null;
   isComposerFocused: boolean;
 };
 
@@ -22,12 +22,12 @@ const statusKeys = {
   tools: 'com_ui_leaf_assistant_status_tools',
 } as const;
 
-function FloatingAssistant({ index, messages, isComposerFocused }: FloatingAssistantProps) {
+function FloatingAssistant({ index, latestMessage, isComposerFocused }: FloatingAssistantProps) {
   const { control } = useChatFormContext();
   const draft = useWatch({ control, name: 'text' });
   const isSubmitting = useIsSubmitting(index);
   const localize = useLocalize();
-  const status = getAssistantStatus({ draft, isComposerFocused, isSubmitting, messages });
+  const status = getAssistantStatus({ draft, isComposerFocused, isSubmitting, latestMessage });
 
   return (
     <div className="pointer-events-none absolute inset-x-0 top-2 z-30 flex justify-center lg:hidden">
