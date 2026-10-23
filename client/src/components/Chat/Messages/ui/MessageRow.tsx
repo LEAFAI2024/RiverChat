@@ -1,6 +1,6 @@
 import * as Ariakit from '@ariakit/react';
 import { Ellipsis, Zap } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import MessageTimestamp from './MessageTimestamp';
 import useLocalize from '~/hooks/useLocalize';
 import HeaderLabel from './HeaderLabel';
@@ -33,6 +33,7 @@ type MessageRowProps = {
    *  delivered rather than words someone typed. */
   outlined?: boolean;
   className?: string;
+  bodyRef?: RefObject<HTMLDivElement | null>;
 };
 
 /** `mb-1` keeps the name off its own first line of body text. Static per side:
@@ -106,6 +107,7 @@ export default function MessageRow({
   systemLabel,
   showAuthor = false,
   outlined = false,
+  bodyRef,
 }: MessageRowProps) {
   const localize = useLocalize();
   const actionsStore = Ariakit.usePopoverStore({ placement: 'bottom-start' });
@@ -121,8 +123,8 @@ export default function MessageRow({
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        'message-render group mx-auto flex min-w-0 flex-1 font-theme-ui transition-[max-width] duration-theme-normal motion-reduce:transition-none',
-        'focus-visible:ring-text-primary focus-visible:outline-hidden focus-visible:ring-2',
+        'message-render group font-theme-ui duration-theme-normal mx-auto flex min-w-0 flex-1 transition-[max-width] motion-reduce:transition-none',
+        'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden',
         isUserSide ? 'justify-end' : 'items-start',
         widthClass,
         className,
@@ -142,7 +144,7 @@ export default function MessageRow({
         )}
       >
         {isSystem && (
-          <h2 className="text-text-secondary mb-1 flex select-none items-center gap-1.5 pr-1.5 text-xs font-medium">
+          <h2 className="text-text-secondary mb-1 flex items-center gap-1.5 pr-1.5 text-xs font-medium select-none">
             <Zap size={12} aria-hidden="true" />
             {systemLabel}
             <span className="sr-only">
@@ -175,7 +177,7 @@ export default function MessageRow({
               'flex min-h-[1.25rem] max-w-full grow flex-col gap-0',
               isUserSide && !isEditing
                 ? cn(
-                    'w-fit rounded-theme-surface rounded-br-theme-control px-theme-normal',
+                    'rounded-theme-surface rounded-br-theme-control px-theme-normal w-fit',
                     isSystem || outlined
                       ? 'border-border-medium border py-1.5'
                       : 'bg-surface-user-message py-2.5',
@@ -183,6 +185,7 @@ export default function MessageRow({
                 : 'w-full',
             )}
             data-testid="message-body"
+            ref={bodyRef}
           >
             {children}
           </div>
@@ -194,8 +197,8 @@ export default function MessageRow({
                 store={actionsStore}
                 aria-label={localize('com_ui_whatsapp_message_actions')}
                 className={cn(
-                  'bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:ring-text-primary absolute -left-8 top-0 z-10 flex size-7 items-center justify-center rounded-theme-control focus-visible:outline-none focus-visible:ring-2',
-                  '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100',
+                  'bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:ring-text-primary rounded-theme-control absolute top-0 -left-8 z-10 flex size-7 items-center justify-center focus-visible:ring-2 focus-visible:outline-none',
+                  '[@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100',
                 )}
               >
                 <Ellipsis className="size-4" aria-hidden="true" />
@@ -205,7 +208,7 @@ export default function MessageRow({
                 portal
                 unmountOnHide
                 gutter={4}
-                className="message-actions-popover border-border-medium bg-surface-primary group z-50 rounded-theme-surface border p-1 shadow-lg"
+                className="message-actions-popover border-border-medium bg-surface-primary group rounded-theme-surface z-50 border p-1 shadow-lg"
               >
                 {footer}
               </Ariakit.Popover>

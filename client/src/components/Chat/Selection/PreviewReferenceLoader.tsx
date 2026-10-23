@@ -8,6 +8,7 @@ import {
   hasToolCallPreview,
 } from 'librechat-data-provider';
 import type { FullToolCall, TMessage, ToolCallPartResponse } from 'librechat-data-provider';
+import type { RefObject } from 'react';
 import type { WorkReference } from './work';
 import { mergeWorkReferences, referencesFromTool } from './work';
 import { useWorkSelection } from './context';
@@ -91,7 +92,13 @@ export async function hydrateWorkReferences(
 }
 
 /** Hydrate visible assistant rows; only validated references enter the query cache. */
-export default function PreviewReferenceLoader({ message }: { message: TMessage }) {
+export default function PreviewReferenceLoader({
+  message,
+  targetRef,
+}: {
+  message: TMessage;
+  targetRef?: RefObject<HTMLElement | null>;
+}) {
   const sentinelRef = useRef<HTMLSpanElement>(null);
   const [visibleKey, setVisibleKey] = useState<string | null>(null);
   const selection = useWorkSelection();
@@ -134,7 +141,7 @@ export default function PreviewReferenceLoader({ message }: { message: TMessage 
   }, [message]);
 
   useEffect(() => {
-    const target = sentinelRef.current;
+    const target = targetRef?.current ?? sentinelRef.current;
     if (!target) return;
     if (typeof IntersectionObserver === 'undefined') {
       visibleRef.current = true;
@@ -155,7 +162,7 @@ export default function PreviewReferenceLoader({ message }: { message: TMessage 
       visibleRef.current = false;
       setVisibleKey((current) => (current === messageKey ? null : current));
     };
-  }, [messageKey]);
+  }, [messageKey, targetRef]);
 
   const queryKey = [
     QueryKeys.toolCallPart,

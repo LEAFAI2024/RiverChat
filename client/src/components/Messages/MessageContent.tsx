@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useRef } from 'react';
+import type { RefObject } from 'react';
 import type { TMessageProps } from '~/common';
 import PreviewReferenceLoader from '~/components/Chat/Selection/PreviewReferenceLoader';
 import { useMessageProcess, useMemoizedChatContext } from '~/hooks';
@@ -8,15 +9,18 @@ import ContentRender from './ContentRender';
 const MessageContainer = React.memo(function MessageContainer({
   handleScroll,
   children,
+  bodyRef,
 }: {
   handleScroll: (event?: unknown) => void;
   children: React.ReactNode;
+  bodyRef: RefObject<HTMLDivElement | null>;
 }) {
   return (
     <div
       className="text-text-primary w-full border-0 bg-transparent"
       onWheel={handleScroll}
       onTouchMove={handleScroll}
+      ref={bodyRef}
     >
       {children}
     </div>
@@ -28,6 +32,7 @@ function MessageContent(props: TMessageProps) {
     message: props.message,
   });
   const { message } = props;
+  const previewTargetRef = useRef<HTMLDivElement>(null);
   const { chatContext, effectiveIsSubmitting, latestMessageId, latestMessageDepth } =
     useMemoizedChatContext(message, isSubmitting);
 
@@ -36,9 +41,9 @@ function MessageContent(props: TMessageProps) {
   }
 
   return (
-    <MessageContainer handleScroll={handleScroll}>
+    <MessageContainer handleScroll={handleScroll} bodyRef={previewTargetRef}>
       <div className="m-auto justify-center px-4 py-1 sm:px-0">
-        <PreviewReferenceLoader message={message} />
+        <PreviewReferenceLoader message={message} targetRef={previewTargetRef} />
         <ContentRender
           {...props}
           chatContext={chatContext}

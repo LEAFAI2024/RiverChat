@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import type { TMessageContentParts } from 'librechat-data-provider';
@@ -35,6 +35,7 @@ const RESUME_AUTHOR_HEADER = <ResumeAuthorHeader />;
 function MessageParts(props: TMessageProps) {
   const localize = useLocalize();
   const { message, siblingIdx, siblingCount, setSiblingIdx } = props;
+  const previewTargetRef = useRef<HTMLDivElement>(null);
   const { attachments, searchResults } = useAttachments({
     messageId: message?.messageId,
     attachments: message?.attachments,
@@ -116,7 +117,7 @@ function MessageParts(props: TMessageProps) {
       onTouchMove={handleScroll}
     >
       <div className="m-auto justify-center px-4 py-1 sm:px-0">
-        <PreviewReferenceLoader message={message} />
+        <PreviewReferenceLoader message={message} targetRef={previewTargetRef} />
         <MessageRow
           id={messageId ?? ''}
           icon={author.icon}
@@ -135,6 +136,7 @@ function MessageParts(props: TMessageProps) {
           hasParallelContent={hasParallelContent}
           fullWidth={maximizeChatSpace}
           isEditing={edit}
+          bodyRef={previewTargetRef}
           footer={
             <SubRow classes={cn(messageFooterClasses, isCreatedByUser && 'justify-end')}>
               {/* The reading holds the column start: it takes over the slot the streaming

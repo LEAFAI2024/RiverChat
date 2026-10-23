@@ -316,6 +316,38 @@ test('loads truncated authorized tool detail and turns plain task IDs into edito
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  const targetRef = React.createRef<HTMLDivElement>();
+  const previousObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
+  let observedTarget: Element | undefined;
+  class LongMessageObserver implements IntersectionObserver {
+    readonly root = null;
+    readonly rootMargin = '0px';
+    readonly thresholds = [0];
+
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+
+    observe = (target: Element) => {
+      observedTarget = target;
+      const isMessageBody = target.getAttribute('data-testid') === 'message-body';
+      const bounds = isMessageBody
+        ? { top: -1838.524, bottom: 513.586 }
+        : { top: -1834.526, bottom: -1833.529 };
+      const isIntersecting = bounds.top < 674 && bounds.bottom > 0;
+      this.callback(
+        [{ target, isIntersecting } as IntersectionObserverEntry],
+        this as unknown as IntersectionObserver,
+      );
+    };
+
+    unobserve = jest.fn();
+    disconnect = jest.fn();
+    takeRecords = () => [];
+  }
+  Object.defineProperty(globalThis, 'IntersectionObserver', {
+    configurable: true,
+    writable: true,
+    value: LongMessageObserver,
+  });
   const messages = [
     {
       messageId: 'assistant-1',
@@ -343,17 +375,22 @@ test('loads truncated authorized tool detail and turns plain task IDs into edito
   render(
     <QueryClientProvider client={queryClient}>
       <WorkSelectionProvider messages={messages}>
-        <PreviewReferenceLoader message={messages[0]} />
-        <MarkdownBlocks
-          content="Parent task 2124 · 9512 · Step 1"
-          streaming={false}
-          remarkPlugins={[remarkWorkReferences]}
-          rehypePlugins={[]}
-          components={{ a: MarkdownAnchor }}
-        />
+        <div ref={targetRef} data-testid="message-body">
+          <PreviewReferenceLoader message={messages[0]} targetRef={targetRef} />
+          <MarkdownBlocks
+            content="Parent task 2124 · 9512 · Step 1"
+            streaming={false}
+            remarkPlugins={[remarkWorkReferences]}
+            rehypePlugins={[]}
+            components={{ a: MarkdownAnchor }}
+          />
+        </div>
       </WorkSelectionProvider>
     </QueryClientProvider>,
   );
+
+  expect(observedTarget).toBe(targetRef.current);
+  expect(observedTarget).toHaveAttribute('data-testid', 'message-body');
 
   const taskButton = await screen.findByRole('button', {
     name: 'com_ui_edit com_ui_leaf_work_type_task #2124',
@@ -387,6 +424,11 @@ test('loads truncated authorized tool detail and turns plain task IDs into edito
     agentId: 'agent-1',
   });
   queryClient.clear();
+  if (previousObserver) {
+    Object.defineProperty(globalThis, 'IntersectionObserver', previousObserver);
+  } else {
+    Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+  }
 });
 
 test('does not navigate when an explicit work-ID link has no verified source reference', () => {
