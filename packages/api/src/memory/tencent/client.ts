@@ -14,7 +14,23 @@ const readinessSchema = z.object({
     conversationMirror: z.literal(false),
   }),
 });
-const atomicSchema = z.object({
+export interface AtomicMemory {
+  id: string;
+  content: string;
+  version: number;
+  team_id: string;
+  agent_id: string;
+  user_id: string;
+  score?: number;
+}
+export interface ProfileMemory {
+  content: string;
+  version?: number;
+  updated_at: string;
+  team_id: string;
+  agent_id: string;
+}
+const atomicSchema: z.ZodType<AtomicMemory> = z.object({
   id: z.string().min(1),
   content: z.string(),
   version: z.number().int().nonnegative(),
@@ -28,7 +44,7 @@ const conversationSchema = z.object({
   accepted_ids: z.array(z.string().min(1)),
   total_count: z.number().int().nonnegative(),
 });
-const profileSchema = z.object({
+const profileSchema: z.ZodType<ProfileMemory> = z.object({
   content: z.string(),
   version: z.number().int().nonnegative().optional(),
   updated_at: z.string().datetime(),
@@ -40,8 +56,6 @@ const scenarioSchema = z.object({
   entries: z.array(z.object({ path: z.string().min(1), summary: z.string().optional() })),
 });
 
-export type AtomicMemory = z.infer<typeof atomicSchema>;
-export type ProfileMemory = z.infer<typeof profileSchema>;
 export interface CapturedMemoryMessage {
   role: 'user' | 'assistant';
   content: string;
