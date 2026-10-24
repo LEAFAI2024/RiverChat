@@ -187,6 +187,20 @@ export class WhatsAppActionOutbox {
     }
   }
 
+  /** Persist pre-execution instruction/planning events atomically without a send transaction. */
+  async enqueueEvents(input: {
+    tenantId: string;
+    userId: string;
+    events: ActionLogItem[];
+  }): Promise<void> {
+    if (!Array.isArray(input.events) || input.events.length === 0)
+      fail('WHATSAPP_ACTION_OUTBOX_INPUT_INVALID');
+    await this.transaction(async (client) => {
+      for (const event of input.events)
+        await this.enqueue(client, { tenantId: input.tenantId, userId: input.userId, event });
+    });
+  }
+
   /** Caller owns BEGIN/COMMIT: enqueue and the durable send fence/outcome must share that transaction. */
   async enqueue(
     client: Pick<WhatsAppActionOutboxClient, 'query'>,

@@ -274,3 +274,31 @@ test('database error propagates instead of looking like absence', async () => {
   await isolated.end();
   await assert.rejects(new WhatsAppActionOutbox(isolated).get({ ...owner, eventId: randomUUID() }));
 });
+test('standalone event batch atomically persists instruction and planning in source order', async () => {
+  const instruction = event();
+  const planned = event({
+    eventType: 'action_planned',
+    actor: 'ai',
+    actorId: 'agent',
+    status: 'planned',
+    attempt: 1,
+  });
+  await outbox.enqueueEvents({ ...owner, events: [instruction, planned] });
+  assert.deepEqual(await outbox.get({ ...owner, eventId: planned.eventId }), planned);
+  const [first] = await claim();
+  assert.equal(first.event.eventId, instruction.eventId);
+  await outbox.ack(first.id, first.leaseToken);
+  assert.equal((await claim())[0].event.eventId, planned.eventId);
+});
+test('standalone event batch rolls back its first event when a later event fails', async () => {
+  const first = event();
+  await assert.rejects(
+    outbox.enqueueEvents({ ...owner, events: [first, event({ content: '' })] }),
+    { code: 'WHATSAPP_ACTION_OUTBOX_INPUT_INVALID' },
+  );
+  assert.equal(await outbox.get({ ...owner, eventId: first.eventId }), null);
+  assert.equal((await claim()).length, 0);
+  await assert.rejects(outbox.enqueueEvents({ ...owner, events: [] }), {
+    code: 'WHATSAPP_ACTION_OUTBOX_INPUT_INVALID',
+  });
+});

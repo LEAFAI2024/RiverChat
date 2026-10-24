@@ -9,7 +9,9 @@ before producing execution events. The queue does not invent those decisions.
 Call `bootstrap()` before accepting producer transactions. `enqueue(client, ... )`
 uses the caller's transaction: the producer must execute `BEGIN` and commit the
 send fence/outcome and event together. An autocommit call cannot provide that
-atomicity and is outside this contract. `enqueue` validates the shared schema,
+atomicity and is outside this contract. `enqueueEvents({tenantId,userId,events})`
+provides a separate atomic transaction for a nonempty pre-execution instruction/planning
+batch, rolling back all earlier events if a later event fails. `enqueue` validates the shared schema,
 canonicalizes object keys, and stores immutable TEXT. An exact duplicate is a
 no-op; the same tenant/owner/event ID with any different payload is a coded
 conflict. `get` returns the original event for replay, returns `null` only for an
