@@ -1,9 +1,23 @@
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { ToolApprovalDecisionMap, HookCallback } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { ResolvedToolApprovalHook } from '../agents/hitl/hooks';
 
 const sendTool = 'leaf_company_whatsapp_send';
+const editedSendSchema = z
+  .object({
+    groupId: z.string().regex(/^[1-9][0-9]*$/),
+    accountId: z.string().uuid(),
+    policyVersion: z.number().int().positive().safe().optional(),
+    chatId: z.string().regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/),
+    text: z
+      .string()
+      .min(1)
+      .max(65536)
+      .refine((value) => !value.includes('\0') && value.trim().length > 0),
+  })
+  .strict();
 export const whatsappActionToolNames = Object.freeze([
   'leaf_company_whatsapp_lines',
   'leaf_company_whatsapp_chats',
@@ -26,7 +40,9 @@ export interface ActionApprovalReceipt extends ActionApprovalScope {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly argumentsDigest: string;
-  readonly decision: 'approve' | 'reject';
+  readonly proposedArgumentsDigest: string;
+  readonly decision: 'approve' | 'reject' | 'edit';
+  readonly finalArguments?: Readonly<z.infer<typeof editedSendSchema>>;
   readonly claimReference: string;
   readonly recordedAt: string;
 }
@@ -179,9 +195,13 @@ export function mergeActionApprovalHooks(
         if (state.failed) return { decision: 'deny', reason: 'ACTION_APPROVAL_CONFLICT' };
         const assessment = await callbacks.beforeReview(input, signal);
         if (assessment?.decision === 'deny') return assessment;
+        const allowedDecisions =
+          input.toolName === sendTool
+            ? (['approve', 'reject', 'edit'] as const)
+            : (['approve', 'reject'] as const);
         if (assessment?.decision === 'allow')
-          return { ...assessment, allowedDecisions: ['approve', 'reject'] };
-        return { ...assessment, decision: 'ask', allowedDecisions: ['approve', 'reject'] };
+          return { ...assessment, allowedDecisions: [...allowedDecisions] };
+        return { ...assessment, decision: 'ask', allowedDecisions: [...allowedDecisions] };
       },
     },
   ];
@@ -280,10 +300,26 @@ export async function bindConsumedActionApprovals(
         review.length !== 1 ||
         review[0].action_name !== request.name ||
         !decision ||
-        (decision.type !== 'approve' && decision.type !== 'reject') ||
+        (decision.type !== 'approve' && decision.type !== 'reject' && decision.type !== 'edit') ||
         !review[0].allowed_decisions.includes(decision.type)
       )
         throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+      const proposedArgumentsDigest = digestActionApprovalArguments(request.arguments);
+      let finalArguments: Readonly<z.infer<typeof editedSendSchema>> | undefined;
+      if (decision.type === 'edit') {
+        if (request.name !== sendTool) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        digestActionApprovalArguments(decision.updatedInput);
+        const parsed = editedSendSchema.safeParse(decision.updatedInput);
+        if (!parsed.success) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        const { text: proposedText, ...proposedScope } = request.arguments;
+        const { text: finalText, ...finalScope } = parsed.data;
+        if (
+          typeof proposedText !== 'string' ||
+          digestActionApprovalArguments(proposedScope) !== digestActionApprovalArguments(finalScope)
+        )
+          throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+        finalArguments = Object.freeze({ ...finalScope, text: finalText });
+      }
       receipts.set(
         request.tool_call_id,
         Object.freeze({
@@ -295,7 +331,11 @@ export async function bindConsumedActionApprovals(
           actionId: input.pendingAction.actionId,
           toolCallId: request.tool_call_id,
           toolName: request.name,
-          argumentsDigest: digestActionApprovalArguments(request.arguments),
+          argumentsDigest: finalArguments
+            ? digestActionApprovalArguments(finalArguments)
+            : proposedArgumentsDigest,
+          proposedArgumentsDigest,
+          ...(finalArguments ? { finalArguments } : {}),
           decision: decision.type,
           claimReference: input.providerExecutionId,
           recordedAt: new Date(claim.lastActiveAt).toISOString(),
@@ -324,10 +364,25 @@ export function resolveActionApproval(
   response: object,
   input: ActionApprovalScope & { toolCallId: string; toolName: string; arguments: unknown },
 ): ActionApprovalReceipt {
+  return resolveReceipt(response, input, false);
+}
+/** Server review replay may carry the original proposal; execution must use resolveActionApproval. */
+export function resolveActionApprovalForReview(
+  response: object,
+  input: ActionApprovalScope & { toolCallId: string; toolName: string; arguments: unknown },
+): ActionApprovalReceipt {
+  return resolveReceipt(response, input, true);
+}
+function resolveReceipt(
+  response: object,
+  input: ActionApprovalScope & { toolCallId: string; toolName: string; arguments: unknown },
+  reviewing: boolean,
+): ActionApprovalReceipt {
   const state = entries.get(response);
   if (state?.failed) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
   const receipt = state?.receipts?.get(input.toolCallId);
   if (!receipt) throw new ActionApprovalError('ACTION_APPROVAL_REQUIRED');
+  const argumentsDigest = digestActionApprovalArguments(input.arguments);
   if (
     receipt.tenantId !== input.tenantId ||
     receipt.userId !== input.userId ||
@@ -335,9 +390,10 @@ export function resolveActionApproval(
     receipt.runEpoch !== input.runEpoch ||
     receipt.assistantMessageId !== input.assistantMessageId ||
     receipt.toolName !== input.toolName ||
-    receipt.argumentsDigest !== digestActionApprovalArguments(input.arguments)
+    (receipt.argumentsDigest !== argumentsDigest &&
+      (!reviewing || receipt.proposedArgumentsDigest !== argumentsDigest))
   )
     throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
-  if (receipt.decision !== 'approve') throw new ActionApprovalError('ACTION_APPROVAL_REJECTED');
+  if (receipt.decision === 'reject') throw new ActionApprovalError('ACTION_APPROVAL_REJECTED');
   return receipt;
 }

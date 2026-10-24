@@ -10,14 +10,15 @@ import {
   bindConsumedActionApprovals,
   mergeActionApprovalHooks,
   resolveActionApproval,
+  resolveActionApprovalForReview,
 } from './approval';
 import { buildHITLRunWiring } from '../agents/hitl/runtime';
 
 const name = 'leaf_company_whatsapp_send';
 const proposed = {
   groupId: '764',
-  accountId: 'synthetic-account',
-  chatId: 'synthetic-recipient',
+  accountId: '7d3d17c4-0aaf-42ad-b090-9275eaad25ba',
+  chatId: '60111111111@s.whatsapp.net',
   text: 'Exact synthetic proposal',
 };
 const tenantScope: ActionApprovalScope = {
@@ -41,6 +42,9 @@ test.each([
   ['approve', false, true, true, false],
   ['approve', false, false, false, true],
   ['reject', false, false, false, true],
+  ['edit', false, false, false, false],
+  ['edit', false, false, false, true],
+  ['edit_scope', false, false, false, false],
 ] as const)(
   'real SDK honors %s rewrite=%s serverAllow=%s staticAsk=%s singleTenant=%s',
   async (decision, rewrite, serverAllow, staticAsk, singleTenant) => {
@@ -49,6 +53,8 @@ test.each([
       : tenantScope;
     const saver = new MemorySaver();
     const sent = jest.fn();
+    const resumedReviews: unknown[] = [];
+    const finalText = '  Human edited final text: any words, RM 100000.  ';
     const recordDecision = jest.fn(async () => undefined);
     let observedDenial!: () => void;
     const denialObserved = new Promise<void>((resolve) => {
@@ -64,7 +70,18 @@ test.each([
       bindActionApprovalCallbacks(response, {
         recordDecision,
         onDenied,
-        beforeReview: async () => (serverAllow ? { decision: 'allow' } : {}),
+        beforeReview: async (input) => {
+          if (response === resumedResponse) {
+            resumedReviews.push(input.toolInput);
+            resolveActionApprovalForReview(response, {
+              ...scope,
+              toolCallId: input.toolUseId,
+              toolName: input.toolName,
+              arguments: input.toolInput,
+            });
+          }
+          return serverAllow ? { decision: 'allow' } : {};
+        },
       });
     async function build(response: object, rewrite = false) {
       const wiring = buildHITLRunWiring(
@@ -183,8 +200,19 @@ test.each([
       arguments: proposed,
       tool_call_id: 'call-1',
     });
-    expect(payload.review_configs[0].allowed_decisions).toEqual(['approve', 'reject']);
-    await bindConsumedActionApprovals(
+    expect(payload.review_configs[0].allowed_decisions).toEqual(['approve', 'reject', 'edit']);
+    const edited = decision === 'edit' || decision === 'edit_scope';
+    const actualDecision = edited
+      ? {
+          type: 'edit' as const,
+          updatedInput: {
+            ...proposed,
+            text: finalText,
+            ...(decision === 'edit_scope' ? { chatId: '60222222222@s.whatsapp.net' } : {}),
+          },
+        }
+      : { type: decision };
+    const bind = bindConsumedActionApprovals(
       resumedResponse,
       {
         ...scope,
@@ -198,7 +226,7 @@ test.each([
           createdAt: 1500,
           payload,
         },
-        decisions: { 'call-1': { type: decision } },
+        decisions: { 'call-1': actualDecision },
       },
       async () => ({
         userId: scope.userId,
@@ -212,9 +240,31 @@ test.each([
         responseMessageId: scope.assistantMessageId,
       }),
     );
+    if (decision === 'edit_scope') {
+      await expect(bind).rejects.toMatchObject({ code: 'ACTION_APPROVAL_CONFLICT' });
+      expect(sent).not.toHaveBeenCalled();
+      expect(recordDecision).not.toHaveBeenCalled();
+      return;
+    }
+    await bind;
     const resumed = await build(resumedResponse, rewrite);
-    await resumed.resume({ 'call-1': { type: decision } }, config);
-    expect(sent).toHaveBeenCalledTimes(decision === 'approve' && !rewrite ? 1 : 0);
-    expect(recordDecision).toHaveBeenCalledWith(expect.objectContaining({ decision }));
+    await resumed.resume({ 'call-1': actualDecision }, config);
+    expect(sent).toHaveBeenCalledTimes((decision === 'approve' || edited) && !rewrite ? 1 : 0);
+    expect(recordDecision).toHaveBeenCalledWith(
+      expect.objectContaining({ decision: actualDecision.type }),
+    );
+    if (edited) {
+      expect(sent).toHaveBeenCalledWith(
+        { ...proposed, text: finalText },
+        expect.objectContaining({
+          decision: 'edit',
+          finalArguments: { ...proposed, text: finalText },
+        }),
+      );
+      expect(resumedReviews).toEqual([proposed]);
+      expect(recordDecision.mock.invocationCallOrder[0]).toBeLessThan(
+        sent.mock.invocationCallOrder[0],
+      );
+    }
   },
 );

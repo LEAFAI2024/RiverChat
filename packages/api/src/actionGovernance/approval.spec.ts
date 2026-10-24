@@ -8,6 +8,7 @@ import {
   digestActionApprovalArguments,
   whatsappActionToolNames,
   resolveActionApprovalGeneration,
+  resolveActionApprovalForReview,
 } from './approval';
 
 const toolName = 'leaf_company_whatsapp_send';
@@ -182,7 +183,7 @@ test('request-bound hook preserves explicit server allow/deny, otherwise asks an
   };
   expect(await hook(call, new AbortController().signal)).toMatchObject({
     decision: 'ask',
-    allowedDecisions: ['approve', 'reject'],
+    allowedDecisions: ['approve', 'reject', 'edit'],
   });
   beforeReview.mockResolvedValueOnce({ decision: 'allow' });
   expect(await hook(call, new AbortController().signal)).toMatchObject({ decision: 'allow' });
@@ -382,3 +383,174 @@ test('a tenant-scoped approval cannot be resolved from a single-tenant request',
   await bindConsumedActionApprovals(response, input(), async () => claim());
   expect(() => lookup(response, { tenantId: undefined })).toThrow('ACTION_APPROVAL_CONFLICT');
 });
+
+const editableArgs = {
+  groupId: '764',
+  accountId: '7d3d17c4-0aaf-42ad-b090-9275eaad25ba',
+  chatId: '60111111111@s.whatsapp.net',
+  text: 'Original proposal',
+  policyVersion: 2,
+};
+const humanText = '  Human final words: RM 100000; free-form content.\nKeep this exact spacing.  ';
+function editableInput(updatedInput = { ...editableArgs, text: humanText }) {
+  const action = pending();
+  if (action.payload?.type !== 'tool_approval') throw new Error('SYNTHETIC_PAYLOAD_INVALID');
+  action.payload.action_requests[0].arguments = editableArgs;
+  action.payload.review_configs[0].allowed_decisions = ['approve', 'reject', 'edit'];
+  return {
+    ...input(),
+    pendingAction: action,
+    decisions: { 'call-1': { type: 'edit' as const, updatedInput } },
+  };
+}
+
+test('human EDIT stores immutable original/final digests and preserves exact final text before execution', async () => {
+  const { response, recordDecision } = setup();
+  const edited = { ...editableArgs, text: humanText };
+  await bindConsumedActionApprovals(response, editableInput(edited), async () => claim());
+  const receipt = lookup(response, { arguments: edited });
+  expect(receipt).toMatchObject({
+    decision: 'edit',
+    proposedArgumentsDigest: digestActionApprovalArguments(editableArgs),
+    argumentsDigest: digestActionApprovalArguments(edited),
+    finalArguments: edited,
+    claimReference: 'durable-provider-segment',
+    recordedAt: '1970-01-01T00:00:02.000Z',
+  });
+  expect(Object.isFrozen(receipt.finalArguments)).toBe(true);
+  expect(recordDecision).toHaveBeenCalledWith(receipt);
+  edited.text = 'Changed after binding';
+  expect(receipt.finalArguments?.text).toBe(humanText);
+  expect(() => lookup(response, { arguments: editableArgs })).toThrow('ACTION_APPROVAL_CONFLICT');
+  expect(
+    resolveActionApprovalForReview(response, {
+      ...scope,
+      toolName,
+      toolCallId: 'call-1',
+      arguments: editableArgs,
+    }),
+  ).toBe(receipt);
+  expect(
+    resolveActionApprovalForReview(response, {
+      ...scope,
+      toolName,
+      toolCallId: 'call-1',
+      arguments: { ...editableArgs, text: humanText },
+    }),
+  ).toBe(receipt);
+  expect(() =>
+    resolveActionApprovalForReview(response, {
+      ...scope,
+      toolName,
+      toolCallId: 'call-1',
+      arguments: { ...editableArgs, text: 'Third unapproved text' },
+    }),
+  ).toThrow('ACTION_APPROVAL_CONFLICT');
+});
+
+test.each([
+  { accountId: '204b53f6-ae0e-4bf4-b3f4-ebfb304583af' },
+  { groupId: '765' },
+  { chatId: '60222222222@s.whatsapp.net' },
+  { policyVersion: 3 },
+])('human EDIT cannot change proposal authority scope %j', async (change) => {
+  const { response, recordDecision } = setup();
+  await expect(
+    bindConsumedActionApprovals(
+      response,
+      editableInput({ ...editableArgs, text: humanText, ...change }),
+      async () => claim(),
+    ),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_CONFLICT' });
+  expect(recordDecision).not.toHaveBeenCalled();
+});
+
+test.each([
+  { label: 'empty', text: '' },
+  { label: 'blank', text: ' ' },
+  { label: 'NUL', text: '\0' },
+  { label: 'too long', text: 'x'.repeat(65537) },
+])('human EDIT still requires schema-valid text: $label', async ({ text }) => {
+  const { response, recordDecision } = setup();
+  await expect(
+    bindConsumedActionApprovals(response, editableInput({ ...editableArgs, text }), async () =>
+      claim(),
+    ),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_INVALID' });
+  expect(recordDecision).not.toHaveBeenCalled();
+});
+
+test('human EDIT cannot introduce model approval flags or any extra argument', async () => {
+  const { response, recordDecision } = setup();
+  const decision = {
+    type: 'edit' as const,
+    updatedInput: { ...editableArgs, text: humanText, humanApproved: true },
+  };
+  await expect(
+    bindConsumedActionApprovals(
+      response,
+      { ...editableInput(), decisions: { 'call-1': decision } },
+      async () => claim(),
+    ),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_INVALID' });
+  expect(recordDecision).not.toHaveBeenCalled();
+});
+
+test('read tools never permit EDIT even when a manufactured review config lists it', async () => {
+  const { response, recordDecision } = setup();
+  const call = editableInput();
+  if (call.pendingAction.payload?.type !== 'tool_approval')
+    throw new Error('SYNTHETIC_PAYLOAD_INVALID');
+  call.pendingAction.payload.action_requests[0].name = 'leaf_company_whatsapp_messages';
+  call.pendingAction.payload.review_configs[0].action_name = 'leaf_company_whatsapp_messages';
+  await expect(
+    bindConsumedActionApprovals(response, call, async () => claim()),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_INVALID' });
+  expect(recordDecision).not.toHaveBeenCalled();
+});
+
+test('review lookup preserves exact native identity and does not authorize rejected actions', async () => {
+  const { response } = setup();
+  await bindConsumedActionApprovals(
+    response,
+    { ...input(), decisions: { 'call-1': { type: 'reject' } } },
+    async () => claim(),
+  );
+  expect(() =>
+    resolveActionApprovalForReview(response, {
+      ...scope,
+      toolName,
+      toolCallId: 'call-1',
+      arguments: args,
+    }),
+  ).toThrow('ACTION_APPROVAL_REJECTED');
+  expect(() =>
+    resolveActionApprovalForReview(response, {
+      ...scope,
+      tenantId: undefined,
+      toolName,
+      toolCallId: 'call-1',
+      arguments: args,
+    }),
+  ).toThrow('ACTION_APPROVAL_CONFLICT');
+});
+
+test.each(whatsappActionToolNames.filter((name) => name !== toolName))(
+  'read tool %s only offers approve or reject, never EDIT',
+  async (name) => {
+    const { response } = setup();
+    const [review] = mergeActionApprovalHooks(response, [], scope)!;
+    expect(
+      await review.hook(
+        {
+          hook_event_name: 'PreToolUse',
+          runId: 'synthetic-run',
+          toolName: name,
+          toolInput: {},
+          toolUseId: 'call-read',
+        },
+        new AbortController().signal,
+      ),
+    ).toMatchObject({ decision: 'ask', allowedDecisions: ['approve', 'reject'] });
+  },
+);
