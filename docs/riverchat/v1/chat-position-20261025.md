@@ -64,6 +64,16 @@ The first subagent source review found resize-follow ignoring auto-scroll, Messa
 
 After those fixes, the same command with `src/components/Chat/Messages/__tests__/MessageNav.spec.tsx` added passed **4 suites / 199 tests, exit 0**, including 18 real-library geometry regressions. Report: `D:/LIN_RD/_tmp/LibreChat/chat-position-20261025/review-fixed-focused.xml`. Native Chrome acceptance remains pending.
 
+Source checkpoint `97244a6a6974b285f735eb30b360af92f7325bed` also fixes failed/cancelled follow-token cleanup, queued-turn following, late downward momentum resume and steer-to-message mapping. Its affected List + MessagesView suites passed **54 tests / exit 0** (`reader-invariants.xml`). A subsequent subagent audit confirmed the previously reported source issues resolved, without claiming Chrome acceptance.
+
+The additional MessageNav regressions use the actual component with controlled DOM geometry: mounted-row navigation delegates without writing the main viewport through the former animation, and transformed/nested-steer navigation selects the adjacent virtual row. The suite passed **100 tests / exit 0**, in one run (`message-nav-regression.junit.xml`). These are separate executed receipts, not one combined 203-test run.
+
+`node scripts/static-checks.mts --against 4b44f6cedf345cb72696cedc9d235f0b65000f4b --only imports,json,suppressions,css-colors` returned **exit 1**: imports and package validation passed; design-rule checks could not load `@shadcn/lint`, and CSS checks could not resolve `postcss` from the source-only worktree. Full static checks have not passed.
+
+Visible Chrome on the unchanged live frontend reproduced the refresh defect: `scrollTop=0`, viewport 497px, scrollHeight 9410px, bottom gap **8913px**, 39 logical rows / 13 mounted rows. Screenshot: `D:/LIN_RD/_tmp/LibreChat/chat-position-20261025/chrome-before-refresh.jpg`. This is baseline evidence, not candidate acceptance.
+
+BB is preparing a fixed-lock candidate frontend. Online browser/API verification was paused during BB's separately authorized shared-service maintenance; this batch has performed no sends or business-data writes. Resume candidate testing only after BB confirms recovery.
+
 ## Outstanding acceptance gates
 
 - Exact candidate frontend bundle and matching dependency resolution, coordinated with BB; do not change the live API/frontend to create test evidence.
