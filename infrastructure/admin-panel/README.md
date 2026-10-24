@@ -5,8 +5,9 @@ This patch targets ClickHouse/librechat-admin-panel commit
 admin-panel image on 2026-10-08. The patches include their source tests.
 
 The existing-session connection repair is also delivered as an independent Admin
-source commit, `37dd2bd64e5e6e028cbe470c4f8d1301c148229e`, based on the deployed
-Admin source `fe68ad702bd3287c1a2e3ad69199716eff4ba6dd`. That source commit keeps
+source commits `37dd2bd64e5e6e028cbe470c4f8d1301c148229e` and its retry-state
+follow-up `cedb24d24a12782945255c17cce7e2544ffbb7a3`, based on the deployed
+Admin source `fe68ad702bd3287c1a2e3ad69199716eff4ba6dd`. These source commits keep
 the existing enrollment, Company, Project and User pages. Use its own package and
 lockfile when building the corresponding release; the older pinned patch recipe
 below is a separate reconstruction path, not proof of the currently deployed UI.
@@ -91,7 +92,9 @@ This flow keeps the provider session and does not request another QR scan. It
 refreshes Number, provider-account, registry and User-assignment views after a
 successful write; the deployed-source version also refreshes enrollment state.
 Failed verification keeps the form visible and does not claim that the Number is
-connected. Saving identity does not itself assign a User or grant Project access.
+connected. Account-list retries only refresh the list and cannot submit identity
+confirmation. Reopening the form clears the previous attempt's error and inputs.
+Saving identity does not itself assign a User or grant Project access.
 
 The configuration API contract is GET/PUT
 `/api/admin/voice/engine` and POST `/api/admin/voice/engine/test`. The intended

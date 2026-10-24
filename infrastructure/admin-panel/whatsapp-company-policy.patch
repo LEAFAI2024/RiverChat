@@ -786,14 +786,15 @@ index 0000000..3c99274
 +}
 diff --git a/src/components/whatsapp/CompanyLineIdentityDialog.test.tsx b/src/components/whatsapp/CompanyLineIdentityDialog.test.tsx
 new file mode 100644
-index 0000000..6d4a3b6
+index 0000000..ff702ce
 --- /dev/null
 +++ b/src/components/whatsapp/CompanyLineIdentityDialog.test.tsx
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,215 @@
++import { useState } from 'react';
 +import { ClickUIProvider } from '@clickhouse/click-ui';
 +import { afterEach, describe, expect, it, vi } from 'vitest';
 +import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
++import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 +import { CompanyLineIdentityDialog } from './CompanyLineIdentityDialog';
 +
 +const rpc = vi.hoisted(() => ({ accounts: vi.fn(), confirm: vi.fn() }));
@@ -921,13 +922,95 @@ index 0000000..6d4a3b6
 +      '+12025550123',
 +    );
 +  });
++
++  it('retries a failed account refresh without submitting the already filled identity form', async () => {
++    const accountId = 'fa33d87a-ff81-445a-95ba-4e3af2b3a989';
++    rpc.accounts.mockResolvedValue({ accounts: [{ accountId, label: 'Existing paired session' }] });
++    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++    render(
++      <ClickUIProvider theme="light">
++        <QueryClientProvider client={client}>
++          <CompanyLineIdentityDialog
++            open
++            lineId="b69d1f6e-407d-49e4-aec0-092ff589f3d8"
++            onClose={vi.fn()}
++          />
++        </QueryClientProvider>
++      </ClickUIProvider>,
++    );
++    fireEvent.change(await screen.findByLabelText('Connected WhatsApp account'), {
++      target: { value: accountId },
++    });
++    fireEvent.change(screen.getByLabelText('Phone number shown in WhatsApp (E.164)'), {
++      target: { value: '+12025550123' },
++    });
++    fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
++      target: { value: 'Use existing account' },
++    });
++    rpc.accounts.mockRejectedValue(new Error('account refresh failed'));
++    await act(async () => {
++      await client.refetchQueries({ queryKey: ['whatsappProviderAccounts'] });
++    });
++    const retry = await screen.findByRole('button', { name: 'Retry' });
++    expect(screen.getByRole('button', { name: 'Use existing paired account' })).toBeDisabled();
++    fireEvent.click(retry);
++    await waitFor(() => expect(rpc.accounts).toHaveBeenCalledTimes(3));
++    expect(rpc.confirm).not.toHaveBeenCalled();
++  });
++
++  it('clears a failed verification when the administrator cancels and reopens the form', async () => {
++    const accountId = 'fa33d87a-ff81-445a-95ba-4e3af2b3a989';
++    rpc.accounts.mockResolvedValue({ accounts: [{ accountId, label: 'Existing paired session' }] });
++    rpc.confirm.mockRejectedValue(new Error('verification failed'));
++    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++    function Harness() {
++      const [open, setOpen] = useState(true);
++      return (
++        <>
++          <button onClick={() => setOpen(true)}>Open connection form</button>
++          <CompanyLineIdentityDialog
++            open={open}
++            lineId="b69d1f6e-407d-49e4-aec0-092ff589f3d8"
++            onClose={() => setOpen(false)}
++          />
++        </>
++      );
++    }
++    render(
++      <ClickUIProvider theme="light">
++        <QueryClientProvider client={client}>
++          <Harness />
++        </QueryClientProvider>
++      </ClickUIProvider>,
++    );
++    fireEvent.change(await screen.findByLabelText('Connected WhatsApp account'), {
++      target: { value: accountId },
++    });
++    fireEvent.change(screen.getByLabelText('Phone number shown in WhatsApp (E.164)'), {
++      target: { value: '+12025550123' },
++    });
++    fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
++      target: { value: 'Use existing account' },
++    });
++    fireEvent.click(screen.getByRole('button', { name: 'Use existing paired account' }));
++    expect(await screen.findByRole('alert')).toHaveTextContent(
++      'The connected number could not be confirmed.',
++    );
++    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
++    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
++    fireEvent.click(screen.getByRole('button', { name: 'Open connection form' }));
++    await screen.findByRole('dialog');
++    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
++    expect(screen.getByLabelText('Connected WhatsApp account')).toHaveValue('');
++    expect(rpc.confirm).toHaveBeenCalledTimes(1);
++  });
 +});
 diff --git a/src/components/whatsapp/CompanyLineIdentityDialog.tsx b/src/components/whatsapp/CompanyLineIdentityDialog.tsx
 new file mode 100644
-index 0000000..7d085a2
+index 0000000..dbd86ca
 --- /dev/null
 +++ b/src/components/whatsapp/CompanyLineIdentityDialog.tsx
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,191 @@
 +import { useEffect, useState } from 'react';
 +import { Button, Dialog } from '@clickhouse/click-ui';
 +import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -979,16 +1062,20 @@ index 0000000..7d085a2
 +      onClose();
 +    },
 +  });
++  const resetMutation = mutation.reset;
 +
 +  useEffect(() => {
 +    if (!open) return;
++    resetMutation();
 +    setProviderAccountId('');
 +    setPhoneNumber('');
 +    setReason('');
-+  }, [lineId, open]);
++  }, [lineId, open, resetMutation]);
 +
 +  const validPhone = /^\+[1-9]\d{1,14}$/.test(phoneNumber.trim());
-+  const canSubmit = Boolean(selected && validPhone && reason.trim());
++  const canSubmit = Boolean(
++    selected && validPhone && reason.trim() && !accounts.isError && !accounts.isPending,
++  );
 +  const submit = (event: FormEvent<HTMLFormElement>) => {
 +    event.preventDefault();
 +    if (canSubmit && !mutation.isPending) mutation.mutate();
@@ -1021,7 +1108,10 @@ index 0000000..7d085a2
 +              <Button
 +                type="secondary"
 +                label={localize('com_ui_retry')}
-+                onClick={() => void accounts.refetch()}
++                onClick={(event) => {
++                  event.preventDefault();
++                  void accounts.refetch();
++                }}
 +              />
 +            </div>
 +          )}
