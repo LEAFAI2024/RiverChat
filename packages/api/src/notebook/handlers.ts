@@ -2,7 +2,7 @@ import { z } from 'zod';
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import {
-  createModels,
+  createNotebookModels,
   logger,
   getNativeTenantId,
   getUserId,
@@ -67,7 +67,7 @@ export const serializeNotebook = (row: INotebook): NotebookItem =>
     updatedAt: row.updatedAt.toISOString(),
   });
 export function notebookModel(): Model<INotebook> {
-  return createModels(mongoose).Notebook;
+  return createNotebookModels(mongoose).Notebook;
 }
 export async function saveNotebookNote(
   authenticatedOwner: string | undefined,
@@ -187,7 +187,7 @@ export function createNotebookHandlers(
         .limit(51)
         .exec();
       if (kind === 'daily_log') {
-        const sourceModels = sources ?? createModels(mongoose);
+        const sourceModels = sources ?? createNotebookModels(mongoose);
         await verifyDailyLogSources(
           rows.slice(0, 50),
           {
@@ -360,7 +360,7 @@ export function createNotebookHandlers(
       return;
     }
     try {
-      const sourceModels = sources ?? createModels(mongoose);
+      const sourceModels = sources ?? createNotebookModels(mongoose);
       const result = await generateDailyLog(
         { ownerId: user, ...input.data },
         { Notebook: model, Message: sourceModels.Message, Conversation: sourceModels.Conversation },

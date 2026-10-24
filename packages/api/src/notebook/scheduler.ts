@@ -4,20 +4,20 @@ import {
   leafFeaturePermissionsSchema,
   PermissionTypes,
 } from 'librechat-data-provider';
+import type { NativeDataScope, NotebookDailyOwner } from '@librechat/data-schemas';
 import type { TNotebookDailyLogScheduleConfig } from 'librechat-data-provider';
+import type { LeafNativeNamespaceAuthority } from '../leaf/login/namespace';
 import type { DailyLogInput, DailyLogResult } from './daily';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { registerShutdownTask } from '~/app/shutdown';
 
 const POLL_INTERVAL_MS = 60_000;
 const OWNER_ID_PATTERN = /^[a-f\d]{24}$/i;
 
-export interface NotebookDailyOwner {
-  id: string;
-  role: string;
-  tenantId?: string;
-}
+export type { NotebookDailyOwner } from '@librechat/data-schemas';
 
 export interface NotebookDailySchedulerDependencies {
+  resolveNativeDataScope?: LeafNativeNamespaceAuthority['resolve'];
   listOwners: (afterId: string | undefined, limit: number) => Promise<NotebookDailyOwner[]>;
   getRole: (
     roleName: string,
@@ -115,7 +115,10 @@ export async function captureNotebookDailyLogs(
     try {
       owners = await runAsSystem(async () => deps.listOwners(afterId, input.batchSize));
     } catch (error) {
-      logger.error('[notebook/daily] Could not load the next owner page:', error);
+      logger.error(
+        '[notebook/daily] Could not load the next owner page:',
+        getSafeErrorMetadata(error),
+      );
       result.complete = false;
       return result;
     }
@@ -141,6 +144,39 @@ export async function captureNotebookDailyLogs(
         continue;
       }
 
+      let nativeDataScope: NativeDataScope | undefined;
+      try {
+        nativeDataScope = await tenantStorage.run(
+          {
+            ...(typeof owner.tenantId === 'string' ? { tenantId: owner.tenantId } : {}),
+            userId: owner.id,
+          },
+          async () =>
+            deps.resolveNativeDataScope?.({
+              nativeUserId: owner.id,
+              ...(Object.prototype.hasOwnProperty.call(owner, 'tenantId')
+                ? { tenantId: owner.tenantId }
+                : {}),
+              provider: owner.provider,
+              idOnTheSource: owner.idOnTheSource,
+              createdAt: owner.createdAt,
+            }),
+        );
+        if (
+          Object.prototype.hasOwnProperty.call(owner, 'tenantId') &&
+          (typeof owner.tenantId !== 'string' ||
+            owner.tenantId.trim() !== owner.tenantId ||
+            !owner.tenantId)
+        ) {
+          throw new Error('NOTEBOOK_DAILY_OWNER_TENANT_INVALID');
+        }
+      } catch {
+        logger.error('[notebook/daily] Native namespace authority failed for an owner.');
+        result.failedOwners += 1;
+        result.complete = false;
+        continue;
+      }
+
       const roleCacheKey = JSON.stringify([owner.tenantId ?? null, owner.role]);
       let rolePromise = roleCache.get(roleCacheKey);
       if (!rolePromise) {
@@ -154,7 +190,7 @@ export async function captureNotebookDailyLogs(
         const role = await rolePromise;
         if (!isAuthorized(role)) continue;
       } catch (error) {
-        logger.error('[notebook/daily] Notebook role lookup failed:', error);
+        logger.error('[notebook/daily] Notebook role lookup failed:', getSafeErrorMetadata(error));
         result.failedOwners += 1;
         result.complete = false;
         continue;
@@ -166,19 +202,20 @@ export async function captureNotebookDailyLogs(
           {
             ...(owner.tenantId ? { tenantId: owner.tenantId } : {}),
             userId: owner.id,
+            nativeDataScope,
           },
           async () =>
             deps.generate({ ownerId: owner.id, day: input.day, timezone: input.timezone }),
         );
         if (generated.status === 'created') result.snapshotsCreated += 1;
         else if (generated.status === 'existing') result.snapshotsExisting += 1;
-        else result.emptyDays += 1;
+        else if (generated.status === 'empty') result.emptyDays += 1;
+        else throw new Error('DAILY_LOG_RESULT_INVALID');
       } catch (error) {
-        const code =
-          typeof error === 'object' && error !== null && 'code' in error
-            ? String(error.code)
-            : 'DAILY_LOG_GENERATION_FAILED';
-        logger.error(`[notebook/daily] Snapshot failed for owner ${owner.id}: ${code}`);
+        logger.error('[notebook/daily] Snapshot failed for owner:', {
+          ownerId: owner.id,
+          ...getSafeErrorMetadata(error),
+        });
         result.failedOwners += 1;
         result.complete = false;
       }

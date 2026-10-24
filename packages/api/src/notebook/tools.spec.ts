@@ -1,6 +1,13 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createModels, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
+import {
+  createNotebookModels,
+  SYSTEM_TENANT_ID,
+  tenantStorage,
+  getTenantId,
+  getNativeDataScope,
+  runAsSystem,
+} from '@librechat/data-schemas';
 import type { LeafFeatureAuthorizer } from '../leaf/features/permissions';
 import { createNotebookTools } from './tools';
 import { generateDailyLog } from './daily';
@@ -17,7 +24,7 @@ afterAll(async () => {
 });
 afterEach(() => jest.restoreAllMocks());
 it('uses real tool invocation to save and find the owner note', async () => {
-  const models = createModels(mongoose);
+  const models = createNotebookModels(mongoose);
   await tenantStorage.run({ tenantId: 'tenant-b', userId: owner }, async () =>
     models.Notebook.create({
       id: 'other-tenant-note',
@@ -57,7 +64,7 @@ it('does not install tools without authenticated identity and conversation', () 
   expect(createNotebookTools(owner, '', authorize, 'tenant-a')).toHaveLength(0);
 });
 it('does not claim a saved note when the database write fails', async () => {
-  const model = createModels(mongoose).Notebook;
+  const model = createNotebookModels(mongoose).Notebook;
   const before = await model.countDocuments({ user: owner });
   const failure = jest
     .spyOn(model, 'create')
@@ -78,7 +85,7 @@ it('does not claim a saved note when the database write fails', async () => {
   }
 });
 it('saves and searches only the authenticated owner tenantless notes', async () => {
-  const model = createModels(mongoose).Notebook;
+  const model = createNotebookModels(mongoose).Notebook;
   const otherOwner = new mongoose.Types.ObjectId().toString();
   await tenantStorage.run({ tenantId: 'tenant-other', userId: owner }, async () => {
     await model.create({
@@ -120,7 +127,7 @@ it('saves and searches only the authenticated owner tenantless notes', async () 
 });
 
 it('does not search when the authenticated owner differs from the captured chat owner', async () => {
-  const model = createModels(mongoose).Notebook;
+  const model = createNotebookModels(mongoose).Notebook;
   const read = jest.spyOn(model, 'find');
   const otherOwner = new mongoose.Types.ObjectId().toString();
   const tools = createNotebookTools(owner, 'owner-mismatch-chat', authorize, 'tenant-a');
@@ -138,7 +145,7 @@ it('does not search when the authenticated owner differs from the captured chat 
 });
 
 it('does not save a note under a different ambient authenticated owner', async () => {
-  const model = createModels(mongoose).Notebook;
+  const model = createNotebookModels(mongoose).Notebook;
   const write = jest.spyOn(model, 'create');
   const tools = createNotebookTools(owner, 'owner-bound-write', authorize, 'tenant-a');
   const result = await tenantStorage.run(
@@ -166,13 +173,13 @@ it('restores the authenticated request scope for deferred note save and search',
   expect(saved.success).toBe(true);
   expect(found.items.map((item: { id: string }) => item.id)).toContain(saved.note.id);
   const stored = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
-    createModels(mongoose).Notebook.findOne({ id: saved.note.id }).exec(),
+    createNotebookModels(mongoose).Notebook.findOne({ id: saved.note.id }).exec(),
   );
   expect(stored?.tenantId).toBe('tenant-a');
 });
 
 it('rejects a deferred tool invoked under another tenant before database access', async () => {
-  const model = createModels(mongoose).Notebook;
+  const model = createNotebookModels(mongoose).Notebook;
   const read = jest.spyOn(model, 'find');
   const tools = createNotebookTools(owner, 'tenant-mismatch-chat', authorize, 'tenant-a');
   const result = await tenantStorage.run({ tenantId: 'tenant-b', userId: owner }, async () =>
@@ -189,7 +196,7 @@ it('rejects a deferred tool invoked under another tenant before database access'
 });
 
 it('fails closed for the system tenant before notebook reads or writes', async () => {
-  const model = createModels(mongoose).Notebook;
+  const model = createNotebookModels(mongoose).Notebook;
   const read = jest.spyOn(model, 'find');
   const write = jest.spyOn(model, 'create');
   const tools = createNotebookTools(owner, 'system-tenant-chat', authorize, SYSTEM_TENANT_ID);
@@ -216,7 +223,7 @@ it('fails closed for the system tenant before notebook reads or writes', async (
 });
 
 it('searches only verified owned Daily Logs and stops using a revoked source', async () => {
-  const models = createModels(mongoose);
+  const models = createNotebookModels(mongoose);
   await models.Notebook.createIndexes();
   const recordedAt = new Date('2020-01-15T03:00:00Z');
   const note = await tenantStorage.run({ tenantId: 'tenant-a', userId: owner }, async () =>
@@ -310,7 +317,7 @@ it('does not search Daily Logs without injected source models or the captured ow
   );
   expect(absent).toEqual({ success: false, error: 'DAILY_LOG_SEARCH_UNAVAILABLE' });
 
-  const models = createModels(mongoose);
+  const models = createNotebookModels(mongoose);
   const read = jest.spyOn(models.Notebook, 'find');
   const otherOwner = new mongoose.Types.ObjectId().toString();
   const tools = createNotebookTools(owner, 'daily-owner-mismatch', authorize, 'tenant-a', models);
@@ -322,7 +329,7 @@ it('does not search Daily Logs without injected source models or the captured ow
 });
 
 it('rejects system tenants and denied Notebook reads before Daily Log database access', async () => {
-  const models = createModels(mongoose);
+  const models = createNotebookModels(mongoose);
   const read = jest.spyOn(models.Notebook, 'find');
   const tools = createNotebookTools(owner, 'daily-denied', authorize, SYSTEM_TENANT_ID, models);
   const system = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID, userId: owner }, async () =>
@@ -341,7 +348,7 @@ it('rejects system tenants and denied Notebook reads before Daily Log database a
 });
 
 it('does not reveal database diagnostics on Daily Log search failure', async () => {
-  const models = createModels(mongoose);
+  const models = createNotebookModels(mongoose);
   jest.spyOn(models.Notebook, 'find').mockImplementationOnce(() => {
     throw new Error('secret database payload');
   });
@@ -354,7 +361,7 @@ it('does not reveal database diagnostics on Daily Log search failure', async () 
 });
 
 it('searches bounded Daily Log pages without missing matches after a cursor', async () => {
-  const models = createModels(mongoose);
+  const models = createNotebookModels(mongoose);
   await models.Notebook.createIndexes();
   const pagingOwner = new mongoose.Types.ObjectId().toString();
   for (let index = 1; index <= 12; index++) {
@@ -401,4 +408,126 @@ it('searches bounded Daily Log pages without missing matches after a cursor', as
   expect(
     new Set([...first.items, ...second.items].map((item: { id: string }) => item.id)).size,
   ).toBe(12);
+});
+
+it('captures trusted native absence for deferred SDK save/search while retaining named identity authorization', async () => {
+  const models = createNotebookModels(mongoose);
+  const user = new mongoose.Types.ObjectId().toString();
+  const checkIdentity: LeafFeatureAuthorizer = async () => {
+    expect(getTenantId()).toBe('identity-a');
+    expect(getNativeDataScope()).toEqual({ kind: 'absent' });
+  };
+  await runAsSystem(async () =>
+    models.Notebook.create({
+      id: 'synthetic-hidden-named',
+      user,
+      tenantId: 'identity-a',
+      kind: 'note',
+      title: 'Named hidden',
+      content: 'Native deferred fixture',
+      archived: false,
+      source: { kind: 'manual', reference: 'synthetic:named' },
+    }),
+  );
+  const tools = await tenantStorage.run(
+    { userId: user, tenantId: 'identity-a', nativeDataScope: { kind: 'absent' } },
+    async () => createNotebookTools(user, 'native-deferred', checkIdentity, 'identity-a', models),
+  );
+  const saved = JSON.parse(
+    await tools[0].invoke({ title: 'Original native text', content: 'Native deferred fixture' }),
+  );
+  expect(saved.success).toBe(true);
+  const found = JSON.parse(await tools[1].invoke({ query: 'Native deferred fixture' }));
+  expect(found.items.map((row: { id: string }) => row.id)).toEqual([saved.note.id]);
+  const stored = await runAsSystem(async () =>
+    models.Notebook.collection.findOne({ id: saved.note.id }),
+  );
+  if (!stored) throw new Error('SYNTHETIC_MISSING');
+  expect(Object.prototype.hasOwnProperty.call(stored, 'tenantId')).toBe(false);
+});
+
+it('does not confuse explicit native absence with a missing identity tenant or another ambient native namespace', async () => {
+  const user = new mongoose.Types.ObjectId().toString();
+  const models = createNotebookModels(mongoose);
+  const check = jest.fn(async () => undefined);
+  const tools = await tenantStorage.run(
+    { userId: user, tenantId: 'identity-a', nativeDataScope: { kind: 'absent' } },
+    async () => createNotebookTools(user, 'scope-conflict', check, 'identity-a', models),
+  );
+  for (const context of [
+    { userId: user, nativeDataScope: { kind: 'absent' as const } },
+    {
+      userId: user,
+      tenantId: 'identity-a',
+      nativeDataScope: { kind: 'tenant' as const, tenantId: 'foreign-b' },
+    },
+  ]) {
+    const result = await tenantStorage.run(context, async () =>
+      JSON.parse(await tools[1].invoke({ query: 'must not read' })),
+    );
+    expect(result).toMatchObject({ success: false, error: 'NOTEBOOK_TENANT_MISMATCH' });
+  }
+  expect(check).not.toHaveBeenCalled();
+});
+
+it('a different captured owner cannot lend its native authority to a later matching invocation', async () => {
+  const user = new mongoose.Types.ObjectId().toString();
+  const models = createNotebookModels(mongoose);
+  const originalContext = {
+    userId: new mongoose.Types.ObjectId().toString(),
+    tenantId: 'identity-a',
+    nativeDataScope: { kind: 'absent' as const },
+  };
+  const tools = await tenantStorage.run(originalContext, async () =>
+    createNotebookTools(user, 'bad-capture', authorize, 'identity-a', models),
+  );
+  originalContext.userId = user;
+  const result = await tenantStorage.run(
+    { userId: user, tenantId: 'identity-a', nativeDataScope: { kind: 'absent' } },
+    async () =>
+      JSON.parse(
+        await tools[0].invoke({ title: 'Never written', content: 'Synthetic denied write' }),
+      ),
+  );
+  expect(result).toMatchObject({ success: false, error: 'NOTEBOOK_OWNER_MISMATCH' });
+  expect(await runAsSystem(async () => models.Notebook.countDocuments({ user }))).toBe(0);
+});
+
+it('deferred native Daily Log search verifies real original sources without switching identity namespace', async () => {
+  const models = createNotebookModels(mongoose);
+  await models.Notebook.createIndexes();
+  const user = new mongoose.Types.ObjectId().toString();
+  const context = {
+    userId: user,
+    tenantId: 'identity-a',
+    nativeDataScope: { kind: 'absent' as const },
+  };
+  await tenantStorage.run(context, async () =>
+    new models.Notebook({
+      id: 'synthetic-native-daily-source',
+      user,
+      kind: 'note',
+      title: 'Original source',
+      content: 'Native daily search marker',
+      archived: false,
+      source: { kind: 'manual', reference: 'synthetic:native-daily' },
+      createdAt: new Date('2020-01-15T03:00:00Z'),
+      updatedAt: new Date('2020-01-15T03:00:00Z'),
+    }).save({ timestamps: false }),
+  );
+  const generated = await tenantStorage.run(context, async () =>
+    generateDailyLog(
+      { ownerId: user, day: '2020-01-15', timezone: 'UTC' },
+      models,
+      new Date('2020-01-16T00:00:00Z'),
+    ),
+  );
+  expect(generated.status).toBe('created');
+  const tools = await tenantStorage.run(context, async () =>
+    createNotebookTools(user, 'native-daily', authorize, 'identity-a', models),
+  );
+  const found = JSON.parse(await tools[2].invoke({ query: 'Native daily search marker' }));
+  expect(found.success).toBe(true);
+  expect(found.items).toHaveLength(1);
+  expect(found.items[0].kind).toBe('daily_log');
 });

@@ -216,3 +216,8 @@ export {
   ActionGovernanceError,
   ActionPolicyVersionConflictError,
 } from './methods/actionGovernance';
+
+export { createNotebookDailyOwnerMethods } from './methods/notebookOwners';
+export type { NotebookDailyOwner } from './methods/notebookOwners';
+
+export { createNotebookModels } from './models/journal';

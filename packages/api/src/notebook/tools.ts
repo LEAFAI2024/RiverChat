@@ -1,20 +1,24 @@
 import { z } from 'zod';
 import mongoose from 'mongoose';
 import { tool } from '@librechat/agents/langchain/tools';
-import { notebookInputSchema, PermissionTypes } from 'librechat-data-provider';
+import { notebookInputSchema, PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   getTenantId,
+  getNativeDataScope,
+  getNativeTenantId,
   getUserId,
   logger,
   SYSTEM_TENANT_ID,
   tenantStorage,
 } from '@librechat/data-schemas';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
+import type { NativeDataScope } from '@librechat/data-schemas';
 import type { LeafFeatureAuthorizer } from '../leaf/features/permissions';
 import type { DailyLogModels } from './daily';
 import { notebookModel, saveNotebookNote, serializeNotebook } from './handlers';
 import { LeafFeatureError } from '../leaf/features/permissions';
 import { DailyLogError, verifyDailyLogSources } from './daily';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 export function createNotebookTools(
   user: string,
@@ -26,26 +30,59 @@ export function createNotebookTools(
 ): StructuredToolInterface[] {
   if (!mongoose.isObjectIdOrHexString(user) || !conversationId || conversationId === 'new')
     return [];
+  const capturedUserId = getUserId();
+  const capturedTenantId = getTenantId();
+  const nativeScope = getNativeDataScope();
+  const capturedNativeScope =
+    nativeScope === undefined ? undefined : Object.freeze({ ...nativeScope });
   const notebookTenant = () => {
-    const tenantId = getTenantId();
-    if (tenantId === SYSTEM_TENANT_ID) {
+    if (getTenantId() === SYSTEM_TENANT_ID) {
       throw new LeafFeatureError('NOTEBOOK_TENANT_REQUIRED', 403);
     }
-    return tenantId;
+    return getNativeTenantId();
+  };
+  const sameNativeScope = (
+    left: NativeDataScope | undefined,
+    right: NativeDataScope | undefined,
+  ): boolean => {
+    if (left === undefined || right === undefined) return left === right;
+    return (
+      left.kind === right.kind &&
+      (left.kind === 'absent' || (right.kind === 'tenant' && left.tenantId === right.tenantId))
+    );
   };
   const runAsRequestOwner = async <T>(operation: () => Promise<T>): Promise<T> => {
     const ambient = tenantStorage.getStore();
+    if (capturedNativeScope !== undefined && capturedUserId?.toLowerCase() !== user.toLowerCase()) {
+      throw new LeafFeatureError('NOTEBOOK_OWNER_MISMATCH', 403);
+    }
+    if (capturedNativeScope !== undefined && capturedTenantId !== tenantId) {
+      throw new LeafFeatureError('NOTEBOOK_TENANT_MISMATCH', 403);
+    }
     if (ambient?.userId && ambient.userId.toLowerCase() !== user.toLowerCase()) {
       throw new LeafFeatureError('NOTEBOOK_OWNER_MISMATCH', 403);
     }
+    if (tenantId === SYSTEM_TENANT_ID || ambient?.tenantId === SYSTEM_TENANT_ID) {
+      throw new LeafFeatureError('NOTEBOOK_TENANT_REQUIRED', 403);
+    }
     if (
-      ambient?.tenantId &&
-      ambient.tenantId !== SYSTEM_TENANT_ID &&
+      ambient &&
+      (ambient.userId || ambient.tenantId !== undefined) &&
       ambient.tenantId !== tenantId
     ) {
       throw new LeafFeatureError('NOTEBOOK_TENANT_MISMATCH', 403);
     }
-    return tenantStorage.run({ ...ambient, userId: user, tenantId }, operation);
+    const activeNativeScope = getNativeDataScope();
+    if (
+      activeNativeScope !== undefined &&
+      !sameNativeScope(activeNativeScope, capturedNativeScope)
+    ) {
+      throw new LeafFeatureError('NOTEBOOK_TENANT_MISMATCH', 403);
+    }
+    return tenantStorage.run(
+      { ...ambient, userId: user, tenantId, nativeDataScope: capturedNativeScope },
+      operation,
+    );
   };
   return [
     tool(
@@ -53,14 +90,19 @@ export function createNotebookTools(
         try {
           return await runAsRequestOwner(async () => {
             if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
-            await authorize(PermissionTypes.LEAF_NOTEBOOK, 'CREATE');
+            await authorize(PermissionTypes.LEAF_NOTEBOOK, Permissions.CREATE);
             notebookTenant();
             const authenticatedUser = getUserId();
             if (!authenticatedUser) throw new LeafFeatureError('AUTH_REQUIRED', 401);
-            const item = await saveNotebookNote(authenticatedUser, input, {
-              kind: 'chat',
-              reference: `conversation:${conversationId}`,
-            });
+            const item = await saveNotebookNote(
+              authenticatedUser,
+              input,
+              {
+                kind: 'chat',
+                reference: `conversation:${conversationId}`,
+              },
+              dailyModels?.Notebook ?? notebookModel(),
+            );
             return JSON.stringify({
               success: true,
               note: item,
@@ -70,7 +112,7 @@ export function createNotebookTools(
         } catch (error) {
           if (error instanceof LeafFeatureError)
             return JSON.stringify({ success: false, error: error.code, write_allowed: false });
-          logger.error('[notebook] chat save failed', error);
+          logger.error('[notebook] chat save failed', getSafeErrorMetadata(error));
           return JSON.stringify({ success: false, error: 'NOTE_WRITE_FAILED' });
         }
       },
@@ -86,12 +128,12 @@ export function createNotebookTools(
         try {
           return await runAsRequestOwner(async () => {
             if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
-            await authorize(PermissionTypes.LEAF_NOTEBOOK, 'READ');
+            await authorize(PermissionTypes.LEAF_NOTEBOOK, Permissions.READ);
             const authenticatedUser = getUserId();
             if (!authenticatedUser) throw new LeafFeatureError('AUTH_REQUIRED', 401);
             const currentTenantId = notebookTenant();
             const literal = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const rows = await notebookModel()
+            const rows = await (dailyModels?.Notebook ?? notebookModel())
               .find({
                 user,
                 tenantId: currentTenantId ?? { $exists: false },
@@ -114,7 +156,7 @@ export function createNotebookTools(
         } catch (error) {
           if (error instanceof LeafFeatureError)
             return JSON.stringify({ success: false, error: error.code, write_allowed: false });
-          logger.error('[notebook] chat search failed', error);
+          logger.error('[notebook] chat search failed', getSafeErrorMetadata(error));
           return JSON.stringify({ success: false, error: 'NOTE_READ_FAILED' });
         }
       },
@@ -130,7 +172,7 @@ export function createNotebookTools(
         try {
           return await runAsRequestOwner(async () => {
             if (!authorize) throw new LeafFeatureError('LEAF_ROLE_LOOKUP_UNAVAILABLE', 503);
-            await authorize(PermissionTypes.LEAF_NOTEBOOK, 'READ');
+            await authorize(PermissionTypes.LEAF_NOTEBOOK, Permissions.READ);
             const authenticatedUser = getUserId();
             if (!authenticatedUser) throw new LeafFeatureError('AUTH_REQUIRED', 401);
             const currentTenantId = notebookTenant();
