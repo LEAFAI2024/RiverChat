@@ -50,9 +50,10 @@ uncertain dispatch as a failed send.
 ## Release boundary
 
 This storage batch does not wire send producers, consumers, timers or live
-schema initialization. It must not be deployed with a producer until the backup
-contract covers `leaf_whatsapp.action_outbox` and `approved_replies`, including a
-versioned source/isolated-restore comparison. Existing format-4 core snapshots
+schema initialization. The [format-5 backup companion](whatsapp-core-backup.md)
+must be integrated before deploying a producer; it covers
+`leaf_whatsapp.action_outbox` and `approved_replies` with versioned
+source/isolated-restore comparison. Existing format-4 core snapshots
 enumerate accounts, connections, manual sends and uploads; they do not certify
 those two tables. The paired logical dump containing their data is not, by
 itself, evidence that their restored rows were compared. Historical backups must

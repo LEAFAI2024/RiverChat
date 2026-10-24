@@ -6,6 +6,41 @@ const { DatabaseSync } = require('node:sqlite');
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const COMPANY_TABLE_SET_VERSION = 6;
+const CORE_TABLES_BY_VERSION = Object.freeze({
+  0: Object.freeze([]),
+  1: Object.freeze(['leaf_whatsapp.approved_replies']),
+  2: Object.freeze(['leaf_whatsapp.approved_replies', 'leaf_whatsapp.action_outbox']),
+  3: Object.freeze(['leaf_whatsapp.action_outbox']),
+});
+
+function validateCoreSnapshot(snapshot) {
+  const version = snapshot.core_table_set_version;
+  const tables = snapshot.core_tables;
+  if (
+    !Number.isInteger(version) ||
+    !Object.hasOwn(CORE_TABLES_BY_VERSION, version) ||
+    !tables ||
+    typeof tables !== 'object' ||
+    Array.isArray(tables)
+  )
+    fail('CORE_TABLE_SET_INVALID');
+  const expected = [...CORE_TABLES_BY_VERSION[version]].sort();
+  if (JSON.stringify(Object.keys(tables).sort()) !== JSON.stringify(expected))
+    fail('CORE_TABLE_SET_INVALID');
+  for (const table of expected) {
+    const row = tables[table];
+    if (
+      !row ||
+      Object.keys(row).sort().join(',') !== 'row_count,row_fingerprint' ||
+      !Number.isSafeInteger(row.row_count) ||
+      row.row_count < 0 ||
+      row.row_count > 100000 ||
+      !/^[a-f0-9]{32}$/.test(row.row_fingerprint)
+    )
+      fail('CORE_TABLE_SNAPSHOT_INVALID');
+  }
+  return snapshot;
+}
 const COMPANY_TABLES_V1 = Object.freeze([
   'leaf_whatsapp_company.lines',
   'leaf_whatsapp_company.identity_generations',
@@ -127,6 +162,9 @@ function equal(a, b, code) {
   if (JSON.stringify(a) !== JSON.stringify(b)) fail(code);
 }
 function validateSnapshot(s) {
+  // Historical format-4 snapshots have neither field and claim no core extension coverage.
+  if (Object.hasOwn(s ?? {}, 'core_table_set_version') || Object.hasOwn(s ?? {}, 'core_tables'))
+    validateCoreSnapshot(s);
   if (
     !s ||
     s.database !== 'leaf_app_g1b2_v2_20260929' ||
@@ -548,6 +586,8 @@ module.exports = {
   COMPANY_TABLES_V4,
   COMPANY_TABLES_V5,
   COMPANY_TABLES_V7,
+  CORE_TABLES_BY_VERSION,
+  validateCoreSnapshot,
 };
 if (require.main === module) {
   try {
