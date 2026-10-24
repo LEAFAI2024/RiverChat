@@ -301,3 +301,20 @@ artifacts; they are preserved for review, never reported as complete.
 
 Live CLI acceptance is performed by parent, not by the authoring agent. No live
 backup/restore/stopping has been executed during implementation.
+
+
+Company table set V4 matches the current bootstrap (32 tables): it excludes the retired
+line-grant table and adds the six independent registry tables:
+`leaf_whatsapp_company.companies`, `leaf_whatsapp_company.company_numbers`,
+`leaf_whatsapp_company.project_companies`, `leaf_whatsapp_company.registry_events`,
+`leaf_whatsapp_company.number_user_assignments`, and
+`leaf_whatsapp_company.number_user_assignment_events`.
+V1, V2 and V3 snapshots retain their original table sets; restoring an older snapshot
+requires a matching isolated target table set and does not restore registry data absent
+from that snapshot. A schema with additional tables is rejected rather than silently
+inventing or retaining unverified registry relationships.
+
+V5 is the explicit V4 variant for databases retaining the historical line-grant table:
+that table is included with its rows whenever present. V4 never creates it on a fresh
+schema. Unknown extra tables are rejected; neither variant drops a table. Restoration
+must match the exact versioned set captured in the manifest.
