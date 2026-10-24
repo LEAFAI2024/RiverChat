@@ -5,6 +5,10 @@ export * from './crypto';
 export * from './schema';
 export * from './utils';
 export {
+  createOwnedNativeUserInstructionResolver,
+  createOwnedNativeUserInstructionMethods,
+} from './methods/nativeActionSource';
+export {
   WhatsAppActionOutbox,
   WhatsAppActionOutboxError,
   WHATSAPP_ACTION_OUTBOX_SCHEMA,
