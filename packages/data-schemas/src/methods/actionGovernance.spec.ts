@@ -9,6 +9,7 @@ import { createActionPolicyModel } from '../models/actionPolicy';
 const db = new mongoose.Mongoose();
 db.set('bufferCommands', false);
 db.set('autoCreate', false);
+db.set('autoIndex', false);
 const methods = createActionGovernanceMethods(db),
   logs = createActionLogModel(db),
   policies = createActionPolicyModel(db),
@@ -432,6 +433,98 @@ test('authorized Projects are an intersection and an empty membership list never
   expect((await list(['764'], { groupId: '765' })).items).toEqual([]);
 });
 
+test('writes explicitly build unique indexes even when connection autoIndex is disabled', async () => {
+  expect(db.get('autoIndex')).toBe(false);
+  await append(instruction());
+  await save(0);
+  const logIndexes = await logs.collection.indexes(),
+    identityIndexes = await identities.collection.indexes(),
+    policyIndexes = await policies.collection.indexes();
+  expect(logIndexes.some((index) => index.unique === true && index.key?.eventId === 1)).toBe(true);
+  expect(identityIndexes.some((index) => index.unique === true && index.key?.actionId === 1)).toBe(
+    true,
+  );
+  expect(policyIndexes.some((index) => index.unique === true && index.key?.version === 1)).toBe(
+    true,
+  );
+});
+test('first reservation cannot replace existing legacy action history with another source', async () => {
+  await append(instruction());
+  await append({
+    ...instruction('other-instruction'),
+    actionId: 'human-other',
+    instructionId: 'human-B',
+    instructionMessageId: 'human-B',
+  });
+  const legacy = action('legacy-action');
+  await logs.collection.insertOne({
+    tenantId,
+    user: userId,
+    eventId: legacy.eventId,
+    actionId: legacy.actionId,
+    instructionId: legacy.instructionId,
+    eventType: legacy.eventType,
+    sourceKey: JSON.stringify(['message', legacy.conversationId, legacy.instructionMessageId]),
+    attempt: legacy.attempt,
+    projectId: legacy.projectId,
+    groupId: legacy.groupId,
+    payload: JSON.stringify(legacy),
+    createdAt: new Date(legacy.createdAt),
+  });
+  expect(
+    await runAsSystem(() =>
+      identities.countDocuments({ tenantId, user: userId, actionId: 'ai-action' }),
+    ),
+  ).toBe(0);
+  await expect(
+    append(
+      action('new-wrong-source', { instructionId: 'human-B', instructionMessageId: 'human-B' }),
+    ),
+  ).rejects.toMatchObject({ code: 'ACTION_LOG_SOURCE_CONFLICT' });
+  expect(
+    await runAsSystem(() =>
+      identities.countDocuments({ tenantId, user: userId, actionId: 'ai-action' }),
+    ),
+  ).toBe(0);
+  await expect(append(action('new-same-source'))).resolves.toMatchObject({
+    instructionId: 'human-message',
+  });
+});
+test('mixed legacy action sources fail closed before a reservation or new event is written', async () => {
+  await append(instruction());
+  await append({
+    ...instruction('other-instruction'),
+    actionId: 'human-other',
+    instructionId: 'human-B',
+    instructionMessageId: 'human-B',
+  });
+  for (const value of [
+    action('legacy-A'),
+    action('legacy-B', { instructionId: 'human-B', instructionMessageId: 'human-B' }),
+  ])
+    await logs.collection.insertOne({
+      tenantId,
+      user: userId,
+      eventId: value.eventId,
+      actionId: value.actionId,
+      instructionId: value.instructionId,
+      eventType: value.eventType,
+      sourceKey: JSON.stringify(['message', value.conversationId, value.instructionMessageId]),
+      attempt: value.attempt,
+      projectId: value.projectId,
+      groupId: value.groupId,
+      payload: JSON.stringify(value),
+      createdAt: new Date(value.createdAt),
+    });
+  await expect(append(action('new-after-mixed'))).rejects.toMatchObject({
+    code: 'ACTION_LOG_SOURCE_CONFLICT',
+  });
+  expect(
+    await runAsSystem(() =>
+      identities.countDocuments({ tenantId, user: userId, actionId: 'ai-action' }),
+    ),
+  ).toBe(0);
+});
 test('database failures reject instead of returning empty logs or absent policies', async () => {
   await db.disconnect();
   await expect(

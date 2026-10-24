@@ -123,6 +123,22 @@ export function createActionGovernanceMethods(
   const logs = createActionLogModel(mongoose),
     policies = createActionPolicyModel(mongoose);
   const identities = createActionIdentityModel(mongoose);
+  let indexReadiness: Promise<void> | undefined;
+  async function ensureIndexes(): Promise<void> {
+    if (!indexReadiness)
+      indexReadiness = Promise.all([
+        logs.createIndexes(),
+        policies.createIndexes(),
+        identities.createIndexes(),
+      ]).then(() => undefined);
+    const pending = indexReadiness;
+    try {
+      await pending;
+    } catch (error) {
+      if (indexReadiness === pending) indexReadiness = undefined;
+      throw error;
+    }
+  }
 
   const latest = async (
     tenantId: string,
@@ -150,7 +166,7 @@ export function createActionGovernanceMethods(
     const parsed = actionLogItemSchema.safeParse(params.event);
     if (!parsed.success) throw new ActionGovernanceError('ACTION_LOG_EVENT_INVALID');
     const item = parsed.data;
-    await logs.init();
+    await ensureIndexes();
     const filter = { tenantId: params.tenantId, user: params.userId };
     const payload = JSON.stringify(item);
     const sourceKey = sourceKeyFor(item);
@@ -204,7 +220,12 @@ export function createActionGovernanceMethods(
           throw new ActionGovernanceError('ACTION_LOG_REPORT_OUTCOME_INVALID');
       }
     }
-    await identities.init();
+    const history = await logs
+      .find({ ...filter, actionId: item.actionId })
+      .lean()
+      .exec();
+    if (history.some((row) => !sameSource(event(row), item)))
+      throw new ActionGovernanceError('ACTION_LOG_SOURCE_CONFLICT');
     const identityFilter = { ...filter, actionId: item.actionId };
     const expectedIdentity = {
       ...identityFilter,
@@ -344,7 +365,7 @@ export function createActionGovernanceMethods(
       params.expectedVersion >= 2147483647
     )
       throw new ActionGovernanceError('ACTION_POLICY_INVALID');
-    await policies.init();
+    await ensureIndexes();
     const input = parsed.data;
     const match = { tenantId: params.tenantId, scopeType: input.scopeType, scopeId: input.scopeId };
     const previous = await policies.findOne(match).sort({ version: -1 }).lean().exec();

@@ -78,3 +78,11 @@ set returns no events. These membership-filtered queries return Project records
 only; unscoped manual requests are excluded until an explicit separate authorized
 Number-owner policy is supplied by the composition owner. Owner history alone
 never overrides a membership filter.
+
+
+Before a first action reservation, all existing rows for that tenant/owner/action
+are validated against the same source. A legacy or corrupted mixed history is
+rejected before binding or appending; it is not reassigned. Unique indexes for
+log IDs, action bindings and policy versions are explicitly created/awaited by the
+write readiness gate, including when connection-level autoIndex is disabled.
+Index failure rejects the request; no index is dropped or silently bypassed.
