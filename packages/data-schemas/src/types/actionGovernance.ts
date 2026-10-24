@@ -1,0 +1,24 @@
+export interface ActionLogRecord {
+  tenantId: string;
+  user: string;
+  eventId: string;
+  actionId: string;
+  instructionId: string;
+  eventType: string;
+  sourceKey: string;
+  attempt: number;
+  projectId?: string;
+  groupId?: string;
+  payload: string;
+  createdAt: Date;
+}
+export interface ActionPolicyRecord {
+  tenantId: string;
+  scopeType: 'group' | 'role' | 'project';
+  scopeId: string;
+  version: number;
+  payload: string;
+  previous: string | null;
+  updatedBy: string;
+  updatedAt: Date;
+}

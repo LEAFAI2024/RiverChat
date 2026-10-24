@@ -208,3 +208,9 @@ export {
   createOwnedActionSourceResolver,
   createOwnedActionSourceMethods,
 } from './methods/actionSource';
+
+export {
+  createActionGovernanceMethods,
+  ActionGovernanceError,
+  ActionPolicyVersionConflictError,
+} from './methods/actionGovernance';
