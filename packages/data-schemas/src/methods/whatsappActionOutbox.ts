@@ -124,6 +124,135 @@ interface OutboxRow {
 export class WhatsAppActionOutbox {
   constructor(private readonly pool: WhatsAppActionOutboxPool) {}
 
+  /** Serializes terminal selection against producer fences; a cancellation cannot erase dispatch. */
+  async settleAction(input: {
+    tenantId: string;
+    userId: string;
+    terminal: ActionLogItem;
+    report: ActionLogItem;
+    whenStarted?: { terminal: ActionLogItem; report: ActionLogItem };
+  }): Promise<ActionLogItem> {
+    const terminal = actionLogItemSchema.parse(input.terminal);
+    const report = actionLogItemSchema.parse(input.report);
+    const streamKey = stream(terminal);
+    const candidates = [
+      terminal,
+      report,
+      ...(input.whenStarted ? [input.whenStarted.terminal, input.whenStarted.report] : []),
+    ];
+    if (
+      !scope(input.tenantId) ||
+      !scope(input.userId) ||
+      candidates.some(
+        (event) =>
+          event.actionId !== terminal.actionId ||
+          event.attempt !== terminal.attempt ||
+          event.sourceReference !== terminal.sourceReference ||
+          stream(actionLogItemSchema.parse(event)) !== streamKey,
+      ) ||
+      !['completed', 'failed', 'blocked', 'cancelled', 'unconfirmed'].includes(terminal.status) ||
+      report.eventType !== 'report_recorded' ||
+      report.reportedOutcome !== terminal.status ||
+      (input.whenStarted &&
+        (input.whenStarted.report.eventType !== 'report_recorded' ||
+          input.whenStarted.report.reportedOutcome !== input.whenStarted.terminal.status))
+    )
+      fail('WHATSAPP_ACTION_OUTBOX_INPUT_INVALID');
+    return this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        JSON.stringify([input.tenantId, input.userId, streamKey]),
+      ]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        JSON.stringify([
+          'action-terminal',
+          input.tenantId,
+          input.userId,
+          terminal.actionId,
+          terminal.attempt,
+        ]),
+      ]);
+      const current = await client.query<{ payload: string }>(
+        `SELECT payload FROM leaf_whatsapp.action_outbox WHERE tenant_id=$1 AND user_id=$2
+         AND payload::jsonb->>'actionId'=$3 AND payload::jsonb->>'attempt'=$4 ORDER BY id`,
+        [input.tenantId, input.userId, terminal.actionId, String(terminal.attempt)],
+      );
+      const events = current.rows.map((row) => readPayload(row.payload));
+      if (
+        events.some(
+          (event) =>
+            stream(event) !== streamKey || event.sourceReference !== terminal.sourceReference,
+        )
+      )
+        fail('WHATSAPP_ACTION_OUTBOX_CONFLICT');
+      const definitive = events.find(
+        (event) =>
+          ['action_completed', 'action_failed', 'action_cancelled'].includes(event.eventType) ||
+          (event.eventType === 'action_blocked' && event.status === 'blocked'),
+      );
+      if (definitive) return definitive;
+      const selected =
+        input.whenStarted && events.some((event) => event.eventType === 'action_started')
+          ? input.whenStarted
+          : { terminal, report };
+      const previous = events.find((event) => event.eventId === selected.terminal.eventId);
+      if (previous) {
+        if (
+          canonical({ ...selected.terminal, createdAt: previous.createdAt }) !== canonical(previous)
+        )
+          fail('WHATSAPP_ACTION_OUTBOX_CONFLICT');
+        return previous;
+      }
+      await this.enqueue(client, {
+        tenantId: input.tenantId,
+        userId: input.userId,
+        event: selected.terminal,
+      });
+      await this.enqueue(client, {
+        tenantId: input.tenantId,
+        userId: input.userId,
+        event: selected.report,
+      });
+      return selected.terminal;
+    });
+  }
+
+  /** Terminal worker lookup is bound to the owner and one server generation, including delivered events. */
+  async listRun(input: {
+    tenantId: string;
+    userId: string;
+    conversationId: string;
+    assistantMessageId: string;
+    runEpoch: number;
+  }): Promise<ActionLogItem[]> {
+    if (
+      ![input.tenantId, input.userId, input.conversationId, input.assistantMessageId].every(
+        scope,
+      ) ||
+      !Number.isSafeInteger(input.runEpoch) ||
+      input.runEpoch < 1
+    )
+      fail('WHATSAPP_ACTION_OUTBOX_INPUT_INVALID');
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{ payload: string }>(
+        `SELECT payload FROM leaf_whatsapp.action_outbox
+         WHERE tenant_id=$1 AND user_id=$2
+           AND payload::jsonb->>'conversationId'=$3
+           AND payload::jsonb->'relatedObject'->>'type'='agent_run'
+           AND payload::jsonb->'relatedObject'->>'id'=$4 ORDER BY id`,
+        [
+          input.tenantId,
+          input.userId,
+          input.conversationId,
+          `${input.assistantMessageId}:${input.runEpoch}`,
+        ],
+      );
+      return result.rows.map((row) => readPayload(row.payload));
+    } finally {
+      client.release();
+    }
+  }
+
   private async transaction<T>(
     run: (client: WhatsAppActionOutboxClient) => Promise<T>,
   ): Promise<T> {
@@ -156,6 +285,12 @@ export class WhatsAppActionOutbox {
         ON leaf_whatsapp.action_outbox (id) WHERE delivered_at IS NULL`);
       await client.query(`CREATE INDEX IF NOT EXISTS action_outbox_source_pending
         ON leaf_whatsapp.action_outbox (tenant_id,user_id,stream_key,id) WHERE delivered_at IS NULL`);
+      await client.query(`CREATE INDEX IF NOT EXISTS action_outbox_action
+        ON leaf_whatsapp.action_outbox (tenant_id,user_id,
+          (payload::jsonb->>'actionId'),(payload::jsonb->>'attempt'))`);
+      await client.query(`CREATE INDEX IF NOT EXISTS action_outbox_run
+        ON leaf_whatsapp.action_outbox (tenant_id,user_id,
+          (payload::jsonb->>'conversationId'),(payload::jsonb->'relatedObject'->>'id'))`);
     });
   }
 
@@ -219,6 +354,36 @@ export class WhatsAppActionOutbox {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
       JSON.stringify([input.tenantId, input.userId, streamKey]),
     ]);
+    if (
+      [
+        'action_started',
+        'action_completed',
+        'action_failed',
+        'action_blocked',
+        'action_cancelled',
+      ].includes(event.eventType)
+    ) {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        JSON.stringify([
+          'action-terminal',
+          input.tenantId,
+          input.userId,
+          event.actionId,
+          event.attempt,
+        ]),
+      ]);
+      const terminal = await client.query<{ event_id: string }>(
+        `SELECT event_id FROM leaf_whatsapp.action_outbox
+         WHERE tenant_id=$1 AND user_id=$2 AND payload::jsonb->>'actionId'=$3
+           AND payload::jsonb->>'attempt'=$4
+           AND payload::jsonb->>'eventType' IN
+             ('action_completed','action_failed','action_blocked','action_cancelled')
+           AND (payload::jsonb->>'eventType'<>'action_blocked' OR payload::jsonb->>'status'='blocked')`,
+        [input.tenantId, input.userId, event.actionId, String(event.attempt)],
+      );
+      if (terminal.rows.some((row) => row.event_id !== event.eventId))
+        fail('WHATSAPP_ACTION_OUTBOX_CONFLICT');
+    }
     const inserted = await client.query<{ payload: string }>(
       `INSERT INTO leaf_whatsapp.action_outbox (tenant_id,user_id,event_id,payload,stream_key)
        VALUES ($1,$2,$3,$4,$5) ON CONFLICT (tenant_id,user_id,event_id) DO NOTHING RETURNING payload`,
