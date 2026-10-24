@@ -27,21 +27,38 @@ export interface LeafNativeSessionOptions {
 export function createLeafNativeSessionIssuer(
   options: LeafNativeSessionOptions,
 ): LeafHttpOptions['issueNativeSession'] {
-  return async (request, response, riverUserId) => {
+  return async (request, response, riverUserId, verifiedContext) => {
+    if (
+      !verifiedContext ||
+      verifiedContext.tenantId !== options.tenantId ||
+      verifiedContext.riverUserId !== riverUserId ||
+      typeof verifiedContext.leafUserId !== 'string' ||
+      !verifiedContext.leafUserId ||
+      typeof verifiedContext.sessionId !== 'string' ||
+      !verifiedContext.sessionId
+    ) {
+      throw new FoundationError('NATIVE_CONTEXT_INVALID');
+    }
     const user = await options.findNativeUser(riverUserId);
     if (!user) throw new FoundationError('NATIVE_USER_NOT_FOUND');
-    if (!user._id || user._id.toString() !== riverUserId || user.provider !== 'leaf') {
+    if (
+      !user._id ||
+      user._id.toString() !== riverUserId ||
+      user.provider !== 'leaf' ||
+      user.idOnTheSource !== verifiedContext.leafUserId
+    ) {
       throw new FoundationError('NATIVE_IDENTITY_CONFLICT');
     }
-    if (user.tenantId !== options.tenantId) {
+    const hasTenant = Object.prototype.hasOwnProperty.call(user, 'tenantId');
+    if (hasTenant && user.tenantId !== options.tenantId) {
       throw new FoundationError('NATIVE_TENANT_CONFLICT');
     }
 
     const requestWithUser = request as unknown as { user?: NativeLeafUser };
     requestWithUser.user = user;
     await options.tenantStorage.run(
-      { tenantId: options.tenantId, userId: riverUserId },
-      async () => await options.issueNativeSession(request, response, riverUserId),
+      { ...(hasTenant ? { tenantId: user.tenantId } : {}), userId: riverUserId },
+      async () => await options.issueNativeSession(request, response, riverUserId, verifiedContext),
     );
   };
 }

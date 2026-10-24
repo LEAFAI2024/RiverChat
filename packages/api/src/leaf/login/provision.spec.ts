@@ -219,6 +219,7 @@ describe('LEAF native user provisioning', () => {
   it.each([
     ['a non-LEAF provider', nativeUser({ provider: 'local' })],
     ['a different LEAF source ID', nativeUser({ idOnTheSource: '62' })],
+    ['a different native ID', nativeUser({ _id: { toString: () => 'other-user' } })],
   ])('rejects %s before refreshing profile data', async (_case, nativeUser) => {
     const updateNativeUser = jest.fn(async () => {});
     const invalidateNativeUser = jest.fn(async () => {});
@@ -238,45 +239,61 @@ describe('LEAF native user provisioning', () => {
     expect(invalidateNativeUser).not.toHaveBeenCalled();
   });
 
-  it('claims an exact legacy LEAF account for the verified tenant before returning', async () => {
-    const claimNativeUserTenant = jest.fn(async () => ({ ok: true as const, value: 'claimed' as const }));
+  it('retains a truly absent legacy namespace through concurrent re-login and profile refresh', async () => {
+    const legacy = nativeUser();
+    delete legacy.tenantId;
     const updateNativeUser = jest.fn(async () => {});
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => nativeUser({ tenantId: undefined }),
-      createNativeUser: async () => {},
-      claimNativeUserTenant,
+      findNativeUser: async () => legacy,
+      createNativeUser: jest.fn(async () => {}),
       updateNativeUser,
       invalidateNativeUser: async () => {},
       reportFailure: jest.fn(),
     });
-
-    await expect(provision('native-user', identity)).resolves.toBeUndefined();
-
-    expect(claimNativeUserTenant).toHaveBeenCalledWith('native-user', identity, tenantId);
-    expect(updateNativeUser).not.toHaveBeenCalled();
+    await Promise.all([provision('native-user', identity), provision('native-user', identity)]);
+    expect(legacy).not.toHaveProperty('tenantId');
+    expect(updateNativeUser).toHaveBeenCalled();
   });
 
-  it('fails closed when the exact legacy account cannot be claimed', async () => {
-    const claimNativeUserTenant = jest.fn(async () => ({
-      ok: false as const,
-      error: { code: 'tenant_conflict' as const },
-    }));
+  it('preserves an absent namespace when a concurrent create discovers an existing legacy user', async () => {
+    const legacy = nativeUser();
+    delete legacy.tenantId;
+    const findNativeUser = jest.fn().mockResolvedValueOnce(null).mockResolvedValue(legacy);
+    const updateNativeUser = jest.fn(async () => {});
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => nativeUser({ tenantId: undefined }),
-      createNativeUser: async () => {},
-      claimNativeUserTenant,
-      updateNativeUser: async () => {},
+      findNativeUser,
+      createNativeUser: async () => {
+        throw new Error('DUPLICATE_CREATE');
+      },
+      updateNativeUser,
       invalidateNativeUser: async () => {},
       reportFailure: jest.fn(),
     });
-
-    await expect(provision('native-user', identity)).rejects.toMatchObject({
-      code: 'NATIVE_TENANT_CONFLICT',
-    });
+    await expect(provision('native-user', identity)).resolves.toBeUndefined();
+    expect(legacy).not.toHaveProperty('tenantId');
+    expect(updateNativeUser).toHaveBeenCalledWith('native-user', identity);
   });
 
+  it.each([null, '', undefined])(
+    'rejects an explicitly present invalid namespace (%s)',
+    async (value) => {
+      const updateNativeUser = jest.fn(async () => {});
+      const provision = createLeafNativeUserProvisioner({
+        tenantId,
+        findNativeUser: async () => nativeUser({ tenantId: value } as Partial<NativeLeafUser>),
+        createNativeUser: async () => {},
+        updateNativeUser,
+        invalidateNativeUser: async () => {},
+        reportFailure: jest.fn(),
+      });
+      await expect(provision('native-user', identity)).rejects.toMatchObject({
+        code: 'NATIVE_TENANT_CONFLICT',
+      });
+      expect(updateNativeUser).not.toHaveBeenCalled();
+    },
+  );
   it('requires new native account creation before login can proceed', async () => {
     const createNativeUser = jest.fn(async () => {
       throw new Error('native account creation failed');

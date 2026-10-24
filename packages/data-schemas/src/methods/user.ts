@@ -184,14 +184,6 @@ export function createUserMethods(
     expectedState?: FilterQuery<IUser>,
     options?: { preserveExpiresAt?: boolean },
   ) => Promise<IUser | null>;
-  claimVerifiedLeafNativeUserTenant: (input: {
-    userId: string;
-    leafUserId: string;
-    tenantId: string;
-  }) => Promise<
-    | { ok: true; value: 'claimed' | 'already_claimed' }
-    | { ok: false; error: { code: 'user_not_found' | 'identity_mismatch' | 'tenant_conflict' } }
-  >;
   awaitAuthUserDocEviction: (userId: string) => Promise<void>;
   consumeBackupCode: (userId: string, codeHash: string) => Promise<boolean>;
   claimSamlIdentity: (
@@ -648,61 +640,6 @@ export function createUserMethods(
     );
     await invalidateAuthUserDocCache(userId, updated !== null);
     return updated;
-  }
-
-  /**
-   * Claims one legacy LEAF account for the tenant established by its verified Login Bridge
-   * identity. The caller supplies the exact River and LEAF IDs from the authenticated binding;
-   * this method never searches the user directory. The save hook adds the atomic legacy-tenant
-   * predicate, so a concurrent claim by another tenant cannot be overwritten.
-   */
-  async function claimVerifiedLeafNativeUserTenant(input: {
-    userId: string;
-    leafUserId: string;
-    tenantId: string;
-  }): Promise<
-    | { ok: true; value: 'claimed' | 'already_claimed' }
-    | { ok: false; error: { code: 'user_not_found' | 'identity_mismatch' | 'tenant_conflict' } }
-  > {
-    const { userId, leafUserId, tenantId } = input;
-    if (
-      !mongoose.Types.ObjectId.isValid(userId) ||
-      typeof leafUserId !== 'string' ||
-      leafUserId.length === 0 ||
-      leafUserId.trim() !== leafUserId ||
-      typeof tenantId !== 'string' ||
-      tenantId.length === 0 ||
-      tenantId.trim() !== tenantId ||
-      tenantId === SYSTEM_TENANT_ID
-    ) {
-      throw new Error('Invalid verified LEAF tenant claim');
-    }
-
-    const User = mongoose.models.User as mongoose.Model<IUser>;
-    // This exact-ID lookup is authorized by the verified River/LEAF identity binding. A
-    // collection read is needed because normal tenant-filtered reads intentionally hide legacy
-    // rows; the subsequent document save uses the schema's atomic tenant-claim guard.
-    const stored = await User.collection.findOne({ _id: new mongoose.Types.ObjectId(userId) });
-    if (!stored) return { ok: false, error: { code: 'user_not_found' } };
-
-    const user = User.hydrate(stored) as IUser;
-    if (user.provider !== 'leaf' || user.idOnTheSource !== leafUserId) {
-      return { ok: false, error: { code: 'identity_mismatch' } };
-    }
-    if (user.tenantId != null && user.tenantId !== '' && user.tenantId !== tenantId) {
-      return { ok: false, error: { code: 'tenant_conflict' } };
-    }
-    if (user.tenantId === tenantId) {
-      return { ok: true, value: 'already_claimed' };
-    }
-
-    user.tenantId = tenantId;
-    user.$where = { provider: 'leaf', idOnTheSource: leafUserId };
-    await tenantStorage.run({ tenantId }, async () => {
-      await user.save();
-    });
-    await invalidateAuthUserDocCache(userId, true);
-    return { ok: true, value: 'claimed' };
   }
 
   /**
@@ -1519,7 +1456,6 @@ export function createUserMethods(
     createUser,
     createUserIfAbsent,
     updateUser,
-    claimVerifiedLeafNativeUserTenant,
     awaitAuthUserDocEviction,
     consumeBackupCode,
     claimSamlIdentity,

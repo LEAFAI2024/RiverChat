@@ -13,14 +13,6 @@ interface NativeUserProvisioningOptions {
   tenantId: string;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
   createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
-  claimNativeUserTenant?: (
-    id: string,
-    identity: VerifiedIdentity,
-    tenantId: string,
-  ) => Promise<
-    | { ok: true; value: 'claimed' | 'already_claimed' }
-    | { ok: false; error: { code: 'user_not_found' | 'identity_mismatch' | 'tenant_conflict' } }
-  >;
   updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
   invalidateNativeUser: (id: string) => Promise<void>;
   reportFailure: (code: string) => void;
@@ -68,11 +60,19 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
     });
   };
 
-  const verifyIdentity = (user: NativeLeafUser, identity: VerifiedIdentity): void => {
-    if (user.provider !== 'leaf' || user.idOnTheSource !== identity.leafUserId) {
+  const verifyIdentity = (id: string, user: NativeLeafUser, identity: VerifiedIdentity): void => {
+    if (
+      !user._id ||
+      user._id.toString() !== id ||
+      user.provider !== 'leaf' ||
+      user.idOnTheSource !== identity.leafUserId
+    ) {
       throw new FoundationError('NATIVE_IDENTITY_CONFLICT');
     }
-    if (user.tenantId != null && user.tenantId !== '' && user.tenantId !== options.tenantId) {
+    if (
+      Object.prototype.hasOwnProperty.call(user, 'tenantId') &&
+      user.tenantId !== options.tenantId
+    ) {
       throw new FoundationError('NATIVE_TENANT_CONFLICT');
     }
   };
@@ -91,21 +91,7 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
 
       const existing = await options.findNativeUser(id);
       if (existing) {
-        verifyIdentity(existing, identity);
-        if (existing.tenantId == null || existing.tenantId === '') {
-          const claim = await options.claimNativeUserTenant?.(id, identity, options.tenantId);
-          if (!claim) throw new FoundationError('NATIVE_TENANT_CLAIM_UNAVAILABLE');
-          if (!claim.ok) {
-            const code =
-              claim.error.code === 'tenant_conflict'
-                ? 'NATIVE_TENANT_CONFLICT'
-                : claim.error.code === 'identity_mismatch'
-                  ? 'NATIVE_IDENTITY_CONFLICT'
-                  : 'NATIVE_USER_NOT_FOUND';
-            throw new FoundationError(code);
-          }
-          return;
-        }
+        verifyIdentity(id, existing, identity);
         refreshWithoutBlockingLogin(id, identity);
         return;
       }
@@ -115,21 +101,7 @@ export function createLeafNativeUserProvisioner(options: NativeUserProvisioningO
       } catch (error) {
         const concurrent = await options.findNativeUser(id);
         if (!concurrent) throw error;
-        verifyIdentity(concurrent, identity);
-        if (concurrent.tenantId == null || concurrent.tenantId === '') {
-          const claim = await options.claimNativeUserTenant?.(id, identity, options.tenantId);
-          if (!claim) throw new FoundationError('NATIVE_TENANT_CLAIM_UNAVAILABLE');
-          if (!claim.ok) {
-            const code =
-              claim.error.code === 'tenant_conflict'
-                ? 'NATIVE_TENANT_CONFLICT'
-                : claim.error.code === 'identity_mismatch'
-                  ? 'NATIVE_IDENTITY_CONFLICT'
-                  : 'NATIVE_USER_NOT_FOUND';
-            throw new FoundationError(code);
-          }
-          return;
-        }
+        verifyIdentity(id, concurrent, identity);
         refreshWithoutBlockingLogin(id, identity);
         return;
       }

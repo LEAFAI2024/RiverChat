@@ -10,6 +10,7 @@ import type { WorkOrderService } from '../workorders/service';
 import type { WorkHandoffService } from '../handoff/service';
 import type { LeafConversationStore } from './conversations';
 import type { LeafFoundation } from '../foundation/service';
+import type { AuthContext } from '../foundation/types';
 import type { LeafWorkService } from '../work/service';
 import type { LeafComposerStore } from './composer';
 import { createWorkOrderRouter } from '../workorders/http';
@@ -95,7 +96,12 @@ export interface LeafHttpOptions {
   loginLimiter: RequestHandler;
   checkBan: RequestHandler;
   getNativeUserId: (request: Request) => string;
-  issueNativeSession: (request: Request, response: Response, riverUserId: string) => Promise<void>;
+  issueNativeSession: (
+    request: Request,
+    response: Response,
+    riverUserId: string,
+    verifiedContext: AuthContext,
+  ) => Promise<void>;
   reportFailure: (code: string, diagnostic?: LeafFailureDiagnostic) => void;
 }
 
@@ -360,7 +366,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
         );
       };
       try {
-        await options.issueNativeSession(req, res, result.riverUserId);
+        await options.issueNativeSession(req, res, result.riverUserId, result.verifiedContext);
         if (res.statusCode >= 400) {
           await revokeBridgeSession();
           reportFailureSafely('NATIVE_LOGIN_FAILED');

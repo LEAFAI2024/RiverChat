@@ -7,6 +7,7 @@ import {
   CacheKeys,
   SystemRoles,
 } from 'librechat-data-provider';
+import type { Request, Response } from 'express';
 import type * as t from '~/types';
 import {
   AdminUserDeletionBlockedError,
@@ -15,8 +16,10 @@ import {
   UserDeletionStateUncertainError,
   USER_DELETION_FENCE_STALE_MS,
 } from './user';
+import { createLeafNativeUserProvisioner } from '../../../api/src/leaf/login/provision';
+import { createLeafNativeSessionIssuer } from '../../../api/src/leaf/login/session';
 import { createToolApprovalGrantModel } from '~/models/toolApprovalGrant';
-import { tenantStorage } from '~/config/tenantContext';
+import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import balanceSchema from '~/schema/balance';
 import userSchema from '~/schema/user';
 
@@ -134,84 +137,105 @@ describe('consumeBackupCode', () => {
   });
 });
 
-describe('claimVerifiedLeafNativeUserTenant', () => {
-  const tenantId = 'verified-tenant';
+describe('LEAF re-login preserves native Mongo namespaces', () => {
+  const tenantId = 'verified-business-tenant';
   const leafUserId = 'verified-leaf-user';
+  const identity = { leafUserId, email: 'verified@example.org', name: 'Verified User' };
 
-  async function insertLegacyLeafUser(
-    input: {
-      tenantId?: string;
-      provider?: string;
-      idOnTheSource?: string;
-    } = {},
-  ) {
+  async function fixture(namespace?: string) {
     const _id = new mongoose.Types.ObjectId();
     await User.collection.insertOne({
       _id,
-      email: 'verified@example.org',
-      name: 'Verified User',
-      provider: input.provider ?? 'leaf',
-      idOnTheSource: input.idOnTheSource ?? leafUserId,
-      ...(input.tenantId === undefined ? {} : { tenantId: input.tenantId }),
-    });
-    return _id;
-  }
-
-  it('claims one exact legacy identity inside the verified tenant', async () => {
-    const userId = await insertLegacyLeafUser();
-
-    const result = await tenantStorage.run(
-      { tenantId },
-      async () =>
-        await methods.claimVerifiedLeafNativeUserTenant({
-          userId: userId.toString(),
-          leafUserId,
-          tenantId,
-        }),
-    );
-
-    expect(result).toEqual({ ok: true, value: 'claimed' });
-    await expect(User.collection.findOne({ _id: userId })).resolves.toMatchObject({
+      email: identity.email,
+      name: identity.name,
       provider: 'leaf',
       idOnTheSource: leafUserId,
+      ...(namespace === undefined ? {} : { tenantId: namespace }),
+    });
+    const content = mongoose.connection.collection('forward_login_namespace_content');
+    await content.insertMany([
+      { owner: _id, kind: 'conversation', text: 'native history' },
+      { owner: _id, kind: 'message', text: 'native message', tenantId: 'other-content-namespace' },
+    ]);
+    return { _id, content };
+  }
+
+  it.each([undefined, tenantId])(
+    'keeps the existing native User/content namespace (%s) through concurrent re-login',
+    async (namespace) => {
+      const { _id, content } = await fixture(namespace);
+      const before = await content.find({ owner: _id }).toArray();
+      let refreshed = 0;
+      let complete!: () => void;
+      const refreshesComplete = new Promise<void>((resolve) => {
+        complete = resolve;
+      });
+      const provision = createLeafNativeUserProvisioner({
+        tenantId,
+        findNativeUser: async (id) => runAsSystem(async () => methods.findUser({ _id: id })),
+        createNativeUser: async () => {
+          throw new Error('EXISTING_USER_MUST_NOT_BE_RECREATED');
+        },
+        updateNativeUser: async (id, profile) => {
+          await runAsSystem(async () =>
+            methods.updateUser(id, { name: profile.name, email: profile.email }),
+          );
+        },
+        invalidateNativeUser: async () => {
+          refreshed += 1;
+          if (refreshed === 2) complete();
+        },
+        reportFailure: (code) => {
+          throw new Error(code);
+        },
+      });
+      await Promise.all([provision(String(_id), identity), provision(String(_id), identity)]);
+      await refreshesComplete;
+      const observedScopes: Array<string | undefined> = [];
+      const issue = createLeafNativeSessionIssuer({
+        tenantId,
+        tenantStorage,
+        findNativeUser: async (id) => runAsSystem(async () => methods.findUser({ _id: id })),
+        issueNativeSession: async () => {
+          observedScopes.push(tenantStorage.getStore()?.tenantId);
+        },
+      });
+      await issue(Object.create(null) as Request, Object.create(null) as Response, String(_id), {
+        tenantId,
+        riverUserId: String(_id),
+        leafUserId,
+        sessionId: 'server-verified-session',
+      });
+      const afterUser = await User.collection.findOne({ _id });
+      if (namespace === undefined) expect(afterUser).not.toHaveProperty('tenantId');
+      else expect(afterUser).toHaveProperty('tenantId', namespace);
+      expect(observedScopes).toEqual([namespace]);
+      expect(await content.find({ owner: _id }).toArray()).toEqual(before);
+      expect(methods).not.toHaveProperty('claimVerifiedLeafNativeUserTenant');
+    },
+  );
+
+  it.each([
+    ['foreign namespace', { tenantId: 'foreign' }, 'NATIVE_TENANT_CONFLICT'],
+    ['changed LEAF subject', { idOnTheSource: 'another-subject' }, 'NATIVE_IDENTITY_CONFLICT'],
+  ])('rejects %s without writing User or content', async (_label, patch, code) => {
+    const { _id, content } = await fixture();
+    await User.collection.updateOne({ _id }, { $set: patch });
+    const beforeUser = await User.collection.findOne({ _id });
+    const beforeContent = await content.find({ owner: _id }).toArray();
+    const updateNativeUser = jest.fn(async () => {});
+    const provision = createLeafNativeUserProvisioner({
       tenantId,
+      findNativeUser: async (id) => runAsSystem(async () => methods.findUser({ _id: id })),
+      createNativeUser: async () => {},
+      updateNativeUser,
+      invalidateNativeUser: async () => {},
+      reportFailure: jest.fn(),
     });
-  });
-
-  it('does not claim an account with a different source identity', async () => {
-    const userId = await insertLegacyLeafUser({ idOnTheSource: 'another-leaf-user' });
-
-    const result = await tenantStorage.run(
-      { tenantId },
-      async () =>
-        await methods.claimVerifiedLeafNativeUserTenant({
-          userId: userId.toString(),
-          leafUserId,
-          tenantId,
-        }),
-    );
-
-    expect(result).toEqual({ ok: false, error: { code: 'identity_mismatch' } });
-    await expect(User.collection.findOne({ _id: userId })).resolves.not.toHaveProperty('tenantId');
-  });
-
-  it('refuses a user already claimed by another tenant', async () => {
-    const userId = await insertLegacyLeafUser({ tenantId: 'another-tenant' });
-
-    const result = await tenantStorage.run(
-      { tenantId },
-      async () =>
-        await methods.claimVerifiedLeafNativeUserTenant({
-          userId: userId.toString(),
-          leafUserId,
-          tenantId,
-        }),
-    );
-
-    expect(result).toEqual({ ok: false, error: { code: 'tenant_conflict' } });
-    await expect(User.collection.findOne({ _id: userId })).resolves.toMatchObject({
-      tenantId: 'another-tenant',
-    });
+    await expect(provision(String(_id), identity)).rejects.toMatchObject({ code });
+    expect(updateNativeUser).not.toHaveBeenCalled();
+    expect(await User.collection.findOne({ _id })).toEqual(beforeUser);
+    expect(await content.find({ owner: _id }).toArray()).toEqual(beforeContent);
   });
 });
 

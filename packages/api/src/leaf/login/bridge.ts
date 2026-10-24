@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
 import type {
   AuthContext,
   RefreshReason,
@@ -7,12 +8,11 @@ import type {
   MembershipVerifiedIdentity,
   IdentityFence,
 } from '../foundation/types';
+import type { RefreshResult } from '../foundation/service';
+import type { LeafLoginResult } from './client';
 import { FoundationError, requireId } from '../foundation/types';
 import { LeafFoundation, hash } from '../foundation/service';
-import type { RefreshResult } from '../foundation/service';
 import { LeafLoginClient } from './client';
-import type { LeafLoginResult } from './client';
-import type { Pool, PoolClient } from 'pg';
 
 const protectedSession = z.object({
   sessionId: z.string().length(64),
@@ -46,6 +46,7 @@ export interface LoginBridgeOptions {
 }
 
 export interface BridgeLoginResult {
+  verifiedContext: AuthContext;
   riverUserId: string;
   sessionId: string;
   expiresAt: Date;
@@ -276,8 +277,8 @@ export class LeafLoginBridge {
       );
       // Access Right refresh is a separate workspace operation. A verified login must
       // not wait for that remote service; scope checks still reject absent/stale rights.
-      await this.context(riverUserId, sessionId);
-      return { riverUserId, sessionId, expiresAt };
+      const verifiedContext = await this.context(riverUserId, sessionId);
+      return { riverUserId, sessionId, expiresAt, verifiedContext };
     } catch (error) {
       const connection = await this.options.pool.connect();
       try {

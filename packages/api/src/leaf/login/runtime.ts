@@ -181,8 +181,7 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends
-    LeafFeatureDependencies,
+  extends LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -205,14 +204,6 @@ export interface LeafRuntimeOptions
   runAsSystem: <T>(operation: () => Promise<T>) => Promise<T>;
   tenantStorage: LeafTenantContextStorage;
   createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
-  claimNativeUserTenant?: (
-    id: string,
-    identity: VerifiedIdentity,
-    tenantId: string,
-  ) => Promise<
-    | { ok: true; value: 'claimed' | 'already_claimed' }
-    | { ok: false; error: { code: 'user_not_found' | 'identity_mismatch' | 'tenant_conflict' } }
-  >;
   updateNativeUser: (id: string, identity: VerifiedIdentity) => Promise<void>;
   invalidateNativeUser: (id: string) => Promise<void>;
   findOwnedComposerFiles?: ComposerFileLookup;

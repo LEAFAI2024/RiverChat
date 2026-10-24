@@ -26,7 +26,6 @@ const {
   getAgent,
   getRoleByName,
   listVerifiedLeafTenantUsers,
-  claimVerifiedLeafNativeUserTenant,
   createWorkHandoff,
   getReceivedWorkHandoff,
   listReceivedWorkHandoffs,
@@ -151,12 +150,6 @@ module.exports = createLeafRuntime({
       }),
     );
   },
-  claimNativeUserTenant: (id, identity, tenantId) =>
-    claimVerifiedLeafNativeUserTenant({
-      userId: id,
-      leafUserId: identity.leafUserId,
-      tenantId,
-    }),
   updateNativeUser: async (id, identity) => {
     await updateUser(id, { email: identity.email, name: identity.name });
   },

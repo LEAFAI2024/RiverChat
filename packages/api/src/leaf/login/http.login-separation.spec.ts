@@ -2,14 +2,14 @@ import express from 'express';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import type { LeafLoginBridge } from './bridge';
-import type { LeafFoundation } from '../foundation/service';
-import { FoundationError } from '../foundation/types';
-import type { LeafDraftStore } from './drafts';
 import type { LeafConversationStore } from './conversations';
-import { createLeafRouter } from './http';
+import type { LeafFoundation } from '../foundation/service';
+import type { LeafLoginBridge } from './bridge';
+import type { LeafDraftStore } from './drafts';
 import type { LeafHttpOptions } from './http';
 import { createLeafFeatureRouteGate } from '../features/permissions';
+import { FoundationError } from '../foundation/types';
+import { createLeafRouter } from './http';
 
 describe('LEAF login separates authenticated admission from Access Right updates', () => {
   let server: Server;
@@ -20,7 +20,14 @@ describe('LEAF login separates authenticated admission from Access Right updates
     new FoundationError('FEATURE_STORE_UNAVAILABLE'),
   );
   void unavailableFeatureReadiness.catch(() => undefined);
+  const verifiedContext = {
+    tenantId: 'synthetic-tenant',
+    riverUserId: 'synthetic-user',
+    leafUserId: 'synthetic-leaf-user',
+    sessionId: 'a'.repeat(64),
+  };
   const login = jest.fn().mockResolvedValue({
+    verifiedContext,
     riverUserId: 'synthetic-user',
     sessionId: 'a'.repeat(64),
     expiresAt: new Date(Date.now() + 60_000),
@@ -74,6 +81,51 @@ describe('LEAF login separates authenticated admission from Access Right updates
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),
     );
+  });
+
+  it('passes only the bridge-verified context as the server-only fourth issuer argument', async () => {
+    const issuer = jest.fn<
+      ReturnType<LeafHttpOptions['issueNativeSession']>,
+      Parameters<LeafHttpOptions['issueNativeSession']>
+    >(async (_req, res) => {
+      res.json({ authenticated: true });
+    });
+    const report = jest.fn();
+    const local = createServer(createApp(Promise.resolve(), report, issuer));
+    await new Promise<void>((resolve) => local.listen(0, '127.0.0.1', resolve));
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${(local.address() as AddressInfo).port}/login`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1' },
+          body: JSON.stringify({ email: 'synthetic@example.invalid', password: 'test-only' }),
+        },
+      );
+      expect(response.status).toBe(200);
+      expect(issuer.mock.calls[0][3]).toBe(verifiedContext);
+      expect(context).not.toHaveBeenCalled();
+      const spoofed = await fetch(
+        `http://127.0.0.1:${(local.address() as AddressInfo).port}/login`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1' },
+          body: JSON.stringify({
+            email: 'synthetic@example.invalid',
+            password: 'test-only',
+            verifiedContext: { ...verifiedContext, tenantId: 'client-chosen-tenant' },
+          }),
+        },
+      );
+      expect(spoofed.status).toBe(400);
+      expect(issuer).toHaveBeenCalledTimes(1);
+      expect(report).toHaveBeenCalledWith('INVALID_LOGIN_CREDENTIALS');
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        local.close((error) => (error ? reject(error) : resolve())),
+      );
+      login.mockClear();
+    }
   });
 
   it('allows login when non-login feature initialization is unavailable', async () => {
