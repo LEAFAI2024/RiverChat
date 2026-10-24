@@ -46,6 +46,8 @@ export type ToolApprovalHookFactory = (
 
 export interface ResolvedToolApprovalHook {
   hook: ToolApprovalHook;
+  /** Records a denied call that will never reach its tool implementation. */
+  onDenied?: HookCallback<'PermissionDenied'>;
   matcher?: string;
   /** Optional admission-only scope for hooks that inspect the executing agent at runtime. */
   agentIds?: ReadonlySet<string>;

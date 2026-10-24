@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { ToolApprovalDecisionMap } from '@librechat/agents';
+import type { ToolApprovalDecisionMap, HookCallback } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { ResolvedToolApprovalHook } from '../agents/hitl/hooks';
 
@@ -48,6 +48,8 @@ export interface ActionApprovalCallbacks {
   recordDecision: (receipt: ActionApprovalReceipt) => Promise<void>;
   /** The caller performs source, policy and score checks before requesting review. */
   beforeReview: NonNullable<ResolvedToolApprovalHook['hook']>;
+  /** Static denials do not invoke the tool; the caller records their actual outcome. */
+  onDenied?: HookCallback<'PermissionDenied'>;
 }
 interface Entry {
   callbacks?: ActionApprovalCallbacks;
@@ -170,6 +172,7 @@ export function mergeActionApprovalHooks(
     {
       toolNames: [...whatsappActionToolNames],
       matcher: `^(?:${whatsappActionToolNames.join('|')})$`,
+      onDenied: callbacks.onDenied,
       hook: async (input, signal) => {
         if (!whatsappActionToolNames.includes(input.toolName)) return {};
         if (state.failed) return { decision: 'deny', reason: 'ACTION_APPROVAL_CONFLICT' };

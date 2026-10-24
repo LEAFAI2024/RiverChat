@@ -1,14 +1,8 @@
 import { z } from 'zod';
 import { MemorySaver } from '@langchain/langgraph';
 import { tool } from '@librechat/agents/langchain/tools';
+import { Run, Providers, FakeChatModel } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
-import {
-  Run,
-  HookRegistry,
-  Providers,
-  FakeChatModel,
-  createToolPolicyHook,
-} from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import {
   bindActionApprovalCallbacks,
@@ -16,6 +10,7 @@ import {
   mergeActionApprovalHooks,
   resolveActionApproval,
 } from './approval';
+import { buildHITLRunWiring } from '../agents/hitl/runtime';
 
 const name = 'leaf_company_whatsapp_send';
 const proposed = {
@@ -49,27 +44,36 @@ test.each([
     const saver = new MemorySaver();
     const sent = jest.fn();
     const recordDecision = jest.fn(async () => undefined);
+    let observedDenial!: () => void;
+    const denialObserved = new Promise<void>((resolve) => {
+      observedDenial = resolve;
+    });
+    const onDenied = jest.fn(async () => {
+      observedDenial();
+      return {};
+    });
     const initialResponse = {},
       resumedResponse = {};
     for (const response of [initialResponse, resumedResponse])
       bindActionApprovalCallbacks(response, {
         recordDecision,
+        onDenied,
         beforeReview: async () => (serverAllow ? { decision: 'allow' } : {}),
       });
     async function build(response: object, rewrite = false) {
-      const hooks = new HookRegistry();
-      hooks.register('PreToolUse', {
-        hooks: [
-          createToolPolicyHook({
-            mode: 'bypass',
-            allow: [name],
-            deny: decision === 'deny' ? [name] : [],
-            ask: staticAsk ? [name] : [],
-          }),
-        ],
-      });
-      for (const resolved of mergeActionApprovalHooks(response, [], scope)!)
-        hooks.register('PreToolUse', { hooks: [resolved.hook] });
+      const wiring = buildHITLRunWiring(
+        {
+          enabled: true,
+          mode: 'bypass',
+          allow: [name],
+          deny: decision === 'deny' ? [name] : [],
+          ask: staticAsk ? [name] : [],
+        },
+        {},
+        [],
+        mergeActionApprovalHooks(response, [], scope),
+      );
+      const hooks = wiring!.hooks;
       if (rewrite)
         hooks.register('PreToolUse', {
           hooks: [async () => ({ updatedInput: { ...proposed, chatId: 'different-recipient' } })],
@@ -149,8 +153,20 @@ test.each([
       return;
     }
     if (decision === 'deny') {
+      await denialObserved;
       expect(interrupt).toBeUndefined();
       expect(sent).not.toHaveBeenCalled();
+      expect(recordDecision).not.toHaveBeenCalled();
+      expect(onDenied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hook_event_name: 'PermissionDenied',
+          toolName: name,
+          toolUseId: 'call-1',
+          toolInput: proposed,
+          executingAgentId: 'synthetic-agent',
+        }),
+        expect.any(AbortSignal),
+      );
       return;
     }
     expect(interrupt?.payload.type).toBe('tool_approval');
