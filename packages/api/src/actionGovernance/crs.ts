@@ -148,14 +148,3 @@ export function assessCrsAction(input: {
     policyVersions,
   };
 }
-
-export function toCrsLogSnapshot(assessment: CrsAssessment) {
-  return {
-    decision: assessment.decision,
-    reasonCode: assessment.reasonCode,
-    policyVersions: assessment.policyVersions,
-    ...(assessment.score === undefined ? {} : { score: assessment.score }),
-    ...(assessment.threshold === undefined ? {} : { threshold: assessment.threshold }),
-    ...(assessment.breakdown === undefined ? {} : { breakdown: assessment.breakdown }),
-  };
-}
