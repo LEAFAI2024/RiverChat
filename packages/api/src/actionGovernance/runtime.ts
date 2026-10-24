@@ -3,7 +3,7 @@ import type { ActionGovernanceConfig, ActionGovernanceMethods } from 'librechat-
 import type { OwnedNativeUserInstructionReader } from 'librechat-data-provider';
 import type { Request, Router } from 'express';
 import type { WhatsAppExecutionDependencies } from './execution';
-import type { WhatsAppActionGenerationPort } from './whatsapp';
+import type { WhatsAppActionGenerationPort } from './generation';
 import type { ActionGovernanceAdminOptions } from './admin';
 import type { AuthContext } from '../leaf/foundation/types';
 import { createActionGovernanceAdminRouter } from './admin';

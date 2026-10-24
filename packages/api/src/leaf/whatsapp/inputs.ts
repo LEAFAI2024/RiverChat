@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** One technical contract for the proposed and human-confirmed text; content risk is not a send veto. */
-export const whatsappSendActionSchema = z
+export const whatsappSendActionSchema: z.ZodType<WhatsAppSendAction> = z
   .object({
     groupId: z.string().regex(/^[1-9][0-9]*$/),
     accountId: z.string().uuid(),
@@ -15,4 +15,10 @@ export const whatsappSendActionSchema = z
   })
   .strict();
 
-export type WhatsAppSendAction = z.infer<typeof whatsappSendActionSchema>;
+export type WhatsAppSendAction = {
+  groupId: string;
+  accountId: string;
+  chatId: string;
+  text: string;
+  policyVersion?: number;
+};

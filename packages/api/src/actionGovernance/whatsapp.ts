@@ -1,6 +1,8 @@
 import { WhatsAppActionOutbox } from '@librechat/data-schemas';
 import { actionGovernanceConfigSchema } from 'librechat-data-provider';
 import type { WhatsAppActionOutboxPool } from '@librechat/data-schemas';
+import type { ActionGovernanceConfig } from 'librechat-data-provider';
+import type { WhatsAppActionRun, WhatsAppActionGenerationPort } from './generation';
 import type { ActionGovernanceDependencies } from './runtime';
 import type { WhatsAppExecutionIdentity } from './execution';
 import { actionPlanMetadata, recoverWhatsAppActionPlans } from './recovery';
@@ -8,24 +10,7 @@ import { FoundationError } from '../leaf/foundation/types';
 import { WhatsAppActionExecution } from './execution';
 import { ActionDelivery } from './delivery';
 
-export interface WhatsAppActionGenerationPort {
-  updateMetadata(
-    streamId: string,
-    metadata: { whatsAppActionRun: true },
-    epoch: number,
-  ): Promise<void>;
-  getJobStore(): { getJob(streamId: string): Promise<WhatsAppActionRun | null> };
-}
-export interface WhatsAppActionRun {
-  streamId: string;
-  userId: string;
-  tenantId?: string;
-  conversationId?: string;
-  responseMessageId?: string;
-  createdAt: number;
-  status: string;
-  whatsAppActionRun?: boolean;
-}
+export type { WhatsAppActionRun, WhatsAppActionGenerationPort } from './generation';
 
 /** No SQL access: safe to invoke while the assigned sender holds its transaction client. */
 export async function assertWhatsAppActionRunReady(
@@ -83,6 +68,16 @@ export async function markWhatsAppActionRun(
   }
 }
 
+export interface WhatsAppActionGovernance {
+  execution: WhatsAppActionExecution;
+  settings: () => Promise<ActionGovernanceConfig['whatsAppActions']>;
+  ensureReady: () => Promise<void>;
+  markRun: (identity: WhatsAppExecutionIdentity) => Promise<void>;
+  assertRunReady: (identity: WhatsAppExecutionIdentity) => Promise<void>;
+  terminalHandler: (job: WhatsAppActionRun) => Promise<void>;
+  close: () => Promise<void>;
+}
+
 /** Owns only governance persistence and delivery. It cannot send or resume a WhatsApp message. */
 export function createWhatsAppActionGovernance(options: {
   tenantId: string;
@@ -91,7 +86,7 @@ export function createWhatsAppActionGovernance(options: {
   generation: WhatsAppActionGenerationPort;
   ready: Promise<void>;
   reportFailure: (code: string) => void;
-}) {
+}): WhatsAppActionGovernance {
   const outbox = new WhatsAppActionOutbox(options.pool);
   const settings = async () =>
     actionGovernanceConfigSchema.parse(

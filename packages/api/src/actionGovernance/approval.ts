@@ -6,7 +6,7 @@ import type { WhatsAppSendAction } from '../leaf/whatsapp/inputs';
 import { whatsappSendActionSchema } from '../leaf/whatsapp/inputs';
 
 const sendTool = 'leaf_company_whatsapp_send';
-export const whatsappActionToolNames = Object.freeze([
+export const whatsappActionToolNames: readonly string[] = Object.freeze([
   'leaf_company_whatsapp_lines',
   'leaf_company_whatsapp_chats',
   'leaf_company_whatsapp_messages',
