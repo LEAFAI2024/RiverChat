@@ -1,6 +1,6 @@
 import { actionGovernanceConfigSchema } from 'librechat-data-provider';
 import type { ActionGovernanceConfig, ActionGovernanceMethods } from 'librechat-data-provider';
-import type { Request } from 'express';
+import type { Request, Router } from 'express';
 import type { ActionGovernanceAdminOptions } from './admin';
 import type { AuthContext } from '../leaf/foundation/types';
 import { createActionGovernanceAdminRouter } from './admin';
@@ -22,9 +22,17 @@ export interface ActionGovernanceRuntimeOptions {
   projects: ActionGovernanceAdminOptions['projects'];
 }
 
+export interface ActionGovernanceRuntime {
+  router: Router;
+  adminRouter: Router;
+  settings: () => Promise<ActionGovernanceConfig>;
+}
+
 /** Composition only: verified actors and database methods come from the application caller. */
-export function createActionGovernanceRuntime(options: ActionGovernanceRuntimeOptions) {
-  const settings = async () => {
+export function createActionGovernanceRuntime(
+  options: ActionGovernanceRuntimeOptions,
+): ActionGovernanceRuntime {
+  const settings = async (): Promise<ActionGovernanceConfig> => {
     const config = await options.dependencies.loadConfig({ baseOnly: true });
     return actionGovernanceConfigSchema.parse(config.config?.actionGovernance ?? {});
   };
