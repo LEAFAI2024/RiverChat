@@ -127,3 +127,4 @@ export * from './types/scheduleConsent';
 export * from './approval';
 
 export * from './actionGovernance';
+export * from './actionConfig';

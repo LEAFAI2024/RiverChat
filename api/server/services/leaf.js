@@ -1,5 +1,7 @@
-const { Types } = require('mongoose');
+const mongoose = require('mongoose');
+const { Types } = mongoose;
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const { createActionGovernanceMethods } = require('@librechat/data-schemas');
 const {
   createLeafRuntime,
   createWhatsAppCompanyLineAdminAccess,
@@ -50,6 +52,10 @@ const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
 
 module.exports = createLeafRuntime({
+  actionGovernance: {
+    store: createActionGovernanceMethods(mongoose),
+    loadConfig: getAppConfig,
+  },
   env: process.env,
   getRoleByName,
   handoff: {

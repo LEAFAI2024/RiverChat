@@ -39,6 +39,7 @@ import {
   scheduledMCPResourceBindingSchema,
   scheduledMCPReadOnlyPolicySchema,
 } from './types/scheduleConsent';
+import { actionGovernanceConfigSchema } from './actionConfig';
 
 export const AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_DEFAULT = 24 * 1024;
 export const AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_HARD_MAX = 64 * 1024;
@@ -4217,6 +4218,9 @@ export const notebookConfigSchema = z
 export type TNotebookDailyLogScheduleConfig = z.infer<typeof notebookDailyLogScheduleSchema>;
 
 export const configSchema = z.object({
+  actionGovernance: actionGovernanceConfigSchema.default(() =>
+    actionGovernanceConfigSchema.parse({}),
+  ),
   version: z.string(),
   permissions: z
     .object({

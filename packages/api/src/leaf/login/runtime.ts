@@ -16,6 +16,7 @@ import type {
   WhatsAppCompanyLineReadPort,
 } from '../whatsapp/assistant-tools';
 import type { WhatsAppCompanyLineAdminOptions } from '../whatsapp-company-lines/admin';
+import type { ActionGovernanceDependencies } from '../../actionGovernance/runtime';
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
@@ -65,6 +66,7 @@ import { communityDefinitions, LeafCommunityReadClient } from '../work/community
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
+import { createActionGovernanceRuntime } from '../../actionGovernance/runtime';
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { createLeafReportGenerationTool } from '../mcp/report-generation';
 import { LeafWorkOrderMcpReader } from '../work/work-order-mcp-reader';
@@ -179,7 +181,8 @@ function reportFailureSafely(reportFailure: (code: string) => void, code: string
   }
 }
 export interface LeafRuntimeOptions
-  extends LeafFeatureDependencies,
+  extends
+    LeafFeatureDependencies,
     Pick<
       LeafHttpOptions,
       | 'requireAuth'
@@ -215,6 +218,7 @@ export interface LeafRuntimeOptions
   findOwnedComposerFiles?: ComposerFileLookup;
   detectWhatsAppUploadType?: WhatsAppUploadTypeDetector;
   whatsappCompanyLineAdmin?: WhatsAppCompanyLineAdminRuntimeOptions;
+  actionGovernance?: ActionGovernanceDependencies;
   handoff?: WorkHandoffRuntimeDependencies;
   handoffAdmin?: {
     hasCapability: (
@@ -243,6 +247,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   workIdPushRouter: Router;
   voiceAdminRouter: Router;
   whatsappCompanyLineAdminRouter: Router;
+  actionGovernanceAdminRouter: Router;
   offboardWhatsAppPlatformUser: (
     tenantId: string,
     platformUserId: string,
@@ -274,6 +279,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       workIdPushRouter: Router(),
       voiceAdminRouter: Router(),
       whatsappCompanyLineAdminRouter: Router(),
+      actionGovernanceAdminRouter: Router(),
       offboardWhatsAppPlatformUser: async () => {
         throw new FoundationError('WHATSAPP_COMPANY_LINE_ADMIN_UNAVAILABLE');
       },
@@ -1390,6 +1396,49 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }),
   );
   router.use('/whatsapp', whatsapp.router);
+  let actionGovernanceAdminRouter = Router();
+  actionGovernanceAdminRouter.use((_req, res) => {
+    res.status(503).json({ error_code: 'ACTION_GOVERNANCE_NOT_CONFIGURED' });
+  });
+  if (options.actionGovernance) {
+    const governance = createActionGovernanceRuntime({
+      dependencies: options.actionGovernance,
+      requireAuth,
+      actor: async (request) => {
+        await ready;
+        if (!options.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
+        const sessionId = request.cookies?.[LEAF_SESSION_COOKIE];
+        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        return bridge.context(options.getNativeUserId(request), sessionId);
+      },
+      authorizeRead: (request) =>
+        createLeafFeatureAuthorizer(request, options)(PermissionTypes.LEAF_NOTEBOOK, 'READ'),
+      allowedProjects: async (actor) => {
+        const groups = await foundation.listGroups(actor);
+        if (groups.some((group) => ['STALE', 'SYNC_REQUIRED'].includes(group.state)))
+          throw new FoundationError('ACTION_LOG_SCOPE_UNAVAILABLE');
+        return groups
+          .filter((group) => ['FRESH', 'CACHED'].includes(group.state))
+          .map((group) => group.groupId);
+      },
+      admin: async (request, operation) => {
+        await ready;
+        const access = options.whatsappCompanyLineAdmin;
+        if (!access) throw new FoundationError('ACTION_GOVERNANCE_FORBIDDEN');
+        const context = await access.resolveTrustedContext(request);
+        if (!context || !(await access.authorize(request, context, operation)))
+          throw new FoundationError('ACTION_GOVERNANCE_FORBIDDEN');
+        return context;
+      },
+      projects: async (tenantId) =>
+        (await new WhatsAppRegistryStore(pool).listProjects(tenantId)).map((project) => ({
+          id: project.groupId,
+          name: project.name,
+        })),
+    });
+    router.use('/actions', governance.router);
+    actionGovernanceAdminRouter = governance.adminRouter;
+  }
   router.use(
     '/contacts',
     createContactsRouter({
@@ -1438,6 +1487,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       reportFailure: options.reportFailure,
     }),
     whatsappCompanyLineAdminRouter,
+    actionGovernanceAdminRouter,
     offboardWhatsAppPlatformUser: async (tenantId, platformUserId, changedByUserId) => {
       const store = companyLineStore;
       if (!companyLineAdminEnabled || store === null) {
