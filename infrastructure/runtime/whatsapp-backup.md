@@ -318,3 +318,8 @@ V5 is the explicit V4 variant for databases retaining the historical line-grant 
 that table is included with its rows whenever present. V4 never creates it on a fresh
 schema. Unknown extra tables are rejected; neither variant drops a table. Restoration
 must match the exact versioned set captured in the manifest.
+
+
+V6 adds `leaf_whatsapp_company.line_display_name_events` to V4; V7 adds the
+same audit table to V5 for databases retaining historical grants. V1¡VV5 manifests
+retain their original sets and never claim to contain later name-audit rows.

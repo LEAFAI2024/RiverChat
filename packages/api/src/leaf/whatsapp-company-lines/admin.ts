@@ -5,6 +5,7 @@ import {
   WhatsAppAccessError,
   WhatsAppCompanyPolicyError,
   WhatsAppRegistryError,
+  WhatsAppNumberNameError,
 } from '@librechat/data-schemas';
 import type {
   WhatsAppCompanyPolicyStore,
@@ -46,6 +47,7 @@ export type WhatsAppCompanyLineAdminMutationAction =
   | 'line.confirm_identity'
   | 'company.create'
   | 'company.rename'
+  | 'line.display_name.rename'
   | 'company.number_link'
   | 'project.company_link';
 
@@ -104,6 +106,8 @@ export interface WhatsAppCompanyLineAdminOptions {
   readonly policyStore: Pick<WhatsAppCompanyPolicyStore, 'get' | 'set'>;
   readonly registryStore: Pick<
     WhatsAppRegistryStore,
+    | 'getNumberName'
+    | 'updateNumberName'
     | 'listCompanies'
     | 'listCompanyNumbers'
     | 'listNumberUserAssignments'
@@ -333,6 +337,14 @@ function statusForDomainError(code: WhatsAppCompanyLineError['code']): number {
 }
 
 function sendFailure(response: Response, error: unknown): void {
+  if (error instanceof WhatsAppNumberNameError) {
+    let status = 503;
+    if (error.code === 'COMPANY_LINE_NOT_FOUND') status = 404;
+    if (error.code === 'DATABASE_WRITE_CONFLICT') status = 409;
+    if (error.code === 'NUMBER_NAME_INVALID') status = 400;
+    response.status(status).json({ success: false, error_code: error.code, write_allowed: false });
+    return;
+  }
   if (error instanceof WhatsAppRegistryError) {
     let status = 503;
     if (error.code === 'WHATSAPP_REGISTRY_INVALID') status = 400;
@@ -461,6 +473,48 @@ export function createWhatsAppCompanyLineAdminRouter(
     await execute(request, response, 'read', async (context) => {
       parseEmptyQuery(request.query);
       response.json(await options.store.listLines(context.tenantId));
+    });
+  });
+
+  router.get('/lines/:lineId/display-name', async (request, response) => {
+    await execute(request, response, 'read', async (context) => {
+      parseEmptyQuery(request.query);
+      const lineId = parseLineId(request.params.lineId);
+      response.json(await options.registryStore.getNumberName(context.tenantId, lineId));
+    });
+  });
+
+  router.put('/lines/:lineId/display-name', async (request, response) => {
+    await execute(request, response, 'manage', async (context) => {
+      parseEmptyQuery(request.query);
+      const lineId = parseLineId(request.params.lineId);
+      const input = parseBody(
+        z
+          .object({
+            displayName: z
+              .string()
+              .trim()
+              .min(1)
+              .max(200)
+              .refine((value) => !value.includes('\0')),
+            expectedRevision: z.number().int().min(1).max(2147483646),
+            reason: reasonSchema,
+          })
+          .strict(),
+        request.body,
+      );
+      const intent = auditIntent(context, 'line.display_name.rename', lineId, input.reason);
+      await options.recordMutationIntent(intent);
+      const displayName = await options.registryStore.updateNumberName({
+        tenantId: context.tenantId,
+        lineId,
+        displayName: input.displayName,
+        expectedRevision: input.expectedRevision,
+        auditId: intent.auditId,
+        actorUserId: context.actorUserId,
+        reason: input.reason,
+      });
+      response.json({ displayName, auditId: intent.auditId });
     });
   });
 

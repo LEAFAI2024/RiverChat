@@ -162,6 +162,7 @@ export type {
 } from './methods/whatsappAccess';
 export {
   WhatsAppRegistryError,
+  WhatsAppNumberNameError,
   WhatsAppRegistryStore,
   WHATSAPP_COMPANY_REGISTRY_SCHEMA,
 } from './methods/whatsappRegistry';
@@ -171,6 +172,8 @@ export type {
   WhatsAppCompanyNumberLink,
   WhatsAppCompanyRecord,
   WhatsAppCompanyWrite,
+  WhatsAppNumberName,
+  WhatsAppNumberNameWrite,
   WhatsAppNumberUserAssignment,
   WhatsAppNumberUserAssignmentWrite,
   WhatsAppProjectCompanyLink,

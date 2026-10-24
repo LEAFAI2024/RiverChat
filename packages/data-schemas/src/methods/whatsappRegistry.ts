@@ -112,7 +112,72 @@ export class WhatsAppRegistryError extends Error {
   }
 }
 
+export interface WhatsAppNumberName {
+  readonly lineId: string;
+  /** Null documents an existing number registered without a display name. */
+  readonly displayName: string | null;
+  readonly revision: number;
+}
+
+export interface WhatsAppNumberNameWrite {
+  readonly tenantId: string;
+  readonly lineId: string;
+  readonly displayName: string;
+  readonly expectedRevision: number;
+  readonly auditId: string;
+  readonly actorUserId: string;
+  readonly reason: string;
+}
+
+export class WhatsAppNumberNameError extends Error {
+  constructor(
+    readonly code:
+      | 'COMPANY_LINE_NOT_FOUND'
+      | 'DATABASE_WRITE_CONFLICT'
+      | 'NUMBER_NAME_INVALID'
+      | 'NUMBER_NAME_RECORD_INVALID',
+  ) {
+    super(code);
+    this.name = 'WhatsAppNumberNameError';
+  }
+}
+
+function numberName(
+  lineId: string,
+  rows: readonly { display_name: string | null; display_name_revision: number }[],
+): WhatsAppNumberName {
+  if (rows.length === 0) throw new WhatsAppNumberNameError('COMPANY_LINE_NOT_FOUND');
+  const row = rows[0];
+  if (
+    rows.length !== 1 ||
+    (row.display_name !== null &&
+      (!validText(row.display_name, 200) || row.display_name.includes('\0'))) ||
+    !Number.isInteger(row.display_name_revision) ||
+    row.display_name_revision < 1 ||
+    row.display_name_revision > 2147483647
+  ) {
+    throw new WhatsAppNumberNameError('NUMBER_NAME_RECORD_INVALID');
+  }
+  return { lineId, displayName: row.display_name, revision: row.display_name_revision };
+}
+
 export const WHATSAPP_COMPANY_REGISTRY_SCHEMA = [
+  `ALTER TABLE leaf_whatsapp_company.lines
+    ADD COLUMN IF NOT EXISTS display_name_revision integer NOT NULL DEFAULT 1
+      CHECK (display_name_revision > 0)`,
+  `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.line_display_name_events (
+    tenant_id text NOT NULL,
+    audit_id uuid NOT NULL,
+    line_id uuid NOT NULL,
+    previous_display_name text,
+    display_name text NOT NULL CHECK (length(btrim(display_name)) > 0),
+    revision integer NOT NULL CHECK (revision > 1),
+    PRIMARY KEY (tenant_id, audit_id),
+    FOREIGN KEY (tenant_id, audit_id)
+      REFERENCES leaf_whatsapp_company.admin_audit_events (tenant_id, audit_id) ON DELETE RESTRICT,
+    FOREIGN KEY (tenant_id, line_id)
+      REFERENCES leaf_whatsapp_company.lines (tenant_id, line_id) ON DELETE RESTRICT
+  )`,
   `CREATE TABLE IF NOT EXISTS leaf_whatsapp_company.companies (
     tenant_id text NOT NULL CHECK (length(btrim(tenant_id)) > 0),
     company_id uuid NOT NULL,
@@ -216,6 +281,82 @@ function validateRevision(revision: number): void {
 
 export class WhatsAppRegistryStore {
   constructor(private readonly pool: WhatsAppCompanyPolicyPool) {}
+
+  async getNumberName(tenantId: string, lineId: string): Promise<WhatsAppNumberName> {
+    if (!validText(tenantId) || !uuidPattern.test(lineId))
+      throw new WhatsAppNumberNameError('NUMBER_NAME_INVALID');
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{
+        display_name: string | null;
+        display_name_revision: number;
+      }>(
+        `SELECT display_name,display_name_revision FROM leaf_whatsapp_company.lines
+         WHERE tenant_id=$1 AND line_id=$2`,
+        [tenantId, lineId],
+      );
+      return numberName(lineId, result.rows);
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateNumberName(input: WhatsAppNumberNameWrite): Promise<WhatsAppNumberName> {
+    if (
+      !validText(input.tenantId) ||
+      !uuidPattern.test(input.lineId) ||
+      !validText(input.displayName) ||
+      input.displayName.length > 200 ||
+      input.displayName.includes('\0') ||
+      !Number.isInteger(input.expectedRevision) ||
+      input.expectedRevision < 1 ||
+      input.expectedRevision >= 2147483647 ||
+      !uuidPattern.test(input.auditId) ||
+      !validText(input.actorUserId) ||
+      !validText(input.reason)
+    ) {
+      throw new WhatsAppNumberNameError('NUMBER_NAME_INVALID');
+    }
+    return this.transaction(async (client) => {
+      const current = await client.query<{
+        display_name: string | null;
+        display_name_revision: number;
+      }>(
+        `SELECT display_name,display_name_revision FROM leaf_whatsapp_company.lines
+         WHERE tenant_id=$1 AND line_id=$2 FOR UPDATE`,
+        [input.tenantId, input.lineId],
+      );
+      const previous = numberName(input.lineId, current.rows);
+      if (previous.revision !== input.expectedRevision)
+        throw new WhatsAppNumberNameError('DATABASE_WRITE_CONFLICT');
+      const revision = previous.revision + 1;
+      await client.query(
+        `INSERT INTO leaf_whatsapp_company.admin_audit_events
+          (tenant_id,audit_id,action,resource_id,changed_by_user_id,reason,occurred_at)
+         VALUES ($1,$2,'line.display_name.rename',$3,$4,$5,clock_timestamp())`,
+        [input.tenantId, input.auditId, input.lineId, input.actorUserId, input.reason],
+      );
+      await client.query(
+        `UPDATE leaf_whatsapp_company.lines SET display_name=$3,display_name_revision=$4
+         WHERE tenant_id=$1 AND line_id=$2`,
+        [input.tenantId, input.lineId, input.displayName, revision],
+      );
+      await client.query(
+        `INSERT INTO leaf_whatsapp_company.line_display_name_events
+          (tenant_id,audit_id,line_id,previous_display_name,display_name,revision)
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [
+          input.tenantId,
+          input.auditId,
+          input.lineId,
+          previous.displayName,
+          input.displayName,
+          revision,
+        ],
+      );
+      return { lineId: input.lineId, displayName: input.displayName, revision };
+    });
+  }
 
   async listTenantPlatformIdentities(tenantId: string): Promise<WhatsAppTenantPlatformIdentity[]> {
     if (!validText(tenantId)) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');

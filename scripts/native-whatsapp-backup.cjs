@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const COMPANY_TABLE_SET_VERSION = 4;
+const COMPANY_TABLE_SET_VERSION = 6;
 const COMPANY_TABLES_V1 = Object.freeze([
   'leaf_whatsapp_company.lines',
   'leaf_whatsapp_company.identity_generations',
@@ -41,7 +41,7 @@ const COMPANY_TABLES_V3 = Object.freeze([
   'leaf_whatsapp_company.daily_summaries',
   'leaf_whatsapp_company.user_chat_preferences',
 ]);
-const COMPANY_TABLES = Object.freeze([
+const COMPANY_TABLES_V4 = Object.freeze([
   ...COMPANY_TABLES_V3.filter((table) => table !== 'leaf_whatsapp_company.line_grants'),
   'leaf_whatsapp_company.companies',
   'leaf_whatsapp_company.company_numbers',
@@ -50,13 +50,23 @@ const COMPANY_TABLES = Object.freeze([
   'leaf_whatsapp_company.number_user_assignments',
   'leaf_whatsapp_company.number_user_assignment_events',
 ]);
-const COMPANY_TABLES_V5 = Object.freeze([...COMPANY_TABLES, 'leaf_whatsapp_company.line_grants']);
+const COMPANY_TABLES_V5 = Object.freeze([
+  ...COMPANY_TABLES_V4,
+  'leaf_whatsapp_company.line_grants',
+]);
+const COMPANY_TABLES = Object.freeze([
+  ...COMPANY_TABLES_V4,
+  'leaf_whatsapp_company.line_display_name_events',
+]);
+const COMPANY_TABLES_V7 = Object.freeze([...COMPANY_TABLES, 'leaf_whatsapp_company.line_grants']);
 const COMPANY_TABLES_BY_VERSION = Object.freeze({
   1: COMPANY_TABLES_V1,
   2: COMPANY_TABLES_V2,
   3: COMPANY_TABLES_V3,
-  4: COMPANY_TABLES,
+  4: COMPANY_TABLES_V4,
   5: COMPANY_TABLES_V5,
+  6: COMPANY_TABLES,
+  7: COMPANY_TABLES_V7,
 });
 function fail(code) {
   throw Error(`NATIVE_BACKUP_${code}`);
@@ -128,7 +138,7 @@ function validateSnapshot(s) {
   )
     fail('DB_FENCE_INVALID');
   if (
-    ![0, 1, 2, 3, 5, COMPANY_TABLE_SET_VERSION].includes(s.company_table_set_version) ||
+    ![0, 1, 2, 3, 4, 5, 7, COMPANY_TABLE_SET_VERSION].includes(s.company_table_set_version) ||
     !s.company_tables ||
     typeof s.company_tables !== 'object' ||
     Array.isArray(s.company_tables)
@@ -535,7 +545,9 @@ module.exports = {
   COMPANY_TABLES_V1,
   COMPANY_TABLES_V2,
   COMPANY_TABLES_V3,
+  COMPANY_TABLES_V4,
   COMPANY_TABLES_V5,
+  COMPANY_TABLES_V7,
 };
 if (require.main === module) {
   try {

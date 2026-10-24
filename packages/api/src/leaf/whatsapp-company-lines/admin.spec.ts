@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
+import { WhatsAppNumberNameError } from '@librechat/data-schemas';
 import type { WhatsAppCompanyPolicy } from '@librechat/data-schemas';
 import type { Request } from 'express';
 import type {
@@ -101,6 +102,12 @@ function setup() {
     })),
   };
   const registryStore: WhatsAppCompanyLineAdminOptions['registryStore'] = {
+    getNumberName: jest.fn(async () => ({ lineId, displayName: null, revision: 1 })),
+    updateNumberName: jest.fn(async (input) => ({
+      lineId: input.lineId,
+      displayName: input.displayName,
+      revision: input.expectedRevision + 1,
+    })),
     listCompanies: jest.fn(async () => []),
     listCompanyNumbers: jest.fn(async () => []),
     listNumberUserAssignments: jest.fn(async () => []),
@@ -1008,4 +1015,99 @@ it('refuses identity confirmation when the server-side line is not pending', asy
   expect(result.status).toBe(409);
   expect(result.body.error_code).toBe('INVALID_LIFECYCLE_TRANSITION');
   expect(state.resolveIdentityConfirmation).not.toHaveBeenCalled();
+});
+
+describe('administrator Number display names', () => {
+  const endpoint = `/admin/whatsapp-company-lines/lines/${lineId}/display-name`;
+  const change = { displayName: 'Operations mobile', expectedRevision: 1, reason };
+
+  test('reads the name revision and renames under trusted tenant and administrator audit', async () => {
+    const state = setup();
+    const before = await request(state.app).get(endpoint);
+    expect(before.status).toBe(200);
+    expect(before.body).toEqual({ lineId, displayName: null, revision: 1 });
+    expect(state.registryStore.getNumberName).toHaveBeenCalledWith(tenantId, lineId);
+    const result = await request(state.app).put(endpoint).send(change);
+    expect(result.status).toBe(200);
+    expect(result.body.displayName).toEqual({
+      lineId,
+      displayName: change.displayName,
+      revision: 2,
+    });
+    expect(state.recordMutationIntent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'line.display_name.rename',
+        resourceId: lineId,
+        tenantId,
+        changedByUserId: actorUserId,
+        reason,
+      }),
+    );
+    expect(state.registryStore.updateNumberName).toHaveBeenCalledWith({
+      tenantId,
+      lineId,
+      ...change,
+      auditId: result.body.auditId,
+      actorUserId,
+    });
+    expect(state.recordMutationIntent.mock.invocationCallOrder[0]).toBeLessThan(
+      jest.mocked(state.registryStore.updateNumberName).mock.invocationCallOrder[0],
+    );
+  });
+
+  test('denies an ordinary user without name lookup, audit or write', async () => {
+    const state = setup();
+    state.authorize.mockResolvedValue(false);
+    expect((await request(state.app).get(endpoint)).status).toBe(403);
+    expect((await request(state.app).put(endpoint).send(change)).status).toBe(403);
+    expect(state.registryStore.getNumberName).not.toHaveBeenCalled();
+    expect(state.registryStore.updateNumberName).not.toHaveBeenCalled();
+    expect(state.recordMutationIntent).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { ...change, displayName: '' },
+    { ...change, displayName: '   ' },
+    { ...change, displayName: 'bad\0name' },
+    { ...change, displayName: 'a'.repeat(201) },
+    { ...change, expectedRevision: 0 },
+    { ...change, expectedRevision: 2147483647 },
+    { ...change, reason: '' },
+    { ...change, tenantId: 'other-tenant' },
+  ])('rejects an invalid or untrusted payload before writes: %j', async (body) => {
+    const state = setup();
+    expect((await request(state.app).put(endpoint).send(body)).status).toBe(400);
+    expect(state.registryStore.updateNumberName).not.toHaveBeenCalled();
+    expect(state.recordMutationIntent).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['DATABASE_WRITE_CONFLICT', 409],
+    ['COMPANY_LINE_NOT_FOUND', 404],
+    ['NUMBER_NAME_RECORD_INVALID', 503],
+  ] as const)('returns safe %s without exposing internals', async (code, status) => {
+    const state = setup();
+    jest
+      .mocked(state.registryStore.updateNumberName)
+      .mockRejectedValue(new WhatsAppNumberNameError(code));
+    const result = await request(state.app).put(endpoint).send(change);
+    expect(result.status).toBe(status);
+    expect(result.body).toEqual({ success: false, error_code: code, write_allowed: false });
+  });
+
+  test('stops on audit intent failure and redacts operational write failure', async () => {
+    const state = setup();
+    state.recordMutationIntent.mockRejectedValue(new Error('secret connection string'));
+    const denied = await request(state.app).put(endpoint).send(change);
+    expect(denied.status).toBe(503);
+    expect(JSON.stringify(denied.body)).not.toContain('secret');
+    expect(state.registryStore.updateNumberName).not.toHaveBeenCalled();
+    const failed = setup();
+    jest
+      .mocked(failed.registryStore.updateNumberName)
+      .mockRejectedValue(new Error('secret SQL statement'));
+    const result = await request(failed.app).put(endpoint).send(change);
+    expect(result.status).toBe(503);
+    expect(JSON.stringify(result.body)).not.toContain('secret');
+  });
 });

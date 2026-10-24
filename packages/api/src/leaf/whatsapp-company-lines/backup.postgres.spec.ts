@@ -1,6 +1,8 @@
 import { Pool } from 'pg';
 import { resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { WhatsAppRegistryStore } from '@librechat/data-schemas';
 import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
 
 const url = process.env.TEST_POSTGRES_URL;
@@ -42,6 +44,15 @@ integration('native WhatsApp backup table contract in synthetic PostgreSQL', () 
       `INSERT INTO leaf_whatsapp_company.company_numbers (tenant_id,company_id,line_id,enabled,revision) VALUES ($1,$2,$3,true,1)`,
       [tenantId, companyId, lineId],
     );
+    await new WhatsAppRegistryStore(pool).updateNumberName({
+      tenantId,
+      lineId,
+      displayName: 'Renamed backup phone',
+      expectedRevision: 1,
+      auditId: randomUUID(),
+      actorUserId: 'synthetic-admin',
+      reason: 'Synthetic backup of number name audit',
+    });
     await pool.query(`CREATE DATABASE wa_number_restore`);
     const target = new URL(url!);
     target.pathname = '/wa_number_restore';
@@ -66,10 +77,31 @@ integration('native WhatsApp backup table contract in synthetic PostgreSQL', () 
     ).trim();
   }
 
-  test.each([4, 5])(
+  function tableSetMode(): number {
+    const script = `. '${common.replaceAll("'", "''")}';
+      function Invoke-OwnedDockerProcess { param($Arguments,$InputText,$TimeoutSeconds)
+        $InputText | docker exec -i ${container} psql -X -q -A -t -v ON_ERROR_STOP=1 -U wa_number_test -d wa_number_test --file=-
+        if($LASTEXITCODE -ne 0){throw 'SYNTHETIC_READ_FAILED'}
+      }
+      Get-NativeCompanyTableSetMode ('a'*64) 'leaf_test' 'leaf_app_g1b2_v2_20260929'`;
+    return Number(
+      execFileSync(
+        'pwsh.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-EncodedCommand',
+          Buffer.from(script, 'utf16le').toString('base64'),
+        ],
+        { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] },
+      ).trim(),
+    );
+  }
+
+  test.each([6, 7])(
     'version %i dumps and restores exactly its real rows including historical grants when present',
     async (version) => {
-      if (version === 5) {
+      if (version === 7) {
         await pool.query(
           `CREATE TABLE leaf_whatsapp_company.line_grants (tenant_id text NOT NULL,group_id text NOT NULL,line_id uuid NOT NULL,river_user_id text NOT NULL,can_pair boolean NOT NULL,PRIMARY KEY(tenant_id,group_id,line_id,river_user_id))`,
         );
@@ -77,6 +109,15 @@ integration('native WhatsApp backup table contract in synthetic PostgreSQL', () 
           `INSERT INTO leaf_whatsapp_company.line_grants VALUES ($1,'764',$2,'synthetic-user',true)`,
           [tenantId, lineId],
         );
+      }
+      expect(tableSetMode()).toBe(version);
+      await pool.query(
+        'CREATE TABLE leaf_whatsapp_company.unreviewed_extra (id integer PRIMARY KEY)',
+      );
+      try {
+        expect(() => tableSetMode()).toThrow();
+      } finally {
+        await pool.query('DROP TABLE leaf_whatsapp_company.unreviewed_extra');
       }
       const sql = tableSql(version);
       const snapshot = async (connection: Pool) =>
@@ -89,8 +130,8 @@ integration('native WhatsApp backup table contract in synthetic PostgreSQL', () 
         )
       ).rows.map((row) => `leaf_whatsapp_company.${row.table_name}`);
       expect(Object.keys(before).sort()).toEqual(tables);
-      expect(Object.keys(before)).toHaveLength(version === 4 ? 32 : 33);
-      if (version === 5)
+      expect(Object.keys(before)).toHaveLength(version === 6 ? 33 : 34);
+      if (version === 7)
         expect(before).toHaveProperty(['leaf_whatsapp_company.line_grants', 'row_count'], 1);
       const dump = execFileSync(
         'docker',
@@ -127,6 +168,19 @@ integration('native WhatsApp backup table contract in synthetic PostgreSQL', () 
         { input: dump, stdio: ['pipe', 'pipe', 'pipe'] },
       );
       expect(await snapshot(restored)).toEqual(before);
+      expect(
+        (
+          await restored.query(
+            'SELECT previous_display_name,display_name,revision FROM leaf_whatsapp_company.line_display_name_events',
+          )
+        ).rows,
+      ).toEqual([
+        {
+          previous_display_name: 'Backup phone',
+          display_name: 'Renamed backup phone',
+          revision: 2,
+        },
+      ]);
       expect(
         (await restored.query(`SELECT name FROM leaf_whatsapp_company.companies`)).rows,
       ).toEqual([{ name: 'Backup company' }]);

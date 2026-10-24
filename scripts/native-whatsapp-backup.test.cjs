@@ -120,7 +120,7 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
   const actual = [...actualKeys.keys()].sort();
   assert.equal(
     actual.length,
-    32,
+    33,
     'update the explicit native backup table contract for every schema addition',
   );
   assert.deepEqual([...worker.COMPANY_TABLES].sort(), actual);
@@ -143,6 +143,7 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
         'registry_events',
         'number_user_assignments',
         'number_user_assignment_events',
+        'line_display_name_events',
       ].some((name) => table === `leaf_whatsapp_company.${name}`),
   );
   assert.equal(legacy.length, 17);
@@ -154,7 +155,7 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
     .sort();
   assert.deepEqual(
     documented,
-    [...worker.COMPANY_TABLES_V5].sort(),
+    [...worker.COMPANY_TABLES_V7].sort(),
     'runtime backup contract must enumerate every supported current or historical table exactly once',
   );
   const powershellEntries = ps(
@@ -190,7 +191,7 @@ test('native company snapshot table contract matches every actual PostgreSQL sch
 });
 test('legacy v1 to v3 snapshots keep exact table sets while v4 requires registry tables', () => {
   const current = validSnapshot();
-  assert.equal(current.company_table_set_version, 4);
+  assert.equal(current.company_table_set_version, 6);
   assert.equal(worker.validateSnapshot(current), current);
 
   const legacy = {
@@ -228,7 +229,7 @@ test('legacy v1 to v3 snapshots keep exact table sets while v4 requires registry
     () => worker.validateSnapshot(missingRegistry),
     /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/,
   );
-  const incorrectlyLabelledOldSnapshot = { ...v3, company_table_set_version: 4 };
+  const incorrectlyLabelledOldSnapshot = { ...v3, company_table_set_version: 6 };
   assert.throws(
     () => worker.validateSnapshot(incorrectlyLabelledOldSnapshot),
     /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/,
@@ -236,7 +237,7 @@ test('legacy v1 to v3 snapshots keep exact table sets while v4 requires registry
 
   const withLegacyGrants = {
     ...current,
-    company_table_set_version: 5,
+    company_table_set_version: 7,
     company_tables: {
       ...current.company_tables,
       'leaf_whatsapp_company.line_grants': { row_count: 1, row_fingerprint: 'a'.repeat(32) },
@@ -244,11 +245,34 @@ test('legacy v1 to v3 snapshots keep exact table sets while v4 requires registry
   };
   assert.equal(worker.validateSnapshot(withLegacyGrants), withLegacyGrants);
   assert.throws(
-    () => worker.validateSnapshot({ ...withLegacyGrants, company_table_set_version: 4 }),
+    () => worker.validateSnapshot({ ...withLegacyGrants, company_table_set_version: 6 }),
     /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/,
   );
   assert.throws(
-    () => worker.validateSnapshot({ ...current, company_table_set_version: 5 }),
+    () => worker.validateSnapshot({ ...current, company_table_set_version: 7 }),
+    /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/,
+  );
+
+  for (const [version, tables] of [
+    [4, worker.COMPANY_TABLES_V4],
+    [5, worker.COMPANY_TABLES_V5],
+  ]) {
+    const older = {
+      ...current,
+      company_table_set_version: version,
+      company_tables: Object.fromEntries(
+        tables.map((table) => [
+          table,
+          { row_count: 0, row_fingerprint: 'd41d8cd98f00b204e9800998ecf8427e' },
+        ]),
+      ),
+    };
+    assert.equal(worker.validateSnapshot(older), older);
+  }
+  const missingNameAudit = structuredClone(current);
+  delete missingNameAudit.company_tables['leaf_whatsapp_company.line_display_name_events'];
+  assert.throws(
+    () => worker.validateSnapshot(missingNameAudit),
     /NATIVE_BACKUP_COMPANY_TABLE_SET_INVALID/,
   );
 
@@ -373,14 +397,14 @@ test('native snapshot validation fails closed on missing, invented, malformed or
 });
 test('company table SQL is read-only, bounded, deterministic and covers the schema set', () => {
   ps(`
- foreach($version in @(1,2,3,4,5)){
+ foreach($version in @(1,2,3,4,5,6,7)){
    $tables=Get-NativeCompanyTableMap $version
    $sql=Get-NativeCompanyTableSql $version
    if($sql -cne (Get-NativeCompanyTableSql $version)){throw 'COMPANY_TABLE_QUERY_NONDETERMINISTIC'}
    foreach($table in $tables.Keys){$prefix="'$table',(SELECT json_build_object('row_count',count(*),'row_fingerprint'";if(-not $sql.Contains($prefix)){throw 'COMPANY_TABLE_QUERY_MISSING'};$bounded="FROM (SELECT * FROM $table ORDER BY "+$tables[$table]+" LIMIT 100001) r)";if(-not $sql.Contains($bounded)){throw 'COMPANY_TABLE_QUERY_UNBOUNDED'}}
  }
  $script:capturedSql=''
- function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":4,"company_tables":{}}'}
+ function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":6,"company_tables":{}}'}
  [void](Get-NativeSnapshot ('a'*64))
  if($capturedSql -cnotmatch 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' -or $capturedSql -cnotmatch "SET LOCAL TIME ZONE 'UTC';" -or $capturedSql -cnotmatch 'ROLLBACK;' -or $capturedSql -cnotmatch 'company_tables' -or $capturedSql -cnotmatch 'source_scan_state'){throw 'COMPANY_TABLE_QUERY_NOT_READ_ONLY'}
  `);
