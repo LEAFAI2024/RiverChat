@@ -7,6 +7,14 @@
 const PING_TYPE = 'LC_SW_PING';
 const PONG_TYPE = 'LC_SW_PONG';
 const PONG_TIMEOUT_MS = 1500;
+const SAFE_NAVIGATION_ERROR_NAMES = new Set([
+  'AbortError',
+  'InvalidStateError',
+  'NotAllowedError',
+  'NotFoundError',
+  'SecurityError',
+  'TypeError',
+]);
 
 const pendingPongs = new Map();
 
@@ -24,13 +32,35 @@ self.addEventListener('message', (event) => {
 function pingClient(client) {
   return new Promise((resolve) => {
     pendingPongs.set(client.id, resolve);
-    setTimeout(() => {
+    const timeout = setTimeout(() => {
       if (pendingPongs.delete(client.id)) {
         resolve(false);
       }
     }, PONG_TIMEOUT_MS);
-    client.postMessage({ type: PING_TYPE });
+    try {
+      client.postMessage({ type: PING_TYPE });
+    } catch {
+      // A client can close after matchAll; treat a failed ping as unresponsive.
+      pendingPongs.delete(client.id);
+      clearTimeout(timeout);
+      resolve(false);
+    }
   });
+}
+
+function reportNavigationFailure(error) {
+  const errorName =
+    error && SAFE_NAVIGATION_ERROR_NAMES.has(error.name) ? error.name : 'NavigationError';
+  console.warn('Service worker could not reload an unresponsive client', errorName);
+}
+
+function navigateUnresponsiveClient(client) {
+  try {
+    // Do not await this promise: a navigation fetch can wait for activation to finish.
+    void client.navigate(client.url).catch(reportNavigationFailure);
+  } catch (error) {
+    reportNavigationFailure(error);
+  }
 }
 
 async function reloadUnresponsiveClients() {
@@ -46,11 +76,7 @@ async function reloadUnresponsiveClients() {
       if (responsive) {
         return;
       }
-      try {
-        await client.navigate(client.url);
-      } catch {
-        /* client closed or no longer controllable */
-      }
+      navigateUnresponsiveClient(client);
     }),
   );
 }
