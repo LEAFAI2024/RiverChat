@@ -313,6 +313,18 @@ export default function ActionLog({ userId }: { userId: string | undefined }) {
   return (
     <section aria-label={localize('com_ui_action_log_title')} className="min-w-0 space-y-3">
       <p className="text-text-secondary text-sm">{localize('com_ui_action_log_description')}</p>
+      <p className="text-text-secondary text-sm">
+        {localize('com_ui_action_log_reporting_notice')}
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        disabled={query.isFetching}
+        aria-busy={query.isFetching}
+        onClick={() => void query.refetch()}
+      >
+        {localize(query.isFetching ? 'com_ui_action_log_refreshing' : 'com_ui_action_log_refresh')}
+      </Button>
       {query.isLoading && <p role="status">{localize('com_ui_loading')}</p>}
       {query.isError && (
         <div role="alert" className="space-y-2">

@@ -5,7 +5,7 @@ import { initReactI18next } from 'react-i18next';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import type { ActionLogItem } from 'librechat-data-provider';
 import translation from '~/locales/en/translation.json';
 import ActionLog from '../ActionLog';
@@ -263,4 +263,46 @@ it('shows only persisted scoring details and policy versions without deriving a 
   expect(screen.getByText('Risk: 1')).toBeInTheDocument();
   expect(screen.getByText('Financial level: 0')).toBeInTheDocument();
   expect(screen.getByText('Amount level: A0')).toBeInTheDocument();
+});
+
+it('refreshes persisted records on demand and prevents duplicate refresh while the read is pending', async () => {
+  jest.mocked(dataService.getActionLog).mockResolvedValueOnce({ items: [] });
+  show();
+  await screen.findByText('No actions have been recorded yet.');
+  let complete!: (value: { items: ActionLogItem[] }) => void;
+  jest.mocked(dataService.getActionLog).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'Refresh Action Log' }));
+  const pending = screen.getByRole('button', { name: 'Refreshing Action Log…' });
+  expect(pending).toBeDisabled();
+  await userEvent.click(pending);
+  expect(dataService.getActionLog).toHaveBeenCalledTimes(2);
+  await act(async () => complete({ items: [instruction, completed] }));
+  expect(await screen.findByText('Work order created.')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Refresh Action Log' })).toBeEnabled();
+});
+
+it('identifies a reporting entry as an in-app record without claiming external delivery', async () => {
+  const report: ActionLogItem = {
+    ...completed,
+    eventId: 'in-app-report',
+    eventType: 'report_recorded',
+    status: 'reported',
+    reportedOutcome: 'completed',
+    reportingStatus: 'reported',
+  };
+  jest.mocked(dataService.getActionLog).mockResolvedValue({ items: [report] });
+  show();
+  expect(await screen.findByText('In-app reporting record')).toBeInTheDocument();
+  expect(screen.getByText('In-app report record saved')).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      'Reporting entries are in-app records. They do not confirm delivery of an external message or notification.',
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/notification.*sent|message.*delivered/i)).toBeNull();
 });
