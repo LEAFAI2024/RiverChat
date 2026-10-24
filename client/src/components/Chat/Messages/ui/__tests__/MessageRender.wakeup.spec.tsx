@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { ContentTypes, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ParentSubagentSummary, TMessage } from 'librechat-data-provider';
+import type { RefObject } from 'react';
 import type { TMessageChatContext } from '~/common';
 import { ShareMessagesProvider } from '~/components/Share/ShareMessagesProvider';
 import { ShareContext } from '~/Providers/ShareContext';
@@ -59,6 +60,16 @@ jest.mock('~/components/Chat/Messages/Content/MessageContent', () => ({
   __esModule: true,
   default: () => <div data-testid="message-content" />,
 }));
+jest.mock('~/components/Chat/Selection/PreviewReferenceLoader', () => ({
+  __esModule: true,
+  default: ({ message, targetRef }: { message: TMessage; targetRef?: RefObject<HTMLElement> }) => (
+    <span
+      data-testid="preview-reference-loader"
+      data-message-id={message.messageId}
+      data-has-target={String(targetRef != null)}
+    />
+  ),
+}));
 jest.mock('~/components/Chat/Messages/HoverButtons', () => ({
   __esModule: true,
   default: () => null,
@@ -107,6 +118,7 @@ function renderMessage(
   shared = false,
   submitted = false,
   dispatch?: TMessage,
+  isCreatedByUser = true,
 ) {
   const queryClient = new QueryClient();
   queryClient.setQueryData(
@@ -126,7 +138,7 @@ function renderMessage(
     messageId: 'wake',
     parentMessageId: 'parent',
     conversationId: 'conversation-1',
-    isCreatedByUser: true,
+    isCreatedByUser,
     isUserSubmitted: submitted,
     text,
   } as unknown as TMessage;
@@ -344,6 +356,22 @@ describe('MessageRender wake-up rows', () => {
 
     expect(screen.getByRole('heading', { hidden: true })).toHaveClass('sr-only');
     expect(screen.getByTestId('message-body')).toHaveClass('bg-surface-user-message');
+  });
+
+  it('mounts the source-reference loader against the rendered assistant message body', () => {
+    renderMessage('Task #2128', 'agent_lia', false, false, undefined, false);
+
+    expect(screen.getByTestId('preview-reference-loader')).toHaveAttribute(
+      'data-message-id',
+      'wake',
+    );
+    expect(screen.getByTestId('preview-reference-loader')).toHaveAttribute(
+      'data-has-target',
+      'true',
+    );
+    expect(screen.getByTestId('message-body')).toContainElement(
+      screen.getByTestId('preview-reference-loader'),
+    );
   });
 });
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, memo } from 'react';
+import React, { useCallback, useMemo, memo, useRef } from 'react';
 import { useRecoilValue } from 'recoil';
 import { Button } from '@librechat/client';
 import type { TMessage } from 'librechat-data-provider';
@@ -11,6 +11,7 @@ import {
   getHeaderPrefixForScreenReader,
 } from '~/utils';
 import { revealOnRowHoverClasses, messageFooterClasses } from '~/components/Chat/Messages/styles';
+import PreviewReferenceLoader from '~/components/Chat/Selection/PreviewReferenceLoader';
 import { parseWakeupMessage } from '~/components/Chat/Messages/Content/Parts/wakeup';
 import Elapsed, { shouldShowElapsed } from '~/components/Chat/Messages/Elapsed';
 import { getHeaderHoverLabel } from '~/components/Chat/Messages/ui/HeaderLabel';
@@ -91,6 +92,7 @@ const MessageRender = memo(function MessageRender({
 }: MessageRenderProps) {
   const localize = useLocalize();
   const workSelection = useWorkSelection();
+  const previewTargetRef = useRef<HTMLDivElement>(null);
   const replyText = typeof msg?.text === 'string' ? msg.text : '';
   const {
     ask,
@@ -189,6 +191,7 @@ const MessageRender = memo(function MessageRender({
       hasParallelContent={hasParallelContent}
       fullWidth={maximizeChatSpace}
       isEditing={edit}
+      bodyRef={previewTargetRef}
       systemLabel={
         wakeupDisplay != null && subagentWakeup == null && !edit
           ? localize('com_ui_system_event')
@@ -263,6 +266,7 @@ const MessageRender = memo(function MessageRender({
       }
     >
       <MessageContext.Provider value={messageContextValue}>
+        <PreviewReferenceLoader message={msg} targetRef={previewTargetRef} />
         {showOwnerText && <PrivateText message={msg} />}
         {!showOwnerText &&
           (wakeupDisplay != null && !edit ? (
