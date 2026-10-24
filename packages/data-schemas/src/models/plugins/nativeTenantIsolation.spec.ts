@@ -120,7 +120,7 @@ test('absent create/insertMany/upsert/replacement never stamp the identity tenan
     Content.collection.find({ name: { $in: ['replacement', 'inserted', 'upserted'] } }).toArray(),
   );
   expect(rows).toHaveLength(3);
-  for (const row of rows) expect(Object.hasOwn(row, 'tenantId')).toBe(false);
+  for (const row of rows) expect(Object.prototype.hasOwnProperty.call(row, 'tenantId')).toBe(false);
 });
 
 test.each([null, '', 'identity-a', 'foreign-b'])(
@@ -332,7 +332,7 @@ test('native absent bulk upsert stays absent; insertMany and bulk replacements r
   });
   const row = await runAsSystem(async () => Content.collection.findOne({ name: 'bulk-upsert' }));
   if (!row) throw new Error('SYNTHETIC_MISSING');
-  expect(Object.hasOwn(row, 'tenantId')).toBe(false);
+  expect(Object.prototype.hasOwnProperty.call(row, 'tenantId')).toBe(false);
   expect(
     await runAsSystem(async () =>
       Content.countDocuments({
@@ -377,7 +377,7 @@ test('an omitted optional tenant assignment is normalized without storing a tena
   );
   if (!row) throw new Error('SYNTHETIC_MISSING');
   expect(row.value).toBe(64);
-  expect(Object.hasOwn(row, 'tenantId')).toBe(false);
+  expect(Object.prototype.hasOwnProperty.call(row, 'tenantId')).toBe(false);
   expect((await runAsSystem(async () => Content.findOne({ name: 'named-a' })))?.value).toBe(3);
 });
 
@@ -532,7 +532,7 @@ test('Notebook native note edits append existing history while daily logs remain
   });
   const stored = await runAsSystem(async () => Notebook.collection.findOne({ id: note.id }));
   if (!stored) throw new Error('SYNTHETIC_MISSING');
-  expect(Object.hasOwn(stored, 'tenantId')).toBe(false);
+  expect(Object.prototype.hasOwnProperty.call(stored, 'tenantId')).toBe(false);
   expect(
     (await runAsSystem(async () => Notebook.collection.findOne({ id: daily.id })))?.content,
   ).toBe(daily.content);
