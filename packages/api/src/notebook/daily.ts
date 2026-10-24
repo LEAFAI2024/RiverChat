@@ -2,7 +2,7 @@ import { z } from 'zod';
 import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { NOTEBOOK_DAILY_SELECTION } from 'librechat-data-provider';
-import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
+import { getNativeTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type { INotebook, IMessage, IConversation } from '@librechat/data-schemas';
 import type { NotebookItem } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
@@ -232,7 +232,7 @@ function validate(input: DailyLogInput, now: Date) {
   if (!mongoose.isObjectIdOrHexString(input.ownerId)) throw new DailyLogError('AUTH_REQUIRED');
   if (getUserId() && getUserId() !== input.ownerId)
     throw new DailyLogError('DAILY_LOG_OWNER_MISMATCH');
-  const tenantId = getTenantId();
+  const tenantId = getNativeTenantId();
   if (tenantId === SYSTEM_TENANT_ID) throw new DailyLogError('DAILY_LOG_TENANT_REQUIRED');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(input.day)) throw new DailyLogError('INVALID_DAILY_LOG_DAY');
   const midnight = new Date(`${input.day}T00:00:00.000Z`);
@@ -437,7 +437,7 @@ export async function generateDailyLog(
     const row = await models.Notebook.create({
       id,
       user: scope.user,
-      tenantId,
+      ...(tenantId !== undefined ? { tenantId } : {}),
       kind: 'daily_log',
       archived: false,
       title: `Daily work journal — ${input.day}`,

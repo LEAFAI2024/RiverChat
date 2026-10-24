@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import {
   createModels,
   logger,
-  getTenantId,
+  getNativeTenantId,
   getUserId,
   SYSTEM_TENANT_ID,
 } from '@librechat/data-schemas';
@@ -79,13 +79,14 @@ export async function saveNotebookNote(
     throw new Error('AUTH_REQUIRED');
   if (getUserId() && getUserId()?.toLowerCase() !== authenticatedOwner.toLowerCase())
     throw new Error('NOTEBOOK_OWNER_MISMATCH');
-  if (getTenantId() === SYSTEM_TENANT_ID) throw new Error('NOTEBOOK_TENANT_REQUIRED');
+  const tenantId = getNativeTenantId();
+  if (tenantId === SYSTEM_TENANT_ID) throw new Error('NOTEBOOK_TENANT_REQUIRED');
   const values = notebookInputSchema.parse(input);
   return serializeNotebook(
     await model.create({
       id: randomUUID(),
       user: authenticatedOwner,
-      tenantId: getTenantId(),
+      ...(tenantId !== undefined ? { tenantId } : {}),
       ...values,
       kind: 'note',
       archived: false,
@@ -113,7 +114,7 @@ export function createNotebookHandlers(
       res.status(403).json({ error: 'NOTEBOOK_OWNER_MISMATCH' });
       return;
     }
-    const tenantId = getTenantId();
+    const tenantId = getNativeTenantId();
     if (tenantId === SYSTEM_TENANT_ID) {
       res.status(403).json({ error: 'NOTEBOOK_TENANT_REQUIRED' });
       return;
@@ -195,7 +196,7 @@ export function createNotebookHandlers(
             Conversation: sourceModels.Conversation,
           },
           user,
-          getTenantId(),
+          getNativeTenantId(),
         );
       }
       const items = rows.slice(0, 50).map(serializeNotebook);
