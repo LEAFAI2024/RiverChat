@@ -72,14 +72,25 @@ The additional MessageNav regressions use the actual component with controlled D
 
 Visible Chrome on the unchanged live frontend reproduced the refresh defect: `scrollTop=0`, viewport 497px, scrollHeight 9410px, bottom gap **8913px**, 39 logical rows / 13 mounted rows. Screenshot: `D:/LIN_RD/_tmp/LibreChat/chat-position-20261025/chrome-before-refresh.jpg`. This is baseline evidence, not candidate acceptance.
 
-BB is preparing a fixed-lock candidate frontend. Online browser/API verification was paused during BB's separately authorized shared-service maintenance; this batch has performed no sends or business-data writes. Resume candidate testing only after BB confirms recovery.
+BB built a fixed-lock preview from product checkpoint `97244a6a6974b285f735eb30b360af92f7325bed`, image `sha256:6463b8d00c032ad9d3d71cdc7e51b65dca52e8eb3fc24f738db1488e806419f3`, at visible Chrome origin `http://127.0.0.1:33091`. The frozen-lock frontend build succeeded; the preview retains development dependencies. Runtime sources and lockfile are identical between that checkpoint and `ce8be000ac87c2fb68f36ddfb39f49c959b4ae60` (only tests/documentation differ). The preview initially reached the normal login form; no credential/token/cookie was copied or authentication bypassed.
 
 ## Outstanding acceptance gates
 
-- Exact candidate frontend bundle and matching dependency resolution, coordinated with BB; do not change the live API/frontend to create test evidence.
+- Candidate bundle is built with the fixed lockfile; normal authenticated Chrome acceptance remains pending. Do not change the live API/frontend to create test evidence.
 - Visible Chrome: refresh, upward loading, repeated bottom navigation, failed loading/retry, reader interruption, delayed layout and route switching. Record bottom gap, stable visible message ID/offset and network behavior.
 - Subagent review of the final candidate and results, then independent delivery to BB.
 - Typecheck and available build/static checks; distinguish existing/environment failures from this change.
 - Lighthouse's configured hidden browser must not be launched without the user's explicit exception. No browser process was created for this batch.
 
 No claim of completion, integration or deployment is valid until these gates are updated with actual evidence.
+## Latest verification and external blockers
+
+At source/test checkpoint `ce8be000ac87c2fb68f36ddfb39f49c959b4ae60`, the four focused suites were run together using the command above plus `MessageNav.spec.tsx`, with a 1536 MB Node heap. Result: **4 suites / 203 tests passed, exit 0**, 21.438 seconds. Receipts: `D:/LIN_RD/_tmp/LibreChat/chat-position-20261025/final-focused.log` and `final-focused.xml`. Expected failure-path console diagnostics remain in the log. This is component/query regression evidence, not native Chrome acceptance.
+
+BB paused candidate Chrome acceptance after the user reported empty history on the unchanged live 33090 service. A separate visible Chrome diagnostic tab confirmed `/api/user` HTTP 200 with the same owner and a populated tenant, `/api/convos` HTTP 200 with zero conversations, and `/api/projects` HTTP 200 with zero projects. The authorized group-context endpoint still returned 84 groups including Hillcrest and Vista Lavender. BB independently reported the old owner's 24 conversations / 1551 messages still present without tenant fields. These observations establish a scope mismatch to investigate; this batch does not migrate data or relax tenant filtering. Screenshot: `live-scope-blocker.jpg` in the external QA directory. The original user tab was left untouched.
+
+An independent subagent reviewed the exact `ce8be000` diff for incident overlap: no auth, owner, list scope, API base or proxy changes were found. `ChatView` changes only viewport lifetime/readiness; the changed message query only adds accepted-latest tracking. This excludes identified source changes, not all possible runtime causes, and is not final browser acceptance.
+
+A planned canonical full TypeScript comparison was **not launched**: BB measured Docker's total available RAM at approximately 3.824 GiB while live services were running, so a 5 GiB test container / 4 GiB heap was rejected. No Docker global memory setting, live service resource limit, or production volume was changed. A host-only sequential comparison has been proposed but remains on BB's resource hold. Full typechecking is not passed.
+
+The active worktree remains clean at the source/test checkpoint. No live deployment, customer message, business-data mutation, or MemoryCore/P3/P4 change has been made. The candidate is **not release-ready** until normal authenticated Chrome refresh, older loading, bottom navigation and failure/retry are actually verified, followed by final subagent review.
