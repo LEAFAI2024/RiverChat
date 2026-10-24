@@ -61,6 +61,7 @@ import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/t
 import type { WhatsAppCompanyLineReadPort } from '../leaf/whatsapp/assistant-tools';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
 import type { SkillContentInput } from '../protection/adapters/submissions';
+import type { WhatsAppActionPort } from '../leaf/whatsapp/action-tools';
 import type { RepositoryInstructionSource } from '../code/instructions';
 import type { CommunityToolPort } from '../leaf/work/community-tools';
 import type { ResolvedChatProjectContext } from '../projects/context';
@@ -130,8 +131,10 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
+import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
+import { hasConsumedActionApproval } from '../actionGovernance/approval';
 import { getLeafFeatureAuthorizer } from '../leaf/features/permissions';
 import { createLeafCommunityTools } from '../leaf/work/community-tools';
 import { bindLeafExecutionTools } from '../leaf/work/execution-tools';
@@ -463,8 +466,7 @@ export function resolveResendToolResources({
 
 function getMaxCatalogSkills(runtime: AgentExecutionContext): number | undefined {
   const endpoints = runtime.appConfig?.endpoints as
-    | Record<string, { skills?: { maxCatalogSkills?: number } } | undefined>
-    | undefined;
+    Record<string, { skills?: { maxCatalogSkills?: number } } | undefined> | undefined;
   return endpoints?.[EModelEndpoint.agents]?.skills?.maxCatalogSkills;
 }
 
@@ -1209,7 +1211,7 @@ export async function initializeAgent(
   const req = params.req;
   const res = params.res;
   const isLeafRequest = req?.user?.provider === 'leaf' && res != null && user?.id === req.user.id;
-  if (isLeafRequest && isInitialAgent && res != null) {
+  if (isLeafRequest && isInitialAgent && res != null && !hasConsumedActionApproval(res, user.id)) {
     bindActionTurn(res, {
       userId: user.id,
       conversationId,
@@ -2419,7 +2421,19 @@ export async function initializeAgent(
             maxToolResultCharsResolved,
           )
         : [];
-    if (typeof res.locals?.leafWhatsAppCompanyLineReadPort === 'function') {
+    if (typeof res.locals?.leafWhatsAppActionPort === 'function') {
+      if (appConfig?.endpoints?.agents?.toolApproval?.enabled !== true)
+        throw new Error('WHATSAPP_ACTION_APPROVAL_RUNTIME_REQUIRED');
+      workTools.push(
+        ...createWhatsAppActionTools(
+          res.locals.leafWhatsAppActionPort as WhatsAppActionPort,
+          agent.id,
+          maxToolResultCharsResolved,
+        ),
+      );
+      if (typeof res.locals.leafWhatsAppCompanyLineContext === 'string')
+        appendAdditionalInstructions(agent, res.locals.leafWhatsAppCompanyLineContext);
+    } else if (typeof res.locals?.leafWhatsAppCompanyLineReadPort === 'function') {
       workTools.push(
         ...createWhatsAppCompanyLineAssistantReadTools(
           res.locals.leafWhatsAppCompanyLineReadPort as WhatsAppCompanyLineReadPort,

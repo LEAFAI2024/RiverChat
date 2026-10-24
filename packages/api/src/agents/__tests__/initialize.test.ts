@@ -363,6 +363,58 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     ]);
     expect(resolveLeafExecutionTools(res, 'leaf', agent.id, whatsappToolNames)).toHaveLength(3);
   });
+  test('installs governed query and send tools instead of unlogged read tools', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    if (!req.config) throw new Error('Missing test application configuration');
+    req.config.endpoints = { agents: { toolApproval: { enabled: true, mode: 'bypass' } } };
+    res.locals = { leafWhatsAppActionPort: jest.fn(), leafWhatsAppCompanyLineReadPort: jest.fn() };
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    const installed: readonly GenericTool[] = result.tools;
+    const names = installed
+      .filter((item) => typeof item !== 'string' && item.name.includes('whatsapp'))
+      .map((item) => item.name);
+    expect(names).toEqual([
+      'leaf_company_whatsapp_lines',
+      'leaf_company_whatsapp_chats',
+      'leaf_company_whatsapp_messages',
+      'leaf_company_whatsapp_send',
+    ]);
+    expect(resolveLeafExecutionTools(res, 'leaf', agent.id, names)).toHaveLength(4);
+    expect(res.locals.leafWhatsAppCompanyLineReadPort).not.toHaveBeenCalled();
+    expect(res.locals.leafWhatsAppActionPort).not.toHaveBeenCalled();
+  });
+  test('rejects governed tools without native approval support instead of falling back', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    res.locals = { leafWhatsAppActionPort: jest.fn(), leafWhatsAppCompanyLineReadPort: jest.fn() };
+    await expect(
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent: true,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+        },
+        db,
+      ),
+    ).rejects.toThrow('WHATSAPP_ACTION_APPROVAL_RUNTIME_REQUIRED');
+    expect(res.locals.leafWhatsAppCompanyLineReadPort).not.toHaveBeenCalled();
+  });
   test('does not register WhatsApp query tools when the loader omits structured tools', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];

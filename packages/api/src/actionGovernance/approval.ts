@@ -1,23 +1,11 @@
-import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import type { ToolApprovalDecisionMap, HookCallback } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { ResolvedToolApprovalHook } from '../agents/hitl/hooks';
+import type { WhatsAppSendAction } from '../leaf/whatsapp/inputs';
+import { whatsappSendActionSchema } from '../leaf/whatsapp/inputs';
 
 const sendTool = 'leaf_company_whatsapp_send';
-const editedSendSchema = z
-  .object({
-    groupId: z.string().regex(/^[1-9][0-9]*$/),
-    accountId: z.string().uuid(),
-    policyVersion: z.number().int().positive().safe().optional(),
-    chatId: z.string().regex(/^\d+(?:-\d+)?@(?:s\.whatsapp\.net|g\.us|lid)$/),
-    text: z
-      .string()
-      .min(1)
-      .max(65536)
-      .refine((value) => !value.includes('\0') && value.trim().length > 0),
-  })
-  .strict();
 export const whatsappActionToolNames = Object.freeze([
   'leaf_company_whatsapp_lines',
   'leaf_company_whatsapp_chats',
@@ -42,7 +30,7 @@ export interface ActionApprovalReceipt extends ActionApprovalScope {
   readonly argumentsDigest: string;
   readonly proposedArgumentsDigest: string;
   readonly decision: 'approve' | 'reject' | 'edit';
-  readonly finalArguments?: Readonly<z.infer<typeof editedSendSchema>>;
+  readonly finalArguments?: Readonly<WhatsAppSendAction>;
   readonly claimReference: string;
   readonly recordedAt: string;
 }
@@ -77,6 +65,27 @@ interface Entry {
   binding?: boolean;
 }
 const entries = new WeakMap<object, Entry>();
+
+/** A verified native resume has no new user-message persistence promise. This is not execution authority. */
+export function hasConsumedActionApproval(response: object, userId: string): boolean {
+  const current = entries.get(response);
+  return (
+    current?.failed !== true &&
+    current?.generation?.userId === userId &&
+    current.receipts != null &&
+    current.receipts.size > 0
+  );
+}
+
+/** Source evidence only. A subsequent tool call must obtain its own execution decision. */
+export function resolveConsumedActionSourceReceipt(
+  response: object,
+  userId: string,
+): ActionApprovalReceipt | undefined {
+  resolveActionApprovalGeneration(response, userId);
+  const state = entries.get(response);
+  return state?.receipts?.values().next().value;
+}
 const validId = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.trim() === value && !value.includes('\0');
 const epoch = (value: unknown): value is number =>
@@ -305,11 +314,11 @@ export async function bindConsumedActionApprovals(
       )
         throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
       const proposedArgumentsDigest = digestActionApprovalArguments(request.arguments);
-      let finalArguments: Readonly<z.infer<typeof editedSendSchema>> | undefined;
+      let finalArguments: Readonly<WhatsAppSendAction> | undefined;
       if (decision.type === 'edit') {
         if (request.name !== sendTool) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
         digestActionApprovalArguments(decision.updatedInput);
-        const parsed = editedSendSchema.safeParse(decision.updatedInput);
+        const parsed = whatsappSendActionSchema.safeParse(decision.updatedInput);
         if (!parsed.success) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
         const { text: proposedText, ...proposedScope } = request.arguments;
         const { text: finalText, ...finalScope } = parsed.data;

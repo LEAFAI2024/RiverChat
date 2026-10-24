@@ -1,13 +1,18 @@
 const mongoose = require('mongoose');
 const { Types } = mongoose;
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
-const { createActionGovernanceMethods } = require('@librechat/data-schemas');
+const {
+  createActionGovernanceMethods,
+  createOwnedNativeUserInstructionMethods,
+} = require('@librechat/data-schemas');
 const {
   createLeafRuntime,
   createWhatsAppCompanyLineAdminAccess,
   createWhatsAppCompanyLineAdminUserResolvers,
   createWorkHandoffAuthority,
   invalidateCachedAuthUserDoc,
+  GenerationJobManager,
+  resolveRequestTenantId,
 } = require('@librechat/api');
 const {
   CacheKeys,
@@ -52,8 +57,11 @@ const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
 
 module.exports = createLeafRuntime({
+  getNativeTenantId: resolveRequestTenantId,
   actionGovernance: {
     store: createActionGovernanceMethods(mongoose),
+    sources: createOwnedNativeUserInstructionMethods(mongoose),
+    generation: GenerationJobManager,
     loadConfig: getAppConfig,
   },
   env: process.env,

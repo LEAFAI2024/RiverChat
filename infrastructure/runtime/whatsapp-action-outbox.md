@@ -49,8 +49,10 @@ uncertain dispatch as a failed send.
 
 ## Release boundary
 
-This storage batch does not wire send producers, consumers, timers or live
-schema initialization. The [format-5 backup companion](whatsapp-core-backup.md)
+The original storage batch did not wire producers or workers. The subsequent
+[execution composition](whatsapp-action-execution.md) supplies those components
+behind an explicit disabled-by-default configuration flag. This queue alone
+does not enable them. The [format-5 backup companion](whatsapp-core-backup.md)
 must be integrated before deploying a producer; it covers
 `leaf_whatsapp.action_outbox` and `approved_replies` with versioned
 source/isolated-restore comparison. Existing format-4 core snapshots

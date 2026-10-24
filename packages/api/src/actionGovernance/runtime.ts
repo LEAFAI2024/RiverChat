@@ -1,6 +1,9 @@
 import { actionGovernanceConfigSchema } from 'librechat-data-provider';
 import type { ActionGovernanceConfig, ActionGovernanceMethods } from 'librechat-data-provider';
+import type { OwnedNativeUserInstructionReader } from 'librechat-data-provider';
 import type { Request, Router } from 'express';
+import type { WhatsAppExecutionDependencies } from './execution';
+import type { WhatsAppActionGenerationPort } from './whatsapp';
 import type { ActionGovernanceAdminOptions } from './admin';
 import type { AuthContext } from '../leaf/foundation/types';
 import { createActionGovernanceAdminRouter } from './admin';
@@ -8,6 +11,9 @@ import { createActionLogRouter } from './http';
 
 export interface ActionGovernanceDependencies {
   store: ActionGovernanceMethods;
+  sources?: OwnedNativeUserInstructionReader;
+  generation?: WhatsAppActionGenerationPort;
+  assessWhatsAppAction?: WhatsAppExecutionDependencies['score'];
   loadConfig: (options: {
     baseOnly: true;
   }) => Promise<{ config?: { actionGovernance?: ActionGovernanceConfig } }>;
@@ -49,7 +55,10 @@ export function createActionGovernanceRuntime(
     },
     read: async (scope) => {
       const config = await settings();
-      return options.dependencies.store.listActionLogEvents({ ...scope, limit: config.logPageSize });
+      return options.dependencies.store.listActionLogEvents({
+        ...scope,
+        limit: config.logPageSize,
+      });
     },
   });
   const adminRouter = createActionGovernanceAdminRouter({

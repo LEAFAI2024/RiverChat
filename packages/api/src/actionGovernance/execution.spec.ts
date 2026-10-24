@@ -1,0 +1,162 @@
+import { actionPolicySchema, actionGovernanceConfigSchema } from 'librechat-data-provider';
+import type { ActionLogItem } from 'librechat-data-provider';
+import type { WhatsAppExecutionDependencies, WhatsAppExecutionIdentity } from './execution';
+import type { ActionInstructionSource } from './events';
+import { digestActionApprovalArguments } from './approval';
+import { WhatsAppActionExecution } from './execution';
+
+const source: ActionInstructionSource = {
+  tenantId: 'tenant',
+  nativeTenantId: 'tenant',
+  userId: 'user',
+  conversationId: 'conversation',
+  instructionMessageId: 'human',
+  text: 'send this exact instruction',
+  createdAt: '2026-10-25T00:00:00.000Z',
+  projectId: '764',
+};
+const identity: WhatsAppExecutionIdentity = {
+  ...source,
+  assistantMessageId: 'response',
+  runEpoch: 1000,
+  toolCallId: 'call',
+  toolName: 'leaf_company_whatsapp_send',
+  agentId: 'agent',
+};
+const input = {
+  groupId: '764',
+  text: 'Hello',
+  chatId: '123@s.whatsapp.net',
+  accountId: '12345678-1234-4234-a234-123456789012',
+};
+function setup() {
+  const events = new Map<string, ActionLogItem>();
+  const policy = actionPolicySchema.parse({
+    ...actionGovernanceConfigSchema.parse({}).policyDefaults,
+    scopeType: 'project',
+    scopeId: '764',
+    version: 1,
+    updatedAt: '2026-10-25T00:00:00.000Z',
+    updatedBy: 'admin',
+  });
+  const dependencies: WhatsAppExecutionDependencies = {
+    outbox: {
+      get: jest.fn(async ({ eventId }) => events.get(eventId) ?? null),
+      enqueueEvents: jest.fn(async ({ events: batch }) => {
+        for (const event of batch) events.set(event.eventId, event);
+      }),
+      enqueue: jest.fn(async (_client, { event }) => {
+        events.set(event.eventId, event);
+      }),
+      settleAction: jest.fn(async ({ terminal, report }) => {
+        events.set(terminal.eventId, terminal);
+        events.set(report.eventId, report);
+        return terminal;
+      }),
+    },
+    policies: { getActionPoliciesForScopes: jest.fn(async () => [policy]) },
+    score: jest.fn(async () => undefined),
+    now: () => '2026-10-25T00:01:00.000Z',
+  };
+  return { dependencies, execution: new WhatsAppActionExecution(dependencies), events, policy };
+}
+it('retains original source, exact review input and saved policy without inventing CRS grades', async () => {
+  const { execution, events } = setup();
+  const plan = await execution.prepare(identity, source, { ...input, policyVersion: 999 });
+  expect(plan.assessment).toMatchObject({
+    decision: 'unscorable',
+    reasonCode: 'CRS_SCORE_REQUIRED',
+  });
+  expect(plan.assessment?.score).toBeUndefined();
+  expect(plan.input.policyVersion).toBe(1);
+  expect([...events.values()].find((event) => event.eventType === 'instruction')).toMatchObject({
+    content: source.text,
+    createdAt: source.createdAt,
+  });
+  expect((await execution.prepare(identity, source, input)).event).toEqual(plan.event);
+});
+it('blocks a changed policy from reusing the same reviewed tool call', async () => {
+  const { execution, policy } = setup();
+  await execution.prepare(identity, source, input);
+  policy.version = 2;
+  await expect(execution.prepare(identity, source, input)).rejects.toMatchObject({
+    code: 'WHATSAPP_ACTION_REVIEW_CHANGED',
+  });
+});
+it('records rejection and mandatory in-app report without execution', async () => {
+  const { execution, events } = setup();
+  const plan = await execution.prepare(identity, source, input);
+  await execution.recordDecision(
+    {
+      ...identity,
+      actionId: 'native-batch',
+      argumentsDigest: digestActionApprovalArguments(plan.input),
+      proposedArgumentsDigest: digestActionApprovalArguments(plan.input),
+      decision: 'reject',
+      claimReference: 'durable-provider-claim',
+      recordedAt: '2026-10-25T00:02:00.000Z',
+    },
+    source.tenantId,
+  );
+  expect(
+    [...events.values()].filter((event) => event.eventType === 'action_cancelled'),
+  ).toHaveLength(1);
+  const report = [...events.values()].find((event) => event.eventType === 'report_recorded');
+  expect(JSON.parse(report!.content!)).toMatchObject({
+    channel: 'action_log',
+    externalNotification: 'not_sent',
+    outcome: 'cancelled',
+  });
+});
+it('rejects changed approval arguments and cross-owner source', async () => {
+  const { execution } = setup();
+  const plan = await execution.prepare(identity, source, input);
+  await expect(
+    execution.recordDecision(
+      {
+        ...identity,
+        actionId: 'native-batch',
+        argumentsDigest: digestActionApprovalArguments(input),
+        proposedArgumentsDigest: digestActionApprovalArguments(plan.input),
+        decision: 'approve',
+        claimReference: 'claim',
+        recordedAt: '2026-10-25T00:02:00.000Z',
+      },
+      source.tenantId,
+    ),
+  ).rejects.toMatchObject({ code: 'WHATSAPP_ACTION_REVIEW_CHANGED' });
+  await expect(
+    execution.prepare(identity, { ...source, userId: 'other' }, plan.input),
+  ).rejects.toMatchObject({ code: 'WHATSAPP_ACTION_SOURCE_MISMATCH' });
+});
+
+it.each(['approve', 'edit'] as const)(
+  'retains durable %s approval when a later cancellation settles',
+  async (decision) => {
+    const { execution, events } = setup();
+    const plan = await execution.prepare(identity, source, input);
+    const finalInput =
+      decision === 'edit' ? { ...plan.input, text: 'Human final draft' } : plan.input;
+    await execution.recordDecision(
+      {
+        ...identity,
+        actionId: 'batch',
+        decision,
+        proposedArgumentsDigest: digestActionApprovalArguments(plan.input),
+        argumentsDigest: digestActionApprovalArguments(finalInput),
+        ...(decision === 'edit'
+          ? { finalArguments: { ...input, policyVersion: 1, text: 'Human final draft' } }
+          : {}),
+        claimReference: 'claim',
+        recordedAt: '2026-10-25T00:02:00.000Z',
+      },
+      source.tenantId,
+    );
+    const restored = await execution.loadDurablePlan(identity);
+    expect(restored.event.approvalStatus).toBe('awaiting');
+    await execution.stopAction(restored, 'Generation cancelled');
+    expect(
+      [...events.values()].find((event) => event.eventType === 'action_cancelled'),
+    ).toMatchObject({ approvalStatus: 'approved' });
+  },
+);

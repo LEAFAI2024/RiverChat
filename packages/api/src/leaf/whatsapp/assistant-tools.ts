@@ -12,7 +12,7 @@ const timestamp = z
   .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/)
   .datetime({ offset: true });
 
-function timestampMicroseconds(value: string): bigint {
+export function whatsappTimestampMicroseconds(value: string): bigint {
   const milliseconds = Date.parse(value);
   const fraction = value.match(/\.(\d{1,6})(?=Z|[+-])/u)?.[1] ?? '';
   return BigInt(milliseconds) * 1000n + BigInt(fraction.padEnd(6, '0').slice(3) || '0');
@@ -41,7 +41,9 @@ const inputs = {
     .strict()
     .refine(
       ({ after, before }) =>
-        !after || !before || timestampMicroseconds(after) < timestampMicroseconds(before),
+        !after ||
+        !before ||
+        whatsappTimestampMicroseconds(after) < whatsappTimestampMicroseconds(before),
     ),
 };
 
@@ -105,12 +107,9 @@ export function createWhatsAppCompanyLineAssistantReadTools(
             return JSON.stringify({ success: false, code: 'WHATSAPP_READ_RESULT_TOO_LARGE' });
           return output;
         } catch (error) {
-          const code =
-            error instanceof ZodError
-              ? 'WHATSAPP_READ_INPUT_INVALID'
-              : error instanceof FoundationError
-                ? error.code
-                : 'WHATSAPP_READ_UNAVAILABLE';
+          let code = 'WHATSAPP_READ_UNAVAILABLE';
+          if (error instanceof ZodError) code = 'WHATSAPP_READ_INPUT_INVALID';
+          else if (error instanceof FoundationError) code = error.code;
           return JSON.stringify({ success: false, code });
         }
       },
