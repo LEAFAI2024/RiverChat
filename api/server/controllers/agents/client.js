@@ -58,6 +58,7 @@ const {
   isHITLEnabled,
   resolveToolApprovalPolicy,
   buildToolApprovalHooks,
+  mergeActionApprovalHooks,
   buildToolApprovalExecutionConfig,
   collectAttachedCodeEnvironmentAgentIds,
   collectAttachedCodeEnvironmentPolicySettings,
@@ -4594,12 +4595,21 @@ class AgentClient extends BaseClient {
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
       });
       const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
-        ? buildToolApprovalHooks({
-            userId: this.options.req?.user?.id,
-            conversationId: this.conversationId,
-            tenantId: resolveRequestTenantId(this.options.req ?? {}),
-            appConfig,
-          })
+        ? mergeActionApprovalHooks(
+            this.options.res,
+            buildToolApprovalHooks({
+              userId: this.options.req?.user?.id,
+              conversationId: this.conversationId,
+              tenantId: resolveRequestTenantId(this.options.req ?? {}),
+              appConfig,
+            }),
+            {
+              userId: this.options.req?.user?.id,
+              conversationId: this.conversationId,
+              assistantMessageId: this.responseMessageId,
+              runEpoch: this.jobCreatedAt,
+            },
+          )
         : undefined;
       const admissionToolApprovalHooks = [
         ...(resolvedToolApprovalHooks ?? []),
@@ -5477,12 +5487,21 @@ class AgentClient extends BaseClient {
       /** @type {AppConfig['endpoints']['agents']} */
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
       const resolvedToolApprovalHooks = isHITLEnabled(agentsEConfig?.toolApproval)
-        ? buildToolApprovalHooks({
-            userId: this.options.req?.user?.id,
-            conversationId: this.conversationId,
-            tenantId: resolveRequestTenantId(this.options.req ?? {}),
-            appConfig,
-          })
+        ? mergeActionApprovalHooks(
+            this.options.res,
+            buildToolApprovalHooks({
+              userId: this.options.req?.user?.id,
+              conversationId: this.conversationId,
+              tenantId: resolveRequestTenantId(this.options.req ?? {}),
+              appConfig,
+            }),
+            {
+              userId: this.options.req?.user?.id,
+              conversationId: this.conversationId,
+              assistantMessageId: this.responseMessageId,
+              runEpoch: this.jobCreatedAt,
+            },
+          )
         : undefined;
 
       BaseClient.prototype.setModelBoundStoredMessages.call(

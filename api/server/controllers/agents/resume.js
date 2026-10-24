@@ -15,6 +15,7 @@ const {
   GENERATION_RECOVERY_FAILED_ERROR,
   isPendingActionStale,
   resolveToolApprovalResume,
+  bindConsumedActionApprovals,
   recordToolApprovalAllows,
   resolveRequestTenantId,
   captureCompletedTencentTurn,
@@ -1878,6 +1879,21 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         }
         return;
       }
+      await bindConsumedActionApprovals(
+        res,
+        {
+          tenantId: resolveRequestTenantId(req),
+          userId,
+          conversationId,
+          runEpoch: job.createdAt,
+          assistantMessageId: job.metadata.responseMessageId,
+          claimWon: claimed,
+          providerExecutionId,
+          pendingAction,
+          decisions: mapped.resumeValue,
+        },
+        () => GenerationJobManager.getJobStore().getJob(streamId),
+      );
       eventLeaseTransferredToRun = true;
 
       /**

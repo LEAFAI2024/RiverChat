@@ -1,0 +1,198 @@
+import { z } from 'zod';
+import { MemorySaver } from '@langchain/langgraph';
+import { tool } from '@librechat/agents/langchain/tools';
+import { HumanMessage } from '@librechat/agents/langchain/messages';
+import {
+  Run,
+  HookRegistry,
+  Providers,
+  FakeChatModel,
+  createToolPolicyHook,
+} from '@librechat/agents';
+import type { Agents } from 'librechat-data-provider';
+import {
+  bindActionApprovalCallbacks,
+  bindConsumedActionApprovals,
+  mergeActionApprovalHooks,
+  resolveActionApproval,
+} from './approval';
+
+const name = 'leaf_company_whatsapp_send';
+const proposed = {
+  groupId: '764',
+  accountId: 'synthetic-account',
+  chatId: 'synthetic-recipient',
+  text: 'Exact synthetic proposal',
+};
+const scope = {
+  tenantId: 'synthetic-tenant',
+  userId: 'synthetic-owner',
+  conversationId: 'synthetic-conversation',
+  runEpoch: 1000,
+  assistantMessageId: 'synthetic-response',
+};
+const config = {
+  configurable: { thread_id: scope.conversationId, user_id: scope.userId },
+  streamMode: 'values' as const,
+  version: 'v2' as const,
+};
+test.each([
+  ['approve', false, false, false],
+  ['reject', false, false, false],
+  ['approve', true, false, false],
+  ['deny', false, false, false],
+  ['approve', false, true, false],
+  ['approve', false, true, true],
+] as const)(
+  'real SDK honors %s rewrite=%s serverAllow=%s staticAsk=%s',
+  async (decision, rewrite, serverAllow, staticAsk) => {
+    const saver = new MemorySaver();
+    const sent = jest.fn();
+    const recordDecision = jest.fn(async () => undefined);
+    const initialResponse = {},
+      resumedResponse = {};
+    for (const response of [initialResponse, resumedResponse])
+      bindActionApprovalCallbacks(response, {
+        recordDecision,
+        beforeReview: async () => (serverAllow ? { decision: 'allow' } : {}),
+      });
+    async function build(response: object, rewrite = false) {
+      const hooks = new HookRegistry();
+      hooks.register('PreToolUse', {
+        hooks: [
+          createToolPolicyHook({
+            mode: 'bypass',
+            allow: [name],
+            deny: decision === 'deny' ? [name] : [],
+            ask: staticAsk ? [name] : [],
+          }),
+        ],
+      });
+      for (const resolved of mergeActionApprovalHooks(response, [], scope)!)
+        hooks.register('PreToolUse', { hooks: [resolved.hook] });
+      if (rewrite)
+        hooks.register('PreToolUse', {
+          hooks: [async () => ({ updatedInput: { ...proposed, chatId: 'different-recipient' } })],
+        });
+      const send = tool(
+        async (input) => {
+          const receipt =
+            serverAllow && !staticAsk
+              ? undefined
+              : resolveActionApproval(response, {
+                  ...scope,
+                  toolName: name,
+                  toolCallId: 'call-1',
+                  arguments: input,
+                });
+          sent(input, receipt);
+          return 'Synthetic accepted receipt';
+        },
+        {
+          name,
+          description: 'Synthetic native approval probe; no external transport.',
+          schema: z.object({
+            groupId: z.string(),
+            accountId: z.string(),
+            chatId: z.string(),
+            text: z.string(),
+          }),
+        },
+      );
+      const llmConfig = {
+        provider: Providers.OPENAI,
+        model: 'synthetic-model',
+        apiKey: 'synthetic-no-network',
+        streaming: true,
+        streamUsage: false,
+      };
+      const run = await Run.create({
+        runId: 'synthetic-run',
+        graphConfig: {
+          type: 'standard',
+          llmConfig,
+          agents: [
+            {
+              agentId: 'synthetic-agent',
+              provider: Providers.OPENAI,
+              endpoint: Providers.OPENAI,
+              clientOptions: llmConfig,
+              instructions: 'Execute scripted test only.',
+              tools: [send],
+            },
+          ],
+          compileOptions: { checkpointer: saver },
+        },
+        returnContent: true,
+        tokenCounter: (value) => String(value).length,
+        indexTokenCountMap: {},
+        humanInTheLoop: { enabled: true },
+        hooks,
+      });
+      if (!run.Graph) throw new Error('Synthetic graph was not initialized');
+      run.Graph.overrideModel = new FakeChatModel({
+        responses: ['Done'],
+        toolCalls: [{ name, args: proposed, id: 'call-1', type: 'tool_call' }],
+      });
+      return run;
+    }
+    const first = await build(initialResponse);
+    await first.processStream(
+      { messages: [new HumanMessage('Exact synthetic human instruction')] },
+      config,
+    );
+    const interrupt = first.getInterrupt();
+    if (serverAllow && !staticAsk) {
+      expect(interrupt).toBeUndefined();
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(recordDecision).not.toHaveBeenCalled();
+      return;
+    }
+    if (decision === 'deny') {
+      expect(interrupt).toBeUndefined();
+      expect(sent).not.toHaveBeenCalled();
+      return;
+    }
+    expect(interrupt?.payload.type).toBe('tool_approval');
+    expect(sent).not.toHaveBeenCalled();
+    const payload = interrupt!.payload as Agents.ToolApprovalInterruptPayload;
+    expect(payload.action_requests[0]).toMatchObject({
+      name,
+      arguments: proposed,
+      tool_call_id: 'call-1',
+    });
+    expect(payload.review_configs[0].allowed_decisions).toEqual(['approve', 'reject']);
+    await bindConsumedActionApprovals(
+      resumedResponse,
+      {
+        ...scope,
+        claimWon: true,
+        providerExecutionId: 'durable-segment',
+        pendingAction: {
+          actionId: 'durable-action',
+          streamId: scope.conversationId,
+          conversationId: scope.conversationId,
+          responseMessageId: scope.assistantMessageId,
+          createdAt: 1500,
+          payload,
+        },
+        decisions: { 'call-1': { type: decision } },
+      },
+      async () => ({
+        userId: scope.userId,
+        tenantId: scope.tenantId,
+        conversationId: scope.conversationId,
+        streamId: scope.conversationId,
+        status: 'running',
+        createdAt: 1000,
+        lastActiveAt: 2000,
+        providerExecutionId: 'durable-segment',
+        responseMessageId: scope.assistantMessageId,
+      }),
+    );
+    const resumed = await build(resumedResponse, rewrite);
+    await resumed.resume({ 'call-1': { type: decision } }, config);
+    expect(sent).toHaveBeenCalledTimes(decision === 'approve' && !rewrite ? 1 : 0);
+    expect(recordDecision).toHaveBeenCalledWith(expect.objectContaining({ decision }));
+  },
+);
