@@ -120,7 +120,7 @@ function InlineWorkReferenceLink({
   children,
 }: {
   kind: WorkReference['kind'];
-  groupId: string;
+  groupId?: string;
   id: number;
   children: React.ReactNode;
 }) {
@@ -128,7 +128,10 @@ function InlineWorkReferenceLink({
   const workReferences = useInlineWorkReferences();
   const localize = useLocalize();
   const candidates = workReferences.filter(
-    (reference) => reference.kind === kind && reference.groupId === groupId && reference.id === id,
+    (reference) =>
+      reference.kind === kind &&
+      reference.id === id &&
+      (groupId === undefined || reference.groupId === groupId),
   );
   const reference = candidates.length === 1 ? candidates[0] : undefined;
   const labelKey = {
@@ -176,7 +179,7 @@ export const a = memo(function MarkdownAnchor({ href, children }: TAnchorProps) 
   const { refetch: downloadFile } = useFileDownload(user?.id ?? '', file_id, { direct: false });
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
 
-  const workMatch = /^leaf-work:(task|subtask|work_order):([1-9]\d*):([1-9]\d*)$/.exec(safeHref);
+  const workMatch = /^leaf-work:(task|subtask|work_order):(?:(\d+):)?([1-9]\d*)$/.exec(safeHref);
   if (workMatch) {
     const groupId = workMatch[2];
     const id = Number(workMatch[3]);

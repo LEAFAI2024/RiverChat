@@ -113,6 +113,14 @@ test.each([
   expect(mockOpenForEditing).toHaveBeenCalledWith(reference);
 });
 
+test('resolves generated work links without a Group only when the source-backed ID is unique', () => {
+  const otherGroupTask = { ...task, groupId: '765' };
+  renderMarkdown('Task #17', [task, otherGroupTask]);
+
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.getByText('Task #17')).toBeInTheDocument();
+});
+
 test('turns an explicitly linked source-backed Subtask ID into an in-chat editor button', () => {
   const subtask: WorkReference = {
     kind: 'subtask',
