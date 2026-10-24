@@ -44,8 +44,7 @@ async function enqueue(item: ActionLogItem, scope = owner): Promise<void> {
     client.release();
   }
 }
-const claim = (batchSize = 100) =>
-  outbox.claim({ leaseToken: randomUUID(), batchSize, leaseMs: 10000 });
+const claim = (batchSize = 100) => outbox.claim({ batchSize, leaseMs: 10000 });
 before(async () => {
   await outbox.bootstrap();
 });
@@ -189,6 +188,7 @@ test('parallel workers cannot claim same row; another stream is not blocked', as
   const rows = batches.flat();
   assert.equal(rows.length, 2);
   assert.equal(new Set(rows.map((row) => row.id)).size, 2);
+  assert.equal(new Set(rows.map((row) => row.leaseToken)).size, 2);
 });
 test('retry delays only its source and retains pending immutable payload', async () => {
   const first = event();
@@ -229,50 +229,6 @@ test('expired lease can be reclaimed after restart; old ack/retry cannot change 
   await outbox.ack(fresh.id, fresh.leaseToken);
   assert.equal((await claim()).length, 0);
 });
-test('reusing a previously claimed UUID fails instead of allowing a stale ack', async () => {
-  await enqueue(event());
-  const [row] = await claim();
-  await outbox.retry(row.id, row.leaseToken, 'MONGO_UNAVAILABLE', 0);
-  await assert.rejects(outbox.claim({ leaseToken: row.leaseToken, batchSize: 1, leaseMs: 1000 }), {
-    code: 'WHATSAPP_ACTION_OUTBOX_INPUT_INVALID',
-  });
-});
-test('barrier concurrent claims reserve a fresh lease token atomically', async () => {
-  await enqueue(event());
-  await enqueue(event({ conversationId: 'independent' }));
-  let arrivals = 0;
-  let open: () => void = () => {
-    throw new Error('BARRIER_NOT_INITIALIZED');
-  };
-  const barrier = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  const concurrent = new WhatsAppActionOutbox({
-    connect: async () => {
-      const client = await pool.connect();
-      return {
-        release: (error) => client.release(error),
-        query: async (sql, values) => {
-          if (
-            sql.includes('pg_advisory_xact_lock') &&
-            String(values?.[0]).startsWith('leaf_whatsapp.action_outbox.lease:')
-          ) {
-            arrivals++;
-            if (arrivals === 2) open();
-            await barrier;
-          }
-          return client.query(sql, values);
-        },
-      };
-    },
-  });
-  const input = { leaseToken: randomUUID(), batchSize: 1, leaseMs: 1000 };
-  const outcomes = await Promise.allSettled([concurrent.claim(input), concurrent.claim(input)]);
-  assert.equal(outcomes.filter((result) => result.status === 'fulfilled').length, 1);
-  const rejected = outcomes.find((result) => result.status === 'rejected');
-  assert.ok(rejected && rejected.status === 'rejected');
-  assert.equal(rejected.reason.code, 'WHATSAPP_ACTION_OUTBOX_INPUT_INVALID');
-});
 test('invalid event, tenant, actor and timing inputs never enqueue or claim', async () => {
   await assert.rejects(enqueue(event({ content: '' })), {
     code: 'WHATSAPP_ACTION_OUTBOX_INPUT_INVALID',
@@ -283,7 +239,7 @@ test('invalid event, tenant, actor and timing inputs never enqueue or claim', as
   await assert.rejects(enqueue(event(), { ...owner, tenantId: '' }), {
     code: 'WHATSAPP_ACTION_OUTBOX_INPUT_INVALID',
   });
-  await assert.rejects(outbox.claim({ leaseToken: randomUUID(), batchSize: 1001, leaseMs: 1000 }), {
+  await assert.rejects(outbox.claim({ batchSize: 1001, leaseMs: 1000 }), {
     code: 'WHATSAPP_ACTION_OUTBOX_INPUT_INVALID',
   });
   assert.equal((await claim()).length, 0);

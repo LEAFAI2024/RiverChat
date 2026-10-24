@@ -21,13 +21,13 @@ client parameter. Per-stream transaction advisory locks serialize producers
 before sequence allocation through commit. Instruction and tool/action/report
 events therefore share source ordering even when their action IDs differ.
 
-`claim` requires server worker authority and a fresh UUID lease token. Limits are
+`claim` requires server worker authority and generates a fresh server UUID nonce for each lease. Limits are
 explicit caller arguments: batch size 1–1000 and lease duration at least 1000 ms.
 The caller owns configuration of these values and retry delays. Database time
 governs leases. `FOR UPDATE SKIP LOCKED` claims at most one outstanding event per
 source stream; an undelivered predecessor blocks that stream, including when it
 is leased or delayed. Other tenants, owners and source streams can proceed.
-Tokens previously used on a row remain recorded to reject token reuse.
+Callers do not choose lease nonces; no token-history table or growing per-row token array is required.
 
 For each claimed row, append the exact event to Mongo using the existing
 `appendActionLogEvent` port, then call `ack(id, leaseToken)`. If Mongo accepted the

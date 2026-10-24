@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { actionLogItemSchema } from 'librechat-data-provider';
 import type { ActionLogItem } from 'librechat-data-provider';
 
@@ -50,12 +50,10 @@ export const WHATSAPP_ACTION_OUTBOX_SCHEMA = `CREATE TABLE IF NOT EXISTS leaf_wh
   delivered_at timestamptz,
   lease_token uuid,
   lease_until timestamptz,
-  lease_tokens uuid[] NOT NULL DEFAULT '{}',
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   last_error_code text,
   UNIQUE (tenant_id,user_id,event_id),
-  CHECK ((lease_token IS NULL) = (lease_until IS NULL)),
-  CHECK (lease_token IS NULL OR lease_token = ANY(lease_tokens))
+  CHECK ((lease_token IS NULL) = (lease_until IS NULL))
 )`;
 
 const gate =
@@ -223,12 +221,10 @@ export class WhatsAppActionOutbox {
 
   /** Server worker authority only. Each batch contains at most one pending event per source stream. */
   async claim(input: {
-    leaseToken: string;
     batchSize: number;
     leaseMs: number;
   }): Promise<WhatsAppActionOutboxDelivery[]> {
     if (
-      !uuid.test(input.leaseToken) ||
       !Number.isSafeInteger(input.batchSize) ||
       input.batchSize < 1 ||
       input.batchSize > 1000 ||
@@ -237,15 +233,7 @@ export class WhatsAppActionOutbox {
     )
       fail('WHATSAPP_ACTION_OUTBOX_INPUT_INVALID');
     return this.transaction(async (client) => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
-        `leaf_whatsapp.action_outbox.lease:${input.leaseToken}`,
-      ]);
-      const reused = await client.query(
-        `SELECT id FROM leaf_whatsapp.action_outbox
-        WHERE $1::uuid = ANY(lease_tokens) LIMIT 1`,
-        [input.leaseToken],
-      );
-      if (reused.rowCount) fail('WHATSAPP_ACTION_OUTBOX_INPUT_INVALID');
+      const leaseToken = randomUUID();
       const pending = await client.query<OutboxRow>(
         `SELECT id::text,tenant_id,user_id,payload,event_id,stream_key,
         available_at <= clock_timestamp() AS due FROM leaf_whatsapp.action_outbox current
@@ -277,15 +265,15 @@ export class WhatsAppActionOutbox {
           tenantId: row.tenant_id,
           userId: row.user_id,
           event,
-          leaseToken: input.leaseToken,
+          leaseToken,
         };
       });
       await client.query(
         `UPDATE leaf_whatsapp.action_outbox SET lease_token=$2::uuid,
         lease_until=clock_timestamp()+($3::bigint * interval '1 millisecond'),
-        lease_tokens=array_append(lease_tokens,$2::uuid),attempts=attempts+1
+        attempts=attempts+1
         WHERE id=ANY($1::bigint[])`,
-        [rows.map((row) => row.id), input.leaseToken, input.leaseMs],
+        [rows.map((row) => row.id), leaseToken, input.leaseMs],
       );
       return deliveries;
     });
