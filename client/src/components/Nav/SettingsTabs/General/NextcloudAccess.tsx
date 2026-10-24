@@ -9,9 +9,6 @@ import { useLocalize } from '~/hooks';
 const permissions: PermissionConfig[] = [
   { permission: Permissions.USE, labelKey: 'com_ui_nextcloud_allow_use' },
   { permission: Permissions.READ, labelKey: 'com_ui_nextcloud_allow_read' },
-  { permission: Permissions.CREATE, labelKey: 'com_ui_nextcloud_allow_create' },
-  { permission: Permissions.UPDATE, labelKey: 'com_ui_nextcloud_allow_update' },
-  { permission: Permissions.DELETE, labelKey: 'com_ui_nextcloud_allow_delete' },
 ];
 
 export default function NextcloudAccess() {
@@ -28,6 +25,10 @@ export default function NextcloudAccess() {
   );
   const filesMutation = useUpdateNextcloudRolePermissionsMutation(
     PermissionTypes.NEXTCLOUD_FILES,
+    mutationOptions,
+  );
+  const calendarMutation = useUpdateNextcloudRolePermissionsMutation(
+    PermissionTypes.NEXTCLOUD_CALENDAR,
     mutationOptions,
   );
 
@@ -51,6 +52,15 @@ export default function NextcloudAccess() {
           mutation={filesMutation}
           showAdminWarning={false}
           trigger={<Button variant="outline">{localize('com_ui_nextcloud_files')}</Button>}
+        />
+        <AdminSettingsDialog
+          permissionType={PermissionTypes.NEXTCLOUD_CALENDAR}
+          sectionKey="com_ui_nextcloud_calendar"
+          permissions={permissions}
+          menuId="nextcloud-calendar-role-dropdown"
+          mutation={calendarMutation}
+          showAdminWarning={false}
+          trigger={<Button variant="outline">{localize('com_ui_nextcloud_calendar')}</Button>}
         />
       </div>
       <p className="text-text-secondary text-xs">{localize('com_ui_nextcloud_access_notice')}</p>

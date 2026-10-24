@@ -1,39 +1,71 @@
-import { ArrowLeft } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
 import { Alert, Button } from '@librechat/client';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { CalendarDays, Files, Mail } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 
-function getSecureNextcloudUrl(value: string | undefined): string | undefined {
+const appByPath = {
+  '/nextcloud/email': {
+    titleKey: 'com_ui_nextcloud_email',
+    urlKey: 'emailUrl',
+    permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
+    icon: Mail,
+  },
+  '/nextcloud/files': {
+    titleKey: 'com_ui_nextcloud_files',
+    urlKey: 'filesUrl',
+    permissionType: PermissionTypes.NEXTCLOUD_FILES,
+    icon: Files,
+  },
+  '/nextcloud/calendar': {
+    titleKey: 'com_ui_nextcloud_calendar',
+    urlKey: 'calendarUrl',
+    permissionType: PermissionTypes.NEXTCLOUD_CALENDAR,
+    icon: CalendarDays,
+  },
+} as const;
+
+function isSecureNextcloudUrl(value: string | undefined): boolean {
   if (!value) {
-    return undefined;
+    return false;
   }
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined;
+    return url.protocol === 'https:' && !url.username && !url.password;
   } catch {
-    return undefined;
+    return false;
   }
+}
+
+function getAppForPath(pathname: string) {
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  return appByPath[normalizedPath as keyof typeof appByPath];
+}
+
+function getConnectionStatusKey(value: string | undefined) {
+  if (!value) return 'com_ui_nextcloud_url_missing';
+  if (!isSecureNextcloudUrl(value)) return 'com_ui_nextcloud_url_invalid';
+  return 'com_ui_nextcloud_native_api_unavailable';
 }
 
 export default function NextcloudWorkspace() {
   const location = useLocation();
-  const navigate = useNavigate();
   const localize = useLocalize();
   const { roles, user, roleLoadFailed, retryRoles } = useAuthContext();
-  const isEmail = location.pathname.endsWith('/email');
-  const permissionType = isEmail
-    ? PermissionTypes.NEXTCLOUD_EMAIL
-    : PermissionTypes.NEXTCLOUD_FILES;
-  const titleKey = isEmail ? 'com_ui_nextcloud_email' : 'com_ui_nextcloud_files';
-  const urlKey = isEmail ? 'emailUrl' : 'filesUrl';
+  const app = getAppForPath(location.pathname);
   const { data: startupConfig, isLoading, isError, refetch } = useGetStartupConfig();
+  const permissionType = app?.permissionType ?? PermissionTypes.NEXTCLOUD_FILES;
   const canUse = useHasAccess({ permissionType, permission: Permissions.USE });
   const canRead = useHasAccess({ permissionType, permission: Permissions.READ });
-  const configuredUrl = startupConfig?.interface?.nextcloud?.[urlKey];
-  const url = getSecureNextcloudUrl(configuredUrl);
+  const configuredUrl = app ? startupConfig?.interface?.nextcloud?.[app.urlKey] : undefined;
+
+  if (!app) {
+    return null;
+  }
+
+  const AppIcon = app.icon;
 
   if (roleLoadFailed) {
     return (
@@ -85,42 +117,19 @@ export default function NextcloudWorkspace() {
     );
   }
 
-  if (!configuredUrl || !url) {
-    return (
-      <main className="flex h-full min-h-0 flex-col">
-        <div className="p-4">
-          <Alert variant="warning">
-            {configuredUrl
-              ? localize('com_ui_nextcloud_url_invalid')
-              : localize('com_ui_nextcloud_url_missing')}
-          </Alert>
-        </div>
-      </main>
-    );
-  }
-
   return (
     <main className="flex h-full min-h-0 flex-col">
-      <header className="border-border-light flex shrink-0 items-center gap-3 border-b px-4 py-3">
-        <Button
-          variant="outline"
-          size="icon"
-          aria-label={localize('com_ui_nextcloud_back_to_chat')}
-          onClick={() => navigate('/c/new')}
-        >
-          <ArrowLeft className="size-4" />
-        </Button>
-        <h1 className="text-lg font-semibold">{localize(titleKey)}</h1>
+      <header className="border-border-light flex shrink-0 items-center gap-3 border-b px-6 py-4">
+        <AppIcon className="text-text-secondary size-5" aria-hidden="true" />
+        <h1 className="text-xl font-semibold">{localize(app.titleKey)}</h1>
       </header>
-      <p role="note" className="border-border-light text-text-secondary border-b px-4 py-2 text-sm">
-        {localize('com_ui_nextcloud_embed_note')}
-      </p>
-      <iframe
-        key={url}
-        title={localize(titleKey)}
-        src={url}
-        className="bg-surface-primary min-h-0 w-full flex-1 border-0"
-      />
+      <section className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-4 p-6">
+        <Alert
+          variant={configuredUrl && !isSecureNextcloudUrl(configuredUrl) ? 'error' : 'warning'}
+        >
+          {localize(getConnectionStatusKey(configuredUrl))}
+        </Alert>
+      </section>
     </main>
   );
 }

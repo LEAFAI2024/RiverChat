@@ -878,7 +878,7 @@ describe('createAdminRolesHandlers', () => {
       expect(status).toHaveBeenCalledWith(200);
       expect(deps.updateAccessPermissions).toHaveBeenCalledWith('editor', permissions, role);
     });
-    it.each(['NEXTCLOUD_EMAIL', 'NEXTCLOUD_FILES'])(
+    it.each(['NEXTCLOUD_EMAIL', 'NEXTCLOUD_FILES', 'NEXTCLOUD_CALENDAR'])(
       'accepts a valid %s permission patch through generic role management',
       async (permissionType) => {
         const permissions = {

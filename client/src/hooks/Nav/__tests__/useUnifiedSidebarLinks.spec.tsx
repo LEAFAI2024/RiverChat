@@ -93,27 +93,20 @@ beforeEach(() => {
   mockStartupConfig = { interface: {} };
 });
 
-it('shows configured Nextcloud links after startup config loads for roles with use and read access', () => {
+it('shows Nextcloud app links from role access even before instance URLs are configured', () => {
   const auth = authFor('MANAGER');
   auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_EMAIL] = { USE: true, READ: true };
   auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_FILES] = { USE: true, READ: true };
+  auth.roles.MANAGER.permissions[PermissionTypes.NEXTCLOUD_CALENDAR] = {
+    USE: true,
+    READ: true,
+  };
   mockAuthContext.mockReturnValue(auth);
 
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
-  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-email');
-  expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-files');
-
-  mockStartupConfig = {
-    interface: {
-      nextcloud: {
-        emailUrl: 'https://cloud.example.com/apps/mail',
-        filesUrl: 'https://cloud.example.com/apps/files',
-      },
-    },
-  };
-  rerender();
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-email');
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-files');
+  expect(result.current.map(({ id }) => id)).toContain('nextcloud-calendar');
   expect(result.current.find(({ id }) => id === 'nextcloud-email')?.title).toBe(
     'com_ui_nextcloud_email',
   );
@@ -135,10 +128,7 @@ it('shows configured Nextcloud links after startup config loads for roles with u
   expect(result.current.map(({ id }) => id)).toContain('nextcloud-files');
 });
 
-it('does not expose Nextcloud links when URLs or role data are missing', () => {
-  mockStartupConfig = {
-    interface: { nextcloud: { emailUrl: 'https://cloud.example.com/apps/mail' } },
-  };
+it('does not expose Nextcloud links when role data or permissions are missing', () => {
   const { result, rerender } = renderHook(() => useUnifiedSidebarLinks());
   expect(result.current.map(({ id }) => id)).not.toContain('nextcloud-email');
   mockAuthContext.mockReturnValue({ ...authFor('USER'), roles: undefined });

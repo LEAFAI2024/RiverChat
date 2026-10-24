@@ -1,4 +1,5 @@
 import { updateNextcloudRolePermissions } from './data-service';
+import { PermissionTypes } from './permissions';
 import request from './request';
 
 jest.mock('./request', () => ({
@@ -15,7 +16,7 @@ it('patches the selected Nextcloud role permission through the admin endpoint', 
 
   const result = await updateNextcloudRolePermissions({
     roleName: 'Finance / AP',
-    permissionType: 'NEXTCLOUD_FILES',
+    permissionType: PermissionTypes.NEXTCLOUD_FILES,
     updates: { READ: true },
   });
 
@@ -32,7 +33,7 @@ it('propagates an admin role update failure instead of reporting a saved role', 
   await expect(
     updateNextcloudRolePermissions({
       roleName: 'USER',
-      permissionType: 'NEXTCLOUD_EMAIL',
+      permissionType: PermissionTypes.NEXTCLOUD_EMAIL,
       updates: { USE: true },
     }),
   ).rejects.toBe(failure);

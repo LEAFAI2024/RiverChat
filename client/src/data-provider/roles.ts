@@ -43,7 +43,10 @@ export const useListRoles = (
 };
 
 export const useUpdateNextcloudRolePermissionsMutation = (
-  permissionType: t.PermissionTypes.NEXTCLOUD_EMAIL | t.PermissionTypes.NEXTCLOUD_FILES,
+  permissionType:
+    | t.PermissionTypes.NEXTCLOUD_EMAIL
+    | t.PermissionTypes.NEXTCLOUD_FILES
+    | t.PermissionTypes.NEXTCLOUD_CALENDAR,
   options?: t.MutationOptions<
     { role: t.TRole },
     Omit<t.UpdateNextcloudRolePermissionsVars, 'permissionType'>,

@@ -154,6 +154,10 @@ export const router = createBrowserRouter(
                   element: <NextcloudWorkspace />,
                 },
                 {
+                  path: 'nextcloud/calendar',
+                  element: <NextcloudWorkspace />,
+                },
+                {
                   path: 'tasks',
                   element: (
                     <FeatureAccess permissionType={PermissionTypes.LEAF_TASKS} leafOnly>

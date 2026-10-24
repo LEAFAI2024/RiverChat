@@ -162,6 +162,13 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.UPDATE]: true,
         [Permissions.DELETE]: true,
       },
+      [PermissionTypes.NEXTCLOUD_CALENDAR]: {
+        [Permissions.USE]: true,
+        [Permissions.READ]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.UPDATE]: true,
+        [Permissions.DELETE]: true,
+      },
       [PermissionTypes.LEAF_TASKS]: {
         [Permissions.USE]: true,
         [Permissions.READ]: true,
@@ -339,6 +346,7 @@ export const roleDefaults = defaultRolesSchema.parse({
       [PermissionTypes.LEAF_WIKI]: {},
       [PermissionTypes.NEXTCLOUD_EMAIL]: {},
       [PermissionTypes.NEXTCLOUD_FILES]: {},
+      [PermissionTypes.NEXTCLOUD_CALENDAR]: {},
       [PermissionTypes.PROMPTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,

@@ -8,7 +8,10 @@ export interface IRole extends Document {
   description?: string;
   permissions: Partial<
     Record<
-      LeafFeaturePermissionType | PermissionTypes.NEXTCLOUD_EMAIL | PermissionTypes.NEXTCLOUD_FILES,
+      | LeafFeaturePermissionType
+      | PermissionTypes.NEXTCLOUD_EMAIL
+      | PermissionTypes.NEXTCLOUD_FILES
+      | PermissionTypes.NEXTCLOUD_CALENDAR,
       TLeafFeaturePermissions
     >
   > & {

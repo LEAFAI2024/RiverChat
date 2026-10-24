@@ -11,6 +11,7 @@ const ctx: SettingsContextValue = {
   hasMemoryOptOut: false,
   hasStatefulCodeSessions: false,
   hasRemoteAgents: false,
+  hasNextcloudEmailAccess: false,
   hasUserProvidedEndpoints: false,
   hasMultiConvo: false,
   hasPrompts: false,

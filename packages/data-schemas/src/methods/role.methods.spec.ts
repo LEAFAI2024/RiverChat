@@ -879,6 +879,7 @@ describe('initializeRoles', () => {
       [PermissionTypes.LEAF_WIKI]: closedPermissions,
       [PermissionTypes.NEXTCLOUD_EMAIL]: closedPermissions,
       [PermissionTypes.NEXTCLOUD_FILES]: closedPermissions,
+      [PermissionTypes.NEXTCLOUD_CALENDAR]: closedPermissions,
     };
     for (const [feature, permissions] of Object.entries(expected)) {
       expect(user.permissions[feature as PermissionTypes]).toEqual(permissions);

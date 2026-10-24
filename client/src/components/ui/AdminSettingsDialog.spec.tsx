@@ -64,9 +64,6 @@ describe('AdminSettingsDialog role loading safeguards', () => {
         permissions={[
           { permission: Permissions.USE, labelKey: 'com_ui_nextcloud_allow_use' },
           { permission: Permissions.READ, labelKey: 'com_ui_nextcloud_allow_read' },
-          { permission: Permissions.CREATE, labelKey: 'com_ui_nextcloud_allow_create' },
-          { permission: Permissions.UPDATE, labelKey: 'com_ui_nextcloud_allow_update' },
-          { permission: Permissions.DELETE, labelKey: 'com_ui_nextcloud_allow_delete' },
         ]}
         menuId="nextcloud-role-dropdown"
         mutation={mutation}

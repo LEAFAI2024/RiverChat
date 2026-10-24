@@ -28,6 +28,7 @@ const validatedRolePermissionTypes = new Set<string>([
   ...leafFeaturePermissionTypes,
   PermissionTypes.NEXTCLOUD_EMAIL,
   PermissionTypes.NEXTCLOUD_FILES,
+  PermissionTypes.NEXTCLOUD_CALENDAR,
 ]);
 
 function validateLeafPermissions(permissions: IRole['permissions']): string | undefined {

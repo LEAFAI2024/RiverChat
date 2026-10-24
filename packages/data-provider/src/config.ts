@@ -2852,6 +2852,11 @@ export const interfaceSchema = z
           .url()
           .refine((value) => value.startsWith('https://'))
           .optional(),
+        calendarUrl: z
+          .string()
+          .url()
+          .refine((value) => value.startsWith('https://'))
+          .optional(),
       })
       .optional(),
     mcpServers: mcpServersSchema.optional(),

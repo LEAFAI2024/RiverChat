@@ -34,21 +34,69 @@ beforeEach(() => {
   });
 });
 
-it('renders the configured Nextcloud Email app inside the RiverChat workspace', () => {
+it.each([
+  ['/nextcloud/email', 'NEXTCLOUD_EMAIL', 'com_ui_nextcloud_email'],
+  ['/nextcloud/files', 'NEXTCLOUD_FILES', 'com_ui_nextcloud_files'],
+  ['/nextcloud/calendar', 'NEXTCLOUD_CALENDAR', 'com_ui_nextcloud_calendar'],
+])('renders a native %s page and never frames Nextcloud', (path, permissionType, titleKey) => {
+  mockGetStartupConfig.mockReturnValue({
+    data: {
+      interface: {
+        nextcloud: {
+          emailUrl: 'https://cloud.example.com/apps/mail',
+          filesUrl: 'https://cloud.example.com/apps/files',
+          calendarUrl: 'https://cloud.example.com/apps/calendar',
+        },
+      },
+    },
+    isLoading: false,
+    isError: false,
+    refetch: jest.fn(),
+  });
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <NextcloudWorkspace />
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByRole('heading', { name: titleKey })).toBeInTheDocument();
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_native_api_unavailable');
+  expect(document.querySelector('iframe')).not.toBeInTheDocument();
+  expect(mockHasAccess).toHaveBeenCalledWith({ permissionType, permission: 'USE' });
+  expect(mockHasAccess).toHaveBeenCalledWith({ permissionType, permission: 'READ' });
+});
+
+it('shows a setup warning in the native page when its app URL is missing', () => {
+  mockGetStartupConfig.mockReturnValue({
+    data: { interface: { nextcloud: {} } },
+    isLoading: false,
+    isError: false,
+    refetch: jest.fn(),
+  });
   render(
     <MemoryRouter initialEntries={['/nextcloud/email']}>
       <NextcloudWorkspace />
     </MemoryRouter>,
   );
-
-  expect(screen.getByRole('heading', { name: 'com_ui_nextcloud_email' })).toBeInTheDocument();
-  expect(screen.getByTitle('com_ui_nextcloud_email')).toHaveAttribute(
-    'src',
-    'https://cloud.example.com/apps/mail',
-  );
+  expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_url_missing');
+  expect(document.querySelector('iframe')).not.toBeInTheDocument();
 });
 
-it('does not load Nextcloud content without both role permissions', () => {
+it('keeps trailing-slash routes bound to their own app permissions', () => {
+  render(
+    <MemoryRouter initialEntries={['/nextcloud/email/']}>
+      <NextcloudWorkspace />
+    </MemoryRouter>,
+  );
+
+  expect(screen.getByRole('heading', { name: 'com_ui_nextcloud_email' })).toBeInTheDocument();
+  expect(mockHasAccess).toHaveBeenCalledWith({
+    permissionType: 'NEXTCLOUD_EMAIL',
+    permission: 'USE',
+  });
+});
+
+it('does not show native app content without both role permissions', () => {
   mockHasAccess.mockReturnValueOnce(true).mockReturnValueOnce(false);
 
   render(
@@ -58,7 +106,7 @@ it('does not load Nextcloud content without both role permissions', () => {
   );
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_feature_denied');
-  expect(screen.queryByTitle('com_ui_nextcloud_email')).not.toBeInTheDocument();
+  expect(screen.queryByRole('heading', { name: 'com_ui_nextcloud_email' })).not.toBeInTheDocument();
 });
 
 it('does not embed an insecure or credential-bearing URL', () => {
@@ -76,7 +124,8 @@ it('does not embed an insecure or credential-bearing URL', () => {
   );
 
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_url_invalid');
-  expect(screen.queryByTitle('com_ui_nextcloud_email')).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'com_ui_nextcloud_email' })).toBeInTheDocument();
+  expect(document.querySelector('iframe')).not.toBeInTheDocument();
 });
 
 it('shows a retry action when the startup configuration request fails', () => {

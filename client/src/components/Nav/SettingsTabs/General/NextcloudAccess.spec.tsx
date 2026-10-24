@@ -60,22 +60,18 @@ describe('NextcloudAccess', () => {
     );
   };
 
-  it('provides separate role settings for Email and Files and discloses the enforcement boundary', () => {
+  it('provides separate role settings for Email, Files, and Calendar and discloses the enforcement boundary', () => {
     renderSettings();
 
     expect(screen.getByRole('button', { name: 'com_ui_nextcloud_email' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_nextcloud_files' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_nextcloud_calendar' })).toBeInTheDocument();
     expect(screen.getByText('com_ui_nextcloud_access_notice')).toBeInTheDocument();
-    expect(screen.getByTestId('NEXTCLOUD_EMAIL')).toHaveAttribute(
-      'data-permissions',
-      'USE,READ,CREATE,UPDATE,DELETE',
-    );
-    expect(screen.getByTestId('NEXTCLOUD_FILES')).toHaveAttribute(
-      'data-permissions',
-      'USE,READ,CREATE,UPDATE,DELETE',
-    );
+    expect(screen.getByTestId('NEXTCLOUD_EMAIL')).toHaveAttribute('data-permissions', 'USE,READ');
+    expect(screen.getByTestId('NEXTCLOUD_FILES')).toHaveAttribute('data-permissions', 'USE,READ');
     expect(mockMutationHook).toHaveBeenNthCalledWith(1, 'NEXTCLOUD_EMAIL', expect.any(Object));
     expect(mockMutationHook).toHaveBeenNthCalledWith(2, 'NEXTCLOUD_FILES', expect.any(Object));
+    expect(mockMutationHook).toHaveBeenNthCalledWith(3, 'NEXTCLOUD_CALENDAR', expect.any(Object));
     expect(screen.getByText('com_ui_company_mailboxes_title')).toBeInTheDocument();
   });
 });

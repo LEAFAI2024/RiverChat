@@ -23,6 +23,7 @@ const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
   PermissionTypes.REMOTE_AGENTS,
   PermissionTypes.NEXTCLOUD_EMAIL,
   PermissionTypes.NEXTCLOUD_FILES,
+  PermissionTypes.NEXTCLOUD_CALENDAR,
 ];
 
 describe('roleDefaults', () => {
@@ -57,6 +58,7 @@ describe('roleDefaults', () => {
     for (const permissionType of [
       PermissionTypes.NEXTCLOUD_EMAIL,
       PermissionTypes.NEXTCLOUD_FILES,
+      PermissionTypes.NEXTCLOUD_CALENDAR,
     ]) {
       expect(roleDefaults[SystemRoles.ADMIN].permissions[permissionType]).toMatchObject({
         USE: true,

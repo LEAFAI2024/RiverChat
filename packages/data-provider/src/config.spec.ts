@@ -2964,11 +2964,13 @@ describe('Nextcloud app URLs', () => {
         nextcloud: {
           emailUrl: 'https://cloud.example.com/apps/mail',
           filesUrl: 'https://cloud.example.com/apps/files',
+          calendarUrl: 'https://cloud.example.com/apps/calendar',
         },
       }).nextcloud,
     ).toEqual({
       emailUrl: 'https://cloud.example.com/apps/mail',
       filesUrl: 'https://cloud.example.com/apps/files',
+      calendarUrl: 'https://cloud.example.com/apps/calendar',
     });
   });
 
@@ -2979,6 +2981,11 @@ describe('Nextcloud app URLs', () => {
       }).success,
     ).toBe(false);
     expect(interfaceSchema.safeParse({ nextcloud: { filesUrl: 'not-a-url' } }).success).toBe(false);
+    expect(
+      interfaceSchema.safeParse({
+        nextcloud: { calendarUrl: 'http://cloud.example.com/calendar' },
+      }).success,
+    ).toBe(false);
   });
 });
 

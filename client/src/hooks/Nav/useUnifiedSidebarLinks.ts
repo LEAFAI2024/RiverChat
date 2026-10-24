@@ -12,6 +12,7 @@ import {
   AlarmClock,
   BarChart3,
   BookOpen,
+  CalendarDays,
   ClipboardList,
   ContactRound,
   Files,
@@ -58,6 +59,14 @@ export default function useUnifiedSidebarLinks() {
     permissionType: PermissionTypes.NEXTCLOUD_FILES,
     permission: Permissions.READ,
   });
+  const hasNextcloudCalendarAccess = useHasAccess({
+    permissionType: PermissionTypes.NEXTCLOUD_CALENDAR,
+    permission: Permissions.USE,
+  });
+  const canReadNextcloudCalendar = useHasAccess({
+    permissionType: PermissionTypes.NEXTCLOUD_CALENDAR,
+    permission: Permissions.READ,
+  });
   /** Selector instead of the full conversation atom: the links only depend on
    * the endpoint, so parameter edits and other conversation writes stay out. */
   const endpoint = useRecoilValue(store.conversationEndpointByIndex(0)) ?? undefined;
@@ -68,8 +77,6 @@ export default function useUnifiedSidebarLinks() {
     () => startupConfig?.interface ?? defaultInterface,
     [startupConfig],
   );
-  const nextcloudEmailUrl = interfaceConfig.nextcloud?.emailUrl;
-  const nextcloudFilesUrl = interfaceConfig.nextcloud?.filesUrl;
   const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
   const isInsightsRoute = location.pathname.startsWith('/insights');
   const { data: insightsAccess, isLoading: isInsightsAccessLoading } = useInsightsAccessQuery(
@@ -116,7 +123,7 @@ export default function useUnifiedSidebarLinks() {
     };
 
     const featureLinks: NavLink[] = [
-      ...(hasNextcloudEmailAccess && canReadNextcloudEmail && nextcloudEmailUrl
+      ...(hasNextcloudEmailAccess && canReadNextcloudEmail
         ? [
             {
               title: 'com_ui_nextcloud_email',
@@ -127,7 +134,7 @@ export default function useUnifiedSidebarLinks() {
             } satisfies NavLink,
           ]
         : []),
-      ...(hasNextcloudFilesAccess && canReadNextcloudFiles && nextcloudFilesUrl
+      ...(hasNextcloudFilesAccess && canReadNextcloudFiles
         ? [
             {
               title: 'com_ui_nextcloud_files',
@@ -135,6 +142,17 @@ export default function useUnifiedSidebarLinks() {
               icon: Files,
               id: 'nextcloud-files',
               onClick: () => navigate('/nextcloud/files'),
+            } satisfies NavLink,
+          ]
+        : []),
+      ...(hasNextcloudCalendarAccess && canReadNextcloudCalendar
+        ? [
+            {
+              title: 'com_ui_nextcloud_calendar',
+              label: '',
+              icon: CalendarDays,
+              id: 'nextcloud-calendar',
+              onClick: () => navigate('/nextcloud/calendar'),
             } satisfies NavLink,
           ]
         : []),
@@ -238,12 +256,12 @@ export default function useUnifiedSidebarLinks() {
     hasNotebookAccess,
     hasWhatsAppAccess,
     hasContactsAccess,
-    nextcloudEmailUrl,
-    nextcloudFilesUrl,
     hasNextcloudEmailAccess,
     hasNextcloudFilesAccess,
     canReadNextcloudEmail,
     canReadNextcloudFiles,
+    hasNextcloudCalendarAccess,
+    canReadNextcloudCalendar,
     isAuthenticated,
     insightsAccess?.access,
     insightsFeatureEnabled,
