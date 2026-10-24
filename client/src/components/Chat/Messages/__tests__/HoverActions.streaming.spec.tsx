@@ -5,10 +5,16 @@ import userEvent from '@testing-library/user-event';
 import { RecoilRoot, type MutableSnapshot } from 'recoil';
 import { render, screen, act } from '@testing-library/react';
 import { isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
-import { QueryKeys, type TConversation, type TMessage } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query';
+import {
+  ContentTypes,
+  QueryKeys,
+  type TConversation,
+  type TMessage,
+} from 'librechat-data-provider';
 import { useLatestMessage, useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
 import { ChatContext, MessagesViewProvider, useChatContext } from '~/Providers';
+import { WorkSelectionProvider } from '~/components/Chat/Selection/context';
 import StructuredMessage from '~/components/Messages/MessageContent';
 import MessageParts from '~/components/Chat/Messages/MessageParts';
 import Message from '~/components/Chat/Messages/Message';
@@ -35,13 +41,21 @@ jest.mock('~/components/Chat/Messages/Content/MessageContent', () => ({
 
 jest.mock('~/components/Chat/Messages/Content/ContentParts', () => {
   const { useErrorSource } = jest.requireActual('~/components/Messages/Content/Error/source');
+  const { useInlineWorkReferences } = jest.requireActual(
+    '~/components/Chat/Selection/inlineReferences',
+  );
   return {
     __esModule: true,
     default: function ContentParts({ content }: { content?: TMessage['content'] }) {
       mockContentRenderCount += 1;
       const errorSource = useErrorSource();
+      const references = useInlineWorkReferences();
       return (
-        <div data-testid="structured-message-content" data-error-source-model={errorSource?.model}>
+        <div
+          data-testid="structured-message-content"
+          data-error-source-model={errorSource?.model}
+          data-work-reference-ids={references.map(({ kind, id }) => `${kind}:${id}`).join(',')}
+        >
           {JSON.stringify(content ?? [])}
         </div>
       );
@@ -201,19 +215,23 @@ function DerivedStreamingRow({
   }
 
   const MessageComponent = row ?? (structured ? StructuredMessage : Message);
+  const messages =
+    queryClient.getQueryData<TMessage[]>([QueryKeys.messages, conversation.conversationId]) ?? [];
   return (
-    <ChatContext.Provider value={chatContext}>
-      <MessagesViewProvider>
-        <MessageComponent
-          message={latestMessage}
-          currentEditId={null}
-          setCurrentEditId={jest.fn()}
-          siblingIdx={siblingIdx}
-          siblingCount={2}
-          setSiblingIdx={jest.fn()}
-        />
-      </MessagesViewProvider>
-    </ChatContext.Provider>
+    <WorkSelectionProvider messages={messages}>
+      <ChatContext.Provider value={chatContext}>
+        <MessagesViewProvider>
+          <MessageComponent
+            message={latestMessage}
+            currentEditId={null}
+            setCurrentEditId={jest.fn()}
+            siblingIdx={siblingIdx}
+            siblingCount={2}
+            setSiblingIdx={jest.fn()}
+          />
+        </MessagesViewProvider>
+      </ChatContext.Provider>
+    </WorkSelectionProvider>
   );
 }
 
@@ -309,6 +327,45 @@ describe('streaming hover actions', () => {
     });
 
     expect(screen.getByTestId('hover-buttons')).toBeInTheDocument();
+  });
+
+  it('provides verified work references to the flat-thread message renderer', () => {
+    const assistantMessage = {
+      ...canonicalStructuredAssistantMessage,
+      content: [
+        { type: ContentTypes.TEXT, text: 'Subtask #9436' },
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            name: 'leaf_query_local_work_sql',
+            output: JSON.stringify({
+              success: true,
+              data: {
+                scope: 'authorized_group_system_captures',
+                groupId: '764',
+                selectableReferences: [
+                  {
+                    kind: 'subtask',
+                    groupId: '764',
+                    id: 9436,
+                    taskId: 2095,
+                    sourceId: 'system:subtask:2095:9436',
+                    label: 'Verified subtask',
+                  },
+                ],
+              },
+            }),
+          },
+        },
+      ],
+    } as TMessage;
+
+    renderStreamingRow(false, false, 1, MessageParts as RowComponent, assistantMessage);
+
+    expect(screen.getByTestId('structured-message-content')).toHaveAttribute(
+      'data-work-reference-ids',
+      'subtask:9436',
+    );
   });
 
   /**

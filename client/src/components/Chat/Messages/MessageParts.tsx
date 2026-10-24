@@ -9,12 +9,18 @@ import {
   areMessageRowPropsEqual,
   getHeaderPrefixForScreenReader,
 } from '~/utils';
+import {
+  mergeWorkReferences,
+  referencesFromAssistantMessage,
+} from '~/components/Chat/Selection/work';
 import { useLocalize, useAttachments, useMessageHelpers, useContentMetadata } from '~/hooks';
 import ResumeAuthorHeader from '~/components/Chat/Messages/Content/Parts/ResumeAuthorHeader';
+import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
 import PreviewReferenceLoader from '~/components/Chat/Selection/PreviewReferenceLoader';
 import { ErrorSourceProvider } from '~/components/Messages/Content/Error/source';
 import { getHeaderHoverLabel } from '~/components/Chat/Messages/ui/HeaderLabel';
 import { revealOnRowHoverClasses, messageFooterClasses } from './styles';
+import { useWorkSelection } from '~/components/Chat/Selection/context';
 import MessageRow from '~/components/Chat/Messages/ui/MessageRow';
 import MessageIcon from '~/components/Chat/Messages/MessageIcon';
 import { showThinkingAtom } from '~/store/showThinking';
@@ -61,6 +67,7 @@ function MessageParts(props: TMessageProps) {
   const maximizeChatSpace = useRecoilValue(store.maximizeChatSpace);
   const autoExpandTools = useRecoilValue(store.autoExpandTools);
   const showThinking = useAtomValue(showThinkingAtom);
+  const workSelection = useWorkSelection();
   const { messageId = null, isCreatedByUser } = message ?? {};
 
   const name = useMemo(() => {
@@ -109,6 +116,15 @@ function MessageParts(props: TMessageProps) {
   if (!message) {
     return null;
   }
+
+  const inlineWorkReferences = mergeWorkReferences(
+    workSelection?.workReferences ?? [],
+    referencesFromAssistantMessage(
+      message.isCreatedByUser,
+      message.isUserSubmitted,
+      message.content?.filter((part): part is TMessageContentParts => part !== undefined),
+    ),
+  );
 
   return (
     <div
@@ -179,26 +195,28 @@ function MessageParts(props: TMessageProps) {
         >
           <AuthorContext.Provider value={author}>
             <ErrorSourceProvider message={message}>
-              <ContentParts
-                edit={edit}
-                isLast={isLast}
-                enterEdit={enterEdit}
-                siblingIdx={siblingIdx}
-                attachments={attachments}
-                isSubmitting={isSubmitting}
-                searchResults={searchResults}
-                manualSkills={message.manualSkills}
-                messageId={message.messageId}
-                renderOwnerId={message.clientQueueParentMessageId}
-                authorHeader={isCreatedByUser === true ? undefined : RESUME_AUTHOR_HEADER}
-                setSiblingIdx={setSiblingIdx}
-                isCreatedByUser={message.isCreatedByUser}
-                conversationId={conversation?.conversationId}
-                foldLiveActivity={!autoExpandTools}
-                showThinking={showThinking}
-                isLatestMessage={messageId === latestMessageId}
-                content={message.content as Array<TMessageContentParts | undefined>}
-              />
+              <InlineWorkReferencesProvider references={inlineWorkReferences}>
+                <ContentParts
+                  edit={edit}
+                  isLast={isLast}
+                  enterEdit={enterEdit}
+                  siblingIdx={siblingIdx}
+                  attachments={attachments}
+                  isSubmitting={isSubmitting}
+                  searchResults={searchResults}
+                  manualSkills={message.manualSkills}
+                  messageId={message.messageId}
+                  renderOwnerId={message.clientQueueParentMessageId}
+                  authorHeader={isCreatedByUser === true ? undefined : RESUME_AUTHOR_HEADER}
+                  setSiblingIdx={setSiblingIdx}
+                  isCreatedByUser={message.isCreatedByUser}
+                  conversationId={conversation?.conversationId}
+                  foldLiveActivity={!autoExpandTools}
+                  showThinking={showThinking}
+                  isLatestMessage={messageId === latestMessageId}
+                  content={message.content as Array<TMessageContentParts | undefined>}
+                />
+              </InlineWorkReferencesProvider>
             </ErrorSourceProvider>
           </AuthorContext.Provider>
         </MessageRow>
