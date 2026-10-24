@@ -60,6 +60,7 @@ const gate =
   "SELECT pg_advisory_xact_lock(hashtextextended('leaf_whatsapp.action_outbox.order',0))";
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 const idPattern = /^[1-9]\d*$/;
+const maxId = BigInt('9223372036854775807');
 const safeCode = /^[A-Z][A-Z0-9_]{0,127}$/;
 const fail = (code: ConstructorParameters<typeof WhatsAppActionOutboxError>[0]): never => {
   throw new WhatsAppActionOutboxError(code);
@@ -123,6 +124,65 @@ interface OutboxRow {
 /** Delivery retries have no sender capability. Bootstrap before accepting producer transactions. */
 export class WhatsAppActionOutbox {
   constructor(private readonly pool: WhatsAppActionOutboxPool) {}
+
+  /** Recovery includes delivered plans: delivery to Action Log does not settle execution. */
+  async listUnfinishedPlans(input: {
+    tenantId: string;
+    afterId?: string;
+    limit: number;
+  }): Promise<Array<{ id: string; userId: string; event: ActionLogItem }>> {
+    if (
+      !scope(input.tenantId) ||
+      !Number.isSafeInteger(input.limit) ||
+      input.limit < 1 ||
+      input.limit > 1000 ||
+      (input.afterId !== undefined &&
+        (typeof input.afterId !== 'string' ||
+          !idPattern.test(input.afterId) ||
+          input.afterId.length > 19 ||
+          BigInt(input.afterId) > maxId))
+    )
+      fail('WHATSAPP_ACTION_OUTBOX_INPUT_INVALID');
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<Omit<OutboxRow, 'due'>>(
+        `SELECT current.id::text,current.tenant_id,current.user_id,current.event_id,current.stream_key,current.payload
+         FROM leaf_whatsapp.action_outbox current
+         WHERE current.tenant_id=$1 AND current.id > $2::bigint
+           AND current.payload::jsonb->>'eventType'='action_planned'
+           AND NOT EXISTS (
+             SELECT 1 FROM leaf_whatsapp.action_outbox terminal
+             WHERE terminal.tenant_id=current.tenant_id AND terminal.user_id=current.user_id
+               AND terminal.payload::jsonb->>'actionId'=current.payload::jsonb->>'actionId'
+               AND terminal.payload::jsonb->>'attempt'=current.payload::jsonb->>'attempt'
+               AND (terminal.payload::jsonb->>'eventType' IN
+                 ('action_completed','action_failed','action_cancelled','action_unconfirmed')
+                 OR (terminal.payload::jsonb->>'eventType'='action_blocked'
+                   AND terminal.payload::jsonb->>'status'='blocked'))
+           ) ORDER BY current.id LIMIT $3`,
+        [input.tenantId, input.afterId ?? '0', input.limit],
+      );
+      return result.rows.map((row) => {
+        const event = readPayload(row.payload);
+        if (
+          row.tenant_id !== input.tenantId ||
+          !scope(row.user_id) ||
+          typeof row.id !== 'string' ||
+          !idPattern.test(row.id) ||
+          row.id.length > 19 ||
+          BigInt(row.id) > maxId ||
+          BigInt(row.id) <= BigInt(input.afterId ?? '0') ||
+          event.eventType !== 'action_planned' ||
+          event.eventId !== row.event_id ||
+          stream(event) !== row.stream_key
+        )
+          fail('WHATSAPP_ACTION_OUTBOX_RECORD_INVALID');
+        return { id: row.id, userId: row.user_id, event };
+      });
+    } finally {
+      client.release();
+    }
+  }
 
   /** Serializes terminal selection against producer fences; a cancellation cannot erase dispatch. */
   async settleAction(input: {
