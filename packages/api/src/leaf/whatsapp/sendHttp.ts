@@ -35,6 +35,9 @@ export interface WhatsAppSendHttpOptions {
   ) => Promise<WhatsAppSendResult>;
   provider: WhatsAppSendProvider;
   uploads?: WhatsAppUploads;
+  /** Server composition only; these values never come from HTTP input. */
+  service?: WhatsAppManualSend;
+  initialize?: () => Promise<void>;
   reportFailure: (code: string) => void;
 }
 
@@ -102,9 +105,11 @@ function statusFor(code: string): number {
 
 export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Router {
   const router = Router();
-  const service = new WhatsAppManualSend(options.pool, options.provider, options.uploads);
+  const service =
+    options.service ?? new WhatsAppManualSend(options.pool, options.provider, options.uploads);
   let ready: Promise<void> | undefined;
   const initialize = async () => {
+    if (options.initialize) return options.initialize();
     if (!ready)
       ready = service.bootstrap().catch((error) => {
         ready = undefined;
