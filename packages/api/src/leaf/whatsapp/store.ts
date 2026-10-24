@@ -213,6 +213,36 @@ const messageSchema = z
   })
   .strict();
 
+const groupSenderJidRegex = new RegExp(whatsappGroupJidPattern);
+const isGroupSenderJid = (value: string) =>
+  value === value.trim() && groupSenderJidRegex.test(value);
+/** wacli own-group history may use the conversation JID rather than a participant. */
+const sourceMessageSchema = messageSchema
+  .extend({
+    senderId: idSchema
+      .refine((value) => senderJidSchema.safeParse(value).success || isGroupSenderJid(value))
+      .optional(),
+  })
+  .superRefine((message, context) => {
+    if (
+      message.senderId !== undefined &&
+      isGroupSenderJid(message.senderId) &&
+      (!message.fromMe || message.senderId !== message.chatId)
+    ) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ['senderId'] });
+    }
+  })
+  .transform((message) => {
+    if (
+      message.senderId === undefined ||
+      !isGroupSenderJid(message.senderId)
+    )
+      return message;
+    // fromMe remains the source evidence; a group JID must not become a person identity.
+    const { senderId, ...outgoingGroupMessage } = message;
+    return outgoingGroupMessage;
+  });
+
 export function validateWhatsAppMessage(input: WhatsAppMessage): WhatsAppMessage {
   const result = messageSchema.safeParse(input);
   if (!result.success) throw new FoundationError('WHATSAPP_INVALID_SOURCE_BATCH');
@@ -220,7 +250,7 @@ export function validateWhatsAppMessage(input: WhatsAppMessage): WhatsAppMessage
 }
 const batchSchema = z
   .object({
-    messages: z.array(messageSchema),
+    messages: z.array(sourceMessageSchema),
     removals: z.array(z.object({ chatId: chatJidSchema, messageId: idSchema }).strict()),
     sourceCursor: z.number().int().nonnegative().safe(),
   })

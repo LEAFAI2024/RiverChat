@@ -21,6 +21,59 @@ function sourceBatch(message: WhatsAppMessage): WhatsAppSourceBatch {
 }
 
 describe('WhatsApp source ownership and batch validation', () => {
+  test('reads own-group history without treating the conversation as a participant', () => {
+    const chatId = '120363000000001@g.us';
+    const message = {
+      id: 'own-group-message',
+      chatId,
+      senderId: chatId,
+      timestamp: '2026-10-11T12:30:00.000Z',
+      fromMe: true,
+      text: 'Outgoing group message',
+    };
+    expect(validateWhatsAppSourceBatch(sourceBatch(message)).messages).toEqual([
+      {
+        id: message.id,
+        chatId,
+        timestamp: message.timestamp,
+        fromMe: true,
+        text: message.text,
+      },
+    ]);
+    expect(message.senderId).toBe(chatId);
+    for (const invalid of [
+      { ...message, fromMe: false },
+      { ...message, chatId: '120363000000002@g.us' },
+      { ...message, chatId: directJid },
+      { ...message, chatId: `${chatId}\n`, senderId: `${chatId}\n` },
+      { ...message, replyTo: { messageId: 'prior', senderId: chatId } },
+    ]) {
+      expect(() => validateWhatsAppSourceBatch(sourceBatch(invalid))).toThrow(
+        'WHATSAPP_INVALID_SOURCE_BATCH',
+      );
+    }
+  });
+
+  test('rejects the entire batch when incoming group history has no participant identity', () => {
+    const chatId = '120363000000001@g.us';
+    const outgoing = {
+      id: 'outgoing',
+      chatId,
+      senderId: chatId,
+      timestamp: '2026-10-11T12:30:00.000Z',
+      fromMe: true,
+      text: 'Outgoing',
+    };
+    expect(() =>
+      validateWhatsAppSourceBatch({
+        messages: [outgoing, { ...outgoing, id: 'incoming', fromMe: false }],
+        removals: [],
+        sourceCursor: 2,
+      }),
+    ).toThrow('WHATSAPP_INVALID_SOURCE_BATCH');
+    expect(outgoing.senderId).toBe(chatId);
+  });
+
   test('keeps source-batch validation diagnostics useful without retaining source values', () => {
     const privateSenderId = 'private-sender-id@unsupported.example';
     const privateMessageText = 'private message body';
