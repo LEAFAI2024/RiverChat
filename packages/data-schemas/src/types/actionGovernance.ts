@@ -22,3 +22,13 @@ export interface ActionPolicyRecord {
   updatedBy: string;
   updatedAt: Date;
 }
+
+export interface ActionIdentityRecord {
+  tenantId: string;
+  user: string;
+  actionId: string;
+  instructionId: string;
+  sourceKey: string;
+  projectId?: string;
+  groupId?: string;
+}

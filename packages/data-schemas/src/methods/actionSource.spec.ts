@@ -12,6 +12,11 @@ interface Message {
   isCreatedByUser: boolean;
   unfinished?: boolean;
   error?: boolean;
+  isTemporary?: boolean;
+  createdAt?: Date;
+  subagentTask?: object;
+  subagentTriggerProjection?: object;
+  privacyRevision?: string;
 }
 interface Conversation {
   tenantId: string;
@@ -32,6 +37,11 @@ const messages = db.model<Message>(
     isCreatedByUser: Boolean,
     unfinished: Boolean,
     error: Boolean,
+    isTemporary: Boolean,
+    createdAt: Date,
+    subagentTask: Object,
+    subagentTriggerProjection: Object,
+    privacyRevision: String,
   }),
 );
 const conversations = db.model<Conversation>(
@@ -65,6 +75,8 @@ const record = (messageId: string, rest: Partial<Message> = {}) => ({
   isCreatedByUser: false,
   unfinished: false,
   error: false,
+  isTemporary: false,
+  createdAt: new Date('2026-10-24T00:00:00.000Z'),
   ...rest,
 });
 beforeAll(async () => {
@@ -94,8 +106,13 @@ test('follows only the exact owned parent chain and preserves complete original 
   ]);
   expect(await resolver.resolveOwnedActionSource(scope)).toEqual({
     ok: true,
-    assistant: { messageId: 'assistant', text: 'Final assistant', parentMessageId: 'middle' },
-    instruction: { messageId: 'human', text },
+    assistant: {
+      messageId: 'assistant',
+      text: 'Final assistant',
+      parentMessageId: 'middle',
+      createdAt: '2026-10-24T00:00:00.000Z',
+    },
+    instruction: { messageId: 'human', text, createdAt: '2026-10-24T00:00:00.000Z' },
     chainMessageIds: ['assistant', 'middle', 'human'],
   });
   expect(await createOwnedActionSourceMethods(db).resolveOwnedActionSource(scope)).toEqual(
@@ -184,3 +201,72 @@ test.each([0, -1, 1.5, 10001])(
     });
   },
 );
+
+test('resolves an executing turn directly from its exact durable user instruction with stable source time', async () => {
+  await messages.create(
+    record('human', { isCreatedByUser: true, text: 'Executing-turn original' }),
+  );
+  const input = {
+    tenantId: scope.tenantId,
+    userId: scope.userId,
+    conversationId: scope.conversationId,
+    instructionMessageId: 'human',
+  };
+  const first = await resolver.resolveOwnedUserInstruction(input),
+    second = await resolver.resolveOwnedUserInstruction(input);
+  expect(first).toEqual({
+    ok: true,
+    instruction: {
+      messageId: 'human',
+      text: 'Executing-turn original',
+      createdAt: '2026-10-24T00:00:00.000Z',
+    },
+  });
+  expect(second).toEqual(first);
+});
+test.each([
+  { isTemporary: true },
+  { unfinished: true },
+  { error: true },
+  { createdAt: undefined },
+  { subagentTask: { attemptKey: 'control', status: 'cancelled' } },
+  { subagentTriggerProjection: { sourceType: 'control' } },
+  { privacyRevision: 'private-row' },
+])('refuses every nondurable/control human source in both readers: %j', async (change) => {
+  await messages.create([
+    record('human', { isCreatedByUser: true, text: 'Human', ...change }),
+    record('assistant', { text: 'Assistant', parentMessageId: 'human' }),
+  ]);
+  expect(await resolver.resolveOwnedActionSource(scope)).toEqual({
+    ok: false,
+    error: { code: 'SOURCE_INCOMPLETE' },
+  });
+  expect(
+    await resolver.resolveOwnedUserInstruction({
+      tenantId: scope.tenantId,
+      userId: scope.userId,
+      conversationId: scope.conversationId,
+      instructionMessageId: 'human',
+    }),
+  ).toEqual({ ok: false, error: { code: 'SOURCE_INCOMPLETE' } });
+});
+test('direct human reader cannot accept an assistant, another owner, or another tenant', async () => {
+  await messages.create(record('assistant', { text: 'AI text' }));
+  const input = {
+    tenantId: scope.tenantId,
+    userId: scope.userId,
+    conversationId: scope.conversationId,
+    instructionMessageId: 'assistant',
+  };
+  expect(await resolver.resolveOwnedUserInstruction(input)).toEqual({
+    ok: false,
+    error: { code: 'SOURCE_CHAIN_INVALID' },
+  });
+  expect(await resolver.resolveOwnedUserInstruction({ ...input, userId: 'other-owner' })).toEqual({
+    ok: false,
+    error: { code: 'SOURCE_NOT_FOUND' },
+  });
+  expect(
+    await resolver.resolveOwnedUserInstruction({ ...input, tenantId: 'other-tenant' }),
+  ).toEqual({ ok: false, error: { code: 'SOURCE_NOT_FOUND' } });
+});

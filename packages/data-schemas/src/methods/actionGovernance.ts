@@ -10,10 +10,14 @@ import type {
   ActionPolicy,
   ActionPolicyHistoryItem,
 } from 'librechat-data-provider';
-import type { ActionLogRecord, ActionPolicyRecord } from '../types/actionGovernance';
+import type {
+  ActionLogRecord,
+  ActionPolicyRecord,
+  ActionIdentityRecord,
+} from '../types/actionGovernance';
+import { createActionLogModel, createActionIdentityModel } from '../models/actionLog';
 import { getTenantId, SYSTEM_TENANT_ID } from '../config/tenantContext';
 import { createActionPolicyModel } from '../models/actionPolicy';
-import { createActionLogModel } from '../models/actionLog';
 
 export class ActionGovernanceError extends Error {
   constructor(
@@ -118,6 +122,8 @@ export function createActionGovernanceMethods(
 ): ActionGovernanceMethods {
   const logs = createActionLogModel(mongoose),
     policies = createActionPolicyModel(mongoose);
+  const identities = createActionIdentityModel(mongoose);
+
   const latest = async (
     tenantId: string,
     scopes?: readonly { scopeType: string; scopeId: string }[],
@@ -144,6 +150,7 @@ export function createActionGovernanceMethods(
     const parsed = actionLogItemSchema.safeParse(params.event);
     if (!parsed.success) throw new ActionGovernanceError('ACTION_LOG_EVENT_INVALID');
     const item = parsed.data;
+    await logs.init();
     const filter = { tenantId: params.tenantId, user: params.userId };
     const payload = JSON.stringify(item);
     const sourceKey = sourceKeyFor(item);
@@ -172,12 +179,6 @@ export function createActionGovernanceMethods(
       if (!original) throw new ActionGovernanceError('ACTION_LOG_INSTRUCTION_MISSING');
       if (!sameSource(event(original), item))
         throw new ActionGovernanceError('ACTION_LOG_SOURCE_CONFLICT');
-      const prior = await logs
-        .findOne({ ...filter, actionId: item.actionId })
-        .lean()
-        .exec();
-      if (prior && !sameSource(event(prior), item))
-        throw new ActionGovernanceError('ACTION_LOG_SOURCE_CONFLICT');
       if (item.eventType === 'report_recorded') {
         const outcomeType = {
           completed: 'action_completed',
@@ -195,10 +196,46 @@ export function createActionGovernanceMethods(
           })
           .lean()
           .exec();
-        if (!terminal || event(terminal).attempt !== item.attempt)
+        if (
+          !terminal ||
+          event(terminal).attempt !== item.attempt ||
+          !sameSource(event(terminal), item)
+        )
           throw new ActionGovernanceError('ACTION_LOG_REPORT_OUTCOME_INVALID');
       }
     }
+    await identities.init();
+    const identityFilter = { ...filter, actionId: item.actionId };
+    const expectedIdentity = {
+      ...identityFilter,
+      instructionId: item.instructionId,
+      sourceKey,
+      projectId: item.projectId,
+      groupId: item.groupId,
+    };
+    let binding: ActionIdentityRecord | null;
+    try {
+      binding = await identities
+        .findOneAndUpdate(
+          identityFilter,
+          { $setOnInsert: expectedIdentity },
+          { upsert: true, new: true, runValidators: true },
+        )
+        .lean()
+        .exec();
+    } catch (error) {
+      if (!duplicate(error)) throw error;
+      binding = await identities.findOne(identityFilter).lean().exec();
+      if (!binding) throw error;
+    }
+    if (
+      !binding ||
+      binding.sourceKey !== sourceKey ||
+      binding.instructionId !== item.instructionId ||
+      binding.projectId !== item.projectId ||
+      binding.groupId !== item.groupId
+    )
+      throw new ActionGovernanceError('ACTION_LOG_SOURCE_CONFLICT');
     try {
       return event(
         await logs.create({
@@ -236,6 +273,19 @@ export function createActionGovernanceMethods(
       )
     )
       throw new ActionGovernanceError('ACTION_GOVERNANCE_SCOPE_INVALID');
+    const authorized = params.authorizedProjectIds;
+    if (
+      authorized !== undefined &&
+      (!Array.isArray(authorized) || authorized.some((id) => !text(id)))
+    )
+      throw new ActionGovernanceError('ACTION_GOVERNANCE_SCOPE_INVALID');
+    if (
+      authorized !== undefined &&
+      (authorized.length === 0 ||
+        (params.projectId !== undefined && !authorized.includes(params.projectId)) ||
+        (params.groupId !== undefined && !authorized.includes(params.groupId)))
+    )
+      return { items: [] };
     const limit = params.limit ?? 50;
     if (!Number.isInteger(limit) || limit < 1 || limit > 100)
       throw new ActionGovernanceError('ACTION_LOG_CURSOR_INVALID');
@@ -245,8 +295,11 @@ export function createActionGovernanceMethods(
       .find({
         tenantId: params.tenantId,
         user: params.userId,
+        ...(authorized !== undefined
+          ? { projectId: { $in: params.projectId ? [params.projectId] : [...authorized] } }
+          : {}),
         ...(params.groupId ? { groupId: params.groupId } : {}),
-        ...(params.projectId ? { projectId: params.projectId } : {}),
+        ...(authorized === undefined && params.projectId ? { projectId: params.projectId } : {}),
         ...(params.actionId ? { actionId: params.actionId } : {}),
         ...(params.cursor ? { _id: { $lt: new Types.ObjectId(params.cursor) } } : {}),
       })
@@ -291,6 +344,7 @@ export function createActionGovernanceMethods(
       params.expectedVersion >= 2147483647
     )
       throw new ActionGovernanceError('ACTION_POLICY_INVALID');
+    await policies.init();
     const input = parsed.data;
     const match = { tenantId: params.tenantId, scopeType: input.scopeType, scopeId: input.scopeId };
     const previous = await policies.findOne(match).sort({ version: -1 }).lean().exec();

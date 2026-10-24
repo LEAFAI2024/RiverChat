@@ -251,6 +251,7 @@ export interface ActionGovernanceMethods {
       actionId?: string;
       cursor?: string;
       limit?: number;
+      authorizedProjectIds?: readonly string[];
     },
   ): Promise<ActionLogPage>;
   listActionPolicies(params: ActionGovernanceScope): Promise<ActionPolicy[]>;
@@ -279,8 +280,8 @@ export interface OwnedActionSourceInput {
 export type OwnedActionSourceResult =
   | {
       ok: true;
-      assistant: { messageId: string; text: string; parentMessageId: string };
-      instruction: { messageId: string; text: string };
+      assistant: { messageId: string; text: string; parentMessageId: string; createdAt: string };
+      instruction: { messageId: string; text: string; createdAt: string };
       chainMessageIds: string[];
     }
   | {
@@ -289,4 +290,22 @@ export type OwnedActionSourceResult =
     };
 export interface OwnedActionSourceReader {
   resolveOwnedActionSource(params: OwnedActionSourceInput): Promise<OwnedActionSourceResult>;
+}
+
+export interface OwnedUserInstructionInput {
+  tenantId: string;
+  userId: string;
+  conversationId: string;
+  instructionMessageId: string;
+}
+export type OwnedUserInstructionResult =
+  | { ok: true; instruction: { messageId: string; text: string; createdAt: string } }
+  | {
+      ok: false;
+      error: { code: 'SOURCE_NOT_FOUND' | 'SOURCE_INCOMPLETE' | 'SOURCE_CHAIN_INVALID' };
+    };
+export interface OwnedUserInstructionReader {
+  resolveOwnedUserInstruction(
+    params: OwnedUserInstructionInput,
+  ): Promise<OwnedUserInstructionResult>;
 }

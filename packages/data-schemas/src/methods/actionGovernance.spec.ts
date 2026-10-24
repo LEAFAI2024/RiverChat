@@ -1,17 +1,18 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { ActionLogItem, ActionPolicyInput } from 'librechat-data-provider';
+import { createActionLogModel, createActionIdentityModel } from '../models/actionLog';
 import { tenantStorage, runAsSystem } from '../config/tenantContext';
 import { createActionGovernanceMethods } from './actionGovernance';
 import { createActionPolicyModel } from '../models/actionPolicy';
-import { createActionLogModel } from '../models/actionLog';
 
 const db = new mongoose.Mongoose();
 db.set('bufferCommands', false);
 db.set('autoCreate', false);
 const methods = createActionGovernanceMethods(db),
   logs = createActionLogModel(db),
-  policies = createActionPolicyModel(db);
+  policies = createActionPolicyModel(db),
+  identities = createActionIdentityModel(db);
 const tenantId = 'synthetic-action-tenant',
   userId = new mongoose.Types.ObjectId().toString(),
   otherUser = new mongoose.Types.ObjectId().toString();
@@ -76,8 +77,12 @@ const save = (expectedVersion: number, input = policy) =>
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { dbName: 'synthetic_action_governance' } });
   await db.connect(mongo.getUri());
-  await Promise.all([logs.createCollection(), policies.createCollection()]);
-  await Promise.all([logs.init(), policies.init()]);
+  await Promise.all([
+    logs.createCollection(),
+    policies.createCollection(),
+    identities.createCollection(),
+  ]);
+  await Promise.all([logs.init(), policies.init(), identities.init()]);
 });
 afterAll(async () => {
   await db.disconnect();
@@ -85,7 +90,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await runAsSystem(async () => {
-    await Promise.all([logs.deleteMany({}), policies.deleteMany({})]);
+    await Promise.all([logs.deleteMany({}), policies.deleteMany({}), identities.deleteMany({})]);
   });
 });
 
@@ -276,14 +281,6 @@ test('unconfigured or other-tenant policies remain genuinely absent; mandatory r
     code: 'ACTION_POLICY_INVALID',
   });
 });
-test('database failures reject instead of returning empty logs or absent policies', async () => {
-  await db.disconnect();
-  await expect(
-    scoped(() => methods.listActionLogEvents({ tenantId, userId })),
-  ).rejects.toBeDefined();
-  await expect(scoped(() => methods.listActionPolicies({ tenantId }))).rejects.toBeDefined();
-  await db.connect(mongo.getUri());
-});
 
 test('policy first-create CAS is also exclusive under concurrent requests', async () => {
   const results = await Promise.allSettled([save(0), save(0)]);
@@ -344,4 +341,101 @@ test('corrupt saved JSON is an explicit record failure, never an empty history o
   await expect(scoped(() => methods.listActionPolicies({ tenantId }))).rejects.toMatchObject({
     code: 'ACTION_GOVERNANCE_RECORD_INVALID',
   });
+});
+
+test('atomic action identity binding rejects concurrent different source reservations behind a shared start barrier', async () => {
+  await append(instruction());
+  const other = {
+    ...instruction('other-instruction'),
+    actionId: 'human-other',
+    instructionId: 'human-B',
+    instructionMessageId: 'human-B',
+  };
+  await append(other);
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const writes = [
+    action('contender-A'),
+    action('contender-B', { instructionId: 'human-B', instructionMessageId: 'human-B' }),
+  ].map(async (value) => {
+    await barrier;
+    return append(value);
+  });
+  release();
+  const results = await Promise.allSettled(writes);
+  expect(results.filter((value) => value.status === 'fulfilled')).toHaveLength(1);
+  expect(results.find((value) => value.status === 'rejected')).toMatchObject({
+    reason: { code: 'ACTION_LOG_SOURCE_CONFLICT' },
+  });
+  expect(
+    await runAsSystem(() =>
+      identities.countDocuments({ tenantId, user: userId, actionId: 'ai-action' }),
+    ),
+  ).toBe(1);
+  expect(
+    await runAsSystem(() => logs.countDocuments({ tenantId, user: userId, actionId: 'ai-action' })),
+  ).toBe(1);
+});
+test('a report cannot borrow a terminal outcome from a different source even in preexisting mixed records', async () => {
+  await append(instruction());
+  const wrong = action('foreign-terminal', {
+    eventType: 'action_failed',
+    status: 'failed',
+    instructionId: 'human-B',
+    instructionMessageId: 'human-B',
+  });
+  await logs.collection.insertOne({
+    tenantId,
+    user: userId,
+    eventId: wrong.eventId,
+    actionId: wrong.actionId,
+    instructionId: wrong.instructionId,
+    eventType: wrong.eventType,
+    sourceKey: JSON.stringify(['message', wrong.conversationId, wrong.instructionMessageId]),
+    attempt: 1,
+    projectId: wrong.projectId,
+    groupId: wrong.groupId,
+    payload: JSON.stringify(wrong),
+    createdAt: new Date(wrong.createdAt),
+  });
+  await expect(
+    append(
+      action('borrowed-report', {
+        eventType: 'report_recorded',
+        status: 'reported',
+        reportedOutcome: 'failed',
+        reportingStatus: 'reported',
+      }),
+    ),
+  ).rejects.toMatchObject({ code: 'ACTION_LOG_REPORT_OUTCOME_INVALID' });
+});
+test('authorized Projects are an intersection and an empty membership list never broadens access', async () => {
+  await append(instruction());
+  await append({
+    ...instruction('other-project'),
+    actionId: 'other-project-human',
+    instructionId: 'human-project-B',
+    instructionMessageId: 'human-project-B',
+    projectId: '765',
+    groupId: '765',
+  });
+  const list = (
+    authorizedProjectIds: readonly string[],
+    extra: Partial<Parameters<typeof methods.listActionLogEvents>[0]> = {},
+  ) =>
+    scoped(() => methods.listActionLogEvents({ tenantId, userId, authorizedProjectIds, ...extra }));
+  expect((await list(['764'])).items.map((value) => value.projectId)).toEqual(['764']);
+  expect((await list([])).items).toEqual([]);
+  expect((await list(['764'], { projectId: '765' })).items).toEqual([]);
+  expect((await list(['764'], { groupId: '765' })).items).toEqual([]);
+});
+
+test('database failures reject instead of returning empty logs or absent policies', async () => {
+  await db.disconnect();
+  await expect(
+    scoped(() => methods.listActionLogEvents({ tenantId, userId })),
+  ).rejects.toBeDefined();
+  await expect(scoped(() => methods.listActionPolicies({ tenantId }))).rejects.toBeDefined();
 });

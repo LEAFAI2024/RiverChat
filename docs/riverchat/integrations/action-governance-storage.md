@@ -56,3 +56,25 @@ The new collections store strictly validated canonical JSON plus indexed identit
 and scope fields. Historical event and policy bodies are immutable. Existing
 Task, Work Order, Daily Log and Memory collections are not changed. No production
 migration, seed, external send or live-data operation belongs to this source batch.
+
+
+Follow-up guarantees: source readers return the stored human/assistant creation
+times, never the current clock as the original instruction timestamp. The direct
+`resolveOwnedUserInstruction` port reads the exact owned human row during an
+executing turn. Every source node must be non-temporary, finished, error-free,
+free of subagent control markers and have a real stored timestamp; private/redacted
+rows without an owner-view original are rejected rather than treated as raw text.
+
+An atomic, uniquely indexed ActionIdentity reservation binds each tenant/owner/
+action ID to one source and Project/Group. Concurrent different instructions cannot
+claim the same action identity. A failed event write leaves its reservation bound
+for a retry of that same source, without claiming the event succeeded. Reports also
+verify the terminal event's source. Required unique indexes are awaited before
+these append/CAS writes.
+
+When `authorizedProjectIds` is supplied by the trusted caller's current membership,
+log queries intersect every explicit Project/Group filter with that set. An empty
+set returns no events. These membership-filtered queries return Project records
+only; unscoped manual requests are excluded until an explicit separate authorized
+Number-owner policy is supplied by the composition owner. Owner history alone
+never overrides a membership filter.
