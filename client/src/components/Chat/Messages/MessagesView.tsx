@@ -57,6 +57,10 @@ function MessagesViewContent({
   const previousScrollTopRef = useRef<number | null>(null);
   const pointerScrollingRef = useRef(false);
   const touchYRef = useRef<number | null>(null);
+  const newerBootstrapAttemptedRef = useRef<string | null>(null);
+  const lastHandledReaderScrollIntentRef = useRef(0);
+  const readerScrollDirectionRef = useRef<-1 | 0 | 1>(0);
+  const readerScrollIntentTimeoutRef = useRef<number | null>(null);
   const beforePrepend = useRef<{
     height: number;
     firstId?: string;
@@ -64,7 +68,14 @@ function MessagesViewContent({
     completedOlderRequest: number;
     anchors: Array<{ element: HTMLElement; documentOffset: number }>;
   } | null>(null);
-  const beforeNewerPage = useRef<{ height: number; completedRequest: number } | null>(null);
+  const readerScrollIntentVersionRef = useRef(0);
+  const beforeNewerPage = useRef<{
+    scrollIntentVersion: number;
+    followToEnd: boolean;
+    conversationId: string | null;
+    completedRequest: number;
+    anchors: Array<{ element: HTMLElement; documentOffset: number }>;
+  } | null>(null);
 
   const {
     conversation,
@@ -83,9 +94,57 @@ function MessagesViewContent({
   const renderedConversationId =
     _messagesTree?.[0]?.conversationId ?? (messagesKey || conversationId);
 
+  const consumeReaderScrollIntent = useCallback(() => {
+    lastHandledReaderScrollIntentRef.current = readerScrollIntentVersionRef.current;
+    readerScrollDirectionRef.current = 0;
+    if (readerScrollIntentTimeoutRef.current != null) {
+      window.clearTimeout(readerScrollIntentTimeoutRef.current);
+      readerScrollIntentTimeoutRef.current = null;
+    }
+  }, []);
+
+  const recordReaderScrollIntent = useCallback((direction: -1 | 1) => {
+    const version = ++readerScrollIntentVersionRef.current;
+    readerScrollDirectionRef.current = direction;
+    if (readerScrollIntentTimeoutRef.current != null) {
+      window.clearTimeout(readerScrollIntentTimeoutRef.current);
+    }
+    readerScrollIntentTimeoutRef.current = window.setTimeout(() => {
+      if (readerScrollIntentVersionRef.current === version) {
+        lastHandledReaderScrollIntentRef.current = version;
+        readerScrollDirectionRef.current = 0;
+      }
+      readerScrollIntentTimeoutRef.current = null;
+    }, 250);
+  }, []);
+
   useEffect(() => {
     underfilledAttemptRef.current = null;
+    newerBootstrapAttemptedRef.current = null;
+    readerScrollIntentVersionRef.current = 0;
+    lastHandledReaderScrollIntentRef.current = 0;
+    readerScrollDirectionRef.current = 0;
+    if (readerScrollIntentTimeoutRef.current != null) {
+      window.clearTimeout(readerScrollIntentTimeoutRef.current);
+      readerScrollIntentTimeoutRef.current = null;
+    }
+    previousScrollTopRef.current = null;
+    pointerScrollingRef.current = false;
+    touchYRef.current = null;
+    beforeNewerPage.current = null;
+    setIsPrepending(false);
   }, [conversationId, renderedConversationId]);
+
+  const captureVisibleAnchors = useCallback((scrollable: HTMLDivElement) => {
+    const viewport = scrollable.getBoundingClientRect();
+    const anchors: Array<{ element: HTMLElement; documentOffset: number }> = [];
+    for (const element of scrollable.querySelectorAll<HTMLElement>('.message-render[id]')) {
+      const row = element.getBoundingClientRect();
+      if (row.bottom <= viewport.top || row.top >= viewport.bottom) continue;
+      anchors.push({ element, documentOffset: row.top + scrollable.scrollTop });
+    }
+    return anchors;
+  }, []);
 
   useLayoutEffect(() => {
     const snapshot = beforePrepend.current;
@@ -157,35 +216,51 @@ function MessagesViewContent({
     if (isEditingRef.current || beforePrepend.current || !scrollable || !loadOlderPage?.()) {
       return false;
     }
-    const viewport = scrollable.getBoundingClientRect();
-    const anchors: Array<{ element: HTMLElement; documentOffset: number }> = [];
-    for (const element of scrollable.querySelectorAll<HTMLElement>('.message-render[id]')) {
-      const row = element.getBoundingClientRect();
-      if (row.bottom <= viewport.top || row.top >= viewport.bottom) continue;
-      anchors.push({ element, documentOffset: row.top + scrollable.scrollTop });
-    }
     beforePrepend.current = {
       height: scrollable.scrollHeight,
       firstId: messages?.[0]?.messageId,
       conversationId: messages?.[0]?.conversationId ?? undefined,
       completedOlderRequest,
-      anchors,
+      anchors: captureVisibleAnchors(scrollable),
     };
     setIsPrepending(true);
     return true;
-  }, [completedOlderRequest, loadOlderPage, messages, scrollableRef]);
+  }, [captureVisibleAnchors, completedOlderRequest, loadOlderPage, messages, scrollableRef]);
 
   const loadNewerPage = olderMessages?.loadNewer;
   const completedNewerRequest = olderMessages?.completedNewerRequest ?? 0;
-  const loadNewer = useCallback(() => {
-    const scrollable = scrollableRef.current;
-    if (isEditingRef.current || !scrollable || !loadNewerPage?.()) return;
-    beforeNewerPage.current = {
-      height: scrollable.scrollHeight,
-      completedRequest: completedNewerRequest,
-    };
-    setIsPrepending(false);
-  }, [completedNewerRequest, loadNewerPage, scrollableRef]);
+  const loadNewer = useCallback(
+    (followToEnd = false): boolean => {
+      const scrollable = scrollableRef.current;
+      if (
+        isEditingRef.current ||
+        isPrepending ||
+        beforePrepend.current ||
+        beforeNewerPage.current ||
+        !scrollable ||
+        !loadNewerPage?.()
+      ) {
+        return false;
+      }
+      beforeNewerPage.current = {
+        scrollIntentVersion: readerScrollIntentVersionRef.current,
+        followToEnd,
+        conversationId: renderedConversationId ?? null,
+        completedRequest: completedNewerRequest,
+        anchors: captureVisibleAnchors(scrollable),
+      };
+      setIsPrepending(true);
+      return true;
+    },
+    [
+      captureVisibleAnchors,
+      completedNewerRequest,
+      isPrepending,
+      loadNewerPage,
+      renderedConversationId,
+      scrollableRef,
+    ],
+  );
 
   const hasOlder = olderMessages?.hasOlder;
   const isLoadingOlder = olderMessages?.isLoadingOlder;
@@ -207,6 +282,19 @@ function MessagesViewContent({
     },
     [hasOlder, isLoadingOlder, isPrepending, loadOlder, scrollableRef],
   );
+  const loadNewerFromInput = useCallback(() => {
+    const scrollable = scrollableRef.current;
+    if (
+      scrollable &&
+      scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop <= 8 &&
+      hasNewer &&
+      !isLoadingNewer
+    ) {
+      if (loadNewer(false)) {
+        consumeReaderScrollIntent();
+      }
+    }
+  }, [consumeReaderScrollIntent, hasNewer, isLoadingNewer, loadNewer, scrollableRef]);
   const handleTouchStart = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
     touchYRef.current = event.touches[0]?.clientY ?? null;
   }, []);
@@ -214,30 +302,80 @@ function MessagesViewContent({
     (event: React.TouchEvent<HTMLDivElement>) => {
       const touchY = event.touches[0]?.clientY;
       if (touchY == null || touchYRef.current == null) return;
+      if (touchY !== touchYRef.current) {
+        recordReaderScrollIntent(touchY < touchYRef.current ? 1 : -1);
+      }
       if (touchY > touchYRef.current) {
         loadOlderFromInput(touchY - touchYRef.current);
+      } else if (touchY < touchYRef.current) {
+        loadNewerFromInput();
       }
       touchYRef.current = touchY;
     },
-    [loadOlderFromInput],
+    [loadNewerFromInput, loadOlderFromInput, recordReaderScrollIntent],
   );
   const handleScrollKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       const scrollable = scrollableRef.current;
-      if (!scrollable) return;
+      const target = event.target;
+      const isInteractiveTarget =
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.matches('button, a, input, textarea, select, [role="button"]'));
+      if (
+        event.key === ' ' &&
+        event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey
+      ) {
+        recordReaderScrollIntent(-1);
+        if (scrollable && !isInteractiveTarget && !event.defaultPrevented) {
+          loadOlderFromInput(scrollable.clientHeight);
+        }
+        return;
+      }
+      if (
+        !scrollable ||
+        event.defaultPrevented ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        isInteractiveTarget
+      ) {
+        return;
+      }
       if (event.key === 'Home') {
+        recordReaderScrollIntent(-1);
         loadOlderFromInput(Number.POSITIVE_INFINITY);
       } else if (event.key === 'PageUp') {
+        recordReaderScrollIntent(-1);
         loadOlderFromInput(scrollable.clientHeight);
       } else if (event.key === 'ArrowUp') {
+        recordReaderScrollIntent(-1);
         loadOlderFromInput(40);
+      } else if (event.key === 'End') {
+        recordReaderScrollIntent(1);
+        loadNewerFromInput();
+      } else if (event.key === 'PageDown') {
+        recordReaderScrollIntent(1);
+        loadNewerFromInput();
+      } else if (event.key === 'ArrowDown') {
+        recordReaderScrollIntent(1);
+        loadNewerFromInput();
       }
     },
-    [loadOlderFromInput, scrollableRef],
+    [loadNewerFromInput, loadOlderFromInput, recordReaderScrollIntent, scrollableRef],
   );
   const handleInitialLayout = useCallback(() => {
     debouncedHandleScroll();
     const scrollable = scrollableRef.current;
+    if (scrollable && beforePrepend.current) {
+      /** Keep the restore point current while the request is in flight. Restoring
+       *  the request-start anchor would undo scrolling done while waiting. */
+      beforePrepend.current.anchors = captureVisibleAnchors(scrollable);
+    }
     if (
       conversationId != null &&
       renderedConversationId != null &&
@@ -254,11 +392,21 @@ function MessagesViewContent({
     ) {
       return;
     }
-    const distanceFromBottom =
-      scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop;
-    if (hasNewer && !isLoadingNewer && distanceFromBottom <= 48) {
-      loadNewer();
-      return;
+    if (
+      hasNewer &&
+      !isLoadingNewer &&
+      newerBootstrapAttemptedRef.current !== renderedConversationId
+    ) {
+      const distanceFromBottom =
+        scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop;
+      if (readerScrollIntentVersionRef.current === 0 && distanceFromBottom <= 8) {
+        if (loadNewer(true)) {
+          newerBootstrapAttemptedRef.current = renderedConversationId ?? null;
+          return;
+        }
+      } else {
+        newerBootstrapAttemptedRef.current = renderedConversationId ?? null;
+      }
     }
     if (scrollable.scrollHeight > scrollable.clientHeight + 1 || !hasOlder || isLoadingOlder) {
       return;
@@ -272,6 +420,7 @@ function MessagesViewContent({
     }
   }, [
     debouncedHandleScroll,
+    captureVisibleAnchors,
     conversationId,
     hasNewer,
     hasOlder,
@@ -288,10 +437,32 @@ function MessagesViewContent({
     debouncedHandleScroll();
     const scrollable = scrollableRef.current;
     if (!scrollable) return;
-    if (isEditingRef.current || isPrepending) return;
+    if (beforePrepend.current) {
+      /** Older rows remain mounted while the request is pending. Follow the
+       *  reader's latest visible rows rather than the position at request start. */
+      beforePrepend.current.anchors = captureVisibleAnchors(scrollable);
+    }
+    if (beforeNewerPage.current) {
+      /** A reader gesture during a newer-page request replaces the old anchor;
+       *  completion must preserve this viewport, not follow the request start. */
+      beforeNewerPage.current.anchors = captureVisibleAnchors(scrollable);
+    }
     const previousScrollTop = previousScrollTopRef.current;
     previousScrollTopRef.current = scrollable.scrollTop;
+    if (pointerScrollingRef.current && previousScrollTop !== scrollable.scrollTop) {
+      recordReaderScrollIntent(
+        scrollable.scrollTop > (previousScrollTop ?? scrollable.scrollTop) ? 1 : -1,
+      );
+    }
     const movedTowardOlder = previousScrollTop != null && scrollable.scrollTop < previousScrollTop;
+    const movedTowardNewer = previousScrollTop != null && scrollable.scrollTop > previousScrollTop;
+    if (movedTowardOlder && readerScrollDirectionRef.current === 1) {
+      consumeReaderScrollIntent();
+    }
+    const hasDownwardReaderIntent =
+      readerScrollIntentVersionRef.current > lastHandledReaderScrollIntentRef.current &&
+      readerScrollDirectionRef.current === 1;
+    if (isEditingRef.current || isPrepending) return;
     if (
       scrollable.scrollTop <= 48 &&
       hasOlder &&
@@ -303,11 +474,21 @@ function MessagesViewContent({
       return;
     }
     const remaining = scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop;
-    if (remaining <= 48 && hasNewer && !isLoadingNewer) {
-      loadNewer();
+    if (
+      movedTowardNewer &&
+      remaining <= 8 &&
+      hasNewer &&
+      !isLoadingNewer &&
+      (pointerScrollingRef.current || hasDownwardReaderIntent)
+    ) {
+      if (loadNewer(false)) {
+        consumeReaderScrollIntent();
+      }
     }
   }, [
     debouncedHandleScroll,
+    captureVisibleAnchors,
+    consumeReaderScrollIntent,
     hasNewer,
     hasOlder,
     isLoadingNewer,
@@ -315,8 +496,40 @@ function MessagesViewContent({
     isPrepending,
     loadNewer,
     loadOlder,
+    recordReaderScrollIntent,
     scrollableRef,
   ]);
+
+  const handleScrollToBottom = useCallback<React.MouseEventHandler<HTMLButtonElement>>(
+    (event) => {
+      consumeReaderScrollIntent();
+      const pendingNewerPage = beforeNewerPage.current;
+      if (pendingNewerPage) {
+        /** An explicit bottom request wins over the anchor captured when this
+         *  page started. Keep following newer pages until the reader moves away. */
+        pendingNewerPage.followToEnd = true;
+        pendingNewerPage.scrollIntentVersion = readerScrollIntentVersionRef.current;
+      }
+      handleSmoothToRef(event);
+    },
+    [consumeReaderScrollIntent, handleSmoothToRef],
+  );
+
+  useEffect(() => {
+    const stopPointerScroll = () => {
+      pointerScrollingRef.current = false;
+    };
+    window.addEventListener('pointerup', stopPointerScroll);
+    window.addEventListener('pointercancel', stopPointerScroll);
+    return () => {
+      window.removeEventListener('pointerup', stopPointerScroll);
+      window.removeEventListener('pointercancel', stopPointerScroll);
+      if (readerScrollIntentTimeoutRef.current != null) {
+        window.clearTimeout(readerScrollIntentTimeoutRef.current);
+        readerScrollIntentTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const scrollable = scrollableRef.current;
@@ -341,23 +554,57 @@ function MessagesViewContent({
   useLayoutEffect(() => {
     const snapshot = beforeNewerPage.current;
     const scrollable = scrollableRef.current;
-    if (
-      !snapshot ||
-      !scrollable ||
-      (olderMessages?.completedNewerRequest ?? 0) <= snapshot.completedRequest
-    ) {
+    if (!snapshot || !scrollable) return;
+    if (snapshot.conversationId !== (renderedConversationId ?? null)) {
+      beforeNewerPage.current = null;
+      setIsPrepending(false);
       return;
     }
+    if (olderMessages?.loadNewerError) {
+      beforeNewerPage.current = null;
+      setIsPrepending(false);
+      return;
+    }
+    if ((olderMessages?.completedNewerRequest ?? 0) <= snapshot.completedRequest) return;
     beforeNewerPage.current = null;
-    if (olderMessages?.loadNewerError) return;
-    scrollable.scrollTop += scrollable.scrollHeight - snapshot.height;
-    handleMessageScroll();
+    /** Newer rows are appended below the reader. Only follow the live end if no
+     *  later gesture superseded the initial landing; otherwise restore the most
+     *  recently visible row at the position the reader chose. */
+    if (
+      snapshot.followToEnd &&
+      snapshot.scrollIntentVersion === readerScrollIntentVersionRef.current
+    ) {
+      scrollable.scrollTop = Math.max(0, scrollable.scrollHeight - scrollable.clientHeight);
+    } else {
+      const liveAnchor = snapshot.anchors
+        .map(({ element, documentOffset }) => {
+          const replacement = element.id ? document.getElementById(element.id) : null;
+          let liveElement: HTMLElement | null = null;
+          if (element.isConnected && scrollable.contains(element)) {
+            liveElement = element;
+          } else if (replacement && scrollable.contains(replacement)) {
+            liveElement = replacement;
+          }
+          return liveElement ? { element: liveElement, documentOffset } : null;
+        })
+        .find((anchor) => anchor != null);
+      if (liveAnchor) {
+        const offset = liveAnchor.element.getBoundingClientRect().top + scrollable.scrollTop;
+        scrollable.scrollTop += offset - liveAnchor.documentOffset;
+      }
+    }
+    /** Re-baseline after React/browser layout changes without interpreting the
+     *  append itself as another user gesture that can request yet another page. */
+    previousScrollTopRef.current = scrollable.scrollTop;
+    debouncedHandleScroll();
+    setIsPrepending(false);
   }, [
+    debouncedHandleScroll,
     messages,
     scrollableRef,
     olderMessages?.completedNewerRequest,
     olderMessages?.loadNewerError,
-    handleMessageScroll,
+    renderedConversationId,
   ]);
 
   const fileMap = useFileMapContext();
@@ -452,6 +699,12 @@ function MessagesViewContent({
             data-message-scroll-anchor
             onScroll={handleMessageScroll}
             onWheel={(event) => {
+              if (event.deltaY !== 0) {
+                recordReaderScrollIntent(event.deltaY > 0 ? 1 : -1);
+              }
+              if (event.deltaY > 0) {
+                loadNewerFromInput();
+              }
               if (event.deltaY < 0) {
                 const scrollable = event.currentTarget;
                 loadOlderFromInput(
@@ -506,7 +759,7 @@ function MessagesViewContent({
                       <Button
                         variant="outline"
                         aria-label={localize('com_ui_load_newer_messages')}
-                        onClick={loadNewer}
+                        onClick={() => loadNewer()}
                         disabled={olderMessages.isLoadingNewer || isEditing}
                       >
                         {localize('com_ui_retry')}
@@ -611,7 +864,7 @@ function MessagesViewContent({
             maximizeChatSpace={maximizeChatSpace}
             scrollableRef={scrollableRef}
             messagesEndRef={messagesEndRef}
-            scrollHandler={handleSmoothToRef}
+            scrollHandler={handleScrollToBottom}
             onNearBottomChange={handleNearBottom}
           />
 

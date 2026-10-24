@@ -12,13 +12,10 @@ const resizeFollowThreshold = 120;
 /** How long a glide is given to land before per-frame following resumes. */
 const glideTimeout = 700;
 
-/** Arriving counts from further out than leaving does, because while an answer
- *  streams the end is a moving target: it recedes between the reader's last
- *  wheel tick and the frame that measures it, so someone scrolling all the way
- *  down still lands tens of pixels short. Judging arrival as tightly as
- *  departure means they can never quite catch it. */
-const attachThreshold = 150;
-const detachThreshold = 24;
+/** A few pixels cover fractional scroll rounding without treating a nudge near
+ *  the end as an intentional return to the live stream. */
+const attachThreshold = 8;
+const detachThreshold = 2;
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' &&
@@ -164,6 +161,7 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
     cancelSmoothToRef,
   } = useScrollToRef({
     targetRef: messagesEndRef,
+    scrollableRef,
     callback: scrollCallback,
     smoothCallback: () => {
       scrollCallback();
@@ -224,6 +222,12 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
         const onSmoothEnd = () => {
           nativeSmoothActiveRef.current = false;
           nativeSmoothEndRef.current = null;
+          if (isStuckRef.current) {
+            const latestBottom = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+            scrollEl.scrollTop = latestBottom;
+            lastScrollTopRef.current = latestBottom;
+            isNearBottomRef.current = true;
+          }
         };
         nativeSmoothActiveRef.current = true;
         nativeSmoothEndRef.current = onSmoothEnd;
@@ -356,6 +360,14 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
         return;
       }
 
+      /** The explicit bottom-button glide owns the scroll position until it lands.
+       *  A streaming ResizeObserver write here would cancel the smooth motion and
+       *  could leave the reader partway through the thread. Its scrollend handler
+       *  reconciles against the latest content height. */
+      if (nativeSmoothActiveRef.current) {
+        return;
+      }
+
       /** Deliberately not gated on `abortScroll`. `useMessageProcess` raises that on
        *  any wheel at all, downward ones included, through a 500ms throttle whose
        *  trailing call lands after the gesture has ended: no clear timed to the
@@ -480,6 +492,8 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
     scrollEl.addEventListener('pointerdown', onPointerDown);
     scrollEl.addEventListener('pointerup', onPointerUp);
     scrollEl.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     scrollEl.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       scrollEl.removeEventListener('wheel', onWheel);
@@ -491,6 +505,8 @@ export default function useMessageScrolling(messagesTree?: TMessage[] | null) {
       scrollEl.removeEventListener('pointerdown', onPointerDown);
       scrollEl.removeEventListener('pointerup', onPointerUp);
       scrollEl.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       scrollEl.removeEventListener('scroll', onScroll);
     };
   }, [cancelGlide, setAbortScroll]);

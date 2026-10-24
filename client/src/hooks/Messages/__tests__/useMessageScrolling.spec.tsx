@@ -19,11 +19,13 @@ mockScrollToBottom.flush = jest.fn();
 const mockHandleSmoothToRef = jest.fn();
 const mockCancelSmoothToRef = jest.fn();
 let mockScrollCallback: (() => void) | undefined;
+let mockSmoothScrollCallback: (() => void) | undefined;
 
 jest.mock('~/hooks/useScrollToRef', () => ({
   __esModule: true,
-  default: ({ callback }: { callback: () => void }) => {
+  default: ({ callback, smoothCallback }: { callback: () => void; smoothCallback: () => void }) => {
     mockScrollCallback = callback;
+    mockSmoothScrollCallback = smoothCallback;
     return {
       scrollToRef: mockScrollToBottom,
       handleSmoothToRef: mockHandleSmoothToRef,
@@ -195,10 +197,11 @@ describe('useMessageScrolling resize reconciliation', () => {
     mockScrollToBottom.mockClear();
     mockScrollToBottom.cancel.mockClear();
     mockScrollToBottom.flush.mockClear();
-    mockHandleSmoothToRef.mockClear();
+    mockHandleSmoothToRef.mockReset();
     mockCancelSmoothToRef.mockClear();
     mockReconcileMessageContentLayout.mockClear();
     mockScrollCallback = undefined;
+    mockSmoothScrollCallback = undefined;
     (global as unknown as { ResizeObserver: typeof MockResizeObserver }).ResizeObserver =
       MockResizeObserver;
     (
@@ -283,6 +286,60 @@ describe('useMessageScrolling resize reconciliation', () => {
     });
 
     expect(mockScrollToBottom).not.toHaveBeenCalled();
+  });
+
+  it('does not reattach on a small downward nudge near the bottom', () => {
+    renderScrolling();
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+
+    scrollable.scrollTop = 800;
+    act(() => mockScrollCallback?.());
+    scrollable.scrollTop = 780;
+    fireEvent.scroll(scrollable);
+    scrollable.scrollTop = 700;
+    fireEvent.scroll(scrollable);
+
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1100, configurable: true });
+    act(() => MockResizeObserver.last()?.trigger());
+
+    expect(scrollable.scrollTop).toBe(700);
+
+    scrollable.scrollTop = 780;
+    fireEvent.scroll(scrollable);
+    act(() => MockResizeObserver.last()?.trigger());
+
+    expect(scrollable.scrollTop).toBe(780);
+
+    scrollable.scrollTop = 899;
+    fireEvent.scroll(scrollable);
+    act(() => MockResizeObserver.last()?.trigger());
+
+    expect(scrollable.scrollTop).toBe(900);
+  });
+
+  it('does not let streaming resize interrupt an explicit jump and lands at the latest end', () => {
+    renderScrolling();
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 300;
+    scrollable.scrollTo = jest.fn();
+    mockHandleSmoothToRef.mockImplementation((event: React.MouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      mockSmoothScrollCallback?.();
+    });
+
+    fireEvent.click(screen.getByTestId('jump-to-latest'));
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1300, configurable: true });
+    act(() => MockResizeObserver.last()?.trigger());
+
+    expect(scrollable.scrollTop).toBe(300);
+
+    act(() => fireEvent(scrollable, new Event('scrollend')));
+
+    expect(scrollable.scrollTop).toBe(1100);
   });
 
   it('does not follow a streaming response when auto-follow is disabled', () => {
@@ -779,7 +836,7 @@ describe('useMessageScrolling scroll interruption', () => {
   beforeEach(() => {
     mockScrollToBottom.mockClear();
     mockScrollToBottom.cancel.mockClear();
-    mockHandleSmoothToRef.mockClear();
+    mockHandleSmoothToRef.mockReset();
     mockCancelSmoothToRef.mockClear();
   });
 
@@ -797,5 +854,22 @@ describe('useMessageScrolling scroll interruption', () => {
 
     expect(mockCancelSmoothToRef).toHaveBeenCalledTimes(1);
     expect(scrollTo).toHaveBeenCalledWith({ top: scrollable.scrollTop, behavior: 'instant' });
+  });
+
+  it('clears scrollbar drag state when the pointer is released outside the chat', () => {
+    renderScrolling({ autoScroll: false });
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 1000 });
+    Object.defineProperty(scrollable, 'clientHeight', { configurable: true, value: 200 });
+    scrollable.scrollTop = 800;
+    fireEvent.scroll(scrollable);
+    fireEvent.pointerDown(scrollable);
+    fireEvent.pointerUp(window);
+    mockCancelSmoothToRef.mockClear();
+
+    scrollable.scrollTop = 700;
+    fireEvent.scroll(scrollable);
+
+    expect(mockCancelSmoothToRef).not.toHaveBeenCalled();
   });
 });

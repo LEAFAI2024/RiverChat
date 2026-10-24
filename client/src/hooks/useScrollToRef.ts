@@ -4,6 +4,9 @@ import type { RefObject } from 'react';
 
 type TUseScrollToRef = {
   targetRef: RefObject<HTMLDivElement>;
+  /** When supplied, move only the chat's scroll container instead of allowing
+   *  scrollIntoView to scroll every ancestor that contains the end marker. */
+  scrollableRef?: RefObject<HTMLDivElement | null>;
   callback: () => void;
   smoothCallback: () => void;
 };
@@ -21,6 +24,7 @@ type ScrollToRefReturn = {
 
 export default function useScrollToRef({
   targetRef,
+  scrollableRef,
   callback,
   smoothCallback,
 }: TUseScrollToRef): ScrollToRefReturn {
@@ -33,26 +37,39 @@ export default function useScrollToRef({
     () =>
       throttle(
         () => {
-          targetRef.current?.scrollIntoView({ behavior: 'instant' });
+          const scrollable = scrollableRef?.current;
+          if (scrollable) {
+            scrollable.scrollTop = Math.max(0, scrollable.scrollHeight - scrollable.clientHeight);
+          } else {
+            targetRef.current?.scrollIntoView({ behavior: 'instant' });
+          }
           callbacksRef.current.callback();
         },
         145,
         { leading: true },
       ),
-    [targetRef],
+    [scrollableRef, targetRef],
   );
 
   const scrollToRefSmooth = useMemo(
     () =>
       throttle(
         () => {
-          targetRef.current?.scrollIntoView({ behavior: 'smooth' });
+          const scrollable = scrollableRef?.current;
+          if (scrollable) {
+            scrollable.scrollTo({
+              top: Math.max(0, scrollable.scrollHeight - scrollable.clientHeight),
+              behavior: 'smooth',
+            });
+          } else {
+            targetRef.current?.scrollIntoView({ behavior: 'smooth' });
+          }
           callbacksRef.current.smoothCallback();
         },
         750,
         { leading: true },
       ),
-    [targetRef],
+    [scrollableRef, targetRef],
   );
 
   useEffect(

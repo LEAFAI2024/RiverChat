@@ -15,15 +15,19 @@ function Harness({
   callback,
   smoothCallback,
   targetRef: suppliedRef,
+  useScrollable = false,
 }: {
   callback: () => void;
   smoothCallback: () => void;
   targetRef?: RefObject<HTMLDivElement>;
+  useScrollable?: boolean;
 }) {
   const localRef = useRef<HTMLDivElement>(null);
+  const scrollableRef = useRef<HTMLDivElement>(null);
   const targetRef = suppliedRef ?? localRef;
   const { scrollToRef, handleSmoothToRef, cancelSmoothToRef } = useScrollToRef({
     targetRef,
+    ...(useScrollable ? { scrollableRef } : {}),
     callback,
     smoothCallback,
   });
@@ -32,7 +36,9 @@ function Harness({
       <button onClick={() => scrollToRef?.()}>{followLabel}</button>
       <button onClick={handleSmoothToRef}>{jumpLabel}</button>
       <button onClick={cancelSmoothToRef}>{interruptLabel}</button>
-      <div ref={targetRef} data-testid="end" />
+      <div ref={useScrollable ? scrollableRef : undefined} data-testid="scrollable">
+        <div ref={targetRef} data-testid="end" />
+      </div>
     </div>
   );
 }
@@ -76,6 +82,44 @@ describe('useScrollToRef lifecycle', () => {
 
     expect(scroll).toHaveBeenCalledTimes(1);
     expect(smoothCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('moves only the chat scroll container to its exact end when one is supplied', () => {
+    const callback = jest.fn();
+    const smoothCallback = jest.fn();
+    render(<Harness callback={callback} smoothCallback={smoothCallback} useScrollable />);
+    const scrollable = screen.getByTestId('scrollable');
+    const end = screen.getByTestId('end');
+    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(scrollable, 'clientHeight', { configurable: true, value: 400 });
+    const scrollTo = jest.fn();
+    scrollable.scrollTo = scrollTo;
+    const scrollIntoView = jest.fn();
+    end.scrollIntoView = scrollIntoView;
+
+    fireEvent.click(screen.getByText(jumpLabel));
+
+    expect(scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' });
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(smoothCallback).toHaveBeenCalledTimes(1);
+  });
+
+  it('sets only the chat scroll container to the latest end for an immediate follow', () => {
+    const callback = jest.fn();
+    const smoothCallback = jest.fn();
+    render(<Harness callback={callback} smoothCallback={smoothCallback} useScrollable />);
+    const scrollable = screen.getByTestId('scrollable');
+    const end = screen.getByTestId('end');
+    Object.defineProperty(scrollable, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(scrollable, 'clientHeight', { configurable: true, value: 400 });
+    const scrollIntoView = jest.fn();
+    end.scrollIntoView = scrollIntoView;
+
+    fireEvent.click(screen.getByText(followLabel));
+
+    expect(scrollable.scrollTop).toBe(800);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(callback).toHaveBeenCalledTimes(1);
   });
 
   it.each(['Follow', 'Jump'])('uses the latest callback for pending %s work', (button) => {
