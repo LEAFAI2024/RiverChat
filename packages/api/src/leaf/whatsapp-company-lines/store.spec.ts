@@ -359,6 +359,64 @@ describe('WhatsApp company-line PostgreSQL store', () => {
     expect(pool.calls[pool.calls.length - 1]?.sql).toBe('ROLLBACK');
   });
 
+  test.each<{
+    scenario: string;
+    holderId: string;
+    status: 'active' | 'inactive';
+    expected: boolean;
+  }>([
+    {
+      scenario: 'active current holder',
+      holderId: 'current-platform-user',
+      status: 'active',
+      expected: true,
+    },
+    {
+      scenario: 'different current holder',
+      holderId: 'another-platform-user',
+      status: 'active',
+      expected: false,
+    },
+    {
+      scenario: 'inactive current holder',
+      holderId: 'current-platform-user',
+      status: 'inactive',
+      expected: false,
+    },
+  ])(
+    'checks the latest Number holder against the active platform User (%s)',
+    async ({ holderId, status, expected }) => {
+      const pool = new ScriptedPool();
+      pool.handler = (sql) =>
+        sql.includes('FROM leaf_whatsapp_company.line_assignment_events a')
+          ? rows([{ assigned_platform_user_id: holderId, status }])
+          : rows([]);
+      const store = new WhatsAppCompanyLineStore(pool);
+
+      await expect(store.isCurrentHolder(tenantId, lineId, 'current-platform-user')).resolves.toBe(
+        expected,
+      );
+      expect(pool.calls[0]).toMatchObject({
+        values: [tenantId, lineId],
+        sql: expect.stringContaining('ORDER BY a.sequence_number DESC'),
+      });
+      expect(pool.released).toEqual([false]);
+    },
+  );
+
+  test('fails closed when the latest Number assignment has no active system User', async () => {
+    const pool = new ScriptedPool();
+    pool.handler = (sql) =>
+      sql.includes('FROM leaf_whatsapp_company.line_assignment_events a')
+        ? rows([{ assigned_platform_user_id: null, status: null }])
+        : rows([]);
+    const store = new WhatsAppCompanyLineStore(pool);
+
+    await expect(store.isCurrentHolder(tenantId, lineId, 'current-platform-user')).resolves.toBe(
+      false,
+    );
+  });
+
   test('deactivating staff atomically unassigns every currently assigned line', async () => {
     const pool = new ScriptedPool();
     pool.handler = (sql) => {
@@ -613,61 +671,64 @@ describe('WhatsApp company-line PostgreSQL store', () => {
     expect(pool.calls.some(({ sql }) => sql === 'COMMIT')).toBe(false);
   });
 
-  test('assignment writes an append-only event under a locked, verified tenant line', async () => {
-    const pool = new ScriptedPool();
-    pool.handler = (sql) => {
-      if (sql.includes('SELECT line_id FROM leaf_whatsapp_company.lines'))
-        return rows([{ line_id: lineId }]);
-      if (sql.includes('FROM leaf_whatsapp_company.identity_generations'))
-        return rows([currentLineRow('active')]);
-      if (sql.includes('FROM leaf_whatsapp_company.line_assignment_events')) return rows([]);
-      if (sql.includes('FROM leaf_whatsapp_company.staff_profiles'))
-        return rows([
-          {
-            tenant_id: tenantId,
-            staff_profile_id: staffProfileId,
-            display_name: 'Facilities operator',
-            platform_user_id: null,
-            status: 'active',
-          },
-        ]);
-      return rows([]);
-    };
-    const store = new WhatsAppCompanyLineStore(pool);
+  test.each(['active', 'pending_verification'])(
+    'assignment writes an append-only event for a %s line',
+    async (lifecycle) => {
+      const pool = new ScriptedPool();
+      pool.handler = (sql) => {
+        if (sql.includes('SELECT line_id FROM leaf_whatsapp_company.lines'))
+          return rows([{ line_id: lineId }]);
+        if (sql.includes('FROM leaf_whatsapp_company.identity_generations'))
+          return rows([currentLineRow(lifecycle)]);
+        if (sql.includes('FROM leaf_whatsapp_company.line_assignment_events')) return rows([]);
+        if (sql.includes('FROM leaf_whatsapp_company.staff_profiles'))
+          return rows([
+            {
+              tenant_id: tenantId,
+              staff_profile_id: staffProfileId,
+              display_name: 'Facilities operator',
+              platform_user_id: null,
+              status: 'active',
+            },
+          ]);
+        return rows([]);
+      };
+      const store = new WhatsAppCompanyLineStore(pool);
 
-    const event = await store.assignLine({
-      tenantId,
-      lineId,
-      assignedStaffProfileId: staffProfileId,
-      auditId,
-      changedByUserId: 'admin-user',
-      reason: 'responsibility handover',
-      occurredAt: timestamp,
-    });
+      const event = await store.assignLine({
+        tenantId,
+        lineId,
+        assignedStaffProfileId: staffProfileId,
+        auditId,
+        changedByUserId: 'admin-user',
+        reason: 'responsibility handover',
+        occurredAt: timestamp,
+      });
 
-    expect(event).toMatchObject({
-      tenantId,
-      lineId,
-      previousStaffProfileId: null,
-      assignedStaffProfileId: staffProfileId,
-    });
-    const lineLock = pool.calls.find(({ sql }) => sql.includes('SELECT line_id FROM'));
-    expect(lineLock?.sql).toContain('tenant_id=$1 AND line_id=$2 FOR UPDATE');
-    const insert = pool.calls.find(
-      ({ sql }) => sql.startsWith('INSERT INTO') && sql.includes('line_assignment_events'),
-    );
-    expect(insert?.values).toEqual([
-      tenantId,
-      lineId,
-      1,
-      auditId,
-      null,
-      staffProfileId,
-      'admin-user',
-      'responsibility handover',
-      timestamp,
-    ]);
-  });
+      expect(event).toMatchObject({
+        tenantId,
+        lineId,
+        previousStaffProfileId: null,
+        assignedStaffProfileId: staffProfileId,
+      });
+      const lineLock = pool.calls.find(({ sql }) => sql.includes('SELECT line_id FROM'));
+      expect(lineLock?.sql).toContain('tenant_id=$1 AND line_id=$2 FOR UPDATE');
+      const insert = pool.calls.find(
+        ({ sql }) => sql.startsWith('INSERT INTO') && sql.includes('line_assignment_events'),
+      );
+      expect(insert?.values).toEqual([
+        tenantId,
+        lineId,
+        1,
+        auditId,
+        null,
+        staffProfileId,
+        'admin-user',
+        'responsibility handover',
+        timestamp,
+      ]);
+    },
+  );
 
   test('scopes line reads to both tenant and stable line identity', async () => {
     const pool = new ScriptedPool();

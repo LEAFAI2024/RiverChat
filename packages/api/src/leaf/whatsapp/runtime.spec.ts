@@ -2,7 +2,11 @@ import { Pool } from 'pg';
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
-import { WhatsAppCompanyPolicyStore } from '@librechat/data-schemas';
+import {
+  WhatsAppAccessStore,
+  WhatsAppCompanyPolicyStore,
+  WhatsAppEnrollmentStore,
+} from '@librechat/data-schemas';
 import type { PoolClient } from 'pg';
 import type {
   WhatsAppCompanyLineDataScope,
@@ -25,6 +29,82 @@ import { captureWhatsAppSource } from './capture';
 jest.mock('./capture', () => ({ captureWhatsAppSource: jest.fn() }));
 
 const integration = process.env.LEAF_WHATSAPP_PG_TEST === '1' ? describe : describe.skip;
+
+describe('company Number pairing requires its active holder', () => {
+  const tenantId = randomUUID();
+  const riverUserId = randomUUID();
+  const lineId = randomUUID();
+  const accountId = randomUUID();
+  const staffProfileId = randomUUID();
+  const enrollment = {
+    tenantId,
+    lineId,
+    generation: 1,
+    accountId,
+    expectedPhoneNumber: '+60164154938',
+    enrolledByUserId: 'administrator',
+    auditId: randomUUID(),
+    lifecycle: 'pending_verification' as const,
+  };
+  const assignedLine: WhatsAppCompanyLineSummary = {
+    line: {
+      tenantId,
+      lineId,
+      identityGeneration: 1,
+      lifecycle: 'pending_verification',
+    },
+    createdByUserId: 'administrator',
+    createdAt: '2026-10-20T00:00:00.000Z',
+    assignedStaffProfileId: staffProfileId,
+    assignedStaffDisplayName: 'Teow',
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  test('setup only advertises pairing to the active assigned User', async () => {
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    const isCurrentHolder = jest
+      .spyOn(CompanyLineStore.prototype, 'isCurrentHolder')
+      .mockResolvedValue(false);
+    jest.spyOn(CompanyLineStore.prototype, 'listAssignedLines').mockResolvedValue([assignedLine]);
+    jest.spyOn(WhatsAppEnrollmentStore.prototype, 'list').mockResolvedValue([enrollment]);
+    jest.spyOn(WhatsAppAccessStore.prototype, 'grantedLineIds').mockResolvedValue([lineId]);
+    jest.spyOn(WhatsAppCompanyPolicyStore.prototype, 'get').mockResolvedValue({
+      receivingEnabled: true,
+      dailySummaryEnabled: false,
+      timeZone: 'Asia/Kuala_Lumpur',
+      revision: 1,
+    });
+    const runtime = createWhatsAppRuntime({
+      pool,
+      env: {},
+      publicOrigin: 'http://localhost:33090',
+      findNativeUser: async () => null,
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => ({ tenantId, riverUserId }),
+      canPairCompanyUser: async () => true,
+      authorizeWrite: async () => undefined,
+      reportFailure: () => undefined,
+    });
+    const app = express().use(runtime.router);
+
+    try {
+      const denied = await request(app).get('/setup').expect(200);
+      expect(denied.body.lines).toEqual([
+        expect.objectContaining({ lineId, accountId, canPair: false }),
+      ]);
+
+      isCurrentHolder.mockResolvedValue(true);
+      const allowed = await request(app).get('/setup').expect(200);
+      expect(allowed.body.lines).toEqual([
+        expect.objectContaining({ lineId, accountId, canPair: true }),
+      ]);
+      expect(isCurrentHolder).toHaveBeenCalledWith(tenantId, lineId, riverUserId);
+    } finally {
+      await pool.end();
+    }
+  });
+});
 
 describe('company account assignment visibility', () => {
   const tenantId = randomUUID();

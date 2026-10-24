@@ -581,6 +581,52 @@ export class WhatsAppCompanyLineStore {
     }
   }
 
+  async isCurrentHolder(
+    tenantId: string,
+    lineId: string,
+    platformUserId: string,
+    suppliedClient?: PostgresClient,
+  ): Promise<boolean> {
+    requireTenantId(tenantId);
+    requireLineId(lineId);
+    if (
+      typeof platformUserId !== 'string' ||
+      platformUserId.length === 0 ||
+      platformUserId.trim() !== platformUserId
+    ) {
+      throw new WhatsAppCompanyLineError('INVALID_PLATFORM_USER_ID');
+    }
+    const client = suppliedClient ?? (await this.pool.connect());
+    try {
+      const result = await client.query<{
+        assigned_platform_user_id: string | null;
+        status: string | null;
+      }>(
+        `SELECT s.platform_user_id AS assigned_platform_user_id, s.status
+         FROM leaf_whatsapp_company.line_assignment_events a
+         LEFT JOIN leaf_whatsapp_company.staff_profiles s
+           ON s.tenant_id=a.tenant_id
+           AND s.staff_profile_id=a.assigned_staff_profile_id
+         WHERE a.tenant_id=$1 AND a.line_id=$2
+         ORDER BY a.sequence_number DESC
+         LIMIT 1`,
+        [tenantId, lineId],
+      );
+      const current = result.rows[0];
+      if (!current || current.assigned_platform_user_id === null) return false;
+      if (
+        typeof current.assigned_platform_user_id !== 'string' ||
+        !current.assigned_platform_user_id.trim() ||
+        (current.status !== 'active' && current.status !== 'inactive')
+      ) {
+        throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+      }
+      return current.status === 'active' && current.assigned_platform_user_id === platformUserId;
+    } finally {
+      if (!suppliedClient) client.release();
+    }
+  }
+
   /** Provider account references reserved by any verified company-phone generation. */
   async listCompanyProviderAccountReferences(tenantId: string): Promise<string[]> {
     requireTenantId(tenantId);
@@ -1136,7 +1182,8 @@ export class WhatsAppCompanyLineStore {
     return this.transaction(async (client) => {
       await requireLineRow(client, input, true);
       const line = await currentGeneration(client, input, true);
-      requireVerifiedIdentityForData(line);
+      // Administrator ownership may be assigned before phone identity is verified so the intended
+      // user can receive the first pairing QR. This relationship grants no message data access.
       const historyResult = await client.query<AssignmentRow>(
         `SELECT sequence_number::text,audit_id,previous_staff_profile_id,assigned_staff_profile_id,
           changed_by_user_id,reason,

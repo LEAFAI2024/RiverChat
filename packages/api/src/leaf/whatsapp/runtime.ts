@@ -303,14 +303,25 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       companyEnrollmentStore.byAccount(owner.tenantId, accountId, client),
       companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId, client),
     ]);
-    const line = lines.find(
+    const assignedLine = lines.find(
       ({ line }) =>
         line.phoneIdentity?.evidence.providerAccountReference === accountId ||
         enrollment?.lineId === line.lineId,
-    )?.line;
-    if (!line || !lineIds.includes(line.lineId)) return false;
-    const policy = await companyPolicyStore.get(owner.tenantId, line.lineId, client);
-    return policy?.receivingEnabled === true;
+    );
+    const line = assignedLine?.line;
+    if (
+      !assignedLine ||
+      !line ||
+      !lineIds.includes(line.lineId) ||
+      !assignedLine.assignedStaffProfileId
+    ) {
+      return false;
+    }
+    const [policy, isCurrentHolder] = await Promise.all([
+      companyPolicyStore.get(owner.tenantId, line.lineId, client),
+      companyLineStore.isCurrentHolder(owner.tenantId, line.lineId, owner.riverUserId, client),
+    ]);
+    return policy?.receivingEnabled === true && isCurrentHolder;
   };
   if (enabled && typeof options.detectUploadType !== 'function')
     throw new FoundationError('WHATSAPP_UPLOAD_CONFIG_INVALID');
@@ -502,9 +513,16 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       companyAccessStore.grantedLineIds(owner.tenantId, owner.riverUserId, true),
     ]);
     const lines: WhatsAppCompanySetup['lines'] = [];
-    const policies = await Promise.all(
-      assigned.map(({ line }) => companyPolicyStore.get(owner.tenantId, line.lineId)),
-    );
+    const [policies, currentHolderByLine] = await Promise.all([
+      Promise.all(assigned.map(({ line }) => companyPolicyStore.get(owner.tenantId, line.lineId))),
+      Promise.all(
+        assigned.map(({ line, assignedStaffProfileId }) =>
+          assignedStaffProfileId === null
+            ? Promise.resolve(false)
+            : companyLineStore.isCurrentHolder(owner.tenantId, line.lineId, owner.riverUserId),
+        ),
+      ),
+    ]);
     for (const [index, { line }] of assigned.entries()) {
       const enrollment = enrollments.find(
         (entry) => entry.lineId === line.lineId && entry.generation === line.identityGeneration,
@@ -519,7 +537,11 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         accountId,
         phoneNumber,
         identity: line.lifecycle === 'pending_verification' ? 'pending' : 'verified',
-        canPair: pairRole && pairLines.includes(line.lineId) && policy?.receivingEnabled === true,
+        canPair:
+          pairRole &&
+          pairLines.includes(line.lineId) &&
+          currentHolderByLine[index] === true &&
+          policy?.receivingEnabled === true,
         policy,
       });
     }
