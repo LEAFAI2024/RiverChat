@@ -140,6 +140,10 @@ export * from './rum/limiter';
 export { createOpenApiRouter } from './openapi/router';
 export type { OpenApiRouterDeps } from './openapi/router';
 export * from './leaf';
+export {
+  createLeafNativeNamespaceAuthority,
+  readLeafNativeNamespaceAuthorityFile,
+} from './leaf/login/namespace';
 export * from './leaf/features/permissions';
 export { createTodoHandlers } from './todo/handlers';
 export { createNotebookHandlers } from './notebook/handlers';

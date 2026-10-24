@@ -23,6 +23,7 @@ import type {
 import type { Request, Response } from 'express';
 import type { GetProjectFiles } from './resources';
 import { toRuntimeFile, listChatProjectFileViews } from './resources';
+import { resolveNativeRequestTenantId } from '../middleware/tenant';
 import { normalizeLimit, queryString } from '~/utils';
 import { isSameChatProjectTenant } from './context';
 
@@ -308,7 +309,10 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
 
     try {
       const project = await deps.getChatProject(getUserId(req), projectId);
-      if (!project || !isSameChatProjectTenant(project.tenantId, req.user?.tenantId)) {
+      if (
+        !project ||
+        !isSameChatProjectTenant(project.tenantId, resolveNativeRequestTenantId(req))
+      ) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
       }
       const files = await listChatProjectFileViews({
@@ -340,7 +344,10 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       parseAvailableProjectFilesCursor(cursor);
       const userId = getUserId(req);
       const project = await deps.getChatProject(userId, projectId);
-      if (!project || !isSameChatProjectTenant(project.tenantId, req.user?.tenantId)) {
+      if (
+        !project ||
+        !isSameChatProjectTenant(project.tenantId, resolveNativeRequestTenantId(req))
+      ) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
       }
       const result = await deps.getAvailableProjectFiles({

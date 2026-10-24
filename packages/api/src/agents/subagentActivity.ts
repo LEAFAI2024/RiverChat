@@ -8,6 +8,7 @@ import type { Response } from 'express';
 import type { IEventTransport } from '~/stream/interfaces/IJobStore';
 import type { ServerRequest } from '~/types';
 import { emitObservedChunk } from '~/stream/internal/chunkPublication';
+import { resolveNativeRequestTenantId } from '~/middleware/tenant';
 import { SUBAGENT_ACTIVITY_LIMITS } from './activity';
 
 const STREAM_PREFIX = 'subagent-activity:';
@@ -557,7 +558,7 @@ export function createSubagentActivityStreamHandler(
 ) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const userId = req.user?.id;
-    const tenantId = req.user?.tenantId || undefined;
+    const tenantId = resolveNativeRequestTenantId(req);
     const { parentConversationId, threadId, taskId } = req.params as SubagentActivityStreamParams;
     if (
       !userId ||

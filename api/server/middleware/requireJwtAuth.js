@@ -6,7 +6,8 @@ const {
   isTokenRetired,
   createRequiredTwoFactorGate,
   clearCloudFrontCookies,
-  tenantContextMiddleware,
+  createNativeNamespaceTenantMiddleware,
+  readLeafNativeNamespaceAuthorityFile,
   getAuthFailureReasonCategory,
   buildSafeAuthLogContext,
   maybeRefreshCloudFrontAuthCookiesMiddleware,
@@ -19,6 +20,11 @@ const {
 } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 const { getUserById } = require('~/models');
+const tenantContextMiddleware = createNativeNamespaceTenantMiddleware({
+  businessTenantId: process.env.LEAF_TENANT_ID,
+  loadConfig: getAppConfig,
+  readAuthority: readLeafNativeNamespaceAuthorityFile,
+});
 
 const hasPassportStrategy = (strategy) =>
   typeof passport._strategy === 'function' && passport._strategy(strategy) != null;

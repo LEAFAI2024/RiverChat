@@ -2,6 +2,7 @@ import type { IChatProject, IConversation } from '@librechat/data-schemas';
 import type { TEndpointOption } from 'librechat-data-provider';
 import type { CanonicalProjectResource, GetProjectFiles } from './resources';
 import { PARTIAL_RESOLVED_CONVERSATION } from '../agents/conversationSymbols';
+import { resolveNativeRequestTenantId } from '../middleware/tenant';
 import { resolveChatProjectResources } from './resources';
 
 export interface ResolvedChatProjectContext {
@@ -62,7 +63,7 @@ export function isSameChatProjectTenant(
 export function getChatProjectTenantId(req: ChatProjectTenantSource): string | null | undefined {
   return req._agentEventBindingParentConversationId != null
     ? req._agentEventBindingTenantId
-    : req.user.tenantId || undefined;
+    : resolveNativeRequestTenantId(req) || undefined;
 }
 
 export interface AgentProjectContextRequest extends ChatProjectTenantSource {

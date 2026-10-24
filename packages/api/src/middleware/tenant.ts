@@ -2,15 +2,18 @@ import { randomUUID } from 'crypto';
 import { unlink } from 'fs/promises';
 import { isMainThread } from 'worker_threads';
 import { tenantStorage, logger, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import type { TenantContext } from '@librechat/data-schemas';
+import type { TenantContext, NativeDataScope } from '@librechat/data-schemas';
 import type { Response, NextFunction } from 'express';
 import type { ServerRequest } from '~/types/http';
 import { buildSafeRequestLogContext } from './auth';
 
 type ContextUser = {
-  tenantId?: string;
+  tenantId?: string | null;
   id?: string;
   _id?: { toString: () => string };
+  provider?: string | null;
+  idOnTheSource?: string | null;
+  createdAt?: Date | string;
 } | null;
 
 export type ContextRequest = {
@@ -53,6 +56,88 @@ function getUserId(user: ContextUser): string | undefined {
   return normalizeContextValue(user?.id) ?? normalizeContextValue(user?._id?.toString());
 }
 
+interface NativeScopeBinding {
+  readonly userId: string;
+  readonly identityTenantId: string | undefined;
+  readonly scope: NativeDataScope;
+  readonly principalUnchanged: () => boolean;
+}
+
+const nativeScopeBindings = new WeakMap<object, NativeScopeBinding>();
+
+/** Snapshot raw authenticated claims, including absence; normalized tenant values are insufficient. */
+export function nativePrincipalGuard(req: RequestTenantSource): () => boolean {
+  const user = req.user;
+  const tenantPresent = Object.prototype.hasOwnProperty.call(user ?? {}, 'tenantId');
+  const tenant = user?.tenantId;
+  const requestTenantPresent = Object.prototype.hasOwnProperty.call(req, 'tenantId');
+  const requestTenant = req.tenantId;
+  const id = user?.id;
+  const objectId = user?._id?.toString();
+  const provider = user?.provider;
+  const subject = user?.idOnTheSource;
+  const createdAt = user?.createdAt instanceof Date ? user.createdAt.getTime() : user?.createdAt;
+  return () =>
+    req.user === user &&
+    user?.id === id &&
+    user?._id?.toString() === objectId &&
+    user?.provider === provider &&
+    user?.idOnTheSource === subject &&
+    Object.is(
+      user?.createdAt instanceof Date ? user.createdAt.getTime() : user?.createdAt,
+      createdAt,
+    ) &&
+    Object.prototype.hasOwnProperty.call(user ?? {}, 'tenantId') === tenantPresent &&
+    user?.tenantId === tenant &&
+    Object.prototype.hasOwnProperty.call(req, 'tenantId') === requestTenantPresent &&
+    req.tenantId === requestTenant;
+}
+
+/** Only server-side namespace authority calls this after authenticating the principal. */
+export function bindNativeDataScope(req: ContextRequest, scope: NativeDataScope): void {
+  const userId = getUserId(req.user ?? null);
+  if (
+    !userId ||
+    (scope.kind === 'tenant' && (!scope.tenantId || scope.tenantId === SYSTEM_TENANT_ID))
+  )
+    throw new Error('NATIVE_NAMESPACE_BINDING_INVALID');
+  const existing = nativeScopeBindings.get(req);
+  const binding: NativeScopeBinding = Object.freeze({
+    userId,
+    identityTenantId: resolveRequestTenantId(req),
+    scope: Object.freeze({ ...scope }),
+    principalUnchanged: nativePrincipalGuard(req),
+  });
+  if (
+    existing &&
+    (!existing.principalUnchanged() ||
+      existing.userId !== binding.userId ||
+      existing.identityTenantId !== binding.identityTenantId ||
+      !sameNativeScope(existing.scope, binding.scope))
+  )
+    throw new Error('NATIVE_NAMESPACE_BINDING_CONFLICT');
+  nativeScopeBindings.set(req, binding);
+}
+
+function sameNativeScope(left?: NativeDataScope, right?: NativeDataScope): boolean {
+  return (
+    left?.kind === right?.kind &&
+    (left?.kind !== 'tenant' || (right?.kind === 'tenant' && left.tenantId === right.tenantId))
+  );
+}
+
+function requestNativeScope(req: RequestTenantSource): NativeDataScope | undefined {
+  const binding = nativeScopeBindings.get(req);
+  if (!binding) return undefined;
+  if (
+    !binding.principalUnchanged() ||
+    binding.userId !== getUserId(req.user ?? null) ||
+    binding.identityTenantId !== resolveRequestTenantId(req)
+  )
+    throw new Error('NATIVE_NAMESPACE_PRINCIPAL_CHANGED');
+  return binding.scope;
+}
+
 function hasTenantContext(context: TenantContext): boolean {
   return Boolean(
     context.tenantId ||
@@ -65,12 +150,14 @@ function hasTenantContext(context: TenantContext): boolean {
 
 export function buildTenantContext(
   req: ContextRequest,
-  tenantId: string | undefined = req.tenantId ?? req.user?.tenantId,
+  tenantId: string | undefined = resolveRequestTenantId(req),
 ): TenantContext {
+  const nativeDataScope = requestNativeScope(req);
   return {
     ...buildRequestContext(req),
     tenantId: normalizeContextValue(tenantId),
     userId: getUserId(req.user ?? null),
+    ...(nativeDataScope ? { nativeDataScope } : {}),
   };
 }
 
@@ -173,11 +260,31 @@ export function tenantContextMiddleware(
 
 export type RequestTenantSource = {
   tenantId?: string;
-  user?: { tenantId?: string } | null;
+  user?: ContextUser;
 };
 
 export function resolveRequestTenantId(req: RequestTenantSource): string | undefined {
-  return req.tenantId ?? req.user?.tenantId;
+  return req.tenantId ?? req.user?.tenantId ?? undefined;
+}
+
+/** Native content and execution ownership use their verified namespace, never business identity as a fallback. */
+export function resolveNativeRequestTenantId(req: RequestTenantSource): string | undefined {
+  const scope = requestNativeScope(req);
+  if (scope) return scope.kind === 'tenant' ? scope.tenantId : undefined;
+  return resolveRequestTenantId(req);
+}
+
+/** An absent legacy job belongs only to an explicitly absent/native legacy caller, never a named tenant. */
+export function isNativeGenerationJobOwnedByRequest(
+  job: { metadata?: { userId?: string; tenantId?: string | null } } | null | undefined,
+  req: RequestTenantSource,
+): boolean {
+  const userId = getUserId(req.user ?? null);
+  return (
+    userId !== undefined &&
+    job?.metadata?.userId === userId &&
+    job.metadata.tenantId === resolveNativeRequestTenantId(req)
+  );
 }
 
 type UploadFile = {
@@ -291,7 +398,8 @@ export function restoreTenantContextFromReq(
   if (
     currentContext?.tenantId === context.tenantId &&
     currentContext?.userId === context.userId &&
-    currentContext?.requestId === context.requestId
+    currentContext?.requestId === context.requestId &&
+    sameNativeScope(currentContext?.nativeDataScope, context.nativeDataScope)
   ) {
     next();
     return;

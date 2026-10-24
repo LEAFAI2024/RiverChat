@@ -3,6 +3,7 @@ const express = require('express');
 const { sleep } = require('@librechat/agents');
 const {
   createVoiceBootstrapHandler,
+  resolveNativeRequestTenantId,
   reportLocatorTraversalFailure,
   isEnabled,
   normalizeLimit,
@@ -696,10 +697,7 @@ router.delete('/', configMiddleware, requireLeafSingleConversationBinding, async
   }
 
   try {
-    const tenantId =
-      typeof req.user.tenantId === 'string' && req.user.tenantId !== ''
-        ? req.user.tenantId
-        : undefined;
+    const tenantId = resolveNativeRequestTenantId(req);
     const checkpointer = req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
     let cancellationPlan;
     let checkpointDeletion;
@@ -802,10 +800,7 @@ router.delete(
   rejectUnscopedLeafConversationOperation,
   async (req, res) => {
     try {
-      const tenantId =
-        typeof req.user.tenantId === 'string' && req.user.tenantId !== ''
-          ? req.user.tenantId
-          : undefined;
+      const tenantId = resolveNativeRequestTenantId(req);
       const checkpointer = req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
       /** Fences new child admission for this owner, drains the live ones, and deletes
        * inside that fence: a child admitted on another replica mid-deletion would

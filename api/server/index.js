@@ -65,6 +65,8 @@ const {
   waitForKeyvRedisClient,
   warnOnUnreachableDeliveryPaths,
   createCodeApiUploadRegistry,
+  createLeafNativeNamespaceAuthority,
+  readLeafNativeNamespaceAuthorityFile,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -578,7 +580,14 @@ const startServer = async () => {
             'Resolve the cause logged above and restart.',
         );
       }
-      startNotebookDailyLogScheduler(appConfig);
+      startNotebookDailyLogScheduler(
+        appConfig,
+        createLeafNativeNamespaceAuthority({
+          businessTenantId: process.env.LEAF_TENANT_ID,
+          loadConfig: getAppConfig,
+          readAuthority: readLeafNativeNamespaceAuthorityFile,
+        }),
+      );
       serverReady = true;
       logger.info('Server readiness checks passing.');
     } catch (initErr) {

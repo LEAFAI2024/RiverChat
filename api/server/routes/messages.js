@@ -9,6 +9,7 @@ const {
 } = require('librechat-data-provider');
 const {
   unescapeLaTeX,
+  resolveNativeRequestTenantId,
   countTokens,
   sendFeedbackScore,
   traceIdForMessage,
@@ -162,9 +163,7 @@ async function rejectSubagentThreadWrite(req, res, conversationId) {
     {
       userId: req.user.id,
       conversationId,
-      ...(typeof req.user.tenantId === 'string' && req.user.tenantId !== ''
-        ? { tenantId: req.user.tenantId }
-        : {}),
+      tenantId: resolveNativeRequestTenantId(req),
     },
   );
   if (!blocked) {

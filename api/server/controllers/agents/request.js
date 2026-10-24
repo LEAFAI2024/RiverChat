@@ -9,6 +9,9 @@ const {
 } = require('librechat-data-provider');
 const {
   toPendingSteer,
+  buildTenantContext,
+  resolveNativeRequestTenantId,
+  isNativeGenerationJobOwnedByRequest,
   allowLeafGeneration,
   persistedReasoningOverrideFields,
   getViolationInfo,
@@ -681,16 +684,6 @@ function isValidLegacyGenerationClaim(value, streamId, isNewConvo) {
   );
 }
 
-/** Store corruption must not turn a user-scoped idempotency claim into a
- * pointer to another user's/tenant's live stream. Missing tenant metadata is
- * kept as the explicit legacy case, but missing ownership never authorizes. */
-function liveJobBelongsToRequester(job, user) {
-  return (
-    job?.metadata?.userId === user.id &&
-    (job.metadata?.tenantId == null || job.metadata.tenantId === user.tenantId)
-  );
-}
-
 /**
  * Poll briefly for a job record to appear. A deduped retry that loses the idempotency
  * claim must not be handed the winner's stream until its job exists, or the client's
@@ -800,7 +793,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   const scheduleConfigRevision = isScheduledFire ? bodyScheduleConfigRevision : undefined;
 
   const userId = req.user.id;
-  const tenantId = req.user.tenantId;
+  const tenantId = resolveNativeRequestTenantId(req);
   const isCompaction = req.body?.compact === true;
   if (isCompaction) {
     const rejection = getCompactionRejection(req, {
@@ -1063,7 +1056,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       }
       if (
         parentJob != null &&
-        liveJobBelongsToRequester(parentJob, req.user) &&
+        isNativeGenerationJobOwnedByRequest(parentJob, req) &&
         (parentJob.status === 'running' ||
           parentJob.status === 'requires_action' ||
           parentJob.metadata?.terminalPersistencePending === true) &&
@@ -1135,7 +1128,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     }
     if (
       parentJob != null &&
-      liveJobBelongsToRequester(parentJob, req.user) &&
+      isNativeGenerationJobOwnedByRequest(parentJob, req) &&
       (parentJob.status === 'running' ||
         parentJob.status === 'requires_action' ||
         parentJob.metadata?.terminalPersistencePending === true) &&
@@ -1363,7 +1356,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       }
       if (liveJob) {
         generationProtocolVersion = negotiateExistingGenerationProtocol(req, liveJob);
-        if (!liveJobBelongsToRequester(liveJob, req.user)) {
+        if (!isNativeGenerationJobOwnedByRequest(liveJob, req)) {
           logger.error(
             '[ResumableAgentController] Existing idempotency claim resolved to a foreign generation',
           );
@@ -1875,7 +1868,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       const committed = await GenerationJobManager.steering.consumeRecovered(
         streamId,
         recoveredSteerId,
-        { userId, tenantId: req.user?.tenantId },
+        { userId, tenantId: resolveNativeRequestTenantId(req) },
         jobCreatedAt,
       );
       if (!committed) {
@@ -2010,9 +2003,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             },
           );
 
-        const savedPartialMessage = tenantId
-          ? await tenantStorage.run({ tenantId, userId }, savePartialMessage)
-          : await savePartialMessage();
+        const savedPartialMessage = await tenantStorage.run(
+          buildTenantContext(req),
+          savePartialMessage,
+        );
         if (!savedPartialMessage) {
           throw new Error('Partial response could not be persisted after disconnect');
         }

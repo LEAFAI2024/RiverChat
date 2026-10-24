@@ -13,6 +13,7 @@ import type { SubagentTaskControlCommand, SubagentTaskControlResult } from '@lib
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 import { controlFingerprint, SubagentTaskOwnerUnavailableError } from './subagentTaskRouting';
+import { resolveNativeRequestTenantId } from '~/middleware/tenant';
 import { createSubagentThreadScopeId } from './subagentThreads';
 
 const MAX_THREAD_ID_BYTES = 256;
@@ -152,7 +153,7 @@ const publicStoredReceipt = ({
 export function createSubagentControlHandler(deps: Dependencies) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const userId = req.user?.id;
-    const tenantId = req.user?.tenantId || undefined;
+    const tenantId = resolveNativeRequestTenantId(req);
     const { parentConversationId, threadId } = req.params as Params;
     const body = (req.body ?? {}) as Partial<SubagentControlRequest>;
     const command = commandFromRequest(body as SubagentControlRequest);

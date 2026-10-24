@@ -14,7 +14,11 @@ export {
   tenantContextMiddleware,
   restoreTenantContextFromReq,
   resolveRequestTenantId,
+  resolveNativeRequestTenantId,
+  buildTenantContext,
+  isNativeGenerationJobOwnedByRequest,
 } from './tenant';
+export { createNativeNamespaceTenantMiddleware } from './native';
 export { preAuthTenantMiddleware } from './preAuthTenant';
 export * from './concurrency';
 export * from './checkBalance';

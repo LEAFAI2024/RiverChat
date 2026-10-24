@@ -24,6 +24,7 @@ import {
   projectSubagentActivity,
   SUBAGENT_ACTIVITY_LIMITS,
 } from './activity';
+import { resolveNativeRequestTenantId } from '~/middleware/tenant';
 
 const MAX_THREAD_MESSAGES = 50;
 const MAX_MESSAGE_TEXT_BYTES = 32 * 1024;
@@ -458,7 +459,7 @@ const publicTaskSummaries = (
 export function createParentSubagentIndexHandler(deps: ParentSubagentIndexDependencies) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const userId = req.user?.id;
-    const tenantId = req.user?.tenantId || undefined;
+    const tenantId = resolveNativeRequestTenantId(req);
     const { parentConversationId } = req.params as { parentConversationId?: string };
     if (!userId || !validConversationId(parentConversationId)) {
       notFound(res);
@@ -566,7 +567,7 @@ export function createParentSubagentIndexHandler(deps: ParentSubagentIndexDepend
 export function createSubagentThreadViewHandler(deps: SubagentThreadViewDependencies) {
   return async (req: ServerRequest, res: Response): Promise<void> => {
     const userId = req.user?.id;
-    const tenantId = req.user?.tenantId || undefined;
+    const tenantId = resolveNativeRequestTenantId(req);
     const { parentConversationId, threadId } = req.params as SubagentThreadViewParams;
     const requestedTaskId = req.query?.taskId;
     const historyCursor = req.query?.cursor;

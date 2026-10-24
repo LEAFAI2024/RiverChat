@@ -6,8 +6,8 @@ import type { TEndpoint } from 'librechat-data-provider';
 import type { ClientOptions } from '@librechat/agents';
 import type { EndpointDbMethods, OpenAIConfiguration, ServerRequest } from '~/types';
 import type { ActivityLabelLLM } from './runtime';
+import { resolveNativeRequestTenantId } from '~/middleware/tenant';
 import { getProviderConfig } from '~/endpoints/config/providers';
-import { resolveRequestTenantId } from '~/middleware/tenant';
 import { resolveConfigHeaders } from '~/utils/headers';
 import { omitTitleOptions } from '~/agents/client';
 import { createSafeUser } from '~/utils/env';
@@ -483,7 +483,7 @@ export async function resolveActivityLabelModel({
   resolveConfigHeaders({
     llmConfig: clientOptions,
     user: createSafeUser(req.user as IUser | undefined),
-    tenantId: resolveRequestTenantId(req),
+    tenantId: resolveNativeRequestTenantId(req),
     body: ids,
   });
   return {
