@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { assertCompanyEnrollmentEvidence } from '@librechat/data-schemas';
+import {
+  assertCompanyEnrollmentEvidence,
+  confirmCompanyEnrollmentEvidence,
+} from '@librechat/data-schemas';
 import type {
   IdentifiedWhatsAppCompanyLine,
   LineAssignmentEvent,
@@ -643,8 +646,8 @@ export class WhatsAppCompanyLineStore {
     return this.transaction(async (client) => {
       await requireLineRow(client, scope, true);
       const pending = await currentGeneration(client, scope, true);
-      await assertCompanyEnrollmentEvidence(client, evidence);
       const verified = verifyWhatsAppCompanyLineIdentity(pending, evidence);
+      await confirmCompanyEnrollmentEvidence(client, evidence);
       const result = await client.query(
         `UPDATE leaf_whatsapp_company.identity_generations
           SET lifecycle='active',e164_phone_number=$4,provider_account_reference=$5,

@@ -184,6 +184,7 @@ export {
   WHATSAPP_COMPANY_ENROLLMENT_SCHEMA,
   WHATSAPP_COMPANY_ENROLLMENT_ATTEMPT_SCHEMA,
   assertCompanyEnrollmentEvidence,
+  confirmCompanyEnrollmentEvidence,
 } from './methods/whatsappEnrollment';
 export type { WhatsAppLineEnrollment } from './methods/whatsappEnrollment';
 export {

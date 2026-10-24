@@ -71,18 +71,120 @@ const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 const text = (value: string) =>
   typeof value === 'string' && value.length > 0 && value.trim() === value && !value.includes('\0');
 
-/** Caller holds the line/generation locks also used by enrollment resets. */
-export async function assertCompanyEnrollmentEvidence(
+interface EnrollmentIdentityEvidence {
+  tenantId: string;
+  lineId: string;
+  identityGeneration: number;
+  providerAccountReference: string;
+  observedPhoneNumber: string;
+  verifiedByUserId: string;
+  verificationReference: string;
+}
+
+/** Caller owns the generation lock and transaction; never starts or changes a provider session. */
+async function adoptConfirmedEnrollment(
   client: WhatsAppCompanyPolicyClient,
-  evidence: {
-    tenantId: string;
-    lineId: string;
-    identityGeneration: number;
-    providerAccountReference: string;
-    observedPhoneNumber: string;
-    verifiedByUserId: string;
-    verificationReference: string;
-  },
+  evidence: EnrollmentIdentityEvidence,
+  previousAccountId: string | null,
+): Promise<void> {
+  if (!uuid.test(evidence.providerAccountReference))
+    throw new WhatsAppAccessError('WHATSAPP_ACCESS_INVALID');
+  const auditId = evidence.verificationReference.slice('admin:'.length);
+  const audit = await client.query(
+    `SELECT audit_id FROM leaf_whatsapp_company.admin_audit_events
+     WHERE tenant_id=$1 AND audit_id=$2 AND action='line.confirm_identity'
+       AND resource_id=$3 AND changed_by_user_id=$4`,
+    [evidence.tenantId, auditId, evidence.lineId, evidence.verifiedByUserId],
+  );
+  if (audit.rows.length !== 1) throw new WhatsAppAccessError('WHATSAPP_ACCESS_DENIED');
+
+  const connectionIds = [
+    ...new Set([
+      evidence.providerAccountReference,
+      ...(previousAccountId === null ? [] : [previousAccountId]),
+    ]),
+  ].sort();
+  const connections = await client.query<{
+    account_id: string;
+    registered: boolean;
+    authenticated: boolean;
+    desired_running: boolean;
+    leased: boolean;
+  }>(
+    `SELECT account_id,registered,authenticated,desired_running,
+       (lease_until IS NOT NULL AND lease_until>clock_timestamp()) AS leased
+     FROM leaf_whatsapp.connections WHERE tenant_id=$1 AND account_id=ANY($2::uuid[])
+     ORDER BY account_id FOR UPDATE`,
+    [evidence.tenantId, connectionIds],
+  );
+  const target = connections.rows.find(
+    (row) => row.account_id === evidence.providerAccountReference,
+  );
+  if (!target?.registered || !target.authenticated)
+    throw new WhatsAppAccessError('WHATSAPP_ACCESS_DENIED');
+  if (
+    connections.rows.length !== connectionIds.length ||
+    connections.rows.some(
+      (row) =>
+        row.desired_running ||
+        row.leased ||
+        (row.account_id !== target.account_id && row.authenticated),
+    )
+  )
+    throw new WhatsAppAccessError('WHATSAPP_ACCESS_CONFLICT');
+
+  const reserved = await client.query<{
+    tenant_id: string;
+    line_id: string;
+    generation: number;
+    expected_phone_number: string;
+  }>(
+    `SELECT tenant_id,line_id,generation,expected_phone_number FROM leaf_whatsapp_company.line_enrollment_attempts
+     WHERE account_id=$1::uuid
+     UNION SELECT tenant_id,line_id,generation,e164_phone_number AS expected_phone_number
+       FROM leaf_whatsapp_company.identity_generations WHERE provider_account_reference=$1::text`,
+    [evidence.providerAccountReference],
+  );
+  if (
+    reserved.rows.some(
+      (row) =>
+        row.tenant_id !== evidence.tenantId ||
+        row.line_id !== evidence.lineId ||
+        row.generation !== evidence.identityGeneration ||
+        row.expected_phone_number !== evidence.observedPhoneNumber,
+    )
+  )
+    throw new WhatsAppAccessError('WHATSAPP_ACCESS_CONFLICT');
+
+  const values = [
+    evidence.tenantId,
+    evidence.lineId,
+    evidence.identityGeneration,
+    evidence.providerAccountReference,
+    evidence.observedPhoneNumber,
+    evidence.verifiedByUserId,
+    auditId,
+  ];
+  await client.query(
+    `INSERT INTO leaf_whatsapp_company.line_enrollment_attempts
+       (tenant_id,line_id,generation,account_id,expected_phone_number,enrolled_by_user_id,audit_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (tenant_id,account_id) DO NOTHING`,
+    values,
+  );
+  await client.query(
+    `INSERT INTO leaf_whatsapp_company.line_enrollments
+       (tenant_id,line_id,generation,account_id,expected_phone_number,enrolled_by_user_id,audit_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (tenant_id,line_id,generation) DO UPDATE SET
+       account_id=EXCLUDED.account_id,expected_phone_number=EXCLUDED.expected_phone_number,
+       enrolled_by_user_id=EXCLUDED.enrolled_by_user_id,audit_id=EXCLUDED.audit_id`,
+    values,
+  );
+}
+
+async function checkCompanyEnrollmentEvidence(
+  client: WhatsAppCompanyPolicyClient,
+  evidence: EnrollmentIdentityEvidence,
+  allowAdoption: boolean,
 ): Promise<void> {
   const result = await client.query<{
     account_id: string;
@@ -96,6 +198,16 @@ export async function assertCompanyEnrollmentEvidence(
   );
   const current = result.rows[0];
   if (
+    allowAdoption &&
+    evidence.verificationReference.startsWith('admin:') &&
+    uuid.test(evidence.verificationReference.slice('admin:'.length))
+  ) {
+    if (current && current.expected_phone_number !== evidence.observedPhoneNumber)
+      throw new WhatsAppAccessError('WHATSAPP_ACCESS_CONFLICT');
+    await adoptConfirmedEnrollment(client, evidence, current?.account_id ?? null);
+    return;
+  }
+  if (
     current &&
     (current.account_id !== evidence.providerAccountReference ||
       current.expected_phone_number !== evidence.observedPhoneNumber ||
@@ -103,6 +215,22 @@ export async function assertCompanyEnrollmentEvidence(
       `admin-enrollment:${current.audit_id}` !== evidence.verificationReference)
   )
     throw new WhatsAppAccessError('WHATSAPP_ACCESS_CONFLICT');
+}
+
+/** Caller holds the line/generation locks also used by enrollment resets. */
+export async function assertCompanyEnrollmentEvidence(
+  client: WhatsAppCompanyPolicyClient,
+  evidence: EnrollmentIdentityEvidence,
+): Promise<void> {
+  await checkCompanyEnrollmentEvidence(client, evidence, false);
+}
+
+/** Confirms an audited existing provider account atomically with the caller's identity write. */
+export async function confirmCompanyEnrollmentEvidence(
+  client: WhatsAppCompanyPolicyClient,
+  evidence: EnrollmentIdentityEvidence,
+): Promise<void> {
+  await checkCompanyEnrollmentEvidence(client, evidence, true);
 }
 
 export class WhatsAppEnrollmentStore {
