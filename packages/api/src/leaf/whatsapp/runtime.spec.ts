@@ -245,6 +245,108 @@ describe('company account assignment visibility', () => {
       await pool.end();
     }
   });
+
+  test('company sync rechecks assignment, Project, identity and policy without personal capture', async () => {
+    const assigned = line(assignedLineId, assignedAccountId, '+12025550121');
+    const assignedLines = jest
+      .spyOn(CompanyLineStore.prototype, 'listAssignedLines')
+      .mockResolvedValue([assigned]);
+    const projects = jest
+      .spyOn(WhatsAppAccessStore.prototype, 'projectMemberLineIds')
+      .mockResolvedValue([assignedLineId]);
+    jest.spyOn(CompanyLineStore.prototype, 'listLinesByIds').mockResolvedValue([assigned]);
+    jest
+      .spyOn(CompanyLineStore.prototype, 'isCompanyProviderAccountReference')
+      .mockResolvedValue(true);
+    jest.spyOn(WhatsAppEnrollmentStore.prototype, 'byAccount').mockResolvedValue(null);
+    const policy = jest
+      .spyOn(WhatsAppCompanyPolicyStore.prototype, 'get')
+      .mockResolvedValue({
+        receivingEnabled: true,
+        dailySummaryEnabled: false,
+        timeZone: 'UTC',
+        revision: 1,
+      });
+    const activeScope = {
+      tenantId,
+      lineId: assignedLineId,
+      identityGeneration: 1,
+      providerAccountReference: assignedAccountId,
+    };
+    jest
+      .spyOn(CompanyLineStore.prototype, 'resolveActiveProviderAccount')
+      .mockResolvedValue(activeScope);
+    const client = { release: jest.fn() } as unknown as PoolClient;
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    jest.spyOn(pool, 'connect').mockImplementation(async () => client);
+    const binding: WhatsAppBinding = {
+      tenantId,
+      riverUserId,
+      accountId: assignedAccountId,
+      label: 'Synthetic assigned account',
+      storePath: 'C:/synthetic/source',
+      timeZone: 'UTC',
+    };
+    const receipt = {
+      captured: 1,
+      reconciled: 0,
+      sourceCursor: 7,
+      source: 'local_wacli_store' as const,
+    };
+    const capture = jest.mocked(captureWhatsAppSource).mockResolvedValue(receipt);
+    capture.mockClear();
+    const runtime = createWhatsAppRuntime({
+      pool,
+      env: { LEAF_WHATSAPP_BINDINGS: JSON.stringify([binding]) },
+      publicOrigin: 'http://localhost',
+      findNativeUser: async () => null,
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => ({ tenantId, riverUserId }),
+      authorizeWrite: async () => undefined,
+      reportFailure: () => undefined,
+    });
+    const app = express().use(express.json(), runtime.router);
+    try {
+      const response = await request(app)
+        .post(`/accounts/${assignedAccountId}/sync`)
+        .set('origin', 'http://localhost')
+        .send({})
+        .expect(200);
+      expect(response.body).toEqual(receipt);
+      const options = capture.mock.calls[0]?.[0];
+      if (!options) throw new Error('COMPANY_CAPTURE_OPTIONS_MISSING');
+      expect(options).not.toHaveProperty('store');
+      await options.authorize(client);
+      assignedLines.mockResolvedValue([]);
+      await expect(options.authorize(client)).rejects.toMatchObject({
+        code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
+      });
+      assignedLines.mockResolvedValue([assigned]);
+      projects.mockResolvedValue([]);
+      await expect(options.authorize(client)).rejects.toMatchObject({
+        code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
+      });
+      projects.mockResolvedValue([assignedLineId]);
+      assignedLines.mockResolvedValue([
+        { ...assigned, line: { ...assigned.line, identityGeneration: 2 } },
+      ]);
+      await expect(options.authorize(client)).rejects.toMatchObject({
+        code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
+      });
+      assignedLines.mockResolvedValue([assigned]);
+      policy.mockResolvedValue({
+        receivingEnabled: false,
+        dailySummaryEnabled: false,
+        timeZone: 'UTC',
+        revision: 2,
+      });
+      await expect(options.authorize(client)).rejects.toMatchObject({
+        code: 'WHATSAPP_COMPANY_RECEIVING_DISABLED',
+      });
+    } finally {
+      await pool.end();
+    }
+  });
 });
 
 describe('company WhatsApp assistant reads are Project and User scoped', () => {
@@ -590,7 +692,12 @@ describe('background source routing', () => {
   test('keeps verified company accounts on the identity-generation store', async () => {
     const state = setup(true);
 
-    await state.run();
+    await expect(state.run()).resolves.toEqual({
+      captured: 0,
+      reconciled: 0,
+      sourceCursor: 0,
+      source: 'local_wacli_store',
+    });
 
     expect(state.companyLineStore.resolveActiveProviderAccount).toHaveBeenCalledWith(
       binding.tenantId,

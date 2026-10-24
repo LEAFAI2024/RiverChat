@@ -7,7 +7,7 @@ import {
   WhatsAppCompanyPolicyStore,
   WhatsAppEnrollmentStore,
 } from '@librechat/data-schemas';
-import type { WhatsAppCompanySetup } from 'librechat-data-provider';
+import type { WhatsAppCompanySetup, WhatsAppSyncResponse } from 'librechat-data-provider';
 import type { PoolClient } from 'pg';
 import type { WhatsAppCompanyLineDataScope } from '../whatsapp-company-lines/line-data';
 import type { WhatsAppCompanyLineSummary } from '../whatsapp-company-lines/store';
@@ -135,7 +135,7 @@ export async function captureWhatsAppRuntimeSource({
   binding: WhatsAppBinding;
   authorize: (client: PoolClient) => Promise<void>;
   assertPersonalSourceWritable: (binding: WhatsAppBinding, client: PoolClient) => Promise<void>;
-}): Promise<void> {
+}): Promise<WhatsAppSyncResponse> {
   const client = await pool.connect();
   let companyAccount: boolean;
   try {
@@ -163,7 +163,7 @@ export async function captureWhatsAppRuntimeSource({
       }
       await assertPersonalSourceWritable(binding, captureClient);
     };
-    await captureWhatsAppSource({
+    return captureWhatsAppSource({
       pool,
       store,
       binding,
@@ -171,7 +171,6 @@ export async function captureWhatsAppRuntimeSource({
       sourceScopeKey: JSON.stringify([binding.tenantId, binding.riverUserId, binding.accountId]),
       skipUnchanged: true,
     });
-    return;
   }
 
   const scope = await companyLineStore.resolveActiveProviderAccount(
@@ -179,7 +178,7 @@ export async function captureWhatsAppRuntimeSource({
     binding.accountId,
   );
   if (!scope) throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
-  await captureWhatsAppSource({
+  return captureWhatsAppSource({
     pool,
     binding,
     authorize,
@@ -500,6 +499,48 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     };
   };
   const companyLines: NonNullable<WhatsAppHttpOptions['companyLines']> = {
+    async sync(owner, scope, authorizeRequest) {
+      const binding = await resolveBinding(owner, scope.providerAccountReference);
+      const authorize = async (client: PoolClient) => {
+        await authorizeRequest(client);
+        const [active, assigned, projectLineIds, policy] = await Promise.all([
+          resolveBinding(owner, binding.accountId, client),
+          companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId, client),
+          companyAccessStore.projectMemberLineIds(owner.tenantId, owner.riverUserId, client),
+          companyPolicyStore.get(owner.tenantId, scope.lineId, client),
+        ]);
+        const line = assigned.find(
+          ({ line }: WhatsAppCompanyLineSummary) => line.lineId === scope.lineId,
+        )?.line;
+        if (
+          !binding.companyLine ||
+          !active.companyLine ||
+          active.storePath !== binding.storePath ||
+          active.accountId !== binding.accountId ||
+          active.tenantId !== owner.tenantId ||
+          active.riverUserId !== owner.riverUserId ||
+          !projectLineIds.includes(scope.lineId) ||
+          line?.lifecycle !== 'active' ||
+          line.identityGeneration !== scope.identityGeneration ||
+          line.phoneIdentity?.evidence.providerAccountReference !== scope.providerAccountReference
+        )
+          throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        if (!policy) throw new FoundationError('WHATSAPP_COMPANY_POLICY_REQUIRED');
+        if (!policy.receivingEnabled)
+          throw new FoundationError('WHATSAPP_COMPANY_RECEIVING_DISABLED');
+      };
+      return captureWhatsAppRuntimeSource({
+        pool: options.pool,
+        store,
+        companyLineStore,
+        companyDataStore,
+        binding,
+        authorize,
+        assertPersonalSourceWritable: async () => {
+          throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
+        },
+      });
+    },
     async listAccounts(owner: WhatsAppOwner, companyAdminRead: boolean) {
       const [visibleLines, assignedLines] = await Promise.all([
         listVisibleCompanyLines(owner, companyAdminRead),

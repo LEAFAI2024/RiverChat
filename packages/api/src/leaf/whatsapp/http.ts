@@ -7,6 +7,7 @@ import type {
   WhatsAppMessage,
   WhatsAppPage,
   WhatsAppPreferredChat,
+  WhatsAppSyncResponse,
 } from 'librechat-data-provider';
 import type { WhatsAppPreferenceInput } from 'librechat-data-provider';
 import type { WhatsAppMessageQuery } from 'librechat-data-provider';
@@ -79,6 +80,11 @@ export interface WhatsAppHttpOptions {
   };
   authorizeCompanyAdminRead?: (request: Request, owner: WhatsAppOwner) => Promise<boolean>;
   companyLines?: {
+    sync: (
+      owner: WhatsAppOwner,
+      scope: WhatsAppCompanyLineDataScope,
+      authorize: (client: PoolClient) => Promise<void>,
+    ) => Promise<WhatsAppSyncResponse>;
     listAccounts: (
       owner: WhatsAppOwner,
       companyAdminRead: boolean,
@@ -624,6 +630,18 @@ export function createWhatsAppRouter(options: WhatsAppHttpOptions): Router {
     handle(async (req) => {
       if (!z.object({}).strict().safeParse(req.body).success)
         throw new FoundationError('WHATSAPP_SYNC_INPUT_INVALID');
+      const company = await companyAccess(req);
+      if (company) {
+        return options.companyLines!.sync(company.owner, company.scope, async (client) => {
+          const current = await options.context(req, client);
+          if (
+            current.tenantId !== company.owner.tenantId ||
+            current.riverUserId !== company.owner.riverUserId
+          )
+            throw new FoundationError('SESSION_INVALID');
+          await options.authorizeWrite(req, company.owner, client);
+        });
+      }
       const { owner, binding } = await account(req);
       return captureWhatsAppSource({
         pool: options.pool,

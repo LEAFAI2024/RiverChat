@@ -1,12 +1,14 @@
 import express from 'express';
 import request from 'supertest';
 import type { WhatsAppAccount, WhatsAppMessage, WhatsAppPage } from 'librechat-data-provider';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type {
   WhatsAppCompanyLineContact,
   WhatsAppCompanyLineDataScope,
 } from '../whatsapp-company-lines/line-data';
+import type { WhatsAppOwner } from './types';
 import { WhatsAppCompanyLineError } from '../whatsapp-company-lines/types';
+import { FoundationError } from '../foundation/types';
 import { createWhatsAppRouter } from './http';
 
 const tenantId = 'company-lines-http-test';
@@ -78,6 +80,23 @@ describe('company-line WhatsApp reads', () => {
   }));
   const readMessages = jest.fn(async () => page);
   const listContacts = jest.fn(async () => contactPage);
+  const syncResult = {
+    captured: 1,
+    reconciled: 0,
+    sourceCursor: 7,
+    source: 'local_wacli_store' as const,
+  };
+  const sync = jest.fn(
+    async (
+      _owner: WhatsAppOwner,
+      _scope: WhatsAppCompanyLineDataScope,
+      authorize: (client: PoolClient) => Promise<void>,
+    ) => {
+      await authorize({} as PoolClient);
+      return syncResult;
+    },
+  );
+  let rejectWrite = false;
   const reported: string[] = [];
   const app = express();
 
@@ -95,6 +114,7 @@ describe('company-line WhatsApp reads', () => {
         },
       ]),
       companyLines: {
+        sync,
         async listAccounts(owner, companyAdminRead) {
           return owner.riverUserId === assignedUser ||
             (owner.riverUserId === companyAdmin && companyAdminRead)
@@ -133,7 +153,9 @@ describe('company-line WhatsApp reads', () => {
       async context(req) {
         return { tenantId, riverUserId: req.get('x-user')! };
       },
-      async authorizeWrite() {},
+      async authorizeWrite() {
+        if (rejectWrite) throw new FoundationError('SESSION_INVALID');
+      },
       reportFailure(code) {
         reported.push(code);
       },
@@ -142,11 +164,66 @@ describe('company-line WhatsApp reads', () => {
   });
 
   beforeEach(() => {
+    sync.mockClear();
+    rejectWrite = false;
     listChats.mockClear();
     readChat.mockClear();
     readMessages.mockClear();
     listContacts.mockClear();
     reported.length = 0;
+  });
+
+  test('syncs the assigned company scope and returns the actual capture receipt', async () => {
+    const response = await request(app)
+      .post(`/accounts/${accountId}/sync`)
+      .set('origin', 'http://localhost')
+      .set('x-user', assignedUser)
+      .send({})
+      .expect(200);
+    expect(response.body).toEqual(syncResult);
+    expect(sync).toHaveBeenCalledWith(
+      { tenantId, riverUserId: assignedUser },
+      scope,
+      expect.any(Function),
+    );
+  });
+
+  test('does not sync a managed line using its former personal owner', async () => {
+    await request(app)
+      .post(`/accounts/${accountId}/sync`)
+      .set('origin', 'http://localhost')
+      .set('x-user', formerUser)
+      .send({})
+      .expect(404);
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  test('keeps write authorization and capture failures visible', async () => {
+    rejectWrite = true;
+    const denied = await request(app)
+      .post(`/accounts/${accountId}/sync`)
+      .set('origin', 'http://localhost')
+      .set('x-user', assignedUser)
+      .send({})
+      .expect(401);
+    expect(denied.body).toMatchObject({
+      success: false,
+      error_code: 'SESSION_INVALID',
+      write_allowed: false,
+    });
+    rejectWrite = false;
+    sync.mockRejectedValueOnce(new FoundationError('WHATSAPP_SOURCE_READ_FAILED'));
+    const failed = await request(app)
+      .post(`/accounts/${accountId}/sync`)
+      .set('origin', 'http://localhost')
+      .set('x-user', assignedUser)
+      .send({})
+      .expect(503);
+    expect(failed.body).toMatchObject({
+      success: false,
+      error_code: 'WHATSAPP_SOURCE_READ_FAILED',
+      write_allowed: false,
+    });
   });
 
   test('exposes assigned company lines as account choices with AI features defaulted off', async () => {
