@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from 'async_hooks';
 
+export type NativeDataScope =
+  { readonly kind: 'absent' } | { readonly kind: 'tenant'; readonly tenantId: string };
+
 export interface TenantContext {
+  /** Bound only by verified server authority; independent of the identity tenant. */
+  nativeDataScope?: NativeDataScope;
   tenantId?: string;
   userId?: string;
   requestId?: string;
@@ -24,6 +29,18 @@ export const tenantStorage: AsyncLocalStorage<TenantContext> =
 /** Returns the current tenant ID from async context, or undefined if none is set */
 export function getTenantId(): string | undefined {
   return tenantStorage.getStore()?.tenantId;
+}
+
+/** Explicit native content authority; undefined preserves the existing tenant contract. */
+export function getNativeDataScope(): NativeDataScope | undefined {
+  return tenantStorage.getStore()?.nativeDataScope;
+}
+
+/** Absence is deliberate here; callers must not use `?? getTenantId()` on the result. */
+export function getNativeTenantId(): string | undefined {
+  const scope = getNativeDataScope();
+  if (scope === undefined) return getTenantId();
+  return scope.kind === 'absent' ? undefined : scope.tenantId;
 }
 
 /** Returns the current user ID from async context, or undefined if none is set */

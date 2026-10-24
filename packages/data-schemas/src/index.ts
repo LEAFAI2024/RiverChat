@@ -127,6 +127,8 @@ export { jsonTruncateFormat, redactMessage } from './config/parsers';
 export {
   tenantStorage,
   getTenantId,
+  getNativeDataScope,
+  getNativeTenantId,
   getUserId,
   getRequestId,
   getRequestMethod,
@@ -137,7 +139,7 @@ export {
   scopedCacheKey,
   SYSTEM_TENANT_ID,
 } from './config/tenantContext';
-export type { TenantContext } from './config/tenantContext';
+export type { TenantContext, NativeDataScope } from './config/tenantContext';
 export {
   MCPServerNameMigrationError,
   createMCPAuthorityLookupIndexes,

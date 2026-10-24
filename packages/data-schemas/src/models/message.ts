@@ -5,7 +5,7 @@ import mongoMeili from '~/models/plugins/mongoMeili';
 import messageSchema from '~/schema/message';
 
 export function createMessageModel(mongoose: typeof import('mongoose')): Model<t.IMessage> {
-  applyTenantIsolation(messageSchema);
+  applyTenantIsolation(messageSchema, 'native');
   if (process.env.MEILI_HOST && process.env.MEILI_MASTER_KEY) {
     messageSchema.plugin(mongoMeili, {
       mongoose,

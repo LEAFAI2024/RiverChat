@@ -1,4 +1,4 @@
-import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { getTenantId, getNativeDataScope, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
 /**
@@ -12,9 +12,15 @@ import logger from '~/config/winston';
 
 /** Resolved tenant scope for the current async context. */
 export type TenantScope =
-  | { readonly kind: 'scoped'; readonly tenantId: string }
+  | { readonly kind: 'scoped'; readonly tenantId: string; readonly enforced?: true }
+  | { readonly kind: 'absent' }
   | { readonly kind: 'system' }
   | { readonly kind: 'unscoped' };
+
+export type TenantDomain = 'identity' | 'native';
+export type TenantPredicate = {
+  tenantId: string | { $exists: false } | { $in: [string, null, ''] };
+};
 
 /** A document-shaped payload the policy may stamp or inspect. */
 export type TenantDocument = Record<string, unknown> & { tenantId?: unknown };
@@ -69,13 +75,26 @@ export function warnOnInvalidStrictSetting(): void {
  * Reads the tenant scope without enforcing strict mode.
  * Use for guards that run after a scoping check has already fired.
  */
-export function currentTenantScope(): TenantScope {
+export function currentTenantScope(domain: TenantDomain = 'identity'): TenantScope {
   const tenantId = getTenantId();
+  if (tenantId === SYSTEM_TENANT_ID) return SYSTEM_SCOPE;
+  if (domain === 'native') {
+    const native = getNativeDataScope();
+    if (native?.kind === 'absent') return { kind: 'absent' };
+    if (native !== undefined) {
+      if (
+        native?.kind !== 'tenant' ||
+        !native.tenantId ||
+        native.tenantId.trim() !== native.tenantId ||
+        native.tenantId === SYSTEM_TENANT_ID
+      ) {
+        throw new TenantIsolationError('NATIVE_DATA_SCOPE_INVALID');
+      }
+      return { kind: 'scoped', tenantId: native.tenantId, enforced: true };
+    }
+  }
   if (!tenantId) {
     return UNSCOPED;
-  }
-  if (tenantId === SYSTEM_TENANT_ID) {
-    return SYSTEM_SCOPE;
   }
   return { kind: 'scoped', tenantId };
 }
@@ -84,8 +103,11 @@ export function currentTenantScope(): TenantScope {
  * Reads the tenant scope, failing closed when strict mode is on and no
  * context is active. `operation` names the caller in the thrown message.
  */
-export function resolveTenantScope(operation: string): TenantScope {
-  const scope = currentTenantScope();
+export function resolveTenantScope(
+  operation: string,
+  domain: TenantDomain = 'identity',
+): TenantScope {
+  const scope = currentTenantScope(domain);
   if (scope.kind === 'unscoped' && isTenantIsolationStrict()) {
     throw new TenantIsolationError(
       `[TenantIsolation] ${operation} attempted without tenant context in strict mode`,
@@ -95,7 +117,8 @@ export function resolveTenantScope(operation: string): TenantScope {
 }
 
 /** The filter fragment that restricts reads and writes to the active tenant. */
-export function tenantFilter(scope: TenantScope): { tenantId: string } | undefined {
+export function tenantFilter(scope: TenantScope): TenantPredicate | undefined {
+  if (scope.kind === 'absent') return { tenantId: { $exists: false } };
   return scope.kind === 'scoped' ? { tenantId: scope.tenantId } : undefined;
 }
 
@@ -107,6 +130,33 @@ export interface TenantMutationResult {
   readonly emptied: boolean;
   /** True when the payload differs from the input and must be written back. */
   readonly changed: boolean;
+}
+
+/** Explicit native authority rejects tenant mutations rather than silently dropping them. */
+function assertNativeUpdate(scope: TenantScope, update: TenantUpdate): void {
+  if (Array.isArray(update)) throw new TenantIsolationError('NATIVE_TENANT_MUTATION_FORBIDDEN');
+  const tenantPath = (key: string): boolean => key === 'tenantId' || key.startsWith('tenantId.');
+  const allowed = (operator: string, key: string, value: unknown): boolean => {
+    if (key !== 'tenantId' || !['$set', '$setOnInsert', 'tenantId'].includes(operator))
+      return false;
+    // Undefined has no stored BSON field; normalization below removes the assignment.
+    if (scope.kind === 'absent') return value === undefined;
+    return scope.kind === 'scoped' && value === scope.tenantId;
+  };
+  for (const [operator, payload] of Object.entries(update)) {
+    if (tenantPath(operator) && !allowed(operator, operator, payload)) {
+      throw new TenantIsolationError('NATIVE_TENANT_MUTATION_FORBIDDEN');
+    }
+    if (payload === null || typeof payload !== 'object') continue;
+    for (const [key, value] of Object.entries(payload)) {
+      if (
+        (tenantPath(key) && !allowed(operator, key, value)) ||
+        (operator === '$rename' && typeof value === 'string' && tenantPath(value))
+      ) {
+        throw new TenantIsolationError('NATIVE_TENANT_MUTATION_FORBIDDEN');
+      }
+    }
+  }
 }
 
 /**
@@ -125,6 +175,9 @@ export function sanitizeTenantMutation(
   update: TenantUpdate | null | undefined,
   mode: TenantMutationMode,
 ): TenantMutationResult {
+  if (update && (scope.kind === 'absent' || (scope.kind === 'scoped' && scope.enforced))) {
+    assertNativeUpdate(scope, update);
+  }
   if (!update) {
     return { update: {}, emptied: false, changed: false };
   }
@@ -206,6 +259,15 @@ export function scopeReplacement(
     return { replacement: replacement ?? null, changed: false };
   }
 
+  if (scope.kind === 'absent') {
+    if (replacement.tenantId !== undefined)
+      throw new TenantIsolationError('NATIVE_TENANT_MUTATION_FORBIDDEN');
+    if ('tenantId' in replacement) {
+      const { tenantId: _tenantId, ...rest } = replacement;
+      return { replacement: rest, changed: true };
+    }
+    return { replacement, changed: false };
+  }
   const tenantId = scope.kind === 'scoped' ? scope.tenantId : undefined;
 
   if ('tenantId' in replacement && replacement.tenantId !== tenantId) {
@@ -234,7 +296,11 @@ export function tenantWritePredicate(
   scope: TenantScope,
   tenantIdModified: boolean,
   tenantId: unknown,
-): { tenantId: { $in: [string, null, ''] } } | undefined {
+): TenantPredicate | undefined {
+  if (scope.kind === 'absent') {
+    if (tenantId !== undefined) throw new TenantIsolationError('NATIVE_TENANT_MUTATION_FORBIDDEN');
+    return { tenantId: { $exists: false } };
+  }
   if (
     tenantIdModified &&
     scope.kind !== 'system' &&
@@ -247,7 +313,9 @@ export function tenantWritePredicate(
   if (scope.kind !== 'scoped') {
     return undefined;
   }
-  return { tenantId: { $in: [scope.tenantId, null, ''] } };
+  return scope.enforced
+    ? { tenantId: scope.tenantId }
+    : { tenantId: { $in: [scope.tenantId, null, ''] } };
 }
 
 /**
@@ -258,9 +326,16 @@ export function tenantWritePredicate(
  * Mutates in place — insert paths own the documents they hand us.
  */
 export function stampTenantOnDocument(scope: TenantScope, document: TenantDocument): void {
+  if (scope.kind === 'absent') {
+    if (document.tenantId !== undefined)
+      throw new TenantIsolationError('NATIVE_TENANT_MUTATION_FORBIDDEN');
+    return;
+  }
   if (scope.kind !== 'scoped') {
     return;
   }
+  if (scope.enforced && document.tenantId !== undefined && document.tenantId !== scope.tenantId)
+    throw new TenantIsolationError('NATIVE_TENANT_MUTATION_FORBIDDEN');
   if (!document.tenantId) {
     document.tenantId = scope.tenantId;
     return;

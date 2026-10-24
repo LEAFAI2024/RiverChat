@@ -6,7 +6,7 @@ import chatProjectSchema from '~/schema/chatProject';
 export function createChatProjectModel(
   mongoose: typeof import('mongoose'),
 ): Model<IChatProjectDocument> {
-  applyTenantIsolation(chatProjectSchema);
+  applyTenantIsolation(chatProjectSchema, 'native');
   return (
     mongoose.models.ChatProject ||
     mongoose.model<IChatProjectDocument>('ChatProject', chatProjectSchema, 'chatprojects')

@@ -3,10 +3,13 @@ import type { BulkWriteResult } from 'mongodb';
 import type { TenantScope, TenantUpdate } from '~/tenant/policy';
 import {
   resolveTenantScope,
+  scopeReplacement,
+  stampTenantOnDocument,
   resetTenantStrictCache,
   sanitizeTenantMutation,
   isTenantIsolationStrict,
 } from '~/tenant/policy';
+import { getTenantDomain } from '~/models/plugins/tenantIsolation';
 import logger from '~/config/winston';
 
 /** Resets the cached strict-mode flag. Exposed for test teardown only. */
@@ -25,12 +28,12 @@ export function _resetBulkWriteStrictCache(): void {
  * 2. **Injects** `tenantId` into operation filters and insert documents when a
  *    tenant context is active.
  *
- * Unlike the query middleware, which throws on cross-tenant values, this wrapper
- * strips silently (`strip` mode). Throwing mid-batch would abort the entire write
- * for one bad field; the filter injection already scopes every operation to the
- * correct tenant.
+ * The legacy identity domain retains its existing stripping behavior. Explicit
+ * native authority instead rejects namespace mutation during preparation, before
+ * any operation is dispatched. Both paths share the model's immutable domain marker.
  *
  * Behavior:
+ * - **Explicit native absence**: exact missing-field filters; namespace writes rejected.
  * - **tenantId present** (normal request): sanitize + inject into filters/documents.
  * - **SYSTEM_TENANT_ID**: sanitize only, skip injection (cross-tenant system op).
  * - **No tenantId + strict mode**: throws (fail-closed, same as the plugin).
@@ -41,16 +44,17 @@ export async function tenantSafeBulkWrite<T>(
   ops: AnyBulkWriteOperation[],
   options?: MongooseBulkWriteOptions,
 ): Promise<BulkWriteResult> {
-  const scope = resolveTenantScope(`bulkWrite on ${model.modelName}`);
+  const scope = resolveTenantScope(
+    `bulkWrite on ${model.modelName}`,
+    getTenantDomain(model.schema),
+  );
 
-  // Strip tenantId from update documents unconditionally — application code
-  // must never control tenantId via update payloads regardless of context.
+  // Validate the entire batch before dispatch; no invalid tail can leave earlier inserts behind.
   const sanitized = ops
     .map((op) => sanitizeBulkOp(op, scope))
     .filter((op): op is AnyBulkWriteOperation => op != null);
 
-  const prepared =
-    scope.kind === 'scoped' ? sanitized.map((op) => injectTenantId(op, scope.tenantId)) : sanitized;
+  const prepared = sanitized.map((op) => scopeBulkOp(op, scope));
 
   return prepared.length > 0 ? model.bulkWrite(prepared, options) : EMPTY_BULK_RESULT;
 }
@@ -84,6 +88,68 @@ function sanitizeBulkOp(
   }
 
   return op;
+}
+
+function scopeBulkOp(op: AnyBulkWriteOperation, scope: TenantScope): AnyBulkWriteOperation {
+  if (scope.kind === 'absent') return scopeAbsentBulkOp(op);
+  if (scope.kind !== 'scoped') return op;
+  if (scope.enforced && 'insertOne' in op) {
+    stampTenantOnDocument(scope, { ...op.insertOne.document });
+  }
+  if (scope.enforced && 'replaceOne' in op) {
+    scopeReplacement(scope, op.replaceOne.replacement);
+  }
+  return injectTenantId(op, scope.tenantId);
+}
+
+function scopeAbsentBulkOp(op: AnyBulkWriteOperation): AnyBulkWriteOperation {
+  if ('insertOne' in op) {
+    const document = { ...op.insertOne.document };
+    stampTenantOnDocument({ kind: 'absent' }, document);
+    delete document.tenantId;
+    return { insertOne: { ...op.insertOne, document } };
+  }
+  if ('replaceOne' in op) {
+    const { filter, replacement, ...rest } = op.replaceOne;
+    const scoped = scopeReplacement({ kind: 'absent' }, replacement);
+    if (!scoped.replacement) throw new Error('NATIVE_REPLACEMENT_REQUIRED');
+    return {
+      replaceOne: {
+        ...rest,
+        filter: { $and: [filter, { tenantId: { $exists: false } }] },
+        replacement: scoped.replacement,
+      },
+    };
+  }
+  if ('updateOne' in op)
+    return {
+      updateOne: {
+        ...op.updateOne,
+        filter: { $and: [op.updateOne.filter, { tenantId: { $exists: false } }] },
+      },
+    };
+  if ('updateMany' in op)
+    return {
+      updateMany: {
+        ...op.updateMany,
+        filter: { $and: [op.updateMany.filter, { tenantId: { $exists: false } }] },
+      },
+    };
+  if ('deleteOne' in op)
+    return {
+      deleteOne: {
+        ...op.deleteOne,
+        filter: { $and: [op.deleteOne.filter, { tenantId: { $exists: false } }] },
+      },
+    };
+  if ('deleteMany' in op)
+    return {
+      deleteMany: {
+        ...op.deleteMany,
+        filter: { $and: [op.deleteMany.filter, { tenantId: { $exists: false } }] },
+      },
+    };
+  throw new Error('NATIVE_BULK_OPERATION_UNSUPPORTED');
 }
 
 /**

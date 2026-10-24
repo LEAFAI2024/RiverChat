@@ -7,7 +7,7 @@ import convoSchema from '~/schema/convo';
 export function createConversationModel(
   mongoose: typeof import('mongoose'),
 ): Model<t.IConversation> {
-  applyTenantIsolation(convoSchema);
+  applyTenantIsolation(convoSchema, 'native');
   if (process.env.MEILI_HOST && process.env.MEILI_MASTER_KEY) {
     convoSchema.plugin(mongoMeili, {
       mongoose,

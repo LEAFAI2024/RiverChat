@@ -1,5 +1,5 @@
 import type { Schema, Query, Aggregate } from 'mongoose';
-import type { TenantDocument, TenantUpdate } from '~/tenant/policy';
+import type { TenantDocument, TenantUpdate, TenantDomain } from '~/tenant/policy';
 import {
   tenantFilter,
   scopeReplacement,
@@ -28,6 +28,27 @@ export function _resetStrictCache(): void {
 warnOnInvalidStrictSetting();
 
 const TENANT_ISOLATION_APPLIED = Symbol.for('librechat:tenantIsolation');
+
+const TENANT_DOMAIN_OPTION = 'librechatTenantIsolationDomain';
+
+function configuredTenantDomain(schema: object): TenantDomain | undefined {
+  const options: unknown = Reflect.get(schema, 'options');
+  if (
+    options === null ||
+    typeof options !== 'object' ||
+    !Reflect.has(options, TENANT_DOMAIN_OPTION)
+  ) {
+    return undefined;
+  }
+  const domain: unknown = Reflect.get(options, TENANT_DOMAIN_OPTION);
+  if (domain !== 'native' && domain !== 'identity') throw new Error('TENANT_DOMAIN_INVALID');
+  return domain;
+}
+
+/** Bulk writes share the query domain; enumerable schema metadata survives Mongoose clone(). */
+export function getTenantDomain(schema: object): TenantDomain {
+  return configuredTenantDomain(schema) ?? 'identity';
+}
 
 interface TenantWhereDocument {
   $where?: Record<string, unknown>;
@@ -102,22 +123,34 @@ function restoreTenantStamp(document: TenantSaveDocument): void {
  * - `tenantId` absent + strict mode off -> passes through (transitional/pre-tenancy).
  * - Update and replace operations that modify `tenantId` are blocked unless running as system.
  */
-export function applyTenantIsolation(schema: Schema): void {
+export function applyTenantIsolation(schema: Schema, domain: TenantDomain = 'identity'): void {
   const s = schema as Schema & { [key: symbol]: boolean };
-  if (s[TENANT_ISOLATION_APPLIED]) {
+  const configured = configuredTenantDomain(schema);
+  if (s[TENANT_ISOLATION_APPLIED] || configured !== undefined) {
+    if (getTenantDomain(schema) !== domain) throw new Error('TENANT_DOMAIN_CONFLICT');
     return;
   }
   s[TENANT_ISOLATION_APPLIED] = true;
+  Object.defineProperty(schema.options, TENANT_DOMAIN_OPTION, {
+    value: domain,
+    enumerable: true,
+    writable: false,
+    configurable: false,
+  });
 
   const queryMiddleware = function (this: Query<unknown, unknown>) {
-    const filter = tenantFilter(resolveTenantScope('Query'));
+    const filter = tenantFilter(resolveTenantScope('Query', domain));
     if (filter) {
-      this.where(filter);
+      if (filter.tenantId && typeof filter.tenantId === 'object' && '$exists' in filter.tenantId) {
+        this.setQuery({ $and: [this.getFilter(), filter] });
+      } else {
+        this.where(filter);
+      }
     }
   };
 
   const updateGuard = function (this: Query<unknown, unknown>) {
-    const scope = currentTenantScope();
+    const scope = currentTenantScope(domain);
     if (scope.kind === 'system') {
       return;
     }
@@ -134,7 +167,7 @@ export function applyTenantIsolation(schema: Schema): void {
   };
 
   const replaceGuard = function (this: Query<unknown, unknown>) {
-    const scope = currentTenantScope();
+    const scope = currentTenantScope(domain);
     if (scope.kind === 'system') {
       return;
     }
@@ -166,14 +199,14 @@ export function applyTenantIsolation(schema: Schema): void {
   schema.pre('findOneAndReplace', replaceGuard);
 
   schema.pre('aggregate', function (this: Aggregate<unknown>) {
-    const filter = tenantFilter(resolveTenantScope('Aggregate'));
+    const filter = tenantFilter(resolveTenantScope('Aggregate', domain));
     if (filter) {
       this.pipeline().unshift({ $match: filter });
     }
   });
 
   schema.pre('save', function () {
-    const scope = resolveTenantScope('Save');
+    const scope = resolveTenantScope('Save', domain);
     const document = this as unknown as TenantSaveDocument;
     restoreTenantWhere(document);
     const isNew = this.isNew;
@@ -213,7 +246,7 @@ export function applyTenantIsolation(schema: Schema): void {
 
   schema.pre('insertMany', function (next, docs) {
     try {
-      const scope = resolveTenantScope('insertMany');
+      const scope = resolveTenantScope('insertMany', domain);
       if (Array.isArray(docs)) {
         for (const doc of docs) {
           stampTenantOnDocument(scope, doc as TenantDocument);
