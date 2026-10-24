@@ -28,6 +28,7 @@ jest.mock('~/hooks', () => ({
     scrollableRef: mockScrollableRef,
     messagesEndRef: { current: null },
     handleSmoothToRef: jest.fn(),
+    scrollToBottom: jest.fn(),
     debouncedHandleScroll: jest.fn(),
     handleNearBottomChange: jest.fn(),
   }),
@@ -145,6 +146,41 @@ function scrollUpToTop(scrollable: HTMLDivElement, deltaY = -100): void {
 }
 
 describe('MessagesView pending steers', () => {
+  it('retries a previous latest failure after a page pending at a new bottom request finishes', () => {
+    mockFlatThread = true;
+    const olderMessages = {
+      hasOlder: true,
+      hasNewer: true,
+      isLoadingOlder: true,
+      isLoadingNewer: false,
+      loadOlderError: false,
+      loadLatestError: true,
+      loadOlder: jest.fn(() => false),
+      loadLatest: jest.fn(() => !olderMessages.isLoadingOlder),
+    };
+    const view = render(
+      <MessagesView
+        messages={messageTree}
+        messagesTree={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    act(() =>
+      mockScrollToBottomHandler?.({
+        preventDefault: jest.fn(),
+      } as unknown as React.MouseEvent<HTMLButtonElement>),
+    );
+    expect(olderMessages.loadLatest).toHaveBeenCalledTimes(1);
+    olderMessages.isLoadingOlder = false;
+    view.rerender(
+      <MessagesView
+        messages={messageTree}
+        messagesTree={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    expect(olderMessages.loadLatest).toHaveBeenCalledTimes(2);
+  });
   beforeEach(() => {
     mockMessagesKey = 'convo-1';
     mockConversationId = 'convo-1';

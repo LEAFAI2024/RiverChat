@@ -463,6 +463,36 @@ describe('List with the real TanStack virtualizer (controlled DOM geometry)', ()
     view.update({ rows: makeRows(0, 32) });
     expect(view.scrollable.scrollTop).toBe(1037);
   });
+
+  it('does not follow measured row growth when auto-scroll is disabled', () => {
+    const view = mountList({}, false);
+    const top = view.scrollable.scrollTop;
+    const rows = makeRows();
+    rows[29] = { ...rows[29], message: { ...rows[29].message, text: 'tall' } };
+    view.update({ rows });
+    expect(view.scrollable.scrollTop).toBe(top);
+  });
+
+  it('does not reattach on resize after the reader leaves the end by sixty pixels', () => {
+    const view = mountList({}, true);
+    readAt(view.scrollable, view.scrollable.scrollTop - 60);
+    act(() => view.scrollControlRef.current!.cancel());
+    const top = view.scrollable.scrollTop;
+    const rows = makeRows();
+    rows[29] = { ...rows[29], message: { ...rows[29].message, text: 'tall' } };
+    view.update({ rows });
+    expect(view.scrollable.scrollTop).toBe(top);
+  });
+
+  it('does not land a delayed latest command after a reader gesture', () => {
+    const readerIntent = { current: 0 };
+    const view = mountList({ initialMessagesReady: false, readerIntent });
+    readAt(view.scrollable, 901);
+    view.update({ latestRequest: 1 });
+    readerIntent.current++;
+    view.update({ initialMessagesReady: true });
+    expect(view.scrollable.scrollTop).toBe(901);
+  });
 });
 
 describe('reader input through the actual MessagesView → List → virtualizer', () => {

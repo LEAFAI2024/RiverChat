@@ -8,6 +8,7 @@ import { autoScrollAtom } from '~/store/autoScroll';
 export type ThreadScrollControl = {
   toLatest: () => void;
   cancel: () => void;
+  resume: () => void;
 };
 
 /** The virtualizer owns positioning; the host only forwards explicit navigation and new sends. */
@@ -24,19 +25,23 @@ export default function useVirtualMessageScrolling(
   const wasSubmitting = useRef(false);
   useEffect(() => {
     if (autoScroll && isSubmitting && !wasSubmitting.current) {
+      if (!scrollControlRef.current) return;
       setAbortScroll(false);
-      scrollControlRef.current?.toLatest();
+      scrollControlRef.current.toLatest();
     }
     wasSubmitting.current = isSubmitting;
-  }, [autoScroll, isSubmitting, scrollControlRef, setAbortScroll]);
-  const handleSmoothToRef = useCallback(() => scrollControlRef.current?.toLatest(), [scrollControlRef]);
+  }, [_messages, autoScroll, isSubmitting, scrollControlRef, setAbortScroll]);
+  const handleSmoothToRef = useCallback(
+    () => scrollControlRef.current?.toLatest(),
+    [scrollControlRef],
+  );
   return {
     conversation,
     contentRef,
     scrollableRef,
     messagesEndRef,
     scrollControlRef,
-    handleSmoothToRef,
+    scrollToBottom: handleSmoothToRef,
     debouncedHandleScroll: undefined,
     handleNearBottomChange: undefined,
   };

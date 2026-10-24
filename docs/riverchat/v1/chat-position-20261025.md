@@ -27,7 +27,7 @@ Only the app's dependency changes to `@tanstack/react-virtual` 3.14.22, which re
 
 Official guidance: <https://tanstack.com/virtual/latest/docs/chat>.
 
-Official registry artifacts packed and extracted at approximately 03:30, Asia/Singapore, into `D:/LIN_RD/_tmp/LibreChat/chat-position-20261025/packages` (exact filesystem times remain on those artifacts):
+Official registry artifacts were packed at 03:44:05 and extracted at 03:44:41, 2026-10-25 Asia/Singapore, into `D:/LIN_RD/_tmp/LibreChat/chat-position-20261025/packages` (verified filesystem creation times):
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -57,6 +57,12 @@ node D:/LIN_RD/_tmp/LibreChat/nextcloud-calendar-embed-20261024/node_modules/typ
 ```
 
 03:55:06–03:55:20 Asia/Singapore: **exit 2**, `TS2688: Cannot find type definition file for 'vite/client'`. This was configuration preflight, not completed semantic checking. The external type entry has since been corrected; another scheduled check is pending. No typecheck success is claimed.
+
+04:01:53–04:03:04: corrected type-entry check completed with **exit 2**, 96 diagnostic/output lines. Four diagnostics in the modified MessagesView concerned mixing a MouseEvent handler with a no-argument renderer callback. That callback contract has been corrected to the existing `scrollToBottom` API. Remaining diagnostics include data-provider default-export and react-query resolution issues and existing fixture fields; a same-environment baseline comparison is still required. This is not a clean full typecheck.
+
+The first subagent source review found resize-follow ignoring auto-scroll, MessageNav's separate flat-renderer animation loop, and an old latest error blocking a new bottom request behind pagination. Corrections route flat navigation through the same controller, explicitly stop following after reader input, and permit one explicit retry without creating an automatic retry loop. The rail's transformed-row scroll-spy and adjacent-row lookup are corrected. A delayed ready transition also respects later reader intent.
+
+After those fixes, the same command with `src/components/Chat/Messages/__tests__/MessageNav.spec.tsx` added passed **4 suites / 199 tests, exit 0**, including 18 real-library geometry regressions. Report: `D:/LIN_RD/_tmp/LibreChat/chat-position-20261025/review-fixed-focused.xml`. Native Chrome acceptance remains pending.
 
 ## Outstanding acceptance gates
 

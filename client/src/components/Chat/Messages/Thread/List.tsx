@@ -43,8 +43,13 @@ function List({
   const [captureAll, setCaptureAll] = useState(false);
   const [scrollElementReady, setScrollElementReady] = useState(false);
   const autoScroll = useAtomValue(autoScrollAtom);
+  const followAllowed = useRef(true);
   const landedConversation = useRef<string | null>(null);
   const handledLatestRequest = useRef(latestRequest);
+  const latestIntent = useRef({ request: latestRequest, intent: readerIntent.current });
+  if (latestIntent.current.request !== latestRequest) {
+    latestIntent.current = { request: latestRequest, intent: readerIntent.current };
+  }
   const getItemKey = useCallback((index: number) => rows[index].message.messageId, [rows]);
   const getScrollElement = useCallback(() => scrollableRef.current, [scrollableRef]);
   const virtualizer = useVirtualizer({
@@ -55,32 +60,53 @@ function List({
     measureElement: (element) => element.getBoundingClientRect().height,
     overscan: 6,
     anchorTo: 'end',
-    followOnAppend: autoScroll && followOutput,
-    scrollEndThreshold: 8,
+    followOnAppend: autoScroll && followOutput && followAllowed.current,
+    // Core clamps end distance to zero. A negative threshold disables resize-follow
+    // when auto-scroll is off without disabling keyed prepend anchoring.
+    scrollEndThreshold: autoScroll && followOutput && followAllowed.current ? 8 : -1,
     useAnimationFrameWithResizeObserver: true,
     scrollMargin,
   });
+  const setFollowing = useCallback(
+    (following: boolean) => {
+      followAllowed.current = following;
+      virtualizer.setOptions({
+        ...virtualizer.options,
+        followOnAppend: autoScroll && followOutput && following,
+        scrollEndThreshold: autoScroll && followOutput && following ? 8 : -1,
+      });
+    },
+    [autoScroll, followOutput, virtualizer],
+  );
+  const toLatest = useCallback(() => {
+    setFollowing(true);
+    virtualizer.scrollToEnd();
+  }, [setFollowing, virtualizer]);
   useLayoutEffect(() => {
     const control = {
-      toLatest: () => virtualizer.scrollToEnd(),
-      cancel: () => virtualizer.cancelScroll(),
+      toLatest,
+      cancel: () => {
+        setFollowing(false);
+        virtualizer.cancelScroll();
+      },
+      resume: () => setFollowing(true),
     };
     scrollControlRef.current = control;
     return () => {
       if (scrollControlRef.current === control) scrollControlRef.current = null;
     };
-  }, [scrollControlRef, virtualizer]);
+  }, [scrollControlRef, setFollowing, toLatest, virtualizer]);
 
   const conversationId = rows[0]?.message.conversationId;
   useLayoutEffect(() => {
     if (!conversationId || !scrollElementReady || !initialMessagesReady || !rows.length) return;
     if (landedConversation.current !== conversationId) {
       landedConversation.current = conversationId;
-      if (readerIntent.current === 0) virtualizer.scrollToEnd();
+      if (readerIntent.current === 0) toLatest();
     }
     if (handledLatestRequest.current !== latestRequest) {
       handledLatestRequest.current = latestRequest;
-      virtualizer.scrollToEnd();
+      if (latestIntent.current.intent === readerIntent.current) toLatest();
     }
   }, [
     conversationId,
@@ -90,6 +116,7 @@ function List({
     rows.length,
     scrollElementReady,
     virtualizer,
+    toLatest,
   ]);
 
   useLayoutEffect(() => {
@@ -100,12 +127,27 @@ function List({
   }, [rows, virtualizer]);
   const navigateToMessage = useCallback(
     (messageId: string) => {
+      if (messageId === 'messages-start') {
+        virtualizer.scrollToIndex(0, { align: 'start' });
+        return true;
+      }
       const index = rows.findIndex((row) => row.message.messageId === messageId);
-      if (index < 0) return false;
+      if (index < 0) {
+        const element = document.getElementById(messageId);
+        const scrollable = scrollableRef.current;
+        if (!element || !scrollable?.contains(element)) return false;
+        virtualizer.scrollToOffset(
+          scrollable.scrollTop +
+            element.getBoundingClientRect().top -
+            scrollable.getBoundingClientRect().top -
+            scrollable.clientTop,
+        );
+        return true;
+      }
       virtualizer.scrollToIndex(index, { align: 'start' });
       return true;
     },
-    [rows, virtualizer],
+    [rows, scrollableRef, virtualizer],
   );
 
   useEffect(() => {

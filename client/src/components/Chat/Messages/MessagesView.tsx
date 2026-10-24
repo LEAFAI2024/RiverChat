@@ -65,6 +65,7 @@ function MessagesViewContent({
   const readerScrollIntentVersionRef = useRef(0);
   const virtualScrollControl = useRef<ThreadScrollControl | null>(null);
   const latestWanted = useRef(false);
+  const explicitLatestRetry = useRef(false);
   const latestFollowRef = useRef<number | null>(null);
   const [latestRequest, setLatestRequest] = useState(0);
   const pendingPage = useRef<{
@@ -82,7 +83,7 @@ function MessagesViewContent({
     contentRef,
     scrollableRef,
     messagesEndRef,
-    handleSmoothToRef,
+    scrollToBottom: scrollToLatest,
     debouncedHandleScroll,
     handleNearBottomChange,
   } = useThreadScrolling(_messagesTree, virtualScrollControl);
@@ -97,6 +98,7 @@ function MessagesViewContent({
     readerDirectionRef.current = direction;
     lastInputAt.current = Date.now();
     latestWanted.current = false;
+    explicitLatestRetry.current = false;
     virtualScrollControl.current?.cancel();
   }, []);
 
@@ -178,14 +180,19 @@ function MessagesViewContent({
     renderedConversationId,
   ]);
 
-  const loadLatestAndFollow = useCallback(() => {
-    latestWanted.current = true;
-    const intent = readerScrollIntentVersionRef.current;
-    if (!olderMessages?.loadLatest?.(() => readerScrollIntentVersionRef.current === intent))
-      return false;
-    latestFollowRef.current = intent;
-    return true;
-  }, [olderMessages?.loadLatest]);
+  const loadLatestAndFollow = useCallback(
+    (explicit = true) => {
+      latestWanted.current = true;
+      if (explicit) explicitLatestRetry.current = true;
+      const intent = readerScrollIntentVersionRef.current;
+      if (!olderMessages?.loadLatest?.(() => readerScrollIntentVersionRef.current === intent))
+        return false;
+      latestFollowRef.current = intent;
+      explicitLatestRetry.current = false;
+      return true;
+    },
+    [olderMessages?.loadLatest],
+  );
 
   useEffect(() => {
     // A restored history cache is not the latest page. Go directly to the latest page,
@@ -206,22 +213,22 @@ function MessagesViewContent({
       olderMessages?.isLoadingLatest
     )
       return;
-    if (olderMessages?.loadLatestError) {
+    if (olderMessages?.loadLatestError && !explicitLatestRetry.current) {
       latestWanted.current = false;
       return;
     }
     if (hasNewer) {
-      loadLatestAndFollow();
+      loadLatestAndFollow(false);
       return;
     }
     latestWanted.current = false;
-    if (latestFollowRef.current == null) handleSmoothToRef();
+    if (latestFollowRef.current == null) scrollToLatest();
   }, [
     hasNewer,
     initialMessagesReady,
     isEditing,
     loadLatestAndFollow,
-    handleSmoothToRef,
+    scrollToLatest,
     olderMessages?.isLoadingOlder,
     olderMessages?.isLoadingNewer,
     olderMessages?.isLoadingLatest,
@@ -232,11 +239,11 @@ function MessagesViewContent({
     if (!olderMessages?.acceptedLatestRequest) return;
     if (latestFollowRef.current === readerScrollIntentVersionRef.current) {
       if (FLAT_THREAD) setLatestRequest((value) => value + 1);
-      else handleSmoothToRef();
+      else scrollToLatest();
     }
     latestFollowRef.current = null;
     latestWanted.current = false;
-  }, [olderMessages?.acceptedLatestRequest, handleSmoothToRef]);
+  }, [olderMessages?.acceptedLatestRequest, scrollToLatest]);
 
   const loadOlderFromInput = useCallback(
     (distance: number) => {
@@ -250,10 +257,11 @@ function MessagesViewContent({
     const scrollable = scrollableRef.current;
     if (
       scrollable &&
-      scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop <= 8 &&
-      hasNewer
-    )
-      loadNewer();
+      scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop <= 8
+    ) {
+      if (hasNewer) loadNewer();
+      else virtualScrollControl.current?.resume();
+    }
   }, [hasNewer, loadNewer, scrollableRef]);
   const handleMessageScroll = useCallback(() => {
     debouncedHandleScroll?.();
@@ -344,13 +352,13 @@ function MessagesViewContent({
       return;
     }
     latestWanted.current = false;
-    handleSmoothToRef();
+    scrollToLatest();
   }, [
     hasNewer,
     olderMessages?.isLoadingOlder,
     olderMessages?.isLoadingNewer,
     loadLatestAndFollow,
-    handleSmoothToRef,
+    scrollToLatest,
   ]);
   useEffect(() => {
     const release = () => {
@@ -527,7 +535,7 @@ function MessagesViewContent({
                       <Button
                         variant="outline"
                         aria-label={localize('com_ui_back_to_latest_messages')}
-                        onClick={loadLatestAndFollow}
+                        onClick={() => loadLatestAndFollow()}
                         disabled={olderMessages.isLoadingLatest || isEditing}
                       >
                         {localize('com_ui_retry')}
@@ -599,7 +607,7 @@ function MessagesViewContent({
                     scrollableRef={scrollableRef}
                     messages={messages}
                     maximizeChatSpace={maximizeChatSpace}
-                    onFollow={FLAT_THREAD ? handleSmoothToRef : undefined}
+                    onFollow={FLAT_THREAD ? scrollToLatest : undefined}
                   />
                 </>
               )}
@@ -637,9 +645,14 @@ function MessagesViewContent({
           <MessageNav
             scrollableRef={scrollableRef}
             virtualRows={FLAT_THREAD ? (threadRows ?? undefined) : undefined}
-            navigateToMessage={(messageId) =>
-              navigateToVirtualMessageRef.current?.(messageId) ?? false
-            }
+            navigateToMessage={(messageId) => {
+              recordReaderScrollIntent(-1);
+              if (messageId === 'messages-end') {
+                handleScrollToBottom();
+                return true;
+              }
+              return navigateToVirtualMessageRef.current?.(messageId) ?? false;
+            }}
           />
         </div>
       </div>
