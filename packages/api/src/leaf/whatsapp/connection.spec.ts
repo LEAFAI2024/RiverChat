@@ -823,7 +823,10 @@ describe('connection lifecycle with synthetic external registry/process', () => 
         receiverPool,
         config,
         operatorBindings: () => [],
-        resolveBinding: async (requestedOwner, accountId) => {
+        resolveBinding: async () => {
+          throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+        },
+        resolvePairingBinding: async (requestedOwner, accountId) => {
           if (
             accountId !== assignedBinding.accountId ||
             requestedOwner.tenantId !== owner.tenantId ||
@@ -865,7 +868,7 @@ describe('connection lifecycle with synthetic external registry/process', () => 
     expect(registry.rows.get(binding.accountId)!.authenticated).toBe(true);
     event('connected');
     await waitFor(() => registry.rows.get(binding.accountId)!.state.phase === 'connected');
-    await expect(connections.assertReady(assignedBinding)).resolves.toBeUndefined();
+    await expect(connections.assertReady(assignedBinding)).rejects.toThrow('ACCOUNT_NOT_FOUND');
   });
   test('old managed ownerHash/UUID path is rejected without rewriting the binding', async () => {
     jest.replaceProperty(process, 'platform', 'linux');

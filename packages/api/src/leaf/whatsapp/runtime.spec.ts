@@ -67,7 +67,9 @@ describe('company Number pairing requires its active holder', () => {
     const isCurrentHolder = jest
       .spyOn(CompanyLineStore.prototype, 'isCurrentHolder')
       .mockResolvedValue(false);
-    jest.spyOn(CompanyLineStore.prototype, 'listAssignedLines').mockResolvedValue([assignedLine]);
+    const listCurrentHolderLines = jest
+      .spyOn(CompanyLineStore.prototype, 'listCurrentHolderLines')
+      .mockResolvedValue([assignedLine]);
     jest.spyOn(WhatsAppEnrollmentStore.prototype, 'list').mockResolvedValue([enrollment]);
     const grantedLineIds = jest
       .spyOn(WhatsAppAccessStore.prototype, 'grantedLineIds')
@@ -106,6 +108,7 @@ describe('company Number pairing requires its active holder', () => {
       ]);
       expect(isCurrentHolder).toHaveBeenCalledWith(tenantId, lineId, riverUserId);
       expect(grantedLineIds).not.toHaveBeenCalled();
+      expect(listCurrentHolderLines).toHaveBeenCalled();
 
       roleCanPair = false;
       const deniedByRole = await request(app).get('/setup').expect(200);

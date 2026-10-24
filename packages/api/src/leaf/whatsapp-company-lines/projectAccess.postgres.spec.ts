@@ -428,6 +428,28 @@ integration(
 
     test('handover and revoked Group membership cannot erase or read line-owned captured data', async () => {
       await configure('group-a', [{ userId: userA, canPair: true }]);
+      const holderProfileId = randomUUID();
+      await lines.saveStaffProfile({
+        tenantId,
+        staffProfileId: holderProfileId,
+        displayName: 'Synthetic current holder',
+        platformUserId: userA,
+        status: 'active',
+        auditId: randomUUID(),
+        changedByUserId: admin,
+        reason: 'Synthetic holder assignment for isolation test',
+        occurredAt: at,
+        sourceReference: 'test:project-access-holder',
+      });
+      await lines.assignLine({
+        tenantId,
+        lineId,
+        assignedStaffProfileId: holderProfileId,
+        auditId: randomUUID(),
+        changedByUserId: admin,
+        reason: 'Synthetic holder assignment for isolation test',
+        occurredAt: at,
+      });
       const observation = parseWacliPhoneIdentityObservation(
         {
           success: true,
@@ -518,6 +540,9 @@ integration(
         preferenceClient.release();
       }
       await configure('group-a', [{ userId: userB, canPair: true }], 1);
+      expect(await lines.listCurrentHolderLines(tenantId, userA)).toHaveLength(1);
+      expect(await lines.listCurrentHolderLines(tenantId, userB)).toHaveLength(0);
+      expect(await lines.listAssignedLines(tenantId, userA)).toEqual([]);
       await expect(data.listChats(scope, { platformUserId: userA }, {})).resolves.toEqual({
         items: [],
         nextCursor: null,

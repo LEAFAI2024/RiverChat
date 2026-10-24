@@ -33,6 +33,12 @@ export interface WhatsAppConnectionsOptions {
     accountId: string,
     client?: PoolClient,
   ) => Promise<WhatsAppBinding>;
+  /** Control-plane resolver for holder QR/state only; it must not grant message/data access. */
+  resolvePairingBinding?: (
+    owner: WhatsAppOwner,
+    accountId: string,
+    client?: PoolClient,
+  ) => Promise<WhatsAppBinding>;
   /** Checks durable native-user/tenant authority, not an expiring login request. */
   authorizeBackground: (binding: WhatsAppBinding, client: PoolClient) => Promise<void>;
   /** Verifies the server-read phone identity before any connected state or capture. */
@@ -224,15 +230,32 @@ export class WhatsAppConnections {
       : ownedWhatsAppBinding(await this.resolveBindings(client), owner, id);
   }
 
+  private async pairingOwned(
+    owner: WhatsAppOwner,
+    id: string,
+    client?: PoolClient,
+  ): Promise<WhatsAppBinding> {
+    if (!z.string().uuid().safeParse(id).success)
+      throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    return this.options.resolvePairingBinding
+      ? this.options.resolvePairingBinding(owner, id, client)
+      : this.owned(owner, id, client);
+  }
+
   private authorizeBinding(
     owner: WhatsAppOwner,
     id: string,
     binding: WhatsAppBinding,
     authorize: ConnectionAuthorize,
+    resolveOwned: (
+      owner: WhatsAppOwner,
+      accountId: string,
+      client?: PoolClient,
+    ) => Promise<WhatsAppBinding> = this.owned.bind(this),
   ): ConnectionAuthorize {
     return async (client) => {
       await authorize(client);
-      const current = await this.owned(owner, id, client);
+      const current = await resolveOwned(owner, id, client);
       if (
         current.tenantId !== binding.tenantId ||
         current.accountId !== binding.accountId ||
@@ -268,7 +291,7 @@ export class WhatsAppConnections {
     id: string,
     client?: PoolClient,
   ): Promise<WhatsAppConnectionState> {
-    const binding = await this.owned(owner, id, client);
+    const binding = await this.pairingOwned(owner, id, client);
     const value = await this.registry.get(binding, client);
     return value
       ? value.state
@@ -381,8 +404,13 @@ export class WhatsAppConnections {
     id: string,
     authorize: ConnectionAuthorize,
   ): Promise<WhatsAppConnectionState> {
-    const binding = await this.owned(owner, id);
-    await this.launch(binding, this.authorizeBinding(owner, id, binding, authorize), false);
+    const resolvePairingBinding = this.pairingOwned.bind(this);
+    const binding = await resolvePairingBinding(owner, id);
+    await this.launch(
+      binding,
+      this.authorizeBinding(owner, id, binding, authorize, resolvePairingBinding),
+      false,
+    );
     return this.state(owner, id);
   }
 

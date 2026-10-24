@@ -6,6 +6,7 @@ import { WhatsAppCompanyPolicyStore, WhatsAppEnrollmentStore } from '@librechat/
 import type { WhatsAppCompanySetup } from 'librechat-data-provider';
 import type { PoolClient } from 'pg';
 import type { WhatsAppCompanyLineDataScope } from '../whatsapp-company-lines/line-data';
+import type { WhatsAppCompanyLineSummary } from '../whatsapp-company-lines/store';
 import type { WhatsAppUploadTypeDetector } from './uploadSecurity';
 import type { WhatsAppOwner, WhatsAppBinding } from './types';
 import type { WhatsAppHttpOptions } from './http';
@@ -257,9 +258,14 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   };
   const resolveBindings = async (client?: PoolClient) =>
     connections ? connections.resolveBindings(client) : operatorBindings();
-  const resolveBinding = async (owner: WhatsAppOwner, id: string, client?: PoolClient) => {
+  const resolveCompanyOrPersonalBinding = async (
+    owner: WhatsAppOwner,
+    id: string,
+    client: PoolClient | undefined,
+    companyLinesPromise: Promise<WhatsAppCompanyLineSummary[]>,
+  ) => {
     const [companyLines, enrollment] = await Promise.all([
-      companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId, client),
+      companyLinesPromise,
       companyEnrollmentStore.byAccount(owner.tenantId, id, client),
     ]);
     const matches = companyLines.filter(
@@ -287,6 +293,20 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
       throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
     return ownedWhatsAppBinding(await resolveBindings(client), owner, id);
   };
+  const resolveBinding = (owner: WhatsAppOwner, id: string, client?: PoolClient) =>
+    resolveCompanyOrPersonalBinding(
+      owner,
+      id,
+      client,
+      companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId, client),
+    );
+  const resolvePairingBinding = (owner: WhatsAppOwner, id: string, client?: PoolClient) =>
+    resolveCompanyOrPersonalBinding(
+      owner,
+      id,
+      client,
+      companyLineStore.listCurrentHolderLines(owner.tenantId, owner.riverUserId, client),
+    );
   const canPairCompanyAccount = async (
     owner: WhatsAppOwner,
     accountId: string,
@@ -295,7 +315,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     if (!(await options.canPairCompanyUser?.(owner))) return false;
     const [enrollment, lines] = await Promise.all([
       companyEnrollmentStore.byAccount(owner.tenantId, accountId, client),
-      companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId, client),
+      companyLineStore.listCurrentHolderLines(owner.tenantId, owner.riverUserId, client),
     ]);
     const assignedLine = lines.find(
       ({ line }) =>
@@ -359,6 +379,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         },
         operatorBindings,
         resolveBinding,
+        resolvePairingBinding,
         authorizeBackground,
         verifyConnectedIdentity: async (binding) => {
           const enrollment = await companyEnrollmentStore.byAccount(
@@ -496,7 +517,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   const model = () => createOpenAISummaryModel(options.env.OPENAI_API_KEY);
   const readCompanySetup = async (owner: WhatsAppOwner): Promise<WhatsAppCompanySetup> => {
     const [assigned, enrollments, pairRole] = await Promise.all([
-      companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId),
+      companyLineStore.listCurrentHolderLines(owner.tenantId, owner.riverUserId),
       companyEnrollmentStore.list(owner.tenantId),
       options.canPairCompanyUser?.(owner) ?? Promise.resolve(false),
     ]);

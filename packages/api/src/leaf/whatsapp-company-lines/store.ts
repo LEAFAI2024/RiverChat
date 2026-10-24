@@ -581,6 +581,60 @@ export class WhatsAppCompanyLineStore {
     }
   }
 
+  /**
+   * List numbers currently assigned to a holder for setup and QR pairing.
+   * Group grants remain a separate gate for reading and using company data.
+   */
+  async listCurrentHolderLines(
+    tenantId: string,
+    platformUserId: string,
+    suppliedClient?: PostgresClient,
+  ): Promise<WhatsAppCompanyLineSummary[]> {
+    requireTenantId(tenantId);
+    if (
+      typeof platformUserId !== 'string' ||
+      platformUserId.length === 0 ||
+      platformUserId.trim() !== platformUserId
+    ) {
+      throw new WhatsAppCompanyLineError('INVALID_PLATFORM_USER_ID');
+    }
+    const client = suppliedClient ?? (await this.pool.connect());
+    try {
+      const rows = await client.query<LineRow>(
+        `${lineSelect}
+          LEFT JOIN LATERAL (
+            SELECT assigned_staff_profile_id FROM leaf_whatsapp_company.line_assignment_events a
+            WHERE a.tenant_id=l.tenant_id AND a.line_id=l.line_id
+            ORDER BY a.sequence_number DESC LIMIT 1
+          ) assignment ON TRUE
+          LEFT JOIN leaf_whatsapp_company.staff_profiles s
+            ON s.tenant_id=l.tenant_id
+            AND s.staff_profile_id=assignment.assigned_staff_profile_id
+          WHERE l.tenant_id=$1
+            AND g.lifecycle IN ('active','disconnected','pending_verification')
+            AND s.platform_user_id=$2 AND s.status='active'
+            AND NOT EXISTS (
+              SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users offboard
+              WHERE offboard.tenant_id=l.tenant_id AND offboard.platform_user_id=$2
+            )
+          ORDER BY l.display_name NULLS LAST,l.line_id,g.generation DESC`,
+        [tenantId, platformUserId],
+      );
+      const mapped = rows.rows.map((row) =>
+        this.summary(row, row.assigned_staff_profile_id, row.assigned_staff_display_name),
+      );
+      const seen = new Set<string>();
+      for (const summary of mapped) {
+        if (seen.has(summary.line.lineId))
+          throw new WhatsAppCompanyLineError('DATABASE_RECORD_INVALID');
+        seen.add(summary.line.lineId);
+      }
+      return mapped;
+    } finally {
+      if (!suppliedClient) client.release();
+    }
+  }
+
   async isCurrentHolder(
     tenantId: string,
     lineId: string,
