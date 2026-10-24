@@ -274,6 +274,7 @@ export interface OwnedActionSourceInput {
   userId: string;
   conversationId: string;
   assistantMessageId: string;
+  maxChainLength: number;
 }
 export type OwnedActionSourceResult =
   | {

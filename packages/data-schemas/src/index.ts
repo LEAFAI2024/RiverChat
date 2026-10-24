@@ -203,3 +203,8 @@ export {
   companyChatPreferences,
   WHATSAPP_COMPANY_USER_PREFERENCES_SCHEMA,
 } from './methods/whatsappPreferences';
+
+export {
+  createOwnedActionSourceResolver,
+  createOwnedActionSourceMethods,
+} from './methods/actionSource';
