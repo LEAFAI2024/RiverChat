@@ -1,6 +1,7 @@
 import mongoose, { Schema } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createOwnedActionSourceResolver, createOwnedActionSourceMethods } from './actionSource';
+import { tenantStorage } from '../config/tenantContext';
 
 interface Message {
   tenantId: string;
@@ -269,4 +270,23 @@ test('direct human reader cannot accept an assistant, another owner, or another 
   expect(
     await resolver.resolveOwnedUserInstruction({ ...input, tenantId: 'other-tenant' }),
   ).toEqual({ ok: false, error: { code: 'SOURCE_NOT_FOUND' } });
+});
+
+test('a caller cannot override an active tenant context in either source reader', async () => {
+  const mismatch = { ...scope, tenantId: 'other-tenant' };
+  expect(
+    await tenantStorage.run({ tenantId: scope.tenantId }, () =>
+      resolver.resolveOwnedActionSource(mismatch),
+    ),
+  ).toEqual({ ok: false, error: { code: 'SOURCE_CHAIN_INVALID' } });
+  expect(
+    await tenantStorage.run({ tenantId: scope.tenantId }, () =>
+      resolver.resolveOwnedUserInstruction({
+        tenantId: 'other-tenant',
+        userId: scope.userId,
+        conversationId: scope.conversationId,
+        instructionMessageId: 'human',
+      }),
+    ),
+  ).toEqual({ ok: false, error: { code: 'SOURCE_CHAIN_INVALID' } });
 });

@@ -5,6 +5,8 @@ export interface ActionLogRecord {
   actionId: string;
   instructionId: string;
   eventType: string;
+  /** Older canonical event bodies predate this indexed projection. */
+  status?: string;
   sourceKey: string;
   attempt: number;
   projectId?: string;

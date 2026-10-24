@@ -9,6 +9,7 @@ const actionLogSchema = new Schema<ActionLogRecord>(
     actionId: { type: String, required: true, immutable: true },
     instructionId: { type: String, required: true, immutable: true },
     eventType: { type: String, required: true, immutable: true },
+    status: { type: String, required: true, immutable: true },
     sourceKey: { type: String, required: true, immutable: true },
     attempt: { type: Number, required: true, immutable: true },
     projectId: { type: String, immutable: true },
@@ -41,3 +42,16 @@ export const actionIdentitySchema = new Schema<ActionIdentityRecord>(
   { strict: 'throw', versionKey: false },
 );
 actionIdentitySchema.index({ tenantId: 1, user: 1, actionId: 1 }, { unique: true });
+
+actionLogSchema.index(
+  { tenantId: 1, user: 1, actionId: 1, attempt: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      $or: [
+        { eventType: { $in: ['action_completed', 'action_failed', 'action_cancelled'] } },
+        { eventType: 'action_blocked', status: 'blocked' },
+      ],
+    },
+  },
+);

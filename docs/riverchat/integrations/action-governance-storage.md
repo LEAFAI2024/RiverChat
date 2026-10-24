@@ -86,3 +86,14 @@ rejected before binding or appending; it is not reassigned. Unique indexes for
 log IDs, action bindings and policy versions are explicitly created/awaited by the
 write readiness gate, including when connection-level autoIndex is disabled.
 Index failure rejects the request; no index is dropped or silently bypassed.
+
+
+The invariant audit also covers execution outcomes: one uniquely indexed,
+definitive completed/failed/cancelled/blocked event is allowed per action attempt.
+Awaiting approval is not a definitive blocked result. Unconfirmed evidence may be
+followed by an actual confirmed outcome, but success and failure cannot race into
+two contradictory final records. A later retry must use a new attempt. Existing
+canonical bodies remain authoritative for historical status when the newer index
+projection is absent; conflicting historical outcomes are rejected before writes.
+Exact idempotent re-reads also pass the source/history/binding checks. Active
+request tenant context cannot be replaced through source-reader parameters.

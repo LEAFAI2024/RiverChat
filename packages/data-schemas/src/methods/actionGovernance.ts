@@ -25,6 +25,7 @@ export class ActionGovernanceError extends Error {
       | 'ACTION_GOVERNANCE_SCOPE_INVALID'
       | 'ACTION_LOG_EVENT_INVALID'
       | 'ACTION_LOG_EVENT_CONFLICT'
+      | 'ACTION_LOG_OUTCOME_CONFLICT'
       | 'ACTION_LOG_INSTRUCTION_MISSING'
       | 'ACTION_LOG_SOURCE_CONFLICT'
       | 'ACTION_LOG_REPORT_OUTCOME_INVALID'
@@ -69,6 +70,9 @@ function storedJson(payload: string): unknown {
     throw new ActionGovernanceError('ACTION_GOVERNANCE_RECORD_INVALID');
   }
 }
+const definitive = (item: ActionLogItem): boolean =>
+  ['action_completed', 'action_failed', 'action_cancelled'].includes(item.eventType) ||
+  (item.eventType === 'action_blocked' && item.status === 'blocked');
 const sourceKeyFor = (item: ActionLogItem): string =>
   JSON.stringify(
     item.sourceKind === 'message'
@@ -84,6 +88,7 @@ function event(row: ActionLogRecord): ActionLogItem {
     parsed.data.actionId !== row.actionId ||
     parsed.data.instructionId !== row.instructionId ||
     parsed.data.eventType !== row.eventType ||
+    (row.status !== undefined && parsed.data.status !== row.status) ||
     parsed.data.attempt !== row.attempt ||
     sourceKeyFor(parsed.data) !== row.sourceKey ||
     row.createdAt.getTime() !== Date.parse(parsed.data.createdAt) ||
@@ -174,11 +179,8 @@ export function createActionGovernanceMethods(
       .findOne({ ...filter, eventId: item.eventId })
       .lean()
       .exec();
-    if (existing) {
-      if (existing.payload !== payload)
-        throw new ActionGovernanceError('ACTION_LOG_EVENT_CONFLICT');
-      return event(existing);
-    }
+    if (existing && existing.payload !== payload)
+      throw new ActionGovernanceError('ACTION_LOG_EVENT_CONFLICT');
     if (item.eventType === 'instruction') {
       if (item.actorId !== params.userId)
         throw new ActionGovernanceError('ACTION_LOG_SOURCE_CONFLICT');
@@ -226,6 +228,16 @@ export function createActionGovernanceMethods(
       .exec();
     if (history.some((row) => !sameSource(event(row), item)))
       throw new ActionGovernanceError('ACTION_LOG_SOURCE_CONFLICT');
+    if (
+      definitive(item) &&
+      history.some((row) => {
+        const prior = event(row);
+        return (
+          prior.attempt === item.attempt && definitive(prior) && prior.eventId !== item.eventId
+        );
+      })
+    )
+      throw new ActionGovernanceError('ACTION_LOG_OUTCOME_CONFLICT');
     const identityFilter = { ...filter, actionId: item.actionId };
     const expectedIdentity = {
       ...identityFilter,
@@ -257,6 +269,7 @@ export function createActionGovernanceMethods(
       binding.groupId !== item.groupId
     )
       throw new ActionGovernanceError('ACTION_LOG_SOURCE_CONFLICT');
+    if (existing) return event(existing);
     try {
       return event(
         await logs.create({
@@ -265,6 +278,7 @@ export function createActionGovernanceMethods(
           actionId: item.actionId,
           instructionId: item.instructionId,
           eventType: item.eventType,
+          status: item.status,
           sourceKey,
           attempt: item.attempt,
           projectId: item.projectId,
@@ -279,7 +293,10 @@ export function createActionGovernanceMethods(
         .findOne({ ...filter, eventId: item.eventId })
         .lean()
         .exec();
-      if (!found) throw new ActionGovernanceError('ACTION_LOG_EVENT_CONFLICT');
+      if (!found)
+        throw new ActionGovernanceError(
+          definitive(item) ? 'ACTION_LOG_OUTCOME_CONFLICT' : 'ACTION_LOG_EVENT_CONFLICT',
+        );
       if (found.payload !== payload) throw new ActionGovernanceError('ACTION_LOG_EVENT_CONFLICT');
       return event(found);
     }

@@ -456,7 +456,7 @@ test('first reservation cannot replace existing legacy action history with anoth
     instructionId: 'human-B',
     instructionMessageId: 'human-B',
   });
-  const legacy = action('legacy-action');
+  const legacy = action('legacy-action', { eventType: 'action_planned', status: 'planned' });
   await logs.collection.insertOne({
     tenantId,
     user: userId,
@@ -524,6 +524,106 @@ test('mixed legacy action sources fail closed before a reservation or new event 
       identities.countDocuments({ tenantId, user: userId, actionId: 'ai-action' }),
     ),
   ).toBe(0);
+});
+
+test('terminal outcome is immutable under same-attempt concurrent success and failure', async () => {
+  await append(instruction());
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const writes = [
+    action('completed', {
+      eventType: 'action_completed',
+      status: 'completed',
+      executionEvidence: 'Synthetic completion evidence',
+    }),
+    action('failed', { eventType: 'action_failed', status: 'failed' }),
+  ].map(async (value) => {
+    await gate;
+    return append(value);
+  });
+  release();
+  const results = await Promise.allSettled(writes);
+  expect(results.filter((value) => value.status === 'fulfilled')).toHaveLength(1);
+  expect(results.find((value) => value.status === 'rejected')).toMatchObject({
+    reason: { code: 'ACTION_LOG_OUTCOME_CONFLICT' },
+  });
+  expect(
+    await runAsSystem(() => logs.countDocuments({ tenantId, user: userId, actionId: 'ai-action' })),
+  ).toBe(1);
+});
+test('unconfirmed may resolve with evidence, but a definitive cancelled action cannot turn into success', async () => {
+  await append(instruction());
+  await append(action('uncertain', { eventType: 'action_unconfirmed', status: 'unconfirmed' }));
+  await append(
+    action('confirmed', {
+      eventType: 'action_completed',
+      status: 'completed',
+      executionEvidence: 'Synthetic confirmed receipt',
+    }),
+  );
+  await expect(
+    append(action('contradictory-failure', { eventType: 'action_failed', status: 'failed' })),
+  ).rejects.toMatchObject({ code: 'ACTION_LOG_OUTCOME_CONFLICT' });
+  await append(
+    action('cancelled', {
+      actionId: 'cancelled-action',
+      eventType: 'action_cancelled',
+      status: 'cancelled',
+    }),
+  );
+  await expect(
+    append(
+      action('after-cancel', {
+        actionId: 'cancelled-action',
+        eventType: 'action_completed',
+        status: 'completed',
+        executionEvidence: 'Must not overwrite cancellation',
+      }),
+    ),
+  ).rejects.toMatchObject({ code: 'ACTION_LOG_OUTCOME_CONFLICT' });
+});
+test('a new retry attempt can complete after the previous definitive failure', async () => {
+  await append(instruction());
+  await append(action('failed', { eventType: 'action_failed', status: 'failed' }));
+  await append(action('retry', { eventType: 'action_retry', status: 'retrying', attempt: 2 }));
+  await expect(
+    append(
+      action('completed-2', {
+        eventType: 'action_completed',
+        status: 'completed',
+        attempt: 2,
+        executionEvidence: 'Actual retry receipt',
+      }),
+    ),
+  ).resolves.toMatchObject({ attempt: 2, status: 'completed' });
+});
+test('payloads cannot spoof their tenant or attribute a human instruction to another owner', async () => {
+  const extra = { ...instruction(), tenantId: 'spoofed-tenant' };
+  await expect(append(extra)).rejects.toMatchObject({ code: 'ACTION_LOG_EVENT_INVALID' });
+  await expect(append(instruction(), otherUser)).rejects.toMatchObject({
+    code: 'ACTION_LOG_SOURCE_CONFLICT',
+  });
+});
+test('a conflicting nonunique database index prevents writes instead of bypassing uniqueness', async () => {
+  const isolated = new mongoose.Mongoose();
+  isolated.set('bufferCommands', false);
+  isolated.set('autoIndex', false);
+  isolated.set('autoCreate', false);
+  await isolated.connect(mongo.getUri('synthetic_conflicting_index'));
+  try {
+    const localMethods = createActionGovernanceMethods(isolated),
+      localLogs = createActionLogModel(isolated);
+    await localLogs.createCollection();
+    await localLogs.collection.createIndex({ tenantId: 1, user: 1, eventId: 1 }, { unique: false });
+    await expect(
+      scoped(() => localMethods.appendActionLogEvent({ tenantId, userId, event: instruction() })),
+    ).rejects.toBeDefined();
+    expect(await localLogs.collection.countDocuments({})).toBe(0);
+  } finally {
+    await isolated.disconnect();
+  }
 });
 test('database failures reject instead of returning empty logs or absent policies', async () => {
   await db.disconnect();

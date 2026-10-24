@@ -8,6 +8,8 @@ import type {
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 
+import { getTenantId, SYSTEM_TENANT_ID } from '../config/tenantContext';
+
 interface SourceMessage {
   messageId: string;
   conversationId: string;
@@ -33,6 +35,12 @@ const sourceText = (value: string | undefined): value is string =>
   typeof value === 'string' && value.trim().length > 0;
 const sourceId = (value: string): boolean =>
   typeof value === 'string' && value.length > 0 && value.trim() === value && !value.includes('\0');
+const tenantMatches = (tenantId: string): boolean => {
+  const active = getTenantId();
+  return (
+    tenantId !== SYSTEM_TENANT_ID && (!active || active === SYSTEM_TENANT_ID || active === tenantId)
+  );
+};
 const durable = (message: SourceMessage): boolean =>
   message.unfinished === false &&
   message.error === false &&
@@ -91,6 +99,7 @@ export function createOwnedActionSourceResolver<
     input: OwnedUserInstructionInput,
   ): Promise<OwnedUserInstructionResult> {
     if (
+      !tenantMatches(input.tenantId) ||
       ![input.tenantId, input.userId, input.conversationId, input.instructionMessageId].every(
         sourceId,
       )
@@ -118,6 +127,7 @@ export function createOwnedActionSourceResolver<
     input: OwnedActionSourceInput,
   ): Promise<OwnedActionSourceResult> {
     if (
+      !tenantMatches(input.tenantId) ||
       !Number.isInteger(input.maxChainLength) ||
       input.maxChainLength < 1 ||
       input.maxChainLength > 10000 ||
