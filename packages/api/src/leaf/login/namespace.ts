@@ -99,6 +99,20 @@ function timestamp(value: Date | string | undefined): string {
   if (typeof value === 'string' && isoTimestamp.safeParse(value).success) return value;
   return invalid();
 }
+function capturePrincipal(input: LeafNativeNamespacePrincipal): LeafNativeNamespacePrincipal {
+  if (!input || typeof input !== 'object' || !exactString.safeParse(input.nativeUserId).success)
+    invalid();
+  const hasTenant = Object.prototype.hasOwnProperty.call(input, 'tenantId');
+  if (hasTenant && !exactString.safeParse(input.tenantId).success) invalid();
+  return Object.freeze({
+    nativeUserId: input.nativeUserId,
+    provider: input.provider,
+    idOnTheSource: input.idOnTheSource,
+    createdAt:
+      input.createdAt instanceof Date ? new Date(input.createdAt.getTime()) : input.createdAt,
+    ...(hasTenant ? { tenantId: input.tenantId } : {}),
+  });
+}
 function assertLeafPrincipal(principal: LeafNativeNamespacePrincipal): string {
   if (
     !nativeId.test(principal.nativeUserId) ||
@@ -177,14 +191,8 @@ export function createLeafNativeNamespaceAuthority(
   };
   return {
     async resolve(principal: LeafNativeNamespacePrincipal): Promise<NativeDataScope | undefined> {
-      if (
-        !principal ||
-        typeof principal !== 'object' ||
-        !exactString.safeParse(principal.nativeUserId).success
-      )
-        invalid();
-      const hasTenant = Object.prototype.hasOwnProperty.call(principal, 'tenantId');
-      if (hasTenant && !exactString.safeParse(principal.tenantId).success) invalid();
+      const captured = capturePrincipal(principal);
+      const hasTenant = Object.prototype.hasOwnProperty.call(captured, 'tenantId');
       let raw: unknown;
       try {
         raw = await options.loadConfig();
@@ -201,20 +209,20 @@ export function createLeafNativeNamespaceAuthority(
         document = await load(parsed.data.authorityFile, parsed.data.authoritySha256);
         if (document.businessTenantId !== options.businessTenantId) invalid();
       }
-      const entry = document?.entries.find((item) => item.nativeUserId === principal.nativeUserId);
+      const entry = document?.entries.find((item) => item.nativeUserId === captured.nativeUserId);
       if (entry) {
-        const createdAt = assertLeafPrincipal(principal);
+        const createdAt = assertLeafPrincipal(captured);
         if (
           !hasTenant ||
-          principal.tenantId !== entry.expectedIdentityTenantId ||
+          captured.tenantId !== entry.expectedIdentityTenantId ||
           createdAt !== entry.originalUserCreatedAt ||
-          bindingDigest(principal) !== entry.bindingDigest
+          bindingDigest(captured) !== entry.bindingDigest
         )
           invalid();
         return Object.freeze({ kind: 'absent' });
       }
-      if (!hasTenant && principal.provider === 'leaf') {
-        assertLeafPrincipal(principal);
+      if (!hasTenant && captured.provider === 'leaf') {
+        assertLeafPrincipal(captured);
         return Object.freeze({ kind: 'absent' });
       }
       return undefined;

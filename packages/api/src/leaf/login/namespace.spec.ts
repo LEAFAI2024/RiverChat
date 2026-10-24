@@ -502,3 +502,61 @@ test('a no-follow symlink race remains an invalid-authority denial without leaki
     await fixture.cleanup();
   }
 });
+
+test('mutable Date and subject changes during config IO cannot turn an initially mismatched binding into a grant', async () => {
+  for (const field of ['createdAt', 'subject'] as const) {
+    const bytes = Buffer.from(JSON.stringify(document()));
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const mutable = {
+      ...principal,
+      createdAt: new Date(
+        field === 'createdAt' ? '2026-02-01T00:00:00.000Z' : '2026-01-01T00:00:00.000Z',
+      ),
+      idOnTheSource: field === 'subject' ? 'wrong original subject' : principal.idOnTheSource,
+    };
+    const authority = createLeafNativeNamespaceAuthority({
+      businessTenantId,
+      readAuthority: async () => bytes,
+      loadConfig: async () => {
+        await wait;
+        return {
+          config: { leafNativeNamespaces: { authorityFile: path, authoritySha256: hash(bytes) } },
+        };
+      },
+    });
+    const attempt = authority.resolve(mutable);
+    mutable.createdAt.setTime(new Date('2026-01-01T00:00:00.000Z').getTime());
+    mutable.idOnTheSource = principal.idOnTheSource;
+    release();
+    await expectInvalid(attempt);
+  }
+});
+
+test('the authority resolves a private original snapshot while the caller retains its mutable loaded document', async () => {
+  const bytes = Buffer.from(JSON.stringify(document()));
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const mutable = { ...principal, createdAt: new Date('2026-01-01T00:00:00.000Z') };
+  const authority = createLeafNativeNamespaceAuthority({
+    businessTenantId,
+    readAuthority: async () => bytes,
+    loadConfig: async () => {
+      await wait;
+      return {
+        config: { leafNativeNamespaces: { authorityFile: path, authoritySha256: hash(bytes) } },
+      };
+    },
+  });
+  const attempt = authority.resolve(mutable);
+  mutable.createdAt.setTime(new Date('2026-02-01T00:00:00.000Z').getTime());
+  mutable.idOnTheSource = 'changed after verification';
+  release();
+  expect(await attempt).toEqual({ kind: 'absent' });
+  expect(mutable.createdAt.toISOString()).toBe('2026-02-01T00:00:00.000Z');
+  expect(mutable.idOnTheSource).toBe('changed after verification');
+});
