@@ -359,64 +359,6 @@ describe('WhatsApp company-line PostgreSQL store', () => {
     expect(pool.calls[pool.calls.length - 1]?.sql).toBe('ROLLBACK');
   });
 
-  test.each<{
-    scenario: string;
-    holderId: string;
-    status: 'active' | 'inactive';
-    expected: boolean;
-  }>([
-    {
-      scenario: 'active current holder',
-      holderId: 'current-platform-user',
-      status: 'active',
-      expected: true,
-    },
-    {
-      scenario: 'different current holder',
-      holderId: 'another-platform-user',
-      status: 'active',
-      expected: false,
-    },
-    {
-      scenario: 'inactive current holder',
-      holderId: 'current-platform-user',
-      status: 'inactive',
-      expected: false,
-    },
-  ])(
-    'checks the latest Number holder against the active platform User (%s)',
-    async ({ holderId, status, expected }) => {
-      const pool = new ScriptedPool();
-      pool.handler = (sql) =>
-        sql.includes('FROM leaf_whatsapp_company.line_assignment_events a')
-          ? rows([{ assigned_platform_user_id: holderId, status }])
-          : rows([]);
-      const store = new WhatsAppCompanyLineStore(pool);
-
-      await expect(store.isCurrentHolder(tenantId, lineId, 'current-platform-user')).resolves.toBe(
-        expected,
-      );
-      expect(pool.calls[0]).toMatchObject({
-        values: [tenantId, lineId],
-        sql: expect.stringContaining('ORDER BY a.sequence_number DESC'),
-      });
-      expect(pool.released).toEqual([false]);
-    },
-  );
-
-  test('fails closed when the latest Number assignment has no active system User', async () => {
-    const pool = new ScriptedPool();
-    pool.handler = (sql) =>
-      sql.includes('FROM leaf_whatsapp_company.line_assignment_events a')
-        ? rows([{ assigned_platform_user_id: null, status: null }])
-        : rows([]);
-    const store = new WhatsAppCompanyLineStore(pool);
-
-    await expect(store.isCurrentHolder(tenantId, lineId, 'current-platform-user')).resolves.toBe(
-      false,
-    );
-  });
-
   test('deactivating staff atomically unassigns every currently assigned line', async () => {
     const pool = new ScriptedPool();
     pool.handler = (sql) => {

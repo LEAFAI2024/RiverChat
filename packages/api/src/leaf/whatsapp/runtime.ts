@@ -2,7 +2,11 @@ import { Pool } from 'pg';
 import { Router } from 'express';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { WhatsAppCompanyPolicyStore, WhatsAppEnrollmentStore } from '@librechat/data-schemas';
+import {
+  WhatsAppAccessStore,
+  WhatsAppCompanyPolicyStore,
+  WhatsAppEnrollmentStore,
+} from '@librechat/data-schemas';
 import type { WhatsAppCompanySetup } from 'librechat-data-provider';
 import type { PoolClient } from 'pg';
 import type { WhatsAppCompanyLineDataScope } from '../whatsapp-company-lines/line-data';
@@ -194,6 +198,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   const router = Router();
   const store = new WhatsAppStore(options.pool);
   const companyLineStore = new WhatsAppCompanyLineStore(options.pool);
+  const companyAccessStore = new WhatsAppAccessStore(options.pool);
   const companyPolicyStore = new WhatsAppCompanyPolicyStore(options.pool);
   const companyEnrollmentStore = new WhatsAppEnrollmentStore(options.pool);
   const companyDataStore = new WhatsAppCompanyLineDataStore(options.pool);
