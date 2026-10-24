@@ -839,6 +839,10 @@ export class InMemoryJobStore implements IJobStoreV2 {
     Object.assign(job, patch);
     for (const field of args.clear ?? []) delete job[field];
     Object.assign(job, receipt);
+    // Inspect the live row inside the terminal CAS, not an earlier manager snapshot.
+    if (['complete', 'error', 'aborted'].includes(args.to) && job.whatsAppActionRun === true) {
+      job.terminalHostActionPending = true;
+    }
     const receiptEntries = this.steerReceipts.get(streamId)?.values() ?? [];
     if (args.to === 'requires_action' && args.patch?.pendingAction?.expiresAt == null) {
       // Unlike Redis, this store has no paused-job backstop eviction. Preserve

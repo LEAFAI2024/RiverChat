@@ -60,6 +60,7 @@ const {
   configureFileConfigRegexEngine,
   configureAgentEventRuntime,
   createAgentEventTerminalHandler,
+  composeActionTerminalHandler,
   createScheduleWriteGate,
   startCodeEnvironmentLifecycleReconciler,
   waitForKeyvRedisClient,
@@ -148,9 +149,12 @@ const configureGenerationStreams = () => {
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
-    createAgentEventTerminalHandler(agentEventMethods, {
-      resumeDetachedAction: resumeAgentEventDetachedAction,
-    }),
+    composeActionTerminalHandler(
+      createAgentEventTerminalHandler(agentEventMethods, {
+        resumeDetachedAction: resumeAgentEventDetachedAction,
+      }),
+      require('./services/leaf').whatsAppActionTerminalHandler,
+    ),
   );
   GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.

@@ -175,3 +175,4 @@ export * from './mcp/approval';
 
 export * from './actionGovernance/turn';
 export * from './actionGovernance/approval';
+export * from './actionGovernance/terminal';

@@ -60,6 +60,8 @@ export interface GenerationJobMetadata {
   retentionExpiresAt?: string;
   /** Exact durable delivery whose accepted continuation created this generation. */
   agentEventDeliveryKey?: string;
+  /** Server-only marker set after a WhatsApp action plan is durably queued. */
+  whatsAppActionRun?: true;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */
   agentEventInvocationKey?: string;
   /** Original actor invocation generation retained across completion HITL resumes. */

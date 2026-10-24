@@ -344,6 +344,8 @@ export interface SerializableJobData {
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
   agentEventDeliveryKey?: string;
+  /** Server-only marker set after a WhatsApp action plan is durably queued. */
+  whatsAppActionRun?: true;
   /** Original actor invocation when an internal completion delivery owns this generation. */
   agentEventInvocationKey?: string;
   /** Original actor invocation generation retained across completion HITL resumes. */
@@ -501,6 +503,7 @@ export type JobMetadataPatch = Partial<
     | 'isTemporary'
     | 'retentionExpiresAt'
     | 'agentEventDeliveryKey'
+    | 'whatsAppActionRun'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'
     | 'agentEventDetachedActionProducerRequired'
