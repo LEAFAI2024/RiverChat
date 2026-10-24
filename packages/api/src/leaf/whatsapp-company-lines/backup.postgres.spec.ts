@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { WhatsAppRegistryStore } from '@librechat/data-schemas';
 import { bootstrapWhatsAppCompanyLineSchema } from './postgres';
+import { WhatsAppCompanyLineStore } from './store';
 
 const url = process.env.TEST_POSTGRES_URL;
 const integration = url ? describe : describe.skip;
@@ -44,14 +45,25 @@ integration('native WhatsApp backup table contract in synthetic PostgreSQL', () 
       `INSERT INTO leaf_whatsapp_company.company_numbers (tenant_id,company_id,line_id,enabled,revision) VALUES ($1,$2,$3,true,1)`,
       [tenantId, companyId, lineId],
     );
+    const nameAuditId = randomUUID();
+    const nameReason = 'Synthetic backup of number name audit';
+    await new WhatsAppCompanyLineStore(pool).recordAdminAuditEvent({
+      tenantId,
+      auditId: nameAuditId,
+      action: 'line.display_name.rename',
+      resourceId: lineId,
+      changedByUserId: 'synthetic-admin',
+      reason: nameReason,
+      occurredAt: new Date().toISOString(),
+    });
     await new WhatsAppRegistryStore(pool).updateNumberName({
       tenantId,
       lineId,
       displayName: 'Renamed backup phone',
       expectedRevision: 1,
-      auditId: randomUUID(),
+      auditId: nameAuditId,
       actorUserId: 'synthetic-admin',
-      reason: 'Synthetic backup of number name audit',
+      reason: nameReason,
     });
     await pool.query(`CREATE DATABASE wa_number_restore`);
     const target = new URL(url!);

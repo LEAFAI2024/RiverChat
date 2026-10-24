@@ -29,3 +29,12 @@ Older manifest versions retain their original sets and cannot claim later audit
 rows. Restoring requires the exact recorded set, including a historical grant
 table when one was actually present. Source tests do not constitute live-account
 or production backup acceptance.
+
+
+The runtime persists a reasoned administrator intent before calling the Number
+store. The name transaction locks and verifies that exact tenant/audit intent,
+action, target line, actor and reason; it does not insert the same audit ID again
+or ignore conflicting intent data. Missing or mismatched intent fails with safe
+503 `NUMBER_NAME_AUDIT_INVALID` and no name/event mutation. Reasons up to the API
+limit of 2000 characters are accepted. A retained intent after failed name-event
+persistence records the attempted action; name and revision still roll back.

@@ -135,7 +135,8 @@ export class WhatsAppNumberNameError extends Error {
       | 'COMPANY_LINE_NOT_FOUND'
       | 'DATABASE_WRITE_CONFLICT'
       | 'NUMBER_NAME_INVALID'
-      | 'NUMBER_NAME_RECORD_INVALID',
+      | 'NUMBER_NAME_RECORD_INVALID'
+      | 'NUMBER_NAME_AUDIT_INVALID',
   ) {
     super(code);
     this.name = 'WhatsAppNumberNameError';
@@ -313,7 +314,7 @@ export class WhatsAppRegistryStore {
       input.expectedRevision >= 2147483647 ||
       !uuidPattern.test(input.auditId) ||
       !validText(input.actorUserId) ||
-      !validText(input.reason)
+      !validText(input.reason, 2000)
     ) {
       throw new WhatsAppNumberNameError('NUMBER_NAME_INVALID');
     }
@@ -330,12 +331,27 @@ export class WhatsAppRegistryStore {
       if (previous.revision !== input.expectedRevision)
         throw new WhatsAppNumberNameError('DATABASE_WRITE_CONFLICT');
       const revision = previous.revision + 1;
-      await client.query(
-        `INSERT INTO leaf_whatsapp_company.admin_audit_events
-          (tenant_id,audit_id,action,resource_id,changed_by_user_id,reason,occurred_at)
-         VALUES ($1,$2,'line.display_name.rename',$3,$4,$5,clock_timestamp())`,
-        [input.tenantId, input.auditId, input.lineId, input.actorUserId, input.reason],
+      const intent = await client.query<{
+        action: string;
+        resource_id: string;
+        changed_by_user_id: string;
+        reason: string;
+      }>(
+        `SELECT action,resource_id,changed_by_user_id,reason
+         FROM leaf_whatsapp_company.admin_audit_events
+         WHERE tenant_id=$1 AND audit_id=$2 FOR SHARE`,
+        [input.tenantId, input.auditId],
       );
+      const audit = intent.rows[0];
+      if (
+        intent.rows.length !== 1 ||
+        audit.action !== 'line.display_name.rename' ||
+        audit.resource_id !== input.lineId ||
+        audit.changed_by_user_id !== input.actorUserId ||
+        audit.reason !== input.reason
+      ) {
+        throw new WhatsAppNumberNameError('NUMBER_NAME_AUDIT_INVALID');
+      }
       await client.query(
         `UPDATE leaf_whatsapp_company.lines SET display_name=$3,display_name_revision=$4
          WHERE tenant_id=$1 AND line_id=$2`,

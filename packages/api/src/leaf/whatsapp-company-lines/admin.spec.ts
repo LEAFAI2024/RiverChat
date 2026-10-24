@@ -1085,6 +1085,7 @@ describe('administrator Number display names', () => {
     ['DATABASE_WRITE_CONFLICT', 409],
     ['COMPANY_LINE_NOT_FOUND', 404],
     ['NUMBER_NAME_RECORD_INVALID', 503],
+    ['NUMBER_NAME_AUDIT_INVALID', 503],
   ] as const)('returns safe %s without exposing internals', async (code, status) => {
     const state = setup();
     jest
