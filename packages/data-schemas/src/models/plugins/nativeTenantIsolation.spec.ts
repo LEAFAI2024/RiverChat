@@ -1,11 +1,15 @@
 import { writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import mongoose, { Schema } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { NOTEBOOK_DAILY_SELECTION, notebookDailyProvenanceSchema } from 'librechat-data-provider';
 import type { NativeDataScope } from '~/config/tenantContext';
 import { tenantStorage, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { applyTenantIsolation, getTenantDomain } from './tenantIsolation';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { createNotebookMethods } from '~/methods/notebook';
 import { resetTenantStrictCache } from '~/tenant/policy';
+import { createNotebookModel } from '~/models/notebook';
 import { createUserModel } from '~/models/user';
 
 let mongo: MongoMemoryServer;
@@ -17,6 +21,8 @@ const nativeSchema = new Schema(
 applyTenantIsolation(nativeSchema, 'native');
 const Content = db.model('NativeContent', nativeSchema);
 const User = createUserModel(db);
+const Notebook = createNotebookModel(db);
+const notebooks = createNotebookMethods(db);
 const owner = 'synthetic-owner';
 const other = 'synthetic-other';
 const absent: NativeDataScope = { kind: 'absent' };
@@ -36,6 +42,7 @@ beforeEach(async () => {
   await runAsSystem(async () => {
     await Content.deleteMany({});
     await User.deleteMany({});
+    await Notebook.deleteMany({});
     await Content.collection.insertMany([
       { user: owner, name: 'absent', value: 1 },
       { user: owner, name: 'null', tenantId: null, value: 2 },
@@ -372,4 +379,161 @@ test('an omitted optional tenant assignment is normalized without storing a tena
   expect(row.value).toBe(64);
   expect(Object.hasOwn(row, 'tenantId')).toBe(false);
   expect((await runAsSystem(async () => Content.findOne({ name: 'named-a' })))?.value).toBe(3);
+});
+
+async function seedNotebookHistory() {
+  const user = new mongoose.Types.ObjectId();
+  const foreignUser = new mongoose.Types.ObjectId();
+  const at = new Date('2026-10-24T08:00:00.000Z');
+  const categoryPath = ['Operations', 'Lift checks'];
+  const history = [
+    {
+      title: 'Earlier title',
+      content: 'Earlier synthetic content',
+      archived: false,
+      categoryPath: ['Operations', 'Earlier'],
+      revision: 1,
+      changedAt: at,
+    },
+  ];
+  const note = {
+    id: 'synthetic-absent-note',
+    user,
+    kind: 'note',
+    title: 'Historical note',
+    content: 'Synthetic historical note body',
+    source: { kind: 'manual', reference: 'synthetic:history' },
+    archived: false,
+    categoryPath,
+    history,
+    __v: 2,
+    createdAt: at,
+    updatedAt: at,
+  };
+  const content = 'Synthetic daily log body';
+  const provenance = notebookDailyProvenanceSchema.parse({
+    version: 1,
+    producer: 'notebook:daily',
+    day: '2026-10-24',
+    timezone: 'Asia/Singapore',
+    capturedAt: at.toISOString(),
+    contentSha256: createHash('sha256').update(content).digest('hex'),
+    selection: NOTEBOOK_DAILY_SELECTION,
+    sources: [
+      {
+        kind: 'note',
+        id: note.id,
+        revision: 2,
+        createdAt: at.toISOString(),
+        updatedAt: at.toISOString(),
+        source: note.source,
+        sha256: createHash('sha256').update(note.content).digest('hex'),
+      },
+    ],
+  });
+  const daily = {
+    ...note,
+    id: 'synthetic-absent-daily',
+    kind: 'daily_log',
+    title: 'Historical daily log',
+    content,
+    source: { kind: 'activity', reference: JSON.stringify(provenance) },
+    categoryPath: ['Operations', 'Daily'],
+    history: [],
+  };
+  const rows = [
+    note,
+    daily,
+    { ...note, id: 'synthetic-null-note', tenantId: null },
+    { ...note, id: 'synthetic-named-a-note', tenantId: 'identity-a' },
+    { ...note, id: 'synthetic-named-b-note', tenantId: 'foreign-b' },
+    { ...note, id: 'synthetic-other-owner-note', user: foreignUser },
+  ];
+  for (const row of rows) await new Notebook(row).validate();
+  await runAsSystem(async () => Notebook.collection.insertMany(rows));
+  return { user, note, daily, at };
+}
+
+test('Notebook opt-in restores only owned exact-absent notes/daily logs and preserves category/history/provenance', async () => {
+  const { user, note, daily, at } = await seedNotebookHistory();
+  expect(getTenantDomain(Notebook.schema)).toBe('native');
+  const before = await runAsSystem(async () => Notebook.collection.findOne({ id: note.id }));
+  await scoped(absent, async () => {
+    const scope = { userId: user.toString() };
+    const notes = await notebooks.listNotebookRecords({ ...scope, kind: 'note' });
+    expect(notes.records).toHaveLength(1);
+    expect(notes.records[0]).toMatchObject({
+      id: note.id,
+      kind: 'note',
+      title: note.title,
+      content: note.content,
+      categoryPath: note.categoryPath,
+      history: note.history,
+      createdAt: at,
+      updatedAt: at,
+      revision: 2,
+    });
+    const logs = await notebooks.listNotebookRecords({ ...scope, kind: 'daily_log' });
+    expect(logs.records).toHaveLength(1);
+    expect(logs.records[0]).toMatchObject({
+      id: daily.id,
+      kind: 'daily_log',
+      content: daily.content,
+      source: daily.source,
+      categoryPath: daily.categoryPath,
+    });
+    const paths = await notebooks.listNotebookCategoryPaths(scope);
+    expect(paths).toEqual([note.categoryPath]); // Existing category listing is note-only; daily category stays on its record.
+    expect(await Notebook.findOne({ user, id: 'synthetic-null-note' })).toBeNull();
+    expect(await Notebook.findOne({ user, id: 'synthetic-named-b-note' })).toBeNull();
+    expect(await Notebook.findOne({ user, id: 'synthetic-other-owner-note' })).toBeNull();
+  });
+  expect(await runAsSystem(async () => Notebook.collection.findOne({ id: note.id }))).toEqual(
+    before,
+  );
+  await scoped(undefined, async () => {
+    const named = await notebooks.listNotebookRecords({
+      userId: user.toString(),
+      tenantId: 'identity-a',
+      kind: 'note',
+    });
+    expect(named.records.map((row) => row.id)).toEqual(['synthetic-named-a-note']);
+  });
+});
+
+test('Notebook native note edits append existing history while daily logs remain immutable', async () => {
+  const { user, note, daily } = await seedNotebookHistory();
+  await scoped(absent, async () => {
+    const scope = { userId: user.toString() };
+    const result = await notebooks.updateNotebookRecord({
+      scope,
+      id: note.id,
+      input: { revision: 2, content: 'Human revised synthetic note' },
+    });
+    expect(result.status).toBe('updated');
+    if (result.status !== 'updated') throw new Error('SYNTHETIC_UPDATE_FAILED');
+    expect(result.record.content).toBe('Human revised synthetic note');
+    expect(result.record.categoryPath).toEqual(note.categoryPath);
+    expect(result.record.history).toHaveLength(2);
+    expect(result.record.history[0]).toMatchObject(note.history[0]);
+    expect(result.record.history[1]).toMatchObject({
+      title: note.title,
+      content: note.content,
+      revision: 2,
+      categoryPath: note.categoryPath,
+    });
+    expect(
+      await notebooks.updateNotebookRecord({
+        scope,
+        id: daily.id,
+        input: { revision: 2, content: 'Must not replace a daily log' },
+      }),
+    ).toEqual({ status: 'immutable' });
+  });
+  const stored = await runAsSystem(async () => Notebook.collection.findOne({ id: note.id }));
+  if (!stored) throw new Error('SYNTHETIC_MISSING');
+  expect(Object.hasOwn(stored, 'tenantId')).toBe(false);
+  expect(
+    (await runAsSystem(async () => Notebook.collection.findOne({ id: daily.id })))?.content,
+  ).toBe(daily.content);
 });
