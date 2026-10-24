@@ -27,4 +27,3 @@ it('keeps a failed HTTP request as a failure instead of an empty action list', a
   jest.spyOn(axios, 'get').mockRejectedValue(failure);
   await expect(getActionLog()).rejects.toBe(failure);
 });
-
