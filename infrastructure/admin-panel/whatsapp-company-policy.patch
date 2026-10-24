@@ -539,6 +539,156 @@ index 0000000..b945451
 +    </section>
 +  );
 +}
+diff --git a/src/components/whatsapp/CompanyLineDetailPage.test.tsx b/src/components/whatsapp/CompanyLineDetailPage.test.tsx
+new file mode 100644
+index 0000000..91fa5da
+--- /dev/null
++++ b/src/components/whatsapp/CompanyLineDetailPage.test.tsx
+@@ -0,0 +1,144 @@
++import { ClickUIProvider } from '@clickhouse/click-ui';
++import { afterEach, beforeEach, expect, it, vi } from 'vitest';
++import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
++import { cleanup, fireEvent, render, screen } from '@testing-library/react';
++import {
++  createMemoryHistory,
++  createRootRoute,
++  createRoute,
++  createRouter,
++  Outlet,
++  RouterProvider,
++} from '@tanstack/react-router';
++import { CompanyLineDetailPage } from './CompanyLineDetailPage';
++
++const api = vi.hoisted(() => ({
++  lines: vi.fn(),
++  projects: vi.fn(),
++  projectLines: vi.fn(),
++  policy: vi.fn(),
++  enrollments: vi.fn(),
++  accounts: vi.fn(),
++  confirm: vi.fn(),
++  enroll: vi.fn(),
++  canManage: true,
++}));
++vi.mock('@/server', () => ({
++  whatsappCompanyLinesQueryOptions: { queryKey: ['whatsappCompanyLines'], queryFn: api.lines },
++  whatsappProjectsQueryOptions: { queryKey: ['whatsappProjects'], queryFn: api.projects },
++  whatsappProjectLinesQueryOptions: {
++    queryKey: ['whatsappProjectLines'],
++    queryFn: api.projectLines,
++  },
++  whatsappCompanyPolicyQueryOptions: (lineId: string) => ({
++    queryKey: ['whatsappCompanyPolicy', lineId],
++    queryFn: api.policy,
++  }),
++  whatsappEnrollmentsQueryOptions: { queryKey: ['whatsappEnrollments'], queryFn: api.enrollments },
++  whatsappProviderAccountsQueryOptions: {
++    queryKey: ['whatsappProviderAccounts'],
++    queryFn: api.accounts,
++  },
++  confirmWhatsAppLineIdentityFn: api.confirm,
++  enrollWhatsAppLineFn: api.enroll,
++  saveWhatsAppCompanyPolicyFn: vi.fn(),
++}));
++vi.mock('@/hooks', () => ({
++  useCapabilities: () => ({ hasCapability: () => api.canManage }),
++  useLocalize: () => (key: string) =>
++    ({
++      com_whatsapp_confirm_identity: 'Use existing paired account',
++      com_whatsapp_confirm_identity_title: 'Use an existing WhatsApp connection',
++      com_whatsapp_provider_account: 'Connected WhatsApp account',
++      com_whatsapp_select_provider_account: 'Select an account',
++      com_ui_loading: 'Loading',
++    })[key] ?? key,
++}));
++
++const lineId = 'b69d1f6e-407d-49e4-aec0-092ff589f3d8';
++const clients: QueryClient[] = [];
++beforeEach(() => {
++  vi.stubGlobal(
++    'ResizeObserver',
++    class {
++      observe() {}
++      unobserve() {}
++      disconnect() {}
++    },
++  );
++  vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
++  api.canManage = true;
++  api.lines.mockReset().mockResolvedValue([
++    {
++      line: { lineId, lifecycle: 'pending_verification', identityGeneration: 1 },
++      displayName: 'Registered Number',
++    },
++  ]);
++  api.projects.mockResolvedValue({ projects: [] });
++  api.projectLines.mockResolvedValue({ projectLines: [] });
++  api.policy.mockResolvedValue({
++    policy: {
++      receivingEnabled: true,
++      dailySummaryEnabled: false,
++      timeZone: 'UTC',
++      revision: 1,
++    },
++  });
++  api.enrollments.mockResolvedValue([]);
++  api.accounts.mockReset().mockResolvedValue({
++    accounts: [{ accountId: 'fa33d87a-ff81-445a-95ba-4e3af2b3a989', label: 'Existing session' }],
++  });
++});
++afterEach(() => {
++  cleanup();
++  clients.forEach((client) => client.clear());
++  clients.length = 0;
++  vi.clearAllMocks();
++  vi.restoreAllMocks();
++  vi.unstubAllGlobals();
++});
++
++function mount() {
++  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  clients.push(client);
++  const root = createRootRoute({ component: Outlet });
++  const page = createRoute({
++    getParentRoute: () => root,
++    path: '/whatsapp',
++    component: () => <CompanyLineDetailPage lineId={lineId} />,
++  });
++  const router = createRouter({
++    routeTree: root.addChildren([page]),
++    history: createMemoryHistory({ initialEntries: ['/whatsapp'] }),
++  });
++  render(
++    <ClickUIProvider theme="light">
++      <QueryClientProvider client={client}>
++        <RouterProvider router={router} />
++      </QueryClientProvider>
++    </ClickUIProvider>,
++  );
++}
++
++it('opens the existing-account connection form without enrolling or resetting a phone', async () => {
++  mount();
++  const useExisting = await screen.findByRole('button', { name: 'Use existing paired account' });
++  expect(api.accounts).not.toHaveBeenCalled();
++  fireEvent.click(useExisting);
++  expect(
++    await screen.findByRole('dialog', { name: 'Use an existing WhatsApp connection' }),
++  ).toBeInTheDocument();
++  expect(await screen.findByLabelText('Connected WhatsApp account')).toBeInTheDocument();
++  expect(api.enroll).not.toHaveBeenCalled();
++  expect(api.confirm).not.toHaveBeenCalled();
++});
++
++it('does not offer existing-account confirmation to a read-only administrator', async () => {
++  api.canManage = false;
++  mount();
++  await screen.findByRole('heading', { name: 'Registered Number' });
++  expect(
++    screen.queryByRole('button', { name: 'Use existing paired account' }),
++  ).not.toBeInTheDocument();
++  expect(api.accounts).not.toHaveBeenCalled();
++});
 diff --git a/src/components/whatsapp/CompanyLineDetailPage.tsx b/src/components/whatsapp/CompanyLineDetailPage.tsx
 new file mode 100644
 index 0000000..3c99274
@@ -636,10 +786,10 @@ index 0000000..3c99274
 +}
 diff --git a/src/components/whatsapp/CompanyLineIdentityDialog.test.tsx b/src/components/whatsapp/CompanyLineIdentityDialog.test.tsx
 new file mode 100644
-index 0000000..573d921
+index 0000000..6d4a3b6
 --- /dev/null
 +++ b/src/components/whatsapp/CompanyLineIdentityDialog.test.tsx
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,132 @@
 +import { ClickUIProvider } from '@clickhouse/click-ui';
 +import { afterEach, describe, expect, it, vi } from 'vitest';
 +import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -658,7 +808,7 @@ index 0000000..573d921
 +vi.mock('@/hooks', () => ({
 +  useLocalize: () => (key: string) =>
 +    ({
-+      com_whatsapp_confirm_identity_title: 'Verify WhatsApp account',
++      com_whatsapp_confirm_identity_title: 'Use an existing WhatsApp connection',
 +      com_whatsapp_identity_confirmation_description: 'Confirm the connected company number.',
 +      com_ui_loading: 'Loading',
 +      com_whatsapp_provider_accounts_load_failed: 'Connected accounts could not be loaded.',
@@ -670,7 +820,7 @@ index 0000000..573d921
 +      com_whatsapp_reason: 'Audit reason (required)',
 +      com_whatsapp_identity_confirm_failed: 'The connected number could not be confirmed.',
 +      com_ui_cancel: 'Cancel',
-+      com_whatsapp_confirm_identity: 'Confirm identity',
++      com_whatsapp_confirm_identity: 'Use existing paired account',
 +    })[key] ?? key,
 +}));
 +
@@ -684,11 +834,12 @@ index 0000000..573d921
 +    const lineId = 'b69d1f6e-407d-49e4-aec0-092ff589f3d8';
 +    const accountId = 'fa33d87a-ff81-445a-95ba-4e3af2b3a989';
 +    const onClose = vi.fn();
-+    rpc.accounts.mockResolvedValueOnce({
++    rpc.accounts.mockResolvedValue({
 +      accounts: [{ accountId, label: 'Authorized company session' }],
 +    });
 +    rpc.confirm.mockResolvedValueOnce({ auditId: '291278a7-fb89-4961-ae28-2883d14c2788' });
 +    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++    const invalidate = vi.spyOn(client, 'invalidateQueries');
 +    render(
 +      <ClickUIProvider theme="light">
 +        <QueryClientProvider client={client}>
@@ -705,7 +856,7 @@ index 0000000..573d921
 +    fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
 +      target: { value: 'Confirm the company number' },
 +    });
-+    fireEvent.click(screen.getByRole('button', { name: 'Confirm identity' }));
++    fireEvent.click(screen.getByRole('button', { name: 'Use existing paired account' }));
 +    await waitFor(() =>
 +      expect(rpc.confirm).toHaveBeenCalledWith({
 +        data: {
@@ -717,14 +868,66 @@ index 0000000..573d921
 +      }),
 +    );
 +    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
++    expect(invalidate.mock.calls.map(([options]) => options?.queryKey)).toEqual([
++      ['whatsappCompanyLines'],
++      ['whatsappEnrollments'],
++      ['whatsappProviderAccounts'],
++      ['whatsappCompanyNumberLinks'],
++      ['whatsappProjectLines'],
++      ['whatsappNumberUserAssignments'],
++      ['whatsappUsers'],
++    ]);
++  });
++
++  it('keeps the existing account form open when server verification fails', async () => {
++    const accountId = 'fa33d87a-ff81-445a-95ba-4e3af2b3a989';
++    const onClose = vi.fn();
++    rpc.accounts.mockResolvedValue({
++      accounts: [{ accountId, label: 'Existing paired session' }],
++    });
++    rpc.confirm.mockRejectedValueOnce(new Error('verification failed'));
++    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++    const invalidate = vi.spyOn(client, 'invalidateQueries');
++    render(
++      <ClickUIProvider theme="light">
++        <QueryClientProvider client={client}>
++          <CompanyLineIdentityDialog
++            open
++            lineId="b69d1f6e-407d-49e4-aec0-092ff589f3d8"
++            onClose={onClose}
++          />
++        </QueryClientProvider>
++      </ClickUIProvider>,
++    );
++    const submit = screen.getByRole('button', { name: 'Use existing paired account' });
++    expect(submit).toBeDisabled();
++    fireEvent.change(await screen.findByLabelText('Connected WhatsApp account'), {
++      target: { value: accountId },
++    });
++    fireEvent.change(screen.getByLabelText('Phone number shown in WhatsApp (E.164)'), {
++      target: { value: '+12025550123' },
++    });
++    expect(submit).toBeDisabled();
++    fireEvent.change(screen.getByLabelText('Audit reason (required)'), {
++      target: { value: 'Link the already paired account' },
++    });
++    fireEvent.click(submit);
++    expect(await screen.findByRole('alert')).toHaveTextContent(
++      'The connected number could not be confirmed.',
++    );
++    expect(onClose).not.toHaveBeenCalled();
++    expect(invalidate).not.toHaveBeenCalled();
++    expect(screen.getByLabelText('Phone number shown in WhatsApp (E.164)')).toHaveValue(
++      '+12025550123',
++    );
 +  });
 +});
 diff --git a/src/components/whatsapp/CompanyLineIdentityDialog.tsx b/src/components/whatsapp/CompanyLineIdentityDialog.tsx
 new file mode 100644
-index 0000000..b55bdff
+index 0000000..7d085a2
 --- /dev/null
 +++ b/src/components/whatsapp/CompanyLineIdentityDialog.tsx
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,184 @@
 +import { useEffect, useState } from 'react';
 +import { Button, Dialog } from '@clickhouse/click-ui';
 +import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -764,7 +967,15 @@ index 0000000..b55bdff
 +        },
 +      }),
 +    onSuccess: async () => {
-+      await client.invalidateQueries({ queryKey: ['whatsappCompanyLines'] });
++      await Promise.all([
++        client.invalidateQueries({ queryKey: ['whatsappCompanyLines'] }),
++        client.invalidateQueries({ queryKey: ['whatsappEnrollments'] }),
++        client.invalidateQueries({ queryKey: ['whatsappProviderAccounts'] }),
++        client.invalidateQueries({ queryKey: ['whatsappCompanyNumberLinks'] }),
++        client.invalidateQueries({ queryKey: ['whatsappProjectLines'] }),
++        client.invalidateQueries({ queryKey: ['whatsappNumberUserAssignments'] }),
++        client.invalidateQueries({ queryKey: ['whatsappUsers'] }),
++      ]);
 +      onClose();
 +    },
 +  });
@@ -1095,6 +1306,177 @@ index 0000000..3fbd60f
 +        </form>
 +      )}
 +    </main>
++  );
++}
+diff --git a/src/components/whatsapp/NumberProjectsPanel.test.tsx b/src/components/whatsapp/NumberProjectsPanel.test.tsx
+new file mode 100644
+index 0000000..f7f5aab
+--- /dev/null
++++ b/src/components/whatsapp/NumberProjectsPanel.test.tsx
+@@ -0,0 +1,103 @@
++import '@/locales/i18n';
++import { ClickUIProvider } from '@clickhouse/click-ui';
++import { afterEach, expect, it, vi } from 'vitest';
++import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
++import { cleanup, render, screen } from '@testing-library/react';
++import { NumberProjectsPanel } from './NumberProjectsPanel';
++
++const lineId = 'b69d1f6e-407d-49e4-aec0-092ff589f3d8';
++const api = vi.hoisted(() => ({ projects: vi.fn(), projectLines: vi.fn() }));
++vi.mock('@/server', () => ({
++  whatsappProjectsQueryOptions: { queryKey: ['whatsappProjects'], queryFn: api.projects },
++  whatsappProjectLinesQueryOptions: {
++    queryKey: ['whatsappProjectLines'],
++    queryFn: api.projectLines,
++  },
++}));
++vi.mock('@/hooks', () => ({
++  useLocalize: () => (key: string) =>
++    ({
++      com_ui_loading: 'Loading',
++      com_ui_retry: 'Retry',
++      com_whatsapp_number_projects: 'Projects using this Number',
++      com_whatsapp_number_projects_empty: 'This Number is not linked to a Project.',
++      com_whatsapp_number_projects_load_failed: 'Project links could not be loaded.',
++    })[key] ?? key,
++}));
++
++afterEach(() => {
++  cleanup();
++  vi.clearAllMocks();
++});
++
++function renderPanel() {
++  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  render(
++    <ClickUIProvider theme="light">
++      <QueryClientProvider client={queryClient}>
++        <NumberProjectsPanel lineId={lineId} />
++      </QueryClientProvider>
++    </ClickUIProvider>,
++  );
++}
++
++it('shows a loading state while Project relationships are read', () => {
++  api.projects.mockReturnValue(new Promise(() => {}));
++  api.projectLines.mockReturnValue(new Promise(() => {}));
++
++  renderPanel();
++
++  expect(screen.getByRole('status')).toHaveTextContent('Loading');
++});
++
++it('shows linked Project names and keeps per-user grants out of the Number page', async () => {
++  api.projects.mockResolvedValue({
++    sourceCoverage: 'verified_user_membership_observations',
++    projects: [
++      {
++        groupId: 'hillcrest-group',
++        name: 'Hillcrest',
++        sourceScope: 'membership_observation',
++        firstObservedAt: '2026-10-23T00:00:00.000Z',
++        lastObservedAt: '2026-10-24T00:00:00.000Z',
++        activeMemberCount: 3,
++        memberUserIds: ['user-1', 'user-2', 'user-3'],
++      },
++    ],
++  });
++  api.projectLines.mockResolvedValue({
++    projectLines: [
++      {
++        groupId: 'hillcrest-group',
++        lineId,
++        enabled: true,
++        isDefault: true,
++        revision: 1,
++      },
++      {
++        groupId: 'another-group',
++        lineId,
++        enabled: false,
++        isDefault: false,
++        revision: 2,
++      },
++    ],
++  });
++
++  renderPanel();
++
++  expect(await screen.findByText('Hillcrest')).toBeInTheDocument();
++  expect(screen.getByText('hillcrest-group')).toBeInTheDocument();
++  expect(screen.queryByText('another-group')).not.toBeInTheDocument();
++  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
++});
++
++it('shows a retryable error when Project relationships fail to load', async () => {
++  api.projects.mockRejectedValue(new Error('internal failure'));
++  api.projectLines.mockRejectedValue(new Error('internal failure'));
++
++  renderPanel();
++
++  expect(await screen.findByRole('alert')).toHaveTextContent('Project links could not be loaded.');
++  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
++});
+diff --git a/src/components/whatsapp/NumberProjectsPanel.tsx b/src/components/whatsapp/NumberProjectsPanel.tsx
+new file mode 100644
+index 0000000..e2d84c5
+--- /dev/null
++++ b/src/components/whatsapp/NumberProjectsPanel.tsx
+@@ -0,0 +1,56 @@
++import { Button } from '@clickhouse/click-ui';
++import { useQuery } from '@tanstack/react-query';
++import { whatsappProjectLinesQueryOptions, whatsappProjectsQueryOptions } from '@/server';
++import { useLocalize } from '@/hooks';
++
++export function NumberProjectsPanel({ lineId }: { lineId: string }) {
++  const localize = useLocalize();
++  const projects = useQuery(whatsappProjectsQueryOptions);
++  const projectLines = useQuery(whatsappProjectLinesQueryOptions);
++  const retry = () => {
++    void projects.refetch();
++    void projectLines.refetch();
++  };
++
++  if (projects.isPending || projectLines.isPending)
++    return <p role="status">{localize('com_ui_loading')}</p>;
++  if (projects.isError || projectLines.isError)
++    return (
++      <div role="alert" className="flex flex-col items-start gap-2">
++        <p>{localize('com_whatsapp_number_projects_load_failed')}</p>
++        <Button type="secondary" label={localize('com_ui_retry')} onClick={retry} />
++      </div>
++    );
++
++  const linkedProjectIds = new Set(
++    projectLines.data.projectLines
++      .filter((projectLine) => projectLine.lineId === lineId && projectLine.enabled)
++      .map((projectLine) => projectLine.groupId),
++  );
++  const linkedProjects = [...linkedProjectIds].map((groupId) => ({
++    groupId,
++    name: projects.data.projects.find((project) => project.groupId === groupId)?.name || groupId,
++  }));
++
++  return (
++    <section className="flex flex-col gap-2">
++      <h3 className="font-semibold">{localize('com_whatsapp_number_projects')}</h3>
++      {linkedProjects.length === 0 ? (
++        <p className="text-sm text-(--cui-color-text-muted)">
++          {localize('com_whatsapp_number_projects_empty')}
++        </p>
++      ) : (
++        <ul className="list-inside list-disc text-sm">
++          {linkedProjects.map((project) => (
++            <li key={project.groupId}>
++              {project.name}
++              <span className="ml-2 font-mono text-xs text-(--cui-color-text-muted)">
++                {project.groupId}
++              </span>
++            </li>
++          ))}
++        </ul>
++      )}
++    </section>
 +  );
 +}
 diff --git a/src/components/whatsapp/PolicyPanel.test.tsx b/src/components/whatsapp/PolicyPanel.test.tsx
@@ -3809,7 +4191,7 @@ index d93d65e..20a0f07 100644
 +export { UserDirectoryPanel } from './UserDirectoryPanel';
  export { WhatsAppPage } from './WhatsAppPage';
 diff --git a/src/locales/en/translation.json b/src/locales/en/translation.json
-index e3b23b6..f7d8b5f 100644
+index e3b23b6..aed9d01 100644
 --- a/src/locales/en/translation.json
 +++ b/src/locales/en/translation.json
 @@ -1044,7 +1044,8 @@
@@ -3822,7 +4204,7 @@ index e3b23b6..f7d8b5f 100644
    "com_perm_desc_LEAF_CONTACTS": "Manage RiverChat contacts",
    "com_perm_desc_LEAF_CALENDAR": "Manage RiverChat calendar features",
    "com_perm_desc_LEAF_EMAIL": "Manage RiverChat email features",
-@@ -1246,21 +1247,68 @@
+@@ -1246,70 +1247,84 @@
    "com_kv_type_number": "123",
    "com_kv_type_boolean": "T/F",
    "com_kv_type_json": "{ }",
@@ -3901,10 +4283,14 @@ index e3b23b6..f7d8b5f 100644
    "com_whatsapp_phone_unverified": "Phone identity not verified",
 -  "com_whatsapp_identity": "Provider identity",
 -  "com_whatsapp_identity_confirmed": "Verified",
-   "com_whatsapp_confirm_identity": "Confirm identity",
-   "com_whatsapp_confirm_identity_title": "Verify WhatsApp account",
-   "com_whatsapp_identity_confirmation_description": "Select the connected account first, then enter the phone number shown in WhatsApp. The server checks it against the selected account before saving.",
-@@ -1269,47 +1317,14 @@
+-  "com_whatsapp_confirm_identity": "Confirm identity",
+-  "com_whatsapp_confirm_identity_title": "Verify WhatsApp account",
+-  "com_whatsapp_identity_confirmation_description": "Select the connected account first, then enter the phone number shown in WhatsApp. The server checks it against the selected account before saving.",
++  "com_whatsapp_confirm_identity": "Use existing paired account",
++  "com_whatsapp_confirm_identity_title": "Use an existing WhatsApp connection",
++  "com_whatsapp_identity_confirmation_description": "Select the account already paired with the WhatsApp engine and confirm its phone number. The server verifies the pairing before linking it to this Number. This keeps the existing session and does not require another QR scan.",
+   "com_whatsapp_provider_account": "Connected WhatsApp account",
+   "com_whatsapp_select_provider_account": "Select an account",
    "com_whatsapp_provider_accounts_load_failed": "Connected WhatsApp accounts could not be loaded.",
    "com_whatsapp_no_provider_accounts": "No connected WhatsApp accounts are available.",
    "com_whatsapp_confirmed_phone": "Phone number shown in WhatsApp (E.164)",
@@ -5625,174 +6011,3 @@ index f541ab6..2309a61 100644
 +      .strict()
 +      .parse(await response.json());
    });
-diff --git a/src/components/whatsapp/NumberProjectsPanel.test.tsx b/src/components/whatsapp/NumberProjectsPanel.test.tsx
-new file mode 100644
-index 0000000..f7f5aab
---- /dev/null
-+++ b/src/components/whatsapp/NumberProjectsPanel.test.tsx
-@@ -0,0 +1,103 @@
-+import '@/locales/i18n';
-+import { ClickUIProvider } from '@clickhouse/click-ui';
-+import { afterEach, expect, it, vi } from 'vitest';
-+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-+import { cleanup, render, screen } from '@testing-library/react';
-+import { NumberProjectsPanel } from './NumberProjectsPanel';
-+
-+const lineId = 'b69d1f6e-407d-49e4-aec0-092ff589f3d8';
-+const api = vi.hoisted(() => ({ projects: vi.fn(), projectLines: vi.fn() }));
-+vi.mock('@/server', () => ({
-+  whatsappProjectsQueryOptions: { queryKey: ['whatsappProjects'], queryFn: api.projects },
-+  whatsappProjectLinesQueryOptions: {
-+    queryKey: ['whatsappProjectLines'],
-+    queryFn: api.projectLines,
-+  },
-+}));
-+vi.mock('@/hooks', () => ({
-+  useLocalize: () => (key: string) =>
-+    ({
-+      com_ui_loading: 'Loading',
-+      com_ui_retry: 'Retry',
-+      com_whatsapp_number_projects: 'Projects using this Number',
-+      com_whatsapp_number_projects_empty: 'This Number is not linked to a Project.',
-+      com_whatsapp_number_projects_load_failed: 'Project links could not be loaded.',
-+    })[key] ?? key,
-+}));
-+
-+afterEach(() => {
-+  cleanup();
-+  vi.clearAllMocks();
-+});
-+
-+function renderPanel() {
-+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-+  render(
-+    <ClickUIProvider theme="light">
-+      <QueryClientProvider client={queryClient}>
-+        <NumberProjectsPanel lineId={lineId} />
-+      </QueryClientProvider>
-+    </ClickUIProvider>,
-+  );
-+}
-+
-+it('shows a loading state while Project relationships are read', () => {
-+  api.projects.mockReturnValue(new Promise(() => {}));
-+  api.projectLines.mockReturnValue(new Promise(() => {}));
-+
-+  renderPanel();
-+
-+  expect(screen.getByRole('status')).toHaveTextContent('Loading');
-+});
-+
-+it('shows linked Project names and keeps per-user grants out of the Number page', async () => {
-+  api.projects.mockResolvedValue({
-+    sourceCoverage: 'verified_user_membership_observations',
-+    projects: [
-+      {
-+        groupId: 'hillcrest-group',
-+        name: 'Hillcrest',
-+        sourceScope: 'membership_observation',
-+        firstObservedAt: '2026-10-23T00:00:00.000Z',
-+        lastObservedAt: '2026-10-24T00:00:00.000Z',
-+        activeMemberCount: 3,
-+        memberUserIds: ['user-1', 'user-2', 'user-3'],
-+      },
-+    ],
-+  });
-+  api.projectLines.mockResolvedValue({
-+    projectLines: [
-+      {
-+        groupId: 'hillcrest-group',
-+        lineId,
-+        enabled: true,
-+        isDefault: true,
-+        revision: 1,
-+      },
-+      {
-+        groupId: 'another-group',
-+        lineId,
-+        enabled: false,
-+        isDefault: false,
-+        revision: 2,
-+      },
-+    ],
-+  });
-+
-+  renderPanel();
-+
-+  expect(await screen.findByText('Hillcrest')).toBeInTheDocument();
-+  expect(screen.getByText('hillcrest-group')).toBeInTheDocument();
-+  expect(screen.queryByText('another-group')).not.toBeInTheDocument();
-+  expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
-+});
-+
-+it('shows a retryable error when Project relationships fail to load', async () => {
-+  api.projects.mockRejectedValue(new Error('internal failure'));
-+  api.projectLines.mockRejectedValue(new Error('internal failure'));
-+
-+  renderPanel();
-+
-+  expect(await screen.findByRole('alert')).toHaveTextContent('Project links could not be loaded.');
-+  expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
-+});
-diff --git a/src/components/whatsapp/NumberProjectsPanel.tsx b/src/components/whatsapp/NumberProjectsPanel.tsx
-new file mode 100644
-index 0000000..e2d84c5
---- /dev/null
-+++ b/src/components/whatsapp/NumberProjectsPanel.tsx
-@@ -0,0 +1,56 @@
-+import { Button } from '@clickhouse/click-ui';
-+import { useQuery } from '@tanstack/react-query';
-+import { whatsappProjectLinesQueryOptions, whatsappProjectsQueryOptions } from '@/server';
-+import { useLocalize } from '@/hooks';
-+
-+export function NumberProjectsPanel({ lineId }: { lineId: string }) {
-+  const localize = useLocalize();
-+  const projects = useQuery(whatsappProjectsQueryOptions);
-+  const projectLines = useQuery(whatsappProjectLinesQueryOptions);
-+  const retry = () => {
-+    void projects.refetch();
-+    void projectLines.refetch();
-+  };
-+
-+  if (projects.isPending || projectLines.isPending)
-+    return <p role="status">{localize('com_ui_loading')}</p>;
-+  if (projects.isError || projectLines.isError)
-+    return (
-+      <div role="alert" className="flex flex-col items-start gap-2">
-+        <p>{localize('com_whatsapp_number_projects_load_failed')}</p>
-+        <Button type="secondary" label={localize('com_ui_retry')} onClick={retry} />
-+      </div>
-+    );
-+
-+  const linkedProjectIds = new Set(
-+    projectLines.data.projectLines
-+      .filter((projectLine) => projectLine.lineId === lineId && projectLine.enabled)
-+      .map((projectLine) => projectLine.groupId),
-+  );
-+  const linkedProjects = [...linkedProjectIds].map((groupId) => ({
-+    groupId,
-+    name: projects.data.projects.find((project) => project.groupId === groupId)?.name || groupId,
-+  }));
-+
-+  return (
-+    <section className="flex flex-col gap-2">
-+      <h3 className="font-semibold">{localize('com_whatsapp_number_projects')}</h3>
-+      {linkedProjects.length === 0 ? (
-+        <p className="text-sm text-(--cui-color-text-muted)">
-+          {localize('com_whatsapp_number_projects_empty')}
-+        </p>
-+      ) : (
-+        <ul className="list-inside list-disc text-sm">
-+          {linkedProjects.map((project) => (
-+            <li key={project.groupId}>
-+              {project.name}
-+              <span className="ml-2 font-mono text-xs text-(--cui-color-text-muted)">
-+                {project.groupId}
-+              </span>
-+            </li>
-+          ))}
-+        </ul>
-+      )}
-+    </section>
-+  );
-+}

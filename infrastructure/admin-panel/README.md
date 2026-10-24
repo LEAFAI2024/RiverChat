@@ -4,6 +4,13 @@ This patch targets ClickHouse/librechat-admin-panel commit
 `64bc4b6151894b080694f5953f7b31aa99bc2cc4`, the revision reported by the installed
 admin-panel image on 2026-10-08. The patches include their source tests.
 
+The existing-session connection repair is also delivered as an independent Admin
+source commit, `37dd2bd64e5e6e028cbe470c4f8d1301c148229e`, based on the deployed
+Admin source `fe68ad702bd3287c1a2e3ad69199716eff4ba6dd`. That source commit keeps
+the existing enrollment, Company, Project and User pages. Use its own package and
+lockfile when building the corresponding release; the older pinned patch recipe
+below is a separate reconstruction path, not proof of the currently deployed UI.
+
 ## Scope
 
 Tasks, Work Orders, To-Do List, Notebook, WhatsApp and Contacts expose
@@ -74,6 +81,17 @@ Staff-profile-to-number management endpoints and UI are retired. Legacy assignme
 records remain only for offboarding and migration review. A pending pairing reset
 invalidates the previous QR and keeps an immutable attempt history. Existing
 migration inventory remains read-only.
+
+For an account already paired with the WhatsApp engine, a pending Number detail
+page has **Use existing paired account**. The administrator selects the existing
+provider account, confirms the phone number, and records a reason. It uses the
+existing `POST /api/admin/whatsapp-company-lines/lines/:lineId/identity/confirm`
+contract and requires the matching backend's audited existing-account adoption.
+This flow keeps the provider session and does not request another QR scan. It
+refreshes Number, provider-account, registry and User-assignment views after a
+successful write; the deployed-source version also refreshes enrollment state.
+Failed verification keeps the form visible and does not claim that the Number is
+connected. Saving identity does not itself assign a User or grant Project access.
 
 The configuration API contract is GET/PUT
 `/api/admin/voice/engine` and POST `/api/admin/voice/engine/test`. The intended
