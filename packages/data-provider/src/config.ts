@@ -4218,6 +4218,18 @@ export const notebookConfigSchema = z
 export type TNotebookDailyLogScheduleConfig = z.infer<typeof notebookDailyLogScheduleSchema>;
 
 export const configSchema = z.object({
+  /** Server-private, operator-issued native-data namespace authority; never startup/public config. */
+  leafNativeNamespaces: z
+    .object({
+      authorityFile: z
+        .string()
+        .regex(
+          /^(?:\/app\/native-namespace|\/app\/data\/\.native-namespace)\/[A-Za-z0-9][A-Za-z0-9_-]*\.json$/,
+        ),
+      authoritySha256: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .strict()
+    .optional(),
   actionGovernance: actionGovernanceConfigSchema.default(() =>
     actionGovernanceConfigSchema.parse({}),
   ),
