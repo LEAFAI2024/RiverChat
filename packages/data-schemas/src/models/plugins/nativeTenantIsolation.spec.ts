@@ -123,6 +123,137 @@ test('absent create/insertMany/upsert/replacement never stamp the identity tenan
   for (const row of rows) expect(Object.prototype.hasOwnProperty.call(row, 'tenantId')).toBe(false);
 });
 
+test.each([
+  { tenantId: 'foreign-b' },
+  { tenantId: null },
+  { tenantId: { $eq: 'foreign-b' } },
+  { $and: [{ tenantId: 'foreign-b' }] },
+  { 'tenantId.child': 'foreign-b' },
+])(
+  'absent query upsert rejects namespace-bearing caller filters %j before insertion',
+  async (filter) => {
+    await scoped(absent, async () => {
+      const predicate = { user: owner, name: 'unsafe-upsert', ...filter };
+      for (const query of [
+        Content.updateOne(predicate, { $set: { value: 99 } }, { upsert: true }),
+        Content.updateMany(predicate, { $set: { value: 99 } }, { upsert: true }),
+        Content.findOneAndUpdate(predicate, { $set: { value: 99 } }, { upsert: true }),
+      ]) {
+        await expect(query).rejects.toThrow('NATIVE_UPSERT_TENANT_FILTER_FORBIDDEN');
+      }
+    });
+    expect(await Content.collection.countDocuments({ name: 'unsafe-upsert' })).toBe(0);
+  },
+);
+
+test.each(['updateOne', 'updateMany', 'replaceOne'] as const)(
+  'absent bulk %s upsert rejects an unsafe tail before dispatching any earlier operation',
+  async (operation) => {
+    const bulk = jest.spyOn(Content, 'bulkWrite');
+    const filter = { user: owner, name: 'unsafe-bulk', $and: [{ tenantId: null }] };
+    const tail =
+      operation === 'replaceOne'
+        ? {
+            replaceOne: { filter, replacement: { user: owner, name: 'unsafe-bulk' }, upsert: true },
+          }
+        : operation === 'updateOne'
+          ? { updateOne: { filter, update: { $set: { value: 99 } }, upsert: true } }
+          : { updateMany: { filter, update: { $set: { value: 99 } }, upsert: true } };
+    try {
+      await scoped(absent, async () => {
+        await expect(
+          tenantSafeBulkWrite(
+            Content,
+            [{ insertOne: { document: { user: owner, name: 'must-not-dispatch' } } }, tail],
+            { ordered: false },
+          ),
+        ).rejects.toThrow('NATIVE_UPSERT_TENANT_FILTER_FORBIDDEN');
+      });
+      expect(bulk).not.toHaveBeenCalled();
+      expect(
+        await Content.collection.countDocuments({
+          name: { $in: ['must-not-dispatch', 'unsafe-bulk'] },
+        }),
+      ).toBe(0);
+    } finally {
+      bulk.mockRestore();
+    }
+  },
+);
+
+test('bulk upsert filter validation runs before a no-op update can be discarded', async () => {
+  const bulk = jest.spyOn(Content, 'bulkWrite');
+  try {
+    await scoped(absent, async () => {
+      await expect(
+        tenantSafeBulkWrite(
+          Content,
+          [
+            { insertOne: { document: { user: owner, name: 'must-not-dispatch' } } },
+            {
+              updateOne: {
+                filter: { user: owner, tenantId: 'foreign-b' },
+                update: { $set: { tenantId: undefined } },
+                upsert: true,
+              },
+            },
+          ],
+          { ordered: false },
+        ),
+      ).rejects.toThrow('NATIVE_UPSERT_TENANT_FILTER_FORBIDDEN');
+    });
+    expect(bulk).not.toHaveBeenCalled();
+    expect(await Content.collection.countDocuments({ name: 'must-not-dispatch' })).toBe(0);
+  } finally {
+    bulk.mockRestore();
+  }
+});
+
+test('absent upsert allows missing-field predicates and preserves every owner condition', async () => {
+  const filter = {
+    $and: [{ user: owner }, { name: 'safe-upsert' }, { tenantId: { $exists: false } }],
+  };
+  const original = structuredClone(filter);
+  await scoped(absent, async () => {
+    await Content.updateOne(filter, { $set: { value: 33 } }, { upsert: true });
+    await tenantSafeBulkWrite(Content, [
+      {
+        updateOne: {
+          filter: {
+            $and: [{ user: owner }, { name: 'bulk-safe-upsert' }, { tenantId: { $exists: false } }],
+          },
+          update: { $set: { value: 34 } },
+          upsert: true,
+        },
+      },
+    ]);
+  });
+  expect(filter).toEqual(original);
+  const rows = await Content.collection.find({ value: { $in: [33, 34] } }).toArray();
+  expect(rows).toHaveLength(2);
+  for (const row of rows) {
+    expect(row.user).toBe(owner);
+    expect(Object.prototype.hasOwnProperty.call(row, 'tenantId')).toBe(false);
+  }
+});
+
+test('an absent non-upsert update keeps existing null-filter matching semantics without changing namespace', async () => {
+  await scoped(absent, async () => {
+    expect(
+      (
+        await Content.updateOne(
+          { user: owner, name: 'absent', tenantId: null },
+          { $set: { value: 35 } },
+          { upsert: false },
+        )
+      ).modifiedCount,
+    ).toBe(1);
+  });
+  const row = await Content.collection.findOne({ name: 'absent' });
+  expect(row?.value).toBe(35);
+  expect(Object.prototype.hasOwnProperty.call(row, 'tenantId')).toBe(false);
+});
+
 test.each([null, '', 'identity-a', 'foreign-b'])(
   'absent create and replacement reject a supplied tenant %s',
   async (tenantId) => {

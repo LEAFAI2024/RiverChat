@@ -122,6 +122,44 @@ export function tenantFilter(scope: TenantScope): TenantPredicate | undefined {
   return scope.kind === 'scoped' ? { tenantId: scope.tenantId } : undefined;
 }
 
+/**
+ * MongoDB upserts copy filter equalities into inserted documents, outside update guards.
+ * Explicit absence permits no tenant constraint or an exact missing-field predicate;
+ * preserve caller/owner filters rather than silently rewriting their meaning.
+ */
+export function assertNativeUpsertFilter(
+  scope: TenantScope,
+  filter: Readonly<Record<string, unknown>>,
+  upsert: boolean | undefined,
+): void {
+  if (scope.kind !== 'absent' || !upsert) return;
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+  const inspect = (value: Readonly<Record<string, unknown>>): void => {
+    for (const [key, condition] of Object.entries(value)) {
+      if (key === 'tenantId' || key.startsWith('tenantId.')) {
+        if (
+          key !== 'tenantId' ||
+          !isRecord(condition) ||
+          Object.keys(condition).length !== 1 ||
+          condition.$exists !== false
+        )
+          throw new TenantIsolationError('NATIVE_UPSERT_TENANT_FILTER_FORBIDDEN');
+      }
+      if (key === '$and' || key === '$or' || key === '$nor') {
+        if (!Array.isArray(condition))
+          throw new TenantIsolationError('NATIVE_UPSERT_TENANT_FILTER_FORBIDDEN');
+        for (const child of condition) {
+          if (!isRecord(child))
+            throw new TenantIsolationError('NATIVE_UPSERT_TENANT_FILTER_FORBIDDEN');
+          inspect(child);
+        }
+      }
+    }
+  };
+  inspect(filter);
+}
+
 /** Result of sanitizing an update payload against the active scope. */
 export interface TenantMutationResult {
   /** The payload to send to the engine — the input itself when nothing changed. */

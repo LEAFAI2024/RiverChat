@@ -8,6 +8,7 @@ import {
   resetTenantStrictCache,
   sanitizeTenantMutation,
   isTenantIsolationStrict,
+  assertNativeUpsertFilter,
 } from '~/tenant/policy';
 import { getTenantDomain } from '~/models/plugins/tenantIsolation';
 import logger from '~/config/winston';
@@ -70,23 +71,27 @@ const EMPTY_BULK_RESULT = Object.freeze({
   insertedIds: {},
 }) as unknown as BulkWriteResult;
 
-/** Strips tenantId from update documents. Returns null if the op becomes empty. */
+/** Validate upsert filters before stripping updates, including operations that become empty. */
 function sanitizeBulkOp(
   op: AnyBulkWriteOperation,
   scope: TenantScope,
 ): AnyBulkWriteOperation | null {
   if ('updateOne' in op) {
     const { update, ...rest } = op.updateOne;
+    assertNativeUpsertFilter(scope, rest.filter, rest.upsert);
     const result = sanitizeTenantMutation(scope, update as TenantUpdate, 'strip');
     return result.emptied ? null : { updateOne: { ...rest, update: result.update } };
   }
 
   if ('updateMany' in op) {
     const { update, ...rest } = op.updateMany;
+    assertNativeUpsertFilter(scope, rest.filter, rest.upsert);
     const result = sanitizeTenantMutation(scope, update as TenantUpdate, 'strip');
     return result.emptied ? null : { updateMany: { ...rest, update: result.update } };
   }
 
+  if ('replaceOne' in op)
+    assertNativeUpsertFilter(scope, op.replaceOne.filter, op.replaceOne.upsert);
   return op;
 }
 

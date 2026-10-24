@@ -10,6 +10,7 @@ import {
   tenantWritePredicate,
   resetTenantStrictCache,
   warnOnInvalidStrictSetting,
+  assertNativeUpsertFilter,
 } from '~/tenant/policy';
 
 /**
@@ -139,7 +140,9 @@ export function applyTenantIsolation(schema: Schema, domain: TenantDomain = 'ide
   });
 
   const queryMiddleware = function (this: Query<unknown, unknown>) {
-    const filter = tenantFilter(resolveTenantScope('Query', domain));
+    const scope = resolveTenantScope('Query', domain);
+    assertNativeUpsertFilter(scope, this.getFilter(), this.getOptions().upsert);
+    const filter = tenantFilter(scope);
     if (filter) {
       if (filter.tenantId && typeof filter.tenantId === 'object' && '$exists' in filter.tenantId) {
         this.setQuery({ $and: [this.getFilter(), filter] });
