@@ -7,6 +7,7 @@ import type { Agents } from 'librechat-data-provider';
 import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../state';
 import ApprovalProvider from '../../Messages/Content/ApprovalContext';
 import { whatsappDraft, validWhatsAppDraftText } from '../whatsapp';
+import ToolApproval from '../../Messages/Content/ToolApproval';
 import { ChatContext } from '~/Providers/ChatContext';
 import { PendingToolApprovalPanel } from '../Review';
 
@@ -38,6 +39,7 @@ function setup(
   args: Record<string, unknown> | string = original,
   name = 'leaf_company_whatsapp_send',
   allowed: Agents.ToolApprovalDecisionType[] = ['approve', 'reject', 'edit'],
+  thread = false,
 ) {
   const pending: Agents.PendingAction = {
     actionId: 'action-1',
@@ -67,6 +69,16 @@ function setup(
           }
         >
           <ApprovalProvider pendingAction={pending}>
+            {thread && (
+              <div data-testid="thread-approval">
+                <ToolApproval
+                  approval={{ actionId: pending.actionId, allowed_decisions: allowed }}
+                  toolCallId="call-1"
+                  toolName={name}
+                  args={args}
+                />
+              </div>
+            )}
             <PendingToolApprovalPanel conversationId="conversation-1" />
           </ApprovalProvider>
         </ChatContext.Provider>
@@ -205,4 +217,33 @@ test('WhatsApp shows the full draft beyond the generic JSON preview budget', () 
   expect(screen.getByText(text)).toHaveTextContent('final visible ending');
   fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
   expect(screen.getByRole('textbox', { name: 'Message text' })).toHaveValue(text);
+});
+
+test('simultaneous thread and composer keep one plain-text decision while collapsing and reopening', () => {
+  const { store } = setup(
+    original,
+    'leaf_company_whatsapp_send',
+    ['approve', 'reject', 'edit'],
+    true,
+  );
+  expect(screen.getAllByRole('button', { name: 'Edit message' })).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+  const finalText = '  Human draft is plain text, not JSON.\nKeep my final wording.  ';
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message text' }), {
+    target: { value: finalText },
+  });
+  expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse' }));
+  expect(screen.getByRole('textbox', { name: 'Message text' })).toHaveValue(finalText);
+  expect(screen.queryByRole('textbox', { name: 'Edit' })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
+  act(() => store.set(approvalPanelOpenFamily('conversation-1'), true));
+  expect(screen.getAllByRole('textbox', { name: 'Message text' })).toHaveLength(1);
+  expect(screen.getByRole('textbox', { name: 'Message text' })).toHaveValue(finalText);
+  expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+  expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
+    { tool_call_id: 'call-1', decision: 'edit', editedArguments: { ...original, text: finalText } },
+  ]);
 });

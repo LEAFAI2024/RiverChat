@@ -437,6 +437,7 @@ const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps) 
         <ToolApproval
           approval={toolCall.approval}
           toolCallId={toolCall.id ?? ''}
+          toolName={toolCall.name}
           args={toolCall.args}
         />
       </>

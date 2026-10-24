@@ -1,5 +1,5 @@
 import React from 'react';
-import { render } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import Part from '../Part';
@@ -45,7 +45,12 @@ jest.mock('../AskUserQuestion', () => ({
   default: mockStub('ask-user-question'),
 }));
 jest.mock('../RetrievalCall', () => ({ __esModule: true, default: mockStub('retrieval-call') }));
-jest.mock('../ToolApproval', () => ({ __esModule: true, default: mockStub('tool-approval') }));
+jest.mock('../ToolApproval', () => ({
+  __esModule: true,
+  default: ({ toolName }: { toolName?: string }) => (
+    <div data-testid="tool-approval" data-tool-name={toolName} />
+  ),
+}));
 jest.mock('../AgentHandoff', () => ({ __esModule: true, default: mockStub('agent-handoff') }));
 jest.mock('../CodeAnalyze', () => ({ __esModule: true, default: mockStub('code-analyze') }));
 jest.mock('../WebSearch', () => ({ __esModule: true, default: mockStub('web-search') }));
@@ -188,4 +193,23 @@ describe('Part registry parity with the replaced switch', () => {
   it.each(TOOL_NAMES)('routes a %s call with args %s to the same card', (name, args, expected) => {
     expect(drawn(agentCall(name, args))).toBe(expected);
   });
+});
+
+test('pending thread approval receives its actual tool name for the shared text-edit mode', () => {
+  const toolCall = {
+    id: 'call-wa',
+    name: 'leaf_company_whatsapp_send',
+    args: '{"text":"Draft","chatId":"123@g.us"}',
+    output: '',
+    approval: { actionId: 'action-wa', allowed_decisions: ['approve', 'reject', 'edit'] },
+  };
+  render(
+    <Part
+      part={asPart({ type: ContentTypes.TOOL_CALL, [ContentTypes.TOOL_CALL]: toolCall })}
+      isSubmitting={false}
+      showCursor={false}
+      isCreatedByUser={false}
+    />,
+  );
+  expect(screen.getByTestId('tool-approval')).toHaveAttribute('data-tool-name', toolCall.name);
 });
