@@ -728,7 +728,12 @@ integration('WhatsApp background ownership and configured capabilities', () => {
     const app = express();
     app.use(runtime.router);
     const result = await request(app).get('/features').expect(200);
-    expect(result.body).toEqual({ connections: false, dailySummary: true, manualSend: false });
+    expect(result.body).toEqual({
+      connections: false,
+      dailySummary: true,
+      manualSend: false,
+      aiReplyMode: 'legacy',
+    });
     expect(result.headers['cache-control']).toBe('no-store');
     expect(result.body).not.toHaveProperty('connected');
     expect(reported).toEqual([]);

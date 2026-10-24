@@ -52,6 +52,8 @@ interface WhatsAppRuntimeOptions extends Omit<WhatsAppHttpOptions, 'bindings'> {
   canPairCompanyUser?: (owner: WhatsAppOwner) => Promise<boolean>;
   /** Server-injected external transport; production defaults to the configured native provider. */
   sendProvider?: WhatsAppSendProvider;
+  /** Server-owned mode; enabled only when native CRS approval is configured. */
+  isGovernedAiEnabled?: () => Promise<boolean>;
 }
 
 /** Background consent is account-local; PMS Group permissions do not grant phone access. */
@@ -688,6 +690,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         connections: enabled,
         dailySummary: true,
         manualSend: enabled,
+        aiReplyMode: (await options.isGovernedAiEnabled?.()) === true ? 'native' : 'legacy',
       });
     } catch (error) {
       const code = error instanceof FoundationError ? error.code : 'WHATSAPP_REQUEST_FAILED';

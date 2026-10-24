@@ -38,10 +38,12 @@ export interface WhatsAppSendHttpOptions {
   /** Server composition only; these values never come from HTTP input. */
   service?: WhatsAppManualSend;
   initialize?: () => Promise<void>;
+  isGovernedAiEnabled?: () => Promise<boolean>;
   reportFailure: (code: string) => void;
 }
 
 function statusFor(code: string): number {
+  if (code === 'WHATSAPP_NATIVE_APPROVAL_REQUIRED') return 403;
   if (code === 'SESSION_INVALID') return 401;
   if (
     [
@@ -217,6 +219,8 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
   router.post(
     '/accounts/:accountId/approved-replies',
     handle(async (req) => {
+      if ((await options.isGovernedAiEnabled?.()) === true)
+        throw new FoundationError('WHATSAPP_NATIVE_APPROVAL_REQUIRED');
       const parsed = whatsappApprovalInputSchema.safeParse(req.body);
       if (!parsed.success) throw new FoundationError('WHATSAPP_APPROVAL_INPUT_INVALID');
       const { binding, authorize } = await account(req);
@@ -267,6 +271,8 @@ export function createWhatsAppSendRouter(options: WhatsAppSendHttpOptions): Rout
     handle(async (req) => {
       const parsed = whatsappSendInputSchema.safeParse(req.body);
       if (!parsed.success) throw new WhatsAppSendNotDispatchedError('WHATSAPP_SEND_INPUT_INVALID');
+      if (parsed.data.approvedReply && (await options.isGovernedAiEnabled?.()) === true)
+        throw new FoundationError('WHATSAPP_NATIVE_APPROVAL_REQUIRED');
       const { binding, authorize } = await account(req);
       if (parsed.data.forward) {
         if (!options.withForward)
