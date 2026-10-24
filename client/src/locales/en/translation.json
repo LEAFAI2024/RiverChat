@@ -1,4 +1,11 @@
 {
+  "com_ui_whatsapp_review_message": "Review WhatsApp message",
+  "com_ui_whatsapp_approval_text": "Message text",
+  "com_ui_whatsapp_recipient": "Recipient: {{0}}",
+  "com_ui_whatsapp_edit_message": "Edit message",
+  "com_ui_whatsapp_final_draft_hint": "You can edit the message. Your confirmed final text will be sent; the recipient and project stay unchanged.",
+  "com_ui_whatsapp_invalid_message": "Enter a message of up to 65,536 characters without null characters.",
+  "com_ui_whatsapp_draft_unavailable": "This message draft cannot be read. Reject it and ask for a new draft.",
   "com_ui_whatsapp_native_reply": "Return to the AI chat to request sending. Approval follows the Project CRS policy.",
   "com_ui_pr_account_checking": "Checking connection",
   "com_ui_pr_account_connect": "Connect",

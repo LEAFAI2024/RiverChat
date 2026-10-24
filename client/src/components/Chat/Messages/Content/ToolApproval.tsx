@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { Agents } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { whatsappDraft, validWhatsAppDraftText } from '~/components/Chat/approval/whatsapp';
 import { useComposerPresentsApproval } from '~/components/Chat/approval/state';
 import { boundApprovalLabel } from '~/components/Chat/approval/preview';
 import { useApprovalContext, useResumeSubmit } from './ApprovalContext';
@@ -42,18 +43,6 @@ const DECISION_LABEL: Record<DecisionType, TranslationKeys> = {
   edit: 'com_ui_edit',
   respond: 'com_ui_respond',
 };
-
-/**
- * Chrome shared by the three decision fields. `TextareaAutosize` renders a bare
- * `textarea`, which preflight leaves at `color: inherit`, so a field that names
- * no colour token draws the typed text in whatever colour it inherits — on the
- * dark theme that was near-black over the `surface-primary` fill, about 1.1:1.
- * The value and the placeholder each name their token, and the boundary is
- * `border-xheavy` so the field reads as a control at WCAG 1.4.11's 3:1
- * (`border-light` measures ~1.4:1 against this fill).
- */
-const fieldClasses =
-  'w-full resize-none rounded-md border border-border-xheavy bg-surface-primary p-2 text-text-primary placeholder:text-text-secondary';
 
 /** Pretty-print tool args as JSON for the `edit` textarea seed. */
 function seedArgs(args: string | Record<string, unknown> | undefined): string {
@@ -88,15 +77,19 @@ export default function ToolApproval({
   approval,
   toolCallId,
   args,
+  toolName,
   surface = 'thread',
 }: {
   approval: NonNullable<Agents.ToolCall['approval']>;
   toolCallId: string;
+  toolName?: string;
   args: string | Record<string, unknown> | undefined;
   /** The composer panel owns one batch submit; thread cards keep the lead button. */
   surface?: 'thread' | 'composer';
 }) {
   const localize = useLocalize();
+  const isWhatsApp = toolName === 'leaf_company_whatsapp_send';
+  const draft = useMemo(() => whatsappDraft(toolName, args), [toolName, args]);
   const invalidJsonId = useId();
   const allowAlwaysHintId = useId();
   const { actionId, allowed_decisions: allowedDecisions, description } = approval;
@@ -131,10 +124,18 @@ export default function ToolApproval({
     retainedDecision != null && allowedDecisions.includes(retainedDecision.decision)
       ? retainedDecision
       : undefined;
-  const initialEditText =
+  const retainedDraft =
     initialDecision?.decision === 'edit'
-      ? (JSON.stringify(initialDecision.editedArguments, null, 2) ?? '{}')
-      : seedArgs(args);
+      ? whatsappDraft(toolName, initialDecision.editedArguments)
+      : null;
+  let initialEditText: string;
+  if (isWhatsApp) {
+    initialEditText = retainedDraft?.text ?? draft?.text ?? '';
+  } else if (initialDecision?.decision === 'edit') {
+    initialEditText = JSON.stringify(initialDecision.editedArguments, null, 2) ?? '{}';
+  } else {
+    initialEditText = seedArgs(args);
+  }
   const decisionDraft = getDecisionDraft(actionId, toolCallId) ?? {
     active: initialDecision?.decision ?? null,
     allowAlways: canAllowAlways && initialDecision?.scope === 'session',
@@ -170,6 +171,14 @@ export default function ToolApproval({
       setDecision(actionId, toolCallId, null);
       return;
     }
+    if (
+      isWhatsApp &&
+      (draft == null || !validWhatsAppDraftText(draft.text)) &&
+      active === 'approve'
+    ) {
+      setDecision(actionId, toolCallId, null);
+      return;
+    }
     if (active === 'approve') {
       setDecision(actionId, toolCallId, {
         tool_call_id: toolCallId,
@@ -198,6 +207,20 @@ export default function ToolApproval({
       return;
     }
     if (active === 'edit') {
+      if (isWhatsApp) {
+        setDecision(
+          actionId,
+          toolCallId,
+          draft != null && validWhatsAppDraftText(editText)
+            ? {
+                tool_call_id: toolCallId,
+                decision: 'edit',
+                editedArguments: { ...draft, text: editText },
+              }
+            : null,
+        );
+        return;
+      }
       try {
         const parsed = JSON.parse(editText) as unknown;
         setDecision(
@@ -213,6 +236,8 @@ export default function ToolApproval({
     }
   }, [
     active,
+    draft,
+    isWhatsApp,
     allowAlways,
     editText,
     responseText,
@@ -227,12 +252,13 @@ export default function ToolApproval({
     if (active !== 'edit') {
       return true;
     }
+    if (isWhatsApp) return draft != null && validWhatsAppDraftText(editText);
     try {
       return isPlainObject(JSON.parse(editText));
     } catch {
       return false;
     }
-  }, [active, editText]);
+  }, [active, editText, draft, isWhatsApp]);
 
   const isLead = getLeadToolCallId(actionId) === toolCallId;
   const count = getRegisteredCount(actionId);
@@ -302,7 +328,7 @@ export default function ToolApproval({
               key={decision}
               size="sm"
               variant={pressed ? 'default' : 'outline'}
-              disabled={locked}
+              disabled={locked || (isWhatsApp && draft == null && decision !== 'reject')}
               aria-pressed={pressed}
               onClick={() =>
                 updateDecisionDraft({ active: pressed ? null : decision, allowAlways: false })
@@ -310,7 +336,11 @@ export default function ToolApproval({
               className="inline-flex items-center gap-1.5"
             >
               <Icon className="h-4 w-4" aria-hidden="true" />
-              {localize(DECISION_LABEL[decision])}
+              {localize(
+                isWhatsApp && decision === 'edit'
+                  ? 'com_ui_whatsapp_edit_message'
+                  : DECISION_LABEL[decision],
+              )}
             </Button>
           );
         })}
@@ -342,6 +372,15 @@ export default function ToolApproval({
         </p>
       )}
 
+      {isWhatsApp && (
+        <p className="text-text-secondary text-xs">
+          {localize(
+            draft == null
+              ? 'com_ui_whatsapp_draft_unavailable'
+              : 'com_ui_whatsapp_final_draft_hint',
+          )}
+        </p>
+      )}
       {active === 'edit' && (
         <div className="flex flex-col gap-1">
           <TextareaAutosize
@@ -350,14 +389,14 @@ export default function ToolApproval({
             onChange={(e) => updateDecisionDraft({ editText: e.target.value })}
             minRows={3}
             maxRows={16}
-            className={cn(fieldClasses, 'font-mono text-xs')}
-            aria-label={localize('com_ui_edit')}
+            variant="framed"
+            aria-label={localize(isWhatsApp ? 'com_ui_whatsapp_approval_text' : 'com_ui_edit')}
             aria-invalid={!editIsValid}
             aria-describedby={editIsValid ? undefined : invalidJsonId}
           />
           {!editIsValid && (
             <span id={invalidJsonId} className="text-text-warning text-xs">
-              {localize('com_ui_invalid_json')}
+              {localize(isWhatsApp ? 'com_ui_whatsapp_invalid_message' : 'com_ui_invalid_json')}
             </span>
           )}
         </div>
@@ -371,7 +410,7 @@ export default function ToolApproval({
           minRows={2}
           maxRows={12}
           placeholder={localize('com_ui_tool_response_placeholder')}
-          className={cn(fieldClasses, 'text-sm')}
+          variant="framed"
           aria-label={localize('com_ui_respond')}
         />
       )}
@@ -384,7 +423,7 @@ export default function ToolApproval({
           minRows={1}
           maxRows={6}
           placeholder={localize('com_ui_reject_reason_placeholder')}
-          className={cn(fieldClasses, 'text-sm')}
+          variant="framed"
           aria-label={localize('com_ui_reject')}
         />
       )}
