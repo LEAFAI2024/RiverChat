@@ -66,7 +66,9 @@ function setup() {
   const response = {};
   const recordDecision = jest.fn(async () => undefined);
   const beforeReview = jest.fn(
-    async (): Promise<{ decision: 'allow' | 'deny' | 'ask' }> => ({ decision: 'ask' }),
+    async (): Promise<{ decision: 'allow' | 'deny' | 'ask' }> => ({
+      decision: 'ask',
+    }),
   );
   bindActionApprovalCallbacks(response, { recordDecision, beforeReview });
   return { response, recordDecision, beforeReview };
@@ -322,4 +324,61 @@ test('a resumed durable claim cannot replace an already bound different generati
     bindConsumedActionApprovals(response, input(), async () => claim()),
   ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_CONFLICT' });
   expect(recordDecision).not.toHaveBeenCalled();
+});
+
+test.each(['approve', 'reject'] as const)(
+  'binds a single-tenant native %s only against a claim without a tenant',
+  async (decision) => {
+    const { response, recordDecision } = setup();
+    const native = { ...input(), tenantId: undefined, decisions: { 'call-1': { type: decision } } };
+    await bindConsumedActionApprovals(response, native, async () => ({
+      ...claim(),
+      tenantId: undefined,
+    }));
+    expect(recordDecision).toHaveBeenCalledWith(
+      expect.not.objectContaining({ tenantId: expect.anything() }),
+    );
+    if (decision === 'approve') {
+      const receipt = lookup(response, { tenantId: undefined });
+      expect(receipt).not.toHaveProperty('tenantId');
+    } else {
+      expect(() => lookup(response, { tenantId: undefined })).toThrow('ACTION_APPROVAL_REJECTED');
+    }
+    expect(() => lookup(response)).toThrow('ACTION_APPROVAL_CONFLICT');
+  },
+);
+
+test.each([
+  [undefined, 'synthetic-tenant'],
+  ['synthetic-tenant', undefined],
+  ['synthetic-tenant', 'other-tenant'],
+] as const)('rejects native tenant mismatch input=%s claim=%s', async (requested, stored) => {
+  const { response, recordDecision } = setup();
+  await expect(
+    bindConsumedActionApprovals(response, { ...input(), tenantId: requested }, async () => ({
+      ...claim(),
+      tenantId: stored,
+    })),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_CLAIM_INVALID' });
+  expect(recordDecision).not.toHaveBeenCalled();
+});
+
+test.each(['', ' ', ' tenant', 'tenant ', 'system', 'tenant\0bad'])(
+  'rejects invalid explicit native tenant %j before recording',
+  async (tenantId) => {
+    const { response, recordDecision } = setup();
+    await expect(
+      bindConsumedActionApprovals(response, { ...input(), tenantId }, async () => ({
+        ...claim(),
+        tenantId,
+      })),
+    ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_INVALID' });
+    expect(recordDecision).not.toHaveBeenCalled();
+  },
+);
+
+test('a tenant-scoped approval cannot be resolved from a single-tenant request', async () => {
+  const { response } = setup();
+  await bindConsumedActionApprovals(response, input(), async () => claim());
+  expect(() => lookup(response, { tenantId: undefined })).toThrow('ACTION_APPROVAL_CONFLICT');
 });

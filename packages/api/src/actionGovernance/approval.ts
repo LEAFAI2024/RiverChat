@@ -17,7 +17,8 @@ export interface ActionApprovalGeneration {
   readonly assistantMessageId: string;
 }
 export interface ActionApprovalScope extends ActionApprovalGeneration {
-  readonly tenantId: string;
+  /** Native chat namespace; absent only for a matching single-tenant native claim. */
+  readonly tenantId?: string;
 }
 export interface ActionApprovalReceipt extends ActionApprovalScope {
   /** Native approval batch ID; domain actions additionally key by toolCallId. */
@@ -223,8 +224,8 @@ export async function bindConsumedActionApprovals(
     if (
       !input.claimWon ||
       !epoch(input.runEpoch) ||
+      (input.tenantId !== undefined && (!validId(input.tenantId) || input.tenantId === 'system')) ||
       ![
-        input.tenantId,
         input.userId,
         input.conversationId,
         input.providerExecutionId,
@@ -286,7 +287,7 @@ export async function bindConsumedActionApprovals(
       receipts.set(
         request.tool_call_id,
         Object.freeze({
-          tenantId: input.tenantId,
+          ...(input.tenantId !== undefined ? { tenantId: input.tenantId } : {}),
           userId: input.userId,
           conversationId: input.conversationId,
           runEpoch: input.runEpoch,

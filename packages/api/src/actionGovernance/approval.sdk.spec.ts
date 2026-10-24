@@ -4,6 +4,7 @@ import { tool } from '@librechat/agents/langchain/tools';
 import { Run, Providers, FakeChatModel } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { Agents } from 'librechat-data-provider';
+import type { ActionApprovalScope } from './approval';
 import {
   bindActionApprovalCallbacks,
   bindConsumedActionApprovals,
@@ -19,7 +20,7 @@ const proposed = {
   chatId: 'synthetic-recipient',
   text: 'Exact synthetic proposal',
 };
-const scope = {
+const tenantScope: ActionApprovalScope = {
   tenantId: 'synthetic-tenant',
   userId: 'synthetic-owner',
   conversationId: 'synthetic-conversation',
@@ -27,20 +28,25 @@ const scope = {
   assistantMessageId: 'synthetic-response',
 };
 const config = {
-  configurable: { thread_id: scope.conversationId, user_id: scope.userId },
+  configurable: { thread_id: tenantScope.conversationId, user_id: tenantScope.userId },
   streamMode: 'values' as const,
   version: 'v2' as const,
 };
 test.each([
-  ['approve', false, false, false],
-  ['reject', false, false, false],
-  ['approve', true, false, false],
-  ['deny', false, false, false],
-  ['approve', false, true, false],
-  ['approve', false, true, true],
+  ['approve', false, false, false, false],
+  ['reject', false, false, false, false],
+  ['approve', true, false, false, false],
+  ['deny', false, false, false, false],
+  ['approve', false, true, false, false],
+  ['approve', false, true, true, false],
+  ['approve', false, false, false, true],
+  ['reject', false, false, false, true],
 ] as const)(
-  'real SDK honors %s rewrite=%s serverAllow=%s staticAsk=%s',
-  async (decision, rewrite, serverAllow, staticAsk) => {
+  'real SDK honors %s rewrite=%s serverAllow=%s staticAsk=%s singleTenant=%s',
+  async (decision, rewrite, serverAllow, staticAsk, singleTenant) => {
+    const scope: ActionApprovalScope = singleTenant
+      ? { ...tenantScope, tenantId: undefined }
+      : tenantScope;
     const saver = new MemorySaver();
     const sent = jest.fn();
     const recordDecision = jest.fn(async () => undefined);
