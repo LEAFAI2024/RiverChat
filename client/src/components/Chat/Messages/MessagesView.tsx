@@ -99,8 +99,13 @@ function MessagesViewContent({
     lastInputAt.current = Date.now();
     latestWanted.current = false;
     explicitLatestRetry.current = false;
+    latestFollowRef.current = null;
     virtualScrollControl.current?.cancel();
   }, []);
+  const followPendingTurn = useCallback(() => virtualScrollControl.current?.followIfPinned(), []);
+  useEffect(() => {
+    if (olderMessages?.loadLatestError) latestFollowRef.current = null;
+  }, [olderMessages?.loadLatestError]);
 
   const loadPage = useCallback(
     (direction: 'older' | 'newer') => {
@@ -284,18 +289,21 @@ function MessagesViewContent({
     if (scrollable.scrollTop < previous && readerDirectionRef.current > 0)
       readerDirectionRef.current = 0;
     if (pointerScrollingRef.current && readerDirectionRef.current < 0) loadOlderFromInput(0);
-    else if (
-      readerDirectionRef.current > 0 &&
-      scrollable.scrollTop > previous &&
-      Date.now() - lastInputAt.current <= 250
-    )
-      loadNewerFromInput();
+    else if (readerDirectionRef.current > 0 && scrollable.scrollTop > previous) {
+      if (
+        !hasNewer &&
+        scrollable.scrollHeight - scrollable.clientHeight - scrollable.scrollTop <= 8
+      )
+        virtualScrollControl.current?.resume();
+      if (Date.now() - lastInputAt.current <= 250) loadNewerFromInput();
+    }
   }, [
     debouncedHandleScroll,
     loadNewerFromInput,
     loadOlderFromInput,
     recordReaderScrollIntent,
     scrollableRef,
+    hasNewer,
   ]);
   const handleTouchStart = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
     touchYRef.current = event.touches[0]?.clientY ?? null;
@@ -607,7 +615,7 @@ function MessagesViewContent({
                     scrollableRef={scrollableRef}
                     messages={messages}
                     maximizeChatSpace={maximizeChatSpace}
-                    onFollow={FLAT_THREAD ? scrollToLatest : undefined}
+                    onFollow={FLAT_THREAD ? followPendingTurn : undefined}
                   />
                 </>
               )}

@@ -1548,10 +1548,14 @@ function MessageNav({
       return;
     }
     if (virtualRows) {
+      const rowId = currentId
+        ? (document.getElementById(currentId)?.closest<HTMLElement>('.message-render')?.id ??
+          currentId)
+        : null;
       const index =
-        currentId === MESSAGES_END_ID
+        rowId === MESSAGES_END_ID
           ? virtualRows.length
-          : virtualRows.findIndex((row) => row.message.messageId === currentId);
+          : virtualRows.findIndex((row) => row.message.messageId === rowId);
       scrollToStart(index > 0 ? virtualRows[index - 1].message.messageId : MESSAGES_START_ID);
       return;
     }
@@ -1584,7 +1588,11 @@ function MessageNav({
     }
     if (virtualRows) {
       if (currentId === MESSAGES_END_ID) return;
-      const index = virtualRows.findIndex((row) => row.message.messageId === currentId);
+      const rowId = currentId
+        ? (document.getElementById(currentId)?.closest<HTMLElement>('.message-render')?.id ??
+          currentId)
+        : null;
+      const index = virtualRows.findIndex((row) => row.message.messageId === rowId);
       scrollToStart(
         index + 1 < virtualRows.length ? virtualRows[index + 1].message.messageId : MESSAGES_END_ID,
       );

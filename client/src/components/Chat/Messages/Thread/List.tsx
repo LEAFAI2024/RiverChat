@@ -90,12 +90,15 @@ function List({
         virtualizer.cancelScroll();
       },
       resume: () => setFollowing(true),
+      followIfPinned: () => {
+        if (autoScroll && followOutput && followAllowed.current) virtualizer.scrollToEnd();
+      },
     };
     scrollControlRef.current = control;
     return () => {
       if (scrollControlRef.current === control) scrollControlRef.current = null;
     };
-  }, [scrollControlRef, setFollowing, toLatest, virtualizer]);
+  }, [autoScroll, followOutput, scrollControlRef, setFollowing, toLatest, virtualizer]);
 
   const conversationId = rows[0]?.message.conversationId;
   useLayoutEffect(() => {

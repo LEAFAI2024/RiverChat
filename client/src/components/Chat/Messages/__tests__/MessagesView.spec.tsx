@@ -10,6 +10,7 @@ let mockMountWindow: { start: number; end: number } | null = null;
 let mockProgressiveAnchorBottom: boolean | undefined;
 let mockScrollToBottomHandler: React.MouseEventHandler<HTMLButtonElement> | null = null;
 const mockScrollableRef = { current: null as HTMLDivElement | null };
+const mockLatestScroll = jest.fn();
 
 jest.mock('jotai', () => ({
   ...jest.requireActual('jotai'),
@@ -28,7 +29,7 @@ jest.mock('~/hooks', () => ({
     scrollableRef: mockScrollableRef,
     messagesEndRef: { current: null },
     handleSmoothToRef: jest.fn(),
-    scrollToBottom: jest.fn(),
+    scrollToBottom: mockLatestScroll,
     debouncedHandleScroll: jest.fn(),
     handleNearBottomChange: jest.fn(),
   }),
@@ -146,6 +147,45 @@ function scrollUpToTop(scrollable: HTMLDivElement, deltaY = -100): void {
 }
 
 describe('MessagesView pending steers', () => {
+  it('drops a failed latest follow token before a subsequent final newer-page bottom request', () => {
+    const olderMessages = {
+      hasOlder: true,
+      hasNewer: true,
+      isLoadingOlder: false,
+      isLoadingNewer: false,
+      loadOlderError: false,
+      loadLatestError: false,
+      loadOlder: jest.fn(() => false),
+      loadLatest: jest.fn(() => !olderMessages.isLoadingNewer),
+    };
+    const content = () => (
+      <MessagesView
+        messages={messageTree}
+        messagesTree={messageTree}
+        olderMessages={olderMessages}
+      />
+    );
+    const view = render(content());
+    act(() =>
+      mockScrollToBottomHandler?.({
+        preventDefault: jest.fn(),
+      } as unknown as React.MouseEvent<HTMLButtonElement>),
+    );
+    olderMessages.loadLatestError = true;
+    view.rerender(content());
+    olderMessages.isLoadingNewer = true;
+    view.rerender(content());
+    mockLatestScroll.mockClear();
+    act(() =>
+      mockScrollToBottomHandler?.({
+        preventDefault: jest.fn(),
+      } as unknown as React.MouseEvent<HTMLButtonElement>),
+    );
+    olderMessages.isLoadingNewer = false;
+    olderMessages.hasNewer = false;
+    view.rerender(content());
+    expect(mockLatestScroll).toHaveBeenCalledTimes(1);
+  });
   it('retries a previous latest failure after a page pending at a new bottom request finishes', () => {
     mockFlatThread = true;
     const olderMessages = {

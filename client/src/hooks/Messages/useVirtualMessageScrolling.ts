@@ -9,6 +9,7 @@ export type ThreadScrollControl = {
   toLatest: () => void;
   cancel: () => void;
   resume: () => void;
+  followIfPinned: () => void;
 };
 
 /** The virtualizer owns positioning; the host only forwards explicit navigation and new sends. */

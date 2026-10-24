@@ -482,6 +482,8 @@ describe('List with the real TanStack virtualizer (controlled DOM geometry)', ()
     rows[29] = { ...rows[29], message: { ...rows[29].message, text: 'tall' } };
     view.update({ rows });
     expect(view.scrollable.scrollTop).toBe(top);
+    act(() => view.scrollControlRef.current!.followIfPinned());
+    expect(view.scrollable.scrollTop).toBe(top);
   });
 
   it('does not land a delayed latest command after a reader gesture', () => {
@@ -496,6 +498,36 @@ describe('List with the real TanStack virtualizer (controlled DOM geometry)', ()
 });
 
 describe('reader input through the actual MessagesView → List → virtualizer', () => {
+  it('reattaches at the real end after downward momentum outlives the paging input window', () => {
+    const store = createStore();
+    store.set(autoScrollAtom, true);
+    const content = () => (
+      <Provider store={store}>
+        <MessagesView
+          messagesTree={mockHostRows.map((row) => row.message)}
+          messages={mockHostRows.map((row) => row.message)}
+        />
+      </Provider>
+    );
+    const view = render(content());
+    frames();
+    const scrollable = view.container.querySelector<HTMLDivElement>(
+      '[data-message-scroll-anchor]',
+    )!;
+    readAt(scrollable, 901);
+    fireEvent.wheel(scrollable, { deltaY: -40 });
+    fireEvent.wheel(scrollable, { deltaY: 40 });
+    act(() => jest.advanceTimersByTime(300));
+    readAt(scrollable, scrollable.scrollHeight - scrollable.clientHeight);
+    mockHostRows = mockHostRows.map((row, index) =>
+      index === mockHostRows.length - 1
+        ? { ...row, message: { ...row.message, text: 'tall' } }
+        : row,
+    );
+    view.rerender(content());
+    frames();
+    expectEnd(scrollable);
+  });
   function mountMessages() {
     const store = createStore();
     store.set(autoScrollAtom, false);
