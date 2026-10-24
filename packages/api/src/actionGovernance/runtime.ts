@@ -47,7 +47,10 @@ export function createActionGovernanceRuntime(
         authorizedProjectIds: await options.allowedProjects(actor),
       };
     },
-    read: (scope) => options.dependencies.store.listActionLogEvents(scope),
+    read: async (scope) => {
+      const config = await settings();
+      return options.dependencies.store.listActionLogEvents({ ...scope, limit: config.logPageSize });
+    },
   });
   const adminRouter = createActionGovernanceAdminRouter({
     requireAuth: options.requireAuth,

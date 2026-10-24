@@ -4,6 +4,7 @@ import { actionPolicyInputSchema } from './actionGovernance';
 /** V1.0 form defaults are never an implicit saved Project policy. */
 export const actionGovernanceConfigSchema = z
   .object({
+    logPageSize: z.number().int().min(1).max(100).default(50),
     policyDefaults: actionPolicyInputSchema.omit({ scopeType: true, scopeId: true }).default({
       automaticExecutionEnabled: false,
       humanReviewThreshold: 16,
