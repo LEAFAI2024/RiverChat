@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { createModels, logger } from '@librechat/data-schemas';
+import { createNotebookModels, logger } from '@librechat/data-schemas';
 import { calculateMaxToolResultChars, Providers } from '@librechat/agents';
 import {
   Tools,
@@ -141,6 +141,7 @@ import { registerMemoryTools, memoryToolUsageGuard } from './memory';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
+import { resolveNativeOwnerTenantId } from '~/middleware/tenant';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
@@ -1262,8 +1263,9 @@ export async function initializeAgent(
     );
   }
   const requestFileOwnerId = user?.id;
+  const requestFileTenantId = resolveNativeOwnerTenantId(user);
   const requestFileOwnerScope: FileOwnerScope | undefined = requestFileOwnerId
-    ? { userId: requestFileOwnerId, tenantId: user?.tenantId }
+    ? { userId: requestFileOwnerId, tenantId: requestFileTenantId }
     : undefined;
 
   if (shouldUseChatProjectContext && runtime.chatProjectContext?.instructions.trim()) {
@@ -1948,7 +1950,7 @@ export async function initializeAgent(
     for (const file of authorizedRunFiles) {
       if (
         file.user !== requestFileOwnerId ||
-        (file.tenantId ?? null) !== (user?.tenantId ?? null)
+        (file.tenantId ?? null) !== (requestFileTenantId ?? null)
       ) {
         throw new Error('Run file inputs do not match the authenticated owner');
       }
@@ -2101,13 +2103,13 @@ export async function initializeAgent(
   if (requestFileOwnerId && requestUsageFiles.length > 0) {
     await db.updateFilesUsage(requestUsageFiles, undefined, {
       user: requestFileOwnerId,
-      tenantId: user?.tenantId,
+      tenantId: requestFileTenantId,
     });
   }
   if (requestFileOwnerId && toolUsageFiles.length > 0) {
     await db.updateFilesUsage(toolUsageFiles, undefined, {
       user: requestFileOwnerId,
-      tenantId: user?.tenantId,
+      tenantId: requestFileTenantId,
     });
   }
 
@@ -2400,7 +2402,7 @@ export async function initializeAgent(
       conversationId ?? '',
       getLeafFeatureAuthorizer(res),
       req.user.tenantId,
-      createModels(mongoose),
+      createNotebookModels(mongoose),
       appConfig?.notebook?.dailyLogSearchCandidates,
     );
     const workTools: StructuredToolInterface[] =

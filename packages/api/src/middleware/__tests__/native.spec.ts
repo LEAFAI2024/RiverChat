@@ -13,6 +13,7 @@ import {
   restoreTenantContextFromReq,
   isNativeGenerationJobOwnedByRequest,
   nativePrincipalGuard,
+  resolveNativeOwnerTenantId,
 } from '../tenant';
 import { applyTenantIsolation } from '../../../../data-schemas/src/models/plugins/tenantIsolation';
 import { createNotebookModel } from '../../../../data-schemas/src/models/notebook';
@@ -279,6 +280,23 @@ test('raw tenant mutations cannot be masked by a server tenant override', () => 
   expect(() => resolveNativeRequestTenantId(req)).toThrow('NATIVE_NAMESPACE_PRINCIPAL_CHANGED');
   user.tenantId = null;
   expect(() => buildTenantContext(req)).toThrow('NATIVE_NAMESPACE_PRINCIPAL_CHANGED');
+});
+test('file-owner projections use native authority while retaining identity and rejecting another owner', async () => {
+  const user = { id: owner, tenantId: business };
+  expect(resolveNativeOwnerTenantId(user)).toBe(business);
+  await tenantStorage.run(
+    { userId: owner, tenantId: business, nativeDataScope: { kind: 'absent' } },
+    async () => {
+      expect(resolveNativeOwnerTenantId(user)).toBeUndefined();
+      expect(getTenantId()).toBe(business);
+      expect(() => resolveNativeOwnerTenantId({ ...user, id: other })).toThrow(
+        'NATIVE_NAMESPACE_PRINCIPAL_CHANGED',
+      );
+      expect(() => resolveNativeOwnerTenantId({ ...user, tenantId: 'foreign' })).toThrow(
+        'NATIVE_NAMESPACE_PRINCIPAL_CHANGED',
+      );
+    },
+  );
 });
 test.each(['provider', 'idOnTheSource', 'createdAt'] as const)(
   'principal guard rejects changed %s',

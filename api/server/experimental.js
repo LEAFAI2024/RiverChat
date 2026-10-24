@@ -58,6 +58,8 @@ const {
   createCodeApiUploadRegistry,
   cacheConfig,
   createClusteredFileSweep,
+  createLeafNativeNamespaceAuthority,
+  readLeafNativeNamespaceAuthorityFile,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -458,7 +460,14 @@ if (cluster.isMaster) {
   const startNotebookDailyForAssignedWorker = () => {
     if (!backgroundWorkerAssigned || !workerAppConfig || notebookDailySchedulerStarted) return;
     notebookDailySchedulerStarted = true;
-    startNotebookDailyLogScheduler(workerAppConfig);
+    startNotebookDailyLogScheduler(
+      workerAppConfig,
+      createLeafNativeNamespaceAuthority({
+        businessTenantId: process.env.LEAF_TENANT_ID,
+        loadConfig: getAppConfig,
+        readAuthority: readLeafNativeNamespaceAuthorityFile,
+      }),
+    );
   };
   const SCHEDULE_ENGINE_OPTIONAL_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'DELETE']);
 

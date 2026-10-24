@@ -241,14 +241,24 @@ describe('Startup readiness wiring', () => {
 
   it('starts the Notebook daily scheduler after listening and before readiness', () => {
     const listenIndex = source.indexOf('const server = app.listen');
-    const schedulerCallIndex = source.indexOf('startNotebookDailyLogScheduler(appConfig);');
+    const schedulerCallIndex = source.indexOf('startNotebookDailyLogScheduler(');
     const readyIndex = source.indexOf('serverReady = true;', schedulerCallIndex);
 
     expect(source).toContain("require('./services/notebookDaily')");
     expect(listenIndex).toBeGreaterThan(-1);
     expect(schedulerCallIndex).toBeGreaterThan(listenIndex);
     expect(readyIndex).toBeGreaterThan(schedulerCallIndex);
-    expect(source.match(/startNotebookDailyLogScheduler\(appConfig\);/g)).toHaveLength(1);
+    expect(source.match(/startNotebookDailyLogScheduler\(\s*appConfig,/g)).toHaveLength(1);
+  });
+
+  it('injects the secure native namespace authority in both Notebook scheduler entries', () => {
+    const experimental = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+    for (const contents of [source, experimental]) {
+      expect(contents).toMatch(
+        /startNotebookDailyLogScheduler\(\s*(?:workerAppConfig|appConfig),\s*createLeafNativeNamespaceAuthority\(\{\s*businessTenantId: process\.env\.LEAF_TENANT_ID,\s*loadConfig: getAppConfig,\s*readAuthority: readLeafNativeNamespaceAuthorityFile,/,
+      );
+      expect(contents).not.toMatch(/startNotebookDailyLogScheduler\(\s*\w+\s*\);/);
+    }
   });
 
   it('configures HTTP timeouts before graceful shutdown handling', () => {

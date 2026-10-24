@@ -274,6 +274,18 @@ export function resolveNativeRequestTenantId(req: RequestTenantSource): string |
   return resolveRequestTenantId(req);
 }
 
+/** Native file consumers also receive an owner projection outside an Express request. */
+export function resolveNativeOwnerTenantId(
+  owner: { id?: string; tenantId?: string } | undefined,
+): string | undefined {
+  const context = tenantStorage.getStore();
+  const scope = context?.nativeDataScope;
+  if (scope === undefined) return owner?.tenantId;
+  if (!owner?.id || context?.userId !== owner.id || context.tenantId !== owner.tenantId)
+    throw new Error('NATIVE_NAMESPACE_PRINCIPAL_CHANGED');
+  return scope.kind === 'tenant' ? scope.tenantId : undefined;
+}
+
 /** An absent legacy job belongs only to an explicitly absent/native legacy caller, never a named tenant. */
 export function isNativeGenerationJobOwnedByRequest(
   job: { metadata?: { userId?: string; tenantId?: string | null } } | null | undefined,
