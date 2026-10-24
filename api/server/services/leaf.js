@@ -159,7 +159,9 @@ module.exports = createLeafRuntime({
   loginLimiter: middleware.loginLimiter,
   checkBan: middleware.checkBan,
   getNativeUserId: (req) => req.user?.id ?? req.user?._id?.toString(),
-  findNativeUser: (id) => runAsSystem(async () => await findUser({ _id: id })),
+  runAsSystem,
+  tenantStorage,
+  findNativeUser: (id) => findUser({ _id: id }),
   findOwnedComposerFiles: async (owner, ids) => {
     const files = await getFiles({ user: owner, file_id: { $in: ids } }, {}, 'file_id');
     return files.map((file) => file.file_id);
@@ -188,15 +190,7 @@ module.exports = createLeafRuntime({
   },
   invalidateNativeUser: (id) =>
     invalidateCachedAuthUserDoc(getLogStores(CacheKeys.AUTH_USER_DOC), { userId: id }),
-  issueNativeSession: async (req, res, id) => {
-    const user = await runAsSystem(async () => await findUser({ _id: id }));
-    const tenantId = process.env.LEAF_TENANT_ID;
-    if (!tenantId || user?.tenantId !== tenantId) throw new Error('NATIVE_USER_TENANT_REQUIRED');
-    req.user = user;
-    await tenantStorage.run({ tenantId, userId: id }, async () => {
-      await loginController(req, res);
-    });
-  },
+  issueNativeSession: (req, res) => loginController(req, res),
   reportFailure: (code, diagnostic) => {
     const message = `[leaf-access] ${code}`;
     if (diagnostic) logger.error(message, diagnostic);

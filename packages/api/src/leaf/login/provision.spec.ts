@@ -1,4 +1,5 @@
 import type { VerifiedIdentity } from '../foundation/types';
+import type { NativeLeafUser } from './provision';
 import { createLeafNativeUserProvisioner } from './provision';
 
 const identity: VerifiedIdentity = {
@@ -8,6 +9,13 @@ const identity: VerifiedIdentity = {
   memberships: [],
 };
 const tenantId = 'synthetic-tenant';
+const nativeUser = (overrides: Partial<NativeLeafUser> = {}): NativeLeafUser => ({
+  _id: { toString: () => 'native-user' },
+  provider: 'leaf',
+  idOnTheSource: identity.leafUserId,
+  tenantId,
+  ...overrides,
+});
 
 describe('LEAF native user provisioning', () => {
   it('does not block provisioning of an existing verified user while profile refresh fails', async () => {
@@ -19,7 +27,7 @@ describe('LEAF native user provisioning', () => {
     const refreshReported = new Promise<void>((resolve) => {
       reportFailure = resolve;
     });
-    const findNativeUser = jest.fn(async () => ({ provider: 'leaf', idOnTheSource: '61', tenantId }));
+    const findNativeUser = jest.fn(async () => nativeUser());
     const createNativeUser = jest.fn(async () => {});
     const updateNativeUser = jest.fn(() => pendingUpdate);
     const invalidateNativeUser = jest.fn(async () => {});
@@ -62,7 +70,7 @@ describe('LEAF native user provisioning', () => {
     const diagnostic = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61', tenantId }),
+      findNativeUser: async () => nativeUser(),
       createNativeUser: async () => {},
       updateNativeUser,
       invalidateNativeUser,
@@ -119,7 +127,7 @@ describe('LEAF native user provisioning', () => {
     });
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61', tenantId }),
+      findNativeUser: async () => nativeUser(),
       createNativeUser: jest.fn(async () => {}),
       updateNativeUser,
       invalidateNativeUser: async () => {
@@ -182,7 +190,7 @@ describe('LEAF native user provisioning', () => {
     });
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61', tenantId }),
+      findNativeUser: async () => nativeUser(),
       createNativeUser: jest.fn(async () => {}),
       updateNativeUser,
       invalidateNativeUser: async () => {
@@ -209,8 +217,8 @@ describe('LEAF native user provisioning', () => {
   });
 
   it.each([
-    ['a non-LEAF provider', { provider: 'local', idOnTheSource: '61' }],
-    ['a different LEAF source ID', { provider: 'leaf', idOnTheSource: '62' }],
+    ['a non-LEAF provider', nativeUser({ provider: 'local' })],
+    ['a different LEAF source ID', nativeUser({ idOnTheSource: '62' })],
   ])('rejects %s before refreshing profile data', async (_case, nativeUser) => {
     const updateNativeUser = jest.fn(async () => {});
     const invalidateNativeUser = jest.fn(async () => {});
@@ -235,7 +243,7 @@ describe('LEAF native user provisioning', () => {
     const updateNativeUser = jest.fn(async () => {});
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: identity.leafUserId }),
+      findNativeUser: async () => nativeUser({ tenantId: undefined }),
       createNativeUser: async () => {},
       claimNativeUserTenant,
       updateNativeUser,
@@ -256,7 +264,7 @@ describe('LEAF native user provisioning', () => {
     }));
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: identity.leafUserId }),
+      findNativeUser: async () => nativeUser({ tenantId: undefined }),
       createNativeUser: async () => {},
       claimNativeUserTenant,
       updateNativeUser: async () => {},
@@ -310,11 +318,7 @@ describe('LEAF native user provisioning', () => {
     const updateNativeUser = jest.fn(async () => {});
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({
-        provider: 'leaf',
-        idOnTheSource: identity.leafUserId,
-        tenantId: 'another-tenant',
-      }),
+      findNativeUser: async () => nativeUser({ tenantId: 'another-tenant' }),
       createNativeUser: async () => {},
       updateNativeUser,
       invalidateNativeUser: async () => {},

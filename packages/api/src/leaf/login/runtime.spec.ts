@@ -12,6 +12,7 @@ import type { Request, Response } from 'express';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
 import type { ContactsHttpOptions } from '../contacts/http';
 import type { WhatsAppHttpOptions } from '../whatsapp/http';
+import type { LeafRuntimeOptions } from './runtime';
 import type { NativeLeafUser } from './runtime';
 import {
   asksAboutLeafTask,
@@ -45,6 +46,13 @@ import { LeafWorkStore } from '../work/store';
 import { LEAF_SESSION_COOKIE } from './http';
 import { LeafDraftStore } from './drafts';
 import * as workSql from '../work/sql';
+
+const testTenantContext: Pick<LeafRuntimeOptions, 'runAsSystem' | 'tenantStorage'> = {
+  runAsSystem: async <T>(operation: () => Promise<T>) => await operation(),
+  tenantStorage: {
+    run: async <T>(_context, operation: () => Promise<T>) => await operation(),
+  },
+};
 
 describe('LEAF work follow-up detection', () => {
   it('includes urgency-code questions that do not repeat the word Task', () => {
@@ -138,6 +146,7 @@ describe('disabled LEAF runtime readiness', () => {
       loginLimiter: unexpectedCallback,
       checkBan: unexpectedCallback,
       getNativeUserId: unexpectedCallback,
+      ...testTenantContext,
       findNativeUser: unexpectedCallback,
       createNativeUser: unexpectedCallback,
       updateNativeUser: unexpectedCallback,
@@ -455,6 +464,7 @@ async function createWorkRuntimeFixture(
         throw new Error('AUTHENTICATED_NATIVE_ID_REQUIRED');
       return authenticatedId;
     },
+    ...testTenantContext,
     findNativeUser: async () => null,
     createNativeUser: async () => undefined,
     updateNativeUser: async () => undefined,
@@ -1494,9 +1504,11 @@ integration('real runtime database outage through a task-owned TCP proxy', () =>
           if (!nativeId) throw new Error('SYNTHETIC_NATIVE_SESSION_NOT_ISSUED');
           return nativeId;
         },
+        ...testTenantContext,
         findNativeUser: async (id) => nativeUsers.get(id) ?? null,
         createNativeUser: async (id, identity, trustedTenantId) => {
           nativeUsers.set(id, {
+            _id: { toString: () => id },
             provider: 'leaf',
             idOnTheSource: identity.leafUserId,
             tenantId: trustedTenantId,

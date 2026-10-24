@@ -14,6 +14,7 @@ import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CommunityToolPort } from '../work/community-tools';
 import type { LeafWorkAssistantSummary } from '../work/service';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
+import type { LeafTenantContextStorage } from './session';
 import type { ComposerFileLookup } from './composer';
 import type { NativeLeafUser } from './provision';
 import type { RemotePort } from '../mcp/tools';
@@ -46,6 +47,7 @@ import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
+import { createLeafNativeSessionIssuer, createSystemScopedNativeUserLookup } from './session';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
@@ -185,6 +187,8 @@ export interface LeafRuntimeOptions
   canUseVoiceAgent?: (request: Request, agentId: string) => Promise<boolean>;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
+  runAsSystem: <T>(operation: () => Promise<T>) => Promise<T>;
+  tenantStorage: LeafTenantContextStorage;
   createNativeUser: (id: string, identity: VerifiedIdentity, tenantId: string) => Promise<void>;
   claimNativeUserTenant?: (
     id: string,
@@ -308,6 +312,20 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   if (key.length !== 32 || key.toString('base64') !== keyString)
     throw new FoundationError('INVALID_ENCRYPTION_KEY');
   const sessionTtl = Number(required('LEAF_SESSION_TTL_MS'));
+  const tenantId = required('LEAF_TENANT_ID');
+  if (!options.runAsSystem || !options.tenantStorage) {
+    throw new FoundationError('NATIVE_TENANT_CONTEXT_UNAVAILABLE');
+  }
+  const findNativeUserInSystem = createSystemScopedNativeUserLookup(
+    options.findNativeUser,
+    options.runAsSystem,
+  );
+  const issueNativeSession = createLeafNativeSessionIssuer({
+    tenantId,
+    tenantStorage: options.tenantStorage,
+    findNativeUser: findNativeUserInSystem,
+    issueNativeSession: options.issueNativeSession,
+  });
   const pool = new Pool({
     connectionString: required('LEAF_DATABASE_URL'),
     max: 10,
@@ -349,7 +367,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     pool,
     leasePool,
     foundation,
-    tenantId: required('LEAF_TENANT_ID'),
+    tenantId,
     encryptionKey: key,
     sessionTtlMs: sessionTtl,
     loginClient: new LeafLoginClient({
@@ -358,7 +376,8 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     }),
     provisionUser: createLeafNativeUserProvisioner({
       ...options,
-      tenantId: required('LEAF_TENANT_ID'),
+      tenantId,
+      findNativeUser: findNativeUserInSystem,
     }),
   });
   let initializationState: 'starting' | 'ready' | 'failed' = 'starting';
@@ -1263,6 +1282,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       getReadiness: initialization.getReadiness,
       publicOrigin: publicOrigin.origin,
       secureCookies: publicOrigin.protocol === 'https:',
+      issueNativeSession,
       ready,
       loginReady,
     }),

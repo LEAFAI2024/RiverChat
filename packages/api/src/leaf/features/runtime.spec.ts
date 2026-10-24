@@ -126,6 +126,10 @@ function setup(permissions: object, failedLookup = false) {
     checkBan: auth,
     isLeafUser: () => true,
     getNativeUserId: () => user.id,
+    runAsSystem: async <T>(operation: () => Promise<T>) => await operation(),
+    tenantStorage: {
+      run: async <T>(_context, operation: () => Promise<T>) => await operation(),
+    },
     findNativeUser: async () => null,
     createNativeUser: async () => undefined,
     updateNativeUser: async () => undefined,

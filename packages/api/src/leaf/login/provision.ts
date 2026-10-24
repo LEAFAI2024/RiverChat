@@ -2,6 +2,7 @@ import type { VerifiedIdentity } from '../foundation/types';
 import { FoundationError } from '../foundation/types';
 
 export interface NativeLeafUser {
+  _id: { toString: () => string };
   provider: string;
   idOnTheSource?: string;
   role?: string;

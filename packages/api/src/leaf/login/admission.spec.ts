@@ -1,14 +1,15 @@
 import type { Request, Response } from 'express';
-import { createLeafRuntime } from './runtime';
 import type { LeafRuntimeOptions } from './runtime';
-import { LeafLoginBridge } from './bridge';
-import { LeafDraftStore } from './drafts';
-import { LeafConversationStore } from './conversations';
-import { LeafComposerStore } from './composer';
-import { LeafWorkStore } from '../work/store';
-import { WhatsAppStore } from '../whatsapp/store';
+import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { WhatsAppSummaryStore } from '../whatsapp/summary';
 import { registerShutdownTask } from '../../app/shutdown';
+import { LeafConversationStore } from './conversations';
+import { WhatsAppStore } from '../whatsapp/store';
+import { LeafComposerStore } from './composer';
+import { createLeafRuntime } from './runtime';
+import { LeafWorkStore } from '../work/store';
+import { LeafLoginBridge } from './bridge';
+import { LeafDraftStore } from './drafts';
 
 jest.mock('pg', () => ({
   Pool: jest.fn().mockImplementation(() => ({
@@ -28,7 +29,13 @@ jest.mock('../whatsapp-company-lines/postgres', () => ({
   bootstrapWhatsAppCompanyLineSchema: jest.fn(async () => {}),
 }));
 
-jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
+jest.mock('@librechat/data-schemas', () => ({
+  logger: { error: jest.fn() },
+  WhatsAppAccessStore: jest.fn(() => ({})),
+  WhatsAppCompanySummaryStore: jest.fn(() => ({})),
+  WhatsAppCompanyPolicyStore: jest.fn(() => ({})),
+  WhatsAppEnrollmentStore: jest.fn(() => ({})),
+}));
 
 function response() {
   return {
@@ -49,6 +56,10 @@ function options(flag?: string): LeafRuntimeOptions {
     loginLimiter: (_req, _res, next) => next(),
     checkBan: (_req, _res, next) => next(),
     getNativeUserId: () => 'synthetic-retained-native-user',
+    runAsSystem: async <T>(operation: () => Promise<T>) => await operation(),
+    tenantStorage: {
+      run: async <T>(_context, operation: () => Promise<T>) => await operation(),
+    },
     findNativeUser: external,
     createNativeUser: external,
     updateNativeUser: external,
@@ -127,6 +138,7 @@ describe('actual disabled runtime factory without any DB/network initialization'
     jest.spyOn(LeafConversationStore.prototype, 'bootstrap').mockResolvedValue();
     jest.spyOn(LeafComposerStore.prototype, 'bootstrap').mockResolvedValue();
     jest.spyOn(LeafWorkStore.prototype, 'bootstrap').mockResolvedValue();
+    jest.spyOn(LeafCompanyFormSync.prototype, 'bootstrap').mockResolvedValue();
     // This admission test forbids real database access, including the worker stores.
     jest.spyOn(WhatsAppStore.prototype, 'bootstrap').mockResolvedValue();
     jest.spyOn(WhatsAppSummaryStore.prototype, 'bootstrap').mockResolvedValue();
