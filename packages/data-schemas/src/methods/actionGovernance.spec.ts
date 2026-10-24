@@ -625,6 +625,59 @@ test('a conflicting nonunique database index prevents writes instead of bypassin
     await isolated.disconnect();
   }
 });
+
+test.each(['new', 'legacy'] as const)(
+  'awaiting approval cannot be reported as definitive blocked in %s records',
+  async (format) => {
+    await append(instruction());
+    const awaiting = action('pending-approval', {
+      eventType: 'action_blocked',
+      status: 'awaiting_approval',
+      approvalStatus: 'awaiting',
+    });
+    if (format === 'new') await append(awaiting);
+    else
+      await logs.collection.insertOne({
+        tenantId,
+        user: userId,
+        eventId: awaiting.eventId,
+        actionId: awaiting.actionId,
+        instructionId: awaiting.instructionId,
+        eventType: awaiting.eventType,
+        sourceKey: JSON.stringify([
+          'message',
+          awaiting.conversationId,
+          awaiting.instructionMessageId,
+        ]),
+        attempt: awaiting.attempt,
+        projectId: awaiting.projectId,
+        groupId: awaiting.groupId,
+        payload: JSON.stringify(awaiting),
+        createdAt: new Date(awaiting.createdAt),
+      });
+    await expect(
+      append(
+        action('false-block-report', {
+          eventType: 'report_recorded',
+          status: 'reported',
+          reportedOutcome: 'blocked',
+          reportingStatus: 'reported',
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'ACTION_LOG_REPORT_OUTCOME_INVALID' });
+    await append(action('definitive-blocked', { eventType: 'action_blocked', status: 'blocked' }));
+    await expect(
+      append(
+        action('actual-block-report', {
+          eventType: 'report_recorded',
+          status: 'reported',
+          reportedOutcome: 'blocked',
+          reportingStatus: 'reported',
+        }),
+      ),
+    ).resolves.toMatchObject({ reportedOutcome: 'blocked' });
+  },
+);
 test('database failures reject instead of returning empty logs or absent policies', async () => {
   await db.disconnect();
   await expect(

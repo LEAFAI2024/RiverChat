@@ -205,8 +205,8 @@ export function createActionGovernanceMethods(
           cancelled: 'action_cancelled',
           unconfirmed: 'action_unconfirmed',
         };
-        const terminal = await logs
-          .findOne({
+        const terminals = await logs
+          .find({
             ...filter,
             actionId: item.actionId,
             eventType: outcomeType[item.reportedOutcome!],
@@ -214,12 +214,15 @@ export function createActionGovernanceMethods(
           })
           .lean()
           .exec();
-        if (
-          !terminal ||
-          event(terminal).attempt !== item.attempt ||
-          !sameSource(event(terminal), item)
-        )
-          throw new ActionGovernanceError('ACTION_LOG_REPORT_OUTCOME_INVALID');
+        const matching = terminals.some((row) => {
+          const terminal = event(row);
+          return (
+            terminal.attempt === item.attempt &&
+            sameSource(terminal, item) &&
+            (item.reportedOutcome !== 'blocked' || terminal.status === 'blocked')
+          );
+        });
+        if (!matching) throw new ActionGovernanceError('ACTION_LOG_REPORT_OUTCOME_INVALID');
       }
     }
     const history = await logs
