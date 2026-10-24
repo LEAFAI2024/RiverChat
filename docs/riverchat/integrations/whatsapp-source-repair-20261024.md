@@ -24,3 +24,19 @@ Focused Jest covers own-group conversion, malformed/incoming/mismatched senders,
 mixed-batch rejection, source ownership, SQLite snapshots, retries and cleanup.
 The workspace typecheck could not resolve its required type libraries in this
 new checkout. A passing build or focused Jest run is not a full typecheck result.
+
+## Device-address correction
+
+The remaining eight rejected rows use `user:device@lid` sender addresses. The
+pinned [wacli v0.20.0 dependency contract](https://github.com/openclaw/wacli/blob/v0.20.0/go.mod)
+uses whatsmeow revision `35ae40906e74`.
+[NewADJID and String in that revision](https://github.com/tulir/whatsmeow/blob/35ae40906e74/types/jid.go)
+map LID, hosted and hosted-LID domains to a server plus device and serialize them
+as `user:device@server`. Sender validation now accepts those documented forms.
+Raw agent addresses remain restricted to `s.whatsapp.net`; zero device, numeric
+overflow, legacy `c.us` device addresses and unknown servers remain rejected.
+Direct-chat IDs and destination authorization are unchanged.
+
+With both corrections, the same read-only replay validates all 4,120 source
+messages with zero rejected batches. This is validation evidence, not proof of
+database capture, a running receiver, sending, or a live end-to-end test.

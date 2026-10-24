@@ -93,7 +93,8 @@ const senderJidSchema = idSchema.refine((value) => {
 
   const [, agentText, deviceText, server] = match;
   if (deviceText === undefined) return true;
-  if (server !== 's.whatsapp.net') return false;
+  // whatsmeow NewADJID also emits device JIDs for LID and hosted user domains.
+  if (server === 'c.us' || (agentText !== undefined && server !== 's.whatsapp.net')) return false;
   if (agentText === undefined && deviceText === '0') return false;
 
   const device = Number(deviceText);
