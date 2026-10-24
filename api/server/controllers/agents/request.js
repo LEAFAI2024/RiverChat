@@ -9,6 +9,7 @@ const {
 } = require('librechat-data-provider');
 const {
   toPendingSteer,
+  bindActionPersistence,
   allowLeafGeneration,
   persistedReasoningOverrideFields,
   getViolationInfo,
@@ -2203,6 +2204,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
        *  instead leaves the database on "New Chat" for the whole run, and every
        *  reader without the live stream reads that. */
       convoSignal.observeMessageWrite(data.userMessagePromise);
+      bindActionPersistence(res, data.userMessagePromise);
       // conversationId is pre-generated, no need to update from callback
     };
 

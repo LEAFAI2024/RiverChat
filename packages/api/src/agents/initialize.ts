@@ -147,6 +147,7 @@ import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
 import { isFatalAgentInitializationError } from './errors';
+import { bindActionTurn } from '../actionGovernance/turn';
 import { hasActiveFilePolicy } from '../protection/files';
 import { resolveAgentCodeExecution } from '~/code/agent';
 import { createNotebookTools } from '../notebook/tools';
@@ -1208,6 +1209,14 @@ export async function initializeAgent(
   const req = params.req;
   const res = params.res;
   const isLeafRequest = req?.user?.provider === 'leaf' && res != null && user?.id === req.user.id;
+  if (isLeafRequest && isInitialAgent && res != null) {
+    bindActionTurn(res, {
+      userId: user.id,
+      conversationId,
+      instructionMessageId: params.requestBody?.parentMessageId,
+      assistantMessageId: params.requestBody?.messageId,
+    });
+  }
   const leafScope = res?.locals?.leafScope;
   if (
     isLeafRequest &&
