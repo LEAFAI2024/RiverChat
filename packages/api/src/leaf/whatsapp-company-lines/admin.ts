@@ -184,7 +184,9 @@ const projectLineBodySchema = z
     enabled: z.boolean(),
     isDefault: z.boolean(),
     expectedRevision: z.number().int().min(0).max(2147483646),
-    grants: z.array(z.object({ userId: actorIdSchema, canPair: z.boolean() }).strict()).max(100),
+    grants: z
+      .array(z.object({ userId: actorIdSchema, canPair: z.literal(false) }).strict())
+      .max(100),
     reason: reasonSchema,
   })
   .strict();

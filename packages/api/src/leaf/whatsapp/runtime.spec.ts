@@ -61,20 +61,25 @@ describe('company Number pairing requires its active holder', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
-  test('setup only advertises pairing to the active assigned User', async () => {
+  test('setup advertises pairing to the active assigned User with the pairing role', async () => {
     const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    let roleCanPair = true;
     const isCurrentHolder = jest
       .spyOn(CompanyLineStore.prototype, 'isCurrentHolder')
       .mockResolvedValue(false);
     jest.spyOn(CompanyLineStore.prototype, 'listAssignedLines').mockResolvedValue([assignedLine]);
     jest.spyOn(WhatsAppEnrollmentStore.prototype, 'list').mockResolvedValue([enrollment]);
-    jest.spyOn(WhatsAppAccessStore.prototype, 'grantedLineIds').mockResolvedValue([lineId]);
-    jest.spyOn(WhatsAppCompanyPolicyStore.prototype, 'get').mockResolvedValue({
-      receivingEnabled: true,
-      dailySummaryEnabled: false,
-      timeZone: 'Asia/Kuala_Lumpur',
-      revision: 1,
-    });
+    const grantedLineIds = jest
+      .spyOn(WhatsAppAccessStore.prototype, 'grantedLineIds')
+      .mockResolvedValue([]);
+    const companyPolicy = jest
+      .spyOn(WhatsAppCompanyPolicyStore.prototype, 'get')
+      .mockResolvedValue({
+        receivingEnabled: true,
+        dailySummaryEnabled: false,
+        timeZone: 'Asia/Kuala_Lumpur',
+        revision: 1,
+      });
     const runtime = createWhatsAppRuntime({
       pool,
       env: {},
@@ -82,7 +87,7 @@ describe('company Number pairing requires its active holder', () => {
       findNativeUser: async () => null,
       requireAuth: (_req, _res, next) => next(),
       context: async () => ({ tenantId, riverUserId }),
-      canPairCompanyUser: async () => true,
+      canPairCompanyUser: async () => roleCanPair,
       authorizeWrite: async () => undefined,
       reportFailure: () => undefined,
     });
@@ -100,6 +105,25 @@ describe('company Number pairing requires its active holder', () => {
         expect.objectContaining({ lineId, accountId, canPair: true }),
       ]);
       expect(isCurrentHolder).toHaveBeenCalledWith(tenantId, lineId, riverUserId);
+      expect(grantedLineIds).not.toHaveBeenCalled();
+
+      roleCanPair = false;
+      const deniedByRole = await request(app).get('/setup').expect(200);
+      expect(deniedByRole.body.lines).toEqual([
+        expect.objectContaining({ lineId, accountId, canPair: false }),
+      ]);
+
+      roleCanPair = true;
+      companyPolicy.mockResolvedValue({
+        receivingEnabled: false,
+        dailySummaryEnabled: false,
+        timeZone: 'Asia/Kuala_Lumpur',
+        revision: 2,
+      });
+      const deniedByPolicy = await request(app).get('/setup').expect(200);
+      expect(deniedByPolicy.body.lines).toEqual([
+        expect.objectContaining({ lineId, accountId, canPair: false }),
+      ]);
     } finally {
       await pool.end();
     }

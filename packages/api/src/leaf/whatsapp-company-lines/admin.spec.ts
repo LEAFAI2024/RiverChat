@@ -300,6 +300,37 @@ test('ordinary read permission cannot change company policy', async () => {
   expect(state.setPolicy).not.toHaveBeenCalled();
 });
 
+test('Group data grants cannot enable QR pairing', async () => {
+  const state = setup();
+  const rejected = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/groups/hillcrest/lines/${lineId}`)
+    .send({
+      enabled: true,
+      isDefault: false,
+      expectedRevision: 0,
+      grants: [{ userId: platformUserId, canPair: true }],
+      reason,
+    });
+
+  expect(rejected.status).toBe(400);
+  expect(state.accessStore.configure).not.toHaveBeenCalled();
+
+  const saved = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/groups/hillcrest/lines/${lineId}`)
+    .send({
+      enabled: true,
+      isDefault: false,
+      expectedRevision: 0,
+      grants: [{ userId: platformUserId, canPair: false }],
+      reason,
+    });
+
+  expect(saved.status).toBe(200);
+  expect(state.accessStore.configure).toHaveBeenCalledWith(
+    expect.objectContaining({ grants: [{ userId: platformUserId, canPair: false }] }),
+  );
+});
+
 beforeEach(() => jest.clearAllMocks());
 
 it('waits for company-line schema readiness before serving admin data', async () => {
