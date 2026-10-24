@@ -7,6 +7,7 @@ import {
   resolveReasoningLabelConfig,
   resolveActivityLabelModel,
 } from '../host';
+import { bindNativeDataScope } from '~/middleware/tenant';
 
 const mockGetOptions = jest.fn(async (_params: unknown) => ({
   llmConfig: { model: 'resolved' },
@@ -237,6 +238,23 @@ describe('resolveActivityLabelModel model precedence', () => {
   beforeEach(() => {
     mockGetOptions.mockClear();
     mockResolveConfigHeaders.mockClear();
+  });
+
+  it('retains identity tenant headers when verified native content is tenant-absent', async () => {
+    const req = {
+      config: appConfig({ openAI: {} }),
+      user: { id: 'synthetic-owner', tenantId: 'business-tenant' },
+    } as unknown as ServerRequest;
+    bindNativeDataScope(req, { kind: 'absent' });
+    await resolveActivityLabelModel({
+      req,
+      agent: { endpoint: 'openAI', model_parameters: { model: 'run-model' } },
+      ids: {},
+      db,
+    });
+    expect(mockResolveConfigHeaders).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'business-tenant' }),
+    );
   });
 
   it('uses the request tenant when resolving activity model headers', async () => {
