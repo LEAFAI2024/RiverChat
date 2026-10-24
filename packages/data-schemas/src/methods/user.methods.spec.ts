@@ -16,6 +16,7 @@ import {
   USER_DELETION_FENCE_STALE_MS,
 } from './user';
 import { createToolApprovalGrantModel } from '~/models/toolApprovalGrant';
+import { tenantStorage } from '~/config/tenantContext';
 import balanceSchema from '~/schema/balance';
 import userSchema from '~/schema/user';
 
@@ -130,6 +131,79 @@ describe('consumeBackupCode', () => {
     const cachedMethods = createUserMethods(mongoose, { getCache: () => cache });
     expect(await cachedMethods.consumeBackupCode(String(user._id), 'hash-a')).toBe(true);
     expect(cache.delete).toHaveBeenCalledWith('cached-user');
+  });
+});
+
+describe('claimVerifiedLeafNativeUserTenant', () => {
+  const tenantId = 'verified-tenant';
+  const leafUserId = 'verified-leaf-user';
+
+  async function insertLegacyLeafUser(input: {
+    tenantId?: string;
+    provider?: string;
+    idOnTheSource?: string;
+  } = {}) {
+    const _id = new mongoose.Types.ObjectId();
+    await User.collection.insertOne({
+      _id,
+      email: 'verified@example.org',
+      name: 'Verified User',
+      provider: input.provider ?? 'leaf',
+      idOnTheSource: input.idOnTheSource ?? leafUserId,
+      ...(input.tenantId === undefined ? {} : { tenantId: input.tenantId }),
+    });
+    return _id;
+  }
+
+  it('claims one exact legacy identity inside the verified tenant', async () => {
+    const userId = await insertLegacyLeafUser();
+
+    const result = await tenantStorage.run({ tenantId }, async () =>
+      await methods.claimVerifiedLeafNativeUserTenant({
+        userId: userId.toString(),
+        leafUserId,
+        tenantId,
+      }),
+    );
+
+    expect(result).toEqual({ ok: true, value: 'claimed' });
+    await expect(User.collection.findOne({ _id: userId })).resolves.toMatchObject({
+      provider: 'leaf',
+      idOnTheSource: leafUserId,
+      tenantId,
+    });
+  });
+
+  it('does not claim an account with a different source identity', async () => {
+    const userId = await insertLegacyLeafUser({ idOnTheSource: 'another-leaf-user' });
+
+    const result = await tenantStorage.run({ tenantId }, async () =>
+      await methods.claimVerifiedLeafNativeUserTenant({
+        userId: userId.toString(),
+        leafUserId,
+        tenantId,
+      }),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: 'identity_mismatch' } });
+    await expect(User.collection.findOne({ _id: userId })).resolves.not.toHaveProperty('tenantId');
+  });
+
+  it('refuses a user already claimed by another tenant', async () => {
+    const userId = await insertLegacyLeafUser({ tenantId: 'another-tenant' });
+
+    const result = await tenantStorage.run({ tenantId }, async () =>
+      await methods.claimVerifiedLeafNativeUserTenant({
+        userId: userId.toString(),
+        leafUserId,
+        tenantId,
+      }),
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: 'tenant_conflict' } });
+    await expect(User.collection.findOne({ _id: userId })).resolves.toMatchObject({
+      tenantId: 'another-tenant',
+    });
   });
 });
 

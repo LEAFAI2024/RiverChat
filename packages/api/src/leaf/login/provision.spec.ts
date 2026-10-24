@@ -19,7 +19,7 @@ describe('LEAF native user provisioning', () => {
     const refreshReported = new Promise<void>((resolve) => {
       reportFailure = resolve;
     });
-    const findNativeUser = jest.fn(async () => ({ provider: 'leaf', idOnTheSource: '61' }));
+    const findNativeUser = jest.fn(async () => ({ provider: 'leaf', idOnTheSource: '61', tenantId }));
     const createNativeUser = jest.fn(async () => {});
     const updateNativeUser = jest.fn(() => pendingUpdate);
     const invalidateNativeUser = jest.fn(async () => {});
@@ -62,7 +62,7 @@ describe('LEAF native user provisioning', () => {
     const diagnostic = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61' }),
+      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61', tenantId }),
       createNativeUser: async () => {},
       updateNativeUser,
       invalidateNativeUser,
@@ -119,7 +119,7 @@ describe('LEAF native user provisioning', () => {
     });
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61' }),
+      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61', tenantId }),
       createNativeUser: jest.fn(async () => {}),
       updateNativeUser,
       invalidateNativeUser: async () => {
@@ -182,7 +182,7 @@ describe('LEAF native user provisioning', () => {
     });
     const provision = createLeafNativeUserProvisioner({
       tenantId,
-      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61' }),
+      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: '61', tenantId }),
       createNativeUser: jest.fn(async () => {}),
       updateNativeUser,
       invalidateNativeUser: async () => {
@@ -228,6 +228,45 @@ describe('LEAF native user provisioning', () => {
     });
     expect(updateNativeUser).not.toHaveBeenCalled();
     expect(invalidateNativeUser).not.toHaveBeenCalled();
+  });
+
+  it('claims an exact legacy LEAF account for the verified tenant before returning', async () => {
+    const claimNativeUserTenant = jest.fn(async () => ({ ok: true as const, value: 'claimed' as const }));
+    const updateNativeUser = jest.fn(async () => {});
+    const provision = createLeafNativeUserProvisioner({
+      tenantId,
+      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: identity.leafUserId }),
+      createNativeUser: async () => {},
+      claimNativeUserTenant,
+      updateNativeUser,
+      invalidateNativeUser: async () => {},
+      reportFailure: jest.fn(),
+    });
+
+    await expect(provision('native-user', identity)).resolves.toBeUndefined();
+
+    expect(claimNativeUserTenant).toHaveBeenCalledWith('native-user', identity, tenantId);
+    expect(updateNativeUser).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the exact legacy account cannot be claimed', async () => {
+    const claimNativeUserTenant = jest.fn(async () => ({
+      ok: false as const,
+      error: { code: 'tenant_conflict' as const },
+    }));
+    const provision = createLeafNativeUserProvisioner({
+      tenantId,
+      findNativeUser: async () => ({ provider: 'leaf', idOnTheSource: identity.leafUserId }),
+      createNativeUser: async () => {},
+      claimNativeUserTenant,
+      updateNativeUser: async () => {},
+      invalidateNativeUser: async () => {},
+      reportFailure: jest.fn(),
+    });
+
+    await expect(provision('native-user', identity)).rejects.toMatchObject({
+      code: 'NATIVE_TENANT_CONFLICT',
+    });
   });
 
   it('requires new native account creation before login can proceed', async () => {

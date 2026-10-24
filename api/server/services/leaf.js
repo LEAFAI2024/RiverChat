@@ -1,5 +1,5 @@
 const { Types } = require('mongoose');
-const { logger, tenantStorage } = require('@librechat/data-schemas');
+const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
   createLeafRuntime,
   createWhatsAppCompanyLineAdminAccess,
@@ -23,6 +23,7 @@ const {
   getAgent,
   getRoleByName,
   findUsers,
+  claimVerifiedLeafNativeUserTenant,
   createWorkHandoff,
   getReceivedWorkHandoff,
   listReceivedWorkHandoffs,
@@ -158,7 +159,7 @@ module.exports = createLeafRuntime({
   loginLimiter: middleware.loginLimiter,
   checkBan: middleware.checkBan,
   getNativeUserId: (req) => req.user?.id ?? req.user?._id?.toString(),
-  findNativeUser: (id) => findUser({ _id: id }),
+  findNativeUser: (id) => runAsSystem(async () => await findUser({ _id: id })),
   findOwnedComposerFiles: async (owner, ids) => {
     const files = await getFiles({ user: owner, file_id: { $in: ids } }, {}, 'file_id');
     return files.map((file) => file.file_id);
@@ -176,14 +177,25 @@ module.exports = createLeafRuntime({
       }),
     );
   },
+  claimNativeUserTenant: (id, identity, tenantId) =>
+    claimVerifiedLeafNativeUserTenant({
+      userId: id,
+      leafUserId: identity.leafUserId,
+      tenantId,
+    }),
   updateNativeUser: async (id, identity) => {
     await updateUser(id, { email: identity.email, name: identity.name });
   },
   invalidateNativeUser: (id) =>
     invalidateCachedAuthUserDoc(getLogStores(CacheKeys.AUTH_USER_DOC), { userId: id }),
   issueNativeSession: async (req, res, id) => {
-    req.user = await findUser({ _id: id });
-    await loginController(req, res);
+    const user = await runAsSystem(async () => await findUser({ _id: id }));
+    const tenantId = process.env.LEAF_TENANT_ID;
+    if (!tenantId || user?.tenantId !== tenantId) throw new Error('NATIVE_USER_TENANT_REQUIRED');
+    req.user = user;
+    await tenantStorage.run({ tenantId, userId: id }, async () => {
+      await loginController(req, res);
+    });
   },
   reportFailure: (code, diagnostic) => {
     const message = `[leaf-access] ${code}`;
