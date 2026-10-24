@@ -11,6 +11,7 @@ import type {
   WhatsAppAccessStore,
   WhatsAppRegistryStore,
   WhatsAppLineEnrollment,
+  WhatsAppTenantPlatformIdentity,
 } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
@@ -27,10 +28,7 @@ import type {
   LegacyWhatsAppInventoryRecord,
   LegacyWhatsAppMigrationLedgerEntry,
 } from './migration';
-import type {
-  PendingWhatsAppCompanyLine,
-  VerifiedPhoneIdentityEvidence,
-} from './types';
+import type { PendingWhatsAppCompanyLine, VerifiedPhoneIdentityEvidence } from './types';
 import { buildLegacyWhatsAppMigrationLedger } from './migration';
 import { verifyWhatsAppCompanyLineIdentity } from './domain';
 import { WhatsAppCompanyLineError } from './types';
@@ -98,11 +96,7 @@ interface AdminMigrationInventorySource {
 
 type AdminStore = Pick<
   WhatsAppCompanyLineStore,
-  | 'listLines'
-  | 'inventoryLegacySources'
-  | 'createLine'
-  | 'getLine'
-  | 'verifyIdentity'
+  'listLines' | 'inventoryLegacySources' | 'createLine' | 'getLine' | 'verifyIdentity'
 >;
 
 export interface WhatsAppCompanyLineAdminOptions {
@@ -113,6 +107,7 @@ export interface WhatsAppCompanyLineAdminOptions {
     | 'listCompanies'
     | 'listCompanyNumbers'
     | 'listNumberUserAssignments'
+    | 'listTenantPlatformIdentities'
     | 'listProjects'
     | 'listProjectCompanies'
     | 'createCompany'
@@ -141,10 +136,11 @@ export interface WhatsAppCompanyLineAdminOptions {
   ) => Promise<boolean>;
   readonly isEligiblePlatformUser: (
     context: WhatsAppCompanyLineAdminContext,
-    platformUserId: string,
+    identity: WhatsAppTenantPlatformIdentity,
   ) => Promise<boolean>;
   readonly listEligiblePlatformUsers: (
     context: WhatsAppCompanyLineAdminContext,
+    identities: readonly WhatsAppTenantPlatformIdentity[],
     query: WhatsAppCompanyLineAdminUserQuery,
   ) => Promise<readonly WhatsAppCompanyLineAdminPlatformUser[]>;
   readonly listProviderAccounts: (
@@ -338,14 +334,10 @@ function statusForDomainError(code: WhatsAppCompanyLineError['code']): number {
 
 function sendFailure(response: Response, error: unknown): void {
   if (error instanceof WhatsAppRegistryError) {
-    const status =
-      error.code === 'WHATSAPP_REGISTRY_INVALID'
-        ? 400
-        : error.code === 'WHATSAPP_REGISTRY_NOT_FOUND'
-          ? 404
-          : error.code === 'WHATSAPP_REGISTRY_CONFLICT'
-            ? 409
-            : 503;
+    let status = 503;
+    if (error.code === 'WHATSAPP_REGISTRY_INVALID') status = 400;
+    if (error.code === 'WHATSAPP_REGISTRY_NOT_FOUND') status = 404;
+    if (error.code === 'WHATSAPP_REGISTRY_CONFLICT') status = 409;
     response.status(status).json({ success: false, error_code: error.code, write_allowed: false });
     return;
   }
@@ -788,7 +780,8 @@ export function createWhatsAppCompanyLineAdminRouter(
         offset: parsed.data.offset,
         limit: parsed.data.limit,
       };
-      const users = await options.listEligiblePlatformUsers(context, {
+      const identities = await options.registryStore.listTenantPlatformIdentities(context.tenantId);
+      const users = await options.listEligiblePlatformUsers(context, identities, {
         ...query,
         limit: query.limit + 1,
       });
@@ -830,8 +823,14 @@ export function createWhatsAppCompanyLineAdminRouter(
     await execute(request, response, 'manage', async (context) => {
       const lineId = parseLineId(request.params.lineId);
       const input = parseBody(numberUserAssignmentBodySchema, request.body);
-      if (input.userId !== null && !(await options.isEligiblePlatformUser(context, input.userId))) {
-        throw new AdminHttpError(404, 'WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USER_NOT_FOUND');
+      if (input.userId !== null) {
+        const identities = await options.registryStore.listTenantPlatformIdentities(
+          context.tenantId,
+        );
+        const identity = identities.find(({ riverUserId }) => riverUserId === input.userId);
+        if (identity === undefined || !(await options.isEligiblePlatformUser(context, identity))) {
+          throw new AdminHttpError(404, 'WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USER_NOT_FOUND');
+        }
       }
       const assignment = await options.registryStore.assignNumberToUser({
         tenantId: context.tenantId,

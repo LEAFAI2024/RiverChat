@@ -3,9 +3,9 @@ const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas'
 const {
   createLeafRuntime,
   createWhatsAppCompanyLineAdminAccess,
+  createWhatsAppCompanyLineAdminUserResolvers,
   createWorkHandoffAuthority,
   invalidateCachedAuthUserDoc,
-  mapWhatsAppCompanyLineAdminUsers,
 } = require('@librechat/api');
 const {
   CacheKeys,
@@ -23,7 +23,7 @@ const {
   getConvo,
   getAgent,
   getRoleByName,
-  findUsers,
+  listVerifiedLeafTenantUsers,
   claimVerifiedLeafNativeUserTenant,
   createWorkHandoff,
   getReceivedWorkHandoff,
@@ -48,10 +48,6 @@ const { getAppConfig } = require('~/server/services/Config');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
-
-function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 module.exports = createLeafRuntime({
   env: process.env,
@@ -92,26 +88,7 @@ module.exports = createLeafRuntime({
       hasCapability: (request, capability, options) =>
         hasCapability(request.user, capability, options),
     }),
-    isEligiblePlatformUser: async (context, platformUserId) => {
-      if (!Types.ObjectId.isValid(platformUserId)) return false;
-      const user = await findUser(
-        { _id: new Types.ObjectId(platformUserId), tenantId: context.tenantId },
-        '_id',
-      );
-      return user !== null;
-    },
-    listEligiblePlatformUsers: async (context, query) => {
-      const criteria = { tenantId: context.tenantId };
-      if (query.search !== null) {
-        criteria.name = { $regex: escapeRegex(query.search), $options: 'i' };
-      }
-      const users = await findUsers(criteria, '_id name role', {
-        limit: query.limit,
-        offset: query.offset,
-        sort: { name: 1, _id: 1 },
-      });
-      return mapWhatsAppCompanyLineAdminUsers(users);
-    },
+    ...createWhatsAppCompanyLineAdminUserResolvers(listVerifiedLeafTenantUsers),
   },
   isLeafUser: (req) => req.user?.provider === 'leaf',
   getOwnedConversation: async (userId, conversationId) =>

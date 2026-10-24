@@ -80,7 +80,10 @@ export type {
   WhatsAppCompanyLineSummary,
 } from './store';
 export { WhatsAppCompanyLineError } from './types';
-export { mapWhatsAppCompanyLineAdminUsers } from './users';
+export {
+  createWhatsAppCompanyLineAdminUserResolvers,
+  mapWhatsAppCompanyLineAdminUsers,
+} from './users';
 export type { WhatsAppCompanyLineAdminUser, WhatsAppCompanyLineAdminUserRecord } from './users';
 export type {
   IdentifiedWhatsAppCompanyLine,

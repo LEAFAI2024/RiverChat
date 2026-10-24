@@ -138,11 +138,13 @@ describe('claimVerifiedLeafNativeUserTenant', () => {
   const tenantId = 'verified-tenant';
   const leafUserId = 'verified-leaf-user';
 
-  async function insertLegacyLeafUser(input: {
-    tenantId?: string;
-    provider?: string;
-    idOnTheSource?: string;
-  } = {}) {
+  async function insertLegacyLeafUser(
+    input: {
+      tenantId?: string;
+      provider?: string;
+      idOnTheSource?: string;
+    } = {},
+  ) {
     const _id = new mongoose.Types.ObjectId();
     await User.collection.insertOne({
       _id,
@@ -158,12 +160,14 @@ describe('claimVerifiedLeafNativeUserTenant', () => {
   it('claims one exact legacy identity inside the verified tenant', async () => {
     const userId = await insertLegacyLeafUser();
 
-    const result = await tenantStorage.run({ tenantId }, async () =>
-      await methods.claimVerifiedLeafNativeUserTenant({
-        userId: userId.toString(),
-        leafUserId,
-        tenantId,
-      }),
+    const result = await tenantStorage.run(
+      { tenantId },
+      async () =>
+        await methods.claimVerifiedLeafNativeUserTenant({
+          userId: userId.toString(),
+          leafUserId,
+          tenantId,
+        }),
     );
 
     expect(result).toEqual({ ok: true, value: 'claimed' });
@@ -177,12 +181,14 @@ describe('claimVerifiedLeafNativeUserTenant', () => {
   it('does not claim an account with a different source identity', async () => {
     const userId = await insertLegacyLeafUser({ idOnTheSource: 'another-leaf-user' });
 
-    const result = await tenantStorage.run({ tenantId }, async () =>
-      await methods.claimVerifiedLeafNativeUserTenant({
-        userId: userId.toString(),
-        leafUserId,
-        tenantId,
-      }),
+    const result = await tenantStorage.run(
+      { tenantId },
+      async () =>
+        await methods.claimVerifiedLeafNativeUserTenant({
+          userId: userId.toString(),
+          leafUserId,
+          tenantId,
+        }),
     );
 
     expect(result).toEqual({ ok: false, error: { code: 'identity_mismatch' } });
@@ -192,12 +198,14 @@ describe('claimVerifiedLeafNativeUserTenant', () => {
   it('refuses a user already claimed by another tenant', async () => {
     const userId = await insertLegacyLeafUser({ tenantId: 'another-tenant' });
 
-    const result = await tenantStorage.run({ tenantId }, async () =>
-      await methods.claimVerifiedLeafNativeUserTenant({
-        userId: userId.toString(),
-        leafUserId,
-        tenantId,
-      }),
+    const result = await tenantStorage.run(
+      { tenantId },
+      async () =>
+        await methods.claimVerifiedLeafNativeUserTenant({
+          userId: userId.toString(),
+          leafUserId,
+          tenantId,
+        }),
     );
 
     expect(result).toEqual({ ok: false, error: { code: 'tenant_conflict' } });
@@ -2884,6 +2892,159 @@ describe('User Methods - Database Tests', () => {
       const users = await methods.findUsers({});
       expect(users).toHaveLength(5);
     });
+  });
+});
+
+describe('listVerifiedLeafTenantUsers', () => {
+  it('returns exact tenant identity matches, including unclaimed legacy docs, and excludes other tenants', async () => {
+    const tenantId = 'tenant-whatsapp';
+    const ids = {
+      current: new mongoose.Types.ObjectId(),
+      legacy: new mongoose.Types.ObjectId(),
+      otherTenant: new mongoose.Types.ObjectId(),
+      identityMismatch: new mongoose.Types.ObjectId(),
+    };
+    await User.collection.insertMany([
+      {
+        _id: ids.current,
+        name: 'Teow',
+        email: 'teow@example.com',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-teow',
+        role: 'USER',
+        tenantId,
+      },
+      {
+        _id: ids.legacy,
+        name: 'Chan Ee Lin',
+        email: 'chan@example.com',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-chan',
+        role: 'USER',
+      },
+      {
+        _id: ids.otherTenant,
+        name: 'Other tenant',
+        email: 'other@example.com',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-other',
+        role: 'USER',
+        tenantId: 'tenant-other',
+      },
+      {
+        _id: ids.identityMismatch,
+        name: 'Wrong LEAF identity',
+        email: 'wrong@example.com',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-chan',
+        role: 'USER',
+      },
+    ]);
+
+    const users = await methods.listVerifiedLeafTenantUsers({
+      tenantId,
+      identities: [
+        {
+          riverUserId: ids.current.toString(),
+          leafUserId: 'leaf-teow',
+          displayName: 'Teow',
+        },
+        {
+          riverUserId: ids.legacy.toString(),
+          leafUserId: 'leaf-chan',
+          displayName: 'Chan Ee Lin',
+        },
+        {
+          riverUserId: ids.otherTenant.toString(),
+          leafUserId: 'leaf-other',
+          displayName: 'Other tenant',
+        },
+        {
+          riverUserId: ids.identityMismatch.toString(),
+          leafUserId: 'leaf-verified-for-someone-else',
+          displayName: 'Wrong LEAF identity',
+        },
+      ],
+      search: null,
+      offset: 0,
+      limit: 50,
+    });
+
+    expect(users).toEqual([
+      { platformUserId: ids.legacy.toString(), displayName: 'Chan Ee Lin', role: 'USER' },
+      { platformUserId: ids.current.toString(), displayName: 'Teow', role: 'USER' },
+    ]);
+  });
+
+  it('uses verified identity names when a legacy platform profile has no name and paginates search results', async () => {
+    const firstId = new mongoose.Types.ObjectId();
+    const secondId = new mongoose.Types.ObjectId();
+    await User.collection.insertMany([
+      {
+        _id: firstId,
+        email: 'teow@example.com',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-teow',
+        role: 'USER',
+      },
+      {
+        _id: secondId,
+        name: 'Teow Assistant',
+        email: 'assistant@example.com',
+        provider: 'leaf',
+        idOnTheSource: 'leaf-assistant',
+        role: 'ADMIN',
+      },
+    ]);
+
+    const users = await methods.listVerifiedLeafTenantUsers({
+      tenantId: 'tenant-whatsapp',
+      identities: [
+        { riverUserId: firstId.toString(), leafUserId: 'leaf-teow', displayName: 'Teow' },
+        {
+          riverUserId: secondId.toString(),
+          leafUserId: 'leaf-assistant',
+          displayName: 'Teow Assistant',
+        },
+      ],
+      search: 'teow',
+      offset: 1,
+      limit: 1,
+    });
+
+    expect(users).toHaveLength(1);
+    expect(users[0]).toEqual({
+      platformUserId: secondId.toString(),
+      displayName: 'Teow Assistant',
+      role: 'ADMIN',
+    });
+  });
+
+  it('rejects malformed trusted identity input and excludes the system tenant', async () => {
+    const validIdentity = {
+      riverUserId: new mongoose.Types.ObjectId().toString(),
+      leafUserId: 'leaf-teow',
+      displayName: 'Teow',
+    };
+
+    await expect(
+      methods.listVerifiedLeafTenantUsers({
+        tenantId: '__SYSTEM__',
+        identities: [validIdentity],
+        search: null,
+        offset: 0,
+        limit: 1,
+      }),
+    ).rejects.toThrow('WHATSAPP_PLATFORM_USER_DIRECTORY_INVALID');
+    await expect(
+      methods.listVerifiedLeafTenantUsers({
+        tenantId: 'tenant-whatsapp',
+        identities: [{ ...validIdentity, riverUserId: 'not-an-object-id' }],
+        search: null,
+        offset: 0,
+        limit: 1,
+      }),
+    ).rejects.toThrow('WHATSAPP_PLATFORM_USER_IDENTITY_INVALID');
   });
 });
 

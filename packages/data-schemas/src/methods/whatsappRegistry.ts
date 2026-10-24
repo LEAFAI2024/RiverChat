@@ -35,6 +35,13 @@ export interface WhatsAppProjectRecord {
   readonly memberUserIds: readonly string[];
 }
 
+/** A verified, tenant-scoped bridge between a RiverChat User and its LEAF identity. */
+export interface WhatsAppTenantPlatformIdentity {
+  readonly riverUserId: string;
+  readonly leafUserId: string;
+  readonly displayName: string;
+}
+
 export interface WhatsAppNumberUserAssignment {
   readonly lineId: string;
   readonly userId: string | null;
@@ -209,6 +216,40 @@ function validateRevision(revision: number): void {
 
 export class WhatsAppRegistryStore {
   constructor(private readonly pool: WhatsAppCompanyPolicyPool) {}
+
+  async listTenantPlatformIdentities(tenantId: string): Promise<WhatsAppTenantPlatformIdentity[]> {
+    if (!validText(tenantId)) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');
+    const client = await this.pool.connect();
+    try {
+      const result = await client.query<{
+        river_user_id: string;
+        leaf_user_id: string;
+        name: string;
+      }>(
+        `SELECT river_user_id,leaf_user_id,name
+         FROM leaf_foundation.identities
+         WHERE tenant_id=$1 AND verified_at IS NOT NULL
+         ORDER BY name,river_user_id`,
+        [tenantId],
+      );
+      return result.rows.map((row) => {
+        if (
+          !validText(row.river_user_id) ||
+          !validText(row.leaf_user_id) ||
+          !validText(row.name, 2000)
+        ) {
+          throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_RECORD_INVALID');
+        }
+        return {
+          riverUserId: row.river_user_id,
+          leafUserId: row.leaf_user_id,
+          displayName: row.name,
+        };
+      });
+    } finally {
+      client.release();
+    }
+  }
 
   async listProjects(tenantId: string): Promise<WhatsAppProjectRecord[]> {
     if (!validText(tenantId)) throw new WhatsAppRegistryError('WHATSAPP_REGISTRY_INVALID');

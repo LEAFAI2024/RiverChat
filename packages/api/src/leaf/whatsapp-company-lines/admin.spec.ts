@@ -10,10 +10,7 @@ import type {
   WhatsAppCompanyLineAdminPermission,
   WhatsAppCompanyLineIdentityConfirmationInput,
 } from './admin';
-import type {
-  PendingWhatsAppCompanyLine,
-  VerifiedPhoneIdentityEvidence,
-} from './types';
+import type { PendingWhatsAppCompanyLine, VerifiedPhoneIdentityEvidence } from './types';
 import { createWhatsAppCompanyLineAdminRouter } from './admin';
 import { verifyWhatsAppCompanyLineIdentity } from './domain';
 import { WhatsAppCompanyLineError } from './types';
@@ -23,6 +20,11 @@ const actorUserId = 'admin-trusted';
 const lineId = '12345678-1234-4234-8234-123456789abc';
 const providerAccountId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 const platformUserId = 'river-user-42';
+const platformIdentity = {
+  riverUserId: platformUserId,
+  leafUserId: 'leaf-user-42',
+  displayName: 'Platform user',
+};
 const reason = 'Company line ownership setup';
 const occurredAt = '2026-10-12T01:02:03.000Z';
 
@@ -102,6 +104,7 @@ function setup() {
     listCompanies: jest.fn(async () => []),
     listCompanyNumbers: jest.fn(async () => []),
     listNumberUserAssignments: jest.fn(async () => []),
+    listTenantPlatformIdentities: jest.fn(async () => [platformIdentity]),
     listProjects: jest.fn(async () => []),
     listProjectCompanies: jest.fn(async () => []),
     createCompany: jest.fn(async (input) => ({
@@ -153,7 +156,7 @@ function setup() {
   const isEligiblePlatformUser = jest.fn<
     ReturnType<WhatsAppCompanyLineAdminOptions['isEligiblePlatformUser']>,
     Parameters<WhatsAppCompanyLineAdminOptions['isEligiblePlatformUser']>
-  >(async (_context: WhatsAppCompanyLineAdminContext, _platformUserId: string) => true);
+  >(async (_context: WhatsAppCompanyLineAdminContext, _identity) => true);
   const listEligiblePlatformUsers = jest.fn<
     ReturnType<WhatsAppCompanyLineAdminOptions['listEligiblePlatformUsers']>,
     Parameters<WhatsAppCompanyLineAdminOptions['listEligiblePlatformUsers']>
@@ -385,7 +388,7 @@ test('administrator assigns a Number directly to an eligible system User', async
   expect(response.status).toBe(200);
   expect(state.isEligiblePlatformUser).toHaveBeenCalledWith(
     { tenantId, actorUserId },
-    platformUserId,
+    platformIdentity,
   );
   expect(state.registryStore.assignNumberToUser).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -546,8 +549,23 @@ it('lists eligible platform users in the trusted company scope with only mapping
 
   expect(state.listEligiblePlatformUsers).toHaveBeenCalledWith(
     { tenantId, actorUserId },
+    [platformIdentity],
     { search: null, offset: 0, limit: 51 },
   );
+});
+
+it('does not assign a Number to a user without a verified tenant identity', async () => {
+  const state = setup();
+  jest.mocked(state.registryStore.listTenantPlatformIdentities).mockResolvedValue([]);
+
+  const result = await request(state.app)
+    .put(`/admin/whatsapp-company-lines/numbers/${lineId}/assignment`)
+    .send({ userId: platformUserId, expectedRevision: 0, reason });
+
+  expect(result.status).toBe(404);
+  expect(result.body.error_code).toBe('WHATSAPP_COMPANY_LINE_ADMIN_PLATFORM_USER_NOT_FOUND');
+  expect(state.isEligiblePlatformUser).not.toHaveBeenCalled();
+  expect(state.registryStore.assignNumberToUser).not.toHaveBeenCalled();
 });
 
 it('shows read-only legacy inventory and keeps unverified or incomplete scopes quarantined', async () => {

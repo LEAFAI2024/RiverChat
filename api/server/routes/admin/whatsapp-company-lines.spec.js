@@ -32,6 +32,9 @@ const mockCreateLeafRuntime = jest.fn((options) => ({
     },
     registryStore: {
       listCompanies: async () => [],
+      listCompanyNumbers: async () => [],
+      listNumberUserAssignments: async () => [],
+      listTenantPlatformIdentities: async () => [],
       listProjects: async () => [],
       listProjectCompanies: async () => [],
       createCompany: async () => {
@@ -45,6 +48,9 @@ const mockCreateLeafRuntime = jest.fn((options) => ({
       },
       setProjectCompany: async () => {
         throw new Error('UNEXPECTED_PROJECT_COMPANY_WRITE');
+      },
+      assignNumberToUser: async () => {
+        throw new Error('UNEXPECTED_NUMBER_ASSIGNMENT');
       },
     },
     accessStore: {
@@ -149,9 +155,7 @@ beforeAll(() => {
     mockCreateLeafRuntime({
       whatsappCompanyLineAdmin: {
         resolveTrustedContext: async (req) =>
-          req.user?.tenantId === tenantId
-            ? { tenantId, actorUserId: req.user.id }
-            : null,
+          req.user?.tenantId === tenantId ? { tenantId, actorUserId: req.user.id } : null,
         authorize: async (_req, context, permission) =>
           mockHasCapabilityForPrincipals({
             principals: [{ id: context.actorUserId }],

@@ -176,6 +176,7 @@ export type {
   WhatsAppProjectCompanyLink,
   WhatsAppProjectCompanyWrite,
   WhatsAppProjectRecord,
+  WhatsAppTenantPlatformIdentity,
   WhatsAppRegistryErrorCode,
 } from './methods/whatsappRegistry';
 export {

@@ -44,7 +44,12 @@ import {
 } from './refreshTokenBridge';
 import { createSessionMethods, DEFAULT_REFRESH_TOKEN_EXPIRY, type SessionMethods } from './session';
 import { createPasskeyMethods, type PasskeyMethods } from './passkey';
-import { createUserMethods, DEFAULT_SESSION_EXPIRY, type UserMethods } from './user';
+import {
+  createUserMethods,
+  DEFAULT_SESSION_EXPIRY,
+  type UserMethods,
+  type VerifiedLeafTenantUserRecord,
+} from './user';
 import { createTokenMethods, type TokenMethods } from './token';
 import { createTokenListMethods, type TokenListMethods } from './tokenList';
 import { createRoleMethods, RoleConflictError } from './role';
@@ -632,6 +637,7 @@ export {
 
 export type {
   UserMethods,
+  VerifiedLeafTenantUserRecord,
   PasskeyMethods,
   SessionMethods,
   TokenMethods,

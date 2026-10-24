@@ -133,6 +133,12 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry: unknown) => typeof entry === 'string');
 }
 
+export interface VerifiedLeafTenantUserRecord {
+  readonly platformUserId: string;
+  readonly displayName: string;
+  readonly role: string | null;
+}
+
 /** Factory function that takes mongoose instance and returns the methods */
 export function createUserMethods(
   mongoose: typeof import('mongoose'),
@@ -147,6 +153,17 @@ export function createUserMethods(
     fieldsToSelect?: string | string[] | null,
     options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
   ) => Promise<IUser[]>;
+  listVerifiedLeafTenantUsers: (input: {
+    tenantId: string;
+    identities: readonly {
+      riverUserId: string;
+      leafUserId: string;
+      displayName: string;
+    }[];
+    search: string | null;
+    offset: number;
+    limit: number;
+  }) => Promise<VerifiedLeafTenantUserRecord[]>;
   findOwnerContactUsers: (
     ownerIds: string[],
   ) => Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>>;
@@ -350,6 +367,109 @@ export function createUserMethods(
     }
     return await query.lean<IUser[]>();
   }
+
+  /**
+   * Finds only User documents represented by the caller's verified, tenant-scoped identity list.
+   * A system-scoped Mongoose query is intentional here: legacy LEAF accounts may not yet have
+   * tenantId on their Mongo document. The exact identity allowlist and tenant-or-unclaimed
+   * predicate keep this lookup scoped without exposing other tenants' legacy documents.
+   */
+  async function listVerifiedLeafTenantUsers(input: {
+    tenantId: string;
+    identities: readonly {
+      riverUserId: string;
+      leafUserId: string;
+      displayName: string;
+    }[];
+    search: string | null;
+    offset: number;
+    limit: number;
+  }): Promise<VerifiedLeafTenantUserRecord[]> {
+    const { tenantId, identities, search, offset, limit } = input;
+    if (
+      typeof tenantId !== 'string' ||
+      tenantId.length === 0 ||
+      tenantId.trim() !== tenantId ||
+      tenantId === SYSTEM_TENANT_ID ||
+      !Array.isArray(identities) ||
+      (search !== null && (typeof search !== 'string' || search.length > 256)) ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      limit > 501
+    ) {
+      throw new Error('WHATSAPP_PLATFORM_USER_DIRECTORY_INVALID');
+    }
+    if (identities.length === 0) return [];
+
+    const identityByRiverId = new Map<string, (typeof identities)[number]>();
+    const objectIds = identities.map((identity) => {
+      if (
+        !identity ||
+        !mongoose.Types.ObjectId.isValid(identity.riverUserId) ||
+        typeof identity.leafUserId !== 'string' ||
+        identity.leafUserId.length === 0 ||
+        identity.leafUserId.trim() !== identity.leafUserId ||
+        typeof identity.displayName !== 'string' ||
+        identity.displayName.length === 0 ||
+        identity.displayName.length > 2000 ||
+        identity.displayName.trim() !== identity.displayName ||
+        identityByRiverId.has(identity.riverUserId)
+      ) {
+        throw new Error('WHATSAPP_PLATFORM_USER_IDENTITY_INVALID');
+      }
+      identityByRiverId.set(identity.riverUserId, identity);
+      return new mongoose.Types.ObjectId(identity.riverUserId);
+    });
+
+    const User = mongoose.models.User as mongoose.Model<IUser>;
+    const records = await tenantStorage.run(
+      { tenantId: SYSTEM_TENANT_ID },
+      async () =>
+        await User.find({
+          _id: { $in: objectIds },
+          provider: 'leaf',
+          idOnTheSource: { $in: identities.map((identity) => identity.leafUserId) },
+          tenantId: { $in: [tenantId, null, ''] },
+        })
+          .select('_id name role idOnTheSource')
+          .lean<IUser[]>(),
+    );
+
+    const searchValue = search?.toLowerCase() ?? null;
+    const eligible = records.flatMap((record) => {
+      const platformUserId = record._id.toString();
+      const identity = identityByRiverId.get(platformUserId);
+      if (!identity || identity.leafUserId !== record.idOnTheSource) return [];
+      const name: string =
+        typeof record.name === 'string' && record.name.trim().length > 0
+          ? record.name
+          : identity.displayName;
+      if (record.role != null && typeof record.role !== 'string') {
+        throw new Error('WHATSAPP_PLATFORM_USER_RECORD_INVALID');
+      }
+      if (searchValue !== null && !name.toLowerCase().includes(searchValue)) return [];
+      return [
+        {
+          _id: record._id,
+          name,
+          ...(typeof record.role === 'string' ? { role: record.role } : {}),
+        },
+      ];
+    });
+
+    eligible.sort((left, right) => {
+      const byName = left.name.localeCompare(right.name);
+      return byName === 0 ? left._id.toString().localeCompare(right._id.toString()) : byName;
+    });
+    return eligible.slice(offset, offset + limit).map((record) => ({
+      platformUserId: record._id.toString(),
+      displayName: record.name,
+      role: typeof record.role === 'string' ? record.role : null,
+    }));
+  }
+
   async function findOwnerContactUsers(
     ownerIds: string[],
   ): Promise<Array<Pick<IUser, '_id' | 'name' | 'username'>>> {
@@ -1393,6 +1513,7 @@ export function createUserMethods(
   return {
     findUser,
     findUsers,
+    listVerifiedLeafTenantUsers,
     findOwnerContactUsers,
     countUsers,
     createUser,
