@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import type { Redis } from 'ioredis';
+import { InMemoryEventTransport } from '../implementations/InMemoryEventTransport';
+import { composeActionTerminalHandler } from '../../actionGovernance/terminal';
+import { GenerationJobManagerClass } from '../GenerationJobManager';
 import { RedisJobStore } from '../implementations/RedisJobStore';
 
 // Real Redis commands over docker exec keep this synthetic server entirely off host ports.
@@ -68,6 +71,78 @@ isolated('marked native terminal CAS on isolated real Redis', () => {
       0,
     );
     assert.equal(Object.keys(inspected.HostConfig.PortBindings ?? {}).length, 0);
+  });
+  test.each(['complete', 'error', 'aborted'] as const)(
+    'a late marker after %s retains retry membership and extended TTL after audit failure',
+    async (status) => {
+      const store = new RedisJobStore(transport(), { completedTtl: 60, requiresActionTtl: 600 });
+      const manager = new GenerationJobManagerClass();
+      manager.configure({
+        jobStore: store,
+        eventTransport: new InMemoryEventTransport(),
+        cleanupOnComplete: false,
+      });
+      const stream = `wa-late-${status}-redis`;
+      try {
+        const job = await store.createJob(stream, 'owner', 'conversation', 'tenant');
+        await store.transitionStatus(stream, {
+          from: 'running',
+          to: status,
+          expectCreatedAt: job.createdAt,
+          patch: { completedAt: Date.now() },
+        });
+        const audit = jest.fn().mockRejectedValue(new Error('synthetic audit outage'));
+        manager.setTerminalHostActionHandler(composeActionTerminalHandler(jest.fn(), audit));
+        await manager.updateMetadata(stream, { whatsAppActionRun: true }, job.createdAt);
+        expect(audit).not.toHaveBeenCalled();
+        expect(await store.getJob(stream)).toMatchObject({
+          status,
+          terminalHostActionPending: true,
+          whatsAppActionRun: true,
+        });
+        expect(command('ttl', [`stream:{${stream}}:job`])).toBeGreaterThan(500);
+        expect(await manager.retryTerminalHostAction(stream, job.createdAt)).toBe(false);
+        expect(
+          (await store.getTerminalHostActionJobs()).some((item) => item.streamId === stream),
+        ).toBe(true);
+        expect(await store.getJob(stream)).toHaveProperty('terminalHostActionPending', true);
+      } finally {
+        await manager.destroy();
+      }
+    },
+  );
+  test('a late marker for an obsolete Redis epoch cannot arm the replacement', async () => {
+    const store = new RedisJobStore(transport());
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      cleanupOnComplete: false,
+    });
+    const stream = 'wa-late-replacement-redis';
+    try {
+      const old = await store.createJob(stream, 'owner', 'conversation', 'tenant');
+      await store.transitionStatus(stream, {
+        from: 'running',
+        to: 'aborted',
+        expectCreatedAt: old.createdAt,
+        patch: { completedAt: Date.now() },
+      });
+      const fresh = await store.createJob(stream, 'owner', 'conversation', 'tenant');
+      await expect(
+        manager.updateMetadata(stream, { whatsAppActionRun: true }, old.createdAt),
+      ).rejects.toThrow('WHATSAPP_ACTION_MARKER_NOT_SAVED');
+      expect(await store.getJob(stream)).toMatchObject({
+        createdAt: fresh.createdAt,
+        status: 'running',
+      });
+      expect((await store.getJob(stream))?.whatsAppActionRun).toBeUndefined();
+      expect(
+        (await store.getTerminalHostActionJobs()).some((item) => item.streamId === stream),
+      ).toBe(false);
+    } finally {
+      await manager.destroy();
+    }
   });
   test('serializes/restores marker and arms retained retry discovery in the same terminal transition', async () => {
     const store = new RedisJobStore(transport());

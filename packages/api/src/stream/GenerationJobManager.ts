@@ -8181,6 +8181,12 @@ class GenerationJobManagerClass {
     expectedCreatedAt?: number,
   ): Promise<void> {
     const generationId = expectedCreatedAt ?? this.runtimeState.get(streamId)?.createdAt;
+    if (
+      metadata.whatsAppActionRun === true &&
+      (generationId == null || !Number.isSafeInteger(generationId) || generationId <= 0)
+    ) {
+      throw new Error('WHATSAPP_ACTION_MARKER_EPOCH_REQUIRED');
+    }
     const updates: Partial<SerializableJobData> = {
       ...sanitizeJobMetadata(metadata),
       ...(metadata.userSubmittedPaths && {
@@ -8191,6 +8197,42 @@ class GenerationJobManagerClass {
       }),
     };
     await this.jobStore.updateJob(streamId, updates, generationId);
+    if (metadata.whatsAppActionRun !== true) return;
+
+    const marked = await this.jobStore.getJob(streamId);
+    if (!marked || marked.createdAt !== generationId || marked.whatsAppActionRun !== true) {
+      throw new Error('WHATSAPP_ACTION_MARKER_NOT_SAVED');
+    }
+    if (marked.status === 'running' || marked.status === 'requires_action') return;
+    if (
+      !['complete', 'error', 'aborted'].includes(marked.status) ||
+      typeof this.jobStore.transitionStatus !== 'function'
+    ) {
+      throw new Error('WHATSAPP_ACTION_TERMINAL_RETRY_UNSUPPORTED');
+    }
+    // A producer may publish its marker after the terminal CAS. Re-arm through
+    // the store's terminal primitive so retry discovery and retention accompany it.
+    const armed = await this.jobStore.transitionStatus(streamId, {
+      from: marked.status,
+      to: marked.status,
+      expectCreatedAt: generationId,
+      patch: {
+        whatsAppActionRun: true,
+        terminalHostActionPending: true,
+        terminalHostActionRefreshedAt: Date.now(),
+      },
+    });
+    if (!armed) throw new Error('WHATSAPP_ACTION_TERMINAL_RETRY_NOT_SAVED');
+    const retained = await this.jobStore.getJob(streamId);
+    if (
+      !retained ||
+      retained.createdAt !== generationId ||
+      retained.status !== marked.status ||
+      retained.whatsAppActionRun !== true ||
+      retained.terminalHostActionPending !== true
+    ) {
+      throw new Error('WHATSAPP_ACTION_TERMINAL_RETRY_NOT_SAVED');
+    }
   }
 
   /** Stages exact detached terminal evidence in the generation-owned job outbox
