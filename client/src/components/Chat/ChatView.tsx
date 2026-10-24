@@ -208,33 +208,33 @@ function ChatView({
     </>
   );
 
-  if (isError && !isLandingPage) {
+  if (!isLandingPage) {
     content =
-      messages == null ? (
+      isError && messages == null ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4" role="alert">
           {messageReadError}
         </div>
+      ) : isLoading && messages == null && conversationId !== Constants.NEW_CONVO ? (
+        <LoadingSpinner />
       ) : (
         <>
-          <div
-            className="flex shrink-0 flex-wrap items-center justify-center gap-3 p-4"
-            role="alert"
-          >
-            {messageReadError}
-          </div>
+          {isError && (
+            <div
+              className="flex shrink-0 flex-wrap items-center justify-center gap-3 p-4"
+              role="alert"
+            >
+              {messageReadError}
+            </div>
+          )}
           <MessagesView
+            key={conversationId}
             messagesTree={messagesTree}
             messages={messages}
             olderMessages={olderMessages}
+            initialMessagesReady={!isLoading && !isFetching && !isError}
           />
         </>
       );
-  } else if (isLoading && conversationId !== Constants.NEW_CONVO) {
-    content = <LoadingSpinner />;
-  } else if (!isLandingPage) {
-    content = (
-      <MessagesView messagesTree={messagesTree} messages={messages} olderMessages={olderMessages} />
-    );
   } else {
     content = <Landing centerFormOnLanding={centerFormOnLanding} />;
   }

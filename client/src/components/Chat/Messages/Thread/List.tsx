@@ -1,9 +1,12 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { MutableRefObject, RefObject } from 'react';
+import type { ThreadScrollControl } from '~/hooks/Messages/useVirtualMessageScrolling';
 import type { ThreadRow } from '~/utils/thread';
 import type { TMessageProps } from '~/common';
 import { registerVirtualizedRowCapture } from '~/hooks/Messages/useProgressiveRowMount';
+import { autoScrollAtom } from '~/store/autoScroll';
 import Row from './Row';
 
 type ListProps = {
@@ -12,26 +15,89 @@ type ListProps = {
   setCurrentEditId: TMessageProps['setCurrentEditId'];
   scrollableRef: RefObject<HTMLDivElement | null>;
   navigationRef: MutableRefObject<((messageId: string) => boolean) | null>;
+  scrollControlRef: MutableRefObject<ThreadScrollControl | null>;
+  initialMessagesReady: boolean;
+  latestRequest: number;
+  readerIntent: MutableRefObject<number>;
+  followOutput?: boolean;
 };
 
 /**
  * Flat thread renderer. The virtualizer keys by message identity so prepending older
  * history preserves the existing viewport rows and their measured heights.
  */
-function List({ rows, currentEditId, setCurrentEditId, scrollableRef, navigationRef }: ListProps) {
+function List({
+  rows,
+  currentEditId,
+  setCurrentEditId,
+  scrollableRef,
+  navigationRef,
+  scrollControlRef,
+  initialMessagesReady,
+  latestRequest,
+  readerIntent,
+  followOutput = true,
+}: ListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
   const [captureAll, setCaptureAll] = useState(false);
+  const [scrollElementReady, setScrollElementReady] = useState(false);
+  const autoScroll = useAtomValue(autoScrollAtom);
+  const landedConversation = useRef<string | null>(null);
+  const handledLatestRequest = useRef(latestRequest);
+  const getItemKey = useCallback((index: number) => rows[index].message.messageId, [rows]);
   const getScrollElement = useCallback(() => scrollableRef.current, [scrollableRef]);
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement,
     estimateSize: () => 320,
-    getItemKey: (index) => rows[index]?.message.messageId ?? index,
+    getItemKey,
     measureElement: (element) => element.getBoundingClientRect().height,
     overscan: 6,
+    anchorTo: 'end',
+    followOnAppend: autoScroll && followOutput,
+    scrollEndThreshold: 8,
+    useAnimationFrameWithResizeObserver: true,
     scrollMargin,
   });
+  useLayoutEffect(() => {
+    const control = {
+      toLatest: () => virtualizer.scrollToEnd(),
+      cancel: () => virtualizer.cancelScroll(),
+    };
+    scrollControlRef.current = control;
+    return () => {
+      if (scrollControlRef.current === control) scrollControlRef.current = null;
+    };
+  }, [scrollControlRef, virtualizer]);
+
+  const conversationId = rows[0]?.message.conversationId;
+  useLayoutEffect(() => {
+    if (!conversationId || !scrollElementReady || !initialMessagesReady || !rows.length) return;
+    if (landedConversation.current !== conversationId) {
+      landedConversation.current = conversationId;
+      if (readerIntent.current === 0) virtualizer.scrollToEnd();
+    }
+    if (handledLatestRequest.current !== latestRequest) {
+      handledLatestRequest.current = latestRequest;
+      virtualizer.scrollToEnd();
+    }
+  }, [
+    conversationId,
+    initialMessagesReady,
+    latestRequest,
+    readerIntent,
+    rows.length,
+    scrollElementReady,
+    virtualizer,
+  ]);
+
+  useLayoutEffect(() => {
+    const retained = new Set(rows.map((row) => row.message.messageId));
+    for (const key of virtualizer.itemSizeCache.keys()) {
+      if (!retained.has(String(key))) virtualizer.itemSizeCache.delete(key);
+    }
+  }, [rows, virtualizer]);
   const navigateToMessage = useCallback(
     (messageId: string) => {
       const index = rows.findIndex((row) => row.message.messageId === messageId);
@@ -42,18 +108,19 @@ function List({ rows, currentEditId, setCurrentEditId, scrollableRef, navigation
     [rows, virtualizer],
   );
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     navigationRef.current = navigateToMessage;
     return () => {
       if (navigationRef.current === navigateToMessage) navigationRef.current = null;
     };
   }, [navigationRef, navigateToMessage]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const updateMargin = () => {
       const list = listRef.current;
       const scrollable = scrollableRef.current;
       if (!list || !scrollable) return;
+      setScrollElementReady(scrollable.clientHeight > 0);
       const nextMargin =
         list.getBoundingClientRect().top -
         scrollable.getBoundingClientRect().top -
@@ -106,7 +173,7 @@ function List({ rows, currentEditId, setCurrentEditId, scrollableRef, navigation
             key={virtualItem.key}
             data-index={virtualItem.index}
             ref={captureAll ? undefined : virtualizer.measureElement}
-            className={captureAll ? 'w-full' : 'absolute top-0 left-0 w-full'}
+            className={captureAll ? 'w-full' : 'absolute left-0 top-0 w-full'}
             style={
               captureAll
                 ? undefined
