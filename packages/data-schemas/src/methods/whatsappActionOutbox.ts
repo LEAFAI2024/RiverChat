@@ -237,6 +237,9 @@ export class WhatsAppActionOutbox {
     )
       fail('WHATSAPP_ACTION_OUTBOX_INPUT_INVALID');
     return this.transaction(async (client) => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+        `leaf_whatsapp.action_outbox.lease:${input.leaseToken}`,
+      ]);
       const reused = await client.query(
         `SELECT id FROM leaf_whatsapp.action_outbox
         WHERE $1::uuid = ANY(lease_tokens) LIMIT 1`,
