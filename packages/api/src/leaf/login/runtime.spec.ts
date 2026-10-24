@@ -187,6 +187,7 @@ async function createWorkRuntimeFixture(
   assignmentAllowed: (attempt: number) => boolean,
   options: {
     companyLinesEnabled?: boolean;
+    whatsappReadAllowed?: boolean;
     reportFailure?: jest.Mock;
     voiceBootstrapError?: Error;
     systemWorkSyncError?: Error;
@@ -445,6 +446,15 @@ async function createWorkRuntimeFixture(
       DELETE: false,
     };
   }
+  if (options.whatsappReadAllowed === true) {
+    userRole.permissions[PermissionTypes.LEAF_WHATSAPP] = {
+      USE: true,
+      READ: true,
+      CREATE: false,
+      UPDATE: false,
+      DELETE: false,
+    };
+  }
   const roleLookup = jest.fn(async (roleName: string) =>
     roleName === SystemRoles.USER ? userRole : null,
   );
@@ -524,6 +534,38 @@ async function createWorkRuntimeFixture(
     dispose,
   };
 }
+
+describe('company WhatsApp assistant request scope', () => {
+  test('does not let the model read a Group outside the captured conversation scope', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true, {
+      companyLinesEnabled: true,
+      whatsappReadAllowed: true,
+    });
+    const readPort = fixture.response.locals.leafWhatsAppCompanyLineReadPort as (
+      operation: 'accounts',
+      input: { groupId: string },
+    ) => Promise<unknown>;
+
+    try {
+      expect(readPort).toEqual(expect.any(Function));
+      await expect(readPort('accounts', { groupId: '902' })).rejects.toMatchObject({
+        code: 'GROUP_NOT_AUTHORIZED',
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
+  test('does not expose the assistant read port when company lines are disabled', async () => {
+    const fixture = await createWorkRuntimeFixture(() => true);
+
+    try {
+      expect(fixture.response.locals.leafWhatsAppCompanyLineReadPort).toBeUndefined();
+    } finally {
+      await fixture.dispose();
+    }
+  });
+});
 
 function createRuntimeErrorResponse(): Response {
   return {

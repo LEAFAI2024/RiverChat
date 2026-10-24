@@ -453,6 +453,52 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     if (projectLineIds.length === 0) return [];
     return companyLineStore.listLinesByIds(owner.tenantId, projectLineIds);
   };
+  const listAssistantAssignedCompanyLines = async (
+    owner: WhatsAppOwner,
+    groupId: string,
+  ): Promise<WhatsAppCompanyLineSummary[]> => {
+    if (!/^[1-9][0-9]*$/.test(groupId)) throw new FoundationError('GROUP_NOT_AUTHORIZED');
+    const [groupLineIds, assignedLines] = await Promise.all([
+      companyAccessStore.projectMemberLineIdsForGroup(owner.tenantId, owner.riverUserId, groupId),
+      companyLineStore.listAssignedLines(owner.tenantId, owner.riverUserId),
+    ]);
+    const groupLineIdSet = new Set(groupLineIds);
+    const assignedLineIds = assignedLines
+      .map(({ line }) => line.lineId)
+      .filter((lineId) => groupLineIdSet.has(lineId));
+    if (assignedLineIds.length === 0) return [];
+    const assigned = await companyLineStore.listLinesByIds(owner.tenantId, assignedLineIds);
+    const current = assigned.filter(({ line }) =>
+      ['active', 'disconnected'].includes(line.lifecycle),
+    );
+    const policies = await Promise.all(
+      current.map(({ line }) => companyPolicyStore.get(owner.tenantId, line.lineId)),
+    );
+    return current.filter(({ line }, index) => {
+      if (!line.phoneIdentity) throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
+      const policy = policies[index];
+      if (!policy) throw new FoundationError('WHATSAPP_COMPANY_POLICY_REQUIRED');
+      return policy.receivingEnabled;
+    });
+  };
+  const resolveAssistantCompanyLineScope = async (
+    owner: WhatsAppOwner,
+    groupId: string,
+    accountId: string,
+  ): Promise<WhatsAppCompanyLineDataScope> => {
+    const matches = (await listAssistantAssignedCompanyLines(owner, groupId)).filter(
+      ({ line }) => line.phoneIdentity?.evidence.providerAccountReference === accountId,
+    );
+    if (matches.length !== 1) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+    const line = matches[0].line;
+    if (!line.phoneIdentity) throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
+    return {
+      tenantId: line.tenantId,
+      lineId: line.lineId,
+      identityGeneration: line.identityGeneration,
+      providerAccountReference: line.phoneIdentity.evidence.providerAccountReference,
+    };
+  };
   const companyLines: NonNullable<WhatsAppHttpOptions['companyLines']> = {
     async listAccounts(owner: WhatsAppOwner, companyAdminRead: boolean) {
       const [visibleLines, assignedLines] = await Promise.all([
@@ -744,20 +790,25 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         .filter((account) => activeIds.has(account.id))
         .map((account) => ({ id: account.id, label: account.label }));
     },
-    async readAssignedCompanyLineAccounts(owner: WhatsAppOwner) {
-      return (await companyLines.listAccounts(owner, false)).map(({ id, label }) => ({
-        id,
-        label,
-      }));
+    async readAssignedCompanyLineAccounts(owner: WhatsAppOwner, groupId: string) {
+      return (await listAssistantAssignedCompanyLines(owner, groupId)).map(
+        ({ line, displayName }) => {
+          if (!line.phoneIdentity) throw new FoundationError('WHATSAPP_COMPANY_LINE_UNVERIFIED');
+          return {
+            id: line.phoneIdentity.evidence.providerAccountReference,
+            label: displayName ?? line.phoneIdentity.e164PhoneNumber,
+          };
+        },
+      );
     },
     async readAssignedCompanyLineChats(
       owner: WhatsAppOwner,
+      groupId: string,
       accountId: string,
       search?: string,
       cursor?: string,
     ) {
-      const scope = await companyLines.resolveReadScope(owner, accountId, false);
-      if (!scope) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      const scope = await resolveAssistantCompanyLineScope(owner, groupId, accountId);
       return {
         accountId,
         page: await companyLines.listChats(
@@ -769,13 +820,13 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
     },
     async readAssignedCompanyLineMessages(
       owner: WhatsAppOwner,
+      groupId: string,
       accountId: string,
       chatId: string,
       query: { search?: string; after?: string; before?: string },
       cursor?: string,
     ) {
-      const scope = await companyLines.resolveReadScope(owner, accountId, false);
-      if (!scope) throw new FoundationError('WHATSAPP_ACCOUNT_NOT_FOUND');
+      const scope = await resolveAssistantCompanyLineScope(owner, groupId, accountId);
       return {
         accountId,
         chatId,

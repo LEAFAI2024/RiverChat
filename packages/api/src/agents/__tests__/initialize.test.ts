@@ -333,6 +333,35 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     ).toEqual([]);
     expect(resolveLeafExecutionTools(res, 'leaf', agent.id, names)).toEqual([]);
   });
+  test('installs only company-line read tools for the authenticated primary LEAF agent', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    res.locals = { leafWhatsAppCompanyLineReadPort: jest.fn().mockResolvedValue([]) };
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+
+    const installed: readonly GenericTool[] = result.tools;
+    const whatsappToolNames = installed
+      .filter((item) => typeof item !== 'string' && item.name.includes('whatsapp'))
+      .map((item) => item.name);
+    expect(whatsappToolNames).toEqual([
+      'leaf_company_whatsapp_lines',
+      'leaf_company_whatsapp_chats',
+      'leaf_company_whatsapp_messages',
+    ]);
+    expect(resolveLeafExecutionTools(res, 'leaf', agent.id, whatsappToolNames)).toHaveLength(3);
+  });
   test('does not register WhatsApp query tools when the loader omits structured tools', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];

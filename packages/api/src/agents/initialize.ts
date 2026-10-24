@@ -58,6 +58,7 @@ import type {
 } from '~/types';
 import type { ResolveLinkedInstructions, LinkedInstructionsFacts } from './instructions/linked';
 import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/types';
+import type { WhatsAppCompanyLineReadPort } from '../leaf/whatsapp/assistant-tools';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
 import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { RepositoryInstructionSource } from '../code/instructions';
@@ -124,6 +125,7 @@ import {
   hydrateChatProjectContextResources,
 } from '../projects/context';
 import { assertChatProjectInstructions, ChatProjectResourcesChangedError } from '../projects/turn';
+import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/assistant-tools';
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
@@ -2408,6 +2410,17 @@ export async function initializeAgent(
             maxToolResultCharsResolved,
           )
         : [];
+    if (typeof res.locals?.leafWhatsAppCompanyLineReadPort === 'function') {
+      workTools.push(
+        ...createWhatsAppCompanyLineAssistantReadTools(
+          res.locals.leafWhatsAppCompanyLineReadPort as WhatsAppCompanyLineReadPort,
+          maxToolResultCharsResolved,
+        ),
+      );
+      if (typeof res.locals.leafWhatsAppCompanyLineContext === 'string') {
+        appendAdditionalInstructions(agent, res.locals.leafWhatsAppCompanyLineContext);
+      }
+    }
     workTools.push(...notebookTools);
     if (
       typeof res.locals?.leafWorkToolPort === 'function' &&

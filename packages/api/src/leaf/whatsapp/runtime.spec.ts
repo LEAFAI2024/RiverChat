@@ -22,6 +22,7 @@ import {
   captureWhatsAppRuntimeSource,
   createWhatsAppRuntime,
 } from './runtime';
+import { WhatsAppCompanyLineDataStore as CompanyLineDataStore } from '../whatsapp-company-lines/line-data';
 import { WhatsAppCompanyLineStore as CompanyLineStore } from '../whatsapp-company-lines/store';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
 import { captureWhatsAppSource } from './capture';
@@ -240,6 +241,106 @@ describe('company account assignment visibility', () => {
         write_allowed: false,
       });
       expect(missingPolicy.body.accounts).toBeUndefined();
+    } finally {
+      await pool.end();
+    }
+  });
+});
+
+describe('company WhatsApp assistant reads are Project and User scoped', () => {
+  const tenantId = randomUUID();
+  const riverUserId = randomUUID();
+  const groupId = '901';
+  const lineId = randomUUID();
+  const accountId = randomUUID();
+  const assignedLine: WhatsAppCompanyLineSummary = {
+    line: {
+      tenantId,
+      lineId,
+      identityGeneration: 1,
+      lifecycle: 'active',
+      phoneIdentity: {
+        e164PhoneNumber: '+60164154938',
+        evidence: {
+          verificationStatus: 'verified',
+          tenantId,
+          lineId,
+          identityGeneration: 1,
+          providerAccountReference: accountId,
+          observedPhoneNumber: '+60164154938',
+          observedAt: '2026-10-20T00:00:00.000Z',
+          sourceKind: 'test-provider',
+          sourceReference: accountId,
+          verifiedAt: '2026-10-20T00:00:00.000Z',
+          verifiedByUserId: riverUserId,
+          verificationReference: accountId,
+        },
+      },
+    },
+    displayName: 'Teow work number',
+    createdByUserId: riverUserId,
+    createdAt: '2026-10-20T00:00:00.000Z',
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  test('requires exact Group mapping, direct User assignment, verified identity and receive policy', async () => {
+    const groupLines = jest
+      .spyOn(WhatsAppAccessStore.prototype, 'projectMemberLineIdsForGroup')
+      .mockResolvedValue([lineId]);
+    const assigned = jest
+      .spyOn(CompanyLineStore.prototype, 'listAssignedLines')
+      .mockResolvedValue([assignedLine]);
+    const lines = jest
+      .spyOn(CompanyLineStore.prototype, 'listLinesByIds')
+      .mockResolvedValue([assignedLine]);
+    jest.spyOn(WhatsAppCompanyPolicyStore.prototype, 'get').mockResolvedValue({
+      receivingEnabled: true,
+      dailySummaryEnabled: true,
+      timeZone: 'Asia/Kuala_Lumpur',
+      revision: 1,
+    });
+    const listChats = jest
+      .spyOn(CompanyLineDataStore.prototype, 'listChats')
+      .mockResolvedValue({ items: [], nextCursor: null });
+    const pool = new Pool({ host: '127.0.0.1', port: 1, connectionTimeoutMillis: 100 });
+    const runtime = createWhatsAppRuntime({
+      pool,
+      env: {},
+      publicOrigin: 'http://localhost:33090',
+      findNativeUser: async () => null,
+      requireAuth: (_req, _res, next) => next(),
+      context: async () => ({ tenantId, riverUserId }),
+      authorizeWrite: async () => undefined,
+      reportFailure: () => undefined,
+    });
+    const owner = { tenantId, riverUserId };
+
+    try {
+      await expect(runtime.readAssignedCompanyLineAccounts(owner, groupId)).resolves.toEqual([
+        { id: accountId, label: 'Teow work number' },
+      ]);
+      await runtime.readAssignedCompanyLineChats(owner, groupId, accountId);
+      expect(groupLines).toHaveBeenCalledWith(tenantId, riverUserId, groupId);
+      expect(assigned).toHaveBeenCalledWith(tenantId, riverUserId);
+      expect(lines).toHaveBeenCalledWith(tenantId, [lineId]);
+      expect(listChats).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId, lineId, identityGeneration: 1 }),
+        { platformUserId: riverUserId },
+        { search: undefined, cursor: undefined },
+      );
+
+      groupLines.mockResolvedValue([]);
+      await expect(
+        runtime.readAssignedCompanyLineChats(owner, groupId, accountId),
+      ).rejects.toMatchObject({
+        code: 'WHATSAPP_ACCOUNT_NOT_FOUND',
+      });
+      expect(listChats).toHaveBeenCalledTimes(1);
+
+      groupLines.mockResolvedValue([lineId]);
+      assigned.mockResolvedValue([]);
+      await expect(runtime.readAssignedCompanyLineAccounts(owner, groupId)).resolves.toEqual([]);
     } finally {
       await pool.end();
     }

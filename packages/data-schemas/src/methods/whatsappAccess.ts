@@ -74,6 +74,7 @@ export const WHATSAPP_COMPANY_ACCESS_SCHEMA = [
 ] as const;
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+const groupIdPattern = /^[1-9][0-9]*$/;
 const validText = (value: string) =>
   typeof value === 'string' &&
   value.length > 0 &&
@@ -156,6 +157,42 @@ export class WhatsAppAccessStore {
              WHERE o.tenant_id=m.tenant_id AND o.platform_user_id=m.river_user_id)
          ORDER BY p.line_id::text`,
         [tenantId, userId],
+      );
+      if (result.rows.some((row) => !uuid.test(row.line_id))) {
+        throw new WhatsAppAccessError('WHATSAPP_ACCESS_RECORD_INVALID');
+      }
+      return result.rows.map((row) => row.line_id);
+    } finally {
+      if (!suppliedClient) client.release();
+    }
+  }
+
+  async projectMemberLineIdsForGroup(
+    tenantId: string,
+    userId: string,
+    groupId: string,
+    suppliedClient?: WhatsAppCompanyPolicyClient,
+  ): Promise<string[]> {
+    if (
+      !validText(tenantId) ||
+      !validText(userId) ||
+      !validText(groupId) ||
+      !groupIdPattern.test(groupId)
+    ) {
+      throw new WhatsAppAccessError('WHATSAPP_ACCESS_INVALID');
+    }
+    const client = suppliedClient ?? (await this.pool.connect());
+    try {
+      const result = await client.query<{ line_id: string }>(
+        `SELECT DISTINCT p.line_id::text AS line_id
+         FROM leaf_whatsapp_company.project_lines p
+         JOIN leaf_foundation.memberships m ON m.tenant_id=p.tenant_id AND m.group_id=p.group_id
+           AND m.river_user_id=$2 AND m.revoked_at IS NULL
+         WHERE p.tenant_id=$1 AND p.group_id=$3 AND p.enabled
+           AND NOT EXISTS (SELECT 1 FROM leaf_whatsapp_company.offboarded_platform_users o
+             WHERE o.tenant_id=m.tenant_id AND o.platform_user_id=m.river_user_id)
+         ORDER BY p.line_id::text`,
+        [tenantId, userId, groupId],
       );
       if (result.rows.some((row) => !uuid.test(row.line_id))) {
         throw new WhatsAppAccessError('WHATSAPP_ACCESS_RECORD_INVALID');
