@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { Sparkles, X } from 'lucide-react';
 import { Button } from '@librechat/client';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -12,15 +12,18 @@ export default function InteractionPanel({
   children,
   onClose,
   dirty = false,
+  onAskAI,
 }: {
   title: string;
   target: string;
   children: ReactNode;
   onClose: () => void;
   dirty?: boolean;
+  onAskAI?: () => void;
 }) {
   const localize = useLocalize();
   const titleId = 'chat-interaction-panel-title';
+  const targetId = 'chat-interaction-panel-target';
   const [composerClearance, setComposerClearance] = useState(160);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
@@ -49,28 +52,40 @@ export default function InteractionPanel({
       role="dialog"
       aria-modal="false"
       aria-labelledby={titleId}
+      aria-describedby={targetId}
+      data-chat-interaction-panel="true"
       style={{
         bottom: composerClearance,
         maxHeight: `max(0px, calc(100dvh - ${composerClearance + 16}px))`,
       }}
-      className="bg-surface-dialog border-border-medium fixed right-4 z-[1000] flex w-[min(34rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-xl"
+      className="bg-surface-dialog border-border-medium fixed right-4 z-[1000] flex w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-lg"
     >
       <header className="border-border-medium flex shrink-0 items-start justify-between gap-4 border-b px-4 py-3">
         <div className="min-w-0">
           <h2 id={titleId} className="text-text-primary truncate font-semibold">
             {title}
           </h2>
-          <p className="text-text-secondary truncate text-sm">{target}</p>
+          <p id={targetId} className="text-text-secondary truncate text-sm">
+            {target}
+          </p>
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={localize('com_ui_close')}
-          onClick={() => (dirty ? setConfirmDiscard(true) : onClose())}
-        >
-          <X aria-hidden="true" className="size-4" />
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {onAskAI && (
+            <Button type="button" variant="outline" size="sm" disabled={dirty} onClick={onAskAI}>
+              <Sparkles aria-hidden="true" className="size-4" />
+              {localize('com_ui_leaf_work_ask_ai')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label={localize('com_ui_close')}
+            onClick={() => (dirty ? setConfirmDiscard(true) : onClose())}
+          >
+            <X aria-hidden="true" className="size-4" />
+          </Button>
+        </div>
       </header>
       <div className="min-h-0 overflow-y-auto p-4">
         {confirmDiscard && dirty && (
