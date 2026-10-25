@@ -102,6 +102,31 @@ beforeEach(() => {
 });
 
 test.each([
+  [task, '/tasks/764/17'],
+  [task, 'http://127.0.0.1:33090/tasks/764/17'],
+  [{ ...task, kind: 'subtask' as const, id: 18, taskId: 17 }, '/tasks/764/17?subtask=18'],
+  [{ ...task, kind: 'work_order' as const, id: 19 }, '/work-orders/764/19'],
+])('opens a verified legacy detail link inside the chat: %s', (reference, href) => {
+  renderMarkdown(`[View details](${href})`, [reference]);
+  fireEvent.click(screen.getByRole('button'));
+  expect(mockOpenForEditing).toHaveBeenCalledWith(reference);
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
+
+test.each([
+  [[], '/tasks/764/17'],
+  [[task], '/tasks/765/17'],
+  [[task], '/work-orders/764/17'],
+  [[{ ...task, kind: 'subtask' as const, id: 18, taskId: 16 }], '/tasks/764/17?subtask=18'],
+  [[task], 'https://example.test/tasks/764/17'],
+])('preserves ordinary link handling without an exact internal source match: %s', (refs, href) => {
+  renderMarkdown(`[View details](${href})`, refs);
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'View details' })).toHaveAttribute('href', href);
+  expect(mockOpenForEditing).not.toHaveBeenCalled();
+});
+
+test.each([
   [task, 'Task #17'],
   [{ ...task, kind: 'subtask' as const, id: 18 }, 'Subtask #18'],
   [{ ...task, kind: 'work_order' as const, id: 19 }, 'Work Order #19'],
