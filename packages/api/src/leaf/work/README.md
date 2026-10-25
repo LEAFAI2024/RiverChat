@@ -13,6 +13,13 @@ The user's Save action uses the existing authorized Task/Subtask/Work Order muta
 Applying a proposal alone does not submit. Attachments are not accepted by this proposal contract:
 the live PMS update tools currently have no attachment upload/link interface.
 
+Work Order proposals also accept `date` (start) and `due_date` in `YYYY-MM-DD` format.
+An explicit empty string requests clearing that date; omitted dates stay unchanged. The editor
+shows these proposed dates before applying them and sends only the changed fields on Save.
+Invalid calendar dates and reversed proposed ranges are rejected. A partial date proposal is
+also checked against the other existing date when saving. Task and Subtask proposals do not
+accept schedule fields because their current update contracts do not support them.
+
 Task and Subtask edits use `PATCH /work/tasks/:groupId/:taskId` and
 `PATCH /work/tasks/:groupId/:taskId/subtasks/:subtaskId` under `/api/auth/leaf`.
 The native feature gate requires Task UPDATE. The mutation service independently refreshes
