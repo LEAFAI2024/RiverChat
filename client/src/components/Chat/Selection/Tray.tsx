@@ -9,6 +9,7 @@ import TaskEditor from '~/components/Leaf/TaskEditor';
 import { referenceKey, workTypeLabel } from './work';
 import useLocalize from '~/hooks/useLocalize';
 import { useWorkSelection } from './context';
+import WorkReadNotice from './Notice';
 
 type TaskReference = Omit<WorkReference, 'kind'> & { kind: 'task' };
 type SubtaskReference = Omit<WorkReference, 'kind' | 'taskId'> & {
@@ -115,12 +116,12 @@ function RequestedWorkOrderEditor({
   if (order.isLoading) return <span role="status">{localize('com_ui_loading')}</span>;
   if (order.isError || !order.data) {
     return (
-      <span className="inline-flex items-center gap-1">
-        <span role="alert">{localize('com_ui_wo_read_error')}</span>
-        <Button type="button" variant="ghost" size="sm" onClick={() => void order.refetch()}>
-          {localize('com_ui_leaf_retry')}
-        </Button>
-      </span>
+      <WorkReadNotice
+        key={order.errorUpdatedAt || order.dataUpdatedAt}
+        message={localize('com_ui_wo_read_error')}
+        onClose={onClose}
+        onRetry={() => void order.refetch()}
+      />
     );
   }
   return (
@@ -192,12 +193,12 @@ function AuthorizedSelectedWorkEditor({
   if (task.isLoading) return <span role="status">{localize('com_ui_loading')}</span>;
   if (task.isError || !task.data) {
     return (
-      <span className="inline-flex items-center gap-1">
-        <span role="alert">{localize('com_ui_leaf_work_error')}</span>
-        <Button type="button" variant="ghost" size="sm" onClick={() => void task.refetch()}>
-          {localize('com_ui_leaf_retry')}
-        </Button>
-      </span>
+      <WorkReadNotice
+        key={task.errorUpdatedAt || task.dataUpdatedAt}
+        message={localize('com_ui_leaf_work_error')}
+        onClose={() => selection?.closeEditor()}
+        onRetry={() => void task.refetch()}
+      />
     );
   }
   return (
