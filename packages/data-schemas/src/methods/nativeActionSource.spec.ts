@@ -176,7 +176,11 @@ test('a distinct named native scope does not use the business identity namespace
   await seed('native-a', { text: 'Native instruction' });
   await seed('business-a', { text: 'Business namespace instruction' });
   const result = await tenantStorage.run(
-    { tenantId: 'business-a', userId: input.userId, nativeDataScope: { kind: 'tenant', tenantId: 'native-a' } },
+    {
+      tenantId: 'business-a',
+      userId: input.userId,
+      nativeDataScope: { kind: 'tenant', tenantId: 'native-a' },
+    },
     () => reader.resolveOwnedNativeUserInstruction({ ...input, nativeTenantId: 'native-a' }),
   );
   expect(result).toMatchObject({ ok: true, instruction: { text: 'Native instruction' } });

@@ -1232,11 +1232,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         const identityTenantId = resolveRequestTenantId(nativeRequest);
         const principalUnchanged = nativePrincipalGuard(nativeRequest);
         const principal = nativeRequest.user;
-        const principalTenantPresent = Object.prototype.hasOwnProperty.call(principal ?? {}, 'tenantId');
+        const principalTenantPresent = Object.prototype.hasOwnProperty.call(
+          principal ?? {},
+          'tenantId',
+        );
         const principalSubject = principal?.idOnTheSource;
-        const principalCreatedAt = principal?.createdAt === undefined
-          ? undefined
-          : new Date(principal.createdAt).getTime();
+        const principalCreatedAt =
+          principal?.createdAt instanceof Date
+            ? principal.createdAt.getTime()
+            : principal?.createdAt === undefined
+              ? undefined
+              : new Date(principal.createdAt).getTime();
         await whatsAppActions.ensureReady();
         const sources = actionDependencies?.sources;
         if (!sources) throw new FoundationError('WHATSAPP_ACTION_SOURCE_REQUIRED');
@@ -1251,9 +1257,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           );
           // Tool execution may resume long after admission; request-memoized grants are insufficient here.
           const native = await options.findNativeUser(options.getNativeUserId(req));
-          const currentCreatedAt = native?.createdAt === undefined
-            ? undefined
-            : new Date(native.createdAt).getTime();
+          const currentCreatedAt =
+            native?.createdAt instanceof Date
+              ? native.createdAt.getTime()
+              : native?.createdAt === undefined
+                ? undefined
+                : new Date(native.createdAt).getTime();
           if (
             !native ||
             native.provider !== 'leaf' ||
