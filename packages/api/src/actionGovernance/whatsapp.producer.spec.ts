@@ -1,5 +1,6 @@
 import { tenantStorage } from '@librechat/data-schemas';
 import type { Agents } from 'librechat-data-provider';
+import type { SerializableJobData } from '../stream/interfaces/IJobStore';
 import type { WhatsAppExecutionIdentity } from './execution';
 import {
   bindActionApprovalCallbacks,
@@ -49,7 +50,8 @@ describe('WhatsApp generation producer with separate native namespace', () => {
           agentId: 'synthetic-agent',
         };
         // This producer-only case supplies a recording host sink; SQL/Mongo audit is tested separately.
-        const hostTerminals = jest.fn(async (ended) => {
+        const hostTerminals = jest.fn(async (streamId: string, ended: SerializableJobData) => {
+          expect(streamId).toBe(conversationId);
           expect(ended).toMatchObject({
             streamId: conversationId,
             userId,
@@ -190,6 +192,7 @@ describe('WhatsApp generation producer with separate native namespace', () => {
         await expect(assertWhatsAppActionRunReady(generation, identity)).resolves.toBeUndefined();
         await generation.completeJob(conversationId, undefined, identity.runEpoch);
         expect(hostTerminals).toHaveBeenCalledTimes(1);
+        await expect(hostTerminals.mock.results[0].value).resolves.toBeUndefined();
       },
     );
   });
