@@ -12,6 +12,7 @@ import { referencesFromMessages } from '~/components/Chat/Selection/work';
 import { a as MarkdownAnchor } from '../MarkdownComponents';
 import remarkWorkReferences from '../remarkWorkReferences';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { legacyWorkOutput } from 'test/workLegacy';
 import MarkdownBlocks from '../MarkdownBlocks';
 
 const mockOpenForEditing = jest.fn();
@@ -350,158 +351,162 @@ test('connects conversation source references to the inline renderer', () => {
   );
 });
 
-test('loads truncated authorized tool detail and turns plain task IDs into editor buttons', async () => {
-  const output = JSON.stringify({
-    success: true,
-    data: {
-      scope: 'authorized_group_system_captures',
-      groupId: '764',
-      selectableReferences: [
-        {
-          kind: 'task',
-          groupId: '764',
-          id: 2124,
-          sourceId: 'system:task:2124',
-          label: 'Follow up on inspection reports',
-        },
-        {
-          kind: 'subtask',
-          groupId: '764',
-          id: 9512,
-          taskId: 2124,
-          sourceId: 'system:subtask:2124:9512',
-          label: 'Contact the contractor',
-        },
-      ],
-    },
-  });
-  const getPart = jest.spyOn(dataService, 'getToolCallPart').mockResolvedValue({
-    conversationId: 'conversation-1',
-    messageId: 'assistant-1',
-    partIndex: 0,
-    tool_call: {
-      id: 'call-1',
-      name: 'leaf_query_local_work_sql',
-      output,
-    },
-  });
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  const targetRef = React.createRef<HTMLDivElement>();
-  const previousObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
-  let observedTarget: Element | undefined;
-  class LongMessageObserver implements IntersectionObserver {
-    readonly root = null;
-    readonly rootMargin = '0px';
-    readonly thresholds = [0];
-
-    constructor(private readonly callback: IntersectionObserverCallback) {}
-
-    observe = (target: Element) => {
-      observedTarget = target;
-      const isMessageBody = target.getAttribute('data-testid') === 'message-body';
-      const bounds = isMessageBody
-        ? { top: -1838.524, bottom: 513.586 }
-        : { top: -1834.526, bottom: -1833.529 };
-      const isIntersecting = bounds.top < 674 && bounds.bottom > 0;
-      this.callback(
-        [{ target, isIntersecting } as IntersectionObserverEntry],
-        this as unknown as IntersectionObserver,
-      );
-    };
-
-    unobserve = jest.fn();
-    disconnect = jest.fn();
-    takeRecords = () => [];
-  }
-  Object.defineProperty(globalThis, 'IntersectionObserver', {
-    configurable: true,
-    writable: true,
-    value: LongMessageObserver,
-  });
-  const messages = [
-    {
-      messageId: 'assistant-1',
-      conversationId: 'conversation-1',
-      parentMessageId: null,
-      text: '',
-      isCreatedByUser: false,
-      isUserSubmitted: false,
-      content: [
-        {
-          type: ContentTypes.TOOL_CALL,
-          agentId: 'agent-1',
-          tool_call: {
-            id: 'call-1',
-            name: 'leaf_query_local_work_sql',
-            output: '{"success":true,"data":{"scope":"authorized_group_system_captures"',
-            outputTruncated: true,
-            outputLength: output.length,
+test.each([false, true])(
+  'loads authorized tool detail and restores old message editor buttons (historical clipping: %s)',
+  async (legacy) => {
+    const sourceOutput = JSON.stringify({
+      success: true,
+      data: {
+        scope: 'authorized_group_system_captures',
+        groupId: '764',
+        selectableReferences: [
+          {
+            kind: 'task',
+            groupId: '764',
+            id: 2124,
+            sourceId: 'system:task:2124',
+            label: 'Follow up on inspection reports',
           },
-        },
-      ],
-    },
-  ] satisfies TMessage[];
+          {
+            kind: 'subtask',
+            groupId: '764',
+            id: 9512,
+            taskId: 2124,
+            sourceId: 'system:subtask:2124:9512',
+            label: 'Contact the contractor',
+          },
+        ],
+      },
+    });
+    const output = legacy ? legacyWorkOutput(sourceOutput) : sourceOutput;
+    const getPart = jest.spyOn(dataService, 'getToolCallPart').mockResolvedValue({
+      conversationId: 'conversation-1',
+      messageId: 'assistant-1',
+      partIndex: 0,
+      tool_call: {
+        id: 'call-1',
+        name: 'leaf_query_local_work_sql',
+        output,
+      },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const targetRef = React.createRef<HTMLDivElement>();
+    const previousObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
+    let observedTarget: Element | undefined;
+    class LongMessageObserver implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '0px';
+      readonly thresholds = [0];
 
-  render(
-    <QueryClientProvider client={queryClient}>
-      <WorkSelectionProvider messages={messages}>
-        <div ref={targetRef} data-testid="message-body">
-          <PreviewReferenceLoader message={messages[0]} targetRef={targetRef} />
-          <MarkdownBlocks
-            content="Parent task 2124 · 9512 · Step 1"
-            streaming={false}
-            remarkPlugins={[remarkWorkReferences]}
-            rehypePlugins={[]}
-            components={{ a: MarkdownAnchor }}
-          />
-        </div>
-      </WorkSelectionProvider>
-    </QueryClientProvider>,
-  );
+      constructor(private readonly callback: IntersectionObserverCallback) {}
 
-  expect(observedTarget).toBe(targetRef.current);
-  expect(observedTarget).toHaveAttribute('data-testid', 'message-body');
+      observe = (target: Element) => {
+        observedTarget = target;
+        const isMessageBody = target.getAttribute('data-testid') === 'message-body';
+        const bounds = isMessageBody
+          ? { top: -1838.524, bottom: 513.586 }
+          : { top: -1834.526, bottom: -1833.529 };
+        const isIntersecting = bounds.top < 674 && bounds.bottom > 0;
+        this.callback(
+          [{ target, isIntersecting } as IntersectionObserverEntry],
+          this as unknown as IntersectionObserver,
+        );
+      };
 
-  const taskButton = await screen.findByRole('button', {
-    name: 'com_ui_view com_ui_leaf_work_type_task #2124',
-  });
-  expect(
-    await screen.findByRole('button', {
-      name: 'com_ui_view com_ui_leaf_work_type_subtask #9512',
-    }),
-  ).toBeInTheDocument();
-  fireEvent.click(taskButton);
-  await waitFor(() =>
-    expect(mockOpenForEditing).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: 'task', groupId: '764', id: 2124 }),
-    ),
-  );
-  const [, cachedReferences] = queryClient.getQueriesData<WorkReference[]>([
-    QueryKeys.toolCallPart,
-  ])[0];
-  expect(cachedReferences).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ kind: 'task', id: 2124 }),
-      expect.objectContaining({ kind: 'subtask', id: 9512 }),
-    ]),
-  );
-  expect(cachedReferences).not.toHaveProperty('tool_call');
-  expect(getPart).toHaveBeenCalledWith({
-    conversationId: 'conversation-1',
-    messageId: 'assistant-1',
-    partIndex: 0,
-    toolCallId: 'call-1',
-    agentId: 'agent-1',
-  });
-  queryClient.clear();
-  if (previousObserver) {
-    Object.defineProperty(globalThis, 'IntersectionObserver', previousObserver);
-  } else {
-    Reflect.deleteProperty(globalThis, 'IntersectionObserver');
-  }
-});
+      unobserve = jest.fn();
+      disconnect = jest.fn();
+      takeRecords = () => [];
+    }
+    Object.defineProperty(globalThis, 'IntersectionObserver', {
+      configurable: true,
+      writable: true,
+      value: LongMessageObserver,
+    });
+    const messages = [
+      {
+        messageId: 'assistant-1',
+        conversationId: 'conversation-1',
+        parentMessageId: null,
+        text: '',
+        isCreatedByUser: false,
+        isUserSubmitted: false,
+        content: [
+          {
+            type: ContentTypes.TOOL_CALL,
+            agentId: 'agent-1',
+            tool_call: {
+              id: 'call-1',
+              name: 'leaf_query_local_work_sql',
+              output: '{"success":true,"data":{"scope":"authorized_group_system_captures"',
+              outputTruncated: true,
+              outputLength: output.length,
+            },
+          },
+        ],
+      },
+    ] satisfies TMessage[];
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <WorkSelectionProvider messages={messages}>
+          <div ref={targetRef} data-testid="message-body">
+            <PreviewReferenceLoader message={messages[0]} targetRef={targetRef} />
+            <MarkdownBlocks
+              content="Parent task 2124 · 9512 · Step 1"
+              streaming={false}
+              remarkPlugins={[remarkWorkReferences]}
+              rehypePlugins={[]}
+              components={{ a: MarkdownAnchor }}
+            />
+          </div>
+        </WorkSelectionProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(observedTarget).toBe(targetRef.current);
+    expect(observedTarget).toHaveAttribute('data-testid', 'message-body');
+
+    const taskButton = await screen.findByRole('button', {
+      name: 'com_ui_view com_ui_leaf_work_type_task #2124',
+    });
+    expect(
+      await screen.findByRole('button', {
+        name: 'com_ui_view com_ui_leaf_work_type_subtask #9512',
+      }),
+    ).toBeInTheDocument();
+    fireEvent.click(taskButton);
+    await waitFor(() =>
+      expect(mockOpenForEditing).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'task', groupId: '764', id: 2124 }),
+      ),
+    );
+    const [, cachedReferences] = queryClient.getQueriesData<WorkReference[]>([
+      QueryKeys.toolCallPart,
+    ])[0];
+    expect(cachedReferences).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'task', id: 2124 }),
+        expect.objectContaining({ kind: 'subtask', id: 9512 }),
+      ]),
+    );
+    expect(cachedReferences).not.toHaveProperty('tool_call');
+    expect(getPart).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      messageId: 'assistant-1',
+      partIndex: 0,
+      toolCallId: 'call-1',
+      agentId: 'agent-1',
+    });
+    queryClient.clear();
+    if (previousObserver) {
+      Object.defineProperty(globalThis, 'IntersectionObserver', previousObserver);
+    } else {
+      Reflect.deleteProperty(globalThis, 'IntersectionObserver');
+    }
+  },
+);
 
 test('does not navigate when an explicit work-ID link has no verified source reference', () => {
   renderMarkdown('[Subtask #18](http://127.0.0.1:33090/c/chat-id)', []);

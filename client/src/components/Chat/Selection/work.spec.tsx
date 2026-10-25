@@ -10,6 +10,7 @@ import {
   mergeWorkReferences,
 } from './work';
 import { WorkSelectionProvider, useWorkSelection } from './context';
+import { legacyWorkOutput } from 'test/workLegacy';
 
 const task = {
   capture_id: 'capture-2032',
@@ -17,6 +18,75 @@ const task = {
   task_id: 2032,
   name: 'Work Permit Application - A-4-2',
 };
+
+const legacyReferences = JSON.stringify({
+  success: true,
+  data: {
+    scope: 'authorized_group_system_captures',
+    groupId: '764',
+    selectableReferences: [
+      {
+        kind: 'subtask',
+        groupId: '764',
+        id: 9512,
+        taskId: 2124,
+        sourceId: 'system:subtask:2124:9512',
+        label: 'Contact the contractor',
+      },
+    ],
+  },
+});
+
+test('reads preserved reference metadata from the exact historical clipping format', () => {
+  const output = legacyWorkOutput(legacyReferences);
+  expect(output).toHaveLength(2000);
+  expect(() => JSON.parse(output)).toThrow();
+  expect(referencesFromTool('leaf_query_local_work_sql', output)).toEqual([
+    {
+      kind: 'subtask',
+      groupId: '764',
+      id: 9512,
+      taskId: 2124,
+      sourceId: 'system:subtask:2124:9512',
+      label: 'Contact the contractor',
+    },
+  ]);
+});
+
+test.each([
+  (output: string) => output.replace('4000 chars', '1000 chars'),
+  (output: string) => output.replace('2000 limit', '2001 limit'),
+  (output: string) => output.replace('4000 chars', '9007199254740993 chars'),
+  (output: string) =>
+    output.replace('tail', 'tail\n\n… [truncated: 4000 chars exceeded 2000 limit] …\n\n'),
+  (output: string) => output.replace('"id":9512', '"id":951x'),
+  (output: string) => output.replace('system:subtask:2124:9512', 'unsafe:subtask:2124:9512'),
+  (output: string) => output.replace('"groupId":"764","id":9512', '"groupId":"765","id":9512'),
+  (output: string) => output.replace('"taskId":2124', '"taskId":-124'),
+])('rejects malformed clipping or unverified metadata (%#)', (change) => {
+  expect(
+    referencesFromTool('leaf_query_local_work_sql', change(legacyWorkOutput(legacyReferences))),
+  ).toEqual([]);
+});
+
+test('does not apply historical SQL decoding to other tools or user-submitted messages', () => {
+  const output = legacyWorkOutput(legacyReferences);
+  expect(referencesFromTool('leaf_get_captured_task', output)).toEqual([]);
+  const content = [
+    { type: ContentTypes.TOOL_CALL, tool_call: { name: 'leaf_query_local_work_sql', output } },
+  ] as TMessageContentParts[];
+  expect(referencesFromAssistantMessage(true, true, content)).toEqual([]);
+  expect(referencesFromAssistantMessage(false, true, content)).toEqual([]);
+});
+
+test('rejects clipping inside the reference metadata itself', () => {
+  const marker = '\n\n… [truncated: 4000 chars exceeded 2000 limit] …\n\n';
+  const output = legacyWorkOutput(legacyReferences)
+    .replace(marker, '')
+    .replace('Contact the contractor', `Contact${marker} the contractor`);
+  expect(output).toHaveLength(2000);
+  expect(referencesFromTool('leaf_query_local_work_sql', output)).toEqual([]);
+});
 
 test('selects only server-verified references from local SQL output', () => {
   const output = JSON.stringify({
@@ -156,50 +226,47 @@ test('keeps a verified reference when the same captured record has a refreshed l
   ).toEqual([]);
 });
 
-test(
-  'retains the first verified label across repeated SQL tool results for one source record',
-  () => {
-    const toolPart = (label: string) => ({
-      type: ContentTypes.TOOL_CALL as const,
-      tool_call: {
-        name: 'leaf_query_local_work_sql',
-        output: JSON.stringify({
-          success: true,
-          data: {
-            scope: 'authorized_group_system_captures',
-            groupId: '764',
-            selectableReferences: [
-              {
-                kind: 'subtask',
-                groupId: '764',
-                id: 9436,
-                taskId: 2095,
-                sourceId: 'system:subtask:2095:9436',
-                label,
-              },
-            ],
-          },
-        }),
-      },
-    });
+test('retains the first verified label across repeated SQL tool results for one source record', () => {
+  const toolPart = (label: string) => ({
+    type: ContentTypes.TOOL_CALL as const,
+    tool_call: {
+      name: 'leaf_query_local_work_sql',
+      output: JSON.stringify({
+        success: true,
+        data: {
+          scope: 'authorized_group_system_captures',
+          groupId: '764',
+          selectableReferences: [
+            {
+              kind: 'subtask',
+              groupId: '764',
+              id: 9436,
+              taskId: 2095,
+              sourceId: 'system:subtask:2095:9436',
+              label,
+            },
+          ],
+        },
+      }),
+    },
+  });
 
-    expect(
-      referencesFromAssistantMessage(false, false, [
-        toolPart('Earlier label'),
-        toolPart('Current label'),
-      ]),
-    ).toEqual([
-      {
-        kind: 'subtask',
-        groupId: '764',
-        id: 9436,
-        taskId: 2095,
-        sourceId: 'system:subtask:2095:9436',
-        label: 'Earlier label',
-      },
-    ]);
-  },
-);
+  expect(
+    referencesFromAssistantMessage(false, false, [
+      toolPart('Earlier label'),
+      toolPart('Current label'),
+    ]),
+  ).toEqual([
+    {
+      kind: 'subtask',
+      groupId: '764',
+      id: 9436,
+      taskId: 2095,
+      sourceId: 'system:subtask:2095:9436',
+      label: 'Earlier label',
+    },
+  ]);
+});
 
 test('extracts only source-backed captured work from the intended tool', () => {
   const output = JSON.stringify({

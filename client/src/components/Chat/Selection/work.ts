@@ -341,6 +341,32 @@ function sameVerifiedReference(previous: WorkReference, next: WorkReference): bo
   );
 }
 
+/** Historical head/tail clipping inserted raw newlines inside a JSON string.
+ * Escape only that exact marker without reconstructing any clipped source data.
+ * The result is consumed solely by the reference validator below, never as rows.
+ */
+function legacyReferenceResult(output: string): Record<string, unknown> | undefined {
+  const markers = [
+    ...output.matchAll(/\n+… \[truncated: ([1-9]\d*) chars exceeded ([1-9]\d*) limit\] …\n+/g),
+  ];
+  if (markers.length !== 1) return undefined;
+  const [marker] = markers;
+  const originalLength = Number(marker[1]);
+  const limit = Number(marker[2]);
+  if (!Number.isSafeInteger(originalLength) || originalLength <= limit || limit !== output.length)
+    return undefined;
+  try {
+    const escaped = JSON.stringify(marker[0]).slice(1, -1);
+    const result = object(JSON.parse(output.replace(marker[0], escaped)));
+    const references = object(result?.data)?.selectableReferences;
+    if (!Array.isArray(references) || JSON.stringify(references).includes(escaped))
+      return undefined;
+    return result;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Only typed, source-captured results become selectable; arbitrary model prose does not. */
 export function referencesFromTool(
   name: string,
@@ -352,7 +378,8 @@ export function referencesFromTool(
   try {
     result = object(JSON.parse(output));
   } catch {
-    return [];
+    if (name !== 'leaf_query_local_work_sql') return [];
+    result = legacyReferenceResult(output);
   }
   const oversizedWorkSqlResult =
     name === 'leaf_query_local_work_sql' &&
