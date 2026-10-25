@@ -263,6 +263,7 @@ function ChatView({
       key={`${user?.id ?? ''}:${conversationId ?? 'new'}`}
       userId={user?.id ?? ''}
       messages={messages}
+      draftMessageId={latestMessage?.messageId}
     >
       <ReplySheetHost userId={user?.id ?? ''} conversationId={conversationId ?? ''} />
       <AskAnswerHostProvider saveDrafts={saveDrafts}>
@@ -318,7 +319,7 @@ function ChatView({
                                it the composer lands 4px right of where a conversation
                                puts it and slides sideways on the way in. */
                                     'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
-                                  : 'h-full overflow-y-auto',
+                                  : 'overflow-y-auto',
                                 !isLandingPage && chatProjectId && 'pt-9',
                               )}
                             >
@@ -340,7 +341,7 @@ function ChatView({
                                 ref={composerBandRef}
                                 data-chat-composer-band={index}
                                 className={cn(
-                                  'bg-surface-canvas relative z-10 w-full [view-transition-name:chat-form]',
+                                  'bg-surface-canvas relative z-10 w-full min-w-0 shrink-0 [view-transition-name:chat-form]',
                                   !isLandingPage && 'scrollbar-gutter-spacer',
                                   isLandingPage &&
                                     'max-w-3xl transition-all duration-200 xl:max-w-4xl',

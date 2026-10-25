@@ -3,6 +3,13 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { LeafWorkTask } from 'librechat-data-provider';
 import TaskSubtasks from './TaskSubtasks';
 
+jest.mock('./TaskEditor', () => ({
+  __esModule: true,
+  default: ({ subtaskId }: { subtaskId?: number }) => (
+    <button type="button" data-testid={`edit-entry-${subtaskId ?? 'task'}`} />
+  ),
+}));
+
 jest.mock('~/hooks/useLocalize', () => ({
   __esModule: true,
   default: () => (key: string, values?: Record<string, string | number>) =>
@@ -62,10 +69,17 @@ function setup(search = '', data = task, canReadWorkOrders = true) {
 
 test('Task landing lists Subtasks without rendering their full payloads', () => {
   setup('?chat=source-chat');
+  expect(screen.getByTestId('edit-entry-task')).toBeVisible();
+  expect(screen.getByTestId('edit-entry-12')).toBeVisible();
+  expect(screen.getByTestId('edit-entry-13')).toBeVisible();
   expect(screen.getByRole('heading', { level: 2 })).toHaveClass('break-words');
   expect(screen.getByRole('link', { name: 'com_ui_leaf_work_subtask_id:12' })).toHaveAttribute(
     'href',
     '/tasks/764/2061?chat=source-chat&subtask=12',
+  );
+  expect(screen.getByRole('link', { name: 'com_ui_leaf_work_subtask_id:12' })).toHaveClass(
+    'text-link',
+    'underline',
   );
   expect(screen.getByRole('link', { name: 'com_ui_leaf_tasks_open_details' })).toHaveAttribute(
     'href',

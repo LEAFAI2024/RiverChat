@@ -10,9 +10,29 @@ const request = {
 };
 
 describe('LEAF local SQL assistant boundary', () => {
-  test('registers one general read-only query tool', () => {
+  test('draft tool is callable through the real tool boundary without any source write', async () => {
+    const invoke = jest.fn();
+    const [, draft] = createLeafWorkAssistantTools(invoke, 200_000);
+    const proposal = {
+      target: { kind: 'subtask', groupId: '764', id: 9275, taskId: 2032 },
+      fields: { action: 'Verified contractor' },
+    };
+    expect(JSON.parse(await draft.invoke(proposal))).toEqual({
+      success: true,
+      reviewRequired: true,
+      submitted: false,
+      proposal,
+    });
+    expect(invoke).not.toHaveBeenCalled();
+    await expect(
+      draft.invoke({ ...proposal, fields: { photo_url: 'https://example.test/x' } }),
+    ).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+  test('registers a general read-only query and an unsubmitted proposal tool', () => {
     expect(createLeafWorkAssistantTools(jest.fn(), 200_000).map((item) => item.name)).toEqual([
       'leaf_query_local_work_sql',
+      'leaf_prepare_work_update',
     ]);
   });
 
@@ -27,6 +47,10 @@ describe('LEAF local SQL assistant boundary', () => {
     expect(query.description).toContain('vendor_contacts');
     expect(query.description).toContain('record_status=preview');
     expect(query.description).toContain('LEAF_WIKI READ access');
+    expect(query.description).toContain('Whenever a detail/list answer includes one or more Task');
+    expect(query.description).toContain(
+      'even when IDs are also included in prose or markdown links',
+    );
   });
 
   test('uses the same SQL tool for company data instead of registering another tool', async () => {
@@ -41,7 +65,7 @@ describe('LEAF local SQL assistant boundary', () => {
     if (typeof response !== 'string') throw new Error('Expected JSON response text');
     expect(JSON.parse(response).data.rows).toEqual([{ opening: '09:00' }]);
     expect(invoke).toHaveBeenCalledWith(input);
-    expect(createLeafWorkAssistantTools(invoke, 200_000)).toHaveLength(1);
+    expect(createLeafWorkAssistantTools(invoke, 200_000)).toHaveLength(2);
   });
 
   test('forwards Group, categories, SQL and the optional refresh choice exactly', async () => {

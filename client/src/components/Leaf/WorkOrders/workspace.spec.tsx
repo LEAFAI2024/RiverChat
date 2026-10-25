@@ -2,8 +2,10 @@ import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, PermissionTypes, Permissions } from 'librechat-data-provider';
-import type { WorkOrderRecord, LeafWorkTask } from 'librechat-data-provider';
+import type { WorkOrderRecord, LeafWorkTask, TMessage } from 'librechat-data-provider';
+import { WorkSelectionProvider } from '~/components/Chat/Selection/context';
 import { OrdersList, WorkOrderForm, OrderDetail } from './index';
+import { workDraftMessage } from '../../../../test/workDraft';
 jest.mock('./CreateHandoff', () => () => null);
 
 let mockActionPermissions: Partial<Record<Permissions, boolean>>;
@@ -48,6 +50,8 @@ jest.mock('~/data-provider/Leaf/session', () => ({
   subscribeLeafSession: () => () => {},
 }));
 jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('../../../../../packages/data-provider/src/workdraft'),
+  ContentTypes: { TEXT: 'text', TOOL_CALL: 'tool_call' },
   ...jest.requireActual('../../../../../packages/data-provider/src/permissions'),
   ...jest.requireActual('../../../../../packages/data-provider/src/workorders'),
   MutationKeys: { submitWorkOrder: 'submitWorkOrder' },
@@ -107,19 +111,36 @@ async function choose(label: string, name: string) {
   fireEvent.click(await screen.findByRole('option', { name }));
 }
 
-function setup(record?: WorkOrderRecord, showList = false, showDetail = false, readOnly = false) {
+function setup(
+  record?: WorkOrderRecord,
+  showList = false,
+  showDetail = false,
+  readOnly = false,
+  permitWriteAttempt = false,
+  messages: TMessage[] = [],
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: console.log, warn: console.warn, error: jest.fn() },
   });
   let content = (
-    <WorkOrderForm accountId="owner" groupId="764" order={record} readOnly={readOnly} />
+    <WorkOrderForm
+      accountId="owner"
+      groupId="764"
+      order={record}
+      readOnly={readOnly}
+      permitWriteAttempt={permitWriteAttempt}
+    />
   );
   if (showList) content = <OrdersList accountId="owner" groupId="764" />;
   if (showDetail) content = <OrderDetail accountId="owner" groupId="764" id={1164} />;
   const view = render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>{content}</MemoryRouter>
+      <MemoryRouter>
+        <WorkSelectionProvider messages={messages} draftMessageId={messages.at(-1)?.messageId}>
+          {content}
+        </WorkSelectionProvider>
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   return {
@@ -129,7 +150,9 @@ function setup(record?: WorkOrderRecord, showList = false, showDetail = false, r
       view.rerender(
         <QueryClientProvider client={client}>
           <MemoryRouter>
-            <WorkOrderForm accountId="owner" groupId="764" order={record} />
+            <WorkSelectionProvider messages={messages} draftMessageId={messages.at(-1)?.messageId}>
+              <WorkOrderForm accountId="owner" groupId="764" order={record} />
+            </WorkSelectionProvider>
           </MemoryRouter>
         </QueryClientProvider>,
       ),
@@ -167,6 +190,28 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = jest.fn();
   Element.prototype.hasPointerCapture = jest.fn();
   Element.prototype.releasePointerCapture = jest.fn();
+});
+
+it('applies a reviewed AI Work Order proposal through the real editor and existing mutation', async () => {
+  const target = { kind: 'work_order' as const, groupId: '764', id: 1164 };
+  const fields = { content: 'Reader repaired and tested' };
+  const messages: TMessage[] = [
+    {
+      messageId: 'request',
+      conversationId: 'chat',
+      parentMessageId: null,
+      isCreatedByUser: true,
+      text: 'Record reader repair',
+    },
+    workDraftMessage(target, fields),
+  ];
+  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: 1164 });
+  setup(order, false, false, false, false, messages);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
+  expect(screen.getByLabelText('com_ui_wo_description')).toHaveValue(fields.content);
+  expect(update).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith('764', 1164, fields));
 });
 
 it.each([{}, { CREATE: false, UPDATE: false }])(
@@ -262,6 +307,16 @@ it('allows UPDATE without requiring CREATE for existing Work Orders', async () =
   expect(await screen.findByRole('checkbox', { name: 'Alice (7)' })).toBeEnabled();
 });
 
+it('keeps the chat reference editor available without a client permission gate', () => {
+  mockActionPermissions = {};
+  setup(order, false, false, false, true);
+
+  const title = screen.getByLabelText('com_ui_wo_name');
+  expect(title).toBeEnabled();
+  fireEvent.change(title, { target: { value: 'Updated from chat reference panel' } });
+  expect(screen.getByRole('button', { name: 'com_ui_wo_update' })).toBeEnabled();
+});
+
 it.each([undefined, order])(
   'blocks submitting an open Work Order after its action permission is revoked %j',
   (record) => {
@@ -300,7 +355,7 @@ it('hides the Work Order create link while preserving read-only list navigation'
   await screen.findByText(order.title);
   expect(screen.queryByRole('link', { name: 'com_ui_wo_create' })).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'com_ui_edit' })).not.toBeInTheDocument();
-  expect(screen.getByRole('link', { name: order.title })).toBeVisible();
+  expect(screen.getByRole('link', { name: order.title })).toHaveClass('text-link', 'underline');
   expect(screen.getByRole('button', { name: 'com_ui_refresh' })).toBeEnabled();
 });
 

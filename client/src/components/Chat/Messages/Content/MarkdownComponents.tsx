@@ -143,7 +143,7 @@ function InlineWorkReferenceLink({
   return (
     <button
       type="button"
-      className="text-link cursor-pointer underline decoration-dotted underline-offset-2"
+      className="text-accent-primary hover:text-accent-primary-hover focus-visible:ring-focus-control cursor-pointer underline decoration-dotted underline-offset-2 focus-visible:ring-2 focus-visible:outline-none"
       aria-label={`${localize('com_ui_view')} ${localize(labelKey)} #${reference.id}`}
       onClick={() => workSelection.openForEditing(reference)}
     >

@@ -102,6 +102,31 @@ beforeEach(() => {
 });
 
 test.each([
+  [task, '/tasks/764/17'],
+  [task, 'http://127.0.0.1:33090/tasks/764/17'],
+  [{ ...task, kind: 'subtask' as const, id: 18, taskId: 17 }, '/tasks/764/17?subtask=18'],
+  [{ ...task, kind: 'work_order' as const, id: 19 }, '/work-orders/764/19'],
+])('opens a verified legacy detail link inside the chat: %s', (reference, href) => {
+  renderMarkdown(`[View details](${href})`, [reference]);
+  fireEvent.click(screen.getByRole('button'));
+  expect(mockOpenForEditing).toHaveBeenCalledWith(reference);
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
+
+test.each([
+  [[], '/tasks/764/17'],
+  [[task], '/tasks/765/17'],
+  [[task], '/work-orders/764/17'],
+  [[{ ...task, kind: 'subtask' as const, id: 18, taskId: 16 }], '/tasks/764/17?subtask=18'],
+  [[task], 'https://example.test/tasks/764/17'],
+])('preserves ordinary link handling without an exact internal source match: %s', (refs, href) => {
+  renderMarkdown(`[View details](${href})`, refs);
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'View details' })).toHaveAttribute('href', href);
+  expect(mockOpenForEditing).not.toHaveBeenCalled();
+});
+
+test.each([
   [task, 'Task #17'],
   [{ ...task, kind: 'subtask' as const, id: 18 }, 'Subtask #18'],
   [{ ...task, kind: 'work_order' as const, id: 19 }, 'Work Order #19'],
@@ -135,7 +160,7 @@ test('turns an explicitly linked source-backed Subtask ID into an in-chat editor
   const button = screen.getByRole('button', {
     name: 'com_ui_view com_ui_leaf_work_type_subtask #9458',
   });
-  expect(button).toHaveClass('text-link', 'underline');
+  expect(button).toHaveClass('text-accent-primary', 'underline', 'focus-visible:ring-2');
   expect(button).toHaveTextContent('9458 · Step 1');
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
   fireEvent.click(button);
@@ -222,7 +247,7 @@ test('renders plain task and subtask references from the current verified tool r
   const button = screen.getByRole('button', {
     name: 'com_ui_view com_ui_leaf_work_type_subtask #9436',
   });
-  expect(button).toHaveClass('text-link', 'underline');
+  expect(button).toHaveClass('text-accent-primary', 'underline', 'focus-visible:ring-2');
   fireEvent.click(button);
   expect(mockOpenForEditing).toHaveBeenCalledWith(references.find(({ id }) => id === 9436));
 });
@@ -261,7 +286,7 @@ test('keeps source-backed work references clickable without update permission', 
   const viewButton = screen.getByRole('button', {
     name: 'com_ui_view com_ui_leaf_work_type_subtask #9458',
   });
-  expect(viewButton).toHaveClass('text-link', 'underline');
+  expect(viewButton).toHaveClass('text-accent-primary', 'underline', 'focus-visible:ring-2');
   fireEvent.click(viewButton);
   expect(mockOpenForEditing).toHaveBeenCalledWith(subtask);
 });

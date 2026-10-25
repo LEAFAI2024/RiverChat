@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { ReactNode } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import { Button } from '@librechat/client';
+import type { ReactNode } from 'react';
 import useLocalize from '~/hooks/useLocalize';
 
 /** A non-modal chat-side surface that keeps the message composer interactive. */
@@ -71,7 +71,7 @@ export default function InteractionPanel({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {onAskAI && (
-            <Button type="button" variant="outline" size="sm" disabled={dirty} onClick={onAskAI}>
+            <Button type="button" variant="outline" size="sm" onClick={onAskAI}>
               <Sparkles aria-hidden="true" className="size-4" />
               {localize('com_ui_leaf_work_ask_ai')}
             </Button>

@@ -1,7 +1,8 @@
 import '@testing-library/jest-dom';
+import { dataService } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { WhatsAppChatReference, WorkReference } from '../Selection/work';
-import { fireEvent, render, screen } from 'test/layout-test-utils';
+import { fireEvent, render, screen, waitFor } from 'test/layout-test-utils';
 import ChatView from '../ChatView';
 
 const mockRoute = { conversationId: 'new' };
@@ -24,7 +25,7 @@ let mockSelection: {
 } | null = null;
 
 const mockChatContext = {
-  conversation: { conversationId: 'new', messages: [] },
+  conversation: { conversationId: 'new', endpoint: 'openAI', messages: [] },
   files: new Map(),
   setFiles: jest.fn(),
   isSubmitting: false,
@@ -43,16 +44,21 @@ jest.mock('react-router-dom', () => ({
   useParams: () => mockRoute,
 }));
 jest.mock('~/hooks/AuthContext', () => ({
+  AuthContext: jest.requireActual('~/hooks/AuthContext').AuthContext,
   AuthContextProvider: ({ children }: { children: React.ReactNode }) => children,
   useAuthContext: () => ({ user: mockUser }),
 }));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useCodeWorkspace: () => ({ visible: false, canSubmit: true, state: 'ready' }),
+  useFileHandlingNoChatContext: () => ({ abortUpload: jest.fn() }),
+  useScrollbarGutterSeed: jest.fn(),
   useChatHelpers: () => mockChatContext,
   useAddedResponse: () => ({}),
   useAdaptiveSSE: jest.fn(),
   useResumeOnLoad: jest.fn(),
   useQueueDrain: jest.fn(),
+  useQueuedTurnReveal: () => jest.fn(),
   useTextarea: () => ({
     isNotAppendable: false,
     handlePaste: jest.fn(),
@@ -63,11 +69,26 @@ jest.mock('~/hooks', () => ({
   useAutoSave: () => ({}),
   useRequiresKey: () => ({ requiresKey: false }),
   useHandleKeyUp: () => jest.fn(),
-  useQueryParams: jest.fn(),
+  useQueryParams: () => ({
+    isPreparing: false,
+    settingsError: null,
+    clearSettingsError: jest.fn(),
+  }),
   useSubmitMessage: () => ({ submitMessage: mockSubmitMessage, submitPrompt: jest.fn() }),
   useFocusChatEffect: jest.fn(),
 }));
-jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => ({ data: undefined }) }));
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: undefined }),
+  useGetFileConfig: () => ({ data: undefined, isLoading: false, isSuccess: true }),
+  useGetFiles: () => ({ data: [] }),
+  useGetEndpointsQuery: () => ({ data: undefined }),
+  useGetAgentByIdQuery: () => ({ data: undefined }),
+  useUploadFileMutation: () => ({ mutate: jest.fn(), mutateAsync: jest.fn() }),
+  useDeleteFilesMutation: () => ({ mutateAsync: jest.fn() }),
+  useSpeechToTextMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useSubmitToolApprovalMutation: () => ({ mutateAsync: jest.fn() }),
+  useSubmitAskAnswerMutation: () => ({ mutateAsync: jest.fn() }),
+}));
 jest.mock('~/data-provider/Leaf/composer-provider', () => ({
   LeafComposerScopeRecovery: () => null,
   useLeafComposerReady: () => true,
@@ -98,8 +119,14 @@ jest.mock('~/voice/Button', () => ({
   default: () => null,
   NaturalVoiceWaveform: () => null,
 }));
+jest.mock('~/Providers/BadgeRowContext', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+  useBadgeRowContext: () => undefined,
+}));
 jest.mock('~/components/Leaf', () => ({ GroupSwitch: () => null, WorkPanel: () => null }));
 jest.mock('~/utils', () => ({
+  ...jest.requireActual('~/utils/drafts'),
   cn: (...values: Array<string | false | null | undefined>) => values.filter(Boolean).join(' '),
   getModelSpec: () => undefined,
   hasIncompleteFiles: () => false,
@@ -123,7 +150,12 @@ jest.mock('../Presentation', () => ({
   default: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('../Header', () => ({ __esModule: true, default: () => null }));
-jest.mock('../Footer', () => ({ __esModule: true, default: () => null }));
+jest.mock('../Footer', () => ({
+  __esModule: true,
+  default: () => null,
+  useConfiguredFooter: () => false,
+  useLandingFooter: () => true,
+}));
 jest.mock('../Landing', () => ({ __esModule: true, default: () => null }));
 jest.mock('../Messages/MessagesView', () => ({
   __esModule: true,
@@ -175,9 +207,13 @@ jest.mock('../Input/TokenUsage', () => ({ __esModule: true, default: () => null 
 jest.mock('../Input/StopButton', () => ({ __esModule: true, default: () => null }));
 jest.mock('../Input/SendButton', () => ({ __esModule: true, default: () => null }));
 jest.mock('../Input/Mention', () => ({ __esModule: true, default: () => null }));
+jest.mock('../Input/Composer/Bar', () => ({ __esModule: true, default: () => null }));
 
 beforeEach(() => {
+  // Dictation reads the speech endpoint even when this fixture never starts recording.
+  jest.spyOn(dataService, 'getCustomConfigSpeech').mockResolvedValue({});
   mockRoute.conversationId = 'new';
+  mockChatContext.conversation.conversationId = 'new';
   mockUser = null;
   mockSelection = {
     references: [],
@@ -209,7 +245,7 @@ test('renders the selection tray only inside the primary composer across split C
   expect(composers[1]).not.toContainElement(trays[0]);
 });
 
-test('sends selected source references and binds WhatsApp selection to the submitted user message', () => {
+test('sends selected source references and binds WhatsApp selection to the submitted user message', async () => {
   mockUser = { id: 'user-9' };
   const submissionOrder: string[] = [];
   mockCaptureSubmittedSelection.mockImplementation(() => {
@@ -242,7 +278,7 @@ test('sends selected source references and binds WhatsApp selection to the submi
   fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Give me an update' } });
   fireEvent.submit(screen.getByRole('textbox').closest('form') as HTMLFormElement);
 
-  expect(mockSubmitMessage).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(mockSubmitMessage).toHaveBeenCalledTimes(1));
   const submitted = mockSubmitMessage.mock.calls[0][0];
   expect(submitted.text).toContain('Give me an update\n\nSelected source references:');
   expect(submitted.text).toContain(
@@ -256,7 +292,7 @@ test('sends selected source references and binds WhatsApp selection to the submi
   expect(submissionOrder).toEqual(['capture', 'submit']);
 });
 
-test('keeps composer text and refuses to submit when selection persistence fails', () => {
+test('keeps composer text and refuses to submit when selection persistence fails', async () => {
   mockUser = { id: 'user-9' };
   mockCaptureSubmittedSelection.mockReturnValue(false);
   mockSelection = {
@@ -276,12 +312,12 @@ test('keeps composer text and refuses to submit when selection persistence fails
   fireEvent.change(textbox, { target: { value: 'Send only if the selection is saved' } });
   fireEvent.submit(textbox.closest('form') as HTMLFormElement);
 
-  expect(mockCaptureSubmittedSelection).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(mockCaptureSubmittedSelection).toHaveBeenCalledTimes(1));
   expect(mockSubmitMessage).not.toHaveBeenCalled();
   expect(textbox).toHaveValue('Send only if the selection is saved');
 });
 
-test('clears a persisted association on rejected send, keeps the draft, and permits retry', () => {
+test('clears a persisted association on rejected send, keeps the draft, and permits retry', async () => {
   mockUser = { id: 'user-9' };
   const persistedAssociations = new Set<string>();
   mockCaptureSubmittedSelection.mockImplementation((messageId: string) => {
@@ -318,6 +354,7 @@ test('clears a persisted association on rejected send, keeps the draft, and perm
   fireEvent.change(textbox, { target: { value: 'Retry this message with its selected chat' } });
   fireEvent.submit(textbox.closest('form') as HTMLFormElement);
 
+  await waitFor(() => expect(mockSubmitMessage).toHaveBeenCalledTimes(1));
   const firstAttempt = mockSubmitMessage.mock.calls[0][0];
   expect(mockCaptureSubmittedSelection).toHaveBeenNthCalledWith(
     1,
@@ -329,8 +366,8 @@ test('clears a persisted association on rejected send, keeps the draft, and perm
 
   fireEvent.submit(textbox.closest('form') as HTMLFormElement);
 
+  await waitFor(() => expect(mockSubmitMessage).toHaveBeenCalledTimes(2));
   const retry = mockSubmitMessage.mock.calls[1][0];
-  expect(mockSubmitMessage).toHaveBeenCalledTimes(2);
   expect(mockCaptureSubmittedSelection).toHaveBeenNthCalledWith(2, retry.submittedUserMessageId);
   expect(retry.submittedUserMessageId).not.toBe(firstAttempt.submittedUserMessageId);
   expect(persistedAssociations.has(retry.submittedUserMessageId)).toBe(true);
@@ -393,6 +430,7 @@ test('routes the persisted reply draft, WhatsApp recipients, and work references
 
 test('keeps the message pane and composer in shrink-safe responsive layout containers', () => {
   mockRoute.conversationId = 'conversation-7';
+  mockChatContext.conversation.conversationId = 'conversation-7';
 
   const { container } = render(
     <ChatView
@@ -409,22 +447,12 @@ test('keeps the message pane and composer in shrink-safe responsive layout conta
     (element) =>
       element.classList.contains('h-full') && element.classList.contains('overflow-hidden'),
   );
-  const chatPane = layoutDivs.find(
-    (element) =>
-      element.classList.contains('flex-1') &&
-      element.classList.contains('min-h-0') &&
-      element.classList.contains('overflow-hidden'),
-  );
+  const chatPane = container.querySelector<HTMLDivElement>('[data-chat-pane="0"]');
   const contentRow = layoutDivs.find(
     (element) => element.classList.contains('lg:flex-row') && element.classList.contains('flex-1'),
   );
   const composer = container.querySelector('form');
-  const composerFrame = layoutDivs.find(
-    (element) =>
-      element.classList.contains('shrink-0') &&
-      element.classList.contains('w-full') &&
-      element.classList.contains('min-w-0'),
-  );
+  const composerFrame = container.querySelector<HTMLDivElement>('[data-chat-composer-band="0"]');
 
   if (!chatRoot || !chatPane || !contentRow || !composer || !composerFrame) {
     throw new Error('Expected the chat layout and composer elements to render.');
@@ -432,6 +460,7 @@ test('keeps the message pane and composer in shrink-safe responsive layout conta
 
   expect(chatRoot).toHaveClass('min-h-0', 'min-w-0', 'flex-col');
   expect(chatPane).toHaveClass('min-w-0', 'flex-col');
+  expect(composerFrame).toHaveClass('min-w-0', 'shrink-0');
   expect(contentRow).toHaveClass('min-h-0', 'min-w-0', 'flex-col', 'lg:flex-row');
   expect(composerFrame).toContainElement(composer);
   expect(chatPane).toContainElement(composerFrame);

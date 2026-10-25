@@ -127,7 +127,7 @@ export default function WorkSelectionResults({
                 type="button"
                 disabled={anotherGroup || anotherAccount || recipientLimitReached}
                 aria-pressed={canOpenDetails ? undefined : checked}
-                className="text-text-primary text-left underline decoration-dotted underline-offset-2 disabled:cursor-not-allowed"
+                className="text-accent-primary hover:text-accent-primary-hover text-left underline decoration-dotted underline-offset-2 disabled:cursor-not-allowed"
                 aria-label={
                   canOpenDetails
                     ? `${localize('com_ui_view')} ${title}`
