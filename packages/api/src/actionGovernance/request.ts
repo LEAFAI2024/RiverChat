@@ -221,7 +221,9 @@ export function bindWhatsAppActionRequest(
       if (operation !== 'send')
         return { decision: 'allow', reason: 'READ_PERMISSION_VERIFIED', updatedInput: plan.input };
       if (plan.approval)
-        return { decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT', updatedInput: plan.input };
+        // The SDK first verifies the original reviewed proposal, then applies the human edit.
+        // Rewriting it to the approved text here would invalidate that proposal comparison.
+        return { decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT' };
       return {
         decision: plan.assessment?.decision === 'auto_execute' ? 'allow' : 'ask',
         reason: plan.assessment?.reasonCode,

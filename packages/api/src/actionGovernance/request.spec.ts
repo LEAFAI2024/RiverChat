@@ -203,6 +203,7 @@ function setup(unscoped = false) {
     approve,
     call,
     response,
+    hooks,
   };
 }
 it.each([false, true])(
@@ -379,6 +380,28 @@ it('records human edits and approval before sending the exact final text, withou
   const finalText = '  人類最終改稿：內容由我確認。\n保留空白與任意文字  ';
   const finalInput = whatsappActionInputs.send.parse({ ...proposed, text: finalText });
   await state.approve(proposed, name, state.response, finalInput);
+  const replay = await state.hooks[0].hook(
+    {
+      hook_event_name: 'PreToolUse',
+      toolName: name,
+      toolUseId: state.call.toolCallId,
+      toolInput: proposed,
+      runId: generation.assistantMessageId,
+      executingAgentId: 'agent',
+    },
+    new AbortController().signal,
+  );
+  expect(replay).toMatchObject({ decision: 'allow', reason: 'HUMAN_CONFIRMED_DRAFT' });
+  expect(replay).not.toHaveProperty('updatedInput');
+  await expect(
+    state.invoke(
+      'send',
+      { ...finalInput, text: 'Unapproved replacement' },
+      { ...state.call, toolName: name },
+      10000,
+    ),
+  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_CONFLICT' });
+  expect(state.send).not.toHaveBeenCalled();
   const policies = jest
     .spyOn(state.dependencies.policies, 'getActionPoliciesForScopes')
     .mockRejectedValue(new Error('Synthetic changed CRS policy; must not veto human confirmation'));
