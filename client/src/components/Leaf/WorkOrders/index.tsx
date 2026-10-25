@@ -745,6 +745,14 @@ function WorkOrderEditorForm({
                 }
                 if (fields.status !== undefined) change('status', fields.status);
                 if (fields.priority !== undefined) change('priority', fields.priority);
+                if (fields.date !== undefined) {
+                  setEditDates(true);
+                  change('date', fields.date);
+                }
+                if (fields.due_date !== undefined) {
+                  setEditDates(true);
+                  change('due_date', fields.due_date);
+                }
               }}
             />
           )}
@@ -940,9 +948,6 @@ function WorkOrderEditorForm({
               </div>
             )}
           </section>
-          {order && (
-            <p className="text-text-secondary text-sm">{localize('com_ui_wo_missing_details')}</p>
-          )}
           <details className="text-text-secondary text-sm">
             <summary>{localize('com_ui_wo_supported')}</summary>
             <p>{localize('com_ui_wo_unsupported')}</p>

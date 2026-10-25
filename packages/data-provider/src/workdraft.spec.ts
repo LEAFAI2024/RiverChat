@@ -44,3 +44,31 @@ test('limits content without truncation or invented defaults', () => {
     description: 'Only this',
   });
 });
+
+test.each([
+  { date: '2026-10-27', due_date: '2026-10-28' },
+  { date: '2028-02-29' },
+  { due_date: '2026-10-28' },
+  { due_date: '' },
+])('accepts explicit Work Order schedule changes %j', (fields) => {
+  const target = { kind: 'work_order', groupId: '764', id: 1164 };
+  expect(parseLeafWorkDraft({ target, fields })).toEqual({ target, fields });
+});
+
+test.each([
+  { date: '2026-02-29' },
+  { date: '2026-04-31' },
+  { date: '0000-01-01' },
+  { date: '2026-10-27T09:00:00Z' },
+  { date: 'tomorrow' },
+  { date: '2026-10-28', due_date: '2026-10-27' },
+])('rejects invalid or reversed Work Order dates %j', (fields) => {
+  expect(
+    parseLeafWorkDraft({ target: { kind: 'work_order', groupId: '764', id: 1164 }, fields }),
+  ).toBeNull();
+});
+
+test.each(['task', 'subtask'])('does not grant unsupported schedule fields to %s', (kind) => {
+  const selected = kind === 'subtask' ? target : { kind, groupId: '764', id: 2032 };
+  expect(parseLeafWorkDraft({ target: selected, fields: { date: '2026-10-27' } })).toBeNull();
+});

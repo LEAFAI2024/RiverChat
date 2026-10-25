@@ -4285,7 +4285,6 @@
   "com_ui_wo_due": "Due date",
   "com_ui_wo_replace_description": "Replace the existing description",
   "com_ui_wo_replace_dates": "Set or replace dates",
-  "com_ui_wo_missing_details": "PMS has not returned the existing description or dates. Leave their controls off to preserve the current values.",
   "com_ui_wo_supported": "Available fields",
   "com_ui_wo_unsupported": "Categories are available when creating a work order; assignments are submitted separately. Editing existing categories, uploading findings and viewing status history are not connected yet.",
   "com_ui_wo_category": "Category",

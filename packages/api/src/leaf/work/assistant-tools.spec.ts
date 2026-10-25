@@ -36,6 +36,26 @@ describe('LEAF local SQL assistant boundary', () => {
     ]);
   });
 
+  test('prepares Work Order schedule changes without writing and rejects dates on task proposals', async () => {
+    const invoke = jest.fn();
+    const [, draft] = createLeafWorkAssistantTools(invoke, 200_000);
+    const proposal = {
+      target: { kind: 'work_order', groupId: '764', id: 1164 },
+      fields: { date: '2026-10-27', due_date: '2026-10-28' },
+    };
+    expect(JSON.parse(await draft.invoke(proposal))).toEqual({
+      success: true,
+      reviewRequired: true,
+      submitted: false,
+      proposal,
+    });
+    await expect(
+      draft.invoke({ ...proposal, target: { ...proposal.target, kind: 'task' } }),
+    ).rejects.toThrow();
+    await expect(draft.invoke({ ...proposal, fields: { date: '2026-02-30' } })).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   test('preserves work identity guardrails and documents the company-data SQL schema', () => {
     const [query] = createLeafWorkAssistantTools(jest.fn(), 200_000);
     expect(query.description).toContain('Never ask the user for their own ID or name');

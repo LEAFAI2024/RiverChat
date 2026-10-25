@@ -12,6 +12,12 @@ const targetSchema = z.discriminatedUnion('kind', [
 ]);
 const priority = z.enum(['high', 'medium', 'low']).optional();
 const status = z.enum(['pending', 'inprogress', 'completed', 'failed']).optional();
+const date = z.string().refine((value) => {
+  if (value === '') return true;
+  if (!/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+});
 const task = z
   .object({
     name: z.string().trim().min(1).max(500).optional(),
@@ -32,12 +38,15 @@ const order = z
   .object({
     title: z.string().trim().min(1).max(2000).optional(),
     content: z.string().max(10000).optional(),
+    date: date.optional(),
+    due_date: date.optional(),
     priority: z.enum(['high', 'normal', 'low']).optional(),
     status: z
       .enum(['pending', 'inprogress', 'completed_awaiting_confirmation', 'completed'])
       .optional(),
   })
-  .strict();
+  .strict()
+  .refine((fields) => !fields.date || !fields.due_date || fields.date <= fields.due_date);
 function fieldsFor(kind: LeafWorkDraftTarget['kind']) {
   if (kind === 'task') return task;
   if (kind === 'subtask') return subtask;

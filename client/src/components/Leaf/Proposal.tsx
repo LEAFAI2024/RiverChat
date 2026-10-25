@@ -28,6 +28,8 @@ export default function Proposal({
     approval: 'com_ui_leaf_task_approval',
     priority: 'com_ui_leaf_tasks_column_priority',
     status: 'com_ui_leaf_tasks_column_status',
+    date: 'com_ui_wo_start',
+    due_date: 'com_ui_wo_due',
   } as const;
   const fields: Array<keyof WorkDraft['fields']> = [
     'name',
@@ -38,6 +40,8 @@ export default function Proposal({
     'approval',
     'priority',
     'status',
+    'date',
+    'due_date',
   ];
   return (
     <section className="border-border-medium space-y-3 rounded-lg border p-4">

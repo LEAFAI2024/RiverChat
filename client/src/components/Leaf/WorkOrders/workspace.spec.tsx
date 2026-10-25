@@ -214,6 +214,79 @@ it('applies a reviewed AI Work Order proposal through the real editor and existi
   await waitFor(() => expect(update).toHaveBeenCalledWith('764', 1164, fields));
 });
 
+it('applies an AI schedule to an order with unreturned dates without submitting other fields', async () => {
+  const fields = { date: '2026-10-27', due_date: '2026-10-28' };
+  const messages = [workDraftMessage({ kind: 'work_order', groupId: '764', id: order.id }, fields)];
+  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: order.id });
+  setup(order, false, false, false, false, messages);
+  expect(screen.queryByLabelText('com_ui_wo_start')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
+  expect(screen.getByLabelText('com_ui_wo_start')).toHaveValue(fields.date);
+  expect(screen.getByLabelText('com_ui_wo_due')).toHaveValue(fields.due_date);
+  expect(update).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith('764', order.id, fields));
+});
+
+it('applies only the requested due date and preserves the existing start and description', async () => {
+  const messages = [
+    workDraftMessage({ kind: 'work_order', groupId: '764', id: order.id }, { due_date: '' }),
+  ];
+  update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: order.id });
+  setup(
+    { ...order, date: '2026-10-27', dueDate: '2026-10-28', content: 'Keep this description' },
+    false,
+    false,
+    false,
+    false,
+    messages,
+  );
+  expect(screen.queryByText('com_ui_wo_missing_details')).not.toBeInTheDocument();
+  expect(screen.getByText('com_ui_leaf_work_draft_clear')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
+  expect(screen.getByLabelText('com_ui_wo_start')).toHaveValue('2026-10-27');
+  expect(screen.getByLabelText('com_ui_wo_due')).toHaveValue('');
+  expect(screen.getByLabelText('com_ui_wo_description')).toHaveValue('Keep this description');
+  expect(update).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith('764', order.id, { due_date: null }));
+});
+
+it('blocks an AI due date earlier than the source start date at submission', async () => {
+  const messages = [
+    workDraftMessage(
+      { kind: 'work_order', groupId: '764', id: order.id },
+      { due_date: '2026-10-26' },
+    ),
+  ];
+  setup({ ...order, date: '2026-10-27' }, false, false, false, false, messages);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_wo_validation');
+  expect(update).not.toHaveBeenCalled();
+});
+
+it.each(['2026-10-27 10:15:00', '2026-10-27T23:15:00-05:00'])(
+  'accepts an AI same-day due date against a source timestamp %s without rewriting the start',
+  async (date) => {
+    const messages = [
+      workDraftMessage(
+        { kind: 'work_order', groupId: '764', id: order.id },
+        { due_date: '2026-10-27' },
+      ),
+    ];
+    update.mockResolvedValue({ submitted: true, sourceMessage: 'Updated', workOrderId: order.id });
+    setup({ ...order, date }, false, false, false, false, messages);
+    expect(screen.getByLabelText('com_ui_wo_start')).toHaveValue('2026-10-27');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_draft_apply' }));
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_wo_update' }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith('764', order.id, { due_date: '2026-10-27' }),
+    );
+  },
+);
+
 it.each([{}, { CREATE: false, UPDATE: false }])(
   'explicitly denies read-only Work Order creation and assignment %j',
   async (permissions) => {

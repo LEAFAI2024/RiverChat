@@ -54,11 +54,21 @@ export function initialWorkOrderValues(order?: WorkOrderRecord): WorkOrderFormVa
     status: order.status,
     priority: order.priority,
     content: order.content ?? '',
-    date: order.date ?? '',
-    due_date: order.dueDate ?? '',
+    date: calendarInput(order.date),
+    due_date: calendarInput(order.dueDate),
     id_category: order.categoryId === undefined ? '' : String(order.categoryId),
     sub_id_category: '',
   };
+}
+
+/** Date controls edit calendar days; unchanged source timestamps are never sent by the form. */
+function calendarInput(value: string | null | undefined): string {
+  if (value == null || value === '') return '';
+  const match =
+    /^(\d{4}-\d{2}-\d{2})(?:[T ]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?$/.exec(
+      value,
+    );
+  return match && isCalendarDate(match[1]) ? match[1] : value;
 }
 
 export function buildWorkOrderInput(

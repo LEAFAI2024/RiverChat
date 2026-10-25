@@ -59,6 +59,32 @@ const orders: WorkOrderRecord[] = [
   },
 ];
 
+it.each([
+  ['2026-10-27 10:15:00', '2026-10-27'],
+  ['2026-10-27T23:15:00-05:00', '2026-10-27'],
+  ['2028-02-29T09:30:00Z', '2028-02-29'],
+  ['2026-02-30 10:15:00', '2026-02-30 10:15:00'],
+  ['2026-10-27 24:15:00', '2026-10-27 24:15:00'],
+  ['2026-10-27 garbage', '2026-10-27 garbage'],
+])('uses only valid source calendar days in date controls: %s', (sourceDate, expected) => {
+  const values = initialWorkOrderValues({ ...orders[0], date: sourceDate, dueDate: sourceDate });
+  expect(values.date).toBe(expected);
+  expect(values.due_date).toBe(expected);
+  expect(buildWorkOrderInput({ ...values, title: 'Renamed' }, new Set(['title']), false)).toEqual({
+    title: 'Renamed',
+  });
+});
+
+it('accepts same-day schedule edits from timestamps while still rejecting an earlier due day', () => {
+  const values = initialWorkOrderValues({ ...orders[0], date: '2026-10-27 10:15:00' });
+  expect(
+    buildWorkOrderInput({ ...values, due_date: '2026-10-27' }, new Set(['due_date']), false),
+  ).toEqual({ due_date: '2026-10-27' });
+  expect(() =>
+    buildWorkOrderInput({ ...values, due_date: '2026-10-26' }, new Set(['due_date']), false),
+  ).toThrow('WORK_ORDER_DATE_INVALID');
+});
+
 it('searches all returned records by title or ID with status and priority filters', () => {
   expect(
     filterWorkOrders(orders, {
