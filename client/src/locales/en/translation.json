@@ -4938,6 +4938,8 @@
   "com_ui_whatsapp_result_incomplete": "Some WhatsApp results could not be confirmed.",
   "com_ui_whatsapp_send_all": "Approve and send all included messages",
   "com_ui_whatsapp_send_cancelled": "You cancelled this message. It was not sent.",
-  "com_ui_whatsapp_working": "I'm working on your WhatsApp request."
+  "com_ui_whatsapp_working": "I'm working on your WhatsApp request.",
+  "com_ui_nextcloud_native_label": "RiverChat native workspace",
+  "com_ui_nextcloud_data_not_connected": "Data connection is not available"
 }
 

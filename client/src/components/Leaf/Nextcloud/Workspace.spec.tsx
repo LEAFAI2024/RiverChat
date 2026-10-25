@@ -5,6 +5,32 @@ import NextcloudWorkspace from './Workspace';
 const mockHasAccess = jest.fn();
 const mockGetStartupConfig = jest.fn();
 
+it('passes the connection state to a module only after shared access checks', () => {
+  const content = jest.fn(() => <p>Module content</p>);
+  render(
+    <MemoryRouter initialEntries={['/nextcloud/email']}>
+      <NextcloudWorkspace>{content}</NextcloudWorkspace>
+    </MemoryRouter>,
+  );
+  expect(screen.getByText('Module content')).toBeInTheDocument();
+  expect(content).toHaveBeenCalledWith({
+    connectionMessage: 'com_ui_nextcloud_native_api_unavailable',
+    connectionVariant: 'warning',
+  });
+});
+
+it('does not instantiate module content when shared access is denied', () => {
+  mockHasAccess.mockReturnValue(false);
+  const content = jest.fn(() => <p>Protected module</p>);
+  render(
+    <MemoryRouter initialEntries={['/nextcloud/email']}>
+      <NextcloudWorkspace>{content}</NextcloudWorkspace>
+    </MemoryRouter>,
+  );
+  expect(content).not.toHaveBeenCalled();
+  expect(screen.queryByText('Protected module')).toBeNull();
+});
+
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({
     roles: { MANAGER: { permissions: {} } },

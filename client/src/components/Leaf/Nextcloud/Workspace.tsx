@@ -2,6 +2,9 @@ import { useLocation } from 'react-router-dom';
 import { Alert, Button } from '@librechat/client';
 import { CalendarDays, Files, Mail } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import type { WorkspaceConnection } from './WorkspacePrimitives';
+import { WorkspaceHeader, ConnectionNotice } from './WorkspacePrimitives';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -50,7 +53,11 @@ function getConnectionStatusKey(value: string | undefined) {
   return 'com_ui_nextcloud_native_api_unavailable';
 }
 
-export default function NextcloudWorkspace() {
+export default function NextcloudWorkspace({
+  children,
+}: {
+  children?: (connection: WorkspaceConnection) => ReactNode;
+} = {}) {
   const location = useLocation();
   const localize = useLocalize();
   const { roles, user, roleLoadFailed, retryRoles } = useAuthContext();
@@ -117,19 +124,24 @@ export default function NextcloudWorkspace() {
     );
   }
 
+  const connection: WorkspaceConnection = {
+    connectionMessage: getConnectionStatusKey(configuredUrl),
+    connectionVariant: configuredUrl && !isSecureNextcloudUrl(configuredUrl) ? 'error' : 'warning',
+  };
+
   return (
     <main className="flex h-full min-h-0 flex-col">
-      <header className="border-border-light flex shrink-0 items-center gap-3 border-b px-6 py-4">
-        <AppIcon className="text-text-secondary size-5" aria-hidden="true" />
-        <h1 className="text-xl font-semibold">{localize(app.titleKey)}</h1>
-      </header>
-      <section className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-4 p-6">
-        <Alert
-          variant={configuredUrl && !isSecureNextcloudUrl(configuredUrl) ? 'error' : 'warning'}
-        >
-          {localize(getConnectionStatusKey(configuredUrl))}
-        </Alert>
-      </section>
+      <WorkspaceHeader title={app.titleKey} icon={AppIcon} localize={localize} />
+      {children ? (
+        children(connection)
+      ) : (
+        <section className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-4 p-6">
+          <ConnectionNotice
+            message={connection.connectionMessage}
+            variant={connection.connectionVariant}
+          />
+        </section>
+      )}
     </main>
   );
 }
