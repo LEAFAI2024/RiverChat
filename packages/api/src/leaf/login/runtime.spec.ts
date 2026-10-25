@@ -6,7 +6,12 @@ import { EventEmitter } from 'node:events';
 import { createServer as createHttpServer } from 'node:http';
 import { WhatsAppActionOutbox } from '@librechat/data-schemas';
 import { createServer as createTcpServer, connect } from 'node:net';
-import { PermissionTypes, roleDefaults, SystemRoles, actionGovernanceConfigSchema } from 'librechat-data-provider';
+import {
+  PermissionTypes,
+  roleDefaults,
+  SystemRoles,
+  actionGovernanceConfigSchema,
+} from 'librechat-data-provider';
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Request, Response } from 'express';
@@ -557,15 +562,19 @@ describe('governed WhatsApp fresh role authorization', () => {
       const source = jest.fn(async (): Promise<never> => {
         throw new Error('AUTHORIZED_SOURCE_BOUNDARY');
       });
-      const bootstrap = jest.spyOn(WhatsAppActionOutbox.prototype, 'bootstrap').mockResolvedValue(undefined);
+      const bootstrap = jest
+        .spyOn(WhatsAppActionOutbox.prototype, 'bootstrap')
+        .mockResolvedValue(undefined);
       const enqueue = jest.spyOn(WhatsAppActionOutbox.prototype, 'enqueue');
       const sender = jest.spyOn(WhatsAppManualSend.prototype, 'send');
-      const findNativeUser = jest.fn(async (id: string): Promise<NativeLeafUser> => ({
-        _id: { toString: () => id },
-        provider: 'leaf',
-        idOnTheSource: id,
-        role: 'USER',
-      }));
+      const findNativeUser = jest.fn(
+        async (id: string): Promise<NativeLeafUser> => ({
+          _id: { toString: () => id },
+          provider: 'leaf',
+          idOnTheSource: id,
+          role: 'USER',
+        }),
+      );
       const dependencies: ActionGovernanceDependencies = {
         store: {
           appendActionLogEvent: unexpected,
@@ -578,7 +587,11 @@ describe('governed WhatsApp fresh role authorization', () => {
         sources: { resolveOwnedNativeUserInstruction: source },
         generation: { getJobStore: () => ({ getJob: unexpected }), updateMetadata: unexpected },
         loadConfig: async () => ({
-          config: { actionGovernance: actionGovernanceConfigSchema.parse({ whatsAppActions: { enabled: true } }) },
+          config: {
+            actionGovernance: actionGovernanceConfigSchema.parse({
+              whatsAppActions: { enabled: true },
+            }),
+          },
         }),
       };
       let fixture: WorkRuntimeFixture | undefined;
@@ -599,23 +612,37 @@ describe('governed WhatsApp fresh role authorization', () => {
           runEpoch: Date.now(),
         };
         mergeActionApprovalHooks(fixture.response, [], generation);
-        bindActionTurn(fixture.response, { ...generation, instructionMessageId: 'authorization-human' });
-        bindActionPersistence(fixture.response, Promise.resolve({ message: {
-          user: generation.userId,
-          conversationId: generation.conversationId,
-          messageId: 'authorization-human',
-          isCreatedByUser: true,
-        } }));
+        bindActionTurn(fixture.response, {
+          ...generation,
+          instructionMessageId: 'authorization-human',
+        });
+        bindActionPersistence(
+          fixture.response,
+          Promise.resolve({
+            message: {
+              user: generation.userId,
+              conversationId: generation.conversationId,
+              messageId: 'authorization-human',
+              isCreatedByUser: true,
+            },
+          }),
+        );
         const args = {
           groupId: '901',
           accountId: '12345678-1234-4234-a234-123456789012',
           chatId: '60123456789@s.whatsapp.net',
           text: 'Synthetic authorization probe',
         };
-        const invocation = { ...generation, toolCallId: 'authorization-call',
-          toolName: 'leaf_company_whatsapp_send', agentId: 'authorization-agent' };
+        const invocation = {
+          ...generation,
+          toolCallId: 'authorization-call',
+          toolName: 'leaf_company_whatsapp_send',
+          agentId: 'authorization-agent',
+        };
         // Reach the source boundary only while the real runtime role closure allows this actor.
-        await expect(port('send', args, invocation, 10000)).rejects.toThrow('AUTHORIZED_SOURCE_BOUNDARY');
+        await expect(port('send', args, invocation, 10000)).rejects.toThrow(
+          'AUTHORIZED_SOURCE_BOUNDARY',
+        );
         expect(source).toHaveBeenCalledTimes(1);
         const nativeReads = findNativeUser.mock.calls.length;
         const roleReads = fixture.roleLookup.mock.calls.length;
