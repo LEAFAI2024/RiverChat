@@ -1,5 +1,18 @@
 # LEAF local Task and Work Order captures
 
+## Editable assistant proposals
+
+`leaf_prepare_work_update` prepares a structured proposal for one Task, Subtask or Work Order.
+It is registered with the existing request-owned LEAF work tools; other providers and child agents
+do not inherit this capability. It has no database, upload or PMS write port. Its result explicitly
+sets `submitted=false` and `reviewRequired=true`; `success` confirms proposal preparation only.
+The shared `workdraft.ts` contract rejects unsupported fields, invalid values and missing identities.
+The chat editor reads only completed model tool results on the active conversation branch, verifies
+the exact Group, kind, record and parent Task, and offers a reviewed application to the form.
+The user's Save action uses the existing authorized Task/Subtask/Work Order mutation endpoint.
+Applying a proposal alone does not submit. Attachments are not accepted by this proposal contract:
+the live PMS update tools currently have no attachment upload/link interface.
+
 ## Service-owned Group synchronization
 
 The formal API has a separate system-owned ingestion path in `system-sync.ts`. After schema readiness it discovers Group IDs from non-revoked LEAF memberships, then starts a due sync without any browser request or user session. A PostgreSQL advisory lock limits each tenant/Group to one active worker across API replicas. Incomplete runs are eligible for retry after 5 minutes. Each run records source totals, captured/failed counts and a failure code. The tables `work_system_tasks`, `work_system_orders`, and `work_system_sync_runs` are tenant/Group scoped and do not contain a fabricated RiverChat or LEAF user ID. The official Group-scoped Work Order list/pagination and exact full-detail reads are implemented by `LeafWorkOrderMcpReader`; sync captures those records and their source assignee payloads, then reports completeness only when source totals and local captures agree. This is an ingestion contract, not proof that a particular Group has completed a deployed sync. The service starts only when `LEAF_WORK_MCP_URL` is configured.

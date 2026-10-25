@@ -390,7 +390,7 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
     expect(res.locals.leafWhatsAppReadPort).not.toHaveBeenCalled();
   });
   test.each([
-    ['leaf', true, 10],
+    ['leaf', true, 11],
     ['leaf', false, 0],
     ['local', true, 0],
   ])('provider=%s primary=%s exposes %s work tools', async (provider, isInitialAgent, count) => {
@@ -422,6 +422,10 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       'leaf_query_local_work_sql',
     ]);
     expect(executionTools).toHaveLength(count ? 1 : 0);
+    const proposals = resolveLeafExecutionTools(res, provider, agent.id, [
+      'leaf_prepare_work_update',
+    ]);
+    expect(proposals).toHaveLength(count ? 1 : 0);
     if (count) {
       const request = { groupId: '764', sources: ['tasks'], sql: 'SELECT * FROM tasks' };
       await executionTools[0].invoke(request);
