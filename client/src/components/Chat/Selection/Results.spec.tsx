@@ -159,8 +159,13 @@ test('opens a source-verified Task directly from its chat result label', () => {
   expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', '764', 2032);
   expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-floating', 'true');
   expect(
-    screen.getByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
-  ).toHaveTextContent('com_ui_leaf_work_type_task #2032');
+    screen.queryByRole('group', { name: 'com_ui_leaf_selected_work_references' }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_task #2032' }),
+  ).not.toBeChecked();
+  fireEvent.click(screen.getByTestId('close-floating-editor'));
+  expect(screen.queryByTestId('selected-work-editor')).not.toBeInTheDocument();
 });
 
 test('keeps a dirty editor open when another source result is selected', () => {

@@ -87,7 +87,7 @@ jest.mock('./TaskDetail', () => ({
 }));
 jest.mock('./TaskEditor', () => ({
   __esModule: true,
-  default: () => <button type="button">com_ui_leaf_task_edit</button>,
+  default: () => <button type="button" data-testid="task-edit-entry" />,
 }));
 jest.mock('./TaskSubtasks', () => ({
   __esModule: true,
@@ -876,13 +876,12 @@ test('detail retains chat return and offers explicit link only for READY bound G
   expect(mockLink).toHaveBeenCalledWith({ groupId: '764', taskId: 2061 });
 });
 
-test('Task detail does not offer chat relationship writes without Task update access', () => {
+test('Task detail keeps edit entry visible and leaves write authorization to the API', () => {
   mockParams.mockReturnValue({ groupId: '764', taskId: '2061' });
-  mockSearch.mockReturnValue(new URLSearchParams('chat=chat-1'));
+  mockSearch.mockReturnValue(new URLSearchParams('view=details&chat=chat-1'));
   mockCanUpdateTasks.mockReturnValue(false);
   render(<TasksWorkspace />);
-  expect(screen.queryByRole('button', { name: 'com_ui_leaf_tasks_link_chat' })).toBeNull();
-  expect(screen.queryByRole('button', { name: 'com_ui_leaf_tasks_unlink_chat' })).toBeNull();
+  expect(screen.getByTestId('task-edit-entry')).toBeVisible();
 });
 
 test('Task detail exposes a single-Task LEAF refresh with its bounded scope notice', () => {

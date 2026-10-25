@@ -135,7 +135,7 @@ test('turns an explicitly linked source-backed Subtask ID into an in-chat editor
   const button = screen.getByRole('button', {
     name: 'com_ui_view com_ui_leaf_work_type_subtask #9458',
   });
-  expect(button).toHaveClass('text-link', 'underline');
+  expect(button).toHaveClass('text-accent-primary', 'underline', 'focus-visible:ring-2');
   expect(button).toHaveTextContent('9458 · Step 1');
   expect(screen.queryByRole('link')).not.toBeInTheDocument();
   fireEvent.click(button);
@@ -222,7 +222,7 @@ test('renders plain task and subtask references from the current verified tool r
   const button = screen.getByRole('button', {
     name: 'com_ui_view com_ui_leaf_work_type_subtask #9436',
   });
-  expect(button).toHaveClass('text-link', 'underline');
+  expect(button).toHaveClass('text-accent-primary', 'underline', 'focus-visible:ring-2');
   fireEvent.click(button);
   expect(mockOpenForEditing).toHaveBeenCalledWith(references.find(({ id }) => id === 9436));
 });
@@ -261,7 +261,7 @@ test('keeps source-backed work references clickable without update permission', 
   const viewButton = screen.getByRole('button', {
     name: 'com_ui_view com_ui_leaf_work_type_subtask #9458',
   });
-  expect(viewButton).toHaveClass('text-link', 'underline');
+  expect(viewButton).toHaveClass('text-accent-primary', 'underline', 'focus-visible:ring-2');
   fireEvent.click(viewButton);
   expect(mockOpenForEditing).toHaveBeenCalledWith(subtask);
 });

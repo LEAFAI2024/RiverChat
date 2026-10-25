@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
+import { atom, useAtom } from 'jotai';
 import { ContentTypes } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -216,10 +217,12 @@ function selectionForAssistant(
 }
 
 type WorkSelection = {
+  workDraftMessages: TMessage[];
   references: SelectedReference[];
   workReferences: WorkReference[];
   registerPreviewReferences: (key: string, references: WorkReference[]) => void;
   accountId: string;
+  activeEditorReference: WorkReference | null;
   activeEditorKey: string | null;
   editorDirty: boolean;
   editorChangeBlocked: boolean;
@@ -230,6 +233,9 @@ type WorkSelection = {
     recoveredFromStorage: boolean;
   } | null;
   persistenceError: boolean;
+  aiAssistRequest: { id: number; prompt: string } | null;
+  requestAiAssist: (prompt: string) => void;
+  consumeAiAssistRequest: (id: number) => void;
   captureSubmittedSelection: (messageId: string) => boolean;
   getSubmittedSelection: (messageId: string) => SelectedReference[] | undefined;
   copySubmittedSelection: (sourceId: string, targetId: string) => boolean;
@@ -259,14 +265,18 @@ export function WorkSelectionProvider({
   messages = [],
   userId = '',
   accountId = userId,
+  draftMessageId,
 }: {
   children: ReactNode;
   messages?: TMessage[];
   userId?: string;
   accountId?: string;
+  draftMessageId?: string;
 }) {
   const [references, setReferences] = useState<SelectedReference[]>([]);
-  const [activeEditorKey, setActiveEditorKey] = useState<string | null>(null);
+  const [editorAtom] = useState(() => atom<WorkReference | null>(null));
+  const [activeEditorReference, setActiveEditorReference] = useAtom(editorAtom);
+  const activeEditorKey = activeEditorReference ? referenceKey(activeEditorReference) : null;
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorChangeBlocked, setEditorChangeBlocked] = useState(false);
   const [replyDraft, setReplyDraft] = useState<{
@@ -276,6 +286,10 @@ export function WorkSelectionProvider({
     recoveredFromStorage: boolean;
   } | null>(null);
   const [persistenceError, setPersistenceError] = useState(false);
+  const [aiAssistRequest, setAiAssistRequest] = useState<{ id: number; prompt: string } | null>(
+    null,
+  );
+  const aiAssistRequestId = useRef(0);
   const [selectionEdited, setSelectionEdited] = useState(false);
   const [hydratedReferenceState, setHydratedReferenceState] = useState<
     Record<string, WorkReference[]>
@@ -284,6 +298,17 @@ export function WorkSelectionProvider({
     () => new Map(messages.map((message) => [message.messageId, message])),
     [messages],
   );
+  const workDraftMessages = useMemo(() => {
+    const branch: TMessage[] = [];
+    const seen = new Set<string>();
+    let current = draftMessageId ? sourceMessages.get(draftMessageId) : undefined;
+    while (current && !seen.has(current.messageId)) {
+      seen.add(current.messageId);
+      branch.push(current);
+      current = current.parentMessageId ? sourceMessages.get(current.parentMessageId) : undefined;
+    }
+    return branch.reverse();
+  }, [sourceMessages, draftMessageId]);
   const registerPreviewReferences = useCallback((key: string, loaded: WorkReference[]) => {
     setHydratedReferenceState((current) => {
       if (JSON.stringify(current[key] ?? []) === JSON.stringify(loaded)) return current;
@@ -324,15 +349,25 @@ export function WorkSelectionProvider({
   );
   const value = useMemo<WorkSelection>(
     () => ({
+      workDraftMessages,
       references,
       workReferences,
       registerPreviewReferences,
       accountId,
+      activeEditorReference,
       activeEditorKey,
       editorDirty,
       editorChangeBlocked,
       replyDraft,
       persistenceError,
+      aiAssistRequest,
+      requestAiAssist: (prompt) => {
+        aiAssistRequestId.current += 1;
+        setAiAssistRequest({ id: aiAssistRequestId.current, prompt });
+      },
+      consumeAiAssistRequest: (id) => {
+        setAiAssistRequest((current) => (current?.id === id ? null : current));
+      },
       captureSubmittedSelection: (messageId) => {
         if (!userId || !messageId || !references.some((item) => item.kind === 'whatsapp_chat'))
           return false;
@@ -451,7 +486,9 @@ export function WorkSelectionProvider({
         }
         setSelectionEdited(true);
         if (references.some((item) => referenceKey(item) === key))
-          setActiveEditorKey((active) => (active === key ? null : active));
+          setActiveEditorReference((active) =>
+            active && referenceKey(active) === key ? null : active,
+          );
         setReferences((current) => {
           if (current.some((item) => referenceKey(item) === key))
             return current.filter((item) => referenceKey(item) !== key);
@@ -484,25 +521,13 @@ export function WorkSelectionProvider({
       },
       openForEditing: (reference) => {
         const key = referenceKey(reference);
-        const alreadySelected = references.some((item) => referenceKey(item) === key);
         if (activeEditorKey !== null && activeEditorKey !== key && editorDirty) {
           setEditorChangeBlocked(true);
           return false;
         }
-        const firstWork = references.find(
-          (item): item is WorkReference => item.kind !== 'whatsapp_chat',
-        );
-        if (
-          !alreadySelected &&
-          (references.length >= MAX_SELECTED_REFERENCES ||
-            (firstWork !== undefined && firstWork.groupId !== reference.groupId))
-        )
-          return false;
         setEditorChangeBlocked(false);
-        setSelectionEdited(true);
-        if (!alreadySelected) setReferences((current) => [...current, reference]);
         if (activeEditorKey !== key) setEditorDirty(false);
-        setActiveEditorKey(key);
+        setActiveEditorReference(reference);
         return true;
       },
       setEditorDirty: (dirty) => {
@@ -512,7 +537,7 @@ export function WorkSelectionProvider({
       closeEditor: () => {
         setEditorDirty(false);
         setEditorChangeBlocked(false);
-        setActiveEditorKey(null);
+        setActiveEditorReference(null);
       },
       remove: (reference) => {
         const key = referenceKey(reference);
@@ -521,7 +546,9 @@ export function WorkSelectionProvider({
           return;
         }
         setEditorChangeBlocked(false);
-        setActiveEditorKey((active) => (active === key ? null : active));
+        setActiveEditorReference((active) =>
+          active && referenceKey(active) === key ? null : active,
+        );
         setSelectionEdited(true);
         setReferences((current) => current.filter((item) => referenceKey(item) !== key));
       },
@@ -531,21 +558,25 @@ export function WorkSelectionProvider({
           return;
         }
         setEditorChangeBlocked(false);
-        setActiveEditorKey(null);
+        setActiveEditorReference(null);
         setSelectionEdited(true);
         setReferences([]);
       },
     }),
     [
+      workDraftMessages,
       references,
       workReferences,
       registerPreviewReferences,
       accountId,
+      activeEditorReference,
       activeEditorKey,
+      setActiveEditorReference,
       editorDirty,
       editorChangeBlocked,
       replyDraft,
       persistenceError,
+      aiAssistRequest,
       exactChats,
       sourceMessages,
       userId,
