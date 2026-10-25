@@ -570,6 +570,20 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
     }),
   );
   router.get(
+    '/work/system/tasks/:groupId/:taskId',
+    options.requireAuth,
+    handle(async (req, res) => {
+      if (!options.work) throw new FoundationError('WORK_STORE_UNAVAILABLE');
+      const groupId = workPathId.safeParse(req.params.groupId);
+      const taskId = workPathId.safeParse(req.params.taskId);
+      if (!groupId.success || !taskId.success) throw new FoundationError('INVALID_WORK_ID');
+      sendBoundedWorkJson(
+        res,
+        await options.work.systemTask(await context(req), groupId.data, Number(taskId.data)),
+      );
+    }),
+  );
+  router.get(
     '/work/tasks/:groupId/:taskId',
     options.requireAuth,
     handle(async (req, res) => {

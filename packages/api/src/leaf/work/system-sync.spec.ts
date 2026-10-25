@@ -507,6 +507,10 @@ describe('system-owned work sync', () => {
       {} as LeafWorkClient,
       {} as LeafWorkOrderMcpReader,
     );
+    await expect(sync.getTaskForTenant('different-tenant', '764', 2032)).rejects.toThrow(
+      'WORK_SCOPE_CHANGED',
+    );
+    expect(query).not.toHaveBeenCalled();
     await expect(sync.getTask('764', 2032)).resolves.toMatchObject({
       groupId: '764',
       taskId: 2032,

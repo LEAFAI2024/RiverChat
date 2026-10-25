@@ -536,6 +536,16 @@ export class LeafSystemWorkSync {
     return { payload: payload.data, readAt: row.source_read_at.toISOString() };
   }
 
+  async getTaskForTenant(
+    tenantId: string,
+    groupId: string,
+    taskId: number,
+    db: Pool | PoolClient = this.pool,
+  ): Promise<object | null> {
+    if (tenantId !== this.tenantId) throw new FoundationError('WORK_SCOPE_CHANGED');
+    return this.getTask(groupId, taskId, db);
+  }
+
   async getTask(
     groupId: string,
     taskId: number,

@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
-import { FoundationError, type AuthContext } from '../foundation/types';
 import type { LeafHttpOptions } from '../login/http';
+import { FoundationError, type AuthContext } from '../foundation/types';
 import { createLeafRouter } from '../login/http';
 
 const owner: AuthContext = {
@@ -25,6 +25,17 @@ function fixture(authenticated = true) {
     subtasks: [{ subtask_id: 1, work_order_id: 1142, payload: { action: 'Inspect' } }],
   };
   const getTask = jest.fn().mockResolvedValue(capturedTask);
+  const systemTask = jest.fn().mockResolvedValue({
+    scope: 'authorized_group_system_captures',
+    groupId: '764',
+    taskId: 2061,
+    sourceCompleteness: 'complete',
+    sourceReadAt: '2026-10-01T00:00:00Z',
+    sourcePayload: {
+      ai_tasks: { ai_tasks_id: 2061, id_group: 764, name: 'Shared task' },
+      ai_subtasks: [],
+    },
+  });
   const conversationsForTask = jest.fn().mockResolvedValue({
     page: { unit: 'conversations', limit: 25, offset: 0, total: 1, hasMore: false },
     conversations: [
@@ -143,7 +154,7 @@ function fixture(authenticated = true) {
       linkConversationTask,
       unlinkConversationTask,
     },
-    work: { captureExactIds, startGroupSync, syncCapturedWorkOrders },
+    work: { captureExactIds, startGroupSync, syncCapturedWorkOrders, systemTask },
   } as unknown as LeafHttpOptions;
   const app = express();
   app.use(express.json());
@@ -152,6 +163,7 @@ function fixture(authenticated = true) {
     app,
     search,
     getTask,
+    systemTask,
     conversationsForTask,
     getWorkOrder,
     capturedWorkOrder,
@@ -174,6 +186,40 @@ function fixture(authenticated = true) {
 }
 
 describe('authenticated bounded work HTTP routes', () => {
+  test('reads the explicit system snapshot without using an account capture', async () => {
+    const { app, systemTask, getTask } = fixture();
+    const response = await request(app).get('/api/auth/leaf/work/system/tasks/764/2061');
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      scope: 'authorized_group_system_captures',
+      taskId: 2061,
+    });
+    expect(systemTask).toHaveBeenCalledWith(owner, '764', 2061);
+    expect(getTask).not.toHaveBeenCalled();
+  });
+  test('distinguishes absent system records from failed or forbidden reads', async () => {
+    const { app, systemTask } = fixture();
+    systemTask.mockResolvedValueOnce(null);
+    expect((await request(app).get('/api/auth/leaf/work/system/tasks/764/2061')).text).toBe('null');
+    systemTask.mockRejectedValueOnce(new FoundationError('PERMISSION_DENIED'));
+    const denied = await request(app).get('/api/auth/leaf/work/system/tasks/765/2061');
+    expect(denied.status).toBe(400);
+    expect(denied.body.error_code).toBe('PERMISSION_DENIED');
+    systemTask.mockRejectedValueOnce(new Error('secret database diagnostic'));
+    const failed = await request(app).get('/api/auth/leaf/work/system/tasks/764/2061');
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+    expect(failed.text).not.toContain('secret database diagnostic');
+  });
+  test('requires authentication and canonical system target IDs', async () => {
+    const unauthorized = fixture(false);
+    expect(
+      (await request(unauthorized.app).get('/api/auth/leaf/work/system/tasks/764/2061')).status,
+    ).toBe(401);
+    expect(unauthorized.systemTask).not.toHaveBeenCalled();
+    const { app, systemTask } = fixture();
+    expect((await request(app).get('/api/auth/leaf/work/system/tasks/0764/2061')).status).toBe(400);
+    expect(systemTask).not.toHaveBeenCalled();
+  });
   test("backfills only the authenticated Group's captured Work Order references", async () => {
     const { app, syncCapturedWorkOrders } = fixture();
     const response = await request(app)
