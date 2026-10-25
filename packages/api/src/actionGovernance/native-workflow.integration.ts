@@ -359,7 +359,10 @@ test('edited native approval sends once and durably reports the original instruc
       assert.equal(dispatched.length, 0);
       const payload = interrupt!.payload as Agents.ToolApprovalInterruptPayload;
       assert.deepEqual(payload.review_configs[0].allowed_decisions, ['approve', 'reject', 'edit']);
-      const approvedInput = { ...payload.action_requests[0].arguments, text: finalText };
+      const originalArguments = payload.action_requests[0].arguments;
+      assert.ok(originalArguments && typeof originalArguments === 'object');
+      assert.equal(Array.isArray(originalArguments), false);
+      const approvedInput = { ...originalArguments, text: finalText };
       const decision = { type: 'edit' as const, updatedInput: approvedInput };
       const pausedAt = Date.now();
       const resumed = await build(resumedResponse);
