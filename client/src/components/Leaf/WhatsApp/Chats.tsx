@@ -58,7 +58,7 @@ function ChatRow({
               <UserRound aria-hidden="true" className="size-4" />
             )}
           </span>
-          <span className="min-w-0 flex-1">
+          <span className="min-w-0 flex-1 text-left">
             <span className="block truncate">{chat.title || chat.id}</span>
             <time
               dateTime={chat.lastMessageAt}
