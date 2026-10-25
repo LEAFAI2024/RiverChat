@@ -4518,6 +4518,7 @@
   "com_ui_whatsapp_media_open_pdf": "Open PDF",
   "com_ui_whatsapp_attachment_unavailable": "Attachment processing is not connected",
   "com_ui_whatsapp_no_content": "This captured message has no text or attachment metadata.",
+  "com_ui_whatsapp_read_more": "Read more",
   "com_ui_whatsapp_readonly": "Original captured messages. Sending is unavailable.",
   "com_ui_whatsapp_settings": "Participation settings",
   "com_ui_whatsapp_participation": "Mode",

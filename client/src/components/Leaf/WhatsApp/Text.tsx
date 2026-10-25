@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { z } from 'zod';
 import { Link2 } from 'lucide-react';
 import { Button } from '@librechat/client';
@@ -7,6 +7,7 @@ import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import type { RootContent } from 'mdast';
 import type { ReactNode } from 'react';
+import useLocalize from '~/hooks/useLocalize';
 
 const urlSchema = z.string().url();
 
@@ -43,12 +44,45 @@ export function hasSourceURL(text?: string) {
   return text !== undefined && sourceLinks(text).length > 0;
 }
 
-export default function Text({ text, preview = false }: { text: string; preview?: boolean }) {
+// Preview size is a presentation rule; the stored message and query sources stay intact.
+function previewEnd(text: string) {
+  let end = 0;
+  let characters = 0;
+  let lines = 1;
+  for (const character of text) {
+    if (characters === 600 || (character === '\n' && lines === 8)) break;
+    end += character.length;
+    characters++;
+    if (character === '\n') lines++;
+  }
+  return end;
+}
+
+export default function Text(props: { text: string; preview?: boolean; collapse?: boolean }) {
+  return <MessageText key={props.text} {...props} />;
+}
+
+function MessageText({
+  text,
+  preview = false,
+  collapse = false,
+}: {
+  text: string;
+  preview?: boolean;
+  collapse?: boolean;
+}) {
+  const localize = useLocalize();
+  const id = useId();
+  const [expanded, setExpanded] = useState(false);
+  const end = useMemo(() => (collapse ? previewEnd(text) : text.length), [text, collapse]);
+  const visibleEnd = expanded ? text.length : end;
+  const links = useMemo(() => sourceLinks(text), [text]);
   const content = useMemo(() => {
-    const links = sourceLinks(text);
     const result: ReactNode[] = [];
     let offset = 0;
     for (const link of links) {
+      // A URL crossing the preview boundary stays literal until expanded.
+      if (link.end > visibleEnd) break;
       result.push(text.slice(offset, link.start));
       result.push(
         <Button
@@ -67,31 +101,49 @@ export default function Text({ text, preview = false }: { text: string; preview?
       );
       offset = link.end;
     }
-    result.push(text.slice(offset));
-    return { parts: result, firstLink: links[0] };
-  }, [text]);
-  const paragraph = <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{content.parts}</p>;
-  if (!preview || !content.firstLink) return paragraph;
-  const url = new URL(content.firstLink.href);
+    result.push(text.slice(offset, visibleEnd));
+    return { parts: result, firstLink: links.find((link) => link.end <= visibleEnd) };
+  }, [text, visibleEnd, links]);
+  const paragraph = (
+    <p id={id} className="[overflow-wrap:anywhere] whitespace-pre-wrap">
+      {content.parts}
+      {visibleEnd < text.length && '…'}
+    </p>
+  );
+  const url = preview && content.firstLink ? new URL(content.firstLink.href) : undefined;
+  if (end === text.length && !url) return paragraph;
   return (
     <div className="min-w-0 space-y-2">
-      <Button
-        asChild
-        variant="outline"
-        size="row"
-        className="w-72 max-w-full justify-start whitespace-normal text-left"
-      >
-        <a href={content.firstLink.href} target="_blank" rel="noopener noreferrer">
-          <Link2 aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
-          <span className="min-w-0">
-            <span className="block truncate text-sm font-medium">{url.hostname}</span>
-            <span className="text-text-secondary line-clamp-2 break-all text-xs font-normal">
-              {url.pathname}
+      {url && content.firstLink && (
+        <Button
+          asChild
+          variant="outline"
+          size="row"
+          className="w-72 max-w-full justify-start text-left whitespace-normal"
+        >
+          <a href={content.firstLink.href} target="_blank" rel="noopener noreferrer">
+            <Link2 aria-hidden="true" className="text-text-secondary size-5 shrink-0" />
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-medium">{url.hostname}</span>
+              <span className="text-text-secondary line-clamp-2 text-xs font-normal break-all">
+                {url.pathname}
+              </span>
             </span>
-          </span>
-        </a>
-      </Button>
+          </a>
+        </Button>
+      )}
       {paragraph}
+      {end < text.length && (
+        <Button
+          variant="link"
+          size="bare"
+          aria-expanded={expanded}
+          aria-controls={id}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {localize(expanded ? 'com_ui_show_less' : 'com_ui_whatsapp_read_more')}
+        </Button>
+      )}
     </div>
   );
 }

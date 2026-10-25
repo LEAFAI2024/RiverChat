@@ -533,7 +533,7 @@ export function Message({
       <Ariakit.PopoverDisclosure
         store={actionsStore}
         aria-label={localize('com_ui_whatsapp_message_actions')}
-        className="bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:ring-text-primary rounded-theme-control absolute -right-2 -top-2 flex size-6 items-center justify-center focus-visible:outline-none focus-visible:ring-2 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:group-hover:opacity-100"
+        className="bg-surface-primary text-text-secondary hover:bg-surface-hover focus-visible:ring-text-primary rounded-theme-control absolute -top-2 -right-2 flex size-6 items-center justify-center focus-visible:ring-2 focus-visible:outline-none [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100"
       >
         <Ellipsis className="size-4" aria-hidden="true" />
       </Ariakit.PopoverDisclosure>
@@ -585,7 +585,7 @@ export function Message({
       aria-label={localize(
         message.fromMe ? 'com_ui_whatsapp_outgoing' : 'com_ui_whatsapp_incoming',
       )}
-      className={`rounded-theme-surface group relative w-fit min-w-0 max-w-[90%] space-y-1 px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'bg-accent-primary/15 rounded-br-theme-control ml-auto' : 'bg-surface-primary rounded-bl-theme-control mr-auto'}`}
+      className={`rounded-theme-surface group relative w-fit max-w-[90%] min-w-0 space-y-1 px-3 py-2 text-sm leading-5 shadow-sm sm:max-w-[75%] ${message.fromMe ? 'bg-accent-primary/15 rounded-br-theme-control ml-auto' : 'bg-surface-primary rounded-bl-theme-control mr-auto'}`}
     >
       {actions}
       {showSender && (
@@ -604,26 +604,26 @@ export function Message({
         <Button
           variant="ghost"
           size="bare"
-          className="w-full flex-col items-start whitespace-normal text-left"
+          className="w-full flex-col items-start text-left whitespace-normal"
           aria-label={localize('com_ui_whatsapp_quote_open')}
           disabled={!onQuote}
           onClick={() => onQuote?.(message.replyTo!.messageId)}
         >
           <div className="border-border-medium w-full border-l-2 px-2 py-1">
-            <span className="text-text-secondary break-all text-xs">
+            <span className="text-text-secondary text-xs break-all">
               {quotedMessage?.senderName ||
                 (quotedMessage?.senderId !== message.chatId
                   ? quotedMessage?.senderId
                   : undefined) ||
                 message.replyTo.messageId}
             </span>
-            <span className="line-clamp-2 break-words text-xs">
+            <span className="line-clamp-2 text-xs break-words">
               {quotedMessage?.text ?? localize('com_ui_whatsapp_quote_open')}
             </span>
           </div>
         </Button>
       )}
-      {bodyText !== undefined && <Text text={bodyText} preview />}
+      {bodyText !== undefined && <Text text={bodyText} preview collapse />}
       {message.media && (
         <div
           className={
@@ -639,10 +639,10 @@ export function Message({
             message.media.caption !== bodyText &&
             (compactAudio ? (
               <div className="w-full min-w-0">
-                <Text text={message.media.caption} preview={!bodyHasURL} />
+                <Text text={message.media.caption} preview={!bodyHasURL} collapse />
               </div>
             ) : (
-              <Text text={message.media.caption} preview={!bodyHasURL} />
+              <Text text={message.media.caption} preview={!bodyHasURL} collapse />
             ))}
           {retrievable && mediaOwner ? (
             albumView || (
@@ -891,17 +891,17 @@ export default function Conversation({
         {isGroup ? (
           <Button
             variant="row-action"
-            className="h-auto min-w-0 justify-start whitespace-normal text-left"
+            className="h-auto min-w-0 justify-start text-left whitespace-normal"
             aria-label={localize('com_ui_whatsapp_group_info')}
             onClick={() => setShowGroup(true)}
           >
             <UsersRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
-            <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
+            <h2 className="min-w-0 text-sm font-semibold break-words">{chat.title || chat.id}</h2>
           </Button>
         ) : (
           <>
             <UserRound aria-hidden="true" className="text-text-secondary size-6 shrink-0" />
-            <h2 className="min-w-0 break-words text-sm font-semibold">{chat.title || chat.id}</h2>
+            <h2 className="min-w-0 text-sm font-semibold break-words">{chat.title || chat.id}</h2>
           </>
         )}
         <Button

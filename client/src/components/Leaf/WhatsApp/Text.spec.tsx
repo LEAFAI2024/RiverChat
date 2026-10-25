@@ -1,5 +1,11 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import Text from './Text';
+
+jest.mock('~/hooks/useLocalize', () => () => (key: string) => {
+  if (key === 'com_ui_whatsapp_read_more') return 'Read more';
+  if (key === 'com_ui_show_less') return 'Show less';
+  return key;
+});
 
 afterEach(cleanup);
 
@@ -179,9 +185,92 @@ test('rerender replaces old links and text without retaining stale content', () 
   const view = renderText('Old https://example.com/old');
   const text = '新原文 https://example.com/new?q=1&x=2';
   view.rerender(<Text text={text} />);
-  expect(view.paragraph.textContent).toBe(text);
+  expect(view.container.querySelector('p')?.textContent).toBe(text);
   expect(screen.queryByRole('link', { name: 'https://example.com/old' })).not.toBeInTheDocument();
   expect(view.container.querySelector('a[href="https://example.com/old"]')).toBeNull();
   expect(screen.getAllByRole('link')).toHaveLength(1);
   expect(screen.getByRole('link')).toHaveAttribute('href', 'https://example.com/new?q=1&x=2');
+});
+
+test('collapses a long chat message, expands the exact original and can collapse again', () => {
+  const text = 'Start ' + '長訊息🙂 '.repeat(160) + '\nhttps://example.com/ending';
+  const { container } = render(<Text text={text} collapse preview />);
+  const button = screen.getByRole('button', { name: 'Read more' });
+  const paragraph = container.querySelector('p')!;
+  expect(paragraph.textContent).not.toBe(text);
+  expect(paragraph.textContent).toMatch(/…$/);
+  expect(screen.queryByRole('link')).toBeNull();
+  expect(button).toHaveAttribute('aria-expanded', 'false');
+  expect(button).toHaveAttribute('aria-controls', paragraph.id);
+  button.focus();
+  fireEvent.click(button);
+  expect(paragraph.textContent).toBe(text);
+  expect(button).toHaveFocus();
+  expect(container.querySelector('p')).toBe(paragraph);
+  expect(screen.getByRole('link', { name: 'https://example.com/ending' })).toHaveAttribute(
+    'href',
+    'https://example.com/ending',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+  expect(paragraph.textContent).not.toContain('ending');
+  expect(button).toHaveAttribute('aria-expanded', 'false');
+  expect(button).toHaveFocus();
+});
+
+test.each(['Short message', '字'.repeat(600), Array(8).fill('line').join('\n')])(
+  'does not add an expansion control to a short message %#',
+  (text) => {
+    const { container } = render(<Text text={text} collapse />);
+    expect(container.querySelector('p')?.textContent).toBe(text);
+    expect(screen.queryByRole('button')).toBeNull();
+  },
+);
+
+test('collapses a message with many short lines without losing blank lines on expansion', () => {
+  const text = Array(15).fill('line\n').join('\n');
+  const { container } = render(<Text text={text} collapse />);
+  expect(container.querySelector('p')?.textContent?.split('\n')).toHaveLength(8);
+  fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+  expect(container.querySelector('p')?.textContent).toBe(text);
+});
+
+test('does not turn a partially displayed URL into a different destination', () => {
+  const text = 'x'.repeat(590) + ' https://example.com/path?important=1';
+  const { container } = render(<Text text={text} collapse preview />);
+  expect(container.querySelector('p')?.textContent).toBe(text.slice(0, 600) + '…');
+  expect(screen.queryByRole('link')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+  expect(
+    screen.getByRole('link', { name: 'https://example.com/path?important=1' }),
+  ).toHaveAttribute('href', 'https://example.com/path?important=1');
+});
+
+test('message replacement resets expansion and another bubble keeps independent state', () => {
+  const first = 'A'.repeat(700);
+  const second = 'B'.repeat(700);
+  const { rerender } = render(<Text text={first} collapse />);
+  fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+  rerender(<Text text={second} collapse />);
+  expect(screen.getByRole('button', { name: 'Read more' })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  rerender(
+    <>
+      <Text text={second} collapse />
+      <Text text={first} collapse />
+    </>,
+  );
+  const buttons = screen.getAllByRole('button', { name: 'Read more' });
+  fireEvent.click(buttons[0]);
+  expect(buttons[1]).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('does not split surrogate pairs and leaves non-chat full-text views uncollapsed', () => {
+  const text = '🙂'.repeat(601);
+  const view = render(<Text text={text} collapse />);
+  expect(view.container.querySelector('p')?.textContent).toBe('🙂'.repeat(600) + '…');
+  view.rerender(<Text text={text} />);
+  expect(view.container.querySelector('p')?.textContent).toBe(text);
+  expect(screen.queryByRole('button')).toBeNull();
 });
