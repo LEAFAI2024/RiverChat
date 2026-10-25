@@ -9,7 +9,7 @@ import type {
 } from 'librechat-data-provider';
 import type { IUser, AppConfig, IConversation } from '@librechat/data-schemas';
 import type { Request } from 'express';
-import type { ResolvedChatProjectContext } from '../projects/context';
+import type { ResolvedChatProjectContext } from '../projects/types';
 
 /**
  * LibreChat-specific request body type that extends Express Request body
