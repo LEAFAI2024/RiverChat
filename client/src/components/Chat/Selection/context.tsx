@@ -527,7 +527,10 @@ export function WorkSelectionProvider({
           return false;
         }
         setEditorChangeBlocked(false);
-        if (activeEditorKey !== key) setEditorDirty(false);
+        // Another occurrence of the same entity must not replace its mounted
+        // draft or change the read source while the user is editing it.
+        if (activeEditorKey === key) return true;
+        setEditorDirty(false);
         setActiveEditorReference(reference);
         return true;
       },
