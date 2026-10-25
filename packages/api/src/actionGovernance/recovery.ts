@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { ActionLogItem } from 'librechat-data-provider';
-import type { WhatsAppActionGenerationPort } from './whatsapp';
-import type { WhatsAppExecutionIdentity } from './execution';
+import type { WhatsAppActionGenerationPort } from './generation';
+import type { WhatsAppExecutionIdentity } from './identity';
 import { FoundationError } from '../leaf/foundation/types';
 import { whatsappActionToolNames } from './approval';
 
