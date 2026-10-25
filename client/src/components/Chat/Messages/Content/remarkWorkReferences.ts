@@ -28,8 +28,38 @@ function linkNode(kind: string, id: string, label: string): MarkdownNode {
   };
 }
 
-function transformText(node: MarkdownNode): MarkdownNode[] | undefined {
-  const value = node.value ?? '';
+function formattedText(node: MarkdownNode): boolean {
+  return (
+    node.type === 'text' ||
+    (['strong', 'emphasis', 'delete'].includes(node.type) &&
+      node.children !== undefined &&
+      node.children.every(formattedText))
+  );
+}
+
+/** Slice only contiguous prose, retaining emphasis without crossing links or code. */
+function sliceText(nodes: MarkdownNode[], start: number, end: number): MarkdownNode[] {
+  const result: MarkdownNode[] = [];
+  let offset = 0;
+  for (const node of nodes) {
+    const length = textContent(node)?.length ?? 0;
+    const from = Math.max(0, start - offset);
+    const to = Math.min(length, end - offset);
+    if (from < to) {
+      result.push(
+        node.type === 'text'
+          ? { ...node, value: node.value?.slice(from, to) }
+          : { ...node, children: sliceText(node.children ?? [], from, to) },
+      );
+    }
+    offset += length;
+    if (offset >= end) break;
+  }
+  return result;
+}
+
+function transformText(nodes: MarkdownNode[]): MarkdownNode[] {
+  const value = nodes.map((node) => textContent(node) ?? '').join('');
   workReferencePattern.lastIndex = 0;
   const result: MarkdownNode[] = [];
   let cursor = 0;
@@ -37,13 +67,15 @@ function transformText(node: MarkdownNode): MarkdownNode[] | undefined {
   while ((match = workReferencePattern.exec(value)) !== null) {
     const id = referenceId(match);
     if (!id || !/^[1-9]\d*$/.test(id)) continue;
-    if (match.index > cursor)
-      result.push({ type: 'text', value: value.slice(cursor, match.index) });
-    result.push(linkNode(referenceKind(match), id, match[0]));
+    if (match.index > cursor) result.push(...sliceText(nodes, cursor, match.index));
+    result.push({
+      ...linkNode(referenceKind(match), id, match[0]),
+      children: sliceText(nodes, match.index, match.index + match[0].length),
+    });
     cursor = match.index + match[0].length;
   }
-  if (cursor === 0) return undefined;
-  if (cursor < value.length) result.push({ type: 'text', value: value.slice(cursor) });
+  if (cursor === 0) return nodes;
+  if (cursor < value.length) result.push(...sliceText(nodes, cursor, value.length));
   return result;
 }
 
@@ -126,9 +158,15 @@ export default function remarkWorkReferences() {
       const children = parent.children;
       if (!children) return;
       const next: MarkdownNode[] = [];
-      for (const child of children) {
-        if (child.type === 'text') next.push(...(transformText(child) ?? [child]));
-        else if (child.type === 'link') next.push(linkedWorkReference(child));
+      for (let index = 0; index < children.length; index++) {
+        const child = children[index];
+        if (formattedText(child)) {
+          const run = [child];
+          while (index + 1 < children.length && formattedText(children[index + 1])) {
+            run.push(children[++index]);
+          }
+          next.push(...transformText(run));
+        } else if (child.type === 'link') next.push(linkedWorkReference(child));
         else if (child.type === 'linkReference') next.push(child);
         else {
           visit(child);

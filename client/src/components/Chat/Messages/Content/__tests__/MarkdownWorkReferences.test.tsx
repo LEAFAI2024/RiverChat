@@ -98,6 +98,39 @@ function renderMarkdown(content: string, references: readonly WorkReference[]) {
   );
 }
 
+test('links repeated work identifiers across emphasis boundaries to the same typed target', () => {
+  const order: WorkReference = {
+    ...task,
+    kind: 'work_order',
+    id: 1201,
+    sourceId: 'system:work-order:1201',
+    label: 'Access restriction',
+  };
+  const subtask: WorkReference = {
+    ...task,
+    kind: 'subtask',
+    id: 9459,
+    taskId: 2104,
+    sourceId: 'system:subtask:9459',
+  };
+  renderMarkdown(
+    'Work Order #1201. Work Order **#1201** is in progress. Linked subtask **9459**. Task **#1201** remains unverified.',
+    [order, subtask],
+  );
+  const orders = screen.getAllByRole('button', {
+    name: 'com_ui_view com_ui_leaf_work_type_work_order #1201',
+  });
+  expect(orders).toHaveLength(2);
+  for (const button of orders) fireEvent.click(button);
+  expect(mockOpenForEditing.mock.calls.slice(-2).map(([reference]) => reference)).toEqual([
+    order,
+    order,
+  ]);
+  expect(orders[1].querySelector('strong')).toHaveTextContent('#1201');
+  expect(screen.getByText('9459').closest('button')).toBeInTheDocument();
+  expect(screen.getAllByText('#1201', { selector: 'strong' }).at(-1)?.closest('button')).toBeNull();
+});
+
 test('first render links a historical table from exact preview metadata without scrolling or full-part requests', () => {
   const getPart = jest.spyOn(dataService, 'getToolCallPart');
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -57,3 +57,24 @@ test('does not turn unrelated numbers, existing links, or code nodes into refere
     { type: 'inlineCode', value: 'Task #17' },
   ]);
 });
+
+test('combines prose and formatted IDs while preserving emphasis and excluding code boundaries', () => {
+  const children = transform([
+    { type: 'text', value: 'Work Order ' },
+    { type: 'strong', children: [{ type: 'text', value: '#1201' }] },
+    { type: 'text', value: '; subtask ' },
+    { type: 'emphasis', children: [{ type: 'text', value: '9459' }] },
+    { type: 'text', value: '; Task ' },
+    { type: 'inlineCode', value: '#17' },
+  ]);
+  expect(children[0]).toMatchObject({
+    type: 'link',
+    url: 'leaf-work:work_order:1201',
+    children: [
+      { type: 'text', value: 'Work Order ' },
+      { type: 'strong', children: [{ type: 'text', value: '#1201' }] },
+    ],
+  });
+  expect(children[2]).toMatchObject({ type: 'link', url: 'leaf-work:subtask:9459' });
+  expect(children.at(-1)).toEqual({ type: 'inlineCode', value: '#17' });
+});
