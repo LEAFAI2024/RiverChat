@@ -223,6 +223,23 @@ export interface LeafWorkTask {
   }[];
 }
 
+/** Shared Group snapshot: deliberately has no account capture ID or capture time. */
+export interface LeafSystemWorkTask {
+  scope: 'authorized_group_system_captures';
+  sourceCompleteness: 'complete' | 'not_established';
+  groupId: string;
+  taskId: number;
+  sourceReadAt: string;
+  sourcePayload: LeafWorkObject;
+}
+
+export type LeafTaskEditorValue = Pick<
+  LeafWorkTask,
+  'group_id' | 'task_id' | 'name' | 'task_payload'
+> & {
+  subtasks: Pick<LeafWorkTask['subtasks'][number], 'subtask_id' | 'payload'>[];
+};
+
 export interface LeafTaskMutationRequest {
   name?: string;
   description?: string;
