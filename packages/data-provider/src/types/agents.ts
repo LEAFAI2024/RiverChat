@@ -10,7 +10,6 @@ import type { TAttachment, TPlugin, AgentProvider, MemoryScope, SkillsScope } fr
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
-import type { FunctionToolCall } from './content';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
 import { ArtifactModes } from 'src/artifacts';
@@ -137,6 +136,8 @@ export namespace Agents {
     /** When the stored message last changed, set on previews so a client cache of the full part
      *  is keyed to the stored version it came from. */
     previewRevision?: string;
+    /** Exact source reference metadata retained when a work-query output is previewed. */
+    workReferenceOutput?: string;
     /** The tool call was rejected before execution because its input failed schema validation. */
     inputValidationError?: true;
     /** Server-stamped provenance; see `PartMetadata.executor`. */

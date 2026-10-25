@@ -39,6 +39,12 @@ describe('getToolCallPreviewRevision', () => {
 });
 
 describe('hasToolCallPreview', () => {
+  it('recognizes source metadata as read-only preview content and includes it in revision identity', () => {
+    expect(hasToolCallPreview({ workReferenceOutput: '{}' })).toBe(true);
+    expect(getToolCallPreviewRevision(preview({ workReferenceOutput: '{"id":1}' }))).not.toBe(
+      getToolCallPreviewRevision(preview({ workReferenceOutput: '{"id":2}' })),
+    );
+  });
   it('reads only the shortening markers', () => {
     expect(hasToolCallPreview(preview())).toBe(true);
     expect(hasToolCallPreview({ previewRevision: '1' })).toBe(false);

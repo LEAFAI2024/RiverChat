@@ -120,6 +120,7 @@ export default function PreviewReferenceLoader({
       const call = part.tool_call as FullToolCall;
       if (
         !referenceTools.has(call.name ?? '') ||
+        call.workReferenceOutput !== undefined ||
         !hasToolCallPreview(call) ||
         call.outputTruncated !== true ||
         typeof call.id !== 'string' ||
