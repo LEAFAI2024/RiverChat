@@ -60,3 +60,18 @@ Checked items refer to source verification, not deployment or live acceptance.
   requires human draft confirmation, not a prohibition on sending.
 - [ ] User performs an explicitly addressed live send and query; inspect original
   instruction, actual acceptance/uncertainty, native approval and in-app report.
+
+## Current acceptance boundary (2026-10-25)
+
+The current application wiring does not supply `assessWhatsAppAction`. The pure
+CRS calculator and its six vectors do not constitute a runtime factor assessor.
+Until a trustworthy assessor is connected, outgoing AI drafts require human
+confirmation; this must not be advertised as low-risk automatic sending.
+
+- [ ] Verify one isolated flow across persisted instruction, native edited
+  approval, assigned sender, SQL fence/outcome and Mongo Action Log delivery.
+  Keep the original instruction distinct from the final human-approved text;
+  reporting retries must not dispatch the message again.
+- [ ] Connect and verify a source-backed runtime factor assessor before claiming
+  CRS-based automatic sending. Undefined V0.5 rating rules remain unscorable;
+  do not substitute zero factors or trust model-supplied risk scores as authority.
