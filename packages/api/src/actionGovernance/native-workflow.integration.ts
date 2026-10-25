@@ -375,10 +375,36 @@ test('edited native approval sends once and durably reports the original instruc
           providerExecutionId: 'synthetic-claimed-segment',
         }),
       );
-      await resumed.resume({ 'workflow-call': decision }, runConfig);
-      assert.equal(dispatched.length, 1);
-      assert.equal(dispatched[0].text, finalText);
+      const resumedContent = await resumed.resume({ 'workflow-call': decision }, runConfig);
       const events = await runEvents();
+      const sendRows = await pool.query<{
+        state: string;
+        error_code: string | null;
+        client_request_id: string;
+      }>(
+        'SELECT state,error_code,client_request_id FROM leaf_whatsapp.manual_sends WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3',
+        [tenantId, userId, binding.accountId],
+      );
+      assert.equal(
+        dispatched.length,
+        1,
+        JSON.stringify({
+          stage: 'after_native_edit_resume',
+          resumedContentType: typeof resumedContent,
+          resumedContent,
+          interrupt: resumed.getInterrupt(),
+          events: events.map((event) => ({
+            eventType: event.eventType,
+            actionId: event.actionId,
+            status: event.status,
+            approvalStatus: event.approvalStatus,
+            executionEvidence: event.executionEvidence,
+          })),
+          sends: sendRows.rows,
+          failures,
+        }),
+      );
+      assert.equal(dispatched[0].text, finalText);
       const plan = events.find((event) => event.eventType === 'action_planned');
       const approval = events.find((event) => event.eventType === 'approval_recorded');
       const terminal = events.find((event) => event.eventType === 'action_completed');
