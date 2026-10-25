@@ -8,6 +8,7 @@ import type {
   LeafRefreshResponse,
   LeafWorkSearch,
   LeafWorkTask,
+  LeafSystemWorkTask,
   LeafTaskMutationRequest,
   LeafTaskMutationResponse,
   LeafTaskConversationsResponse,
@@ -460,6 +461,10 @@ export const getLeafWorkTasks = (search: LeafWorkSearch): Promise<LeafWorkTasksR
   );
 export const getLeafWorkTask = (groupId: string, taskId: number): Promise<LeafWorkTask | null> =>
   request.get(endpoints.leafWorkTask(groupId, taskId));
+export const getLeafSystemWorkTask = (
+  groupId: string,
+  taskId: number,
+): Promise<LeafSystemWorkTask | null> => request.get(endpoints.leafSystemWorkTask(groupId, taskId));
 export const updateLeafWorkTask = (
   groupId: string,
   taskId: number,
