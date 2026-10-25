@@ -58,7 +58,12 @@ function previewEnd(text: string) {
   return end;
 }
 
-export default function Text(props: { text: string; preview?: boolean; collapse?: boolean }) {
+export default function Text(props: {
+  text: string;
+  preview?: boolean;
+  collapse?: boolean;
+  onExpand?: () => void;
+}) {
   return <MessageText key={props.text} {...props} />;
 }
 
@@ -66,10 +71,12 @@ function MessageText({
   text,
   preview = false,
   collapse = false,
+  onExpand,
 }: {
   text: string;
   preview?: boolean;
   collapse?: boolean;
+  onExpand?: () => void;
 }) {
   const localize = useLocalize();
   const id = useId();
@@ -139,7 +146,10 @@ function MessageText({
           size="bare"
           aria-expanded={expanded}
           aria-controls={id}
-          onClick={() => setExpanded(!expanded)}
+          onClick={() => {
+            if (!expanded) onExpand?.();
+            setExpanded(!expanded);
+          }}
         >
           {localize(expanded ? 'com_ui_show_less' : 'com_ui_whatsapp_read_more')}
         </Button>

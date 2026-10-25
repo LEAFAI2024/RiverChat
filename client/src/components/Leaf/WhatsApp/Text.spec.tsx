@@ -9,6 +9,22 @@ jest.mock('~/hooks/useLocalize', () => () => (key: string) => {
 
 afterEach(cleanup);
 
+test('notifies the reader before expansion changes the displayed text, but not on collapse', () => {
+  const text = 'x'.repeat(700);
+  const onExpand = jest.fn(() => {
+    expect(screen.getByRole('button', { name: 'Read more' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(document.querySelector('p')?.textContent).toBe(text.slice(0, 600) + '…');
+  });
+  render(<Text text={text} collapse onExpand={onExpand} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+  expect(onExpand).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+  expect(onExpand).toHaveBeenCalledTimes(1);
+});
+
 test('shows one compact source URL card without fetching a title, thumbnail or remote embed', () => {
   const { container } = render(
     <Text text="https://www.facebook.com/share/v/17ka2SPTDz/ https://example.com/second" preview />,
