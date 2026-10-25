@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useId, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Sparkles, X } from 'lucide-react';
-import { Button } from '@librechat/client';
+import { Button, DialogLayer, usePopoverZIndex } from '@librechat/client';
 import type { ReactNode } from 'react';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -22,8 +22,10 @@ export default function InteractionPanel({
   onAskAI?: () => void;
 }) {
   const localize = useLocalize();
-  const titleId = 'chat-interaction-panel-title';
-  const targetId = 'chat-interaction-panel-target';
+  const zIndex = usePopoverZIndex();
+  const instanceId = useId();
+  const titleId = `chat-interaction-panel-title-${instanceId}`;
+  const targetId = `chat-interaction-panel-target-${instanceId}`;
   const [composerClearance, setComposerClearance] = useState(160);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
@@ -55,10 +57,11 @@ export default function InteractionPanel({
       aria-describedby={targetId}
       data-chat-interaction-panel="true"
       style={{
+        zIndex,
         bottom: composerClearance,
         maxHeight: `max(0px, calc(100dvh - ${composerClearance + 16}px))`,
       }}
-      className="bg-surface-dialog border-border-medium fixed right-4 z-[1000] flex w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-lg"
+      className="bg-surface-dialog border-border-medium fixed right-4 flex w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-lg"
     >
       <header className="border-border-medium flex shrink-0 items-start justify-between gap-4 border-b px-4 py-3">
         <div className="min-w-0">
@@ -107,5 +110,8 @@ export default function InteractionPanel({
       </div>
     </section>
   );
-  return typeof document === 'undefined' ? panel : createPortal(panel, document.body);
+  // Register this non-modal surface with the shared layering system so child
+  // selects and popovers portal above it without trapping the chat composer.
+  const surface = <DialogLayer>{panel}</DialogLayer>;
+  return typeof document === 'undefined' ? surface : createPortal(surface, document.body);
 }
