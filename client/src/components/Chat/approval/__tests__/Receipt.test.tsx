@@ -1,7 +1,30 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import { formatDisplayDateTime } from '~/utils/date';
 import WhatsAppReceipt from '../Receipt';
 
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+
+test('keeps receipt time out of the ordinary report and formats details in the browser local zone', () => {
+  const timestamp = '2026-10-25T11:16:31.286Z';
+  render(
+    <WhatsAppReceipt output={JSON.stringify({ status: 'sent', acknowledgedAt: timestamp })} />,
+  );
+  const localTime = screen.getByText(
+    formatDisplayDateTime(new Date(timestamp), { timeZoneName: 'short' }),
+  );
+  expect(localTime).not.toBeVisible();
+  expect(screen.queryByText(timestamp)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('com_ui_whatsapp_technical_details'));
+  expect(localTime).toBeVisible();
+});
+
+test('does not display an invalid provider timestamp as a time', () => {
+  render(
+    <WhatsAppReceipt output={JSON.stringify({ status: 'sent', acknowledgedAt: 'invalid-time' })} />,
+  );
+  expect(screen.queryByText('invalid-time')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_whatsapp_detail_time')).not.toBeInTheDocument();
+});
 
 test('shows the confirmed text and keeps provider diagnostics closed until requested', () => {
   render(
