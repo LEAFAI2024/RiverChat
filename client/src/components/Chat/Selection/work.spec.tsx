@@ -37,6 +37,69 @@ const legacyReferences = JSON.stringify({
   },
 });
 
+test('reads exact preview metadata on initial message load without viewport hydration', () => {
+  const content = [
+    {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'call-preview',
+        name: 'leaf_query_local_work_sql',
+        output: '{clipped',
+        outputTruncated: true,
+        workReferenceOutput: legacyReferences,
+      },
+    },
+  ] as TMessageContentParts[];
+  expect(referencesFromAssistantMessage(false, false, content)).toMatchObject([
+    { kind: 'subtask', groupId: '764', id: 9512, taskId: 2124 },
+  ]);
+  expect(referencesFromAssistantMessage(true, false, content)).toEqual([]);
+  expect(referencesFromAssistantMessage(false, true, content)).toEqual([]);
+});
+
+test('preview metadata retains different entity kinds with the same ID and rejects corrupt metadata', () => {
+  const metadata = JSON.stringify({
+    success: true,
+    data: {
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      selectableReferences: [
+        { kind: 'task', groupId: '764', id: 1253, sourceId: 'system:task:1253', label: 'Task' },
+        {
+          kind: 'work_order',
+          groupId: '764',
+          id: 1253,
+          sourceId: 'system:work_order:1253',
+          label: 'Work order',
+        },
+      ],
+    },
+  });
+  const part = {
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      id: 'typed-preview',
+      name: 'leaf_query_local_work_sql',
+      output: legacyReferences,
+      workReferenceOutput: metadata,
+    },
+  } as TMessageContentParts;
+  expect(referencesFromAssistantMessage(false, false, [part])).toMatchObject([
+    { kind: 'task', id: 1253 },
+    { kind: 'work_order', id: 1253 },
+  ]);
+  const corrupt = {
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      id: 'typed-preview',
+      name: 'leaf_query_local_work_sql',
+      output: legacyReferences,
+      workReferenceOutput: '{bad',
+    },
+  } as TMessageContentParts;
+  expect(referencesFromAssistantMessage(false, false, [corrupt])).toEqual([]);
+});
+
 test('reads preserved reference metadata from the exact historical clipping format', () => {
   const output = legacyWorkOutput(legacyReferences);
   expect(output).toHaveLength(2000);

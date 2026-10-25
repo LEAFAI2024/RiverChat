@@ -1,4 +1,4 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, parseWorkReferenceResult } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 
@@ -342,32 +342,6 @@ function sameVerifiedReference(previous: WorkReference, next: WorkReference): bo
   );
 }
 
-/** Historical head/tail clipping inserted raw newlines inside a JSON string.
- * Escape only that exact marker without reconstructing any clipped source data.
- * The result is consumed solely by the reference validator below, never as rows.
- */
-function legacyReferenceResult(output: string): Record<string, unknown> | undefined {
-  const markers = [
-    ...output.matchAll(/\n+… \[truncated: ([1-9]\d*) chars exceeded ([1-9]\d*) limit\] …\n+/g),
-  ];
-  if (markers.length !== 1) return undefined;
-  const [marker] = markers;
-  const originalLength = Number(marker[1]);
-  const limit = Number(marker[2]);
-  if (!Number.isSafeInteger(originalLength) || originalLength <= limit || limit !== output.length)
-    return undefined;
-  try {
-    const escaped = JSON.stringify(marker[0]).slice(1, -1);
-    const result = object(JSON.parse(output.replace(marker[0], escaped)));
-    const references = object(result?.data)?.selectableReferences;
-    if (!Array.isArray(references) || JSON.stringify(references).includes(escaped))
-      return undefined;
-    return result;
-  } catch {
-    return undefined;
-  }
-}
-
 /** Only typed, source-captured results become selectable; arbitrary model prose does not. */
 export function referencesFromTool(
   name: string,
@@ -380,7 +354,7 @@ export function referencesFromTool(
     result = object(JSON.parse(output));
   } catch {
     if (name !== 'leaf_query_local_work_sql') return [];
-    result = legacyReferenceResult(output);
+    result = object(parseWorkReferenceResult(output));
   }
   const oversizedWorkSqlResult =
     name === 'leaf_query_local_work_sql' &&
@@ -502,7 +476,11 @@ export function referencesFromAssistantMessage(
       typeof call.output !== 'string'
     )
       continue;
-    for (const reference of referencesFromTool(call.name, call.output)) {
+    // New previews retain exact identities; older servers still send only output.
+    const sourceOutput =
+      call.workReferenceOutput === undefined ? call.output : call.workReferenceOutput;
+    const sourceReferences = referencesFromTool(call.name, sourceOutput);
+    for (const reference of sourceReferences) {
       if (
         reference.kind !== 'task' &&
         reference.kind !== 'subtask' &&

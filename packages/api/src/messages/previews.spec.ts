@@ -45,6 +45,46 @@ const toolPart = (toolCall: TestToolCall) => ({
 const longOutput = (head: string, tail: string, fill = 'x'.repeat(20_000)) =>
   `${head}${fill}${tail}`;
 
+test('message previews retain source work identities even when row JSON no longer fits', () => {
+  const metadata = {
+    success: true,
+    data: {
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      selectableReferences: [
+        {
+          kind: 'work_order',
+          groupId: '764',
+          id: 1253,
+          sourceId: 'system:work_order:1253',
+          label: 'Leak inspection',
+        },
+      ],
+    },
+  };
+  const output = JSON.stringify({
+    ...metadata,
+    data: {
+      ...metadata.data,
+      rows: Array.from({ length: 100 }, (_, index) => ({
+        id: index + 1,
+        detail: 'inspection'.repeat(200),
+      })),
+    },
+  });
+  const messages = previewMessagesToolCalls(
+    [{ content: [toolPart({ name: 'leaf_query_local_work_sql', output })] }],
+    limits,
+  );
+  expect(messages[0].content?.[0]).toMatchObject({
+    tool_call: {
+      outputTruncated: true,
+      workReferenceOutput: JSON.stringify(metadata),
+    },
+  });
+  expect(containsToolCallPreviews(messages[0].content)).toBe(true);
+});
+
 describe('previewOutputText', () => {
   it('keeps short output untouched', () => {
     expect(previewOutputText('done', 1_024)).toBe('done');

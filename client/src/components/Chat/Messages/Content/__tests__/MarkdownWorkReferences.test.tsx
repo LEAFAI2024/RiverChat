@@ -98,6 +98,72 @@ function renderMarkdown(content: string, references: readonly WorkReference[]) {
   );
 }
 
+test('first render links a historical table from exact preview metadata without scrolling or full-part requests', () => {
+  const getPart = jest.spyOn(dataService, 'getToolCallPart');
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const metadata = JSON.stringify({
+    success: true,
+    data: {
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      selectableReferences: [
+        {
+          kind: 'work_order',
+          groupId: '764',
+          id: 1253,
+          sourceId: 'system:work_order:1253',
+          label: 'Leak inspection',
+        },
+      ],
+    },
+  });
+  const messages = [
+    {
+      messageId: 'source-message',
+      conversationId: 'chat',
+      parentMessageId: null,
+      text: '',
+      isCreatedByUser: false,
+      isUserSubmitted: false,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            id: 'call',
+            name: 'leaf_query_local_work_sql',
+            output: '{clipped',
+            outputTruncated: true,
+            workReferenceOutput: metadata,
+          },
+        },
+      ],
+    },
+  ] as TMessage[];
+  render(
+    <QueryClientProvider client={queryClient}>
+      <WorkSelectionProvider messages={messages}>
+        <PreviewReferenceLoader message={messages[0]} />
+        <MarkdownBlocks
+          content={'| WO ID | Title |\n| --- | --- |\n| 1253 | Leak inspection |'}
+          streaming={false}
+          remarkPlugins={[remarkGfm, remarkWorkReferences]}
+          rehypePlugins={[]}
+          components={{ a: MarkdownAnchor }}
+        />
+      </WorkSelectionProvider>
+    </QueryClientProvider>,
+  );
+  const link = screen.getByRole('button', {
+    name: 'com_ui_view com_ui_leaf_work_type_work_order #1253',
+  });
+  fireEvent.click(link);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: 'work_order', id: 1253 }),
+  );
+  expect(getPart).not.toHaveBeenCalled();
+  queryClient.clear();
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockUseHasAccess.mockReturnValue(true);

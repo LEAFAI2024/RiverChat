@@ -13,6 +13,7 @@ import type { TToolCallPreviewsConfig, ToolCallPreviewMarkers } from 'librechat-
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AppConfigUserLike, GetAppConfigOptions } from '~/app/service';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { workReferenceOutput } from './references';
 
 export type ToolCallPreviewLimits = Pick<TToolCallPreviewsConfig, 'outputChars' | 'argsChars'>;
 
@@ -476,6 +477,8 @@ export function previewToolCall<T extends StoredToolCall>(
     next.output = outputPreview;
     next.outputTruncated = true;
     next.outputLength = output.length;
+    const references = workReferenceOutput(toolCall.name, output);
+    if (references !== undefined) next.workReferenceOutput = references;
   }
   if (argsPreview != null) {
     next.args = argsPreview.args;

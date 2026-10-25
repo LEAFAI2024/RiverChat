@@ -22,6 +22,7 @@ export type ToolCallPreviewMarkers = Pick<
   | 'subagentContentOmitted'
   | 'subagentContentParts'
   | 'previewRevision'
+  | 'workReferenceOutput'
 >;
 
 /** A tool call as the full-part endpoint returns it, transcript included. */
@@ -53,6 +54,7 @@ export function getToolCallPreviewRevision(toolCall: FullToolCall): string {
     toolCall.outputLength ?? '',
     toolCall.argsLength ?? '',
     toolCall.subagentContentParts ?? '',
+    toolCall.workReferenceOutput ?? '',
   ].join('\u0000');
   return `${toolCall.previewRevision ?? ''}:${fingerprint(content)}`;
 }
@@ -62,7 +64,8 @@ export function hasToolCallPreview(toolCall: ToolCallPreviewMarkers | null | und
   return (
     toolCall?.outputTruncated === true ||
     toolCall?.argsTruncated === true ||
-    toolCall?.subagentContentOmitted === true
+    toolCall?.subagentContentOmitted === true ||
+    typeof toolCall?.workReferenceOutput === 'string'
   );
 }
 
