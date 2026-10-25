@@ -28,6 +28,7 @@ import { bindActionTurn, bindActionPersistence } from './turn';
 import { createWhatsAppActionGovernance } from './whatsapp';
 import { buildPendingAction } from '../agents/hitl/policy';
 import { WhatsAppManualSend } from '../leaf/whatsapp/send';
+import { composeActionTerminalHandler } from './terminal';
 import { WhatsAppStore } from '../leaf/whatsapp/store';
 import { bindWhatsAppActionRequest } from './request';
 import { ActionDelivery } from './delivery';
@@ -201,6 +202,11 @@ test('edited native approval sends once and durably reports the original instruc
         reportFailure: (code) => failures.push(code),
       });
       const active = governance;
+      manager.setTerminalHostActionHandler(
+        composeActionTerminalHandler(async () => {
+          throw new Error('NON_WHATSAPP_HOST_NOT_PART_OF_THIS_CASE');
+        }, active.terminalHandler),
+      );
       await active.ensureReady();
       await conversations.create({ user: userId, conversationId });
       const saved = messages.create({
@@ -473,7 +479,7 @@ test('edited native approval sends once and durably reports the original instruc
       await manager.completeJob(conversationId, undefined, epoch);
       const completed = await manager.getJobStore().getJob(conversationId);
       assert.ok(completed);
-      await active.terminalHandler(completed);
+      assert.notEqual(completed.terminalHostActionPending, true);
       assert.ok(failures.includes('ACTION_LOG_DELIVERY_FAILED'));
       await pool.query(
         'UPDATE leaf_whatsapp.action_outbox SET available_at=clock_timestamp() WHERE tenant_id=$1 AND user_id=$2 AND delivered_at IS NULL',
