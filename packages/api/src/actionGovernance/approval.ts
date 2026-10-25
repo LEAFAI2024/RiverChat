@@ -1,0 +1,408 @@
+import { createHash } from 'node:crypto';
+import type { ToolApprovalDecisionMap, HookCallback } from '@librechat/agents';
+import type { Agents } from 'librechat-data-provider';
+import type { ResolvedToolApprovalHook } from '../agents/hitl/hooks';
+import type { WhatsAppSendAction } from '../leaf/whatsapp/inputs';
+import { whatsappSendActionSchema } from '../leaf/whatsapp/inputs';
+
+const sendTool = 'leaf_company_whatsapp_send';
+export const whatsappActionToolNames: readonly string[] = Object.freeze([
+  'leaf_company_whatsapp_lines',
+  'leaf_company_whatsapp_chats',
+  'leaf_company_whatsapp_messages',
+  sendTool,
+]);
+export interface ActionApprovalGeneration {
+  readonly userId: string;
+  readonly conversationId: string;
+  readonly runEpoch: number;
+  readonly assistantMessageId: string;
+}
+export interface ActionApprovalScope extends ActionApprovalGeneration {
+  /** Native chat namespace; absent only for a matching single-tenant native claim. */
+  readonly tenantId?: string;
+}
+export interface ActionApprovalReceipt extends ActionApprovalScope {
+  /** Native approval batch ID; domain actions additionally key by toolCallId. */
+  readonly actionId: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly argumentsDigest: string;
+  readonly proposedArgumentsDigest: string;
+  readonly decision: 'approve' | 'reject' | 'edit';
+  readonly finalArguments?: Readonly<WhatsAppSendAction>;
+  readonly claimReference: string;
+  readonly recordedAt: string;
+}
+export class ActionApprovalError extends Error {
+  constructor(
+    readonly code:
+      | 'ACTION_APPROVAL_INVALID'
+      | 'ACTION_APPROVAL_CLAIM_INVALID'
+      | 'ACTION_APPROVAL_REQUIRED'
+      | 'ACTION_APPROVAL_CONFLICT'
+      | 'ACTION_APPROVAL_REJECTED'
+      | 'ACTION_APPROVAL_RECORDER_REQUIRED',
+  ) {
+    super(code);
+    this.name = 'ActionApprovalError';
+  }
+}
+export interface ActionApprovalCallbacks {
+  /** Must persist approval/rejection evidence; rejection never reaches the send tool. */
+  recordDecision: (receipt: ActionApprovalReceipt) => Promise<void>;
+  /** The caller performs source, policy and score checks before requesting review. */
+  beforeReview: NonNullable<ResolvedToolApprovalHook['hook']>;
+  /** Static denials do not invoke the tool; the caller records their actual outcome. */
+  onDenied?: HookCallback<'PermissionDenied'>;
+}
+interface Entry {
+  callbacks?: ActionApprovalCallbacks;
+  generation?: Readonly<ActionApprovalGeneration>;
+  receipts?: ReadonlyMap<string, ActionApprovalReceipt>;
+  fingerprint?: string;
+  failed?: boolean;
+  binding?: boolean;
+}
+const entries = new WeakMap<object, Entry>();
+
+/** A verified native resume has no new user-message persistence promise. This is not execution authority. */
+export function hasConsumedActionApproval(response: object, userId: string): boolean {
+  const current = entries.get(response);
+  return (
+    current?.failed !== true &&
+    current?.generation?.userId === userId &&
+    current.receipts != null &&
+    current.receipts.size > 0
+  );
+}
+
+/** Source evidence only. A subsequent tool call must obtain its own execution decision. */
+export function resolveConsumedActionSourceReceipt(
+  response: object,
+  userId: string,
+): ActionApprovalReceipt | undefined {
+  resolveActionApprovalGeneration(response, userId);
+  const state = entries.get(response);
+  return state?.receipts?.values().next().value;
+}
+const validId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.trim() === value && !value.includes('\0');
+const epoch = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+function canonical(value: unknown, seen = new Set<object>()): string {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string')
+    return JSON.stringify(value);
+  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
+  if (typeof value !== 'object' || seen.has(value))
+    throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+  seen.add(value);
+  let result: string;
+  if (Array.isArray(value)) {
+    if (
+      Object.keys(value).length !== value.length ||
+      Object.keys(value).some((key, index) => key !== String(index))
+    )
+      throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+    result = `[${value.map((item) => canonical(item, seen)).join(',')}]`;
+  } else {
+    const prototype: object | null = Object.getPrototypeOf(value);
+    if (prototype !== null && Object.getPrototypeOf(prototype) !== null)
+      throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+    result = `{${Object.keys(value)
+      .sort()
+      .map((key) => {
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor || !('value' in descriptor))
+          throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        return `${JSON.stringify(key)}:${canonical(descriptor.value, seen)}`;
+      })
+      .join(',')}}`;
+  }
+  seen.delete(value);
+  return result;
+}
+export function digestActionApprovalArguments(input: unknown): string {
+  return createHash('sha256').update(canonical(input)).digest('hex');
+}
+function entry(response: object): Entry {
+  const existing = entries.get(response);
+  if (existing) return existing;
+  const created: Entry = {};
+  entries.set(response, created);
+  return created;
+}
+function bindGeneration(state: Entry, input: ActionApprovalGeneration | undefined): void {
+  if (state.failed) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+  if (
+    !input ||
+    ![input.userId, input.conversationId, input.assistantMessageId].every(validId) ||
+    !epoch(input.runEpoch)
+  ) {
+    state.failed = true;
+    throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+  }
+  const generation = Object.freeze({
+    userId: input.userId,
+    conversationId: input.conversationId,
+    assistantMessageId: input.assistantMessageId,
+    runEpoch: input.runEpoch,
+  });
+  if (
+    state.generation &&
+    (state.generation.userId !== generation.userId ||
+      state.generation.conversationId !== generation.conversationId ||
+      state.generation.assistantMessageId !== generation.assistantMessageId ||
+      state.generation.runEpoch !== generation.runEpoch)
+  ) {
+    state.failed = true;
+    throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+  }
+  state.generation ??= generation;
+}
+/** Server-owned generation only; hook runId and model/request arguments are not run epochs. */
+export function resolveActionApprovalGeneration(
+  response: object,
+  userId: string,
+): Readonly<ActionApprovalGeneration> {
+  const state = entries.get(response);
+  if (state?.failed) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+  if (!state?.generation) throw new ActionApprovalError('ACTION_APPROVAL_REQUIRED');
+  if (state.generation.userId !== userId) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+  return state.generation;
+}
+/** Registration is request-bound. There is no global hook registry or model-visible capability. */
+export function bindActionApprovalCallbacks(
+  response: object,
+  callbacks: ActionApprovalCallbacks,
+): void {
+  const current = entry(response);
+  if (current.callbacks && current.callbacks !== callbacks) {
+    current.failed = true;
+    throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+  }
+  current.callbacks = callbacks;
+}
+/** Merge at both admission and execution seams; endpoint HITL enablement remains the caller's policy. */
+export function mergeActionApprovalHooks(
+  response: object | undefined,
+  existing: readonly ResolvedToolApprovalHook[] | undefined,
+  generation?: ActionApprovalGeneration,
+): ResolvedToolApprovalHook[] | undefined {
+  const state = response && entries.get(response);
+  if (!state?.callbacks) return existing ? [...existing] : undefined;
+  bindGeneration(state, generation);
+  const callbacks = state.callbacks;
+  return [
+    ...(existing ?? []),
+    {
+      toolNames: [...whatsappActionToolNames],
+      matcher: `^(?:${whatsappActionToolNames.join('|')})$`,
+      onDenied: callbacks.onDenied,
+      hook: async (input, signal) => {
+        if (!whatsappActionToolNames.includes(input.toolName)) return {};
+        if (state.failed) return { decision: 'deny', reason: 'ACTION_APPROVAL_CONFLICT' };
+        const assessment = await callbacks.beforeReview(input, signal);
+        if (assessment?.decision === 'deny') return assessment;
+        const allowedDecisions =
+          input.toolName === sendTool
+            ? (['approve', 'reject', 'edit'] as const)
+            : (['approve', 'reject'] as const);
+        if (assessment?.decision === 'allow')
+          return { ...assessment, allowedDecisions: [...allowedDecisions] };
+        return { ...assessment, decision: 'ask', allowedDecisions: [...allowedDecisions] };
+      },
+    },
+  ];
+}
+interface DurableApprovalClaim {
+  readonly userId: string;
+  readonly tenantId?: string;
+  readonly conversationId?: string;
+  readonly streamId: string;
+  readonly status: string;
+  readonly createdAt: number;
+  readonly lastActiveAt?: number;
+  readonly providerExecutionId?: string;
+  readonly pendingAction?: unknown;
+  readonly pendingActionId?: string;
+  readonly responseMessageId?: string;
+}
+/** Called only after the native resume CAS wins and live Project checks succeed. */
+export async function bindConsumedActionApprovals(
+  response: object,
+  input: ActionApprovalScope & {
+    claimWon: boolean;
+    providerExecutionId: string;
+    pendingAction: Agents.PendingAction;
+    decisions: ToolApprovalDecisionMap;
+  },
+  readClaim: () => Promise<DurableApprovalClaim | null>,
+): Promise<void> {
+  const payload = input.pendingAction.payload;
+  if (payload?.type !== 'tool_approval') return;
+  const requests = payload.action_requests.filter((request) =>
+    whatsappActionToolNames.includes(request.name),
+  );
+  if (requests.length === 0) return;
+  const state = entry(response);
+  try {
+    if (state.failed || state.binding) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+    state.binding = true;
+    if (!state.callbacks) throw new ActionApprovalError('ACTION_APPROVAL_RECORDER_REQUIRED');
+    if (
+      !input.claimWon ||
+      !epoch(input.runEpoch) ||
+      (input.tenantId !== undefined && (!validId(input.tenantId) || input.tenantId === 'system')) ||
+      ![
+        input.userId,
+        input.conversationId,
+        input.providerExecutionId,
+        input.assistantMessageId,
+        input.pendingAction.actionId,
+      ].every(validId) ||
+      input.pendingAction.streamId !== input.conversationId ||
+      input.pendingAction.conversationId !== input.conversationId ||
+      input.pendingAction.responseMessageId !== input.assistantMessageId ||
+      !epoch(input.pendingAction.createdAt) ||
+      input.pendingAction.createdAt < input.runEpoch
+    )
+      throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+    bindGeneration(state, input);
+    const claim = await readClaim();
+    if (state.failed) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+    if (
+      !claim ||
+      claim.userId !== input.userId ||
+      claim.tenantId !== input.tenantId ||
+      claim.streamId !== input.conversationId ||
+      claim.conversationId !== input.conversationId ||
+      claim.status !== 'running' ||
+      claim.createdAt !== input.runEpoch ||
+      claim.providerExecutionId !== input.providerExecutionId ||
+      claim.pendingAction != null ||
+      claim.pendingActionId != null ||
+      claim.responseMessageId !== input.assistantMessageId ||
+      !epoch(claim.lastActiveAt) ||
+      claim.lastActiveAt < input.pendingAction.createdAt
+    )
+      throw new ActionApprovalError('ACTION_APPROVAL_CLAIM_INVALID');
+    const allCallIds = payload.action_requests.map((request) => request.tool_call_id);
+    if (
+      allCallIds.some((id) => !validId(id)) ||
+      new Set(allCallIds).size !== allCallIds.length ||
+      Object.keys(input.decisions).some((id) => !allCallIds.includes(id))
+    )
+      throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+    const receipts = new Map<string, ActionApprovalReceipt>();
+    for (const request of requests) {
+      const review = payload.review_configs.filter(
+        (item) => item.tool_call_id === request.tool_call_id,
+      );
+      const decision = input.decisions[request.tool_call_id];
+      if (
+        !request.arguments ||
+        typeof request.arguments !== 'object' ||
+        Array.isArray(request.arguments) ||
+        !validId(request.tool_call_id) ||
+        receipts.has(request.tool_call_id) ||
+        review.length !== 1 ||
+        review[0].action_name !== request.name ||
+        !decision ||
+        (decision.type !== 'approve' && decision.type !== 'reject' && decision.type !== 'edit') ||
+        !review[0].allowed_decisions.includes(decision.type)
+      )
+        throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+      const proposedArgumentsDigest = digestActionApprovalArguments(request.arguments);
+      let finalArguments: Readonly<WhatsAppSendAction> | undefined;
+      if (decision.type === 'edit') {
+        if (request.name !== sendTool) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        digestActionApprovalArguments(decision.updatedInput);
+        const parsed = whatsappSendActionSchema.safeParse(decision.updatedInput);
+        if (!parsed.success) throw new ActionApprovalError('ACTION_APPROVAL_INVALID');
+        const { text: proposedText, ...proposedScope } = request.arguments;
+        const { text: finalText, ...finalScope } = parsed.data;
+        if (
+          typeof proposedText !== 'string' ||
+          digestActionApprovalArguments(proposedScope) !== digestActionApprovalArguments(finalScope)
+        )
+          throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+        finalArguments = Object.freeze({ ...finalScope, text: finalText });
+      }
+      receipts.set(
+        request.tool_call_id,
+        Object.freeze({
+          ...(input.tenantId !== undefined ? { tenantId: input.tenantId } : {}),
+          userId: input.userId,
+          conversationId: input.conversationId,
+          runEpoch: input.runEpoch,
+          assistantMessageId: input.assistantMessageId,
+          actionId: input.pendingAction.actionId,
+          toolCallId: request.tool_call_id,
+          toolName: request.name,
+          argumentsDigest: finalArguments
+            ? digestActionApprovalArguments(finalArguments)
+            : proposedArgumentsDigest,
+          proposedArgumentsDigest,
+          ...(finalArguments ? { finalArguments } : {}),
+          decision: decision.type,
+          claimReference: input.providerExecutionId,
+          recordedAt: new Date(claim.lastActiveAt).toISOString(),
+        }),
+      );
+    }
+    const fingerprint = digestActionApprovalArguments([...receipts.values()]);
+    if (state.fingerprint) {
+      if (state.fingerprint !== fingerprint)
+        throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+      return;
+    }
+    for (const receipt of receipts.values()) await state.callbacks.recordDecision(receipt);
+    if (state.failed) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+    state.fingerprint = fingerprint;
+    state.receipts = receipts;
+  } catch (error) {
+    state.failed = true;
+    throw error;
+  } finally {
+    state.binding = false;
+  }
+}
+/** Read authority only; the existing durable send ledger still owns dispatch/idempotency. */
+export function resolveActionApproval(
+  response: object,
+  input: ActionApprovalScope & { toolCallId: string; toolName: string; arguments: unknown },
+): ActionApprovalReceipt {
+  return resolveReceipt(response, input, false);
+}
+/** Server review replay may carry the original proposal; execution must use resolveActionApproval. */
+export function resolveActionApprovalForReview(
+  response: object,
+  input: ActionApprovalScope & { toolCallId: string; toolName: string; arguments: unknown },
+): ActionApprovalReceipt {
+  return resolveReceipt(response, input, true);
+}
+function resolveReceipt(
+  response: object,
+  input: ActionApprovalScope & { toolCallId: string; toolName: string; arguments: unknown },
+  reviewing: boolean,
+): ActionApprovalReceipt {
+  const state = entries.get(response);
+  if (state?.failed) throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+  const receipt = state?.receipts?.get(input.toolCallId);
+  if (!receipt) throw new ActionApprovalError('ACTION_APPROVAL_REQUIRED');
+  const argumentsDigest = digestActionApprovalArguments(input.arguments);
+  if (
+    receipt.tenantId !== input.tenantId ||
+    receipt.userId !== input.userId ||
+    receipt.conversationId !== input.conversationId ||
+    receipt.runEpoch !== input.runEpoch ||
+    receipt.assistantMessageId !== input.assistantMessageId ||
+    receipt.toolName !== input.toolName ||
+    (receipt.argumentsDigest !== argumentsDigest &&
+      (!reviewing || receipt.proposedArgumentsDigest !== argumentsDigest))
+  )
+    throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
+  if (receipt.decision === 'reject') throw new ActionApprovalError('ACTION_APPROVAL_REJECTED');
+  return receipt;
+}

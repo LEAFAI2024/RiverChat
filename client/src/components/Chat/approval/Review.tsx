@@ -15,6 +15,7 @@ import {
 import { buildApprovalPreview, buildApprovalPreviews } from '~/components/Chat/approval/preview';
 import ToolApproval from '~/components/Chat/Messages/Content/ToolApproval';
 import { useComposerOverlay } from '~/components/Chat/Input/overlay';
+import { whatsappDraft } from './whatsapp';
 import { useLocalize } from '~/hooks';
 
 function usePendingToolApproval(conversationId: string) {
@@ -81,6 +82,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
       request,
       config: configById.get(request.tool_call_id),
       preview: previews[index],
+      whatsapp: whatsappDraft(request.name, request.arguments),
     }));
   }, [pendingAction]);
 
@@ -128,7 +130,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
           />
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-          {reviews.map(({ request, config, preview }, index) => (
+          {reviews.map(({ request, config, preview, whatsapp }, index) => (
             <section
               key={request.tool_call_id}
               aria-labelledby={`approval-${request.tool_call_id}`}
@@ -138,19 +140,43 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
                   id={`approval-${request.tool_call_id}`}
                   className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]"
                 >
-                  {reviews.length > 1
-                    ? `${index + 1}. ${previewTitle(preview, localize)}`
+                  {reviews.length > 1 && `${index + 1}. `}
+                  {request.name === 'leaf_company_whatsapp_send'
+                    ? localize('com_ui_whatsapp_review_message')
                     : previewTitle(preview, localize)}
                 </h3>
-                <p className="text-text-secondary text-xs">{localize(KIND_LABELS[preview.kind])}</p>
-              </div>
-              <pre className="border-border-light bg-surface-tertiary text-text-primary max-h-52 overflow-auto rounded-lg border p-3 font-mono text-xs break-words whitespace-pre-wrap">
-                {preview.body || localize('com_ui_no_arguments')}
-              </pre>
-              {preview.truncated && (
-                <p className="text-text-secondary mt-1 text-xs">
-                  {localize('com_ui_preview_truncated')}
+                <p className="text-text-secondary text-xs">
+                  {localize(
+                    request.name === 'leaf_company_whatsapp_send'
+                      ? 'com_ui_whatsapp_approval_text'
+                      : KIND_LABELS[preview.kind],
+                  )}
                 </p>
+              </div>
+              {request.name === 'leaf_company_whatsapp_send' && whatsapp != null && (
+                <div className="space-y-2">
+                  <p className="text-text-secondary text-xs break-all">
+                    {localize('com_ui_whatsapp_recipient', { 0: whatsapp.chatId })}
+                  </p>
+                  <p className="border-border-light bg-surface-tertiary text-text-primary max-h-52 overflow-auto rounded-lg border p-3 text-sm break-words whitespace-pre-wrap">
+                    {whatsapp.text}
+                  </p>
+                </div>
+              )}
+              {request.name === 'leaf_company_whatsapp_send' && whatsapp == null && (
+                <p role="alert">{localize('com_ui_whatsapp_draft_unavailable')}</p>
+              )}
+              {request.name !== 'leaf_company_whatsapp_send' && (
+                <>
+                  <pre className="border-border-light bg-surface-tertiary text-text-primary max-h-52 overflow-auto rounded-lg border p-3 font-mono text-xs break-words whitespace-pre-wrap">
+                    {preview.body || localize('com_ui_no_arguments')}
+                  </pre>
+                  {preview.truncated && (
+                    <p className="text-text-secondary mt-1 text-xs">
+                      {localize('com_ui_preview_truncated')}
+                    </p>
+                  )}
+                </>
               )}
               {config != null ? (
                 <ToolApproval
@@ -164,6 +190,7 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
                   }}
                   toolCallId={request.tool_call_id}
                   args={request.arguments}
+                  toolName={request.name}
                   surface="composer"
                 />
               ) : (

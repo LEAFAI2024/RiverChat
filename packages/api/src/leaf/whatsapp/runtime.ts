@@ -12,7 +12,9 @@ import type { PoolClient } from 'pg';
 import type { WhatsAppCompanyLineDataScope } from '../whatsapp-company-lines/line-data';
 import type { WhatsAppCompanyLineSummary } from '../whatsapp-company-lines/store';
 import type { WhatsAppUploadTypeDetector } from './uploadSecurity';
+import type { AssignedCompanyLineAction } from './assignedSend';
 import type { WhatsAppOwner, WhatsAppBinding } from './types';
+import type { WhatsAppSendProvider } from './sendProvider';
 import type { WhatsAppHttpOptions } from './http';
 import {
   parseWacliPhoneIdentityObservation,
@@ -24,6 +26,7 @@ import { WhatsAppCompanyLineDataStore } from '../whatsapp-company-lines/line-dat
 import { WhatsAppCompanyLineStore } from '../whatsapp-company-lines/store';
 import { parseWhatsAppBindings, ownedWhatsAppBinding } from './bindings';
 import { createWhatsAppConnectionRouter } from './connectionHttp';
+import { createAssignedCompanyLineSender } from './assignedSend';
 import { createWhatsAppSummaryRouter } from './summaryHttp';
 import { createWhatsAppSendProvider } from './sendProvider';
 import { WhatsAppCompanySummaries } from './companySummary';
@@ -39,6 +42,7 @@ import { captureWhatsAppSource } from './capture';
 import { WhatsAppSummaryStore } from './summary';
 import { createWhatsAppRouter } from './http';
 import { WhatsAppUploads } from './uploads';
+import { WhatsAppManualSend } from './send';
 import { WhatsAppStore } from './store';
 
 interface WhatsAppRuntimeOptions extends Omit<WhatsAppHttpOptions, 'bindings'> {
@@ -46,6 +50,10 @@ interface WhatsAppRuntimeOptions extends Omit<WhatsAppHttpOptions, 'bindings'> {
   detectUploadType?: WhatsAppUploadTypeDetector;
   findNativeUser: (id: string) => Promise<{ provider: string; idOnTheSource?: string } | null>;
   canPairCompanyUser?: (owner: WhatsAppOwner) => Promise<boolean>;
+  /** Server-injected external transport; production defaults to the configured native provider. */
+  sendProvider?: WhatsAppSendProvider;
+  /** Server-owned mode; enabled only when native CRS approval is configured. */
+  isGovernedAiEnabled?: () => Promise<boolean>;
 }
 
 /** Background consent is account-local; PMS Group permissions do not grant phone access. */
@@ -437,6 +445,53 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         reportFailure: options.reportFailure,
       })
     : undefined;
+  const sendProvider = connections
+    ? (options.sendProvider ??
+      createWhatsAppSendProvider({
+        executablePath: required('LEAF_WHATSAPP_EXECUTABLE_PATH'),
+        executableSha256: required('LEAF_WHATSAPP_EXECUTABLE_SHA256'),
+        voiceEncoder,
+      }))
+    : undefined;
+  const sendService = sendProvider
+    ? new WhatsAppManualSend(options.pool, sendProvider, uploads)
+    : undefined;
+  let sendBootstrap: Promise<void> | undefined;
+  const initializeSend = async (): Promise<void> => {
+    if (!sendService) throw new FoundationError('WHATSAPP_CONNECTIONS_DISABLED');
+    if (!sendBootstrap)
+      sendBootstrap = sendService.bootstrap().catch((error) => {
+        sendBootstrap = undefined;
+        throw error;
+      });
+    await sendBootstrap;
+  };
+  const sendAssigned =
+    sendService && connections
+      ? createAssignedCompanyLineSender({
+          pool: options.pool,
+          service: sendService,
+          initialize: initializeSend,
+          resolveBindings: (client) => resolveBindings(client),
+          groupLineIds: (actor, groupId, client) =>
+            companyAccessStore.projectMemberLineIdsForGroup(
+              actor.tenantId,
+              actor.riverUserId,
+              groupId,
+              client,
+            ),
+          assignedLines: (actor, client) =>
+            companyLineStore.listAssignedLines(actor.tenantId, actor.riverUserId, client),
+          receivingEnabled: async (tenantId, lineId, client) => {
+            const policy = await companyPolicyStore.get(tenantId, lineId, client);
+            if (!policy) throw new FoundationError('WHATSAPP_COMPANY_POLICY_REQUIRED');
+            return policy.receivingEnabled;
+          },
+          // Readiness authorizes the real holder; provider/ledger retain the original engine storage owner.
+          assertReady: (binding, actor) =>
+            connections.assertReady({ ...binding, riverUserId: actor.riverUserId }),
+        })
+      : undefined;
   const initialMode = async (binding: WhatsAppBinding): Promise<'off' | 'draft'> =>
     connections && (await connections.isRegistered(binding, binding.accountId)) ? 'off' : 'draft';
   const preferredAccount = async (owner: WhatsAppOwner) => connections?.preferredAccount(owner);
@@ -676,6 +731,7 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         connections: enabled,
         dailySummary: true,
         manualSend: enabled,
+        aiReplyMode: (await options.isGovernedAiEnabled?.()) === true ? 'native' : 'legacy',
       });
     } catch (error) {
       const code = error instanceof FoundationError ? error.code : 'WHATSAPP_REQUEST_FAILED';
@@ -734,13 +790,11 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
         assertLegacySourceWritable,
         resolveBinding,
         uploads,
+        service: sendService,
+        initialize: initializeSend,
         assertReady: (binding) => connections.assertReady(binding),
         withForward: (binding, authorize, run) => connections.withForward(binding, authorize, run),
-        provider: createWhatsAppSendProvider({
-          executablePath: required('LEAF_WHATSAPP_EXECUTABLE_PATH'),
-          executableSha256: required('LEAF_WHATSAPP_EXECUTABLE_SHA256'),
-          voiceEncoder,
-        }),
+        provider: sendProvider!,
       }),
     );
   }
@@ -785,6 +839,11 @@ export function createWhatsAppRuntime(options: WhatsAppRuntimeOptions) {
   let shutdown: Promise<void> | undefined;
   return {
     router,
+    async sendAssignedCompanyLineAction(input: AssignedCompanyLineAction) {
+      if (!sendAssigned || options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED !== 'true')
+        throw new FoundationError('WHATSAPP_CONNECTIONS_DISABLED');
+      return sendAssigned(input);
+    },
     resolveBindings,
     listEnrollments: (tenantId: string) => companyEnrollmentStore.list(tenantId),
     async enrollCompanyLine(input: {

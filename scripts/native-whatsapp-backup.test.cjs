@@ -90,6 +90,64 @@ function validSnapshot() {
     ),
   };
 }
+
+test('core extension versions keep all four known sets and reject invented or malformed coverage', () => {
+  for (const [version, tables] of Object.entries(worker.CORE_TABLES_BY_VERSION)) {
+    const snapshot = {
+      core_table_set_version: Number(version),
+      core_tables: Object.fromEntries(
+        tables.map((name) => [name, { row_count: 1, row_fingerprint: 'a'.repeat(32) }]),
+      ),
+    };
+    assert.equal(worker.validateCoreSnapshot(snapshot), snapshot);
+    assert.throws(
+      () =>
+        worker.validateCoreSnapshot({
+          ...snapshot,
+          core_tables: {
+            ...snapshot.core_tables,
+            'leaf_whatsapp.unexpected': { row_count: 0, row_fingerprint: 'a'.repeat(32) },
+          },
+        }),
+      /CORE_TABLE_SET_INVALID/,
+    );
+    if (tables.length) {
+      const missing = structuredClone(snapshot);
+      delete missing.core_tables[tables[0]];
+      assert.throws(() => worker.validateCoreSnapshot(missing), /CORE_TABLE_SET_INVALID/);
+      const oversized = structuredClone(snapshot);
+      oversized.core_tables[tables[0]].row_count = 100001;
+      assert.throws(() => worker.validateCoreSnapshot(oversized), /CORE_TABLE_SNAPSHOT_INVALID/);
+    }
+  }
+  assert.throws(
+    () => worker.validateCoreSnapshot({ core_table_set_version: 4, core_tables: {} }),
+    /CORE_TABLE_SET_INVALID/,
+  );
+  assert.throws(
+    () => worker.validateCoreSnapshot({ core_table_set_version: 0 }),
+    /CORE_TABLE_SET_INVALID/,
+  );
+});
+
+test('PowerShell core discovery, comparison and manifest contracts preserve historical coverage limits', () => {
+  ps(`
+ if((Resolve-NativeCoreTableSetVersion @('accounts')) -ne 0){throw 'CORE_ABSENCE_INVALID'}
+ if((Resolve-NativeCoreTableSetVersion @('approved_replies')) -ne 1){throw 'CORE_APPROVAL_VERSION_INVALID'}
+ if((Resolve-NativeCoreTableSetVersion @('approved_replies','action_outbox')) -ne 2){throw 'CORE_CURRENT_VERSION_INVALID'}
+ if((Resolve-NativeCoreTableSetVersion @('action_outbox')) -ne 3){throw 'CORE_OUTBOX_VERSION_INVALID'}
+ $failed=$false;try{Resolve-NativeCoreTableSetVersion @('unexpected')}catch{if($_.Exception.Message -cne 'NATIVE_BACKUP_CORE_TABLE_SET_INVALID'){throw};$failed=$true};if(-not $failed){throw 'UNKNOWN_CORE_ACCEPTED'}
+ foreach($v in @(0,1,2,3)){
+   $rows=[ordered]@{};foreach($table in (Get-NativeCoreTableMap $v).Keys){$rows[$table]=@{row_count=1;row_fingerprint=('a'*32)}}
+   $snapshot=[pscustomobject]@{core_table_set_version=$v;core_tables=($rows|ConvertTo-Json|ConvertFrom-Json)}
+   [void](Assert-NativeCoreTables $snapshot $snapshot)
+   $manifest=[pscustomobject]@{format_version=5;core_table_set_version=$v;snapshot=$snapshot}
+   if(-not (Assert-NativeManifestCoreTableSetVersion $manifest)){throw 'CORE_MANIFEST_INVALID'}
+   $manifest.core_table_set_version=99;$failed=$false;try{Assert-NativeManifestCoreTableSetVersion $manifest}catch{$failed=$true};if(-not $failed){throw 'MISMATCH_CORE_ACCEPTED'}
+ }
+ if(Assert-NativeManifestCoreTableSetVersion ([pscustomobject]@{format_version=4})){throw 'OLD_BACKUP_INVENTED_CORE_COVERAGE'}
+ `);
+});
 test('native company snapshot table contract matches every actual PostgreSQL schema table', () => {
   const additionalSchemas = [
     'whatsappAccess.ts',
@@ -403,8 +461,9 @@ test('company table SQL is read-only, bounded, deterministic and covers the sche
    if($sql -cne (Get-NativeCompanyTableSql $version)){throw 'COMPANY_TABLE_QUERY_NONDETERMINISTIC'}
    foreach($table in $tables.Keys){$prefix="'$table',(SELECT json_build_object('row_count',count(*),'row_fingerprint'";if(-not $sql.Contains($prefix)){throw 'COMPANY_TABLE_QUERY_MISSING'};$bounded="FROM (SELECT * FROM $table ORDER BY "+$tables[$table]+" LIMIT 100001) r)";if(-not $sql.Contains($bounded)){throw 'COMPANY_TABLE_QUERY_UNBOUNDED'}}
  }
+ function Get-NativeCoreTableSetMode {return 0}
  $script:capturedSql=''
- function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":6,"company_tables":{}}'}
+ function Invoke-OwnedDockerProcess {param($Arguments,$InputText,$TimeoutSeconds);if($InputText -match 'schema_exists'){$names=@($companyLineTables.Keys|ForEach-Object {($_ -split '\\.')[1]});return (@{schema_exists=$true;tables=$names}|ConvertTo-Json -Compress)};$script:capturedSql=$InputText;return '{"database":"leaf_app_g1b2_v2_20260929","role":"leaf_test","system_identifier":"123","advisory_locks":0,"other_sessions":0,"accounts":[],"connections":[],"manual_sends":[],"uploads":[],"company_table_set_version":6,"company_tables":{},"core_table_set_version":0,"core_tables":{}}'}
  [void](Get-NativeSnapshot ('a'*64))
  if($capturedSql -cnotmatch 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' -or $capturedSql -cnotmatch "SET LOCAL TIME ZONE 'UTC';" -or $capturedSql -cnotmatch 'ROLLBACK;' -or $capturedSql -cnotmatch 'company_tables' -or $capturedSql -cnotmatch 'source_scan_state'){throw 'COMPANY_TABLE_QUERY_NOT_READ_ONLY'}
  `);
@@ -455,7 +514,10 @@ test('restore verification cannot report completion without the isolated company
   );
   assert.match(source, /company_tables_restore_verified=\$true/);
   assert.match(source, /company_table_row_counts=\$companyRestore\.row_counts/);
-  assert.match(source, /format_version=4;kind='native-whatsapp-backup'/);
+  assert.match(
+    source,
+    /format_version=5;core_table_set_version=\$snapshot\.core_table_set_version;kind='native-whatsapp-backup'/,
+  );
   assert.match(source, /docker_path=\$plan\.docker_path;docker_sha256=\$plan\.docker_sha256/);
   assert.match(source, /Set-NativeDockerPin \$manifest\.docker_path \$manifest\.docker_sha256/);
   assert.match(source, /\$pwshPath=\(Get-Process -Id \$PID\)\.Path/);

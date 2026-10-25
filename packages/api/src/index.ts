@@ -178,3 +178,6 @@ export * from './tools/approval';
 export * from './mcp/approval';
 
 export { createNotebookDailyRuntime } from './notebook/runtime';
+export * from './actionGovernance/turn';
+export * from './actionGovernance/approval';
+export * from './actionGovernance/terminal';

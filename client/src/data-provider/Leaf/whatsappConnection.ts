@@ -18,7 +18,12 @@ export const whatsappBase = () => `${apiBaseUrl()}/api/auth/leaf/whatsapp`;
 export const whatsappAccountUrl = (id: string) =>
   `${whatsappBase()}/accounts/${encodeURIComponent(id)}`;
 const featuresSchema = z
-  .object({ connections: z.boolean(), dailySummary: z.boolean(), manualSend: z.boolean() })
+  .object({
+    connections: z.boolean(),
+    dailySummary: z.boolean(),
+    manualSend: z.boolean(),
+    aiReplyMode: z.enum(['native', 'legacy']).default('legacy'),
+  })
   .strict();
 const statusRecoveryInterval = 5000;
 type RecoveryState = { scheduled: boolean; attempted: boolean };
@@ -216,7 +221,8 @@ export function useWhatsAppConnection(userId: string, accountId: string, enabled
 }
 
 type ConnectionAction =
-  { kind: 'create'; input: WhatsAppConnectionCreateInput } | { kind: 'start' | 'stop' };
+  | { kind: 'create'; input: WhatsAppConnectionCreateInput }
+  | { kind: 'start' | 'stop' };
 
 export function useWhatsAppConnectionAction(userId: string, accountId: string) {
   const scope = useWhatsAppOwnerScope(userId, accountId);

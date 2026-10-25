@@ -479,7 +479,9 @@ export class ApprovalLifecycle {
       status: 'aborted',
       error,
       completedAt,
-      ...(options?.markHostActionPending === true && { terminalHostActionPending: true }),
+      ...((options?.markHostActionPending === true || job.whatsAppActionRun === true) && {
+        terminalHostActionPending: true,
+      }),
     };
     delete expiredJob.pendingAction;
     delete expiredJob.pendingActionId;
@@ -495,12 +497,23 @@ export class ApprovalLifecycle {
       patch: {
         error,
         completedAt,
-        ...(options?.markHostActionPending === true && { terminalHostActionPending: true }),
+        ...((options?.markHostActionPending === true || job.whatsAppActionRun === true) && {
+          terminalHostActionPending: true,
+        }),
       },
       expectActionId: expectedActionId,
       expectCreatedAt: createdAt,
     });
     if (ok) {
+      // The producer may have published the server marker after our snapshot.
+      // A marked terminal CAS retains this exact epoch until its hook acknowledges.
+      if (expiredJob.whatsAppActionRun !== true) {
+        const stored = await this.store.getJob(streamId);
+        if (stored?.createdAt === createdAt && stored.whatsAppActionRun === true) {
+          expiredJob.whatsAppActionRun = true;
+          expiredJob.terminalHostActionPending = true;
+        }
+      }
       this.callbacks.onExpired?.(streamId, createdAt);
       logger.debug(`[ApprovalLifecycle] expired pending review: ${streamId}`);
     }
