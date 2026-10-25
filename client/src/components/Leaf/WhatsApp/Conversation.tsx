@@ -479,6 +479,7 @@ export function Message({
   onQuote,
   onReply,
   onForward,
+  onExpand,
 }: {
   message: WhatsAppMessage;
   mediaOwner?: { userId: string; accountId: string; transcriptionEnabled?: boolean };
@@ -487,6 +488,7 @@ export function Message({
   onQuote?: (messageId: string) => void;
   onReply?: (message: WhatsAppMessage) => void;
   onForward?: (message: WhatsAppMessage) => void;
+  onExpand?: () => void;
 }) {
   const localize = useLocalize();
   const actionsStore = Ariakit.usePopoverStore({ placement: 'bottom-start' });
@@ -623,7 +625,7 @@ export function Message({
           </div>
         </Button>
       )}
-      {bodyText !== undefined && <Text text={bodyText} preview collapse />}
+      {bodyText !== undefined && <Text text={bodyText} preview collapse onExpand={onExpand} />}
       {message.media && (
         <div
           className={
@@ -639,10 +641,20 @@ export function Message({
             message.media.caption !== bodyText &&
             (compactAudio ? (
               <div className="w-full min-w-0">
-                <Text text={message.media.caption} preview={!bodyHasURL} collapse />
+                <Text
+                  text={message.media.caption}
+                  preview={!bodyHasURL}
+                  collapse
+                  onExpand={onExpand}
+                />
               </div>
             ) : (
-              <Text text={message.media.caption} preview={!bodyHasURL} collapse />
+              <Text
+                text={message.media.caption}
+                preview={!bodyHasURL}
+                collapse
+                onExpand={onExpand}
+              />
             ))}
           {retrievable && mediaOwner ? (
             albumView || (
@@ -829,16 +841,23 @@ export default function Conversation({
     element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
     rememberPosition();
   }, [rememberPosition]);
+  const readExpandedText = useCallback(() => {
+    // Expansion is an explicit reading action, not newly arriving media.
+    // Stop following before the list grows so its observer preserves this position.
+    nearBottom.current = false;
+    setShowLatest(true);
+  }, []);
   useEffect(() => {
     if (!messageList.current || typeof ResizeObserver === 'undefined') return;
     // Media arrives after the initial scroll. Stay at the latest message only
     // while the user is already following the bottom; never interrupt history reading.
     const observer = new ResizeObserver(() => {
       if (nearBottom.current) jumpToLatest();
+      else rememberPosition();
     });
     observer.observe(messageList.current);
     return () => observer.disconnect();
-  }, [jumpToLatest]);
+  }, [jumpToLatest, rememberPosition]);
   useLayoutEffect(() => {
     const element = viewport.current;
     if (!element || !items?.length) return;
@@ -1030,6 +1049,7 @@ export default function Conversation({
                     message.replyTo ? messageById.get(message.replyTo.messageId) : undefined
                   }
                   onQuote={openQuote}
+                  onExpand={readExpandedText}
                   onReply={scope.active ? setReply : undefined}
                   onForward={scope.active ? setForward : undefined}
                 />

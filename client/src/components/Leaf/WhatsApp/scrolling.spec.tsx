@@ -1,11 +1,15 @@
 import axios from 'axios';
 import i18next from 'i18next';
-import userEvent from '@testing-library/user-event';
 import { I18nextProvider } from 'react-i18next';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type {
+  WhatsAppMessage,
+  WhatsAppPage,
+  WhatsAppPreferenceInput,
+} from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { WhatsAppMessage, WhatsAppPage } from 'librechat-data-provider';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
 import Conversation from './Conversation';
@@ -46,17 +50,26 @@ function rows(start: number, count: number, room = chatId) {
   return Array.from({ length: count }, (_, offset) => message(start + offset, room));
 }
 function isViewport(element: Element) {
-  return element instanceof HTMLDivElement && element.style.overflowAnchor === 'none';
+  return element instanceof HTMLDivElement && element.classList.contains('[overflow-anchor:none]');
+}
+function rowHeight(element: Element) {
+  return Array.from(element.querySelectorAll('p')).some(
+    (paragraph) => (paragraph.textContent?.length ?? 0) > 601,
+  )
+    ? 900
+    : 100;
 }
 function geometry(element: Element): DOMRect {
   let top = 0;
   if (element instanceof HTMLLIElement && element.dataset.messageId) {
-    const viewport = element.closest('div[style]');
+    const viewport = element.closest('div.overflow-y-auto');
     if (!viewport || !isViewport(viewport)) throw new Error('MISSING_SCROLL_VIEWPORT');
     const siblings = Array.from(viewport.querySelectorAll('li[data-message-id]'));
-    top = siblings.indexOf(element) * 100 - viewport.scrollTop;
+    top =
+      siblings.slice(0, siblings.indexOf(element)).reduce((sum, row) => sum + rowHeight(row), 0) -
+      viewport.scrollTop;
   }
-  const height = isViewport(element) ? 400 : 100;
+  const height = isViewport(element) ? 400 : rowHeight(element);
   return {
     x: 0,
     y: top,
@@ -82,7 +95,12 @@ beforeEach(() => {
   head = { items: rows(10, 12), nextCursor: 'synthetic-older-cursor' };
   older = { items: rows(0, 10), nextCursor: null };
   jest.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
-    return isViewport(this) ? this.querySelectorAll('li[data-message-id]').length * 100 : 0;
+    return isViewport(this)
+      ? Array.from(this.querySelectorAll('li[data-message-id]')).reduce(
+          (sum, row) => sum + rowHeight(row),
+          0,
+        )
+      : 0;
   });
   jest.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
     return isViewport(this) ? 400 : 0;
@@ -109,6 +127,32 @@ beforeEach(() => {
     if (url.includes('/messages?cursor=')) return { data: older };
     if (url.endsWith('/messages')) return { data: head };
     throw new Error(`UNEXPECTED_HTTP:${url}`);
+  });
+  jest.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
+    if (
+      !/^\/api\/auth\/leaf\/whatsapp\/accounts\/(synthetic-scroll-account|synthetic-second-account)\/chats\/[^/]+\/preferences$/.test(
+        url,
+      ) ||
+      typeof body !== 'string'
+    )
+      throw new Error(`UNEXPECTED_PATCH:${url}`);
+    const input: WhatsAppPreferenceInput = JSON.parse(body);
+    if (!input || !('readPosition' in input) || Object.keys(input).length !== 1)
+      throw new Error('UNEXPECTED_PREFERENCE_INPUT');
+    const room = url.match(/\/chats\/([^/]+)\/preferences$/)?.[1];
+    if (!room) throw new Error('MISSING_PREFERENCE_CHAT');
+    if (![chatId, 'synthetic-second-chat@s.whatsapp.net'].includes(decodeURIComponent(room)))
+      throw new Error('UNEXPECTED_PREFERENCE_CHAT');
+    return {
+      data: {
+        chatId: decodeURIComponent(room),
+        pinned: false,
+        dailySummaryEnabled: false,
+        readPosition: input.readPosition,
+        unreadCount: 0,
+        unreadScope: 'captured_history',
+      },
+    };
   });
 });
 afterEach(() => {
@@ -147,9 +191,7 @@ function mount(room = chatId, account = accountId, live = true, mediaEnabled = f
   );
   const view = render(content(room, account), { wrapper });
   const viewport = () => {
-    const element = view.container.querySelector<HTMLDivElement>(
-      'div[style="overflow-anchor: none;"]',
-    );
+    const element = view.container.querySelector<HTMLDivElement>('div.overflow-y-auto');
     if (!element) throw new Error('MISSING_SCROLL_VIEWPORT');
     return element;
   };
@@ -180,6 +222,84 @@ test('opening a chat waits for captured messages then starts at the newest messa
   const view = mount();
   await ready(view);
   expect(screen.queryByRole('button', { name: translation.com_ui_scroll_to_bottom })).toBeNull();
+});
+
+function observeMessageResize() {
+  let resize: () => void = () => {
+    throw new Error('MESSAGE_LIST_NOT_OBSERVED');
+  };
+  jest.spyOn(window, 'ResizeObserver').mockImplementation((callback) => {
+    const observer: ResizeObserver = {
+      observe: (target) => {
+        if (target instanceof HTMLOListElement) resize = () => callback([], observer);
+      },
+      unobserve: () => undefined,
+      disconnect: () => undefined,
+    };
+    return observer;
+  });
+  return () => act(() => resize());
+}
+
+test('expanding and collapsing long text preserves the reading position across list resizes', async () => {
+  const resize = observeMessageResize();
+  const text = 'Synthetic long message '.repeat(40);
+  head.items[10] = { ...head.items[10], text };
+  const view = mount();
+  await ready(view);
+  const before = view.viewport().scrollTop;
+  await userEvent.click(
+    screen.getByRole('button', { name: translation.com_ui_whatsapp_read_more }),
+  );
+  expect(
+    view.viewport().querySelector(`li[data-message-id="${head.items[10].id}"] p`)?.textContent,
+  ).toBe(text);
+  expect(view.viewport().scrollHeight).toBe(2000);
+  resize();
+  expect(view.viewport().scrollTop).toBe(before);
+  scroll(view, 700);
+  resize();
+  expect(view.viewport().scrollTop).toBe(700);
+  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_show_less }));
+  expect(view.viewport().scrollHeight).toBe(1200);
+  resize();
+  expect(view.viewport().scrollTop).toBe(700);
+  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_scroll_to_bottom }));
+  head = { ...head, items: [...head.items, message(22)] };
+  await refresh(view);
+  await screen.findByText(message(22).text!);
+  expect(view.viewport().scrollTop).toBe(900);
+});
+
+test('list resize still follows arriving media at the bottom and respects manual history scrolling', async () => {
+  const resize = observeMessageResize();
+  const view = mount();
+  await ready(view);
+  jest.spyOn(view.viewport(), 'scrollHeight', 'get').mockReturnValue(1400);
+  resize();
+  expect(view.viewport().scrollTop).toBe(1000);
+  scroll(view, 200);
+  resize();
+  expect(view.viewport().scrollTop).toBe(200);
+});
+
+test('collapsing back to the bottom resumes following new messages without an extra click', async () => {
+  const resize = observeMessageResize();
+  head.items[10] = { ...head.items[10], text: 'Synthetic long message '.repeat(40) };
+  const view = mount();
+  await ready(view);
+  await userEvent.click(
+    screen.getByRole('button', { name: translation.com_ui_whatsapp_read_more }),
+  );
+  resize();
+  expect(view.viewport().scrollTop).toBe(800);
+  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_show_less }));
+  resize();
+  expect(screen.queryByRole('button', { name: translation.com_ui_scroll_to_bottom })).toBeNull();
+  head = { ...head, items: [...head.items, message(22)] };
+  await refresh(view);
+  await screen.findByText(message(22).text!);
+  expect(view.viewport().scrollTop).toBe(900);
 });
 
 test('receiving OFF keeps captured history readable and supports loading earlier messages', async () => {
@@ -432,7 +552,8 @@ test('failed message refresh keeps the reader position and exposes the real fail
   get.mockRejectedValueOnce(new Error('SYNTHETIC_MESSAGE_HTTP_FAILURE'));
   await refresh(view);
   expect(view.viewport().scrollTop).toBe(200);
-  expect(await screen.findByRole('alert')).toHaveTextContent('SYNTHETIC_MESSAGE_HTTP_FAILURE');
+  expect(await screen.findByRole('alert')).toHaveTextContent(translation.com_ui_whatsapp_error);
+  expect(screen.getByRole('alert')).not.toHaveTextContent('SYNTHETIC_MESSAGE_HTTP_FAILURE');
 });
 
 test.each(['chat', 'account'])(
