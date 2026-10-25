@@ -276,6 +276,19 @@ const ChatForm = memo(function ChatForm({
     textAreaRef.current?.focus();
   }, []);
 
+  useEffect(() => {
+    const request = workSelection?.aiAssistRequest;
+    if (index !== 0 || !request) return;
+
+    const currentText = methods.getValues('text');
+    const nextText = currentText.trim()
+      ? `${currentText.trim()}\n\n${request.prompt}`
+      : request.prompt;
+    methods.setValue('text', nextText, { shouldDirty: true, shouldValidate: true });
+    workSelection?.consumeAiAssistRequest(request.id);
+    focusTextArea();
+  }, [focusTextArea, index, methods, workSelection]);
+
   /** The surface returns focus to the textarea after any click (send, stop, badge
    * toggles), except when the target owns focus itself or opens a popup. Ariakit
    * records `document.activeElement` at open time as a menu's disclosure, so

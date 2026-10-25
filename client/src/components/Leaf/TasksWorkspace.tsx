@@ -247,7 +247,7 @@ function TaskIndex({
                         <button
                           type="button"
                           aria-label={taskLabel}
-                          className="text-left font-medium underline focus-visible:outline focus-visible:outline-2"
+                          className="text-link rounded-sm text-left font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
                           onClick={() => open(task)}
                         >
                           {task.task_id}
@@ -255,7 +255,7 @@ function TaskIndex({
                       </TableRowHeader>
                       <TableCell size="compact" className="w-72 max-w-72 align-top">
                         <Link
-                          className="block truncate font-medium underline underline-offset-4"
+                          className="text-link block truncate font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
                           title={task.name ?? undefined}
                           to={`/tasks/${encodeURIComponent(groupId)}/${task.task_id}${chatId ? `?chat=${encodeURIComponent(chatId)}` : ''}`}
                         >
@@ -308,7 +308,7 @@ function TaskIndex({
                               {workOrderIds.map((workOrderId) => (
                                 <li key={workOrderId}>
                                   <Link
-                                    className="text-text-primary font-medium whitespace-nowrap underline underline-offset-4"
+                                    className="text-link font-medium whitespace-nowrap underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
                                     aria-label={localize('com_ui_leaf_work_order_reference_link', {
                                       id: String(workOrderId),
                                     })}
@@ -431,12 +431,10 @@ function TaskIndex({
 function TaskPageContent({
   task,
   canReadWorkOrders,
-  canUpdateTasks,
   accountId,
 }: {
   task: LeafWorkTask;
   canReadWorkOrders: boolean;
-  canUpdateTasks: boolean;
   accountId: string;
 }) {
   const localize = useLocalize();
@@ -448,21 +446,16 @@ function TaskPageContent({
   return params.get('view') === 'details' ? (
     <>
       <Link
-        className="inline-block underline"
+        className="text-link inline-block underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
         to={`/tasks/${encodeURIComponent(task.group_id)}/${task.task_id}${query ? `?${query}` : ''}`}
       >
         {localize('com_ui_leaf_tasks_back_subtasks')}
       </Link>
-      {canUpdateTasks && <TaskEditor task={task} accountId={accountId} />}
+      <TaskEditor task={task} accountId={accountId} />
       <TaskDetail task={task} canReadWorkOrders={canReadWorkOrders} />
     </>
   ) : (
-    <TaskSubtasks
-      task={task}
-      canReadWorkOrders={canReadWorkOrders}
-      canUpdateTasks={canUpdateTasks}
-      accountId={accountId}
-    />
+    <TaskSubtasks task={task} canReadWorkOrders={canReadWorkOrders} accountId={accountId} />
   );
 }
 
@@ -520,7 +513,7 @@ function TaskPage({
   return (
     <div className="min-w-0 space-y-4">
       <Link
-        className="inline-block underline focus-visible:outline focus-visible:outline-2"
+        className="text-link inline-block underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
         to={returnUrl}
       >
         {localize(chatId ? 'com_ui_leaf_tasks_return_chat' : 'com_ui_leaf_tasks_return_list')}
@@ -556,7 +549,6 @@ function TaskPage({
           <TaskPageContent
             task={task}
             canReadWorkOrders={canReadWorkOrders}
-            canUpdateTasks={canUpdateTasks}
             accountId={accountId}
           />
           <section
@@ -591,7 +583,7 @@ function TaskPage({
                         className="border-border-medium flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border p-3"
                       >
                         <Link
-                          className="break-all underline focus-visible:outline focus-visible:outline-2"
+                          className="text-link break-all underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
                           to={`/c/${encodeURIComponent(conversation.conversation_id)}`}
                         >
                           {localize('com_ui_leaf_task_chat_open', {
@@ -725,7 +717,7 @@ function WorkOrderReferencesPage({
   return (
     <section className="min-w-0 space-y-4">
       <Link
-        className="inline-block underline focus-visible:outline focus-visible:outline-2"
+        className="text-link inline-block underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
         to={returnToTask ? `/tasks/${encodeURIComponent(groupId)}/${parsedSourceTaskId}` : '/tasks'}
       >
         {localize(
@@ -864,7 +856,7 @@ function WorkOrderSnapshot({
                 className="border-border-light rounded-md border p-3"
               >
                 <Link
-                  className="font-medium underline underline-offset-4"
+                  className="text-link font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
                   to={`/tasks/${encodeURIComponent(snapshot.group_id)}/${reference.task_id}`}
                 >
                   {localize('com_ui_leaf_work_task_id', { id: String(reference.task_id) })}
@@ -984,7 +976,7 @@ function WorkOrderTaskReference({
     <article className="border-border-medium min-w-0 space-y-3 rounded-lg border p-4">
       <header className="space-y-1">
         <Link
-          className="font-medium underline underline-offset-4"
+          className="text-link font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
           to={`/tasks/${encodeURIComponent(task.group_id)}/${task.task_id}`}
         >
           {localize('com_ui_leaf_work_task_id', { id: String(task.task_id) })}

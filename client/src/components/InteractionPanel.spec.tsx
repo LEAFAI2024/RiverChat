@@ -47,7 +47,7 @@ describe('InteractionPanel', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  test('does not ask AI to replace an unsaved draft', () => {
+  test('asks AI while preserving the unsaved editor draft', () => {
     const onAskAI = jest.fn();
     render(
       <InteractionPanel
@@ -57,11 +57,13 @@ describe('InteractionPanel', () => {
         dirty
         onAskAI={onAskAI}
       >
-        <input aria-label="Task name" />
+        <input aria-label="Task name" defaultValue="Unsaved task name" />
       </InteractionPanel>,
     );
 
-    expect(screen.getByRole('button', { name: 'com_ui_leaf_work_ask_ai' })).toBeDisabled();
-    expect(onAskAI).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_work_ask_ai' }));
+    expect(onAskAI).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('textbox', { name: 'Task name' })).toHaveValue('Unsaved task name');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

@@ -52,6 +52,7 @@ import SentHandoffs from './SentHandoffs';
 import TaskLinks from './TaskLinks';
 import WorkDate from '../WorkDate';
 import Handoffs from './Handoffs';
+import Draft from '../Proposal';
 
 function NamedChoice({
   label,
@@ -473,7 +474,7 @@ export function OrdersList({ accountId, groupId }: { accountId: string; groupId:
                     <TableCell>{order.id}</TableCell>
                     <TableCell>
                       <Link
-                        className="font-medium underline underline-offset-4"
+                        className="text-link rounded-sm font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
                         to={`/work-orders/${encodeURIComponent(groupId)}/${order.id}`}
                       >
                         {order.title}
@@ -541,6 +542,7 @@ export function WorkOrderForm({
   order,
   embedded = false,
   readOnly = false,
+  permitWriteAttempt = false,
   onDirtyChange,
 }: {
   accountId: string;
@@ -548,6 +550,8 @@ export function WorkOrderForm({
   order?: WorkOrderRecord;
   embedded?: boolean;
   readOnly?: boolean;
+  /** Show the editor in a reference panel; the PMS endpoint remains authoritative for writes. */
+  permitWriteAttempt?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   if (readOnly && order) return <WorkOrderReadOnlyView order={order} />;
@@ -557,6 +561,7 @@ export function WorkOrderForm({
       groupId={groupId}
       order={order}
       embedded={embedded}
+      permitWriteAttempt={permitWriteAttempt}
       onDirtyChange={onDirtyChange}
     />
   );
@@ -630,20 +635,23 @@ function WorkOrderEditorForm({
   groupId,
   order,
   embedded = false,
+  permitWriteAttempt = false,
   onDirtyChange,
 }: {
   accountId: string;
   groupId: string;
   order?: WorkOrderRecord;
   embedded?: boolean;
+  permitWriteAttempt?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const localize = useLocalize();
   const [values, setValues] = useState(() => initialWorkOrderValues(order));
-  const canWrite = useHasAccess({
+  const hasWritePermission = useHasAccess({
     permissionType: PermissionTypes.LEAF_WORK_ORDERS,
     permission: order ? Permissions.UPDATE : Permissions.CREATE,
   });
+  const canWrite = permitWriteAttempt || hasWritePermission;
   const [changed, setChanged] = useState(new Set<keyof WorkOrderFormValues>());
   const [validation, setValidation] = useState(false);
   const [editContent, setEditContent] = useState(!order || order.content !== undefined);
@@ -725,6 +733,21 @@ function WorkOrderEditorForm({
           disabled={!canWrite || submit.isLoading || assignPending || unknown || created}
           className="space-y-5"
         >
+          {order && (
+            <Draft
+              target={{ kind: 'work_order', groupId, id: order.id }}
+              disabled={!canWrite || submit.isLoading || assignPending || unknown || created}
+              onApply={(fields) => {
+                if (fields.title !== undefined) change('title', fields.title);
+                if (fields.content !== undefined) {
+                  setEditContent(true);
+                  change('content', fields.content);
+                }
+                if (fields.status !== undefined) change('status', fields.status);
+                if (fields.priority !== undefined) change('priority', fields.priority);
+              }}
+            />
+          )}
           <section
             aria-label={localize('com_ui_wo_details')}
             className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5"

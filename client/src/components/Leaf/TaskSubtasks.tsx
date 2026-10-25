@@ -56,7 +56,7 @@ function SubtaskWorkOrder({
   return (
     <p className="text-sm">
       <Link
-        className="font-medium underline"
+        className="text-link focus-visible:ring-border-heavy rounded-sm font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
         to={`/tasks/${encodeURIComponent(task.group_id)}/work-orders/${workOrderId}?task=${task.task_id}`}
       >
         {localize('com_ui_leaf_work_order_reference_link', { id: String(workOrderId) })}
@@ -68,12 +68,10 @@ function SubtaskWorkOrder({
 export default function TaskSubtasks({
   task,
   canReadWorkOrders,
-  canUpdateTasks = false,
   accountId = '',
 }: {
   task: LeafWorkTask;
   canReadWorkOrders: boolean;
-  canUpdateTasks?: boolean;
   accountId?: string;
 }) {
   const localize = useLocalize();
@@ -105,10 +103,13 @@ export default function TaskSubtasks({
             canReadWorkOrders={canReadWorkOrders}
           />
         )}
-        <Link className="underline" to={url('details')}>
+        <Link
+          className="text-link focus-visible:ring-border-heavy rounded-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
+          to={url('details')}
+        >
           {localize('com_ui_leaf_tasks_open_details')}
         </Link>
-        {canUpdateTasks && <TaskEditor task={task} accountId={accountId} />}
+        <TaskEditor task={task} accountId={accountId} />
       </header>
       {selectedId !== null ? (
         <section className="border-border-medium space-y-4 rounded-lg border p-4 sm:p-5">
@@ -118,7 +119,10 @@ export default function TaskSubtasks({
                 ? localize('com_ui_leaf_work_subtask_id', { id: String(selected.subtask_id) })
                 : localize('com_ui_leaf_tasks_subtasks')}
             </h3>
-            <Link className="text-text-secondary underline underline-offset-4" to={url()}>
+            <Link
+              className="text-link focus-visible:ring-border-heavy rounded-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
+              to={url()}
+            >
               {localize('com_ui_leaf_tasks_back_subtasks')}
             </Link>
           </div>
@@ -153,9 +157,7 @@ export default function TaskSubtasks({
                   </p>
                 </section>
               )}
-              {canUpdateTasks && (
-                <TaskEditor task={task} accountId={accountId} subtaskId={selected.subtask_id} />
-              )}
+              <TaskEditor task={task} accountId={accountId} subtaskId={selected.subtask_id} />
               {Object.keys(additionalSubtaskFields(selected.payload)).length > 0 && (
                 <details className="border-border-light rounded-md border px-3 py-2">
                   <summary className="text-text-secondary cursor-pointer text-sm font-medium">
@@ -193,7 +195,7 @@ export default function TaskSubtasks({
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 space-y-2">
                     <Link
-                      className="font-semibold underline underline-offset-4"
+                      className="text-link focus-visible:ring-border-heavy rounded-sm font-semibold underline underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
                       to={url(undefined, subtask.subtask_id)}
                     >
                       {localize('com_ui_leaf_work_subtask_id', { id: String(subtask.subtask_id) })}
@@ -218,11 +220,9 @@ export default function TaskSubtasks({
                     })}
                   </div>
                 </div>
-                {canUpdateTasks && (
-                  <div className="mt-2">
-                    <TaskEditor task={task} accountId={accountId} subtaskId={subtask.subtask_id} />
-                  </div>
-                )}
+                <div className="mt-2">
+                  <TaskEditor task={task} accountId={accountId} subtaskId={subtask.subtask_id} />
+                </div>
                 <SourceFields
                   fields={Object.fromEntries(
                     Object.entries(subtask.payload).filter(([field]) =>

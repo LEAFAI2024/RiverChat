@@ -1,13 +1,11 @@
 import { useState } from 'react';
 import { Button } from '@librechat/client';
-import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { SelectedReference, WorkReference } from './work';
 import { useWorkOrderDetail } from '~/data-provider/Leaf/workorders';
 import InteractionPanel from '~/components/InteractionPanel';
 import { WorkOrderForm } from '~/components/Leaf/WorkOrders';
 import { useLeafWorkTask } from '~/data-provider/Leaf/work';
 import TaskEditor from '~/components/Leaf/TaskEditor';
-import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { referenceKey, workTypeLabel } from './work';
 import useLocalize from '~/hooks/useLocalize';
 import { useWorkSelection } from './context';
@@ -73,11 +71,6 @@ function SelectedWorkOrderEditor({
 }) {
   const localize = useLocalize();
   const selection = useWorkSelection();
-  const canUpdate = useHasAccess({
-    permissionType: PermissionTypes.LEAF_WORK_ORDERS,
-    permission: Permissions.UPDATE,
-  });
-
   if (!accountId) return null;
   if (!active) {
     return (
@@ -96,7 +89,6 @@ function SelectedWorkOrderEditor({
     <RequestedWorkOrderEditor
       reference={reference}
       accountId={accountId}
-      canUpdate={canUpdate}
       onClose={() => selection?.closeEditor()}
     />
   );
@@ -105,12 +97,10 @@ function SelectedWorkOrderEditor({
 function RequestedWorkOrderEditor({
   reference,
   accountId,
-  canUpdate,
   onClose,
 }: {
   reference: WorkOrderReference;
   accountId: string;
-  canUpdate: boolean;
   onClose: () => void;
 }) {
   const localize = useLocalize();
@@ -139,8 +129,16 @@ function RequestedWorkOrderEditor({
       target={`${localize('com_ui_leaf_work_type_work_order')} #${reference.id}`}
       onClose={onClose}
       dirty={dirty}
+      onAskAI={() =>
+        selection?.requestAiAssist(
+          localize('com_ui_leaf_work_ai_update_order_prompt', {
+            groupId: reference.groupId,
+            id: String(reference.id),
+          }),
+        )
+      }
     >
-      {!editing && canUpdate && (
+      {!editing && (
         <div className="mb-3 flex justify-end">
           <Button type="button" variant="outline" size="sm" onClick={() => setEditing(true)}>
             {localize('com_ui_edit')}
@@ -154,6 +152,7 @@ function RequestedWorkOrderEditor({
         order={order.data.order}
         embedded
         readOnly={!editing}
+        permitWriteAttempt
         onDirtyChange={handleDirtyChange}
       />
     </InteractionPanel>
@@ -211,6 +210,20 @@ function AuthorizedSelectedWorkEditor({
       floating
       onClose={() => selection?.closeEditor()}
       onDirtyChange={(dirty) => selection?.setEditorDirty(dirty)}
+      onAskAI={() =>
+        selection?.requestAiAssist(
+          localize(
+            reference.kind === 'subtask'
+              ? 'com_ui_leaf_work_ai_update_subtask_prompt'
+              : 'com_ui_leaf_work_ai_update_task_prompt',
+            {
+              groupId: reference.groupId,
+              id: String(reference.id),
+              taskId: String(taskId),
+            },
+          ),
+        )
+      }
     />
   );
 }
@@ -218,17 +231,24 @@ function AuthorizedSelectedWorkEditor({
 export default function WorkSelectionTray() {
   const localize = useLocalize();
   const selection = useWorkSelection();
-  if (!selection || selection.references.length === 0) return null;
+  if (!selection || (selection.references.length === 0 && !selection.activeEditorReference))
+    return null;
   const accountId = selection.accountId;
   return (
     <div
       className="mx-auto flex max-h-24 w-full max-w-3xl flex-wrap items-center gap-2 overflow-y-auto px-4 py-2 text-sm xl:max-w-4xl"
-      role="group"
-      aria-label={localize('com_ui_leaf_selected_work_references')}
+      {...(selection.references.length > 0
+        ? {
+            role: 'group' as const,
+            'aria-label': localize('com_ui_leaf_selected_work_references'),
+          }
+        : {})}
     >
-      <span className="text-text-secondary">
-        {localize('com_ui_leaf_selected_work_references')} ({selection.references.length})
-      </span>
+      {selection.references.length > 0 && (
+        <span className="text-text-secondary">
+          {localize('com_ui_leaf_selected_work_references')} ({selection.references.length})
+        </span>
+      )}
       {selection.references.map((reference) => (
         <span
           key={referenceKey(reference)}
@@ -250,17 +270,15 @@ export default function WorkSelectionTray() {
             <span aria-hidden="true">×</span>
           </Button>
           {isEditableWorkReference(reference) && accountId && (
-            <SelectedWorkEditor
-              reference={reference}
-              accountId={accountId}
-              active={selection.activeEditorKey === referenceKey(reference)}
-            />
+            <SelectedWorkEditor reference={reference} accountId={accountId} active={false} />
           )}
         </span>
       ))}
-      <Button type="button" variant="ghost" size="sm" onClick={selection.clear}>
-        {localize('com_ui_leaf_clear_references')}
-      </Button>
+      {selection.references.length > 0 && (
+        <Button type="button" variant="ghost" size="sm" onClick={selection.clear}>
+          {localize('com_ui_leaf_clear_references')}
+        </Button>
+      )}
       {selection.persistenceError && (
         <span role="alert" className="text-text-secondary">
           {localize('com_ui_leaf_reply_recovery_unavailable')}
@@ -271,6 +289,16 @@ export default function WorkSelectionTray() {
           {localize('com_ui_leaf_work_editor_switch_blocked')}
         </span>
       )}
+      {selection.activeEditorReference &&
+        accountId &&
+        isEditableWorkReference(selection.activeEditorReference) && (
+          <SelectedWorkEditor
+            key={`${accountId}:${referenceKey(selection.activeEditorReference)}`}
+            reference={selection.activeEditorReference}
+            accountId={accountId}
+            active
+          />
+        )}
     </div>
   );
 }
