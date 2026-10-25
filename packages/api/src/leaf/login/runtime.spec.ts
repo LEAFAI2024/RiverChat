@@ -12,6 +12,7 @@ import {
   SystemRoles,
   actionGovernanceConfigSchema,
 } from 'librechat-data-provider';
+import type { TenantContext } from '@librechat/data-schemas';
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Request, Response } from 'express';
@@ -61,7 +62,7 @@ import * as workSql from '../work/sql';
 const testTenantContext: Pick<LeafRuntimeOptions, 'runAsSystem' | 'tenantStorage'> = {
   runAsSystem: async <T>(operation: () => Promise<T>) => await operation(),
   tenantStorage: {
-    run: async <T>(_context, operation: () => Promise<T>) => await operation(),
+    run: async <T>(_context: TenantContext, operation: () => Promise<T>) => await operation(),
   },
 };
 
