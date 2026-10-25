@@ -27,6 +27,7 @@ jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Label'),
   ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
   ...jest.requireActual('../../../../../packages/client/src/components/Dialog'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Table'),
 }));
 
 const i18n = i18next.createInstance();
@@ -83,8 +84,30 @@ function mount(props: Parameters<typeof Message>[0]) {
 }
 
 function body() {
-  return screen.getByRole('article').querySelector(':scope > p.whitespace-pre-wrap')?.textContent;
+  return screen.getByRole('article').querySelector('[data-whatsapp-text]')?.textContent;
 }
+
+function bodyLines() {
+  return body()
+    ?.split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+test('incoming and outgoing captured Markdown tables and bold render without changing the message', () => {
+  const message = Object.freeze({
+    ...source,
+    text: '**Report**\n\n| Field | Value |\n| --- | --- |\n| Status | Ready |',
+  });
+  const view = mount({ message });
+  expect(screen.getByRole('table')).toBeInTheDocument();
+  expect(screen.getByText('Report').tagName).toBe('STRONG');
+  view.unmount();
+  mount({ message: { ...message, fromMe: true } });
+  expect(screen.getByRole('table')).toBeInTheDocument();
+  expect(message.text).toContain('**Report**');
+  expect(axios.post).not.toHaveBeenCalled();
+});
 
 test('long incoming and outgoing messages expand locally without changing source or sending', () => {
   const text = 'Original message\n'.repeat(40);
@@ -122,7 +145,12 @@ test.each(['Exact original', 'First line\nSecond line', '  Exact original  ', '(
     const onReply = jest.fn();
     const onQuote = jest.fn();
     mount({ message: original, quotedMessage: quoted, onReply, onQuote });
-    expect(body()).toBe(`> ${text}\n  Reply body\n(message)`);
+    expect(bodyLines()).toEqual([
+      ...text.split('\n').map((line) => line.trim()),
+      'Reply body',
+      '(message)',
+    ]);
+    expect(screen.getByRole('article').querySelectorAll('blockquote')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'View quoted message' }).textContent).toContain(text);
     fireEvent.click(
       screen.getByRole('button', { name: translation.com_ui_whatsapp_message_actions }),
@@ -151,8 +179,15 @@ test.each([
 ] satisfies Array<[string, WhatsAppMessage | undefined, WhatsAppMessage]>)(
   'preserves the original body for %s',
   (_label, quotedMessage, message) => {
+    const before = JSON.stringify(message);
     mount({ message, quotedMessage });
-    expect(body()).toBe(message.text);
+    expect(bodyLines()).toEqual(
+      message.text
+        ?.split(/\r?\n/)
+        .map((line) => line.replace(/^\s*> ?/, '').trim())
+        .filter(Boolean),
+    );
+    expect(JSON.stringify(message)).toBe(before);
   },
 );
 

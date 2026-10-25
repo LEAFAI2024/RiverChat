@@ -26,6 +26,7 @@ jest.mock('@librechat/client', () => ({
   ...jest.requireActual('../../../../../packages/client/src/components/Label'),
   ...jest.requireActual('../../../../../packages/client/src/components/Textarea'),
   ...jest.requireActual('../../../../../packages/client/src/components/Dialog'),
+  ...jest.requireActual('../../../../../packages/client/src/components/Table'),
   ...jest.requireActual('../../../../../packages/client/src/svgs'),
 }));
 

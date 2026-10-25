@@ -625,7 +625,9 @@ export function Message({
           </div>
         </Button>
       )}
-      {bodyText !== undefined && <Text text={bodyText} preview collapse onExpand={onExpand} />}
+      {bodyText !== undefined && (
+        <Text text={bodyText} preview collapse markdown onExpand={onExpand} />
+      )}
       {message.media && (
         <div
           className={
@@ -645,6 +647,7 @@ export function Message({
                   text={message.media.caption}
                   preview={!bodyHasURL}
                   collapse
+                  markdown
                   onExpand={onExpand}
                 />
               </div>
@@ -653,6 +656,7 @@ export function Message({
                 text={message.media.caption}
                 preview={!bodyHasURL}
                 collapse
+                markdown
                 onExpand={onExpand}
               />
             ))}
