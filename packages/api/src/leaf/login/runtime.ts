@@ -83,6 +83,7 @@ import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
+import { resolveRequestTenantId } from '../../middleware/tenant';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
@@ -1232,6 +1233,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         if (!options.getNativeTenantId)
           throw new FoundationError('WHATSAPP_ACTION_CONFIGURATION_REQUIRED');
         const nativeTenantId = options.getNativeTenantId(req);
+        const generationTenantId = resolveRequestTenantId(req);
         const principalUnchanged = createActionPrincipalGuard(req as ServerRequest, () =>
           options.getNativeTenantId!(req),
         );
@@ -1282,6 +1284,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           userId: options.getNativeUserId(req),
           tenantId,
           nativeTenantId,
+          generationTenantId,
           sources,
           execution: whatsAppActions.execution,
           markRun: whatsAppActions.markRun,

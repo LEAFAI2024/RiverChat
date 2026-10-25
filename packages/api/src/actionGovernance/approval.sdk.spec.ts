@@ -23,6 +23,7 @@ const proposed = {
 };
 const tenantScope: ActionApprovalScope = {
   tenantId: 'synthetic-tenant',
+  generationTenantId: 'synthetic-tenant',
   userId: 'synthetic-owner',
   conversationId: 'synthetic-conversation',
   runEpoch: 1000,
@@ -230,7 +231,7 @@ test.each([
       },
       async () => ({
         userId: scope.userId,
-        tenantId: scope.tenantId,
+        tenantId: scope.generationTenantId,
         conversationId: scope.conversationId,
         streamId: scope.conversationId,
         status: 'running',

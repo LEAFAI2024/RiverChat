@@ -18,12 +18,15 @@ import {
 import type { Agents, WhatsAppSendRequest } from 'librechat-data-provider';
 import type { WhatsAppSendProvider } from '../leaf/whatsapp/sendProvider';
 import type { WhatsAppBinding } from '../leaf/whatsapp/types';
-import type { WhatsAppActionRun } from './generation';
 import { buildHITLRunWiring, buildToolApprovalExecutionConfig } from '../agents/hitl/runtime';
+import { InMemoryEventTransport } from '../stream/implementations/InMemoryEventTransport';
 import { bindConsumedActionApprovals, mergeActionApprovalHooks } from './approval';
+import { InMemoryJobStore } from '../stream/implementations/InMemoryJobStore';
+import { GenerationJobManagerClass } from '../stream/GenerationJobManager';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { bindActionTurn, bindActionPersistence } from './turn';
 import { createWhatsAppActionGovernance } from './whatsapp';
+import { buildPendingAction } from '../agents/hitl/policy';
 import { WhatsAppManualSend } from '../leaf/whatsapp/send';
 import { WhatsAppStore } from '../leaf/whatsapp/store';
 import { bindWhatsAppActionRequest } from './request';
@@ -89,6 +92,7 @@ const outbox = new WhatsAppActionOutbox(pool);
 const logs = createActionGovernanceMethods(db);
 const sources = createOwnedNativeUserInstructionMethods(db);
 let governance: ReturnType<typeof createWhatsAppActionGovernance> | undefined;
+let nativeManager: GenerationJobManagerClass | undefined;
 
 before(async () => {
   // The isolated Mongo service must enable test commands; disable driver retries so the fault is observable.
@@ -102,12 +106,18 @@ after(async () => {
     await governance?.close();
   } finally {
     try {
-      if (db.connection.readyState === 1) {
-        await db.connection.db!.admin().command({ configureFailPoint: 'failCommand', mode: 'off' });
-        await db.connection.dropDatabase();
-      }
+      await nativeManager?.destroy();
     } finally {
-      await Promise.all([db.disconnect(), pool.end()]);
+      try {
+        if (db.connection.readyState === 1) {
+          await db.connection
+            .db!.admin()
+            .command({ configureFailPoint: 'failCommand', mode: 'off' });
+          await db.connection.dropDatabase();
+        }
+      } finally {
+        await Promise.all([db.disconnect(), pool.end()]);
+      }
     }
   }
 });
@@ -119,7 +129,6 @@ test('edited native approval sends once and durably reports the original instruc
       // Deliberately named business identity with absent native content scope, as supported by production.
       const tenantId = 'synthetic-workflow-identity';
       const userId = new mongoose.Types.ObjectId().toString();
-      const epoch = Date.now();
       const conversationId = randomUUID();
       const assistantMessageId = randomUUID();
       const instructionMessageId = randomUUID();
@@ -143,15 +152,31 @@ test('edited native approval sends once and durably reports the original instruc
         chatId: '60123456789@s.whatsapp.net',
         text: 'Synthetic AI draft before human editing',
       };
-      const scope = { userId, conversationId, assistantMessageId, runEpoch: epoch };
-      const job: WhatsAppActionRun = {
-        streamId: conversationId,
+      const manager = new GenerationJobManagerClass({
+        jobStore: new InMemoryJobStore({ ttlAfterComplete: 60000 }),
+        eventTransport: new InMemoryEventTransport(),
+        cleanupOnComplete: false,
+      });
+      nativeManager = manager;
+      manager.initialize();
+      const produced = await manager.createJob(conversationId, userId, conversationId, {
+        initialMetadata: { responseMessageId: assistantMessageId },
+      });
+      const epoch = produced.createdAt;
+      const scope = {
         userId,
         conversationId,
-        responseMessageId: assistantMessageId,
-        createdAt: epoch,
-        status: 'running',
+        assistantMessageId,
+        runEpoch: epoch,
+        generationTenantId: tenantId,
       };
+      const job = await manager.getJobStore().getJob(conversationId);
+      assert.ok(job);
+      assert.equal(
+        job.tenantId,
+        tenantId,
+        'the real producer must retain identity tenant ownership',
+      );
       const failures: string[] = [];
       const configured = actionGovernanceConfigSchema.parse({
         whatsAppActions: {
@@ -161,19 +186,7 @@ test('edited native approval sends once and durably reports the original instruc
           outboxRetryDelayMs: 100,
         },
       });
-      // A host-generation fixture supplies an already-claimed epoch. This is not the HTTP resume CAS/ACL test.
-      const generation = {
-        getJobStore: () => ({ getJob: async () => job }),
-        updateMetadata: async (
-          streamId: string,
-          metadata: { whatsAppActionRun: true },
-          runEpoch: number,
-        ) => {
-          assert.equal(streamId, conversationId);
-          assert.equal(runEpoch, epoch);
-          Object.assign(job, metadata);
-        },
-      };
+      const generation = manager;
       governance = createWhatsAppActionGovernance({
         tenantId,
         pool,
@@ -275,6 +288,7 @@ test('edited native approval sends once and durably reports the original instruc
           response,
           userId,
           tenantId,
+          generationTenantId: tenantId,
           sources,
           execution: active.execution,
           authorize: async (operation, requestedGroup) => {
@@ -364,30 +378,37 @@ test('edited native approval sends once and durably reports the original instruc
       assert.equal(Array.isArray(originalArguments), false);
       const approvedInput = { ...originalArguments, text: finalText };
       const decision = { type: 'edit' as const, updatedInput: approvedInput };
-      const pausedAt = Date.now();
       const resumed = await build(resumedResponse);
+      const pendingAction = buildPendingAction(payload, {
+        streamId: conversationId,
+        conversationId,
+        responseMessageId: assistantMessageId,
+      });
+      assert.equal(
+        await manager.approvals.pause(conversationId, pendingAction, {
+          expectedCreatedAt: epoch,
+        }),
+        true,
+      );
+      const claimWon = await manager.approvals.resolve(
+        conversationId,
+        pendingAction.actionId,
+        {
+          providerExecutionId: 'synthetic-claimed-segment',
+        },
+        epoch,
+      );
+      assert.equal(claimWon, true);
       await bindConsumedActionApprovals(
         resumedResponse,
         {
           ...scope,
-          claimWon: true,
+          claimWon,
           providerExecutionId: 'synthetic-claimed-segment',
-          pendingAction: {
-            actionId: 'synthetic-native-approval',
-            streamId: conversationId,
-            conversationId,
-            responseMessageId: assistantMessageId,
-            createdAt: pausedAt,
-            payload,
-          },
+          pendingAction,
           decisions: { 'workflow-call': decision },
         },
-        async () => ({
-          ...job,
-          status: 'running',
-          lastActiveAt: Date.now(),
-          providerExecutionId: 'synthetic-claimed-segment',
-        }),
+        () => manager.getJobStore().getJob(conversationId),
       );
       const resumedContent = await resumed.resume({ 'workflow-call': decision }, runConfig);
       const events = await runEvents();
@@ -449,8 +470,10 @@ test('edited native approval sends once and durably reports the original instruc
         mode: { times: 1 },
         data: { failCommands: ['find'], errorCode: 2 },
       });
-      job.status = 'complete';
-      await active.terminalHandler(job);
+      await manager.completeJob(conversationId, undefined, epoch);
+      const completed = await manager.getJobStore().getJob(conversationId);
+      assert.ok(completed);
+      await active.terminalHandler(completed);
       assert.ok(failures.includes('ACTION_LOG_DELIVERY_FAILED'));
       await pool.query(
         'UPDATE leaf_whatsapp.action_outbox SET available_at=clock_timestamp() WHERE tenant_id=$1 AND user_id=$2 AND delivered_at IS NULL',

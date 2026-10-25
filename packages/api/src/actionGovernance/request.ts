@@ -29,6 +29,8 @@ export interface WhatsAppActionRequestDependencies {
   userId: string;
   tenantId: string;
   nativeTenantId?: string;
+  /** Absent only for a genuinely unscoped verified request identity. */
+  generationTenantId?: string;
   execution: WhatsAppActionExecution;
   sources: OwnedNativeUserInstructionReader;
   /** Renews the session, role permission and exact conversation Group on every call. */
@@ -90,6 +92,7 @@ export function bindWhatsAppActionRequest(
       ...generation,
       tenantId: owner.tenantId,
       nativeTenantId: options.nativeTenantId,
+      generationTenantId: options.generationTenantId,
     };
     let approved: WhatsAppPreparedAction | undefined;
     try {
