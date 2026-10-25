@@ -127,6 +127,7 @@ if (typeof (global as { PointerEvent?: unknown }).PointerEvent === 'undefined') 
 }
 
 import type { TMessage } from 'librechat-data-provider';
+import type { ThreadRow } from '~/utils/thread';
 import MessageNav, {
   buildEntry,
   previewTextFor,
@@ -1176,6 +1177,148 @@ describe('MessageNav', () => {
    * the computed `right` NaN and React rejects the style write. Keep the stub a
    * complete rect. */
   const COLUMN_RECT = { top: 0, bottom: 50, height: 50, left: 0, right: 0 } as DOMRect;
+
+  describe('flat virtual-row navigation', () => {
+    function renderVirtualNav(withSteer = false) {
+      const virtualRows: ThreadRow[] = Array.from({ length: 5 }, (_, index) => {
+        const message: TMessage = {
+          messageId: `virtual-${index}`,
+          conversationId: 'test-convo',
+          parentMessageId: index === 0 ? null : `virtual-${index - 1}`,
+          text: `Virtual message ${index}`,
+          isCreatedByUser: index % 2 === 0,
+        };
+        return {
+          source: message,
+          message,
+          parentKey: message.parentMessageId ?? '',
+          depth: index,
+          siblingIdx: 0,
+          siblingCount: 1,
+          childCount: index === 4 ? 0 : 1,
+        };
+      });
+      const messages = virtualRows.map(({ message }) => message);
+      mockUseGetMessagesByConvoId.mockReturnValue({ data: messages });
+      const { scrollable, content } = buildDom(
+        messages.map(({ messageId, text, isCreatedByUser }) => ({
+          messageId,
+          text,
+          isCreatedByUser,
+        })),
+      );
+      scrollable.scrollTop = 950;
+      Object.defineProperty(scrollable, 'clientTop', { value: 2, configurable: true });
+      const makeRect = (top: number, height: number): DOMRect => ({
+        x: 20,
+        y: top,
+        top,
+        bottom: top + height,
+        left: 20,
+        right: 820,
+        width: 800,
+        height,
+        toJSON: () => ({}),
+      });
+      scrollable.getBoundingClientRect = () => makeRect(48, 600);
+      const mountedRows = Array.from(content.querySelectorAll<HTMLElement>('.message-render'));
+      for (const [index, row] of mountedRows.entries()) {
+        const wrapper = document.createElement('div');
+        wrapper.style.transform = `translateY(${100 + index * 400}px)`;
+        row.replaceWith(wrapper);
+        wrapper.appendChild(row);
+        // Absolute virtual rows have no useful offsetTop; their viewport rect includes the transform.
+        Object.defineProperty(row, 'offsetTop', { value: 0, configurable: true });
+        Object.defineProperty(row, 'offsetHeight', { value: 350, configurable: true });
+        Object.defineProperty(row, 'offsetParent', { value: wrapper, configurable: true });
+        row.getBoundingClientRect = () =>
+          makeRect(48 + scrollable.clientTop + 100 + index * 400 - scrollable.scrollTop, 350);
+      }
+      if (withSteer) {
+        const response = mountedRows[2];
+        const steer = document.createElement('div');
+        steer.id = 'steer-virtual-2';
+        steer.setAttribute('data-steer-render', '');
+        steer.textContent = 'An instruction inside the transformed response';
+        Object.defineProperty(steer, 'offsetTop', { value: 120, configurable: true });
+        Object.defineProperty(steer, 'offsetHeight', { value: 40, configurable: true });
+        Object.defineProperty(steer, 'offsetParent', { value: response, configurable: true });
+        steer.getBoundingClientRect = () =>
+          makeRect(response.getBoundingClientRect().top + 120, 40);
+        response.appendChild(steer);
+      }
+      const navigateToMessage = jest.fn((_messageId: string) => true);
+      const result = render(
+        <MessageNav
+          scrollableRef={{ current: scrollable }}
+          virtualRows={virtualRows}
+          navigateToMessage={navigateToMessage}
+        />,
+      );
+      act(() => {
+        jest.advanceTimersByTime(250);
+      });
+      return { ...result, scrollable, navigateToMessage, mountedRows };
+    }
+
+    it('delegates a mounted rail target without writing the main scrollTop during an animation', () => {
+      const { container, scrollable, navigateToMessage, mountedRows } = renderVirtualNav();
+      const writes = jest.fn<void, [number]>();
+      Object.defineProperty(scrollable, 'scrollTop', {
+        get: () => 950,
+        set: writes,
+        configurable: true,
+      });
+      expect(mountedRows[4].isConnected).toBe(true);
+      expect(scrollable.contains(mountedRows[4])).toBe(true);
+      const target = container.querySelector<HTMLButtonElement>('[data-msg-id="virtual-4"]');
+      expect(target).not.toBeNull();
+
+      act(() => {
+        fireEvent.click(target!);
+      });
+      expect(navigateToMessage.mock.calls).toEqual([['virtual-4']]);
+      act(() => {
+        jest.advanceTimersByTime(500);
+      });
+      expect(navigateToMessage).toHaveBeenCalledTimes(1);
+      expect(writes).not.toHaveBeenCalled();
+      expect(scrollable.scrollTop).toBe(950);
+    });
+
+    it('uses adjacent virtual-row indices for both a transformed current row and its current steer', () => {
+      const { container, scrollable, navigateToMessage, mountedRows } = renderVirtualNav(true);
+      expect(mountedRows[2].offsetTop).toBe(0);
+      expect(mountedRows[2].parentElement!.style.transform).toBe('translateY(900px)');
+      expect(container.querySelector('[aria-current="true"]')).toHaveAttribute(
+        'data-msg-id',
+        'virtual-2',
+      );
+      const previous = screen.getByRole('button', { name: 'com_ui_message_nav_previous' });
+      const next = screen.getByRole('button', { name: 'com_ui_message_nav_next' });
+      expect(previous).toBeEnabled();
+      expect(next).toBeEnabled();
+      fireEvent.click(previous);
+      fireEvent.click(next);
+      expect(navigateToMessage.mock.calls).toEqual([['virtual-1'], ['virtual-3']]);
+
+      scrollable.scrollTop = 1070;
+      act(() => {
+        fireEvent.scroll(scrollable);
+        jest.advanceTimersByTime(32);
+      });
+      expect(container.querySelector('[aria-current="true"]')).toHaveAttribute(
+        'data-msg-id',
+        'steer-virtual-2',
+      );
+      navigateToMessage.mockClear();
+      expect(previous).toBeEnabled();
+      expect(next).toBeEnabled();
+      fireEvent.click(previous);
+      fireEvent.click(next);
+      expect(navigateToMessage.mock.calls).toEqual([['virtual-1'], ['virtual-3']]);
+    });
+  });
 
   describe('click to jump', () => {
     it('jumps to the hovered (focused) message when the column is clicked off a rib line', () => {

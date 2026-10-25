@@ -274,7 +274,15 @@ function computeTargetScroll(
  * chain until it leaves the container folds any nesting back into one origin;
  * top-level rows collapse to a single hop.
  */
-function entryTop(el: HTMLElement, container: HTMLElement): number {
+function entryTop(el: HTMLElement, container: HTMLElement, transformed = false): number {
+  if (transformed) {
+    return (
+      el.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop -
+      container.clientTop
+    );
+  }
   let top = 0;
   let node: Element | null = el;
   while (node instanceof HTMLElement) {
@@ -654,6 +662,11 @@ function MessageNav({
 
   const scrollToStart = useCallback(
     (id: string) => {
+      if (virtualRows) {
+        scrollTokenRef.current++;
+        navigateToMessage?.(id);
+        return;
+      }
       if (id === MESSAGES_START_ID) {
         scrollTokenRef.current++;
         scrollableRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -692,11 +705,16 @@ function MessageNav({
 
       requestAnimationFrame(step);
     },
-    [resolveEntryEl, scrollableRef, navigateToMessage],
+    [resolveEntryEl, scrollableRef, navigateToMessage, virtualRows],
   );
 
   const scrollToImmediate = useCallback(
     (id: string) => {
+      if (virtualRows) {
+        scrollTokenRef.current++;
+        navigateToMessage?.(id);
+        return;
+      }
       if (id === MESSAGES_START_ID) {
         scrollTokenRef.current++;
         const container = scrollableRef.current;
@@ -720,7 +738,7 @@ function MessageNav({
       const scrollMargin = scrollMarginRef.current || readScrollMargin(el);
       container.scrollTop = computeTargetScroll(container, el, scrollMargin);
     },
-    [resolveEntryEl, scrollableRef, navigateToMessage],
+    [resolveEntryEl, scrollableRef, navigateToMessage, virtualRows],
   );
 
   const focusMessage = useCallback((id: string) => {
@@ -744,12 +762,12 @@ function MessageNav({
       if (!isTerminusId(id)) {
         if (resolveEntryEl(id)) {
           focusMessage(id);
-        } else if (navigateToMessage?.(id)) {
+        } else if (virtualRows || navigateToMessage?.(id)) {
           requestAnimationFrame(() => requestAnimationFrame(() => focusMessage(id)));
         }
       }
     },
-    [scrollToStart, focusMessage, resolveEntryEl, navigateToMessage],
+    [scrollToStart, focusMessage, resolveEntryEl, navigateToMessage, virtualRows],
   );
 
   const handleColumnClick = useCallback(() => {
@@ -1241,7 +1259,7 @@ function MessageNav({
           offsetsBottom[i] = Number.POSITIVE_INFINITY;
           continue;
         }
-        const top = entryTop(el, container);
+        const top = entryTop(el, container, virtualRows != null);
         offsetsTop[i] = top;
         offsetsBottom[i] = top + el.offsetHeight;
       }
@@ -1388,6 +1406,7 @@ function MessageNav({
     };
 
     const scheduleTick = () => {
+      if (virtualRows) needsRecompute = true;
       if (frameId == null) {
         frameId = requestAnimationFrame(tick);
       }
@@ -1413,7 +1432,7 @@ function MessageNav({
       cancelColumnBottomScroll();
       resizeObserver.disconnect();
     };
-  }, [entries, scrollableRef, resolveEntryEl]);
+  }, [entries, scrollableRef, resolveEntryEl, virtualRows]);
 
   useEffect(() => {
     const root = scrollableRef.current;
@@ -1528,6 +1547,18 @@ function MessageNav({
     if (!container || entries.length === 0) {
       return;
     }
+    if (virtualRows) {
+      const rowId = currentId
+        ? (document.getElementById(currentId)?.closest<HTMLElement>('.message-render')?.id ??
+          currentId)
+        : null;
+      const index =
+        rowId === MESSAGES_END_ID
+          ? virtualRows.length
+          : virtualRows.findIndex((row) => row.message.messageId === rowId);
+      scrollToStart(index > 0 ? virtualRows[index - 1].message.messageId : MESSAGES_START_ID);
+      return;
+    }
     const scrollTop = container.scrollTop;
     const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
     const scrollMargin =
@@ -1548,11 +1579,23 @@ function MessageNav({
       }
     }
     container.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [entries, scrollableRef, scrollToStart, resolveEntryEl]);
+  }, [entries, scrollableRef, scrollToStart, resolveEntryEl, virtualRows, currentId]);
 
   const jumpToNext = useCallback(() => {
     const container = scrollableRef.current;
     if (!container || entries.length === 0) {
+      return;
+    }
+    if (virtualRows) {
+      if (currentId === MESSAGES_END_ID) return;
+      const rowId = currentId
+        ? (document.getElementById(currentId)?.closest<HTMLElement>('.message-render')?.id ??
+          currentId)
+        : null;
+      const index = virtualRows.findIndex((row) => row.message.messageId === rowId);
+      scrollToStart(
+        index + 1 < virtualRows.length ? virtualRows[index + 1].message.messageId : MESSAGES_END_ID,
+      );
       return;
     }
     const scrollTop = container.scrollTop;
@@ -1574,7 +1617,7 @@ function MessageNav({
         return;
       }
     }
-  }, [entries, scrollableRef, scrollToStart, resolveEntryEl]);
+  }, [entries, scrollableRef, scrollToStart, resolveEntryEl, virtualRows, currentId]);
 
   /**
    * Arrow keys walk the ribs; only one of them is ever in the tab order.
@@ -1663,7 +1706,7 @@ function MessageNav({
       aria-label={localize('com_ui_message_nav')}
       aria-keyshortcuts="Shift+Alt+M"
       className={cn(
-        'group/nav absolute top-1/2 right-2 z-40 hidden max-h-[min(24rem,calc(100%-2rem))]',
+        'group/nav absolute right-2 top-1/2 z-40 hidden max-h-[min(24rem,calc(100%-2rem))]',
         '-translate-y-1/2 flex-col items-end gap-1.5 px-1.5 py-2 md:flex',
       )}
     >
@@ -1679,7 +1722,7 @@ function MessageNav({
 
       {startEntry && (
         <div
-          className="flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
+          className="flex w-14 cursor-pointer touch-none select-none flex-col items-stretch"
           onPointerDown={handlePointerDown}
           onPointerEnter={handleStartPointerEnter}
           onPointerLeave={clearTooltip}
@@ -1709,7 +1752,7 @@ function MessageNav({
         onKeyDown={handleColumnKeyDown}
         onScroll={handleColumnScroll}
         data-message-nav-column=""
-        className="hide-scrollbar relative flex min-h-0 w-14 cursor-pointer touch-none flex-col items-stretch gap-1.5 overflow-y-auto select-none [&::-webkit-scrollbar]:hidden"
+        className="hide-scrollbar relative flex min-h-0 w-14 cursor-pointer touch-none select-none flex-col items-stretch gap-1.5 overflow-y-auto [&::-webkit-scrollbar]:hidden"
       >
         {messageEntries.map((entry) => {
           let labelKey: TranslationKeys = entry.isUser
@@ -1738,7 +1781,7 @@ function MessageNav({
 
       {endEntry && (
         <div
-          className="flex w-14 cursor-pointer touch-none flex-col items-stretch select-none"
+          className="flex w-14 cursor-pointer touch-none select-none flex-col items-stretch"
           onPointerDown={handlePointerDown}
           onPointerEnter={handleEndPointerEnter}
           onPointerLeave={clearTooltip}
