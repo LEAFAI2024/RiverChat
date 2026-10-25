@@ -18,6 +18,7 @@ import { useLocalize, useProgress, useExpandCollapse, useLazyCollapseBody } from
 import { ToolIcon, getToolIconType, isError, hasRenderableOutput } from './ToolOutput';
 import { cn, getToolDisplayLabel, logger, openInNewTab } from '~/utils';
 import { isToolCallPreparing, useToolPreparation } from './preparation';
+import NotebookSavedLink from '~/components/Leaf/NotebookSavedLink';
 import { useMCPIconMap, useMCPServerNames } from '~/hooks/MCP';
 import { resolveToolCallPhase } from '~/utils/toolCallPhase';
 import { MCPAppViews } from '~/components/MCPUIResource';
@@ -25,7 +26,6 @@ import { useToolCallIntent } from './Parts/intent';
 import { AttachmentGroup } from './Parts';
 import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
-import NotebookSavedLink from '~/components/Leaf/NotebookSavedLink';
 import { TOOL_ROW_CLASSES } from './rows';
 import { hasToolParams } from './params';
 import { ToolAuthWarning } from './auth';
@@ -480,7 +480,12 @@ export default function ToolCall({
                 'border-border-light bg-surface-secondary overflow-hidden rounded-lg border',
               )}
             >
-              <ToolCallInfo input={args ?? ''} output={output} toolName={function_name} />
+              <ToolCallInfo
+                input={args ?? ''}
+                output={output}
+                toolName={function_name}
+                nativeTool={!isMCPToolCall && !isActionCall}
+              />
             </div>
           )}
         </div>

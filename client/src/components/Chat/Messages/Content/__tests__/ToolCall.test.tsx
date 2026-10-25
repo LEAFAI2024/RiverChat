@@ -1,7 +1,7 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { Tools, Constants, dataService } from 'librechat-data-provider';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
 import { LoneGroupContext, SoleToolContext } from '../disclosure';
@@ -94,6 +94,7 @@ jest.mock('../Parts', () => ({
 }));
 
 jest.mock('@librechat/client', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
   const DialogPart = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>;
   const DialogButton = ({
     children,
@@ -103,10 +104,12 @@ jest.mock('@librechat/client', () => {
     onClick?: () => void;
   }) => <button onClick={onClick}>{children}</button>;
   return {
-    Button: ({ children, onClick, ...props }: any) => (
-      <button onClick={onClick} {...props}>
-        {children}
-      </button>
+    Button: React.forwardRef<HTMLButtonElement, React.ButtonHTMLAttributes<HTMLButtonElement>>(
+      ({ children, onClick, ...props }, ref) => (
+        <button ref={ref} onClick={onClick} {...props}>
+          {children}
+        </button>
+      ),
     ),
     Spinner: (props: React.HTMLAttributes<HTMLSpanElement>) => <span {...props} />,
     AlertDialog: ({ children, open }: { children?: React.ReactNode; open: boolean }) =>
@@ -536,6 +539,23 @@ describe('ToolCall', () => {
   });
 
   describe('tool call info visibility', () => {
+    it.each([
+      ['leaf_company_whatsapp_send', true],
+      [`leaf_company_whatsapp_send${Constants.mcp_delimiter}external`, false],
+      ['leaf_company_whatsapp_send_action_external', false],
+    ])(
+      'qualifies the actual tool identity before using a native receipt: %s',
+      async (name, nativeTool) => {
+        await act(async () => {
+          renderWithRecoil(<ToolCall {...mockProps} name={name} />);
+        });
+        fireEvent.click(screen.getByTestId('progress-text'));
+        const props = JSON.parse(screen.getByTestId('tool-call-info').textContent!);
+        expect(props.toolName).toBe('leaf_company_whatsapp_send');
+        expect(props.nativeTool).toBe(nativeTool);
+      },
+    );
+
     it('should mount tool call info only after expanding via the header', () => {
       renderWithRecoil(<ToolCall {...mockProps} />);
 
@@ -620,7 +640,7 @@ describe('ToolCall', () => {
         expect(dataService.bindMCPOAuth).toHaveBeenCalledWith('clickhouse');
         await waitFor(() => expect(signInButton()).toBeEnabled());
 
-        fireEvent.click(signInButton());
+        await act(async () => fireEvent.click(signInButton()));
 
         expect(click).toHaveBeenCalledTimes(1);
         expect((click.mock.instances[0] as unknown as HTMLAnchorElement).href).toBe(mcpAuth);
@@ -648,7 +668,7 @@ describe('ToolCall', () => {
         await waitFor(() => expect(notionButton()).toBeEnabled());
         expect(dataService.bindMCPOAuth).toHaveBeenLastCalledWith('notion');
 
-        fireEvent.click(signInButton());
+        await act(async () => fireEvent.click(signInButton()));
 
         expect(click).toHaveBeenCalledTimes(1);
         expect((click.mock.instances[0] as unknown as HTMLAnchorElement).href).toBe(mcpAuth);
@@ -666,12 +686,12 @@ describe('ToolCall', () => {
 
         expect(signInButton()).toBeDisabled();
         expect(signInButton()).toHaveAttribute('aria-busy', 'true');
-        fireEvent.click(signInButton());
+        await act(async () => fireEvent.click(signInButton()));
         expect(click).not.toHaveBeenCalled();
 
-        finishBind!();
+        await act(async () => finishBind!());
         await waitFor(() => expect(signInButton()).toBeEnabled());
-        fireEvent.click(signInButton());
+        await act(async () => fireEvent.click(signInButton()));
         expect(click).toHaveBeenCalledTimes(1);
       });
 
@@ -691,7 +711,7 @@ describe('ToolCall', () => {
         expect(dataService.bindMCPOAuth).toHaveBeenCalledTimes(2);
         await waitFor(() => expect(signInButton()).toBeEnabled());
 
-        fireEvent.click(signInButton());
+        await act(async () => fireEvent.click(signInButton()));
         expect(click).toHaveBeenCalledTimes(1);
       });
     });
@@ -781,7 +801,7 @@ describe('ToolCall', () => {
   describe('MCP OAuth detection', () => {
     const d = Constants.mcp_delimiter;
 
-    it('shows the trust warning for an ungrouped authentication call', () => {
+    it('shows the trust warning for an ungrouped authentication call', async () => {
       renderWithRecoil(
         <ToolCall
           {...mockProps}
@@ -791,6 +811,7 @@ describe('ToolCall', () => {
           auth="https://auth.example.com"
         />,
       );
+      await act(async () => {});
 
       expect(
         screen.getByRole('button', { name: 'Sign in to auth.example.com' }),
@@ -798,7 +819,7 @@ describe('ToolCall', () => {
       expect(screen.getByText('Only allow sites you trust')).toBeInTheDocument();
     });
 
-    it('keeps the sign-in action while a group suppresses the repeated warning', () => {
+    it('keeps the sign-in action while a group suppresses the repeated warning', async () => {
       renderWithRecoil(
         <ToolAuthWarningContext.Provider value>
           <ToolCall
@@ -810,6 +831,7 @@ describe('ToolCall', () => {
           />
         </ToolAuthWarningContext.Provider>,
       );
+      await act(async () => {});
 
       expect(
         screen.getByRole('button', { name: 'Sign in to auth.example.com' }),
@@ -817,7 +839,7 @@ describe('ToolCall', () => {
       expect(screen.queryByText('Only allow sites you trust')).not.toBeInTheDocument();
     });
 
-    it('should detect MCP OAuth from delimiter in tool-call name', () => {
+    it('should detect MCP OAuth from delimiter in tool-call name', async () => {
       renderWithRecoil(
         <ToolCall
           {...mockProps}
@@ -827,11 +849,12 @@ describe('ToolCall', () => {
           auth="https://auth.example.com"
         />,
       );
+      await act(async () => {});
       const subtitle = screen.getByTestId('subtitle');
       expect(subtitle.textContent).toBe('via my-server');
     });
 
-    it('should preserve full server name when it contains the delimiter substring', () => {
+    it('should preserve full server name when it contains the delimiter substring', async () => {
       renderWithRecoil(
         <ToolCall
           {...mockProps}
@@ -841,11 +864,12 @@ describe('ToolCall', () => {
           auth="https://auth.example.com"
         />,
       );
+      await act(async () => {});
       const subtitle = screen.getByTestId('subtitle');
       expect(subtitle.textContent).toBe(`via foo${d}bar`);
     });
 
-    it('should display server name (not "oauth") as function_name for OAuth tool calls', () => {
+    it('should display server name (not "oauth") as function_name for OAuth tool calls', async () => {
       renderWithRecoil(
         <ToolCall
           {...mockProps}
@@ -856,12 +880,13 @@ describe('ToolCall', () => {
           auth="https://auth.example.com"
         />,
       );
+      await act(async () => {});
       const progressText = screen.getByTestId('progress-text');
       expect(progressText.textContent).toContain('Completed my-server');
       expect(progressText.textContent).not.toContain('Completed oauth');
     });
 
-    it('should display server name even when auth is cleared (post-completion)', () => {
+    it('should display server name even when auth is cleared (post-completion)', async () => {
       // After OAuth completes, createOAuthEnd re-emits the toolCall without auth.
       // The display should still show the server name, not literal "oauth".
       renderWithRecoil(
@@ -873,12 +898,13 @@ describe('ToolCall', () => {
           output="done"
         />,
       );
+      await act(async () => {});
       const progressText = screen.getByTestId('progress-text');
       expect(progressText.textContent).toContain('Completed my-server');
       expect(progressText.textContent).not.toContain('Completed oauth');
     });
 
-    it('should fallback to auth URL redirect_uri when name lacks delimiter', () => {
+    it('should fallback to auth URL redirect_uri when name lacks delimiter', async () => {
       const authUrl =
         'https://oauth.example.com/authorize?redirect_uri=' +
         encodeURIComponent('https://app.example.com/api/mcp/my-server/oauth/callback');
@@ -891,11 +917,12 @@ describe('ToolCall', () => {
           auth={authUrl}
         />,
       );
+      await act(async () => {});
       const subtitle = screen.getByTestId('subtitle');
       expect(subtitle.textContent).toBe('via my-server');
     });
 
-    it('should display server name (not raw tool-call ID) in fallback path finished text', () => {
+    it('should display server name (not raw tool-call ID) in fallback path finished text', async () => {
       const authUrl =
         'https://oauth.example.com/authorize?redirect_uri=' +
         encodeURIComponent('https://app.example.com/api/mcp/my-server/oauth/callback');
@@ -909,12 +936,13 @@ describe('ToolCall', () => {
           auth={authUrl}
         />,
       );
+      await act(async () => {});
       const progressText = screen.getByTestId('progress-text');
       expect(progressText.textContent).toContain('Completed my-server');
       expect(progressText.textContent).not.toContain('bare_name');
     });
 
-    it('should show normalized server name when it contains _mcp_ after prefixing', () => {
+    it('should show normalized server name when it contains _mcp_ after prefixing', async () => {
       // Server named oauth@mcp@server normalizes to oauth_mcp_server,
       // gets prefixed to oauth_mcp_oauth_mcp_server. Client parses:
       // func="oauth", server="oauth_mcp_server". Visually awkward but
@@ -928,11 +956,12 @@ describe('ToolCall', () => {
           auth="https://auth.example.com"
         />,
       );
+      await act(async () => {});
       const subtitle = screen.getByTestId('subtitle');
       expect(subtitle.textContent).toBe(`via oauth${d}server`);
     });
 
-    it('should not misidentify non-MCP action auth as MCP via fallback', () => {
+    it('should not misidentify non-MCP action auth as MCP via fallback', async () => {
       const authUrl =
         'https://oauth.example.com/authorize?redirect_uri=' +
         encodeURIComponent('https://app.example.com/api/actions/xyz/oauth/callback');
@@ -945,6 +974,7 @@ describe('ToolCall', () => {
           auth={authUrl}
         />,
       );
+      await act(async () => {});
       expect(screen.queryByTestId('subtitle')).not.toBeInTheDocument();
     });
   });

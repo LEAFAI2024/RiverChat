@@ -10,6 +10,10 @@ import type { TranslationKeys } from '~/hooks';
 
 /** Native tool id → translation key for a user-readable short name. */
 export const TOOL_FRIENDLY_NAME_KEYS: Record<string, TranslationKeys> = {
+  leaf_company_whatsapp_send: 'com_ui_whatsapp_tool_send',
+  leaf_company_whatsapp_lines: 'com_ui_whatsapp_tool_lines',
+  leaf_company_whatsapp_chats: 'com_ui_whatsapp_tool_chats',
+  leaf_company_whatsapp_messages: 'com_ui_whatsapp_tool_messages',
   execute_code: 'com_ui_tool_name_code',
   run_tools_with_code: 'com_ui_tool_name_code',
   run_tools_with_bash: 'com_ui_tool_name_code',

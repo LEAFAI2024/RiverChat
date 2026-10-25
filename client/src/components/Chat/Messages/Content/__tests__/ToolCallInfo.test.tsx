@@ -32,6 +32,32 @@ jest.mock('lucide-react', () => ({
 }));
 
 describe('ToolCallInfo', () => {
+  it('uses readable results only for an explicitly native WhatsApp tool', () => {
+    render(
+      <ToolCallInfo
+        input='{"accountId":"internal-account"}'
+        nativeTool
+        toolName="leaf_company_whatsapp_send"
+        output={JSON.stringify({ status: 'sent', finalText: 'Exact human-approved text' })}
+      />,
+    );
+    expect(screen.getByText('Exact human-approved text')).toBeVisible();
+    expect(screen.queryByTestId('output-renderer')).not.toBeInTheDocument();
+    expect(screen.queryByText('Parameters')).not.toBeInTheDocument();
+    expect(screen.queryByText(/internal-account/)).not.toBeInTheDocument();
+  });
+
+  it('preserves generic parameters for other integrations with the same function name', () => {
+    render(
+      <ToolCallInfo
+        input='{"accountId":"external-account"}'
+        toolName="leaf_company_whatsapp_send"
+        output="External tool result"
+      />,
+    );
+    expect(screen.getByTestId('output-renderer')).toHaveTextContent('External tool result');
+    expect(screen.getByText('Parameters')).toBeInTheDocument();
+  });
   const baseProps = { input: '{"query": "test"}' };
 
   beforeEach(() => {
