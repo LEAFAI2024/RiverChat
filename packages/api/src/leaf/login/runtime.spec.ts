@@ -4,11 +4,14 @@ import cookieParser from 'cookie-parser';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createServer as createHttpServer } from 'node:http';
+import { WhatsAppActionOutbox } from '@librechat/data-schemas';
 import { createServer as createTcpServer, connect } from 'node:net';
-import { PermissionTypes, roleDefaults, SystemRoles } from 'librechat-data-provider';
+import { PermissionTypes, roleDefaults, SystemRoles, actionGovernanceConfigSchema } from 'librechat-data-provider';
 import type { Server as HttpServer } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Request, Response } from 'express';
+import type { ActionGovernanceDependencies } from '../../actionGovernance/runtime';
+import type { WhatsAppActionPort } from '../whatsapp/action-tools';
 import type { LeafWorkToolPort } from '../work/assistant-tools';
 import type { ContactsHttpOptions } from '../contacts/http';
 import type { WhatsAppHttpOptions } from '../whatsapp/http';
@@ -22,8 +25,10 @@ import {
   formatVerifiedSessionPrincipal,
   requiredLeafAccessSecret,
 } from './runtime';
+import { bindActionTurn, bindActionPersistence } from '../../actionGovernance/turn';
 import { LeafLoginBridge, sessionDisplayNameFromVerifiedProfile } from './bridge';
 import { workOrderAssigneeReadPermission } from '../workorders/permissions';
+import { mergeActionApprovalHooks } from '../../actionGovernance/approval';
 import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
 import * as whatsappSchema from '../whatsapp-company-lines/postgres';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
@@ -36,6 +41,7 @@ import { LeafConversationStore } from './conversations';
 import { LeafWorkIdPushService } from '../work/id-push';
 import * as whatsappRuntime from '../whatsapp/runtime';
 import { LeafFoundation } from '../foundation/service';
+import { WhatsAppManualSend } from '../whatsapp/send';
 import { FoundationError } from '../foundation/types';
 import { WhatsAppStore } from '../whatsapp/store';
 import * as whatsappHttp from '../whatsapp/http';
@@ -188,6 +194,9 @@ async function createWorkRuntimeFixture(
   options: {
     companyLinesEnabled?: boolean;
     whatsappReadAllowed?: boolean;
+    whatsappUpdateAllowed?: boolean;
+    actionGovernance?: ActionGovernanceDependencies;
+    findNativeUser?: LeafRuntimeOptions['findNativeUser'];
     reportFailure?: jest.Mock;
     voiceBootstrapError?: Error;
     systemWorkSyncError?: Error;
@@ -451,7 +460,7 @@ async function createWorkRuntimeFixture(
       USE: true,
       READ: true,
       CREATE: false,
-      UPDATE: false,
+      UPDATE: options.whatsappUpdateAllowed === true,
       DELETE: false,
     };
   }
@@ -475,7 +484,10 @@ async function createWorkRuntimeFixture(
       return authenticatedId;
     },
     ...testTenantContext,
-    findNativeUser: async () => null,
+    findNativeUser: options.findNativeUser ?? (async () => null),
+    ...(options.actionGovernance
+      ? { actionGovernance: options.actionGovernance, getNativeTenantId: () => undefined }
+      : {}),
     createNativeUser: async () => undefined,
     updateNativeUser: async () => undefined,
     invalidateNativeUser: async () => undefined,
@@ -534,6 +546,107 @@ async function createWorkRuntimeFixture(
     dispose,
   };
 }
+
+describe('governed WhatsApp fresh role authorization', () => {
+  it.each(['READ', 'UPDATE', 'lookup_failure'] as const)(
+    'rechecks %s after admission before any source, fence or sender',
+    async (change) => {
+      const unexpected = async (): Promise<never> => {
+        throw new Error('UNEXPECTED_GOVERNANCE_STORAGE');
+      };
+      const source = jest.fn(async (): Promise<never> => {
+        throw new Error('AUTHORIZED_SOURCE_BOUNDARY');
+      });
+      const bootstrap = jest.spyOn(WhatsAppActionOutbox.prototype, 'bootstrap').mockResolvedValue(undefined);
+      const enqueue = jest.spyOn(WhatsAppActionOutbox.prototype, 'enqueue');
+      const sender = jest.spyOn(WhatsAppManualSend.prototype, 'send');
+      const findNativeUser = jest.fn(async (id: string): Promise<NativeLeafUser> => ({
+        _id: { toString: () => id },
+        provider: 'leaf',
+        idOnTheSource: id,
+        role: 'USER',
+      }));
+      const dependencies: ActionGovernanceDependencies = {
+        store: {
+          appendActionLogEvent: unexpected,
+          listActionLogEvents: unexpected,
+          listActionPolicies: unexpected,
+          getActionPoliciesForScopes: unexpected,
+          saveActionPolicy: unexpected,
+          listActionPolicyVersions: unexpected,
+        },
+        sources: { resolveOwnedNativeUserInstruction: source },
+        generation: { getJobStore: () => ({ getJob: unexpected }), updateMetadata: unexpected },
+        loadConfig: async () => ({
+          config: { actionGovernance: actionGovernanceConfigSchema.parse({ whatsAppActions: { enabled: true } }) },
+        }),
+      };
+      let fixture: WorkRuntimeFixture | undefined;
+      try {
+        fixture = await createWorkRuntimeFixture(() => true, {
+          companyLinesEnabled: true,
+          whatsappReadAllowed: true,
+          whatsappUpdateAllowed: true,
+          actionGovernance: dependencies,
+          findNativeUser,
+        });
+        const port: WhatsAppActionPort = fixture.response.locals.leafWhatsAppActionPort;
+        expect(typeof port).toBe('function');
+        const generation = {
+          userId: 'authenticated-river-user-42',
+          conversationId: 'authorization-conversation',
+          assistantMessageId: 'authorization-response',
+          runEpoch: Date.now(),
+        };
+        mergeActionApprovalHooks(fixture.response, [], generation);
+        bindActionTurn(fixture.response, { ...generation, instructionMessageId: 'authorization-human' });
+        bindActionPersistence(fixture.response, Promise.resolve({ message: {
+          user: generation.userId,
+          conversationId: generation.conversationId,
+          messageId: 'authorization-human',
+          isCreatedByUser: true,
+        } }));
+        const args = {
+          groupId: '901',
+          accountId: '12345678-1234-4234-a234-123456789012',
+          chatId: '60123456789@s.whatsapp.net',
+          text: 'Synthetic authorization probe',
+        };
+        const invocation = { ...generation, toolCallId: 'authorization-call',
+          toolName: 'leaf_company_whatsapp_send', agentId: 'authorization-agent' };
+        // Reach the source boundary only while the real runtime role closure allows this actor.
+        await expect(port('send', args, invocation, 10000)).rejects.toThrow('AUTHORIZED_SOURCE_BOUNDARY');
+        expect(source).toHaveBeenCalledTimes(1);
+        const nativeReads = findNativeUser.mock.calls.length;
+        const roleReads = fixture.roleLookup.mock.calls.length;
+        if (change === 'lookup_failure') {
+          fixture.roleLookup.mockRejectedValue(new Error('SYNTHETIC_ROLE_LOOKUP_FAILURE'));
+        } else {
+          const role = structuredClone(await fixture.roleLookup('USER'));
+          role.permissions[PermissionTypes.LEAF_WHATSAPP][change] = false;
+          fixture.roleLookup.mockResolvedValue(role);
+        }
+        const roleReadsBeforeRetry = fixture.roleLookup.mock.calls.length;
+        await expect(port('send', args, invocation, 10000)).rejects.toMatchObject(
+          change === 'lookup_failure'
+            ? { message: 'SYNTHETIC_ROLE_LOOKUP_FAILURE' }
+            : { code: 'WHATSAPP_ACTION_FORBIDDEN' },
+        );
+        expect(findNativeUser.mock.calls.length).toBeGreaterThan(nativeReads);
+        expect(fixture.roleLookup.mock.calls.length).toBeGreaterThan(roleReadsBeforeRetry);
+        expect(roleReads).toBeGreaterThan(0);
+        expect(source).toHaveBeenCalledTimes(1);
+        expect(enqueue).not.toHaveBeenCalled();
+        expect(sender).not.toHaveBeenCalled();
+      } finally {
+        await fixture?.dispose();
+        bootstrap.mockRestore();
+        enqueue.mockRestore();
+        sender.mockRestore();
+      }
+    },
+  );
+});
 
 describe('company WhatsApp assistant request scope', () => {
   test('does not let the model read a Group outside the captured conversation scope', async () => {
