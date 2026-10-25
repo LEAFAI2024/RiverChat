@@ -1,4 +1,5 @@
 import React from 'react';
+import remarkGfm from 'remark-gfm';
 import { dataService } from 'librechat-data-provider';
 import { ContentTypes, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -89,7 +90,7 @@ function renderMarkdown(content: string, references: readonly WorkReference[]) {
       <MarkdownBlocks
         content={content}
         streaming={false}
-        remarkPlugins={[remarkWorkReferences]}
+        remarkPlugins={[remarkGfm, remarkWorkReferences]}
         rehypePlugins={[]}
         components={{ a: MarkdownAnchor }}
       />
@@ -101,6 +102,49 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockUseHasAccess.mockReturnValue(true);
 });
+
+test.each([
+  ['Task ID', '', task],
+  ['Subtask ID', '', { ...task, kind: 'subtask' as const, id: 18, taskId: 17 }],
+  ['WO ID', '', { ...task, kind: 'work_order' as const, id: 19 }],
+  ['ID', 'Work requested', { ...task, kind: 'work_order' as const, id: 1201 }],
+])('opens a source-backed numeric ID in a %s table column', (header, extraHeader, reference) => {
+  renderMarkdown(
+    `| ${header} | ${extraHeader || 'Title'} |\n| --- | --- |\n| ${reference.id} | Inspect site |`,
+    [reference],
+  );
+  fireEvent.click(screen.getByRole('button'));
+  expect(mockOpenForEditing).toHaveBeenCalledWith(reference);
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
+
+test('keeps a Work Order table ID distinct from a Task with the same number', () => {
+  const order: WorkReference = { ...task, kind: 'work_order', sourceId: 'verified-order-17' };
+  renderMarkdown('| ID | Work requested |\n| --- | --- |\n| 17 | Inspect site |', [task, order]);
+  const button = screen.getByRole('button', {
+    name: 'com_ui_view com_ui_leaf_work_type_work_order #17',
+  });
+  expect(button).toHaveTextContent('WO #17');
+  fireEvent.click(button);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(order);
+});
+
+test.each([
+  ['ID', 'Title', [task]],
+  ['WO ID', 'Title', [task]],
+  ['Task ID', 'Title', []],
+  ['Task ID', 'Title', [task, { ...task, groupId: '765' }]],
+])(
+  'keeps unknown, unrelated or ambiguous numeric table IDs inert: %s',
+  (header, extraHeader, references) => {
+    renderMarkdown(
+      `| ${header} | ${extraHeader} |\n| --- | --- |\n| 17 | Inspect site |`,
+      references,
+    );
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  },
+);
 
 test.each([
   [task, '/tasks/764/17'],
