@@ -48,6 +48,17 @@ describe('WhatsApp generation producer with separate native namespace', () => {
           toolName: 'leaf_company_whatsapp_send',
           agentId: 'synthetic-agent',
         };
+        // This producer-only case supplies a recording host sink; SQL/Mongo audit is tested separately.
+        const hostTerminals = jest.fn(async (ended) => {
+          expect(ended).toMatchObject({
+            streamId: conversationId,
+            userId,
+            tenantId: identity.generationTenantId,
+            createdAt: identity.runEpoch,
+            whatsAppActionRun: true,
+          });
+        });
+        generation.setTerminalHostActionHandler(hostTerminals);
         expect(await store.getJob(conversationId)).toMatchObject({
           tenantId: identity.generationTenantId,
           conversationId,
@@ -177,6 +188,8 @@ describe('WhatsApp generation producer with separate native namespace', () => {
           }),
         ).toThrow('ACTION_APPROVAL_CONFLICT');
         await expect(assertWhatsAppActionRunReady(generation, identity)).resolves.toBeUndefined();
+        await generation.completeJob(conversationId, undefined, identity.runEpoch);
+        expect(hostTerminals).toHaveBeenCalledTimes(1);
       },
     );
   });
