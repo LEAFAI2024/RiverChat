@@ -209,13 +209,24 @@ test('edited native approval sends once and durably reports the original instruc
         return rows.rows.map((row) => actionLogItemSchema.parse(JSON.parse(row.payload)));
       };
       const dispatched: WhatsAppSendRequest[] = [];
+      let providerCalls = 0;
+      const providerChecks: Array<Record<string, boolean>> = [];
       const provider: WhatsAppSendProvider = {
         prepare: async () => {},
         send: async (_binding, input, beforeDispatch) => {
+          providerCalls++;
           await beforeDispatch();
           const events = await runEvents();
           const approval = events.find((event) => event.eventType === 'approval_recorded');
           const fence = events.find((event) => event.eventType === 'action_started');
+          providerChecks.push({
+            approvalRecorded: approval?.approvalStatus === 'approved',
+            exactHumanText: approval?.content === finalText,
+            fencePresent: fence !== undefined,
+            approvalBeforeFence: events.indexOf(approval!) < events.indexOf(fence!),
+            actorMatches: approval?.actorId === userId,
+            exactSendText: input.text === finalText,
+          });
           assert.equal(approval?.approvalStatus, 'approved');
           assert.equal(approval?.content, finalText);
           assert.ok(fence, 'real SQL dispatch fence must exist before external transport');
@@ -390,6 +401,8 @@ test('edited native approval sends once and durably reports the original instruc
         1,
         JSON.stringify({
           stage: 'after_native_edit_resume',
+          providerCalls,
+          providerChecks,
           resumedContentType: typeof resumedContent,
           resumedContent,
           interrupt: resumed.getInterrupt(),
