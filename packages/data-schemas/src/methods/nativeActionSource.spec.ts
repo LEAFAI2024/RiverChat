@@ -169,7 +169,13 @@ test('a named business identity reads only its explicitly absent native namespac
   );
   expect(result).toMatchObject({ ok: true, instruction: { text: 'Original absent instruction' } });
   expect(filters).toHaveLength(2);
-  for (const filter of filters) expect(filter.tenantId).toEqual({ $exists: false });
+  for (const filter of filters)
+    expect(filter).toMatchObject({
+      $and: [
+        { tenantId: { $exists: false }, user: input.userId, conversationId: input.conversationId },
+        { tenantId: { $exists: false } },
+      ],
+    });
 });
 
 test('a distinct named native scope does not use the business identity namespace', async () => {

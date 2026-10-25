@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { Router } from 'express';
 import {
+  Permissions,
   PermissionTypes,
   leafFeaturePermissionsSchema,
   actionGovernanceConfigSchema,
@@ -70,7 +71,6 @@ import { createLeafNativeSessionIssuer, createSystemScopedNativeUserLookup } fro
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
-import { nativePrincipalGuard, resolveRequestTenantId } from '../../middleware/tenant';
 import { createWhatsAppCompanyLineAdminRouter } from '../whatsapp-company-lines/admin';
 import { createLeafWorkIdPushRouter, LeafWorkIdPushService } from '../work/id-push';
 import { createWhatsAppActionGovernance } from '../../actionGovernance/whatsapp';
@@ -92,6 +92,7 @@ import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { createVoiceAdminRouter } from '../../voice/admin';
 import { registerShutdownTask } from '../../app/shutdown';
 import { VoiceSettingsStore } from '../../voice/settings';
+import { createActionPrincipalGuard } from './principal';
 import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
@@ -646,7 +647,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     ),
   );
   const authorizeWhatsAppTranscription = async (req: Request, accountId: string) => {
-    await createLeafFeatureAuthorizer(req, options)(PermissionTypes.LEAF_WHATSAPP, 'READ');
+    await createLeafFeatureAuthorizer(req, options)(
+      PermissionTypes.LEAF_WHATSAPP,
+      Permissions.READ,
+    );
     await ready;
     await whatsappStartup;
     if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
@@ -880,7 +884,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
               options.env.LEAF_REPORT_GENERATION_TOKEN,
               async (groupId) => {
                 await ready;
-                await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, 'READ');
+                await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
                 const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
                 if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(groupId))
                   throw new FoundationError('GROUP_NOT_AUTHORIZED');
@@ -905,7 +909,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           const definition = communityDefinitions.find((item) => item.name === name);
           if (!definition) throw new FoundationError('COMMUNITY_TOOL_NOT_ALLOWED');
           if (definition.moduleCode === 'MODULE__VISITOR' || /group_users/.test(name))
-            await authorizeFeature(PermissionTypes.LEAF_CONTACTS, 'READ');
+            await authorizeFeature(PermissionTypes.LEAF_CONTACTS, Permissions.READ);
           const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
           if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(input.groupId))
             throw new FoundationError('GROUP_NOT_AUTHORIZED');
@@ -931,7 +935,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           company_data: PermissionTypes.LEAF_WIKI,
         } as const;
         for (const source of new Set(input.sources)) {
-          await authorizeFeature(sourcePermissions[source], 'READ');
+          await authorizeFeature(sourcePermissions[source], Permissions.READ);
         }
         await ready;
         const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
@@ -1082,7 +1086,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         if (input.sources.includes('company_data'))
           await companyForms.authorizeGroup(owner, input.groupId);
         for (const source of new Set(input.sources))
-          await authorizeFeature(sourcePermissions[source], 'READ');
+          await authorizeFeature(sourcePermissions[source], Permissions.READ);
         if (assigneeReadAllowed)
           await foundation.createScope(owner, {
             type: 'single',
@@ -1178,7 +1182,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       ) => {
         if (options.env.LEAF_WHATSAPP_COMPANY_LINES_ENABLED !== 'true')
           throw new FoundationError('WHATSAPP_COMPANY_LINES_DISABLED');
-        await authorizeFeature(PermissionTypes.LEAF_WHATSAPP, 'READ');
+        await authorizeFeature(PermissionTypes.LEAF_WHATSAPP, Permissions.READ);
         await ready;
         await whatsappStartup;
         const currentScope = res.locals.leafScope as { groupIds?: unknown } | undefined;
@@ -1228,21 +1232,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         if (!options.getNativeTenantId)
           throw new FoundationError('WHATSAPP_ACTION_CONFIGURATION_REQUIRED');
         const nativeTenantId = options.getNativeTenantId(req);
-        const nativeRequest = req as ServerRequest;
-        const identityTenantId = resolveRequestTenantId(nativeRequest);
-        const principalUnchanged = nativePrincipalGuard(nativeRequest);
-        const principal = nativeRequest.user;
-        const principalTenantPresent = Object.prototype.hasOwnProperty.call(
-          principal ?? {},
-          'tenantId',
+        const principalUnchanged = createActionPrincipalGuard(req as ServerRequest, () =>
+          options.getNativeTenantId!(req),
         );
-        const principalSubject = principal?.idOnTheSource;
-        const principalCreatedAt =
-          principal?.createdAt instanceof Date
-            ? principal.createdAt.getTime()
-            : principal?.createdAt === undefined
-              ? undefined
-              : new Date(principal.createdAt).getTime();
         await whatsAppActions.ensureReady();
         const sources = actionDependencies?.sources;
         if (!sources) throw new FoundationError('WHATSAPP_ACTION_SOURCE_REQUIRED');
@@ -1253,27 +1245,16 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         ) => {
           await authorizeFeature(
             PermissionTypes.LEAF_WHATSAPP,
-            operation === 'send' ? 'UPDATE' : 'READ',
+            operation === 'send' ? Permissions.UPDATE : Permissions.READ,
           );
           // Tool execution may resume long after admission; request-memoized grants are insufficient here.
           const native = await options.findNativeUser(options.getNativeUserId(req));
-          const currentCreatedAt =
-            native?.createdAt instanceof Date
-              ? native.createdAt.getTime()
-              : native?.createdAt === undefined
-                ? undefined
-                : new Date(native.createdAt).getTime();
           if (
             !native ||
             native.provider !== 'leaf' ||
             !native.role ||
             native._id.toString() !== options.getNativeUserId(req) ||
-            native.tenantId !== identityTenantId ||
-            Object.prototype.hasOwnProperty.call(native, 'tenantId') !== principalTenantPresent ||
-            native.idOnTheSource !== principalSubject ||
-            currentCreatedAt !== principalCreatedAt ||
-            !principalUnchanged() ||
-            options.getNativeTenantId?.(req) !== nativeTenantId
+            !principalUnchanged(native)
           )
             throw new FoundationError('WHATSAPP_ACTION_AUTHORIZATION_CHANGED');
           const role = await options.getRoleByName?.(native.role);
@@ -1361,7 +1342,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       );
       if (!asksAboutWork) return true;
       if (!asksAboutTask) {
-        await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, 'READ');
+        await authorizeFeature(PermissionTypes.LEAF_WORK_ORDERS, Permissions.READ);
         const scope = res.locals.leafScope as { type?: unknown; groupIds?: unknown } | undefined;
         if (
           !scope ||
@@ -1383,7 +1364,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         ].join('\n');
         return true;
       }
-      await authorizeFeature(PermissionTypes.LEAF_TASKS, 'READ');
+      await authorizeFeature(PermissionTypes.LEAF_TASKS, Permissions.READ);
       const scope = res.locals.leafScope as { type?: unknown; groupIds?: unknown } | undefined;
       if (
         !scope ||
@@ -1557,7 +1538,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         return bridge.context(options.getNativeUserId(request), sessionId);
       },
       authorizeRead: (request) =>
-        createLeafFeatureAuthorizer(request, options)(PermissionTypes.LEAF_NOTEBOOK, 'READ'),
+        createLeafFeatureAuthorizer(request, options)(
+          PermissionTypes.LEAF_NOTEBOOK,
+          Permissions.READ,
+        ),
       allowedProjects: async (actor) => {
         const groups = await foundation.listGroups(actor);
         if (groups.some((group) => ['STALE', 'SYNC_REQUIRED'].includes(group.state)))
