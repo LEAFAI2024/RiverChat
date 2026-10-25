@@ -139,6 +139,26 @@ it('does not expand an existing non-direct caller policy after discovery', () =>
   ).toBe(false);
 });
 
+it('discovers and restores the work proposal tool without calling a source port', async () => {
+  const invoke = jest.fn();
+  const [, draft] = createLeafWorkAssistantTools(invoke, 200_000);
+  const result = discoverLeafTools([draft]);
+  const restored = contextFor(result, [draft.name]);
+  expect(
+    restored.getToolsForBinding()?.some((entry) => 'name' in entry && entry.name === draft.name),
+  ).toBe(true);
+  expect(result.registry.get(draft.name)?.parameters).toEqual(toJsonSchema(draft.schema));
+  const response = {};
+  bindLeafExecutionTools(response, 'test', [draft]);
+  const [executor] = resolveLeafExecutionTools(response, 'leaf', 'test', [draft.name]);
+  const output = await executor.invoke({
+    target: { kind: 'task', groupId: '764', id: 2032 },
+    fields: { description: 'Verified update' },
+  });
+  expect(JSON.parse(String(output))).toMatchObject({ submitted: false, reviewRequired: true });
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it('keeps the BB SQL schema and request-scoped executor restrictions unchanged', async () => {
   const invoke = jest.fn(async () => ({ rows: [] }));
   const [work] = createLeafWorkAssistantTools(invoke, 200_000);
