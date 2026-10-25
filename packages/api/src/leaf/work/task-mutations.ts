@@ -163,7 +163,12 @@ export class LeafTaskMutationService {
     }
   }
 
-  async updateTask(owner: AuthContext, groupId: string, taskId: string, patch: unknown) {
+  async updateTask(
+    owner: AuthContext,
+    groupId: string,
+    taskId: string,
+    patch: unknown,
+  ): Promise<LeafTaskMutationResponse> {
     if (!taskIdSchema.safeParse(taskId).success) throw new FoundationError('INVALID_WORK_ID');
     const data = taskPatchSchema.safeParse(patch);
     if (!data.success) throw new FoundationError('INVALID_TASK_UPDATE');
@@ -187,7 +192,7 @@ export class LeafTaskMutationService {
     taskId: string,
     subtaskId: string,
     patch: unknown,
-  ) {
+  ): Promise<LeafTaskMutationResponse> {
     if (!taskIdSchema.safeParse(taskId).success || !taskIdSchema.safeParse(subtaskId).success)
       throw new FoundationError('INVALID_WORK_ID');
     const data = subtaskPatchSchema.safeParse(patch);
