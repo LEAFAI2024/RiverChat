@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react';
 import { ChevronDown } from 'lucide-react';
+import WhatsAppReceipt from '~/components/Chat/approval/Receipt';
+import WorkSelectionResults from '../../Selection/Results';
 import { useLocalize, useExpandCollapse } from '~/hooks';
 import { OutputRenderer } from './ToolOutput';
-import WorkSelectionResults from '../../Selection/Results';
 import { hasToolParams } from './params';
 import { cn } from '~/utils';
 
@@ -93,16 +94,33 @@ export default function ToolCallInfo({
   input,
   output,
   toolName,
+  nativeTool = false,
 }: {
   input: string;
   output?: string | null;
   toolName?: string;
+  nativeTool?: boolean;
 }) {
   const localize = useLocalize();
   const [showParams, setShowParams] = useState(false);
   const { style: paramsExpandStyle, ref: paramsExpandRef } = useExpandCollapse(showParams);
 
   const hasParams = useMemo(() => hasToolParams(input), [input]);
+
+  if (nativeTool && toolName === 'leaf_company_whatsapp_send') {
+    return <WhatsAppReceipt output={output} />;
+  }
+  if (
+    nativeTool &&
+    toolName &&
+    [
+      'leaf_company_whatsapp_lines',
+      'leaf_company_whatsapp_chats',
+      'leaf_company_whatsapp_messages',
+    ].includes(toolName)
+  ) {
+    return <WhatsAppReceipt output={output} readOnly />;
+  }
 
   return (
     <div className="w-full px-3 py-3.5">
