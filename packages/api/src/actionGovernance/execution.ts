@@ -1,8 +1,9 @@
 import { actionLogItemSchema } from 'librechat-data-provider';
 import type { ActionGovernanceMethods, ActionLogItem } from 'librechat-data-provider';
 import type { WhatsAppActionOutbox } from '@librechat/data-schemas';
-import type { ActionApprovalReceipt, ActionApprovalScope } from './approval';
 import type { WhatsAppSendAudit } from '../leaf/whatsapp/sendAudit';
+import type { WhatsAppExecutionIdentity } from './identity';
+import type { ActionApprovalReceipt } from './approval';
 import type { ActionInstructionSource } from './events';
 import type { CrsFactors, CrsAssessment } from './crs';
 import { actionEvent, actionEventId, actionReportEvent, instructionEvent } from './events';
@@ -11,13 +12,7 @@ import { FoundationError } from '../leaf/foundation/types';
 import { readActionPlanMetadata } from './recovery';
 import { assessCrsAction } from './crs';
 
-export interface WhatsAppExecutionIdentity extends Omit<ActionApprovalScope, 'tenantId'> {
-  tenantId: string;
-  nativeTenantId?: string;
-  toolCallId: string;
-  toolName: string;
-  agentId: string;
-}
+export type { WhatsAppExecutionIdentity } from './identity';
 export interface WhatsAppPreparedAction {
   actionId: string;
   source: ActionInstructionSource;
