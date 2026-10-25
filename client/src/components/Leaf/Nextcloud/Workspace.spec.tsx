@@ -1,9 +1,29 @@
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import NextcloudWorkspace from './Workspace';
+import CalendarPage from './CalendarPage';
+import EmailPage from './EmailPage';
+import FilesPage from './FilesPage';
 
 const mockHasAccess = jest.fn();
 const mockGetStartupConfig = jest.fn();
+
+it('keeps every route adapter behind the shared access gate', () => {
+  mockHasAccess.mockReturnValue(false);
+  for (const [Page, path] of [
+    [EmailPage, '/nextcloud/email'],
+    [FilesPage, '/nextcloud/files'],
+    [CalendarPage, '/nextcloud/calendar'],
+  ] as const) {
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Page />
+      </MemoryRouter>,
+    );
+  }
+  expect(screen.getAllByRole('alert')).toHaveLength(3);
+  expect(screen.queryByText('com_ui_nextcloud_data_not_connected')).toBeNull();
+});
 
 it('passes the connection state to a module only after shared access checks', () => {
   const content = jest.fn(() => <p>Module content</p>);

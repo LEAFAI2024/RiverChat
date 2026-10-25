@@ -9,8 +9,10 @@ import {
   TwoFactorSetupScreen,
   RequestPasswordReset,
 } from '~/components/Auth';
-import NextcloudWorkspace from '~/components/Leaf/Nextcloud/Workspace';
 import WhatsAppWorkspace from '~/components/Leaf/WhatsApp/Workspace';
+import CalendarPage from '~/components/Leaf/Nextcloud/CalendarPage';
+import EmailPage from '~/components/Leaf/Nextcloud/EmailPage';
+import FilesPage from '~/components/Leaf/Nextcloud/FilesPage';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import FeatureAccess from '~/components/Leaf/FeatureAccess';
 import { importWithRecovery } from '~/lib/assets/lazy';
@@ -152,15 +154,15 @@ export const router = createBrowserRouter(
                 },
                 {
                   path: 'nextcloud/email',
-                  element: <NextcloudWorkspace />,
+                  element: <EmailPage />,
                 },
                 {
                   path: 'nextcloud/files',
-                  element: <NextcloudWorkspace />,
+                  element: <FilesPage />,
                 },
                 {
                   path: 'nextcloud/calendar',
-                  element: <NextcloudWorkspace />,
+                  element: <CalendarPage />,
                 },
                 {
                   path: 'tasks',
