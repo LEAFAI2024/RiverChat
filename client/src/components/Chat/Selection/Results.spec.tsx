@@ -7,6 +7,10 @@ import WorkSelectionTray from './Tray';
 
 const mockUseLeafWorkTask = jest.fn();
 const mockUseWorkOrderDetail = jest.fn();
+const mockUseSystemTask = jest.fn();
+jest.mock('~/data-provider/Leaf/system', () => ({
+  useLeafSystemWorkTask: (...args: unknown[]) => mockUseSystemTask(...args),
+}));
 
 jest.mock('~/data-provider/Leaf/work', () => ({
   useLeafWorkTask: (...args: unknown[]) => mockUseLeafWorkTask(...args),
@@ -58,10 +62,51 @@ jest.mock('~/components/Leaf/WorkOrders', () => ({
 }));
 
 beforeEach(() => {
+  mockUseSystemTask.mockReset();
+  mockUseSystemTask.mockReturnValue({ isLoading: false, isError: false });
   mockUseLeafWorkTask.mockReset();
   mockUseLeafWorkTask.mockReturnValue({ isLoading: false, isError: false, isSuccess: false });
   mockUseWorkOrderDetail.mockReset();
   mockUseWorkOrderDetail.mockReturnValue({ isLoading: false, isError: false });
+});
+
+test('routes verified system references to the shared reader, never the account capture reader', () => {
+  mockUseSystemTask.mockReturnValue({ isLoading: false, isError: false, data: { task_id: 2124 } });
+  render(
+    <MemoryRouter>
+      <WorkSelectionProvider accountId="account-1">
+        <WorkSelectionResults
+          name="leaf_query_local_work_sql"
+          output={JSON.stringify({
+            success: true,
+            data: {
+              scope: 'authorized_group_system_captures',
+              groupId: '764',
+              selectableReferences: [
+                {
+                  kind: 'subtask',
+                  groupId: '764',
+                  id: 9512,
+                  taskId: 2124,
+                  sourceId: 'system:subtask:2124:9512',
+                  label: 'Contact contractor',
+                },
+              ],
+            },
+          })}
+        />
+        <WorkSelectionTray />
+      </WorkSelectionProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: 'com_ui_view com_ui_leaf_work_type_subtask #9512: Contact contractor',
+    }),
+  );
+  expect(mockUseSystemTask).toHaveBeenLastCalledWith('account-1', '764', 2124);
+  expect(mockUseLeafWorkTask).toHaveBeenLastCalledWith('account-1', undefined, 2124);
+  expect(screen.getByTestId('selected-work-editor')).toHaveAttribute('data-subtask-id', '9512');
 });
 
 jest.mock('~/hooks/useLocalize', () => ({

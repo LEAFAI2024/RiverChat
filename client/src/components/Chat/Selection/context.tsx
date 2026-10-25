@@ -42,6 +42,7 @@ const storedReference = z.discriminatedUnion('kind', [
       taskId: z.number().int().positive().safe().optional(),
       houseId: z.number().int().positive().safe().optional(),
       sourceId: z.string().min(1).max(256).refine(unchangedText),
+      scope: z.literal('authorized_group_system_captures').optional(),
       label: z.string().min(1).max(512).refine(unchangedText),
     })
     .strict(),

@@ -44,6 +44,7 @@ test('reads preserved reference metadata from the exact historical clipping form
   expect(referencesFromTool('leaf_query_local_work_sql', output)).toEqual([
     {
       kind: 'subtask',
+      scope: 'authorized_group_system_captures',
       groupId: '764',
       id: 9512,
       taskId: 2124,
@@ -264,6 +265,7 @@ test('retains the first verified label across repeated SQL tool results for one 
       taskId: 2095,
       sourceId: 'system:subtask:2095:9436',
       label: 'Earlier label',
+      scope: 'authorized_group_system_captures',
     },
   ]);
 });

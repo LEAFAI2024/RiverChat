@@ -8,7 +8,7 @@ import {
   Label,
   Textarea,
 } from '@librechat/client';
-import type { LeafTaskMutationRequest, LeafWorkTask } from 'librechat-data-provider';
+import type { LeafTaskMutationRequest, LeafTaskEditorValue } from 'librechat-data-provider';
 import { useUpdateLeafTask } from '~/data-provider/Leaf/work';
 import InteractionPanel from '~/components/InteractionPanel';
 import { SourceFields } from '~/components/Leaf/TaskDetail';
@@ -16,7 +16,7 @@ import useLocalize from '~/hooks/useLocalize';
 import Draft from './Proposal';
 
 type TaskEditorProps = {
-  task: LeafWorkTask;
+  task: LeafTaskEditorValue;
   accountId: string;
   subtaskId?: number;
   readOnly?: boolean;
@@ -144,7 +144,7 @@ function TaskEditorSurface({
   } as const;
   const titleKey = titleKeys[editing ? 'edit' : 'view'][isSubtask ? 'subtask' : 'task'];
   const title = localize(titleKey);
-  const sourceStatus = isSubtask ? payload?.status : task.status;
+  const sourceStatus = payload?.status;
   const readOnlyContent = (
     <div className="space-y-4">
       <section className="border-border-medium space-y-3 rounded-lg border p-4">
