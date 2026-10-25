@@ -315,6 +315,26 @@ describe('previewToolCall', () => {
     }
   });
 
+  it('preserves editable work proposals exactly so previews cannot silently shorten submitted fields', () => {
+    const call = toolPart({
+      name: 'leaf_prepare_work_update',
+      args: {
+        target: { kind: 'task', groupId: '764', id: 17 },
+        fields: { description: 'Verified detail'.repeat(500) },
+      },
+      output: JSON.stringify({
+        success: true,
+        submitted: false,
+        reviewRequired: true,
+        proposal: {
+          target: { kind: 'task', groupId: '764', id: 17 },
+          fields: { description: 'Verified detail'.repeat(500) },
+        },
+      }),
+    }).tool_call;
+    expect(previewToolCall(call, limits)).toBe(call);
+  });
+
   it('sends a background-task result whole when no valid JSON preview fits', () => {
     const tasks = Array.from({ length: 200 }, (_, i) => ({
       task_id: `task_${i}`,

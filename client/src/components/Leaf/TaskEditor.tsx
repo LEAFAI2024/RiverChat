@@ -13,6 +13,7 @@ import { useUpdateLeafTask } from '~/data-provider/Leaf/work';
 import InteractionPanel from '~/components/InteractionPanel';
 import { SourceFields } from '~/components/Leaf/TaskDetail';
 import useLocalize from '~/hooks/useLocalize';
+import { writeOutcomeUnknown } from './write';
 import Draft from './Proposal';
 
 type TaskEditorProps = {
@@ -58,6 +59,7 @@ function TaskEditorSurface({
   const [action, setAction] = useState('');
   const [approval, setApproval] = useState('');
   const [name, setName] = useState('');
+  const [outcomeUnknown, setOutcomeUnknown] = useState(false);
   const autoOpened = useRef(false);
   const saving = useRef(false);
   const update = useUpdateLeafTask(accountId, task.group_id, task.task_id);
@@ -111,7 +113,15 @@ function TaskEditorSurface({
   }, [open, dirty, payload, task.name, update.isSuccess]);
 
   const save = async () => {
-    if (saving.current || update.isLoading || update.isSuccess || !dirty || !payload) return;
+    if (
+      saving.current ||
+      update.isLoading ||
+      update.isSuccess ||
+      outcomeUnknown ||
+      !dirty ||
+      !payload
+    )
+      return;
     const data: LeafTaskMutationRequest = isSubtask
       ? {
           ...(changed.has('status') ? { status } : {}),
@@ -131,8 +141,8 @@ function TaskEditorSurface({
       setDirty(false);
       setChanged(new Set());
       onDirtyChange?.(false);
-    } catch {
-      // Mutation state renders a safe failure without exposing source details.
+    } catch (error) {
+      setOutcomeUnknown(writeOutcomeUnknown(error));
     } finally {
       saving.current = false;
     }
@@ -198,14 +208,17 @@ function TaskEditorSurface({
     </div>
   );
   const form = (
-    <fieldset disabled={update.isLoading || update.isSuccess || !payload} className="space-y-4">
+    <fieldset
+      disabled={update.isLoading || update.isSuccess || outcomeUnknown || !payload}
+      className="space-y-4"
+    >
       <Draft
         target={
           isSubtask
             ? { kind: 'subtask', groupId: task.group_id, id: subtaskId, taskId: task.task_id }
             : { kind: 'task', groupId: task.group_id, id: task.task_id }
         }
-        disabled={update.isLoading || update.isSuccess || !payload}
+        disabled={update.isLoading || update.isSuccess || outcomeUnknown || !payload}
         onApply={(fields) => {
           if (fields.status !== undefined) {
             setStatus(fields.status);
@@ -345,7 +358,13 @@ function TaskEditorSurface({
           </div>
         </>
       )}
-      {update.isError && <p role="alert">{localize('com_ui_leaf_task_update_error')}</p>}
+      {(update.isError || outcomeUnknown) && (
+        <p role="alert">
+          {localize(
+            outcomeUnknown ? 'com_ui_leaf_task_update_unknown' : 'com_ui_leaf_task_update_error',
+          )}
+        </p>
+      )}
       {update.isSuccess && (
         <p role="status">
           {localize(
@@ -361,7 +380,7 @@ function TaskEditorSurface({
         </Button>
         <Button
           variant="submit"
-          disabled={!dirty || update.isLoading || update.isSuccess || !payload}
+          disabled={!dirty || update.isLoading || update.isSuccess || outcomeUnknown || !payload}
           onClick={() => void save()}
         >
           {localize(update.isLoading ? 'com_ui_saving' : 'com_ui_save')}

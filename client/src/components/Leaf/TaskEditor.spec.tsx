@@ -120,7 +120,15 @@ test.each([undefined, 9275])('does not invent a missing priority for target %s',
 });
 
 test('keeps the draft after an API failure and reports failure instead of success', async () => {
-  jest.spyOn(dataService, 'updateLeafWorkTask').mockRejectedValue(new Error('service unavailable'));
+  jest.spyOn(dataService, 'updateLeafWorkTask').mockRejectedValue({
+    response: {
+      data: {
+        success: false,
+        write_allowed: false,
+        error_code: 'INVALID_TASK_UPDATE',
+      },
+    },
+  });
   editor();
   fireEvent.change(screen.getByLabelText('com_ui_leaf_task_description'), {
     target: { value: 'Keep this draft' },
@@ -129,6 +137,22 @@ test('keeps the draft after an API failure and reports failure instead of succes
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_leaf_task_update_error');
   expect(screen.getByLabelText('com_ui_leaf_task_description')).toHaveValue('Keep this draft');
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+
+test('blocks repeated submission after an unconfirmed write while preserving the local draft', async () => {
+  const update = jest
+    .spyOn(dataService, 'updateLeafWorkTask')
+    .mockRejectedValue(new Error('synthetic timeout'));
+  editor();
+  fireEvent.change(screen.getByLabelText('com_ui_leaf_task_description'), {
+    target: { value: 'Keep uncertain draft' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_leaf_task_update_unknown');
+  expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText('com_ui_leaf_task_description')).toHaveValue('Keep uncertain draft');
 });
 
 test('prevents duplicate submissions and preserves the exact parent and subtask identities', async () => {

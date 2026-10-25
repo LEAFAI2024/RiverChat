@@ -5,6 +5,7 @@ import {
   WorkHandoffDraftConflictError,
 } from '@librechat/data-schemas';
 import type { Request, RequestHandler, Response } from 'express';
+import type { LeafTaskMutationService } from '../work/task-mutations';
 import type { LeafWorkStore, WorkPageRequest } from '../work/store';
 import type { WorkOrderService } from '../workorders/service';
 import type { WorkHandoffService } from '../handoff/service';
@@ -13,6 +14,7 @@ import type { LeafFoundation } from '../foundation/service';
 import type { AuthContext } from '../foundation/types';
 import type { LeafWorkService } from '../work/service';
 import type { LeafComposerStore } from './composer';
+import { createTaskMutationRouter } from '../work/task-http';
 import { createWorkOrderRouter } from '../workorders/http';
 import { createWorkHandoffRouter } from '../handoff/http';
 import { MAX_CACHE_AGE_MS } from '../foundation/service';
@@ -80,6 +82,7 @@ export interface LeafHttpOptions {
   work?: LeafWorkService;
   workStore?: LeafWorkStore;
   workOrders?: WorkOrderService;
+  taskMutations?: LeafTaskMutationService;
   handoffs?: WorkHandoffService | (() => Promise<WorkHandoffService>);
   handoffAdminControls?: (req: Request) => Parameters<WorkHandoffService['readAdministrative']>[2];
   handoffAdminListControls?: (
@@ -211,6 +214,16 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
           let statusCode = error instanceof FoundationError ? 400 : 500;
           if (code === 'SESSION_INVALID') statusCode = 401;
           if (code === 'LEAF_AUTHORIZATION_FAILED') statusCode = 403;
+          if (req.baseUrl.endsWith('/work/tasks')) {
+            if (['PERMISSION_DENIED', 'GROUP_NOT_AUTHORIZED'].includes(code)) statusCode = 403;
+            if (code === 'LEAF_TASK_SOURCE_UNAVAILABLE') statusCode = 503;
+            if (
+              code === 'LEAF_TASK_AUTH_REFRESH_FAILED' ||
+              code === 'LEAF_TASK_WRITE_OUTCOME_UNKNOWN' ||
+              code.startsWith('MCP_')
+            )
+              statusCode = 502;
+          }
           if (code === 'IDENTITY_STORE_TIMEOUT') statusCode = 503;
           if (code === 'COMPOSER_REVISION_CONFLICT') statusCode = 409;
           if (req.baseUrl.endsWith('/work-orders')) {
@@ -277,6 +290,10 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
             success: false,
             error_code: code,
             write_allowed: false,
+            ...(req.baseUrl.endsWith('/work/tasks') &&
+            ['LEAF_TASK_WRITE_OUTCOME_UNKNOWN', 'MCP_WRITE_OUTCOME_UNKNOWN'].includes(code)
+              ? { writeOutcome: 'unknown', retryAllowed: false }
+              : {}),
             ...(error instanceof WorkOrderError && code === 'WORK_ORDER_WRITE_OUTCOME_UNKNOWN'
               ? {
                   writeOutcome: 'unknown',
@@ -318,6 +335,17 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
     return { owner, room };
   };
 
+  if (options.taskMutations) {
+    router.use(
+      '/work/tasks',
+      createTaskMutationRouter({
+        service: options.taskMutations,
+        requireAuth: options.requireAuth,
+        context,
+        handle,
+      }),
+    );
+  }
   if (options.workOrders) {
     router.use(
       '/work-orders',

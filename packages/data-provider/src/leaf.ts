@@ -258,6 +258,8 @@ export interface LeafTaskMutationResponse {
   submitted: true;
   sourceTool: 'update_ai_task' | 'update_ai_subtask';
   snapshotRefreshed: boolean;
+  /** PMS write succeeded, but the independent local snapshot refresh did not. */
+  snapshotRefreshError?: 'TASK_SNAPSHOT_REFRESH_FAILED' | 'TASK_SNAPSHOT_REFRESH_UNAVAILABLE';
 }
 
 export type LeafWorkValue = string | number | boolean | null | LeafWorkValue[] | LeafWorkObject;

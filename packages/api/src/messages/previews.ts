@@ -35,10 +35,12 @@ const MAX_TRAILER_CHARS = 2_048;
 /**
  * Tools whose cards show their full record without going through a card disclosure, so a
  * preview would be what the reader sees: the question-and-answer record reads both fields
- * directly, and an image card's details dialog shows the prompt from its arguments.
+ * directly, an image card's details dialog shows the prompt from its arguments,
+ * and editable work proposals must retain the exact text the user may submit.
  */
 const FULL_CONTENT_TOOLS: ReadonlySet<string> = new Set([
   'ask_user_question',
+  'leaf_prepare_work_update',
   'image_gen_oai',
   'image_edit_oai',
   'gemini_image_gen',
