@@ -11,6 +11,28 @@ test('accepts an exact target from a completed structured draft tool result', ()
     fields: { action: 'Verified contractor' },
   });
 });
+
+test('withholds a proposal while a streamed content slot is empty and accepts it once complete', () => {
+  const content = [...(answer.content ?? [])];
+  content.length += 1;
+  expect(findWorkDraft([{ ...answer, content }], selected)).toBeNull();
+  content.pop();
+  expect(findWorkDraft([{ ...answer, content }], selected)?.fields).toEqual({
+    action: 'Verified contractor',
+  });
+});
+
+test('withholds a tool-call part until its streamed tool object exists', () => {
+  const part = { ...(answer.content ?? [])[0] };
+  Reflect.deleteProperty(part, 'tool_call');
+  expect(findWorkDraft([{ ...answer, content: [part] }], selected)).toBeNull();
+});
+
+test('rejects a null content slot without offering a proposal or crashing', () => {
+  const content = [...(answer.content ?? [])];
+  Reflect.set(content, 0, null);
+  expect(findWorkDraft([{ ...answer, content }], selected)).toBeNull();
+});
 test.each([
   { ...selected, id: 9276 },
   { ...selected, groupId: '765' },
