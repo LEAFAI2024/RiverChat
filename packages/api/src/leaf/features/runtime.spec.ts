@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
+import type { IUser, IRole, TenantContext } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
-import type { IUser, IRole } from '@librechat/data-schemas';
 import { notebookModel, saveNotebookNote } from '../../notebook/handlers';
 import { createLeafWorkAssistantTools } from '../work/assistant-tools';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
@@ -128,7 +128,7 @@ function setup(permissions: object, failedLookup = false) {
     getNativeUserId: () => user.id,
     runAsSystem: async <T>(operation: () => Promise<T>) => await operation(),
     tenantStorage: {
-      run: async <T>(_context, operation: () => Promise<T>) => await operation(),
+      run: async <T>(_context: TenantContext, operation: () => Promise<T>) => await operation(),
     },
     findNativeUser: async () => null,
     createNativeUser: async () => undefined,
@@ -294,6 +294,79 @@ it('denied official remote task and work order tools never call the remote busin
   }
   expect(call).not.toHaveBeenCalled();
 });
+
+it.each(['leaf_pms_update_ai_task', 'leaf_pms_update_ai_subtask'])(
+  '%s retains the explicit write approval gate',
+  async (name) => {
+    const call = jest.spyOn(LeafRemoteClient.prototype, 'call');
+    const { runtime } = setup({ LEAF_TASKS: bits });
+    const res = response();
+    await runtime.addConversationWorkContext(chatRequest(), res, 'chat');
+    const tool = res.locals.leafRemoteTools.find((entry: { name: string }) => entry.name === name);
+    const result = JSON.parse(
+      await tool.func({
+        groupId: '1',
+        arguments:
+          name === 'leaf_pms_update_ai_task'
+            ? { ai_tasks_id: '17', status: 'pending' }
+            : { ai_subtasks_id: '21', parent_ai_tasks_id: '17', status: 'pending' },
+      }),
+    );
+    expect(result).toMatchObject({ success: false, code: 'MCP_WRITE_APPROVAL_REQUIRED' });
+    expect(call).not.toHaveBeenCalled();
+  },
+);
+
+it('internal refresh availability does not enable the public push route without a token', async () => {
+  const { runtime } = setup({ LEAF_TASKS: bits });
+  const app = express();
+  app.use(express.json());
+  app.use('/push', runtime.workIdPushRouter);
+  const result = await request(app)
+    .post('/push')
+    .send({ new_task_list: [17] });
+  expect(result.status).toBe(503);
+});
+
+it.each(['leaf_pms_update_ai_task', 'leaf_pms_update_ai_subtask'])(
+  '%s denies native UPDATE even when the AI write has approval',
+  async (name) => {
+    const call = jest.spyOn(LeafRemoteClient.prototype, 'call');
+    const { runtime } = setup({ LEAF_TASKS: { ...bits, UPDATE: false } });
+    const res = response();
+    res.locals.leafRemoteWriteApproval = true;
+    await runtime.addConversationWorkContext(chatRequest(), res, 'chat');
+    const tool = res.locals.leafRemoteTools.find((entry: { name: string }) => entry.name === name);
+    const result = JSON.parse(
+      await tool.func({
+        groupId: '1',
+        arguments:
+          name === 'leaf_pms_update_ai_task'
+            ? { ai_tasks_id: '17', status: 'pending' }
+            : { ai_subtasks_id: '21', parent_ai_tasks_id: '17', status: 'pending' },
+      }),
+    );
+    expect(result).toMatchObject({ success: false, code: 'LEAF_FEATURE_DENIED' });
+    expect(call).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['/work/tasks/1/17', '/work/tasks/1/17/subtasks/21'])(
+  'the actual runtime mount denies native UPDATE for PATCH %s',
+  async (path) => {
+    const call = jest.spyOn(LeafRemoteClient.prototype, 'call');
+    const { runtime } = setup({ LEAF_TASKS: { ...bits, UPDATE: false } });
+    const child = jest.fn((_req, res) => res.json({ success: true }));
+    runtime.router.use(child);
+    const app = express();
+    app.use(express.json());
+    app.use('/leaf', runtime.router);
+    const result = await request(app).patch(`/leaf${path}`).send({ status: 'completed' });
+    expect(result.status).toBe(403);
+    expect(child).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalled();
+  },
+);
 
 it('Notebook save/search tools deny before database services with the request-bound role', async () => {
   const { runtime, getRoleByName } = setup({});

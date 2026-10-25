@@ -13,6 +13,27 @@ The user's Save action uses the existing authorized Task/Subtask/Work Order muta
 Applying a proposal alone does not submit. Attachments are not accepted by this proposal contract:
 the live PMS update tools currently have no attachment upload/link interface.
 
+Task and Subtask edits use `PATCH /work/tasks/:groupId/:taskId` and
+`PATCH /work/tasks/:groupId/:taskId/subtasks/:subtaskId` under `/api/auth/leaf`.
+The native feature gate requires Task UPDATE. The mutation service independently refreshes
+the Login Bridge online, rechecks the authenticated actor, current Group/version and PMS submit
+permission, then the remote client verifies the exact source Task and Subtask parent relationship.
+The general foundation scope remains read/analyze/draft only; it is not widened to grant writes.
+AI mutation tools retain their existing approval gate and use this same service.
+
+Only a source-confirmed one-row update reports `submitted=true`. Its independent shared-snapshot
+refresh reuses the internal exact-ID ingestion service for the parent Task; it does not refresh
+the entire Group or write caller-supplied fields into a local snapshot. A refresh failure is
+reported separately with `snapshotRefreshed=false` and `snapshotRefreshError`; it must not trigger
+a repeated PMS write. The internal service bootstraps the existing `work_id_push_runs/items`
+tables when the source URL is configured. Public push ingestion still additionally requires the
+configured bearer token; constructing the internal service does not enable the public endpoint.
+
+An unconfirmed write returns an unknown-outcome error and disables repeat submission in the
+editor, preserving its draft. Check the actual PMS record before attempting another update.
+Work proposal tool outputs are never shortened for history previews, so restored proposals
+cannot replace full submitted text with clipped strings.
+
 ## Service-owned Group synchronization
 
 The formal API has a separate system-owned ingestion path in `system-sync.ts`. After schema readiness it discovers Group IDs from non-revoked LEAF memberships, then starts a due sync without any browser request or user session. A PostgreSQL advisory lock limits each tenant/Group to one active worker across API replicas. Incomplete runs are eligible for retry after 5 minutes. Each run records source totals, captured/failed counts and a failure code. The tables `work_system_tasks`, `work_system_orders`, and `work_system_sync_runs` are tenant/Group scoped and do not contain a fabricated RiverChat or LEAF user ID. The official Group-scoped Work Order list/pagination and exact full-detail reads are implemented by `LeafWorkOrderMcpReader`; sync captures those records and their source assignee payloads, then reports completeness only when source totals and local captures agree. This is an ingestion contract, not proof that a particular Group has completed a deployed sync. The service starts only when `LEAF_WORK_MCP_URL` is configured.

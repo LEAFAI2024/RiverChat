@@ -4143,6 +4143,7 @@
   "com_ui_leaf_task_approval": "Approval",
   "com_ui_leaf_task_update_success": "Update confirmed by LEAF PMS.",
   "com_ui_leaf_task_update_refresh_pending": "LEAF PMS accepted the update, but the saved view did not refresh. Use Refresh before relying on the displayed details.",
+  "com_ui_leaf_task_update_unknown": "The update may have reached LEAF PMS, but its result could not be confirmed. Check the latest PMS record before submitting again.",
   "com_ui_leaf_task_update_error": "The update could not be confirmed. Check the task before retrying.",
   "com_ui_wo_title": "Work Orders",
   "com_ui_wo_received_handoffs": "Received work handoffs",

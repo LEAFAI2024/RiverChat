@@ -84,6 +84,7 @@ import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
 import { resolveRequestTenantId } from '../../middleware/tenant';
+import { LeafTaskMutationService } from '../work/task-mutations';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
@@ -426,15 +427,14 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       )
     : null;
   const workPushToken = options.env.LEAF_WORK_PUSH_TOKEN?.trim();
-  const workIdPush =
-    workMcpUrl && workPushToken
-      ? new LeafWorkIdPushService(
-          pool,
-          required('LEAF_TENANT_ID'),
-          new LeafWorkClient(workMcpUrl),
-          new LeafWorkOrderMcpReader(workMcpUrl),
-        )
-      : null;
+  const workIdPush = workMcpUrl
+    ? new LeafWorkIdPushService(
+        pool,
+        required('LEAF_TENANT_ID'),
+        new LeafWorkClient(workMcpUrl),
+        new LeafWorkOrderMcpReader(workMcpUrl),
+      )
+    : null;
   const companyForms = new LeafCompanyFormSync(
     pool,
     required('LEAF_TENANT_ID'),
@@ -523,16 +523,17 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       (await actionDependencies.loadConfig({ baseOnly: true })).config?.actionGovernance ?? {},
     ).whatsAppActions.enabled;
   };
-  const workIdPushRouter = workIdPush
-    ? createLeafWorkIdPushRouter({
-        service: workIdPush,
-        getToken: () => options.env.LEAF_WORK_PUSH_TOKEN,
-        ready,
-      })
-    : Router().post('/', (_request, response) => {
-        response.set('Cache-Control', 'no-store');
-        response.status(503).json({ success: false, code: 'WORK_SOURCE_UNAVAILABLE' });
-      });
+  const workIdPushRouter =
+    workIdPush && workPushToken
+      ? createLeafWorkIdPushRouter({
+          service: workIdPush,
+          getToken: () => options.env.LEAF_WORK_PUSH_TOKEN,
+          ready,
+        })
+      : Router().post('/', (_request, response) => {
+          response.set('Cache-Control', 'no-store');
+          response.status(503).json({ success: false, code: 'WORK_SOURCE_UNAVAILABLE' });
+        });
   const voiceReady = ready.then(async () => {
     await voiceSettings.bootstrap();
     await voiceCredentials.bootstrap();
@@ -866,6 +867,23 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
           if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
           const owner = await bridge.context(options.getNativeUserId(req), sessionId);
+          if (definition.remote === 'update_ai_task') {
+            const { ai_tasks_id, ...patch } = input.arguments;
+            if (typeof ai_tasks_id !== 'string') throw new FoundationError('INVALID_WORK_ID');
+            return taskMutations.updateTask(owner, input.groupId, ai_tasks_id, patch);
+          }
+          if (definition.remote === 'update_ai_subtask') {
+            const { ai_subtasks_id, parent_ai_tasks_id, ...patch } = input.arguments;
+            if (typeof ai_subtasks_id !== 'string' || typeof parent_ai_tasks_id !== 'string')
+              throw new FoundationError('INVALID_WORK_ID');
+            return taskMutations.updateSubtask(
+              owner,
+              input.groupId,
+              parent_ai_tasks_id,
+              ai_subtasks_id,
+              patch,
+            );
+          }
           if (!definition.wiki) {
             if (!definition.permission)
               throw new FoundationError('MCP_ACCESS_POLICY_NOT_CONFIGURED');
@@ -1470,6 +1488,28 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       reportFailure: options.reportFailure,
     }),
   );
+  const taskMutations = new LeafTaskMutationService(
+    workMcpUrl
+      ? new LeafRemoteClient(workMcpUrl, 'https://doc.leaf.com.my/api/ai/sop/mcp', () => undefined)
+      : null,
+    foundation,
+    bridge,
+    workIdPush
+      ? async (_owner, groupId, taskId) => {
+          const refreshed = await workIdPush.refresh({
+            id_group: groupId,
+            new_task_list: [Number(taskId)],
+          });
+          return (
+            refreshed.status === 'completed' &&
+            refreshed.items.length === 1 &&
+            refreshed.items[0].kind === 'task' &&
+            refreshed.items[0].id === Number(taskId) &&
+            refreshed.items[0].status === 'updated'
+          );
+        }
+      : undefined,
+  );
   const workOrders = new WorkOrderService(
     options.env.LEAF_WORK_MCP_URL
       ? new LeafRemoteClient(
@@ -1513,6 +1553,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       work,
       workStore,
       workOrders,
+      taskMutations,
       handoffs,
       handoffAdminControls,
       handoffAdminListControls,
