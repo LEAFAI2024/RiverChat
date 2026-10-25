@@ -43,6 +43,8 @@ The active `leaf-task-workspace` OpenSpec records a Group-scoped Task/Subtask re
 
 ## PMS exact-ID push
 
+Chat references returned with `scope: authorized_group_system_captures` read Task/Subtask editor data through `GET /api/auth/leaf/work/system/tasks/:groupId/:taskId`. The authenticated Group read guard and configured tenant are checked before reading the existing hash-verified system snapshot. A missing record returns direct `null`; an operational or authorization failure remains non-success. This endpoint never reads or creates an account capture. The account-specific `/work/tasks/:groupId/:taskId` contract remains for its existing offline and chat-link consumers; it must not be used to resolve a shared system reference. Shared editor data carries no fabricated account capture ID or timestamp.
+
 The service-to-service receiver is `POST /api/integrations/pms/work-ids` (router factory: `createLeafWorkIdPushRouter`). PMS sends `Authorization: Bearer <LEAF_WORK_PUSH_TOKEN>` and a JSON body with the explicit Group ID plus one or both ID arrays:
 
 ```json

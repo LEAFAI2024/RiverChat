@@ -159,6 +159,22 @@ export class LeafWorkService {
     return this.store.capturedTaskCountsByGroup(context, groupIds);
   }
 
+  /** Explicit shared-snapshot read; never falls back to another account's captures. */
+  async systemTask(context: AuthContext, groupId: string, taskId: number): Promise<object | null> {
+    if (
+      !/^[1-9]\d*$/.test(groupId) ||
+      !Number.isSafeInteger(Number(groupId)) ||
+      !Number.isSafeInteger(taskId) ||
+      taskId < 1
+    )
+      throw new FoundationError('INVALID_WORK_ID');
+    const systemWork = this.systemWork;
+    if (!systemWork) throw new FoundationError('WORK_STORE_UNAVAILABLE');
+    return this.store.withAuthorizedGroupRead(context, groupId, (db) =>
+      systemWork.getTaskForTenant(context.tenantId, groupId, taskId, db),
+    );
+  }
+
   /** Backfill verified summaries for already captured Task references when Task discovery is offline. */
   async syncCapturedWorkOrders(
     context: AuthContext,

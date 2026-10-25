@@ -14,6 +14,34 @@ const context: AuthContext = {
 };
 
 describe('LeafWorkService bounded batch', () => {
+  test('guards a shared Task read and never substitutes an account capture', async () => {
+    const db = { query: jest.fn() };
+    const getTask = jest.fn();
+    const withAuthorizedGroupRead = jest
+      .fn()
+      .mockRejectedValueOnce(new FoundationError('PERMISSION_DENIED'))
+      .mockImplementation((_owner, _group, read) => read(db));
+    const snapshot = { scope: 'authorized_group_system_captures', groupId: '764', taskId: 2124 };
+    const getTaskForTenant = jest
+      .fn()
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    const service = new LeafWorkService(
+      { withAuthorizedGroupRead, getTask } as unknown as LeafWorkStore,
+      null,
+      null,
+      { getTaskForTenant } as unknown as LeafSystemWorkSync,
+    );
+    await expect(service.systemTask(context, '765', 2124)).rejects.toThrow('PERMISSION_DENIED');
+    expect(getTaskForTenant).not.toHaveBeenCalled();
+    await expect(service.systemTask(context, '764', 2124)).resolves.toBe(snapshot);
+    expect(getTaskForTenant).toHaveBeenCalledWith('tenant-a', '764', 2124, db);
+    await expect(service.systemTask(context, '764', 2124)).resolves.toBeNull();
+    await expect(service.systemTask(context, '764', 2124)).rejects.toThrow('database unavailable');
+    expect(getTask).not.toHaveBeenCalled();
+    await expect(service.systemTask(context, '0764', 2124)).rejects.toThrow('INVALID_WORK_ID');
+  });
   test('counts only verified source entry dates from local captures without a live client', async () => {
     const task = (id: number, entryDate: string | null, integrity = 'verified') =>
       ({
