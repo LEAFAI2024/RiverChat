@@ -71,6 +71,17 @@ function isInternalChatUrl(value: string | undefined): boolean {
 
 function linkedWorkReference(node: MarkdownNode): MarkdownNode {
   if (node.url?.startsWith('leaf-work:')) return node;
+  const typed = /^leaf:\/\/(task|subtask|work_order)\/([1-9]\d*)$/.exec(node.url ?? '');
+  if (typed && Number.isSafeInteger(Number(typed[2]))) {
+    const [, kind, id] = typed;
+    const label = textContent(node)?.trim();
+    let prefix = 'Task';
+    if (kind === 'work_order') prefix = 'WO';
+    else if (kind === 'subtask') prefix = 'Subtask';
+    return label === id
+      ? linkNode(kind, id, `${prefix} #${id}`)
+      : { ...node, url: `leaf-work:${kind}:${id}` };
+  }
   if (!isInternalChatUrl(node.url)) return node;
   const label = textContent(node)?.trim();
   if (!label) return node;

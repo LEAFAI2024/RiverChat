@@ -104,6 +104,34 @@ beforeEach(() => {
 });
 
 test.each([
+  [task, 'Task'],
+  [{ ...task, kind: 'subtask' as const, id: 18, taskId: 17 }, 'Subtask'],
+  [{ ...task, kind: 'work_order' as const, id: 1253 }, 'WO'],
+])('opens typed leaf URI table links against exact verified source: %s', (reference, prefix) => {
+  renderMarkdown(
+    `| ID | Date | Title | Priority / status | Work requested |\n|---|---|---|---|---|\n| [${reference.id}](leaf://${reference.kind}/${reference.id}) | 23 Oct | Inspection | High | Inspect site |`,
+    [reference],
+  );
+  const button = screen.getByRole('button');
+  expect(button).toHaveTextContent(`${prefix} #${reference.id}`);
+  fireEvent.click(button);
+  expect(mockOpenForEditing).toHaveBeenCalledWith(reference);
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
+
+test.each([
+  [[], 'leaf://work_order/17'],
+  [[task], 'leaf://work_order/17'],
+  [[task, { ...task, groupId: '765' }], 'leaf://task/17'],
+  [[task], 'leaf://task/17?group=764'],
+  [[task], 'leaf://task/9007199254740992'],
+])('keeps unverified, ambiguous or noncanonical leaf URIs inert: %s', (references, href) => {
+  renderMarkdown(`| Task ID |\n|---|\n| [17](${href}) |`, references);
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
+
+test.each([
   ['Task ID', '', task],
   ['Subtask ID', '', { ...task, kind: 'subtask' as const, id: 18, taskId: 17 }],
   ['WO ID', '', { ...task, kind: 'work_order' as const, id: 19 }],
