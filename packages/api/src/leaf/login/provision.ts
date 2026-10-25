@@ -7,6 +7,7 @@ export interface NativeLeafUser {
   idOnTheSource?: string;
   role?: string;
   tenantId?: string;
+  createdAt?: Date | string;
 }
 
 interface NativeUserProvisioningOptions {
