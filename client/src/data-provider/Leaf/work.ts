@@ -223,6 +223,7 @@ export function useUpdateLeafTask(accountId: string, groupId: string, taskId: nu
       throw new Error('LEAF_TASK_UPDATE_RESPONSE_INVALID');
     await Promise.all([
       queryClient.invalidateQueries([QueryKeys.leafWorkTask, accountId, groupId, taskId]),
+      queryClient.invalidateQueries([QueryKeys.leafSystemWorkTask, accountId, groupId, taskId]),
       queryClient.invalidateQueries([QueryKeys.leafWorkTasks, accountId, groupId]),
     ]);
     if (!isLeafSessionCurrent(session)) throw new Error('LEAF_CACHE_LOCKED');

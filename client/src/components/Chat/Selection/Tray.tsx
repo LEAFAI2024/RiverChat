@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Button } from '@librechat/client';
 import type { SelectedReference, WorkReference } from './work';
 import { useWorkOrderDetail } from '~/data-provider/Leaf/workorders';
+import { useLeafSystemWorkTask } from '~/data-provider/Leaf/system';
 import InteractionPanel from '~/components/InteractionPanel';
 import { WorkOrderForm } from '~/components/Leaf/WorkOrders';
 import { useLeafWorkTask } from '~/data-provider/Leaf/work';
@@ -173,7 +174,10 @@ function AuthorizedSelectedWorkEditor({
   const selection = useWorkSelection();
   const taskId = reference.kind === 'task' ? reference.id : reference.taskId;
   const groupId = active ? reference.groupId : undefined;
-  const task = useLeafWorkTask(accountId, groupId, taskId);
+  const shared = reference.scope === 'authorized_group_system_captures';
+  const captured = useLeafWorkTask(accountId, shared ? undefined : groupId, taskId);
+  const system = useLeafSystemWorkTask(accountId, shared ? groupId : undefined, taskId);
+  const task = shared ? system : captured;
 
   if (!active) {
     return (

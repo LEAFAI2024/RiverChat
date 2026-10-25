@@ -10,6 +10,7 @@ export type WorkReference = {
   houseId?: number;
   sourceId: string;
   label: string;
+  scope?: 'authorized_group_system_captures';
 };
 export type WhatsAppChatReference = {
   kind: 'whatsapp_chat';
@@ -414,6 +415,7 @@ export function referencesFromTool(
         return [
           {
             kind: 'subtask' as const,
+            scope: 'authorized_group_system_captures' as const,
             groupId: data.groupId as string,
             id: reference.id,
             taskId: reference.taskId,
@@ -426,6 +428,7 @@ export function referencesFromTool(
       return [
         {
           kind: reference.kind,
+          scope: 'authorized_group_system_captures' as const,
           groupId: data.groupId as string,
           id: reference.id,
           sourceId: reference.sourceId,
