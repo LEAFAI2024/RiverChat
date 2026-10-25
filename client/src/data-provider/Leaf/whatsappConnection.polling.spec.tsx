@@ -246,9 +246,10 @@ test('removing a failed connection query resets recovery for the next page visit
   expect(get).toHaveBeenCalledTimes(4);
 
   firstVisit.unmount();
-  const failedQuery = client.getQueryCache().find({
-    predicate: (query) => query.queryKey.includes('connection'),
-  });
+  const failedQuery = client
+    .getQueryCache()
+    .getAll()
+    .find((query) => query.queryKey.includes('connection'));
   expect(failedQuery).toBeDefined();
   client.removeQueries({ queryKey: failedQuery!.queryKey, exact: true });
 
