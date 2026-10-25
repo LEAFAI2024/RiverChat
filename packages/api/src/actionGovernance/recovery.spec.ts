@@ -29,6 +29,7 @@ function setup(nativeTenantId: string | null = null) {
       toolCallId: 'call',
       agentId: 'agent',
       nativeTenantId,
+      generationTenantId: 'business',
     }),
   });
   const plans = [{ id: '1', userId: 'owner', event }];
@@ -36,7 +37,7 @@ function setup(nativeTenantId: string | null = null) {
     streamId: 'conversation',
     conversationId: 'conversation',
     userId: 'owner',
-    tenantId: nativeTenantId ?? undefined,
+    tenantId: 'business',
     responseMessageId: 'response',
     createdAt: 1000,
     status: 'running',
@@ -157,5 +158,28 @@ it('rejects an invalid native status instead of inventing a terminal result', as
   const state = setup();
   state.getJob().status = 'invalid';
   await expect(state.run()).rejects.toMatchObject({ code: 'WHATSAPP_ACTION_GENERATION_MISMATCH' });
+  expect(state.settle).not.toHaveBeenCalled();
+});
+
+it('retains and explicitly reports historical missing generation scope without guessing or settling', async () => {
+  const state = setup();
+  const metadata = JSON.parse(state.event.executionEvidence!);
+  delete metadata.generationTenantId;
+  state.event.executionEvidence = JSON.stringify(metadata);
+  const original = structuredClone(state.event);
+  await expect(state.run()).resolves.toEqual({ unverified: ['1'] });
+  expect(state.read).not.toHaveBeenCalled();
+  expect(state.settle).not.toHaveBeenCalled();
+  expect(state.event).toEqual(original);
+});
+
+it('distinguishes an explicit unscoped generation identity from historical missing evidence', async () => {
+  const state = setup();
+  const metadata = JSON.parse(state.event.executionEvidence!);
+  metadata.generationTenantId = null;
+  state.event.executionEvidence = JSON.stringify(metadata);
+  delete state.getJob().tenantId;
+  await expect(state.run()).resolves.toEqual({ unverified: [] });
+  expect(state.read).toHaveBeenCalledTimes(1);
   expect(state.settle).not.toHaveBeenCalled();
 });

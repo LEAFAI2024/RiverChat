@@ -93,6 +93,7 @@ function setup(unscoped = false) {
     userId: generation.userId,
     tenantId: generation.tenantId,
     nativeTenantId,
+    generationTenantId: generation.tenantId,
     sources,
     execution,
     read,
@@ -146,6 +147,7 @@ function setup(unscoped = false) {
       {
         ...generation,
         tenantId: nativeTenantId,
+        generationTenantId: generation.tenantId,
         claimWon: true,
         providerExecutionId: 'claimed-segment',
         pendingAction: {
@@ -175,7 +177,7 @@ function setup(unscoped = false) {
       },
       async () => ({
         ...generation,
-        tenantId: nativeTenantId,
+        tenantId: generation.tenantId,
         streamId: generation.conversationId,
         createdAt: generation.runEpoch,
         status: 'running',

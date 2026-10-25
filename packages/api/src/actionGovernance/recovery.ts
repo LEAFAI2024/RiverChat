@@ -12,8 +12,30 @@ export const actionPlanMetadata = z
     toolCallId: z.string().min(1),
     agentId: z.string().min(1),
     nativeTenantId: z.string().min(1).nullable(),
+    generationTenantId: z.string().min(1).nullable(),
   })
   .strict();
+
+const legacyActionPlanMetadata = actionPlanMetadata.omit({ generationTenantId: true });
+
+/** Historical absence is not proof of an unscoped generation identity. */
+export function readActionPlanMetadata(
+  evidence: string,
+):
+  | { ok: true; value: z.infer<typeof actionPlanMetadata> }
+  | { ok: false; error: { code: 'WHATSAPP_ACTION_PLAN_SCOPE_UNVERIFIED' } } {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(evidence);
+  } catch {
+    throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
+  }
+  const current = actionPlanMetadata.safeParse(raw);
+  if (current.success) return { ok: true, value: current.data };
+  if (legacyActionPlanMetadata.safeParse(raw).success)
+    return { ok: false, error: { code: 'WHATSAPP_ACTION_PLAN_SCOPE_UNVERIFIED' } };
+  throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
+}
 
 /** SQL plans survive the PG→native-marker crash window. Recovery owns no provider-send port. */
 export async function recoverWhatsAppActionPlans(options: {
@@ -25,7 +47,8 @@ export async function recoverWhatsAppActionPlans(options: {
     reason: string,
     outcome: 'blocked' | 'cancelled',
   ) => Promise<void>;
-}): Promise<void> {
+}): Promise<{ unverified: string[] }> {
+  const unverified: string[] = [];
   for (const row of options.plans) {
     const event = row.event;
     if (
@@ -36,7 +59,12 @@ export async function recoverWhatsAppActionPlans(options: {
       !whatsappActionToolNames.includes(event.toolName)
     )
       throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
-    const metadata = actionPlanMetadata.parse(JSON.parse(event.executionEvidence));
+    const parsed = readActionPlanMetadata(event.executionEvidence);
+    if (!parsed.ok) {
+      unverified.push(row.id);
+      continue;
+    }
+    const metadata = parsed.value;
     if (
       metadata.agentId !== event.actorId ||
       event.relatedObject?.type !== 'agent_run' ||
@@ -46,6 +74,7 @@ export async function recoverWhatsAppActionPlans(options: {
     const identity: WhatsAppExecutionIdentity = {
       tenantId: options.tenantId,
       nativeTenantId: metadata.nativeTenantId ?? undefined,
+      generationTenantId: metadata.generationTenantId ?? undefined,
       userId: row.userId,
       conversationId: event.conversationId,
       assistantMessageId: metadata.responseMessageId,
@@ -60,7 +89,7 @@ export async function recoverWhatsAppActionPlans(options: {
       job.streamId === identity.conversationId &&
       job.userId === identity.userId &&
       job.createdAt === identity.runEpoch &&
-      job.tenantId === identity.nativeTenantId &&
+      job.tenantId === identity.generationTenantId &&
       job.conversationId === identity.conversationId &&
       job.responseMessageId === identity.assistantMessageId;
     if (exact && ['running', 'requires_action'].includes(job.status)) continue;
@@ -74,4 +103,5 @@ export async function recoverWhatsAppActionPlans(options: {
       exact && job.status === 'aborted' ? 'cancelled' : 'blocked',
     );
   }
+  return { unverified };
 }

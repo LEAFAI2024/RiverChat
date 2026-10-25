@@ -1884,6 +1884,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         res,
         {
           tenantId: resolveNativeRequestTenantId(req),
+          generationTenantId: resolveRequestTenantId(req),
           userId,
           conversationId,
           runEpoch: job.createdAt,

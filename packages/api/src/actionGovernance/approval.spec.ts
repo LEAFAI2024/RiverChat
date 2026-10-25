@@ -14,6 +14,7 @@ import {
 const toolName = 'leaf_company_whatsapp_send';
 const scope: ActionApprovalScope = {
   tenantId: 'synthetic-tenant',
+  generationTenantId: 'synthetic-tenant',
   userId: 'synthetic-owner',
   conversationId: 'synthetic-chat',
   runEpoch: 1000,
@@ -41,6 +42,7 @@ const pending = (): Agents.PendingAction => ({
 });
 const claim = () => ({
   ...scope,
+  tenantId: scope.generationTenantId,
   streamId: scope.conversationId,
   createdAt: scope.runEpoch,
   lastActiveAt: 2000,
@@ -95,6 +97,7 @@ test('no response-local JSON, policy flag, or another response grants authority'
 test.each([
   { userId: 'other' },
   { tenantId: 'other' },
+  { generationTenantId: 'other' },
   { conversationId: 'other' },
   { runEpoch: 999 },
   { assistantMessageId: 'other' },
@@ -328,10 +331,15 @@ test('a resumed durable claim cannot replace an already bound different generati
 });
 
 test.each(['approve', 'reject'] as const)(
-  'binds a single-tenant native %s only against a claim without a tenant',
+  'binds an explicitly unscoped native and generation %s against an unscoped claim',
   async (decision) => {
     const { response, recordDecision } = setup();
-    const native = { ...input(), tenantId: undefined, decisions: { 'call-1': { type: decision } } };
+    const native = {
+      ...input(),
+      tenantId: undefined,
+      generationTenantId: undefined,
+      decisions: { 'call-1': { type: decision } },
+    };
     await bindConsumedActionApprovals(response, native, async () => ({
       ...claim(),
       tenantId: undefined,
@@ -340,10 +348,12 @@ test.each(['approve', 'reject'] as const)(
       expect.not.objectContaining({ tenantId: expect.anything() }),
     );
     if (decision === 'approve') {
-      const receipt = lookup(response, { tenantId: undefined });
+      const receipt = lookup(response, { tenantId: undefined, generationTenantId: undefined });
       expect(receipt).not.toHaveProperty('tenantId');
     } else {
-      expect(() => lookup(response, { tenantId: undefined })).toThrow('ACTION_APPROVAL_REJECTED');
+      expect(() =>
+        lookup(response, { tenantId: undefined, generationTenantId: undefined }),
+      ).toThrow('ACTION_APPROVAL_REJECTED');
     }
     expect(() => lookup(response)).toThrow('ACTION_APPROVAL_CONFLICT');
   },
@@ -353,16 +363,23 @@ test.each([
   [undefined, 'synthetic-tenant'],
   ['synthetic-tenant', undefined],
   ['synthetic-tenant', 'other-tenant'],
-] as const)('rejects native tenant mismatch input=%s claim=%s', async (requested, stored) => {
-  const { response, recordDecision } = setup();
-  await expect(
-    bindConsumedActionApprovals(response, { ...input(), tenantId: requested }, async () => ({
-      ...claim(),
-      tenantId: stored,
-    })),
-  ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_CLAIM_INVALID' });
-  expect(recordDecision).not.toHaveBeenCalled();
-});
+] as const)(
+  'rejects generation identity tenant mismatch input=%s claim=%s',
+  async (requested, stored) => {
+    const { response, recordDecision } = setup();
+    await expect(
+      bindConsumedActionApprovals(
+        response,
+        { ...input(), generationTenantId: requested },
+        async () => ({
+          ...claim(),
+          tenantId: stored,
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_CLAIM_INVALID' });
+    expect(recordDecision).not.toHaveBeenCalled();
+  },
+);
 
 test.each(['', ' ', ' tenant', 'tenant ', 'system', 'tenant\0bad'])(
   'rejects invalid explicit native tenant %j before recording',

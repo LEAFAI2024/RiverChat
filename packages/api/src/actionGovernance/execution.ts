@@ -8,6 +8,7 @@ import type { CrsFactors, CrsAssessment } from './crs';
 import { actionEvent, actionEventId, actionReportEvent, instructionEvent } from './events';
 import { digestActionApprovalArguments } from './approval';
 import { FoundationError } from '../leaf/foundation/types';
+import { readActionPlanMetadata } from './recovery';
 import { assessCrsAction } from './crs';
 
 export interface WhatsAppExecutionIdentity extends Omit<ActionApprovalScope, 'tenantId'> {
@@ -220,6 +221,7 @@ export class WhatsAppActionExecution {
         toolCallId: identity.toolCallId,
         agentId: identity.agentId,
         nativeTenantId: identity.nativeTenantId ?? null,
+        generationTenantId: identity.generationTenantId ?? null,
       }),
     });
     const event = actionLogItemSchema.parse({ ...raw, eventId: plannedEventId(actionId) });
@@ -302,6 +304,18 @@ export class WhatsAppActionExecution {
     }
     if (argumentsDigest && digestActionApprovalArguments(input) !== argumentsDigest)
       throw new FoundationError('WHATSAPP_ACTION_REVIEW_CHANGED');
+    if (!event.executionEvidence) throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
+    const metadata = readActionPlanMetadata(event.executionEvidence);
+    if (!metadata.ok) throw new FoundationError(metadata.error.code);
+    if (
+      metadata.value.generationTenantId !== (receipt.generationTenantId ?? null) ||
+      metadata.value.nativeTenantId !== (receipt.nativeTenantId ?? null) ||
+      metadata.value.responseMessageId !== receipt.assistantMessageId ||
+      metadata.value.runEpoch !== receipt.runEpoch ||
+      metadata.value.toolCallId !== receipt.toolCallId ||
+      metadata.value.agentId !== event.actorId
+    )
+      throw new FoundationError('WHATSAPP_ACTION_GENERATION_MISMATCH');
     const sourceIdentity = {
       tenantId: receipt.tenantId,
       userId: receipt.userId,
@@ -348,6 +362,7 @@ export class WhatsAppActionExecution {
       identity: {
         tenantId: receipt.tenantId,
         nativeTenantId: receipt.nativeTenantId,
+        generationTenantId: receipt.generationTenantId,
         userId: receipt.userId,
         conversationId: receipt.conversationId,
         assistantMessageId: receipt.assistantMessageId,

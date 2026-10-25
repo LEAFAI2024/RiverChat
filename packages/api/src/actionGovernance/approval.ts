@@ -21,6 +21,8 @@ export interface ActionApprovalGeneration {
 export interface ActionApprovalScope extends ActionApprovalGeneration {
   /** Native chat namespace; absent only for a matching single-tenant native claim. */
   readonly tenantId?: string;
+  /** Verified request identity namespace used by the native generation store. */
+  readonly generationTenantId?: string;
 }
 export interface ActionApprovalReceipt extends ActionApprovalScope {
   /** Native approval batch ID; domain actions additionally key by toolCallId. */
@@ -254,6 +256,8 @@ export async function bindConsumedActionApprovals(
       !input.claimWon ||
       !epoch(input.runEpoch) ||
       (input.tenantId !== undefined && (!validId(input.tenantId) || input.tenantId === 'system')) ||
+      (input.generationTenantId !== undefined &&
+        (!validId(input.generationTenantId) || input.generationTenantId === 'system')) ||
       ![
         input.userId,
         input.conversationId,
@@ -274,7 +278,7 @@ export async function bindConsumedActionApprovals(
     if (
       !claim ||
       claim.userId !== input.userId ||
-      claim.tenantId !== input.tenantId ||
+      claim.tenantId !== input.generationTenantId ||
       claim.streamId !== input.conversationId ||
       claim.conversationId !== input.conversationId ||
       claim.status !== 'running' ||
@@ -333,6 +337,9 @@ export async function bindConsumedActionApprovals(
         request.tool_call_id,
         Object.freeze({
           ...(input.tenantId !== undefined ? { tenantId: input.tenantId } : {}),
+          ...(input.generationTenantId !== undefined
+            ? { generationTenantId: input.generationTenantId }
+            : {}),
           userId: input.userId,
           conversationId: input.conversationId,
           runEpoch: input.runEpoch,
@@ -394,6 +401,7 @@ function resolveReceipt(
   const argumentsDigest = digestActionApprovalArguments(input.arguments);
   if (
     receipt.tenantId !== input.tenantId ||
+    receipt.generationTenantId !== input.generationTenantId ||
     receipt.userId !== input.userId ||
     receipt.conversationId !== input.conversationId ||
     receipt.runEpoch !== input.runEpoch ||

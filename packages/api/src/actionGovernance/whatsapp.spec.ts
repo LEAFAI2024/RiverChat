@@ -10,6 +10,7 @@ import {
 const identity: WhatsAppExecutionIdentity = {
   tenantId: 'tenant',
   nativeTenantId: 'tenant',
+  generationTenantId: 'tenant',
   userId: 'owner',
   conversationId: 'conversation',
   assistantMessageId: 'response',

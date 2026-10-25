@@ -5,7 +5,7 @@ import type { ActionGovernanceConfig } from 'librechat-data-provider';
 import type { WhatsAppActionRun, WhatsAppActionGenerationPort } from './generation';
 import type { ActionGovernanceDependencies } from './runtime';
 import type { WhatsAppExecutionIdentity } from './execution';
-import { actionPlanMetadata, recoverWhatsAppActionPlans } from './recovery';
+import { readActionPlanMetadata, recoverWhatsAppActionPlans } from './recovery';
 import { FoundationError } from '../leaf/foundation/types';
 import { WhatsAppActionExecution } from './execution';
 import { ActionDelivery } from './delivery';
@@ -23,7 +23,7 @@ export async function assertWhatsAppActionRunReady(
     job.streamId !== identity.conversationId ||
     job.createdAt !== identity.runEpoch ||
     job.userId !== identity.userId ||
-    job.tenantId !== identity.nativeTenantId ||
+    job.tenantId !== identity.generationTenantId ||
     job.conversationId !== identity.conversationId ||
     job.responseMessageId !== identity.assistantMessageId ||
     job.whatsAppActionRun !== true
@@ -46,7 +46,7 @@ export async function markWhatsAppActionRun(
       job.streamId !== identity.conversationId ||
       job.createdAt !== identity.runEpoch ||
       job.userId !== identity.userId ||
-      job.tenantId !== identity.nativeTenantId ||
+      job.tenantId !== identity.generationTenantId ||
       job.conversationId !== identity.conversationId ||
       job.responseMessageId !== identity.assistantMessageId
     )
@@ -160,12 +160,21 @@ export function createWhatsAppActionGovernance(options: {
     for (const event of events.filter((item) => item.eventType === 'action_planned')) {
       if (!event.toolName || !event.executionEvidence)
         throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
-      const evidence = actionPlanMetadata.parse(JSON.parse(event.executionEvidence));
-      if (evidence.agentId !== event.actorId || evidence.nativeTenantId !== (job.tenantId ?? null))
+      const parsed = readActionPlanMetadata(event.executionEvidence);
+      if (!parsed.ok) {
+        options.reportFailure(parsed.error.code);
+        continue;
+      }
+      const evidence = parsed.value;
+      if (
+        evidence.agentId !== event.actorId ||
+        evidence.generationTenantId !== (job.tenantId ?? null)
+      )
         throw new FoundationError('WHATSAPP_ACTION_PLAN_INVALID');
       const plan = await execution.loadDurablePlan({
         tenantId: options.tenantId,
-        nativeTenantId: job.tenantId,
+        nativeTenantId: evidence.nativeTenantId ?? undefined,
+        generationTenantId: evidence.generationTenantId ?? undefined,
         userId: job.userId,
         conversationId: job.conversationId,
         assistantMessageId: job.responseMessageId,
@@ -190,7 +199,7 @@ export function createWhatsAppActionGovernance(options: {
       afterId: recoveryCursor,
       limit: config.outboxBatchSize,
     });
-    await recoverWhatsAppActionPlans({
+    const recovered = await recoverWhatsAppActionPlans({
       tenantId: options.tenantId,
       plans: rows,
       generation: options.generation,
@@ -199,6 +208,8 @@ export function createWhatsAppActionGovernance(options: {
         await execution.stopAction(plan, reason, outcome);
       },
     });
+    if (recovered.unverified.length > 0)
+      options.reportFailure('WHATSAPP_ACTION_PLAN_SCOPE_UNVERIFIED');
     if (rows.length > 0) recoveryCursor = rows[rows.length - 1].id;
     if (rows.length < config.outboxBatchSize) {
       recoveryCursor = undefined;
