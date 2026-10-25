@@ -994,6 +994,7 @@ describe('useOlderMessages', () => {
     });
     act(() => expect(result.current.loadLatest()).toBe(true));
     await waitFor(() => expect(result.current.loadLatestError).toBe(true));
+    expect(result.current.acceptedLatestRequest).toBe(0);
     expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toBe(cached);
     expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe(
       'original-cursor',
@@ -1003,6 +1004,7 @@ describe('useOlderMessages', () => {
       expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toEqual([cached[1]]),
     );
     expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toEqual([cached[1]]);
+    await waitFor(() => expect(result.current.acceptedLatestRequest).toBe(1));
     unmount();
     queryClient.clear();
   });
@@ -1038,6 +1040,7 @@ describe('useOlderMessages', () => {
     expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe('next-cursor');
     expect(result.current.hasLoadedOlder).toBe(false);
     expect(result.current.canLoadLatest).toBe(false);
+    expect(result.current.acceptedLatestRequest).toBe(1);
     unmount();
   });
 
@@ -1067,6 +1070,7 @@ describe('useOlderMessages', () => {
         ?.map((item) => item.messageId),
     ).toEqual(['older', 'recent', 'new-stream-message']);
     expect(result.current.loadLatestError).toBe(false);
+    expect(result.current.acceptedLatestRequest).toBe(0);
     unmount();
   });
 

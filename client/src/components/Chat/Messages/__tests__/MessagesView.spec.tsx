@@ -10,6 +10,7 @@ let mockMountWindow: { start: number; end: number } | null = null;
 let mockProgressiveAnchorBottom: boolean | undefined;
 let mockScrollToBottomHandler: React.MouseEventHandler<HTMLButtonElement> | null = null;
 const mockScrollableRef = { current: null as HTMLDivElement | null };
+const mockLatestScroll = jest.fn();
 
 jest.mock('jotai', () => ({
   ...jest.requireActual('jotai'),
@@ -28,6 +29,7 @@ jest.mock('~/hooks', () => ({
     scrollableRef: mockScrollableRef,
     messagesEndRef: { current: null },
     handleSmoothToRef: jest.fn(),
+    scrollToBottom: mockLatestScroll,
     debouncedHandleScroll: jest.fn(),
     handleNearBottomChange: jest.fn(),
   }),
@@ -40,6 +42,11 @@ jest.mock('~/Providers', () => ({
   MessagesViewProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useChatContext: () => ({ index: 0, latestMessageDepth: 0, messagesKey: mockMessagesKey }),
   useFileMapContext: () => ({}),
+}));
+
+jest.mock('~/hooks/Messages/useVirtualMessageScrolling', () => ({
+  __esModule: true,
+  default: () => jest.requireMock('~/hooks').useMessageScrolling(),
 }));
 
 jest.mock('~/hooks/Messages', () => ({
@@ -140,6 +147,80 @@ function scrollUpToTop(scrollable: HTMLDivElement, deltaY = -100): void {
 }
 
 describe('MessagesView pending steers', () => {
+  it('drops a failed latest follow token before a subsequent final newer-page bottom request', () => {
+    const olderMessages = {
+      hasOlder: true,
+      hasNewer: true,
+      isLoadingOlder: false,
+      isLoadingNewer: false,
+      loadOlderError: false,
+      loadLatestError: false,
+      loadOlder: jest.fn(() => false),
+      loadLatest: jest.fn(() => !olderMessages.isLoadingNewer),
+    };
+    const content = () => (
+      <MessagesView
+        messages={messageTree}
+        messagesTree={messageTree}
+        olderMessages={olderMessages}
+      />
+    );
+    const view = render(content());
+    act(() =>
+      mockScrollToBottomHandler?.({
+        preventDefault: jest.fn(),
+      } as unknown as React.MouseEvent<HTMLButtonElement>),
+    );
+    olderMessages.loadLatestError = true;
+    view.rerender(content());
+    olderMessages.isLoadingNewer = true;
+    view.rerender(content());
+    mockLatestScroll.mockClear();
+    act(() =>
+      mockScrollToBottomHandler?.({
+        preventDefault: jest.fn(),
+      } as unknown as React.MouseEvent<HTMLButtonElement>),
+    );
+    olderMessages.isLoadingNewer = false;
+    olderMessages.hasNewer = false;
+    view.rerender(content());
+    expect(mockLatestScroll).toHaveBeenCalledTimes(1);
+  });
+  it('retries a previous latest failure after a page pending at a new bottom request finishes', () => {
+    mockFlatThread = true;
+    const olderMessages = {
+      hasOlder: true,
+      hasNewer: true,
+      isLoadingOlder: true,
+      isLoadingNewer: false,
+      loadOlderError: false,
+      loadLatestError: true,
+      loadOlder: jest.fn(() => false),
+      loadLatest: jest.fn(() => !olderMessages.isLoadingOlder),
+    };
+    const view = render(
+      <MessagesView
+        messages={messageTree}
+        messagesTree={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    act(() =>
+      mockScrollToBottomHandler?.({
+        preventDefault: jest.fn(),
+      } as unknown as React.MouseEvent<HTMLButtonElement>),
+    );
+    expect(olderMessages.loadLatest).toHaveBeenCalledTimes(1);
+    olderMessages.isLoadingOlder = false;
+    view.rerender(
+      <MessagesView
+        messages={messageTree}
+        messagesTree={messageTree}
+        olderMessages={olderMessages}
+      />,
+    );
+    expect(olderMessages.loadLatest).toHaveBeenCalledTimes(2);
+  });
   beforeEach(() => {
     mockMessagesKey = 'convo-1';
     mockConversationId = 'convo-1';
@@ -517,7 +598,8 @@ describe('MessagesView pending steers', () => {
       <MessagesView messagesTree={withNewer} messages={withNewer} olderMessages={olderMessages} />,
     );
 
-    expect(scrollable.scrollTop).toBe(800);
+    expect(loadNewer).toHaveBeenCalledTimes(1);
+    // End positioning is delegated to the renderer, not a second host scrollTop write.
   });
 
   it('preserves the reader anchor after a large cache eviction and input during the request', () => {
@@ -917,8 +999,10 @@ describe('MessagesView pending steers', () => {
     expect(loadNewer).not.toHaveBeenCalled();
   });
 
-  it('loads one newer page at the initial end once and does not reload on reflow', () => {
+  it('requests the latest page directly when reopening a historical window', () => {
+    mockFlatThread = true;
     const loadNewer = jest.fn(() => true);
+    const loadLatest = jest.fn(() => true);
     const olderMessages = {
       hasOlder: false,
       hasNewer: true,
@@ -928,6 +1012,8 @@ describe('MessagesView pending steers', () => {
       loadNewerError: false,
       loadOlder: jest.fn(() => false),
       loadNewer,
+      loadLatest,
+      isLoadingLatest: false,
     };
     const { rerender } = render(
       <MessagesView
@@ -948,7 +1034,9 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
-    expect(loadNewer).toHaveBeenCalledTimes(1);
+    expect(loadNewer).not.toHaveBeenCalled();
+    expect(loadLatest).toHaveBeenCalledTimes(1);
+    olderMessages.isLoadingLatest = true;
 
     rerender(
       <MessagesView
@@ -957,7 +1045,8 @@ describe('MessagesView pending steers', () => {
         olderMessages={olderMessages}
       />,
     );
-    expect(loadNewer).toHaveBeenCalledTimes(1);
+    expect(loadNewer).not.toHaveBeenCalled();
+    expect(loadLatest).toHaveBeenCalledTimes(1);
   });
 
   it('does not apply an old scroll snapshot to a different conversation', () => {
@@ -1130,7 +1219,7 @@ describe('MessagesView pending steers', () => {
     expect(loadOlder).toHaveBeenCalledTimes(1);
   });
 
-  it('loads an initial older page when the first page does not overflow the viewport', () => {
+  it('keeps a short initial page at latest until the reader asks for history', () => {
     const loadOlder = jest.fn(() => true);
     const originalObserver = global.ResizeObserver;
     let notify: ResizeObserverCallback | undefined;
@@ -1164,6 +1253,8 @@ describe('MessagesView pending steers', () => {
     act(() => notify?.([], {} as ResizeObserver));
     global.ResizeObserver = originalObserver;
 
+    expect(loadOlder).not.toHaveBeenCalled();
+    scrollUpToTop(mockScrollableRef.current!);
     expect(loadOlder).toHaveBeenCalledTimes(1);
   });
 

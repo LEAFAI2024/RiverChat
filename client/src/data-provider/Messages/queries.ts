@@ -140,6 +140,7 @@ export function useOlderMessages(
   const queryClient = useQueryClient();
   const [completedOlderRequest, setCompletedOlderRequest] = useState(0);
   const [completedNewerRequest, setCompletedNewerRequest] = useState(0);
+  const [acceptedLatestRequest, setAcceptedLatestRequest] = useState(0);
   const conversationIdRef = useRef(conversationId);
   const requestGeneration = useRef(0);
   const pendingPageRequest = useRef<number | null>(null);
@@ -356,6 +357,9 @@ export function useOlderMessages(
         if (pendingPageRequest.current === generation) pendingPageRequest.current = null;
         if (latestSnapshot.current?.generation === generation) latestSnapshot.current = null;
       },
+      onSuccess: (accepted) => {
+        if (accepted) setAcceptedLatestRequest((value) => value + 1);
+      },
     },
   );
   const resetMutation = mutation.reset;
@@ -402,6 +406,7 @@ export function useOlderMessages(
     isLoadingOlder: mutation.isLoading,
     completedOlderRequest,
     completedNewerRequest,
+    acceptedLatestRequest,
     loadOlderError: mutation.isError,
     hasNewer: typeof newerCursor === 'string' && newerCursor.length > 0,
     isLoadingNewer: newerMutation.isLoading,

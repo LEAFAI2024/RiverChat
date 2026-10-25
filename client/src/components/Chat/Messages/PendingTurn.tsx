@@ -34,10 +34,12 @@ export default function PendingTurn({
   scrollableRef,
   messages,
   maximizeChatSpace = false,
+  onFollow,
 }: {
   scrollableRef?: RefObject<HTMLDivElement | null>;
   messages?: TMessage[] | null;
   maximizeChatSpace?: boolean;
+  onFollow?: () => void;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -87,9 +89,13 @@ export default function PendingTurn({
     if (distanceFromEnd > FOLLOW_THRESHOLD_PX) {
       return;
     }
+    if (onFollow) {
+      onFollow();
+      return;
+    }
     const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
     row.scrollIntoView({ block: 'end', behavior: reduceMotion ? 'auto' : 'smooth' });
-  }, [shown, scrollableRef]);
+  }, [shown, scrollableRef, onFollow]);
 
   if (!shown) {
     return null;
