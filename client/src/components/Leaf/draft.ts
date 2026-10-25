@@ -28,8 +28,10 @@ export function findWorkDraft(messages: TMessage[], selected: DraftTarget): Work
     return null;
   const proposals: LeafWorkDraftFields[] = [];
   for (const part of message.content ?? []) {
+    if (!part || typeof part !== 'object') return null;
     if (part.type !== ContentTypes.TOOL_CALL) continue;
     const call = part.tool_call;
+    if (!call || typeof call !== 'object') return null;
     if (
       !('name' in call) ||
       call.name !== 'leaf_prepare_work_update' ||
