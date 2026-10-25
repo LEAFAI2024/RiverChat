@@ -82,10 +82,36 @@ function linkedWorkReference(node: MarkdownNode): MarkdownNode {
   return { ...node, url: `leaf-work:${referenceKind(match)}:${id}` };
 }
 
+function linkTableIds(table: MarkdownNode) {
+  const rows = table.children;
+  if (!rows?.length) return;
+  const headers = rows[0].children?.map((cell) => textContent(cell)?.trim().toLowerCase());
+  if (!headers) return;
+  const columns = headers.map((header) => {
+    if (/^task\s+(?:id|#)$/.test(header ?? '')) return 'task';
+    if (/^subtask\s+(?:id|#)$/.test(header ?? '')) return 'subtask';
+    if (/^(?:work\s+order|wo)\s+(?:id|#)$/.test(header ?? '')) return 'work_order';
+    if (header === 'id' && headers.includes('work requested')) return 'work_order';
+    return undefined;
+  });
+  for (const row of rows.slice(1)) {
+    row.children?.forEach((cell, index) => {
+      const kind = columns[index];
+      if (!kind || cell.children?.length !== 1 || cell.children[0].type !== 'text') return;
+      const label = cell.children[0].value ?? '';
+      const id = label.trim();
+      if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) return;
+      const prefix = { task: 'Task', subtask: 'Subtask', work_order: 'WO' }[kind];
+      cell.children = [linkNode(kind, id, `${prefix} #${id}`)];
+    });
+  }
+}
+
 /** Link only explicit work identifiers; the renderer validates them against source-backed refs. */
 export default function remarkWorkReferences() {
   return (tree: MarkdownNode) => {
     const visit = (parent: MarkdownNode) => {
+      if (parent.type === 'table') linkTableIds(parent);
       const children = parent.children;
       if (!children) return;
       const next: MarkdownNode[] = [];
