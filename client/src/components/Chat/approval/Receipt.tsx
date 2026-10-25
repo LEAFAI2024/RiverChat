@@ -1,5 +1,7 @@
 import type { TranslationKeys } from '~/hooks';
+import { formatDisplayDateTime } from '~/utils/date';
 import { useLocalize } from '~/hooks';
+import WhatsAppMark from './Mark';
 
 const detailFields: readonly [string, TranslationKeys][] = [
   ['status', 'com_ui_whatsapp_detail_status'],
@@ -33,10 +35,20 @@ export default function WhatsAppReceipt({
   const result = receiptRecord(output);
   const details = detailFields.flatMap(([field, label]) => {
     const value = result?.[field];
-    return typeof value === 'string' ? [{ field, label, value }] : [];
+    if (typeof value !== 'string') return [];
+    if (field !== 'acknowledgedAt') return [{ field, label, value }];
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return [];
+    return [{ field, label, value: formatDisplayDateTime(date, { timeZoneName: 'short' }) }];
   });
   return (
     <div className="space-y-2 p-3 text-sm">
+      <div className="flex items-center gap-2 text-text-primary">
+        <WhatsAppMark />
+        <span className="font-medium">
+          {localize(readOnly ? 'com_ui_whatsapp_tool_messages' : 'com_ui_whatsapp_tool_send')}
+        </span>
+      </div>
       <p className="text-text-primary">
         {localize(
           readOnly
