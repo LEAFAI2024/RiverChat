@@ -1,6 +1,6 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { WorkSelectionProvider } from './context';
 import WorkSelectionResults from './Results';
 import WorkSelectionTray from './Tray';
@@ -81,6 +81,41 @@ const output = JSON.stringify({
       },
     ],
   },
+});
+
+test('read failure expires outside the composer without removing selected work, and can reopen', () => {
+  jest.useFakeTimers();
+  try {
+    const refetch = jest.fn();
+    mockUseLeafWorkTask.mockReturnValue({ isLoading: false, isError: true, refetch });
+    const view = render(
+      <MemoryRouter>
+        <WorkSelectionProvider accountId="account-1">
+          <WorkSelectionResults name="leaf_search_captured_tasks" output={output} />
+          <WorkSelectionTray />
+        </WorkSelectionProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_task #2032' }));
+    const opener = screen.getByRole('button', {
+      name: 'com_ui_view com_ui_leaf_work_type_task #2032: Work Permit Application - A-4-2',
+    });
+    fireEvent.click(opener);
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_work_error');
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_leaf_retry' }));
+    expect(refetch).toHaveBeenCalledTimes(1);
+    act(() => jest.advanceTimersByTime(10_000));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('checkbox', { name: 'com_ui_leaf_work_type_task #2032' }),
+    ).toBeChecked();
+    fireEvent.click(opener);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    view.unmount();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test('selects a captured Task and shows a removable reference beside the composer', () => {
