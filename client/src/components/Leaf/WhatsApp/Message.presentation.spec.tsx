@@ -2,8 +2,8 @@ import axios from 'axios';
 import i18next from 'i18next';
 import { webcrypto } from 'node:crypto';
 import { I18nextProvider } from 'react-i18next';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { WhatsAppMessage } from '../../../../../packages/data-provider/src/whatsapp';
 import { beginLeafSession, lockActiveLeafSession } from '~/data-provider/Leaf/session';
 import translation from '~/locales/en/translation.json';
@@ -17,7 +17,7 @@ jest.mock('~/hooks/AuthContext', () => ({
     user: { id: 'presentation-user', provider: 'leaf' },
   }),
 }));
-jest.mock('~/components/Nav/Settings/index', () => ({ SettingsDialog: () => null }));
+jest.mock('~/components/Nav/Settings/Dialog', () => ({ __esModule: true, default: () => null }));
 jest.mock('librechat-data-provider/react-query', () => ({}));
 jest.mock('../../../../../packages/client/src/components/Field.css', () => ({}));
 jest.mock('../../../../../packages/client/src/components/Tooltip.css', () => ({}));
@@ -85,6 +85,30 @@ function mount(props: Parameters<typeof Message>[0]) {
 function body() {
   return screen.getByRole('article').querySelector(':scope > p.whitespace-pre-wrap')?.textContent;
 }
+
+test('long incoming and outgoing messages expand locally without changing source or sending', () => {
+  const text = 'Original message\n'.repeat(40);
+  const message = Object.freeze({ ...source, text });
+  const view = mount({ message });
+  fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+  expect(screen.getByRole('article').querySelector('p.whitespace-pre-wrap')?.textContent).toBe(
+    text,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
+  expect(message.text).toBe(text);
+  expect(axios.post).not.toHaveBeenCalled();
+  view.unmount();
+  mount({ message: { ...message, fromMe: true } });
+  expect(screen.getByRole('button', { name: 'Read more' })).toHaveAttribute(
+    'aria-expanded',
+    'false',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+  expect(screen.getByRole('article').querySelector('p.whitespace-pre-wrap')?.textContent).toBe(
+    text,
+  );
+  expect(axios.post).not.toHaveBeenCalled();
+});
 
 test.each(['Exact original', 'First line\nSecond line', '  Exact original  ', '(message)'])(
   'deduplicates the exact source prefix once without trimming: %j',
