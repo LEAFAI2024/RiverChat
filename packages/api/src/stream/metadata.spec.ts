@@ -53,3 +53,8 @@ it.each([null, {}, 'malformed', { ...completion, invocationMode: 'autonomous' }]
     );
   },
 );
+
+test('carries only the affirmative server WhatsApp action marker', () => {
+  expect(sanitizeJobMetadata({ whatsAppActionRun: true })).toEqual({ whatsAppActionRun: true });
+  expect(sanitizeJobMetadata({})).not.toHaveProperty('whatsAppActionRun');
+});

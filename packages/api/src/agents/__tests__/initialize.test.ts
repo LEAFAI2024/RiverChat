@@ -1,3 +1,4 @@
+import { resolveActionTurn } from '../../actionGovernance/turn';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -361,6 +362,58 @@ describe('initializeAgent — scoped LEAF work tool registration', () => {
       'leaf_company_whatsapp_messages',
     ]);
     expect(resolveLeafExecutionTools(res, 'leaf', agent.id, whatsappToolNames)).toHaveLength(3);
+  });
+  test('installs governed query and send tools instead of unlogged read tools', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    if (!req.config) throw new Error('Missing test application configuration');
+    req.config.endpoints = { agents: { toolApproval: { enabled: true, mode: 'bypass' } } };
+    res.locals = { leafWhatsAppActionPort: jest.fn(), leafWhatsAppCompanyLineReadPort: jest.fn() };
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    const installed: readonly GenericTool[] = result.tools;
+    const names = installed
+      .filter((item) => typeof item !== 'string' && item.name.includes('whatsapp'))
+      .map((item) => item.name);
+    expect(names).toEqual([
+      'leaf_company_whatsapp_lines',
+      'leaf_company_whatsapp_chats',
+      'leaf_company_whatsapp_messages',
+      'leaf_company_whatsapp_send',
+    ]);
+    expect(resolveLeafExecutionTools(res, 'leaf', agent.id, names)).toHaveLength(4);
+    expect(res.locals.leafWhatsAppCompanyLineReadPort).not.toHaveBeenCalled();
+    expect(res.locals.leafWhatsAppActionPort).not.toHaveBeenCalled();
+  });
+  test('rejects governed tools without native approval support instead of falling back', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    res.locals = { leafWhatsAppActionPort: jest.fn(), leafWhatsAppCompanyLineReadPort: jest.fn() };
+    await expect(
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent: true,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+        },
+        db,
+      ),
+    ).rejects.toThrow('WHATSAPP_ACTION_APPROVAL_RUNTIME_REQUIRED');
+    expect(res.locals.leafWhatsAppCompanyLineReadPort).not.toHaveBeenCalled();
   });
   test('does not register WhatsApp query tools when the loader omits structured tools', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
@@ -6942,5 +6995,72 @@ describe('initializeAgent turn delivery routing', () => {
     const [toolsOrder] = loadTools.mock.invocationCallOrder;
     expect(optionsOrder).toBeLessThan(filesOrder);
     expect(filesOrder).toBeLessThan(toolsOrder);
+  });
+});
+
+describe('initializeAgent trusted action turn binding', () => {
+  test.each([
+    ['leaf', true, true],
+    ['leaf', false, false],
+    ['local', true, false],
+  ])(
+    'binds only normalized primary LEAF params provider=%s primary=%s',
+    async (provider, isInitialAgent, expected) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      req.user = { ...req.user, provider } as ServerRequest['user'];
+      req.body = {
+        parentMessageId: 'raw-spoof-human',
+        messageId: 'raw-spoof-assistant',
+      } as ServerRequest['body'];
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          isInitialAgent,
+          conversationId: 'conversation-1',
+          requestBody: { parentMessageId: 'human-1', messageId: 'assistant-1' },
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+        },
+        db,
+      );
+      const result = resolveActionTurn(res, 'user-1');
+      expect(result.ok).toBe(expected);
+      if (result.ok) {
+        expect(result.value).toMatchObject({
+          userId: 'user-1',
+          conversationId: 'conversation-1',
+          instructionMessageId: 'human-1',
+          assistantMessageId: 'assistant-1',
+        });
+      }
+    },
+  );
+  test('does not fall back to req.body when normalized message identity is absent', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { ...req.user, provider: 'leaf' } as ServerRequest['user'];
+    req.body = {
+      parentMessageId: 'raw-human',
+      messageId: 'raw-assistant',
+    } as ServerRequest['body'];
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        isInitialAgent: true,
+        conversationId: 'conversation-1',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+      },
+      db,
+    );
+    expect(resolveActionTurn(res, 'user-1')).toEqual({
+      ok: false,
+      error: { code: 'ACTION_TURN_INVALID' },
+    });
   });
 });

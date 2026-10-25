@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { actionPolicySchema } from 'librechat-data-provider';
-import type { ActionPolicy, ActionPolicyScopeType } from 'librechat-data-provider';
+import type { ActionPolicy, ActionPolicyScopeType, ActionLogItem } from 'librechat-data-provider';
 
-export const crsFactorsSchema = z
+export const crsFactorsSchema: z.ZodType<CrsFactors> = z
   .object({
     risk: z.number().int().safe().nonnegative(),
     urgency: z.number().int().safe().nonnegative(),
@@ -17,7 +17,7 @@ export const crsFactorsSchema = z
   })
   .strict();
 
-export type CrsFactors = z.infer<typeof crsFactorsSchema>;
+export type CrsFactors = NonNullable<NonNullable<ActionLogItem['crs']>['breakdown']>;
 export type CrsPolicyScope = { scopeType: ActionPolicyScopeType; scopeId: string };
 export type CrsDecision = 'auto_execute' | 'requires_approval' | 'blocked' | 'unscorable';
 

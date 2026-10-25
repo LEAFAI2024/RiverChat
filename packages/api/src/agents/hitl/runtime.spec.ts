@@ -215,6 +215,72 @@ describe('buildHITLRunWiring host-hook composition', () => {
   });
 });
 
+describe('denied-call auditing', () => {
+  test.each([
+    [undefined, 'unrelated_tool', true],
+    ['^governed_tool$', 'governed_tool', true],
+    ['^governed_tool$', 'unrelated_tool', false],
+    ['[', 'governed_tool', false],
+  ])('respects matcher %s for %s', async (matcher, toolName, expected) => {
+    const onDenied = jest.fn(async () => ({}));
+    const wiring = buildHITLRunWiring(
+      { enabled: true },
+      {},
+      [],
+      [{ hook: async () => ({}), matcher, onDenied }],
+    );
+    await executeHooks({
+      registry: wiring!.hooks,
+      matchQuery: toolName,
+      input: {
+        hook_event_name: 'PermissionDenied',
+        runId: 'synthetic-run',
+        toolName,
+        toolInput: { exact: 'synthetic proposal' },
+        toolUseId: 'synthetic-call',
+        reason: 'Synthetic static policy denial',
+      },
+    });
+    expect(onDenied).toHaveBeenCalledTimes(expected ? 1 : 0);
+  });
+
+  test('matches aliases discovered after wiring without registering duplicate callbacks', async () => {
+    const onDenied = jest.fn(async () => ({}));
+    const wiring = buildHITLRunWiring(
+      { enabled: true },
+      {},
+      [],
+      [{ hook: async () => ({}), matcher: '^legacy_tool$', onDenied }],
+    );
+    const notify = () =>
+      executeHooks({
+        registry: wiring!.hooks,
+        matchQuery: 'current_tool',
+        input: {
+          hook_event_name: 'PermissionDenied',
+          runId: 'synthetic-run',
+          toolName: 'current_tool',
+          toolInput: {},
+          toolUseId: 'synthetic-call',
+          reason: 'Synthetic static policy denial',
+        },
+      });
+    await notify();
+    expect(onDenied).not.toHaveBeenCalled();
+    wiring!.addMCPToolAliases([{ name: 'current_tool', aliasName: 'legacy_tool' }], {
+      enabled: true,
+    });
+    await notify();
+    expect(onDenied).toHaveBeenCalledTimes(1);
+    expect(wiring!.hooks.getMatchers('PermissionDenied')).toHaveLength(1);
+  });
+
+  test('does not add a denied-event hook when no recorder is provided', () => {
+    const wiring = buildHITLRunWiring({ enabled: true }, {}, [], [{ hook: async () => ({}) }]);
+    expect(wiring!.hooks.getMatchers('PermissionDenied')).toHaveLength(0);
+  });
+});
+
 describe('tool approval execution scope', () => {
   test('reconstructs the same scope for repeated approval resumes', () => {
     const generation = { responseMessageId: 'response-1', jobCreatedAt: 1000 };

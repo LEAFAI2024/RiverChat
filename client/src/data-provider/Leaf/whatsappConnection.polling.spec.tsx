@@ -272,7 +272,7 @@ test('feature status gets one delayed recovery read after a transient error', as
   const { result } = renderHook(() => useWhatsAppFeatures(userId), { wrapper });
   await waitFor(() => expect(result.current.error).toBe(failure));
   await tick(10000);
-  await waitFor(() => expect(result.current.data).toEqual(features));
+  await waitFor(() => expect(result.current.data).toEqual({ ...features, aiReplyMode: 'legacy' }));
   expect(get).toHaveBeenCalledTimes(3);
 });
 
@@ -292,7 +292,7 @@ test('a later feature error also gets one recovery read after the previous read 
   const { result } = renderHook(() => useWhatsAppFeatures(userId), { wrapper });
   await waitFor(() => expect(result.current.error).toBe(firstFailure));
   await tick(6000);
-  await waitFor(() => expect(result.current.data).toEqual(features));
+  await waitFor(() => expect(result.current.data).toEqual({ ...features, aiReplyMode: 'legacy' }));
   await act(async () => {
     const refetch = result.current.refetch();
     await jest.advanceTimersByTimeAsync(250);
@@ -300,7 +300,7 @@ test('a later feature error also gets one recovery read after the previous read 
   });
   await waitFor(() => expect(result.current.error).toBe(secondFailure));
   await tick(6000);
-  await waitFor(() => expect(result.current.data).toEqual(features));
+  await waitFor(() => expect(result.current.data).toEqual({ ...features, aiReplyMode: 'legacy' }));
   expect(get).toHaveBeenCalledTimes(6);
 });
 
@@ -504,4 +504,32 @@ test('a client error remains visible without automatic retries until explicit re
   expect(result.current.data).toEqual(stopped);
   await tick();
   expect(get).toHaveBeenCalledTimes(4);
+});
+
+test.each(['native', 'legacy', undefined] as const)(
+  'features parse the explicit reply mode or legacy API absence: %s',
+  async (aiReplyMode) => {
+    const payload = {
+      connections: true,
+      dailySummary: false,
+      manualSend: true,
+      ...(aiReplyMode === undefined ? {} : { aiReplyMode }),
+    };
+    jest.spyOn(axios, 'get').mockResolvedValue({ data: payload });
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useWhatsAppFeatures(userId), { wrapper });
+    await waitFor(() =>
+      expect(result.current.data).toEqual({ ...payload, aiReplyMode: aiReplyMode ?? 'legacy' }),
+    );
+  },
+);
+
+test('an invalid explicit reply mode is an error, never a legacy-mode fallback', async () => {
+  jest.spyOn(axios, 'get').mockResolvedValue({
+    data: { connections: true, dailySummary: false, manualSend: true, aiReplyMode: 'invalid' },
+  });
+  const { wrapper } = setup();
+  const { result } = renderHook(() => useWhatsAppFeatures(userId), { wrapper });
+  await waitFor(() => expect(result.current.isError).toBe(true));
+  expect(result.current.data).toBeUndefined();
 });

@@ -1,7 +1,7 @@
 import { useLayoutEffect } from 'react';
 import { createHash } from 'crypto';
-import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
+import { Link, MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 import {
@@ -62,7 +62,7 @@ jest.mock('librechat-data-provider', () => ({
   ).notebookDailyProvenanceSchema,
   notebookCategoryPathSchema: jest.requireActual('../../../../packages/data-provider/src/notebook')
     .notebookCategoryPathSchema,
-  QueryKeys: { notebook: 'notebook' },
+  QueryKeys: { notebook: 'notebook', actionLog: 'actionLog' },
   MutationKeys: {
     createNotebook: 'createNotebook',
     updateNotebook: 'updateNotebook',
@@ -71,6 +71,7 @@ jest.mock('librechat-data-provider', () => ({
   },
   dataService: {
     getNotebook: jest.fn(),
+    getActionLog: jest.fn(),
     createNotebook: jest.fn(),
     updateNotebook: jest.fn(),
     generateNotebookDaily: jest.fn(),
@@ -91,6 +92,7 @@ const item: NotebookItem = {
   archived: false,
 };
 const getNotebook = jest.mocked(dataService.getNotebook);
+const getActionLog = jest.mocked(dataService.getActionLog);
 const createNotebook = jest.mocked(dataService.createNotebook);
 const updateNotebook = jest.mocked(dataService.updateNotebook);
 const generateNotebookDaily = jest.mocked(dataService.generateNotebookDaily);
@@ -141,6 +143,7 @@ beforeEach(() => {
   mockAuthUser = { id: 'owner' };
   mockActionPermissions = { CREATE: true, UPDATE: true, DELETE: true };
   getNotebook.mockReset().mockResolvedValue({ items: [item] });
+  getActionLog.mockReset().mockResolvedValue({ items: [] });
   createNotebook.mockReset().mockResolvedValue(item);
   updateNotebook.mockReset().mockResolvedValue(item);
   generateNotebookDaily.mockReset();
@@ -1098,4 +1101,81 @@ it('reports category load failure without hiding the independently loaded notes'
   setup();
   expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_notebook_categories_error');
   expect(screen.getByRole('button', { name: item.title })).toBeInTheDocument();
+});
+
+it('opens the read-only Action Log only on selection and preserves note search across tabs', async () => {
+  setup();
+  await screen.findByText(item.title);
+  expect(getActionLog).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('com_ui_notebook_search'), {
+    target: { value: 'supplier' },
+  });
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_action_log_title' }));
+  expect(await screen.findByText('com_ui_action_log_empty')).toBeInTheDocument();
+  expect(screen.queryByLabelText('com_ui_notebook_search')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'com_ui_notebook_add' })).toBeNull();
+  expect(screen.queryByText('com_ui_action_governance_title')).toBeNull();
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_notes' }));
+  expect(screen.getByLabelText('com_ui_notebook_search')).toHaveValue('supplier');
+  expect(await screen.findByRole('button', { name: item.title })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_daily' }));
+  expect(await screen.findByText('com_ui_notebook_daily_scope')).toBeInTheDocument();
+});
+
+it('allows keyboard activation of the Action Log and prevents tab changes with an unsaved note', async () => {
+  setup();
+  await screen.findByText(item.title);
+  screen.getByRole('tab', { name: 'com_ui_notebook_notes' }).focus();
+  await userEvent.keyboard('{End}');
+  expect(await screen.findByText('com_ui_action_log_empty')).toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: 'com_ui_action_log_title' })).toHaveFocus();
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_notebook_notes' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_notebook_add' }));
+  expect(screen.getByRole('tab', { name: 'com_ui_action_log_title' })).toBeDisabled();
+});
+
+it('resets Action Log selection when the authenticated user changes', async () => {
+  const { rerenderNotebook } = setup();
+  await screen.findByText(item.title);
+  await userEvent.click(screen.getByRole('tab', { name: 'com_ui_action_log_title' }));
+  await screen.findByText('com_ui_action_log_empty');
+  mockAuthUser = { id: 'new-owner' };
+  rerenderNotebook();
+  expect(screen.getByRole('tab', { name: 'com_ui_notebook_notes' })).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+  expect(screen.queryByRole('region', { name: 'com_ui_action_log_title' })).toBeNull();
+});
+
+it('returns from Action Log to the saved-note source when a new note deep link arrives', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: jest.fn(),
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/notebook']}>
+          <Notebook />
+          <Link to="/notebook?note=note-one">Open saved note source</Link>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(item.title);
+    await userEvent.click(screen.getByRole('tab', { name: 'com_ui_action_log_title' }));
+    await screen.findByText('com_ui_action_log_empty');
+    await userEvent.click(screen.getByRole('link', { name: 'Open saved note source' }));
+    expect(screen.getByRole('tab', { name: 'com_ui_notebook_notes' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(await screen.findByText(item.content)).toBeInTheDocument();
+  } finally {
+    client.clear();
+    if (descriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', descriptor);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+  }
 });

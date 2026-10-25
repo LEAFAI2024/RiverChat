@@ -163,6 +163,14 @@ const JOB_CAS_LUA =
   'local currentCreatedAt = redis.call("HGET", KEYS[1], "createdAt") ' +
   'local ttl = tonumber(ARGV[5]) ' +
   'local terminal = ARGV[6] == "1" ' +
+  // A producer can publish the marker after the caller's read. Refuse this CAS
+  // until the caller has armed durable retry indexes and retention for the hook.
+  'if terminal and redis.call("HGET", KEYS[1], "whatsAppActionRun") == "1" then ' +
+  'local armed = false local clears = tonumber(ARGV[13]) ' +
+  'for i = 14 + clears, #ARGV, 2 do ' +
+  'if (ARGV[i] == "terminalHostActionPending" or ARGV[i] == "detachedAgentEventTerminalHostActionPending") ' +
+  'and ARGV[i+1] == "1" then armed = true end end ' +
+  'if not armed then return -2 end end ' +
   'local chunksTtl = tonumber(ARGV[7]) ' +
   'local runStepsTtl = tonumber(ARGV[8]) ' +
   'local parkedTtl = tonumber(ARGV[9]) ' +
@@ -3006,10 +3014,22 @@ export class RedisJobStore implements IJobStoreV2 {
     args: JobStatusTransition,
     returnDrainedSteers: boolean,
   ): Promise<true | SteerQueueItem[] | null> {
-    const { from, to, patch, clear, expectActionId, expectCreatedAt, notAfterMs } = args;
+    const {
+      from,
+      to,
+      patch: requestedPatch,
+      clear,
+      expectActionId,
+      expectCreatedAt,
+      notAfterMs,
+    } = args;
     const key = KEYS.job(streamId);
     const terminal = this.statusSetKey(to) === null;
     const terminalJob = terminal ? await this.getJob(streamId) : null;
+    const patch =
+      terminalJob?.whatsAppActionRun === true
+        ? { ...requestedPatch, terminalHostActionPending: true }
+        : requestedPatch;
     let reconcileEpoch: number | undefined;
     if (patch?.preserveForScheduleReconcile === true)
       reconcileEpoch = await this.retainScheduleReconcile(streamId, expectCreatedAt);
@@ -3123,6 +3143,16 @@ export class RedisJobStore implements IJobStoreV2 {
       ...clearFields,
       ...fields,
     );
+    if (result === -2) {
+      return this.transitionStatusInternal(
+        streamId,
+        {
+          ...args,
+          patch: { ...args.patch, terminalHostActionPending: true },
+        },
+        returnDrainedSteers,
+      );
+    }
     if (result === -1 && notAfterMs != null) {
       throw new JobStatusTransitionDeadlineError(notAfterMs);
     }
@@ -5675,6 +5705,7 @@ export class RedisJobStore implements IJobStoreV2 {
       isTemporary: data.isTemporary != null ? data.isTemporary === '1' : undefined,
       retentionExpiresAt: data.retentionExpiresAt || undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
+      whatsAppActionRun: data.whatsAppActionRun === '1' ? true : undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt
         ? parseInt(data.agentEventInvocationGenerationCreatedAt, 10)

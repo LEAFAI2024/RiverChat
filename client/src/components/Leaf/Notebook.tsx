@@ -31,6 +31,7 @@ import NotebookCategories from './NotebookCategories';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { formatDisplayDateTime } from '~/utils/date';
 import useLocalize from '~/hooks/useLocalize';
+import ActionLog from './ActionLog';
 
 function conversationPath(item: NotebookItem): string | undefined {
   if (item.source.kind !== 'chat') return;
@@ -219,6 +220,13 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
   const requestedNote = searchParams.get('note');
   const requestedEntryRef = useRef<HTMLLIElement>(null);
   const [kind, setKind] = useState<NotebookItem['kind']>('note');
+  const [actionLogOpen, setActionLogOpen] = useState(false);
+  useEffect(() => {
+    if (!requestedNote) return;
+    setActionLogOpen(false);
+    setKind('note');
+  }, [requestedNote]);
+
   const [search, setSearch] = useState('');
   const [state, setState] = useState<'active' | 'archived'>('active');
   const [categoryPath, setCategoryPath] = useState<string[]>();
@@ -270,16 +278,21 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
         <header className="flex flex-wrap items-center justify-between gap-3">
           <OpenSidebar className="md:hidden" testId="notebook-open-sidebar-button" />
           <h1 className="flex-1 text-2xl font-semibold">{localize('com_ui_notebook_title')}</h1>
-          {kind === 'note' && (
+          {kind === 'note' && !actionLogOpen && (
             <Button disabled={!canCreate || busy || formOpen || !userId} onClick={() => open()}>
               {localize('com_ui_notebook_add')}
             </Button>
           )}
         </header>
         <Tabs
-          value={kind}
+          value={actionLogOpen ? 'action_log' : kind}
           onValueChange={(value) => {
+            if (value === 'action_log') {
+              setActionLogOpen(true);
+              return;
+            }
             if (value !== 'note' && value !== 'daily_log') return;
+            setActionLogOpen(false);
             setKind(value);
             setArchiveError(false);
           }}
@@ -291,35 +304,47 @@ function NotebookForUser({ userId }: { userId: string | undefined }) {
             <TabsTrigger value="daily_log" disabled={formOpen || busy}>
               {localize('com_ui_notebook_daily')}
             </TabsTrigger>
+            <TabsTrigger value="action_log" disabled={formOpen || busy}>
+              {localize('com_ui_action_log_title')}
+            </TabsTrigger>
           </TabsList>
-          <div className="my-4 flex flex-wrap items-end gap-3">
-            <div className="min-w-0 flex-1">
-              <Label htmlFor="notebook-search">{localize('com_ui_notebook_search')}</Label>
-              <Input
-                id="notebook-search"
-                type="search"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
+          {!actionLogOpen && (
+            <div className="my-4 flex flex-wrap items-end gap-3">
+              <div className="min-w-0 flex-1">
+                <Label htmlFor="notebook-search">{localize('com_ui_notebook_search')}</Label>
+                <Input
+                  id="notebook-search"
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+              </div>
+              <div
+                className="flex gap-1"
+                role="group"
+                aria-label={localize('com_ui_notebook_state')}
+              >
+                {(['active', 'archived'] as const).map((value) => (
+                  <Button
+                    key={value}
+                    variant={state === value ? 'secondary' : 'ghost'}
+                    aria-pressed={state === value}
+                    disabled={busy || formOpen}
+                    onClick={() => {
+                      setState(value);
+                      setArchiveError(false);
+                      setExpanded(undefined);
+                    }}
+                  >
+                    {localize(`com_ui_notebook_${value}`)}
+                  </Button>
+                ))}
+              </div>
             </div>
-            <div className="flex gap-1" role="group" aria-label={localize('com_ui_notebook_state')}>
-              {(['active', 'archived'] as const).map((value) => (
-                <Button
-                  key={value}
-                  variant={state === value ? 'secondary' : 'ghost'}
-                  aria-pressed={state === value}
-                  disabled={busy || formOpen}
-                  onClick={() => {
-                    setState(value);
-                    setArchiveError(false);
-                    setExpanded(undefined);
-                  }}
-                >
-                  {localize(`com_ui_notebook_${value}`)}
-                </Button>
-              ))}
-            </div>
-          </div>
+          )}
+          <TabsContent value="action_log">
+            {actionLogOpen && <ActionLog key={userId} userId={userId} />}
+          </TabsContent>
           <TabsContent value={kind}>
             <div
               className={`-m-6 ${kind === 'note' ? 'grid gap-4 md:grid-cols-[15rem_minmax(0,1fr)]' : ''}`}

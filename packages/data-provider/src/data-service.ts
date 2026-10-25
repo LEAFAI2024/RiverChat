@@ -1,4 +1,5 @@
 import type { AxiosResponse } from 'axios';
+export { getActionLog } from './actionLog';
 import type {
   LeafDraft,
   LeafContext,

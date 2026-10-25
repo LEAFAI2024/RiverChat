@@ -448,13 +448,13 @@ function RecipientStatus({
   return (
     <li className="border-border-light space-y-1 border-t pt-2 text-sm">
       <p className="text-text-primary break-words">{chat.label}</p>
-      <p className="text-text-secondary break-all text-xs">
+      <p className="text-text-secondary text-xs break-all">
         {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
         {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
       </p>
       <p role={blocked || uncertain || rejected ? 'alert' : 'status'}>{status}</p>
       {(requestId || send.unresolvedRequestId) && (
-        <code className="text-text-secondary break-all text-xs">
+        <code className="text-text-secondary text-xs break-all">
           {requestId || send.unresolvedRequestId}
         </code>
       )}
@@ -495,10 +495,11 @@ export default function ReplySheet(props: ReplySheetProps) {
     permission: Permissions.CREATE,
   });
   const features = useWhatsAppFeatures(source.userId);
+  const nativeReply = features.data?.aiReplyMode === 'native';
   const connection = useWhatsAppConnection(
     source.userId,
     accountId,
-    valid && features.data?.connections === true,
+    !nativeReply && valid && features.data?.connections === true,
   );
   const [draft, setDraft] = useState(source.draft);
   const [selected, setSelected] = useState(() => new Set(source.chats.map(referenceKey)));
@@ -525,6 +526,7 @@ export default function ReplySheet(props: ReplySheetProps) {
   const approvalStarted = useRef(false);
   const claimed = useRef(new Set<string>()).current;
   const ready =
+    !nativeReply &&
     valid &&
     access &&
     canCreate &&
@@ -540,6 +542,7 @@ export default function ReplySheet(props: ReplySheetProps) {
   else if (features.data?.connections === true && connection.data?.verifiedConnected === false)
     readinessMessage = localize('com_ui_whatsapp_send_connection_required');
   useEffect(() => {
+    if (nativeReply) return;
     if (!valid || !props.conversationId || !props.messageId || props.conversationId === 'new') {
       setStorageBlocked(true);
       setApprovalChecked(true);
@@ -592,6 +595,7 @@ export default function ReplySheet(props: ReplySheetProps) {
   }, [
     accountId,
     initialRecord,
+    nativeReply,
     props.conversationId,
     props.messageId,
     props.recoveredFromStorage,
@@ -748,6 +752,21 @@ export default function ReplySheet(props: ReplySheetProps) {
   const displayReferences = approval?.references ?? source.references;
   const displayChats = approval?.recipients ?? source.chats;
 
+  if (nativeReply)
+    return (
+      <Dialog open onOpenChange={(open) => !open && props.onDismiss()}>
+        <DialogContent showCloseButton={false} className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{localize('com_ui_whatsapp_reply')}</DialogTitle>
+            <DialogDescription>{localize('com_ui_whatsapp_native_reply')}</DialogDescription>
+          </DialogHeader>
+          <Button type="button" variant="outline" onClick={props.onDismiss}>
+            {localize('com_ui_close')}
+          </Button>
+        </DialogContent>
+      </Dialog>
+    );
+
   return (
     <Dialog
       open
@@ -816,7 +835,7 @@ export default function ReplySheet(props: ReplySheetProps) {
                   />
                   <span className="min-w-0 break-words">
                     {chat.label}
-                    <span className="text-text-secondary block break-all text-xs">
+                    <span className="text-text-secondary block text-xs break-all">
                       {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
                       {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
                     </span>
@@ -846,7 +865,7 @@ export default function ReplySheet(props: ReplySheetProps) {
                   className="border-border-light text-text-primary rounded-lg border p-3"
                 >
                   <p>{localize('com_ui_whatsapp_forward_to', { name: chat.label })}</p>
-                  <p className="text-text-secondary break-all text-xs">
+                  <p className="text-text-secondary text-xs break-all">
                     {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
                     {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
                   </p>
@@ -894,13 +913,13 @@ export default function ReplySheet(props: ReplySheetProps) {
                     className="border-border-light space-y-1 border-t pt-2 text-sm"
                   >
                     <p className="text-text-primary break-words">{chat.label}</p>
-                    <p className="text-text-secondary break-all text-xs">
+                    <p className="text-text-secondary text-xs break-all">
                       {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
                       {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
                     </p>
                     <p role="status">{localize(historicalStatusKey(outcome.status))}</p>
                     {outcome.requestId && (
-                      <code className="text-text-secondary break-all text-xs">
+                      <code className="text-text-secondary text-xs break-all">
                         {outcome.requestId}
                       </code>
                     )}

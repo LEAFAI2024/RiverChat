@@ -3145,6 +3145,7 @@ class GenerationJobManagerClass {
         isTemporary: jobData.isTemporary,
         retentionExpiresAt: jobData.retentionExpiresAt,
         agentEventDeliveryKey: jobData.agentEventDeliveryKey,
+        whatsAppActionRun: jobData.whatsAppActionRun,
         agentEventInvocationKey: jobData.agentEventInvocationKey,
         agentEventInvocationGenerationCreatedAt: jobData.agentEventInvocationGenerationCreatedAt,
         agentEventDetachedActionProducerRequired: jobData.agentEventDetachedActionProducerRequired,
@@ -4126,10 +4127,10 @@ class GenerationJobManagerClass {
       patch: {
         completedAt,
         ...(terminalError != null && { error: terminalError }),
-        ...(jobData.agentEventDeliveryKey != null &&
-          this.terminalHostActionHandler != null && {
-            terminalHostActionPending: true,
-          }),
+        ...((jobData.whatsAppActionRun === true ||
+          (jobData.agentEventDeliveryKey != null && this.terminalHostActionHandler != null)) && {
+          terminalHostActionPending: true,
+        }),
         ...(options.persistencePending === true && {
           terminalPersistencePending: true,
           terminalPersistenceStartedAt: completedAt,
@@ -4837,10 +4838,10 @@ class GenerationJobManagerClass {
           completedAt: terminalPersistenceStartedAt,
           terminalPersistencePending: true,
           terminalPersistenceStartedAt,
-          ...(jobData.agentEventDeliveryKey != null &&
-            this.terminalHostActionHandler != null && {
-              terminalHostActionPending: true,
-            }),
+          ...((jobData.whatsAppActionRun === true ||
+            (jobData.agentEventDeliveryKey != null && this.terminalHostActionHandler != null)) && {
+            terminalHostActionPending: true,
+          }),
         },
       });
       if (drainedSteers != null) {
@@ -8180,6 +8181,12 @@ class GenerationJobManagerClass {
     expectedCreatedAt?: number,
   ): Promise<void> {
     const generationId = expectedCreatedAt ?? this.runtimeState.get(streamId)?.createdAt;
+    if (
+      metadata.whatsAppActionRun === true &&
+      (generationId == null || !Number.isSafeInteger(generationId) || generationId <= 0)
+    ) {
+      throw new Error('WHATSAPP_ACTION_MARKER_EPOCH_REQUIRED');
+    }
     const updates: Partial<SerializableJobData> = {
       ...sanitizeJobMetadata(metadata),
       ...(metadata.userSubmittedPaths && {
@@ -8190,6 +8197,42 @@ class GenerationJobManagerClass {
       }),
     };
     await this.jobStore.updateJob(streamId, updates, generationId);
+    if (metadata.whatsAppActionRun !== true) return;
+
+    const marked = await this.jobStore.getJob(streamId);
+    if (!marked || marked.createdAt !== generationId || marked.whatsAppActionRun !== true) {
+      throw new Error('WHATSAPP_ACTION_MARKER_NOT_SAVED');
+    }
+    if (marked.status === 'running' || marked.status === 'requires_action') return;
+    if (
+      !['complete', 'error', 'aborted'].includes(marked.status) ||
+      typeof this.jobStore.transitionStatus !== 'function'
+    ) {
+      throw new Error('WHATSAPP_ACTION_TERMINAL_RETRY_UNSUPPORTED');
+    }
+    // A producer may publish its marker after the terminal CAS. Re-arm through
+    // the store's terminal primitive so retry discovery and retention accompany it.
+    const armed = await this.jobStore.transitionStatus(streamId, {
+      from: marked.status,
+      to: marked.status,
+      expectCreatedAt: generationId,
+      patch: {
+        whatsAppActionRun: true,
+        terminalHostActionPending: true,
+        terminalHostActionRefreshedAt: Date.now(),
+      },
+    });
+    if (!armed) throw new Error('WHATSAPP_ACTION_TERMINAL_RETRY_NOT_SAVED');
+    const retained = await this.jobStore.getJob(streamId);
+    if (
+      !retained ||
+      retained.createdAt !== generationId ||
+      retained.status !== marked.status ||
+      retained.whatsAppActionRun !== true ||
+      retained.terminalHostActionPending !== true
+    ) {
+      throw new Error('WHATSAPP_ACTION_TERMINAL_RETRY_NOT_SAVED');
+    }
   }
 
   /** Stages exact detached terminal evidence in the generation-owned job outbox
@@ -9195,7 +9238,10 @@ class GenerationJobManagerClass {
   ): Promise<void> {
     try {
       await this.approvalExpiredHandler?.(streamId, job);
-      if (job.agentEventDeliveryKey != null) {
+      if (job.whatsAppActionRun === true && !this.terminalHostActionHandler) {
+        throw new Error('WHATSAPP_ACTION_TERMINAL_HANDLER_REQUIRED');
+      }
+      if (job.whatsAppActionRun === true || job.agentEventDeliveryKey != null) {
         await this.terminalHostActionHandler?.(
           streamId,
           job,
@@ -9212,7 +9258,10 @@ class GenerationJobManagerClass {
       // `terminalHostActionPending` marker stays set so a later cleanup pass (this or
       // another replica, across restarts) re-enumerates the job and retries this
       // idempotent hook until it acknowledges.
-      logger.error(`[GenerationJobManager] Approval-expiry host hook failed: ${streamId}`, err);
+      logger.error(
+        `[GenerationJobManager] Approval-expiry host hook failed: ${streamId}`,
+        getSafeErrorMetadata(err),
+      );
     }
   }
 
@@ -9221,7 +9270,10 @@ class GenerationJobManagerClass {
     job: SerializableJobData,
   ): Promise<boolean> {
     try {
-      if (job.agentEventDeliveryKey != null) {
+      if (job.whatsAppActionRun === true && !this.terminalHostActionHandler) {
+        throw new Error('WHATSAPP_ACTION_TERMINAL_HANDLER_REQUIRED');
+      }
+      if (job.whatsAppActionRun === true || job.agentEventDeliveryKey != null) {
         await this.terminalHostActionHandler?.(
           streamId,
           job,
@@ -9237,7 +9289,10 @@ class GenerationJobManagerClass {
       }
       return true;
     } catch (err) {
-      logger.error(`[GenerationJobManager] Terminal host hook failed: ${streamId}`, err);
+      logger.error(
+        `[GenerationJobManager] Terminal host hook failed: ${streamId}`,
+        getSafeErrorMetadata(err),
+      );
       return false;
     }
   }

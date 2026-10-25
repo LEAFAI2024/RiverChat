@@ -1,4 +1,5 @@
 export enum QueryKeys {
+  actionLog = 'actionLog',
   whatsappCompanySetup = 'whatsappCompanySetup',
   messagePageCursor = 'messagePageCursor',
   messagePageNewerCursor = 'messagePageNewerCursor',

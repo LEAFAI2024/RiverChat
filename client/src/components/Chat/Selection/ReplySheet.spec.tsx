@@ -862,3 +862,25 @@ test('remains pending while in flight even after five seconds and becomes uncert
     jest.useRealTimers();
   }
 });
+
+test('native governed mode offers only the chat instruction and close, never legacy registration or send', async () => {
+  (useWhatsAppFeatures as jest.Mock).mockReturnValue({
+    data: { connections: true, manualSend: true, aiReplyMode: 'native' },
+    isLoading: false,
+    isError: false,
+  });
+  const view = renderSheet([first]);
+  expect(
+    screen.getByText(
+      'Return to the AI chat to request sending. Approval follows the Project CRS policy.',
+    ),
+  ).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Agree and send' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+  await act(async () => undefined);
+  expect(request.get).not.toHaveBeenCalled();
+  expect(request.post).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(view.onDismiss).toHaveBeenCalledTimes(1);
+});

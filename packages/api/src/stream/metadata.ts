@@ -47,6 +47,9 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.retentionExpiresAt !== undefined) {
     patch.retentionExpiresAt = metadata.retentionExpiresAt;
   }
+  if (metadata.whatsAppActionRun === true) {
+    patch.whatsAppActionRun = true;
+  }
   if (metadata.agentEventDeliveryKey) {
     patch.agentEventDeliveryKey = metadata.agentEventDeliveryKey;
   }

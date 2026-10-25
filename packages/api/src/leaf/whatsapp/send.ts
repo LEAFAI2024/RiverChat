@@ -14,6 +14,7 @@ import type { WhatsAppSendProvider, WhatsAppSendAcknowledgement } from './sendPr
 import type { WhatsAppResolvedUpload, WhatsAppSendAuthorize } from './contracts';
 import type { WhatsAppBinding, WhatsAppOwner } from './types';
 import type { WhatsAppForwardEvidence } from './forward';
+import type { WhatsAppSendAudit } from './sendAudit';
 import type { WhatsAppUploads } from './uploads';
 import { whatsappApprovalInputSchema, whatsappSendInputSchema } from './sendProvider';
 import { validateWhatsAppForward, readWhatsAppForwardPreview } from './forward';
@@ -26,6 +27,11 @@ import { readWhatsAppGroupSource } from './groups';
 import { WhatsAppStore } from './store';
 
 export type { WhatsAppSendAuthorize } from './contracts';
+export type {
+  WhatsAppSendAudit,
+  WhatsAppSendFenceAudit,
+  WhatsAppSendOutcomeAudit,
+} from './sendAudit';
 
 /** Only thrown where control flow proves this request has not been accepted for dispatch. */
 export class WhatsAppSendNotDispatchedError extends FoundationError {
@@ -505,6 +511,7 @@ export class WhatsAppManualSend {
     input: WhatsAppSendRequest,
     authorize: WhatsAppSendAuthorize,
     assertReady: (binding: WhatsAppBinding) => Promise<void>,
+    audit?: WhatsAppSendAudit,
   ): Promise<WhatsAppSendResult> {
     const values = scope(binding);
     const hash = requestHash(input);
@@ -608,13 +615,13 @@ export class WhatsAppManualSend {
             unresolvedDuplicate.rows[0].client_request_id,
           );
       }
-      const claim = await client.query(
+      const claim = await client.query<{ started_at: Date }>(
         `INSERT INTO leaf_whatsapp.manual_sends
         (tenant_id,river_user_id,account_id,client_request_id,chat_id,input_hash,source_account_ref,
          forward_source,approved_reply_id,approved_reply_conversation_id,
          approved_reply_assistant_message_id,state)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'dispatching')
-        ${input.approvedReply ? 'ON CONFLICT DO NOTHING RETURNING client_request_id' : ''}`,
+        ${input.approvedReply ? 'ON CONFLICT DO NOTHING' : ''} RETURNING started_at`,
         [
           ...values,
           input.clientRequestId,
@@ -629,6 +636,13 @@ export class WhatsAppManualSend {
       );
       if (input.approvedReply && claim.rowCount !== 1)
         throw new FoundationError('WHATSAPP_SEND_APPROVED_REPLY_ALREADY_CLAIMED');
+      if (claim.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+      if (audit)
+        await audit.onFence(client, {
+          clientRequestId: input.clientRequestId,
+          chatId: input.chatId,
+          startedAt: claim.rows[0].started_at.toISOString(),
+        });
       return undefined;
     });
     if (replay) return replay;
@@ -732,38 +746,67 @@ export class WhatsAppManualSend {
         error instanceof FoundationError && error.code.startsWith('WHATSAPP_VOICE_')
           ? error.code
           : null;
-      const update = await this.pool.query(
-        `UPDATE leaf_whatsapp.manual_sends
+      try {
+        await this.transaction(async (client) => {
+          const update = await client.query<SendRow & { recorded_at: Date }>(
+            `UPDATE leaf_whatsapp.manual_sends
         SET state=$5,error_code=$6,voice_source=CASE WHEN $7::text IS NULL OR voice_source IS NULL
           THEN voice_source ELSE voice_source || jsonb_build_object('failureCode',$7::text) END
         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3
-        AND client_request_id=$4 AND state='dispatching'`,
-        [
-          ...values,
-          input.clientRequestId,
-          dispatched ? 'uncertain' : 'rejected',
-          code,
-          voiceFailure,
-        ],
-      );
-      if (update.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+        AND client_request_id=$4 AND state='dispatching' RETURNING *,clock_timestamp() AS recorded_at`,
+            [
+              ...values,
+              input.clientRequestId,
+              dispatched ? 'uncertain' : 'rejected',
+              code,
+              voiceFailure,
+            ],
+          );
+          if (update.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+          if (audit)
+            await audit.onOutcome(client, {
+              state: dispatched ? 'uncertain' : 'rejected',
+              clientRequestId: input.clientRequestId,
+              chatId: input.chatId,
+              errorCode: code,
+              recordedAt: update.rows[0].recorded_at.toISOString(),
+            });
+        });
+      } catch {
+        throw new FoundationError(
+          dispatched ? 'WHATSAPP_SEND_UNCERTAIN' : 'WHATSAPP_SEND_LEDGER_FAILED',
+        );
+      }
       throw new FoundationError(code);
     }
     try {
-      const update = await this.pool.query(
-        `UPDATE leaf_whatsapp.manual_sends
+      await this.transaction(async (client) => {
+        const update = await client.query<SendRow & { recorded_at: Date }>(
+          `UPDATE leaf_whatsapp.manual_sends
         SET state='sent',provider_message_id=$5,acknowledged_at=clock_timestamp(),provider_history=$6
         WHERE tenant_id=$1 AND river_user_id=$2 AND account_id=$3 AND client_request_id=$4
-          AND state='dispatching' RETURNING *`,
-        [...values, input.clientRequestId, acknowledgement.id, acknowledgement.providerHistory],
-      );
-      if (update.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+          AND state='dispatching' RETURNING *,clock_timestamp() AS recorded_at`,
+          [...values, input.clientRequestId, acknowledgement.id, acknowledgement.providerHistory],
+        );
+        if (update.rowCount !== 1) throw new FoundationError('WHATSAPP_SEND_LEDGER_FAILED');
+        const row = update.rows[0];
+        if (audit)
+          await audit.onOutcome(client, {
+            state: 'sent',
+            clientRequestId: row.client_request_id,
+            chatId: row.chat_id,
+            providerMessageId: row.provider_message_id ?? undefined,
+            acknowledgedAt: row.acknowledged_at?.toISOString(),
+            providerHistory: row.provider_history ?? undefined,
+            recordedAt: row.recorded_at.toISOString(),
+          });
+      });
+      const sent = await this.status(binding, input.clientRequestId, authorize);
+      if (sent.status !== 'sent') throw new FoundationError('WHATSAPP_SEND_LEDGER_INVALID');
+      return sent;
     } catch {
       throw new FoundationError('WHATSAPP_SEND_UNCERTAIN');
     }
-    const sent = await this.status(binding, input.clientRequestId, authorize);
-    if (sent.status !== 'sent') throw new FoundationError('WHATSAPP_SEND_LEDGER_INVALID');
-    return sent;
   }
 
   /** Read an exact durable receipt before pausing a receiver; never dispatch or invent a receipt. */
