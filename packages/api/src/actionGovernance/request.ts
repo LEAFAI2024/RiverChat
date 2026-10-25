@@ -256,8 +256,9 @@ export function bindWhatsAppActionRequest(
       // Stable across resume, transport retry and audit retry; no new identifier after uncertainty.
       const hash = plan.actionId.slice(0, 32);
       const requestId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+      const finalInput = whatsappActionInputs.send.parse(plan.input);
       const result = await options.send(
-        whatsappActionInputs.send.parse(plan.input),
+        finalInput,
         requestId,
         execution.sendAudit(plan, approval),
         async () => {
@@ -279,6 +280,9 @@ export function bindWhatsAppActionRequest(
       );
       return {
         ...result,
+        finalText: finalInput.text,
+        approvalStatus: approval,
+        contentOrigin: plan.approval?.decision === 'edit' ? 'human_edited_ai_draft' : 'ai_draft',
         actionId: plan.actionId,
         reporting: 'queued_action_log',
         providerAcceptanceOnly: true,

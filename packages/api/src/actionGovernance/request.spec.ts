@@ -366,7 +366,12 @@ it('allows a complete trusted low CRS assessment to send without a draft confirm
       { ...state.call, toolName: name },
       10000,
     ),
-  ).resolves.toMatchObject({ providerAcceptanceOnly: true });
+  ).resolves.toMatchObject({
+    providerAcceptanceOnly: true,
+    finalText: input.text,
+    approvalStatus: 'not_required',
+    contentOrigin: 'ai_draft',
+  });
   const plan = [...state.events.values()].find((event) => event.eventType === 'action_planned');
   expect(plan?.crs).toMatchObject({ score: 6, decision: 'auto_execute' });
   expect([...state.events.values()].some((event) => event.eventType === 'approval_recorded')).toBe(
@@ -425,7 +430,12 @@ it('records human edits and approval before sending the exact final text, withou
   });
   await expect(
     state.invoke('send', finalInput, { ...state.call, toolName: name }, 10000),
-  ).resolves.toMatchObject({ providerAcceptanceOnly: true });
+  ).resolves.toMatchObject({
+    providerAcceptanceOnly: true,
+    finalText,
+    approvalStatus: 'approved',
+    contentOrigin: 'human_edited_ai_draft',
+  });
   expect(policies).not.toHaveBeenCalled();
   expect(score).not.toHaveBeenCalled();
   const plan = [...state.events.values()].find((event) => event.eventType === 'action_planned')!;
@@ -442,6 +452,31 @@ it('a missing CRS policy requires human review and does not block the confirmed 
   await expect(
     state.invoke('send', input, { ...state.call, toolName: name }, 10000),
   ).resolves.toMatchObject({ providerAcceptanceOnly: true });
+  expect(state.send).toHaveBeenCalledTimes(1);
+});
+
+it('retains uncertain sender status alongside the exact confirmed text without retrying', async () => {
+  const state = setup();
+  const name = 'leaf_company_whatsapp_send';
+  const input = { ...raw, text: 'Approved message with uncertain provider outcome' };
+  const proposed = await state.review(name, input);
+  await state.approve(proposed, name);
+  state.send.mockResolvedValueOnce({
+    status: 'unknown',
+    providerMessageId: 'synthetic-unconfirmed-provider-reference',
+  });
+  await expect(
+    state.invoke(
+      'send',
+      whatsappActionInputs.send.parse(proposed),
+      { ...state.call, toolName: name },
+      10000,
+    ),
+  ).resolves.toMatchObject({
+    status: 'unknown',
+    finalText: input.text,
+    approvalStatus: 'approved',
+  });
   expect(state.send).toHaveBeenCalledTimes(1);
 });
 it('preserves current account authorization even after human draft confirmation', async () => {

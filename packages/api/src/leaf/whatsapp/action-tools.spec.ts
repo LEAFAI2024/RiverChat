@@ -61,6 +61,24 @@ async function invoke(
 }
 
 describe('request-owned WhatsApp action tool factory with the real SDK', () => {
+  test('returns exact finalized approval evidence to the model without changing the proposed tool call', async () => {
+    const finalText = '  Human-approved final text\nwith whitespace  ';
+    const receipt = {
+      status: 'sent',
+      finalText,
+      approvalStatus: 'approved',
+      contentOrigin: 'human_edited_ai_draft',
+      providerAcceptanceOnly: true,
+    };
+    const port = jest.fn<ReturnType<WhatsAppActionPort>, Parameters<WhatsAppActionPort>>(
+      async () => receipt,
+    );
+    const send = createWhatsAppActionTools(port, agentId, limit)[3];
+    const proposed = { groupId, accountId, chatId, text: 'Original AI draft' };
+    expect(JSON.parse(await invoke(send, proposed))).toEqual(receipt);
+    expect(proposed.text).toBe('Original AI draft');
+    expect(port).toHaveBeenCalledTimes(1);
+  });
   test.each(cases)(
     '$name routes $operation with SDK call identity and hidden server epoch',
     async ({ index, operation, name, args }) => {
