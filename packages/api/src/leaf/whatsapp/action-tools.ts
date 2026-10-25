@@ -111,7 +111,7 @@ export function createWhatsAppActionTools(
       name: 'leaf_company_whatsapp_send',
       operation: 'send' as const,
       description:
-        'Send one text WhatsApp message to an exact existing chat on an assigned company number in the conversation LEAF Group. This is a real external send. System authorization, saved Project CRS and any required human approval are enforced. Never invent a recipient or claim delivery/read without evidence. A pending or uncertain result must not be retried as a new send.',
+        'Send one text WhatsApp message to an exact existing chat on an assigned company number in the conversation LEAF Group. This is a real external send. System authorization, saved Project CRS and any required human approval are enforced. Report the returned finalText and approvalStatus, including human edits; never quote the original draft as the sent text after an edit. Do not infer whether a UI approval card appeared: approvalStatus is the authority. Keep the user-facing report brief, without internal IDs, raw JSON or provider fields. Never invent a recipient or claim delivery/read without evidence. A pending or uncertain result must not be retried as a new send.',
     },
   ];
   return definitions.map(({ name, operation, description }) =>
