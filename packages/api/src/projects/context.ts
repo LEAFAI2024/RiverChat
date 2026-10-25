@@ -1,18 +1,12 @@
 import type { IChatProject, IConversation } from '@librechat/data-schemas';
 import type { TEndpointOption } from 'librechat-data-provider';
-import type { CanonicalProjectResource, GetProjectFiles } from './resources';
+import type { ResolvedChatProjectContext } from './types';
+import type { GetProjectFiles } from './resources';
 import { PARTIAL_RESOLVED_CONVERSATION } from '../agents/conversationSymbols';
 import { resolveNativeRequestTenantId } from '../middleware/tenant';
 import { resolveChatProjectResources } from './resources';
 
-export interface ResolvedChatProjectContext {
-  projectId: string;
-  contextRevision: number;
-  instructions: string;
-  file_ids: string[];
-  /** Owner-scoped canonical file metadata, with no extracted content. */
-  resources: readonly CanonicalProjectResource[];
-}
+export type { ResolvedChatProjectContext } from './types';
 export type ConversationSnapshot = Partial<IConversation> & {
   conversationId?: string;
   chatProjectId?: string | null;
