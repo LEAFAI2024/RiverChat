@@ -2,6 +2,8 @@ import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { Constants, QueryKeys, DEFAULT_HISTORY_CACHE_TTL_MS } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import { retainMessages, PIN_RECHECK_MS, RELEASE_SETTLE_MS } from '../retention';
+import { messageCursor } from '../cursor';
+import 'test/encoding';
 
 const TTL = DEFAULT_HISTORY_CACHE_TTL_MS;
 /** React Query's own default `cacheTime`, which a retained history must outlive. */
@@ -115,7 +117,14 @@ describe('retainMessages', () => {
       messageLimit: 3,
     });
     const rows = (ids: string[]) =>
-      ids.map((messageId) => ({ messageId, conversationId: 'bounded' }) as TMessage);
+      ids.map(
+        (messageId) =>
+          ({
+            messageId,
+            conversationId: 'bounded',
+            createdAt: '2026-10-26T01:02:03.456Z',
+          }) as TMessage,
+      );
 
     queryClient.setQueryData([QueryKeys.messages, 'bounded'], rows(['1', '2', '3', '4', '5']));
     expect(
@@ -143,6 +152,7 @@ describe('retainMessages', () => {
       messageId: `large-${index}`,
       conversationId: 'large-history',
       text: `Synthetic message ${index}`,
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
     })) as TMessage[];
 
     queryClient.setQueryData([QueryKeys.messages, 'large-history'], rows);
@@ -153,6 +163,37 @@ describe('retainMessages', () => {
     expect(retained?.at(-1)?.messageId).toBe('large-9999');
     boundedStop();
   });
+
+  it.each(['latest', 'older'])(
+    'does not evict an unreloadable %s boundary and retries after hydration',
+    (mode) => {
+      const boundedStop = retainMessages(queryClient, { isPinned: () => true, messageLimit: 3 });
+      const rows = Array.from({ length: 5 }, (_, index) => ({
+        messageId: `row-${index}`,
+        conversationId: 'hydrating',
+        createdAt: index === 2 ? undefined : '2026-10-26T01:02:03.456Z',
+      })) as TMessage[];
+      const cursorKey = [
+        mode === 'older' ? QueryKeys.messagePageNewerCursor : QueryKeys.messagePageCursor,
+        'hydrating',
+      ];
+      queryClient.setQueryData([QueryKeys.messagePageState, 'hydrating'], { mode });
+      queryClient.setQueryData(cursorKey, 'original-boundary');
+      try {
+        queryClient.setQueryData([QueryKeys.messages, 'hydrating'], rows);
+        expect(queryClient.getQueryData([QueryKeys.messages, 'hydrating'])).toHaveLength(5);
+        expect(queryClient.getQueryData(cursorKey)).toBe('original-boundary');
+        const hydrated = rows.map((row) => ({ ...row, createdAt: '2026-10-26T01:02:03.456Z' }));
+        queryClient.setQueryData([QueryKeys.messages, 'hydrating'], hydrated);
+        expect(queryClient.getQueryData([QueryKeys.messages, 'hydrating'])).toHaveLength(3);
+        expect(queryClient.getQueryData(cursorKey)).toBe(
+          messageCursor(hydrated[2], mode === 'older' ? 1 : -1),
+        );
+      } finally {
+        boundedStop();
+      }
+    },
+  );
 
   it('restarts the clock when a left conversation is opened again', () => {
     visit(queryClient, 'a');

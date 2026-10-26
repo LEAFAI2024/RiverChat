@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { Query, QueryClient } from '@tanstack/react-query';
 import type { TMessage } from 'librechat-data-provider';
+import { messageCursor } from './cursor';
 
 /** Gives a route change time to mount the next view before anything unobserved is judged. */
 export const RELEASE_SETTLE_MS = 1_000;
@@ -210,12 +211,27 @@ export function retainMessages(
     ]);
     const retained =
       pageState?.mode === 'older' ? messages.slice(0, messageLimit) : messages.slice(-messageLimit);
+    const evictsOlder = retained[0] !== messages[0];
+    const evictsNewer = retained[retained.length - 1] !== messages[messages.length - 1];
+    const olderCursor = evictsOlder ? messageCursor(retained[0], -1) : null;
+    const newerCursor = evictsNewer ? messageCursor(retained[retained.length - 1], 1) : null;
+    // Do not lose a window that cannot yet be reloaded. A later hydration update retries
+    // trimming; leaving the full window here is not a successful bounded-cache result.
+    if ((evictsOlder && olderCursor == null) || (evictsNewer && newerCursor == null)) {
+      return;
+    }
     const retainedIds = new Set(retained.map((message) => message.messageId));
     const evictedIds = new Set(
       messages
         .filter((message) => !retainedIds.has(message.messageId))
         .map((message) => message.messageId),
     );
+    if (olderCursor != null) {
+      queryClient.setQueryData([QueryKeys.messagePageCursor, conversationId], olderCursor);
+    }
+    if (newerCursor != null) {
+      queryClient.setQueryData([QueryKeys.messagePageNewerCursor, conversationId], newerCursor);
+    }
     queryClient.setQueryData(query.queryKey, retained);
     queryClient.removeQueries({
       queryKey: [QueryKeys.toolCallPart, conversationId],
