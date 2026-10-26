@@ -1,0 +1,222 @@
+{
+  "source": "16fccfd23b09e7586d473a17effd56c1db6edebd",
+  "oracleFixture": "index-hXyGGwJ4.js",
+  "runs": [
+    {
+      "room": "fixture-a",
+      "uniqueIds": 10000,
+      "pages": 498,
+      "maxBodiesAfterPage": 120,
+      "completed": true,
+      "started": 1792975342353,
+      "elapsedMs": 19523,
+      "virtualized": true
+    },
+    {
+      "room": "fixture-a",
+      "uniqueIds": 10000,
+      "pages": 498,
+      "maxBodiesAfterPage": 120,
+      "completed": true,
+      "started": 1792975439755,
+      "elapsedMs": 8060,
+      "virtualized": true
+    }
+  ],
+  "initial": {
+    "phase": "sample",
+    "bodies": [
+      {
+        "room": "fixture-a",
+        "count": 40,
+        "observers": 2
+      }
+    ],
+    "totalBodies": 40,
+    "toolParts": 0,
+    "mutations": 0,
+    "mounted": "7",
+    "totalRows": 40,
+    "firstId": "fixture-a-9960",
+    "lastId": "fixture-a-9999",
+    "gap": -0.259765625
+  },
+  "retry": {
+    "phase": "sample",
+    "bodies": [
+      {
+        "room": "fixture-a",
+        "count": 40,
+        "observers": 2
+      }
+    ],
+    "totalBodies": 40,
+    "toolParts": 0,
+    "mutations": 2,
+    "mounted": "7",
+    "totalRows": 40,
+    "firstId": "fixture-a-9960",
+    "lastId": "fixture-a-9999",
+    "gap": -0.228515625
+  },
+  "pending": {
+    "before": {
+      "room": "fixture-a",
+      "older": false,
+      "newer": false,
+      "latest": true,
+      "latestError": false,
+      "acceptedLatest": 1
+    },
+    "after": {
+      "room": "fixture-a",
+      "older": false,
+      "newer": false,
+      "latest": false,
+      "latestError": false,
+      "acceptedLatest": 1
+    },
+    "positionBefore": {
+      "firstMounted": "fixture-a-112",
+      "gap": 749.2578125,
+      "top": 39340.7421875
+    },
+    "positionAfter": {
+      "firstMounted": "fixture-a-112",
+      "gap": 749.2578125,
+      "top": 39340.7421875
+    },
+    "cache": {
+      "phase": "sample",
+      "bodies": [
+        {
+          "room": "fixture-a",
+          "count": 120,
+          "observers": 2
+        }
+      ],
+      "totalBodies": 120,
+      "toolParts": 0,
+      "mutations": 3,
+      "mounted": "8",
+      "totalRows": 120,
+      "firstId": "fixture-a-0",
+      "lastId": "fixture-a-119",
+      "gap": 749.2578125
+    }
+  },
+  "idle": {
+    "elapsedMs": 77600,
+    "cache": {
+      "phase": "sample",
+      "bodies": [
+        {
+          "room": "fixture-c",
+          "count": 40,
+          "observers": 2
+        }
+      ],
+      "totalBodies": 40,
+      "toolParts": 0,
+      "mutations": 2,
+      "mounted": "7",
+      "totalRows": 40,
+      "firstId": "fixture-c-9960",
+      "lastId": "fixture-c-9999",
+      "gap": -0.04296875
+    }
+  },
+  "refreshes": [
+    {
+      "phase": "sample",
+      "bodies": [
+        {
+          "room": "fixture-a",
+          "count": 40,
+          "observers": 2
+        }
+      ],
+      "totalBodies": 40,
+      "toolParts": 0,
+      "mutations": 0,
+      "mounted": "7",
+      "totalRows": 40,
+      "firstId": "fixture-a-9960",
+      "lastId": "fixture-a-9999",
+      "gap": 0.201171875
+    },
+    {
+      "phase": "sample",
+      "bodies": [
+        {
+          "room": "fixture-a",
+          "count": 40,
+          "observers": 2
+        }
+      ],
+      "totalBodies": 40,
+      "toolParts": 0,
+      "mutations": 0,
+      "mounted": "7",
+      "totalRows": 40,
+      "firstId": "fixture-a-9960",
+      "lastId": "fixture-a-9999",
+      "gap": 0.201171875
+    }
+  ],
+  "pointerFixture": "index-DPSRCuZm.js",
+  "pointerRetry": {
+    "phase": "sample",
+    "bodies": [
+      {
+        "room": "fixture-a",
+        "count": 40,
+        "observers": 2
+      }
+    ],
+    "totalBodies": 40,
+    "toolParts": 0,
+    "mutations": 2,
+    "mounted": "7",
+    "totalRows": 40,
+    "firstId": "fixture-a-9960",
+    "lastId": "fixture-a-9999",
+    "gap": 0.041015625
+  },
+  "resizeBeforeExplicitLatest": {
+    "gap": 0.314453125,
+    "top": 19360.685546875
+  },
+  "naturalHeapOnly": true,
+  "liveAppAcceptance": "blocked by draft restore gate; fixture does not run production app bootstrap/auth",
+  "rawArtifacts": [
+    {
+      "Path": "D:\\LIN_RD\\_tmp\\LibreChat\\chat-cache-qa-20261026\\fixture-oracle-final-hashes.json",
+      "Hash": "83D82D5E630F1A04FE0E1BE0B3B316B193583A2C4B70943BCB7003491D344E82"
+    },
+    {
+      "Path": "D:\\LIN_RD\\_tmp\\LibreChat\\chat-cache-qa-20261026\\fixture-pointer-hashes.json",
+      "Hash": "D6D383F78EBAE1D212DC81D7499E8FA4808A312985F4A21881A563C8DD809238"
+    },
+    {
+      "Path": "D:\\LIN_RD\\_tmp\\LibreChat\\chat-cache-qa-20261026\\oracle-browser-results.json",
+      "Hash": "8E69F4A88EE70D1D92F4D90FEF0EC4C730CFE0D367EFC0F0D7AE38D6CEC8625A"
+    },
+    {
+      "Path": "D:\\LIN_RD\\_tmp\\LibreChat\\chat-cache-qa-20261026\\oracle-latest.png",
+      "Hash": "2A9A4903C7EBFBAFDFE75C6BC4E6AACA18428ECE7494C777D113A2A6B3ECFB20"
+    },
+    {
+      "Path": "D:\\LIN_RD\\_tmp\\LibreChat\\chat-cache-qa-20261026\\oracle-server-status.json",
+      "Hash": "8F8F35FB50B103050175F1597996426F5829D042079689836CEBB7D9ED34F958"
+    },
+    {
+      "Path": "D:\\LIN_RD\\_tmp\\LibreChat\\chat-cache-qa-20261026\\pointer-smoke.json",
+      "Hash": "A2E65790C5378B189BFCF362CCE77F6C863D05F387CA018723AD8842896A88D0"
+    },
+    {
+      "Path": "D:\\LIN_RD\\_tmp\\LibreChat\\chat-cache-qa-20261026\\pointer-smoke.png",
+      "Hash": "11078E99ED577698EF052A2F6F36CD9C08F9C2DC79FBE9089BB39CDAF8E944A6"
+    }
+  ]
+}
