@@ -14,6 +14,8 @@ import {
   useOlderMessages,
 } from '../queries';
 import { clearMessagesCache, logger } from '~/utils';
+import { retainMessages } from '../retention';
+import 'test/encoding';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -253,18 +255,29 @@ describe('getStableMessages', () => {
 });
 
 describe('mergeRecentMessagePage', () => {
+  it('keeps messages before a moving latest boundary instead of treating them as deleted', () => {
+    const sequence = Array.from({ length: 122 }, (_, index) =>
+      message({ messageId: `message-${index + 1}` }),
+    );
+    const result = mergeRecentMessagePage(sequence.slice(82), sequence.slice(0, 120), true);
+    expect(result.messages.map((row) => row.messageId)).toEqual(
+      sequence.map((row) => row.messageId),
+    );
+    expect(result.keptOlder).toBe(true);
+  });
+
   it('keeps already loaded older rows and replaces overlapping reply content', () => {
     const result = mergeRecentMessagePage(
       [message({ messageId: 'recent', text: 'updated' })],
       [message({ messageId: 'old' }), message({ messageId: 'recent', text: 'stale' })],
-      ['recent'],
+      true,
     );
     expect(result.keptOlder).toBe(true);
     expect(result.messages.map((item) => item.messageId)).toEqual(['old', 'recent']);
     expect(result.messages[1].text).toBe('updated');
   });
 
-  it('does not restore a deleted row from the previous recent page', () => {
+  it('does not restore absent rows when the server returns the complete conversation', () => {
     const result = mergeRecentMessagePage(
       [message({ messageId: 'A' }), message({ messageId: 'B' })],
       [
@@ -273,7 +286,22 @@ describe('mergeRecentMessagePage', () => {
         message({ messageId: 'A' }),
         message({ messageId: 'B' }),
       ],
-      ['deleted', 'A', 'B'],
+      false,
+    );
+    expect(result.messages.map((item) => item.messageId)).toEqual(['A', 'B']);
+    expect(result.keptOlder).toBe(false);
+  });
+
+  it('does not restore a deleted row inside the returned page boundary', () => {
+    const result = mergeRecentMessagePage(
+      [message({ messageId: 'A' }), message({ messageId: 'B' })],
+      [
+        message({ messageId: 'older' }),
+        message({ messageId: 'A' }),
+        message({ messageId: 'deleted' }),
+        message({ messageId: 'B' }),
+      ],
+      true,
     );
     expect(result.messages.map((item) => item.messageId)).toEqual(['older', 'A', 'B']);
   });
@@ -359,6 +387,46 @@ describe('shouldPreserveMessagesOnNotFound', () => {
 });
 
 describe('useGetMessagesByConvoId', () => {
+  it.each(['older', 'newer'] as const)(
+    'keeps the %s reading window when a latest-page background refetch completes',
+    async (mode) => {
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const cached = [message({ messageId: 'history-1' }), message({ messageId: 'history-2' })];
+      queryClient.setQueryData([QueryKeys.messages, 'convo-id'], cached);
+      queryClient.setQueryData([QueryKeys.messagePageState, 'convo-id'], { mode });
+      queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'older-boundary');
+      queryClient.setQueryData([QueryKeys.messagePageNewerCursor, 'convo-id'], 'newer-boundary');
+      queryClient.setQueryData([QueryKeys.messageRecentIds, 'convo-id'], ['latest-before']);
+      mockListMessages.mockResolvedValue(page([message({ messageId: 'latest-after' })]));
+      const { result, unmount } = renderHook(
+        () => useGetMessagesByConvoId('convo-id', { enabled: false }),
+        { wrapper: createWrapper(queryClient, '/c/convo-id') },
+      );
+
+      try {
+        await act(async () => {
+          await result.current.refetch();
+        });
+        expect(result.current.data).toEqual(cached);
+        expect(queryClient.getQueryData([QueryKeys.messagePageState, 'convo-id'])).toEqual({
+          mode,
+        });
+        expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe(
+          'older-boundary',
+        );
+        expect(queryClient.getQueryData([QueryKeys.messagePageNewerCursor, 'convo-id'])).toBe(
+          'newer-boundary',
+        );
+        expect(queryClient.getQueryData([QueryKeys.messageRecentIds, 'convo-id'])).toEqual([
+          'latest-before',
+        ]);
+      } finally {
+        unmount();
+        queryClient.clear();
+      }
+    },
+  );
+
   it('loads only the newest page and records the older cursor after a fresh session', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const newest = [message({ messageId: 'older' }), message({ messageId: 'newest' })];
@@ -754,15 +822,127 @@ describe('useGetMessagesByConvoId', () => {
 });
 
 describe('useOlderMessages', () => {
-  it('pages forward with the API opposite cursor instead of jumping over history', async () => {
+  it.each([120, 123])(
+    'resumes from the retained edge when reversing a %s-message cache window',
+    async (limit) => {
+      const records = Array.from({ length: 300 }, (_, index) => {
+        const createdAt = new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString();
+        return {
+          ...message({ messageId: `message-${String(index + 1).padStart(3, '0')}` }),
+          createdAt,
+          updatedAt: createdAt,
+        };
+      });
+      const cursorFor = (row: TMessage, order: 1 | -1) =>
+        `v1.${Buffer.from(
+          JSON.stringify({ field: 'createdAt', order, value: row.createdAt, id: row.messageId }),
+        ).toString('base64url')}`;
+      mockListMessages.mockImplementation(async (params) => {
+        if (!params || !params.cursor?.startsWith('v1.') || params.pageSize == null) {
+          throw new Error('Expected cursor paging parameters');
+        }
+        const { cursor, sortDirection, pageSize } = params;
+        const boundary: { field: string; order: number; value: string; id: string } = JSON.parse(
+          Buffer.from(cursor.slice(3), 'base64url').toString('utf8'),
+        );
+        const order = sortDirection === 'asc' ? 1 : -1;
+        expect(boundary.field).toBe('createdAt');
+        expect(boundary.order).toBe(order);
+        const eligible = records.filter((row) => {
+          const delta = new Date(row.createdAt).getTime() - new Date(boundary.value).getTime();
+          if (delta !== 0) return order * delta > 0;
+          if (row.messageId === boundary.id) return false;
+          return order * (row.messageId < boundary.id ? -1 : 1) > 0;
+        });
+        if (order === -1) eligible.reverse();
+        const messages = eligible.slice(0, pageSize);
+        return {
+          messages,
+          nextCursor:
+            eligible.length > messages.length
+              ? cursorFor(messages[messages.length - 1], order)
+              : null,
+          oppositeCursor: messages.length ? cursorFor(messages[0], order === 1 ? -1 : 1) : null,
+        };
+      });
+      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      queryClient.setQueryData([QueryKeys.messages, 'convo-id'], records.slice(120, 240));
+      queryClient.setQueryData([QueryKeys.messagePageState, 'convo-id'], { mode: 'older' });
+      queryClient.setQueryData(
+        [QueryKeys.messagePageCursor, 'convo-id'],
+        cursorFor(records[120], -1),
+      );
+      queryClient.setQueryData(
+        [QueryKeys.messagePageNewerCursor, 'convo-id'],
+        cursorFor(records[239], 1),
+      );
+      const stop = retainMessages(queryClient, { messageLimit: limit, isPinned: () => true });
+      const ids = () =>
+        queryClient
+          .getQueryData<TMessage[]>([QueryKeys.messages, 'convo-id'])
+          ?.map((row) => row.messageId);
+      let unmount: (() => void) | undefined;
+      try {
+        const hook = renderHook(() => useOlderMessages('convo-id'), {
+          wrapper: createWrapper(queryClient, '/c/convo-id'),
+        });
+        const { result } = hook;
+        unmount = hook.unmount;
+        act(() => expect(result.current.loadOlder()).toBe(true));
+        await waitFor(() => {
+          expect(result.current.completedOlderRequest).toBe(1);
+          expect(result.current.isLoadingOlder).toBe(false);
+        });
+        expect(result.current.loadOlderError).toBe(false);
+        expect(ids()).toEqual(records.slice(100, 100 + limit).map((row) => row.messageId));
+        expect(queryClient.getQueryData([QueryKeys.messagePageNewerCursor, 'convo-id'])).toBe(
+          cursorFor(records[99 + limit], 1),
+        );
+        act(() => expect(result.current.loadNewer()).toBe(true));
+        await waitFor(() => {
+          expect(result.current.completedNewerRequest).toBe(1);
+          expect(result.current.isLoadingNewer).toBe(false);
+        });
+        expect(result.current.loadNewerError).toBe(false);
+        expect(ids()).toEqual(records.slice(120, 120 + limit).map((row) => row.messageId));
+        expect(mockListMessages).toHaveBeenCalledTimes(2);
+        act(() => expect(result.current.loadNewer()).toBe(true));
+        await waitFor(() => {
+          expect(result.current.completedNewerRequest).toBe(2);
+          expect(result.current.isLoadingNewer).toBe(false);
+        });
+        expect(result.current.loadNewerError).toBe(false);
+        expect(ids()).toEqual(records.slice(140, 140 + limit).map((row) => row.messageId));
+        expect(queryClient.getQueryData([QueryKeys.messagePageCursor, 'convo-id'])).toBe(
+          cursorFor(records[140], -1),
+        );
+        act(() => expect(result.current.loadOlder()).toBe(true));
+        await waitFor(() => {
+          expect(result.current.completedOlderRequest).toBe(2);
+          expect(result.current.isLoadingOlder).toBe(false);
+        });
+        expect(result.current.loadOlderError).toBe(false);
+        expect(ids()).toEqual(records.slice(120, 120 + limit).map((row) => row.messageId));
+        expect(mockListMessages).toHaveBeenCalledTimes(4);
+      } finally {
+        unmount?.();
+        stop();
+        queryClient.clear();
+        mockListMessages.mockReset();
+      }
+    },
+  );
+
+  it('preserves the unchanged reverse boundary and resumes latest updates at the end', async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const recent = [message({ messageId: 'm3' }), message({ messageId: 'm4' })];
     queryClient.setQueryData([QueryKeys.messages, 'convo-id'], recent);
     queryClient.setQueryData([QueryKeys.messageRecentIds, 'convo-id'], ['m3', 'm4']);
     queryClient.setQueryData([QueryKeys.messagePageCursor, 'convo-id'], 'older-cursor');
+    queryClient.setQueryData([QueryKeys.messagePageNewerCursor, 'convo-id'], 'newer-cursor');
     mockListMessages
       .mockResolvedValueOnce(
-        page([message({ messageId: 'm1' }), message({ messageId: 'm2' })], null, 'newer-cursor'),
+        page([message({ messageId: 'm1' }), message({ messageId: 'm2' })], null, 'inside-window'),
       )
       .mockResolvedValueOnce(
         page([message({ messageId: 'm6' }), message({ messageId: 'm5' })], 'newer-cursor-2'),
@@ -770,40 +950,66 @@ describe('useOlderMessages', () => {
       .mockResolvedValueOnce(
         page([message({ messageId: 'm8' }), message({ messageId: 'm7' })], null),
       );
-    const { result, unmount } = renderHook(() => useOlderMessages('convo-id'), {
-      wrapper: createWrapper(queryClient, '/c/convo-id'),
-    });
-
-    act(() => expect(result.current.loadOlder()).toBe(true));
-    await waitFor(() => expect(result.current.hasNewer).toBe(true));
-    expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toEqual([
-      expect.objectContaining({ messageId: 'm1' }),
-      expect.objectContaining({ messageId: 'm2' }),
-      expect.objectContaining({ messageId: 'm3' }),
-      expect.objectContaining({ messageId: 'm4' }),
-    ]);
-
-    act(() => expect(result.current.loadNewer()).toBe(true));
-    await waitFor(() => expect(result.current.hasNewer).toBe(true));
-    expect(mockListMessages).toHaveBeenLastCalledWith(
-      { conversationId: 'convo-id', pageSize: 20, cursor: 'newer-cursor', sortDirection: 'asc' },
-      { toolPreviews: true },
+    const { result, unmount } = renderHook(
+      () => ({
+        ...useOlderMessages('convo-id'),
+        latest: useGetMessagesByConvoId('convo-id', { enabled: false }),
+      }),
+      { wrapper: createWrapper(queryClient, '/c/convo-id') },
     );
-    await waitFor(() => expect(result.current.hasNewer).toBe(true));
-    expect(
-      queryClient
-        .getQueryData<TMessage[]>([QueryKeys.messages, 'convo-id'])
-        ?.map((item) => item.messageId),
-    ).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6']);
-    act(() => expect(result.current.loadNewer()).toBe(true));
-    await waitFor(() => expect(result.current.hasNewer).toBe(false));
-    expect(
-      queryClient
-        .getQueryData<TMessage[]>([QueryKeys.messages, 'convo-id'])
-        ?.map((item) => item.messageId),
-    ).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']);
-    unmount();
-    queryClient.clear();
+    try {
+      act(() => expect(result.current.loadOlder()).toBe(true));
+      await waitFor(() => {
+        expect(result.current.completedOlderRequest).toBe(1);
+        expect(result.current.isLoadingOlder).toBe(false);
+      });
+      expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toEqual([
+        expect.objectContaining({ messageId: 'm1' }),
+        expect.objectContaining({ messageId: 'm2' }),
+        expect.objectContaining({ messageId: 'm3' }),
+        expect.objectContaining({ messageId: 'm4' }),
+      ]);
+
+      act(() => expect(result.current.loadNewer()).toBe(true));
+      await waitFor(() => {
+        expect(result.current.completedNewerRequest).toBe(1);
+        expect(result.current.isLoadingNewer).toBe(false);
+      });
+      expect(mockListMessages).toHaveBeenLastCalledWith(
+        { conversationId: 'convo-id', pageSize: 20, cursor: 'newer-cursor', sortDirection: 'asc' },
+        { toolPreviews: true },
+      );
+      expect(
+        queryClient
+          .getQueryData<TMessage[]>([QueryKeys.messages, 'convo-id'])
+          ?.map((item) => item.messageId),
+      ).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6']);
+      act(() => expect(result.current.loadNewer()).toBe(true));
+      await waitFor(() => {
+        expect(result.current.completedNewerRequest).toBe(2);
+        expect(result.current.isLoadingNewer).toBe(false);
+        expect(result.current.hasNewer).toBe(false);
+      });
+      expect(
+        queryClient
+          .getQueryData<TMessage[]>([QueryKeys.messages, 'convo-id'])
+          ?.map((item) => item.messageId),
+      ).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7', 'm8']);
+      expect(queryClient.getQueryData([QueryKeys.messagePageState, 'convo-id'])).toEqual({
+        mode: 'latest',
+      });
+      const refreshed = Array.from({ length: 9 }, (_, index) =>
+        message({ messageId: `m${index + 1}` }),
+      );
+      mockListMessages.mockResolvedValueOnce(page(refreshed));
+      await act(async () => {
+        await result.current.latest.refetch();
+      });
+      expect(queryClient.getQueryData([QueryKeys.messages, 'convo-id'])).toEqual(refreshed);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
   });
 
   it('ensures the latest page before a submission leaves older-history mode', async () => {

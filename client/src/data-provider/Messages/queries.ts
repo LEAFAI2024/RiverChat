@@ -114,19 +114,16 @@ export async function fetchRecentConversationMessages(
 export function mergeRecentMessagePage(
   recent: t.TMessage[],
   current: t.TMessage[] | undefined,
-  previousRecentIds: string[] | undefined,
+  hasOlder: boolean,
 ): { messages: t.TMessage[]; keptOlder: boolean } {
-  if (!current?.length || !recent.length || !previousRecentIds?.length) {
+  if (!hasOlder || !current?.length || !recent.length) {
     return { messages: recent, keptOlder: false };
   }
   const firstRecentIndex = current.findIndex((item) => item.messageId === recent[0].messageId);
   if (firstRecentIndex <= 0) return { messages: recent, keptOlder: false };
-  // Only preserve rows loaded by older-page navigation. A row from the previous recent page
-  // that disappeared on the server must not be resurrected from the cache after deletion.
-  const priorRecent = new Set(previousRecentIds);
-  const older = current
-    .slice(0, firstRecentIndex)
-    .filter((item) => !priorRecent.has(item.messageId));
+  // A bounded latest page says nothing about rows before its first returned boundary.
+  // Within that boundary the server is authoritative, including removed messages.
+  const older = current.slice(0, firstRecentIndex);
   return {
     messages: [...older, ...recent],
     keptOlder: older.length > 0,
@@ -227,10 +224,8 @@ export function useOlderMessages(
       });
       queryClient.setQueryData<t.TMessage[]>(messageKey, [...older, ...current]);
       queryClient.setQueryData(requestedCursorKey, page.nextCursor);
-      queryClient.setQueryData(
-        [QueryKeys.messagePageNewerCursor, requestedId],
-        page.oppositeCursor,
-      );
+      // The reverse edge is unchanged unless retention evicted it. Retention owns the
+      // adjusted boundary; a page's opposite cursor points inside the existing window.
       return true;
     },
     {
@@ -286,7 +281,11 @@ export function useOlderMessages(
       });
       queryClient.setQueryData<t.TMessage[]>(key, [...current, ...newer]);
       queryClient.setQueryData(newerCursorKeyFor(requestedId), page.nextCursor);
-      queryClient.setQueryData([QueryKeys.messagePageCursor, requestedId], page.oppositeCursor);
+      if (page.nextCursor == null) {
+        queryClient.setQueryData<MessagePageState>([QueryKeys.messagePageState, requestedId], {
+          mode: 'latest',
+        });
+      }
       return true;
     },
     {
@@ -607,20 +606,16 @@ export const useGetMessagesByConvoId = <TData = t.TMessage[]>(
         return currentMessages;
       }
 
-      if (
-        currentMessages?.length &&
-        queryClient.getQueryData<MessagePageState>([QueryKeys.messagePageState, id])?.mode ===
-          'older'
-      ) {
+      const mode = queryClient.getQueryData<MessagePageState>([
+        QueryKeys.messagePageState,
+        id,
+      ])?.mode;
+      if (currentMessages?.length && (mode === 'older' || mode === 'newer')) {
         completeMessagesReplyFetch(queryClient, id, request, false);
         return currentMessages;
       }
 
-      const mergedPage = mergeRecentMessagePage(
-        result,
-        currentMessages,
-        queryClient.getQueryData<string[]>([QueryKeys.messageRecentIds, id]),
-      );
+      const mergedPage = mergeRecentMessagePage(result, currentMessages, nextCursor != null);
       const stableMessages = getStableMessages({
         pathname: location.pathname,
         result: mergedPage.messages,
