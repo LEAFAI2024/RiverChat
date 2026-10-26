@@ -78,3 +78,116 @@ test('combines prose and formatted IDs while preserving emphasis and excluding c
   expect(children[2]).toMatchObject({ type: 'link', url: 'leaf-work:subtask:9459' });
   expect(children.at(-1)).toEqual({ type: 'inlineCode', value: '#17' });
 });
+
+test('marks formatted leading hash IDs only in an explicitly introduced subtask list', () => {
+  const children = transform([
+    { type: 'paragraph', children: [{ type: 'text', value: 'It has three subtasks:' }] },
+    {
+      type: 'list',
+      children: [
+        {
+          type: 'listItem',
+          children: [
+            {
+              type: 'paragraph',
+              children: [
+                { type: 'strong', children: [{ type: 'text', value: '#9458:' }] },
+                { type: 'text', value: ' Record the restriction.' },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ]);
+  expect(children[1]).toMatchObject({
+    children: [
+      {
+        children: [
+          {
+            children: [
+              {
+                type: 'link',
+                url: 'leaf-work:subtask:9458',
+                children: [{ type: 'strong', children: [{ type: 'text', value: '#9458' }] }],
+              },
+              { type: 'strong', children: [{ type: 'text', value: ':' }] },
+              { type: 'text', value: ' Record the restriction.' },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+});
+
+test.each(['IDs:', 'Tasks:', 'Invoice numbers:', 'Subtasks are not returned.'])(
+  'does not infer a subtask from %s',
+  (intro) => {
+    const list = {
+      type: 'list',
+      children: [
+        {
+          type: 'listItem',
+          children: [
+            { type: 'paragraph', children: [{ type: 'text', value: '#9458: description' }] },
+          ],
+        },
+      ],
+    };
+    const before = JSON.parse(JSON.stringify(list));
+    expect(
+      transform([{ type: 'paragraph', children: [{ type: 'text', value: intro }] }, list])[1],
+    ).toEqual(before);
+  },
+);
+
+test('does not cross existing links, code, intervening paragraphs, or unsafe numeric IDs', () => {
+  const children = transform([
+    { type: 'paragraph', children: [{ type: 'text', value: 'Subtasks:' }] },
+    { type: 'paragraph', children: [{ type: 'text', value: 'Other identifiers:' }] },
+    {
+      type: 'list',
+      children: [
+        {
+          type: 'listItem',
+          children: [
+            { type: 'paragraph', children: [{ type: 'text', value: '#9458: unrelated' }] },
+          ],
+        },
+      ],
+    },
+    { type: 'paragraph', children: [{ type: 'text', value: 'Subtasks:' }] },
+    {
+      type: 'list',
+      children: [
+        {
+          type: 'listItem',
+          children: [{ type: 'paragraph', children: [{ type: 'inlineCode', value: '#9458:' }] }],
+        },
+        {
+          type: 'listItem',
+          children: [
+            {
+              type: 'paragraph',
+              children: [
+                {
+                  type: 'link',
+                  url: 'https://example.test',
+                  children: [{ type: 'text', value: '#9458:' }],
+                },
+              ],
+            },
+          ],
+        },
+        {
+          type: 'listItem',
+          children: [
+            { type: 'paragraph', children: [{ type: 'text', value: '#9007199254740993: unsafe' }] },
+          ],
+        },
+      ],
+    },
+  ]);
+  expect(JSON.stringify(children)).not.toContain('leaf-work:subtask:');
+});

@@ -150,6 +150,40 @@ function linkTableIds(table: MarkdownNode) {
   }
 }
 
+/** A leading #ID needs an explicit adjacent list label; prose alone is not evidence. */
+function linkSubtaskList(list: MarkdownNode, introduction: MarkdownNode | undefined) {
+  if (
+    !introduction ||
+    !['paragraph', 'heading'].includes(introduction.type) ||
+    !/\bsubtasks?\s*:\s*$/i.test(textContent(introduction) ?? '')
+  )
+    return;
+  for (const item of list.children ?? []) {
+    const paragraph = item.children?.[0];
+    if (item.type !== 'listItem' || paragraph?.type !== 'paragraph' || !paragraph.children)
+      continue;
+    const run: MarkdownNode[] = [];
+    for (const child of paragraph.children) {
+      if (!formattedText(child)) break;
+      run.push(child);
+    }
+    const value = run.map((node) => textContent(node) ?? '').join('');
+    const match = /^(\s*)#([1-9]\d*)(?=\s*[:：])/.exec(value);
+    if (!match || !Number.isSafeInteger(Number(match[2]))) continue;
+    const start = match[1].length;
+    const end = start + match[2].length + 1;
+    paragraph.children = [
+      ...sliceText(run, 0, start),
+      {
+        ...linkNode('subtask', match[2], value.slice(start, end)),
+        children: sliceText(run, start, end),
+      },
+      ...sliceText(run, end, value.length),
+      ...paragraph.children.slice(run.length),
+    ];
+  }
+}
+
 /** Link only explicit work identifiers; the renderer validates them against source-backed refs. */
 export default function remarkWorkReferences() {
   return (tree: MarkdownNode) => {
@@ -169,6 +203,7 @@ export default function remarkWorkReferences() {
         } else if (child.type === 'link') next.push(linkedWorkReference(child));
         else if (child.type === 'linkReference') next.push(child);
         else {
+          if (child.type === 'list') linkSubtaskList(child, children[index - 1]);
           visit(child);
           next.push(child);
         }

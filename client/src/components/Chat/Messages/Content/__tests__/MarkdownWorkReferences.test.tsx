@@ -103,6 +103,31 @@ function renderMarkdown(content: string, references: readonly WorkReference[]) {
   );
 }
 
+test('opens hash-only IDs in an explicitly labeled subtask list using exact source parent evidence', () => {
+  const subtask: WorkReference = {
+    ...task,
+    kind: 'subtask',
+    id: 9458,
+    taskId: 2104,
+    sourceId: 'capture-subtask-9458',
+  };
+  renderMarkdown(
+    'It has three subtasks:\n\n- **#9458:** Record the restriction.\n- **#9460:** No verified result.',
+    [subtask],
+  );
+  fireEvent.click(screen.getByRole('button', { name: /#9458/ }));
+  expect(mockOpenForEditing).toHaveBeenCalledWith(subtask);
+  expect(screen.queryByRole('button', { name: /#9460/ })).not.toBeInTheDocument();
+});
+
+test('a Task with the same numeric ID cannot supply evidence for a hash-only Subtask', () => {
+  renderMarkdown('It has three subtasks:\n\n- **#9458:** Record the restriction.', [
+    { ...task, id: 9458 },
+  ]);
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
+  expect(screen.queryByRole('link')).not.toBeInTheDocument();
+});
+
 test('opens a typed parent Task from historical Subtask evidence without guessing a Work Order', () => {
   const messages: TMessage[] = [
     {
