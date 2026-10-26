@@ -9,7 +9,7 @@ import {
 } from 'librechat-data-provider';
 import type { FullToolCall, TMessage, ToolCallPartResponse } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import type { WorkReference } from './work';
+import type { WorkReference, WorkReferenceEvidence } from './work';
 import { mergeWorkReferences, referencesFromTool } from './work';
 import { useWorkSelection } from './context';
 
@@ -68,7 +68,7 @@ export async function hydrateWorkReferences(
   parts: PreviewReferencePart[],
   fetchPart: (part: PreviewReferencePart) => Promise<ToolCallPartResponse>,
   shouldContinue: () => boolean,
-): Promise<WorkReference[]> {
+): Promise<WorkReferenceEvidence> {
   const hydrated: WorkReference[][] = [];
   for (let index = 0; index < parts.length; index += 2) {
     if (!shouldContinue()) throw new Error('Work reference hydration paused');
@@ -88,7 +88,7 @@ export async function hydrateWorkReferences(
     if (!shouldContinue()) throw new Error('Work reference hydration paused');
     hydrated.push(...results);
   }
-  return mergeWorkReferences(...hydrated);
+  return mergeWorkReferences(...hydrated.map((references) => ({ references, conflicts: [] })));
 }
 
 /** Hydrate visible assistant rows; only validated references enter the query cache. */
@@ -169,7 +169,7 @@ export default function PreviewReferenceLoader({
     QueryKeys.toolCallPart,
     message.conversationId,
     message.messageId,
-    'inline-work-references',
+    'inline-work-reference-evidence-v1',
     ...parts.map((part) =>
       [part.toolCallId, part.stepId ?? '', part.agentId ?? '', part.revision].join('\u0000'),
     ),
@@ -193,12 +193,12 @@ export default function PreviewReferenceLoader({
     refetchOnMount: false,
   });
 
-  const serializedReferences = JSON.stringify(query.data ?? []);
+  const serializedReferences = JSON.stringify(query.data ?? { references: [], conflicts: [] });
   useEffect(() => {
     if (!selection || visibleKey !== messageKey || !query.isSuccess || !parts.length) return;
     selection.registerPreviewReferences(
       messageKey,
-      JSON.parse(serializedReferences) as WorkReference[],
+      JSON.parse(serializedReferences) as WorkReferenceEvidence,
     );
   }, [messageKey, parts.length, query.isSuccess, selection, serializedReferences, visibleKey]);
 
