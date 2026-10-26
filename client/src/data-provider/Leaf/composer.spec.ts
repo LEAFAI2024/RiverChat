@@ -186,6 +186,29 @@ describe('hydrated native composer persistence with real AES cache and session r
     await cache.unlock(id, id === 'A' ? keyA : keyB);
   }
 
+  test('retains the observed durable version across an authenticated same-account key refresh', async () => {
+    await login();
+    const initial = { version: 1, records: [], operations: [] };
+    await cache.write('A', 'composer-v1', initial);
+    await cache.unlock('A', keyA);
+    const updated = { ...initial, note: 'Synthetic update after context refresh' };
+    await expect(cache.write('A', 'composer-v1', updated)).resolves.toBeUndefined();
+    await expect(cache.read('A', 'composer-v1')).resolves.toEqual(updated);
+  });
+
+  test('a new authenticated lifetime must read an existing durable version before overwriting it', async () => {
+    await login();
+    const initial = { version: 1, records: [], operations: [] };
+    await cache.write('A', 'composer-v1', initial);
+    cache.lock();
+    await cache.unlock('A', keyA);
+    await expect(cache.write('A', 'composer-v1', initial)).rejects.toThrow(
+      'LEAF_COMPOSER_STORAGE_CONFLICT',
+    );
+    await expect(cache.read('A', 'composer-v1')).resolves.toEqual(initial);
+    await expect(cache.write('A', 'composer-v1', initial)).resolves.toBeUndefined();
+  });
+
   test('migrates encrypted legacy snapshots and initializes when localStorage writes hit quota', async () => {
     await login();
     const legacy = { version: 1, records: [], operations: [] };

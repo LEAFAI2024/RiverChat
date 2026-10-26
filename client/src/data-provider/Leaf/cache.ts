@@ -275,7 +275,10 @@ export class LeafCache {
 
   async unlock(accountId: string, rawKey: string): Promise<void> {
     if (!accountId) throw new Error('LEAF_ACCOUNT_REQUIRED');
-    this.lock();
+    // A context refresh replaces the key handle within the admitted account. Keep
+    // its observed ciphertext versions so pending saves still compare atomically.
+    if (this.accountId === accountId) this.retireKey();
+    else this.lock();
     const epoch = this.epoch;
     const bytes = decode(rawKey);
     if (bytes.length !== 32) throw new Error('LEAF_CACHE_KEY_INVALID');
@@ -289,10 +292,14 @@ export class LeafCache {
     this.key = key;
   }
 
-  lock(): void {
+  private retireKey(): void {
     this.epoch += 1;
     this.key = null;
     this.accountId = null;
+  }
+
+  lock(): void {
+    this.retireKey();
     this.legacyComposerSnapshots.clear();
     this.composerRecordSnapshots.clear();
   }
