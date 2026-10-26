@@ -19,6 +19,7 @@ import WorkOrders from '~/components/Leaf/WorkOrders';
 import { TasksWorkspace } from '~/components/Leaf';
 import Notebook from '~/components/Leaf/Notebook';
 import Contacts from '~/components/Leaf/Contacts';
+import Workspace from '~/components/Workspace';
 import StartupLayout from './Layouts/Startup';
 import MarketplaceRoute from './Marketplace';
 import Todos from '~/components/Leaf/Todos';
@@ -140,6 +141,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'c',
                   element: <Navigate to="/c/new" replace={true} />,
+                },
+                {
+                  path: 'workspace',
+                  element: <Workspace />,
                 },
                 {
                   path: 'c/:conversationId',

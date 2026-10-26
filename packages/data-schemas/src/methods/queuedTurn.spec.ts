@@ -87,6 +87,203 @@ function rootLineageId(parentMessageId = 'parent-1') {
 }
 
 describe('agent queued turn methods', () => {
+  it.each([undefined, 'tenant-1'])(
+    'limits explicit user cleanup to native namespace %p',
+    async (tenantId) => {
+      const tenants = [undefined, 'tenant-1', 'tenant-2'];
+      for (const tenant of tenants) {
+        await methods.enqueueAgentQueuedTurn(enqueueInput({ tenantId: tenant }));
+      }
+      const other = new mongoose.Types.ObjectId();
+      await methods.enqueueAgentQueuedTurn(enqueueInput({ user: other, tenantId }));
+      await expect(methods.deleteAllAgentQueuedTurnsForUser({ user, tenantId })).resolves.toBe(1);
+      expect(await Turn.countDocuments({ user })).toBe(2);
+      expect(await Sequence.countDocuments({ user })).toBe(2);
+      expect(await Turn.countDocuments({ user: other })).toBe(1);
+      expect(await Sequence.countDocuments({ user: other })).toBe(1);
+    },
+  );
+  it('normalizes the opaque session hash and includes it in immutable replay and claim provenance', async () => {
+    const workspaceHandoff = {
+      sourceConversationId: 'master-source',
+      sourceAgentId: 'master-agent',
+      descriptionRevision: 0,
+      leafSessionHash: 'A'.repeat(64),
+    };
+    const input = enqueueInput({ workspaceHandoff });
+    const created = await methods.enqueueAgentQueuedTurn(input);
+    const normalized = { ...workspaceHandoff, leafSessionHash: 'a'.repeat(64) };
+    expect(created.turn.workspaceHandoff).toEqual(normalized);
+    expect(
+      (await methods.enqueueAgentQueuedTurn({ ...input, workspaceHandoff: normalized })).replayed,
+    ).toBe(true);
+    for (const changed of [
+      { ...normalized, leafSessionHash: 'b'.repeat(64) },
+      {
+        sourceConversationId: normalized.sourceConversationId,
+        sourceAgentId: normalized.sourceAgentId,
+        descriptionRevision: 0,
+      },
+    ]) {
+      await expect(
+        methods.enqueueAgentQueuedTurn({ ...input, workspaceHandoff: changed }),
+      ).rejects.toBeInstanceOf(AgentQueuedTurnConflictError);
+    }
+    expect(
+      await methods.claimNextAgentQueuedTurn(claimInput(created.turn.queuedTurnId)),
+    ).toMatchObject({ outcome: 'acquired', claim: { workspaceHandoff: normalized } });
+  });
+
+  it.each(['', 'a'.repeat(63), 'a'.repeat(65), 'g'.repeat(64), ` ${'a'.repeat(64)}`, null])(
+    'rejects malformed session hashes before any queue persistence: %p',
+    async (leafSessionHash) => {
+      const workspaceHandoff = {
+        sourceConversationId: 'master',
+        sourceAgentId: 'agent',
+        descriptionRevision: 0,
+      };
+      Reflect.set(workspaceHandoff, 'leafSessionHash', leafSessionHash);
+      await expect(
+        methods.enqueueAgentQueuedTurn(enqueueInput({ workspaceHandoff })),
+      ).rejects.toThrow('session hash');
+      expect(await Turn.countDocuments()).toBe(0);
+      expect(await Sequence.countDocuments()).toBe(0);
+    },
+  );
+
+  it('persists normalized trusted handoff provenance through replay, active records and claim', async () => {
+    const input = enqueueInput({
+      workspaceHandoff: {
+        sourceConversationId: ' master-source ',
+        sourceAgentId: ' master-agent ',
+        descriptionRevision: 0,
+      },
+    });
+    const expected = {
+      sourceConversationId: 'master-source',
+      sourceAgentId: 'master-agent',
+      descriptionRevision: 0,
+    };
+    const first = await methods.enqueueAgentQueuedTurn(input);
+    expect(first.turn.workspaceHandoff).toEqual(expected);
+    expect((await Turn.findById(first.turn.queuedTurnId).lean())?.workspaceHandoff).toEqual(
+      expected,
+    );
+    const replay = await methods.enqueueAgentQueuedTurn({ ...input, workspaceHandoff: expected });
+    expect(replay).toMatchObject({ replayed: true, turn: { workspaceHandoff: expected } });
+    const listed = await methods.listActiveAgentQueuedTurns({
+      user,
+      tenantId: input.tenantId,
+      conversationId: input.conversationId,
+    });
+    expect(listed[0]?.workspaceHandoff).toEqual(expected);
+    const claim = await methods.claimNextAgentQueuedTurn(claimInput(first.turn.queuedTurnId));
+    expect(claim).toMatchObject({ outcome: 'acquired', claim: { workspaceHandoff: expected } });
+    expect(
+      await methods.claimNextAgentQueuedTurn(claimInput(first.turn.queuedTurnId)),
+    ).toMatchObject({ outcome: 'replayed', claim: { workspaceHandoff: expected } });
+  });
+
+  it('conflicts on changed source identity, purpose revision or removal from replay intent', async () => {
+    const workspaceHandoff = {
+      sourceConversationId: 'master-source',
+      sourceAgentId: 'master-agent',
+      descriptionRevision: 3,
+    };
+    const input = enqueueInput({ workspaceHandoff });
+    await methods.enqueueAgentQueuedTurn(input);
+    for (const changed of [
+      { ...workspaceHandoff, sourceConversationId: 'another-master' },
+      { ...workspaceHandoff, sourceAgentId: 'another-agent' },
+      { ...workspaceHandoff, descriptionRevision: 4 },
+      undefined,
+    ]) {
+      await expect(
+        methods.enqueueAgentQueuedTurn({ ...input, workspaceHandoff: changed }),
+      ).rejects.toBeInstanceOf(AgentQueuedTurnConflictError);
+    }
+    expect(await Turn.countDocuments()).toBe(1);
+  });
+
+  it('enforces the handoff revision invariant at the schema write boundary too', async () => {
+    const created = await methods.enqueueAgentQueuedTurn(
+      enqueueInput({
+        workspaceHandoff: {
+          sourceConversationId: 'master-source',
+          sourceAgentId: 'master-agent',
+          descriptionRevision: 1,
+        },
+      }),
+    );
+    for (const revision of [-1, 0.5]) {
+      await expect(
+        Turn.updateOne(
+          { _id: created.turn.queuedTurnId },
+          {
+            $set: { 'workspaceHandoff.descriptionRevision': revision },
+          },
+          { runValidators: true },
+        ),
+      ).rejects.toThrow();
+    }
+    expect(
+      (await Turn.findById(created.turn.queuedTurnId).lean())?.workspaceHandoff
+        ?.descriptionRevision,
+    ).toBe(1);
+  });
+
+  it('keeps legacy fingerprint and absent handoff unchanged, rejecting a same-id handoff upgrade', async () => {
+    const input = enqueueInput();
+    const first = await methods.enqueueAgentQueuedTurn(input);
+    const legacyFingerprint = createHash('sha256')
+      .update(
+        JSON.stringify({
+          agentId: input.agentId,
+          parentMessageId: input.parentMessageId,
+          clientRequestId: input.clientRequestId,
+          text: input.text,
+          priority: false,
+        }),
+      )
+      .digest('base64url');
+    expect(first.turn.fingerprint).toBe(legacyFingerprint);
+    expect(first.turn).not.toHaveProperty('workspaceHandoff');
+    expect((await methods.enqueueAgentQueuedTurn(input)).replayed).toBe(true);
+    await expect(
+      methods.enqueueAgentQueuedTurn({
+        ...input,
+        workspaceHandoff: {
+          sourceConversationId: 'master-source',
+          sourceAgentId: 'master-agent',
+          descriptionRevision: 0,
+        },
+      }),
+    ).rejects.toBeInstanceOf(AgentQueuedTurnConflictError);
+    expect(
+      await methods.claimNextAgentQueuedTurn(claimInput(first.turn.queuedTurnId)),
+    ).toMatchObject({ outcome: 'acquired' });
+    expect((await Turn.findById(first.turn.queuedTurnId).lean())?.workspaceHandoff).toBeUndefined();
+  });
+
+  it.each([
+    null,
+    {},
+    { sourceConversationId: '', sourceAgentId: 'agent', descriptionRevision: 0 },
+    { sourceConversationId: 'master', sourceAgentId: ' ', descriptionRevision: 0 },
+    { sourceConversationId: 'master', sourceAgentId: 'agent' },
+    ...[-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '0'].map((descriptionRevision) => ({
+      sourceConversationId: 'master',
+      sourceAgentId: 'agent',
+      descriptionRevision,
+    })),
+  ])('rejects malformed trusted handoff before inserting any queue row: %p', async (invalid) => {
+    const input = enqueueInput();
+    Reflect.set(input, 'workspaceHandoff', invalid);
+    await expect(methods.enqueueAgentQueuedTurn(input)).rejects.toBeInstanceOf(TypeError);
+    expect(await Turn.countDocuments()).toBe(0);
+    expect(await Sequence.countDocuments()).toBe(0);
+  });
+
   it('normalizes payloads, replays the same request, and conflicts on changed content', async () => {
     const input = enqueueInput({
       text: '  follow up  ',

@@ -81,6 +81,7 @@ const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
 const leaf = require('~/server/services/leaf');
 const { history: leafHistory } = leaf;
+const workspace = require('~/server/controllers/workspace');
 const { checkPermission } = require('~/server/services/PermissionService');
 
 const assistantClients = {
@@ -214,6 +215,7 @@ const conversationPullRequestsHandler = createConversationPullRequestsHandler({
   userToken: pullRequestUserToken,
 });
 router.use(requireJwtAuth);
+router.use(workspace.protectMaster);
 router.use(leafHistory.prepare);
 
 async function verifyLeafConversationHistoryScope(req, res, next) {

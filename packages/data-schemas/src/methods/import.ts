@@ -1,5 +1,6 @@
 import type { FilterQuery, Model } from 'mongoose';
 import type { IConversation, IMessage } from '~/types';
+import { normalizeWorkspaceUserId, workspaceMasterConversationId } from './workspace';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { refreshChatProjectStatsForUser } from './chatProject';
 
@@ -22,7 +23,7 @@ function createImportCleanupFilter<T>(
   conversationIds: readonly string[],
 ): FilterQuery<T> {
   return {
-    user: scope.user,
+    user: normalizeWorkspaceUserId(scope.user),
     conversationId: { $in: conversationIds },
     ...(scope.tenantId == null ? { tenantId: { $exists: false } } : { tenantId: scope.tenantId }),
   };
@@ -48,9 +49,21 @@ export function createConversationImportMethods(
       return;
     }
     const Message = mongoose.models.Message as Model<IMessage>;
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const masterId = workspaceMasterConversationId({
+      userId: scope.user,
+      tenantId: scope.tenantId,
+    });
     await runAsSystem(async () => {
       for (const conversationIds of chunkConversationIds(scope.conversationIds)) {
-        await Message.deleteMany(createImportCleanupFilter<IMessage>(scope, conversationIds));
+        const masterIds: string[] = await Conversation.distinct('conversationId', {
+          ...createImportCleanupFilter<IConversation>(scope, conversationIds),
+          workspaceRole: 'master',
+        });
+        await Message.deleteMany({
+          ...createImportCleanupFilter<IMessage>(scope, conversationIds),
+          conversationId: { $in: conversationIds, $nin: [masterId, ...masterIds] },
+        });
       }
     });
   }
@@ -60,10 +73,18 @@ export function createConversationImportMethods(
       return;
     }
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const masterId = workspaceMasterConversationId({
+      userId: scope.user,
+      tenantId: scope.tenantId,
+    });
     const projectIds = await runAsSystem(async () => {
       const affectedProjectIds = new Set<string>();
       for (const conversationIds of chunkConversationIds(scope.conversationIds)) {
-        const filter = createImportCleanupFilter<IConversation>(scope, conversationIds);
+        const filter: FilterQuery<IConversation> = {
+          ...createImportCleanupFilter<IConversation>(scope, conversationIds),
+          conversationId: { $in: conversationIds, $ne: masterId },
+          workspaceRole: { $ne: 'master' },
+        };
         const affectedProjects = await Conversation.distinct('chatProjectId', filter);
         for (const projectId of affectedProjects) {
           if (projectId) {

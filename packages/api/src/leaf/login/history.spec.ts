@@ -59,6 +59,13 @@ describe('native history authorization and late publication', () => {
         req.get('bridge') === 'missing' ? {} : { [LEAF_SESSION_COOKIE]: 'fixture-session' };
       next();
     });
+    app.get('/workspace-visibility', async (req, res, next) => {
+      try {
+        res.json({ allowed: await history.readableIds?.(req) });
+      } catch (error) {
+        next(error);
+      }
+    });
     app.use(history.prepare);
     app.get('/', async (req, res) => {
       const allowed = history.ids(res);
@@ -78,6 +85,24 @@ describe('native history authorization and late publication', () => {
     expect(response.body.allowed).toEqual(['bound-a']);
     expect(nativeRead).toHaveBeenCalledWith(['bound-a']);
     expect(context).toHaveBeenCalledTimes(2);
+  });
+
+  it('exposes exact current LEAF visibility to workspace consumers without substituting native access', async () => {
+    ids = [];
+    const response = await request(app).get('/workspace-visibility').expect(200);
+    expect(response.body).toEqual({ allowed: [] });
+    expect(context).toHaveBeenCalledWith('native-a', 'fixture-session');
+    expect(nativeRead).not.toHaveBeenCalled();
+  });
+
+  it('does not acquire a LEAF session for native workspace visibility', async () => {
+    const response = await request(app)
+      .get('/workspace-visibility')
+      .set('principal', 'local')
+      .expect(200);
+    expect(response.body).toEqual({});
+    expect(context).not.toHaveBeenCalled();
+    expect(readableIds).not.toHaveBeenCalled();
   });
 
   it('does not replace an empty allowed set with unrestricted history', async () => {

@@ -8,6 +8,7 @@ import type {
   AdminUserListItem,
   AdminUserSearchResult,
   UserDeleteResult,
+  NativeDataScope,
 } from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { FilterQuery } from 'mongoose';
@@ -61,6 +62,7 @@ export interface AdminErasureTarget {
 
 export interface AdminErasureContext {
   deps: UserErasureDeps;
+  nativeDataScope: NativeDataScope;
   checkpointer?: TCheckpointerConfig;
 }
 
@@ -254,6 +256,19 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         });
       }
 
+      // Resolve target authority and storage before interrupting any running work.
+      const {
+        deps: erasureDeps,
+        checkpointer,
+        nativeDataScope,
+      } = await resolveErasure({
+        id,
+        role: targetUser.role,
+        tenantId: targetUser.tenantId,
+        idOnTheSource: targetUser.idOnTheSource ?? null,
+        profile: targetUser,
+      });
+
       triggerDeletionFence = new Date();
       const fenceState = await beginAgentTriggerUserDeletion(id, triggerDeletionFence);
       if (fenceState === 'in_progress') {
@@ -273,13 +288,6 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         throw new Error('Scheduled executions could not be confirmed stopped');
       }
       await stopUserGenerations(id, targetUser.tenantId, generationJobs);
-      const { deps: erasureDeps, checkpointer } = await resolveErasure({
-        id,
-        role: targetUser.role,
-        tenantId: targetUser.tenantId,
-        idOnTheSource: targetUser.idOnTheSource ?? null,
-        profile: targetUser,
-      });
       const objectId = new Types.ObjectId(id);
       const cleanupResults = await Promise.allSettled([
         purgeAgentTriggerDeliveriesForUser(id),
@@ -362,7 +370,10 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
       // Delay account-data erasure until pre-delete cleanup succeeds. If the erasure itself
       // fails, earlier cascade steps may already have completed; the error response must remain
       // a failure so the operator can retry or reconcile the remaining account data.
-      await eraseUserData({ userId: id, tenantId: targetUser.tenantId, checkpointer }, erasureDeps);
+      await eraseUserData(
+        { userId: id, tenantId: targetUser.tenantId, nativeDataScope, checkpointer },
+        erasureDeps,
+      );
 
       userDocumentDeleteAttempted = true;
       const result = await deleteUserById(id);

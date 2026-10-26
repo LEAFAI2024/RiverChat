@@ -1,8 +1,20 @@
 import { Provider, createStore } from 'jotai';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { dataService, QueryKeys } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import PrimaryAssistant from '../PrimaryAssistant';
 
 const mockHandleNewChatClick = jest.fn();
+
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { id: 'account-1', provider: 'local' } }),
+}));
+
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string) => key,
+}));
 const mockUseNewChat = jest.fn((_options: { onNewChat: () => void }) => ({
   handleNewChatClick: mockHandleNewChatClick,
 }));
@@ -20,10 +32,29 @@ jest.mock('~/hooks/Conversations/useNewChat', () => ({
   },
 }));
 
-function renderAssistant(onNavigate = jest.fn(), mood?: 'neutral' | 'happy' | 'sad') {
+function renderAssistant(
+  onNavigate = jest.fn(),
+  mood?: 'neutral' | 'happy' | 'sad',
+  enabled = false,
+) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => {} },
+  });
+  queryClient.setQueryData([QueryKeys.workspaceSettings, 'account-1'], {
+    enabled,
+    todoWakeEnabled: false,
+    masterAgentConfigured: enabled,
+    maxDescriptionLength: 2000,
+    maxDispatchLength: 8000,
+  });
   return render(
     <Provider store={createStore()}>
-      <PrimaryAssistant onNavigate={onNavigate} mood={mood} />
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <PrimaryAssistant onNavigate={onNavigate} mood={mood} />
+        </MemoryRouter>
+      </QueryClientProvider>
     </Provider>,
   );
 }
@@ -33,9 +64,19 @@ describe('PrimaryAssistant', () => {
     mockHandleNewChatClick.mockClear();
     mockUseNewChat.mockClear();
     localStorage.clear();
+    jest.spyOn(dataService, 'getWorkspaceSettings').mockResolvedValue({
+      enabled: false,
+      todoWakeEnabled: false,
+      masterAgentConfigured: false,
+      maxDescriptionLength: 2000,
+      maxDispatchLength: 8000,
+    });
+    mockHandleNewChatClick.mockImplementation((event: { preventDefault: () => void }) => {
+      event.preventDefault();
+    });
   });
 
-  it('shows a compact LEAF-branded link to the standard new-chat route', () => {
+  it('shows the existing branded new-chat entry when Workspace is explicitly disabled', () => {
     renderAssistant();
 
     const link = screen.getByRole('link', { name: 'com_ui_leaf_assistant' });
@@ -50,7 +91,7 @@ describe('PrimaryAssistant', () => {
     expect(mockHandleNewChatClick).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the caller navigation behavior after starting a chat', () => {
+  it('preserves the caller new-chat behavior when Workspace is explicitly disabled', () => {
     const onNavigate = jest.fn();
     renderAssistant(onNavigate);
 
@@ -101,5 +142,33 @@ describe('PrimaryAssistant', () => {
     expect(document.activeElement).toBe(
       screen.getByRole('button', { name: 'com_ui_rename_leaf_assistant' }),
     );
+  });
+  it('shows the saved-agent setting error when enabled without falling back to new chat', async () => {
+    jest.spyOn(dataService, 'getWorkspaceSettings').mockResolvedValue({
+      enabled: true,
+      todoWakeEnabled: false,
+      masterAgentConfigured: true,
+      maxDescriptionLength: 2000,
+      maxDispatchLength: 8000,
+    });
+    const ensure = jest.spyOn(dataService, 'ensureWorkspaceMaster').mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { data: { code: 'MASTER_AGENT_REQUIRED' } },
+    });
+    const onNavigate = jest.fn();
+    renderAssistant(onNavigate, 'neutral', true);
+    const entry = screen.getByRole('button', { name: 'com_ui_leaf_assistant' });
+    await waitFor(() => expect(entry).toBeEnabled());
+    fireEvent.click(entry);
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_workspace_agent_required');
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(mockUseNewChat).not.toHaveBeenCalled();
+    expect(mockHandleNewChatClick).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole('link', { name: 'com_ui_leaf_assistant' })).not.toBeInTheDocument();
+    const setupLink = screen.getByRole('link', { name: 'com_ui_workspace_setup' });
+    expect(setupLink).toHaveAttribute('href', '/workspace#master-setup');
+    fireEvent.click(setupLink);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
   });
 });

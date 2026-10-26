@@ -40,6 +40,7 @@ import {
   scheduledMCPReadOnlyPolicySchema,
 } from './types/scheduleConsent';
 import { actionGovernanceConfigSchema } from './actionConfig';
+import { workspaceConfigSchema } from './workspace';
 
 export const AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_DEFAULT = 24 * 1024;
 export const AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_HARD_MAX = 64 * 1024;
@@ -4283,6 +4284,7 @@ export const configSchema = z.object({
       recheckIntervalMs: 3_600_000,
     })),
   notebook: notebookConfigSchema,
+  workspace: workspaceConfigSchema.default(() => workspaceConfigSchema.parse({})),
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
   conversationList: conversationListConfigSchema.default(() =>

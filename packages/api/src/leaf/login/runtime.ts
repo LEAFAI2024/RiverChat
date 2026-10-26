@@ -27,6 +27,7 @@ import type { ActionGovernanceDependencies } from '../../actionGovernance/runtim
 import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
+import type { WorkspaceSessionResolver } from '../../workspace/session';
 import type { LeafFeatureDependencies } from '../features/permissions';
 import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { VoiceConversationIdentity } from '../../voice/http';
@@ -55,6 +56,17 @@ import {
   persistLegacyWhatsAppMigrationLedgerSnapshot,
 } from '../whatsapp-company-lines/migration-store';
 import {
+  createLeafNativeSessionIssuer,
+  createSystemScopedNativeUserLookup,
+  getLeafRequestSessionId,
+  prepareLeafRequestSession,
+} from './session';
+import {
+  nativePrincipalGuard,
+  resolveNativeRequestTenantId,
+  resolveRequestTenantId,
+} from '../../middleware/tenant';
+import {
   authorizeWikiRemoteTool,
   createLeafRemoteTools,
   LeafRemoteClient,
@@ -68,7 +80,6 @@ import {
   workOrderAssigneeReadPermission,
   workOrderReadPermission,
 } from '../workorders/permissions';
-import { createLeafNativeSessionIssuer, createSystemScopedNativeUserLookup } from './session';
 import { confirmWhatsAppPhoneIdentity } from '../whatsapp-company-lines/providerIdentity';
 import { communityDefinitions, LeafCommunityReadClient } from '../work/community-tools';
 import { bootstrapWhatsAppCompanyLineSchema } from '../whatsapp-company-lines/postgres';
@@ -84,7 +95,6 @@ import { createWorkHandoffServiceResolver } from '../handoff/runtime';
 import { selectableWorkSqlReferences } from '../work/sql-references';
 import { createCommunityContactsRuntime } from '../contacts/runtime';
 import { LeafCompanyFormSync } from '../company-data/system-sync';
-import { resolveRequestTenantId } from '../../middleware/tenant';
 import { LeafTaskMutationService } from '../work/task-mutations';
 import { VoiceCredentialsStore } from '../../voice/credentials';
 import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
@@ -114,6 +124,9 @@ import { LeafWorkStore } from '../work/store';
 import { LeafLoginClient } from './client';
 import { LeafLoginBridge } from './bridge';
 import { LeafDraftStore } from './drafts';
+
+export { getLeafRequestSessionId } from './session';
+export { createWorkspaceSessionResolver } from '../../workspace/session';
 
 export type { NativeLeafUser } from './provision';
 
@@ -218,6 +231,7 @@ export interface LeafRuntimeOptions
     conversationId: string,
   ) => Promise<VoiceConversationIdentity | null>;
   canUseVoiceAgent?: (request: Request, agentId: string) => Promise<boolean>;
+  resolveWorkspaceSession?: WorkspaceSessionResolver;
   canUseOpenAIModel?: (request: Request, model: string) => Promise<boolean>;
   findNativeUser: (id: string) => Promise<NativeLeafUser | null>;
   runAsSystem: <T>(operation: () => Promise<T>) => Promise<T>;
@@ -270,6 +284,10 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   logout: RequestHandler;
   existingConversation: RequestHandler;
   history: LeafHistory;
+  resolveWorkspaceWakeAuthority: (
+    nativeUserId: string,
+    sessionHash: string,
+  ) => Promise<{ leafUserId: string; readableConversationIds: string[] }>;
   authorizeWhatsAppTranscription: (request: Request, accountId: string) => Promise<void>;
   canUseOpenAIModel: (request: Request, model: string) => Promise<boolean>;
   captureConversation: (
@@ -288,6 +306,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
 } {
   if (options.env.LEAF_LOGIN_ENABLED !== 'true') {
     return {
+      resolveWorkspaceWakeAuthority: async () => {
+        throw new FoundationError('SESSION_INVALID');
+      },
       router: Router(),
       workIdPushRouter: Router(),
       voiceAdminRouter: Router(),
@@ -591,12 +612,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       await ready;
       await whatsappStartup;
       if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
-      const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+      const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
       return bridge.context(options.getNativeUserId(req), sessionId, client);
     },
     authorizeWrite: async (req, owner, client) => {
-      const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+      const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
       const context = await bridge.context(options.getNativeUserId(req), sessionId, client);
       if (context.tenantId !== owner.tenantId || context.riverUserId !== owner.riverUserId)
@@ -665,7 +686,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     await ready;
     await whatsappStartup;
     if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
-    const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+    const sessionId = getLeafRequestSessionId(req);
     if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
     const owner = await bridge.context(options.getNativeUserId(req), sessionId);
     await whatsapp.assertTranscriptionEnabled(owner, accountId);
@@ -774,7 +795,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   };
   const logout: RequestHandler = async (req, res, next) => {
     res.locals.leafLogoutHandled = true;
-    const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+    const sessionId = getLeafRequestSessionId(req);
     if (typeof sessionId !== 'string') {
       next();
       return;
@@ -814,7 +835,15 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     bindLeafFeatureAuthorizer(res, authorizeFeature);
     try {
       await ready;
-      const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+      await prepareLeafRequestSession(
+        req,
+        async () => options.resolveWorkspaceSession?.(req, bridge, conversations),
+        {
+          capturePrincipal: () => nativePrincipalGuard(req),
+          readNativeTenant: () => resolveNativeRequestTenantId(req),
+        },
+      );
+      const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
       const owner = await bridge.context(options.getNativeUserId(req), sessionId);
       res.locals.leafScope = await conversations.capture(
@@ -829,7 +858,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       const code = error instanceof FoundationError ? error.code : 'LEAF_CONVERSATION_SCOPE_FAILED';
       reportFailureSafely(options.reportFailure, code);
       res.setHeader('X-LibreChat-Generation-Protocol', String(protocol));
-      res.status(code === 'SESSION_INVALID' ? 401 : 403).json({
+      let status = 503;
+      if (error instanceof FoundationError) status = code === 'SESSION_INVALID' ? 401 : 403;
+      res.status(status).json({
         success: false,
         code,
         error_code: code,
@@ -873,7 +904,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             throw new FoundationError('GROUP_NOT_AUTHORIZED');
           if (definition.mutation && res.locals.leafRemoteWriteApproval !== true)
             throw new FoundationError('MCP_WRITE_APPROVAL_REQUIRED');
-          const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+          const sessionId = getLeafRequestSessionId(req);
           if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
           const owner = await bridge.context(options.getNativeUserId(req), sessionId);
           if (definition.remote === 'update_ai_task') {
@@ -916,7 +947,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
                 const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
                 if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(groupId))
                   throw new FoundationError('GROUP_NOT_AUTHORIZED');
-                const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+                const sessionId = getLeafRequestSessionId(req);
                 if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
                 const owner = await bridge.context(options.getNativeUserId(req), sessionId);
                 await foundation.createScope(owner, {
@@ -941,7 +972,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
           if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(input.groupId))
             throw new FoundationError('GROUP_NOT_AUTHORIZED');
-          const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+          const sessionId = getLeafRequestSessionId(req);
           if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
           const owner = await bridge.context(options.getNativeUserId(req), sessionId);
           await foundation.createScope(owner, {
@@ -969,7 +1000,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         const scope = res.locals.leafScope as { groupIds?: unknown } | undefined;
         if (!Array.isArray(scope?.groupIds) || !scope.groupIds.includes(input.groupId))
           throw new FoundationError('GROUP_NOT_AUTHORIZED');
-        const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+        const sessionId = getLeafRequestSessionId(req);
         if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
         const workSources = input.sources.filter(
           (source): source is 'tasks' | 'work_orders' => source !== 'company_data',
@@ -1226,7 +1257,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
           !currentScope.groupIds.includes(input.groupId)
         )
           throw new FoundationError('GROUP_NOT_AUTHORIZED');
-        const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+        const sessionId = getLeafRequestSessionId(req);
         if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
         const owner = await bridge.context(options.getNativeUserId(req), sessionId);
         if (operation === 'accounts')
@@ -1302,7 +1333,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
             throw new FoundationError('WHATSAPP_ACTION_SINGLE_PROJECT_REQUIRED');
           if (!Array.isArray(current?.groupIds) || !current.groupIds.includes(groupId))
             throw new FoundationError('GROUP_NOT_AUTHORIZED');
-          const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+          const sessionId = getLeafRequestSessionId(req);
           if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
           return bridge.context(options.getNativeUserId(req), sessionId, client);
         };
@@ -1361,7 +1392,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     const asksAboutTask = asksAboutLeafTask(req.body?.text);
     try {
       await ready;
-      const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+      const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
       const sessionIdentity = await bridge.sessionContext(options.getNativeUserId(req), sessionId);
       const owner = sessionIdentity.context;
@@ -1586,7 +1617,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       actor: async (request) => {
         await ready;
         if (!options.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
-        const sessionId = request.cookies?.[LEAF_SESSION_COOKIE];
+        const sessionId = getLeafRequestSessionId(request);
         if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
         return bridge.context(options.getNativeUserId(request), sessionId);
       },
@@ -1631,12 +1662,12 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       context: async (req, client) => {
         await ready;
         if (!options.isLeafUser(req)) throw new FoundationError('SESSION_INVALID');
-        const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+        const sessionId = getLeafRequestSessionId(req);
         if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
         return bridge.context(options.getNativeUserId(req), sessionId, client);
       },
       authorizeWrite: async (req, owner, client) => {
-        const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+        const sessionId = getLeafRequestSessionId(req);
         if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
         const context = await bridge.context(options.getNativeUserId(req), sessionId, client);
         if (context.tenantId !== owner.tenantId || context.riverUserId !== owner.riverUserId)
@@ -1696,12 +1727,22 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     captureConversation,
     releaseNewConversation: async (req, conversationId) => {
       await ready;
-      const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+      const sessionId = getLeafRequestSessionId(req);
       if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
       const owner = await bridge.context(options.getNativeUserId(req), sessionId);
       await conversations.releaseNew(owner, conversationId);
     },
     addConversationWorkContext,
+    resolveWorkspaceWakeAuthority: async (nativeUserId, sessionHash) => {
+      await ready;
+      const sessionId = await bridge.resolveSessionReference(nativeUserId, sessionHash);
+      const context = await bridge.context(nativeUserId, sessionId);
+      if (context.riverUserId !== nativeUserId) throw new FoundationError('SESSION_INVALID');
+      return {
+        leafUserId: context.leafUserId,
+        readableConversationIds: await conversations.readableIds(context),
+      };
+    },
     history: createLeafHistory({
       ready,
       bridge,

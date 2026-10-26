@@ -2,9 +2,15 @@ import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createModels, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
-import type { Model } from 'mongoose';
+import {
+  createModels,
+  createMethods,
+  tenantStorage,
+  SYSTEM_TENANT_ID,
+} from '@librechat/data-schemas';
 import type { ITodoDocument } from '@librechat/data-schemas';
+import type { Model } from 'mongoose';
+import type { TodoHandlerDependencies } from './handlers';
 import { createTodoHandlers } from './handlers';
 
 let server: MongoMemoryServer;
@@ -17,7 +23,7 @@ const input = {
   nextWakeAt: '2026-10-08T07:00:00Z',
   timezone: 'Asia/Singapore',
 };
-function app(ownerId?: string, tenantId?: string) {
+function app(ownerId?: string, tenantId?: string, deps?: TodoHandlerDependencies) {
   const api = express();
   api.use(express.json());
   api.use((req, _res, next) => {
@@ -27,7 +33,7 @@ function app(ownerId?: string, tenantId?: string) {
     }
     next();
   });
-  const handlers = createTodoHandlers(Todo);
+  const handlers = createTodoHandlers(createMethods(mongoose), deps);
   api.get('/todos', handlers.list);
   api.post('/todos', handlers.create);
   api.patch('/todos/:id', handlers.update);
@@ -61,6 +67,18 @@ it('requires authentication for reads and writes', async () => {
   await request(app()).get('/todos').expect(401);
   await request(app()).post('/todos').send(input).expect(401);
   expect(await Todo.countDocuments({})).toBe(0);
+});
+
+it('returns an explicit read failure instead of an empty success when storage fails', async () => {
+  const find = jest.spyOn(Todo, 'find').mockImplementationOnce(() => {
+    throw new Error('Private storage diagnostic must not reach the response');
+  });
+  try {
+    const response = await request(app(user)).get('/todos').expect(500);
+    expect(response.body).toEqual({ error: 'TODO_READ_FAILED' });
+  } finally {
+    find.mockRestore();
+  }
 });
 it('does not expose or modify another owner record', async () => {
   const created = await request(app(user)).post('/todos').send(input).expect(201);
@@ -193,4 +211,35 @@ it('rejects unsupported list query parameters without reading todos', async () =
   } finally {
     find.mockRestore();
   }
+});
+
+it('stores a server-bound executable Master wake without exposing authority material', async () => {
+  const bindExecution = jest.fn(async () => ({
+    channel: 'chat' as const,
+    masterAgentId: 'saved-master',
+    principalCreatedAt: '2026-10-01T00:00:00.000Z',
+    leafSessionHash: 'a'.repeat(64),
+  }));
+  const response = await request(app(user, undefined, { bindExecution }))
+    .post('/todos')
+    .send({ ...input, wake: { target: 'master' } })
+    .expect(201);
+  expect(bindExecution).toHaveBeenCalledWith(expect.anything(), undefined);
+  expect(response.body.wake).toEqual({ target: 'master' });
+  expect(response.body).not.toHaveProperty('execution');
+  const row = await Todo.findOne({ id: response.body.id }).orFail();
+  expect(row.action).toBe('prepare_content');
+  expect(row.execution?.leafSessionHash).toBe('a'.repeat(64));
+});
+
+it('does not store an executable wake without server binding or accept client-supplied authority', async () => {
+  await request(app(user))
+    .post('/todos')
+    .send({ ...input, wake: { target: 'master' } })
+    .expect(503);
+  await request(app(user))
+    .post('/todos')
+    .send({ ...input, execution: { channel: 'chat', leafSessionHash: 'a'.repeat(64) } })
+    .expect(400);
+  expect(await Todo.countDocuments()).toBe(0);
 });

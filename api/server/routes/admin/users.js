@@ -8,7 +8,8 @@ const {
   createAdminUsersHandlers,
   revokeUserCodeEnvironmentWorkers,
 } = require('@librechat/api');
-const { SystemCapabilities, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const { SystemCapabilities } = require('@librechat/data-schemas');
+const resolveNativeScope = require('~/server/services/UserErasureAuthority');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
 const {
@@ -32,8 +33,7 @@ const { getAppConfig, invalidateCodeEnvironmentConfigCache } = require('~/server
 const router = express.Router();
 
 const resolveErasure = createErasureResolver({
-  withTenant: (tenantId, operation) =>
-    tenantId ? tenantStorage.run({ tenantId }, operation) : runAsSystem(operation),
+  resolveNativeScope,
   db,
   getAppConfig,
   getMCPManager,

@@ -1,5 +1,6 @@
+import { tenantStorage } from '@librechat/data-schemas';
+import type { IMongoFile, NativeDataScope } from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
 import type { AdminErasureContext, AdminErasureTarget } from '~/admin/users';
 import type { UserErasureDeps, MCPOAuthErasureHooks } from './erasure';
 
@@ -20,8 +21,7 @@ export type ErasureFile = Pick<
 >;
 
 export interface ErasureResolverDeps {
-  /** Runs an operation in the given tenant's data scope, or system scope when it has none. */
-  withTenant: <T>(tenantId: string | undefined, operation: () => Promise<T>) => Promise<T>;
+  resolveNativeScope: (id: string, expectedIdentityTenantId?: string) => Promise<NativeDataScope>;
   /** Shared-server OAuth cleanup is wired only when the host has an MCP OAuth runtime. */
   mcpOAuth?: {
     getRegistry: () => {
@@ -74,8 +74,9 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
     profile,
   }: AdminErasureTarget): Promise<AdminErasureContext> {
     /** The calling admin's tenant context must not decide whose rows an id-keyed lookup reads. */
+    const nativeDataScope = await deps.resolveNativeScope(id, tenantId);
     const inTargetTenant = <T>(operation: () => Promise<T>): Promise<T> =>
-      deps.withTenant(tenantId, operation);
+      tenantStorage.run({ userId: id, tenantId, nativeDataScope }, operation);
     /** A failed override lookup must abort the deletion, not fall back to a base config that cannot reach the target's storage. */
     const appConfig = await inTargetTenant(async () =>
       deps.getAppConfig({
@@ -96,6 +97,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
       config: appConfig,
     };
     return {
+      nativeDataScope,
       checkpointer: appConfig?.endpoints?.agents?.checkpointer,
       deps: {
         ...deps.db,

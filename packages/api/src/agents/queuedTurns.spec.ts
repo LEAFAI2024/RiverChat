@@ -83,6 +83,7 @@ function persistedMessage(
 function resolverMethods() {
   const turn = claim();
   const methods = {
+    reserveWorkspaceAdmission: jest.fn(async () => true),
     getConvo: jest.fn(async () => ({ tenantId: 'tenant-1', agent_id: 'agent-1' })),
     getMessages: jest.fn(
       async (..._args: Parameters<MessageMethods['getMessages']>): Promise<IMessage[]> => [
@@ -167,6 +168,135 @@ function createAgentQueuedTurnScheduler(deps: AgentQueuedTurnSchedulerDeps) {
 }
 
 describe('Agent queued-turn continuation', () => {
+  it('does not begin admission if a purpose edit wins after message preparation', async () => {
+    const { methods, spies } = resolverMethods();
+    const target = { tenantId: 'tenant-1', agent_id: 'agent-1', workspaceDescriptionRevision: 3 };
+    const source = { tenantId: 'tenant-1', agent_id: 'agent-master', workspaceRole: 'master' };
+    spies.getConvo
+      .mockResolvedValueOnce(target)
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce(target);
+    spies.claimNextAgentQueuedTurn.mockResolvedValue({
+      outcome: 'acquired',
+      claim: {
+        ...claim(),
+        workspaceHandoff: {
+          sourceConversationId: 'master-room',
+          sourceAgentId: 'agent-master',
+          descriptionRevision: 3,
+        },
+      },
+    });
+    spies.reserveWorkspaceAdmission.mockResolvedValueOnce(false);
+    const resolve = createAgentQueuedTurnResolver({ methods, getGenerationJob: async () => null });
+    await expect(resolve(envelope(), { idempotencyKey: 'delivery-1' })).rejects.toMatchObject({
+      code: 'WORKSPACE_TARGET_CHANGED',
+    });
+    expect(spies.getMessages).toHaveBeenCalled();
+    expect(spies.beginAgentQueuedTurnAdmission).not.toHaveBeenCalled();
+  });
+
+  it('preserves an admission-indeterminate handoff for reconciliation instead of judging it as new work', async () => {
+    const { methods, spies } = resolverMethods();
+    spies.claimNextAgentQueuedTurn.mockResolvedValue({
+      outcome: 'acquired',
+      claim: {
+        ...claim(),
+        admissionStartedAt: new Date(NOW - 10),
+        workspaceHandoff: {
+          sourceConversationId: 'master-room',
+          sourceAgentId: 'agent-master',
+          descriptionRevision: 3,
+        },
+      },
+    });
+    const resolve = createAgentQueuedTurnResolver({ methods, getGenerationJob: async () => null });
+    expect((await resolve(envelope(), { idempotencyKey: 'delivery-1' }))?.status).toBe('ready');
+    expect(spies.reserveWorkspaceAdmission).not.toHaveBeenCalled();
+  });
+
+  it('rejects a queued Master instruction if the window purpose changed before execution', async () => {
+    const { methods, spies } = resolverMethods();
+    const initial = { tenantId: 'tenant-1', agent_id: 'agent-1', workspaceDescriptionRevision: 3 };
+    const source = { tenantId: 'tenant-1', agent_id: 'agent-master', workspaceRole: 'master' };
+    const changed = { ...initial, workspaceDescriptionRevision: 4 };
+    spies.getConvo
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce(changed);
+    spies.claimNextAgentQueuedTurn.mockResolvedValue({
+      outcome: 'acquired',
+      claim: {
+        ...claim(),
+        workspaceHandoff: {
+          sourceConversationId: 'master-room',
+          sourceAgentId: 'agent-master',
+          descriptionRevision: 3,
+        },
+      },
+    });
+    const resolve = createAgentQueuedTurnResolver({ methods, getGenerationJob: async () => null });
+    await expect(resolve(envelope(), { idempotencyKey: 'delivery-1' })).rejects.toMatchObject({
+      code: 'WORKSPACE_TARGET_CHANGED',
+    });
+    expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        disposition: 'dead',
+        failure: expect.objectContaining({ code: 'WORKSPACE_TARGET_CHANGED' }),
+      }),
+    );
+    expect(spies.beginAgentQueuedTurnAdmission).not.toHaveBeenCalled();
+  });
+
+  it('prepares an unchanged same-owner Master handoff through the normal queued-turn resolver', async () => {
+    const { methods, spies } = resolverMethods();
+    const target = { tenantId: 'tenant-1', agent_id: 'agent-1', workspaceDescriptionRevision: 3 };
+    const source = { tenantId: 'tenant-1', agent_id: 'agent-master', workspaceRole: 'master' };
+    spies.getConvo
+      .mockResolvedValueOnce(target)
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce(target);
+    spies.claimNextAgentQueuedTurn.mockResolvedValue({
+      outcome: 'acquired',
+      claim: {
+        ...claim(),
+        workspaceHandoff: {
+          sourceConversationId: 'master-room',
+          sourceAgentId: 'agent-master',
+          descriptionRevision: 3,
+        },
+      },
+    });
+    const resolve = createAgentQueuedTurnResolver({ methods, getGenerationJob: async () => null });
+    const result = await resolve(envelope(), { idempotencyKey: 'delivery-1' });
+    expect(result?.status).toBe('ready');
+  });
+
+  it('releases the claim for retry when the Master lookup fails operationally', async () => {
+    const { methods, spies } = resolverMethods();
+    spies.getConvo
+      .mockResolvedValueOnce({ tenantId: 'tenant-1', agent_id: 'agent-1' })
+      .mockRejectedValueOnce(new Error('database unavailable'));
+    spies.claimNextAgentQueuedTurn.mockResolvedValue({
+      outcome: 'acquired',
+      claim: {
+        ...claim(),
+        workspaceHandoff: {
+          sourceConversationId: 'master-room',
+          sourceAgentId: 'agent-master',
+          descriptionRevision: 3,
+        },
+      },
+    });
+    const resolve = createAgentQueuedTurnResolver({ methods, getGenerationJob: async () => null });
+    await expect(resolve(envelope(), { idempotencyKey: 'delivery-1' })).rejects.toMatchObject({
+      code: 'WORKSPACE_PREPARATION_UNAVAILABLE',
+    });
+    expect(spies.releaseAgentQueuedTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ disposition: 'retry' }),
+    );
+  });
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'prepares only the snapshotted approval mode %s, not event or current conversation permissions',
     async (mode) => {

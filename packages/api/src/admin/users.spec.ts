@@ -74,7 +74,7 @@ function createDeps(overrides: Partial<AdminUsersDeps> = {}): AdminUsersDeps {
     deleteConfig: jest.fn().mockResolvedValue(null),
     deleteAclEntries: jest.fn().mockResolvedValue(undefined),
     deletePasskeysByUser: jest.fn().mockResolvedValue(0),
-    resolveErasure: jest.fn().mockResolvedValue({ deps: {} }),
+    resolveErasure: jest.fn().mockResolvedValue({ deps: {}, nativeDataScope: { kind: 'absent' } }),
     cancelSubagentTasks: jest.fn().mockResolvedValue(undefined),
     quiesceUserSchedules: jest.fn().mockResolvedValue(true),
     restoreUserSchedulesFromDeletion: jest.fn().mockResolvedValue(undefined),
@@ -526,7 +526,11 @@ describe('createAdminUsersHandlers', () => {
       const erasureDeps = { marker: true };
       const deps = createDeleteUserDeps({
         findUsers: jest.fn().mockResolvedValue([mockUser({ role: 'USER', tenantId: 'tenant-1' })]),
-        resolveErasure: jest.fn().mockResolvedValue({ deps: erasureDeps, checkpointer }),
+        resolveErasure: jest.fn().mockResolvedValue({
+          deps: erasureDeps,
+          checkpointer,
+          nativeDataScope: { kind: 'tenant', tenantId: 'tenant-1' },
+        }),
       });
       const handlers = createAdminUsersHandlers(deps);
       const { req, res, status } = createReqRes({ params: { id: validUserId } });
@@ -544,7 +548,12 @@ describe('createAdminUsersHandlers', () => {
         }),
       );
       expect(eraseUserData).toHaveBeenCalledWith(
-        { userId: validUserId, tenantId: 'tenant-1', checkpointer },
+        {
+          userId: validUserId,
+          tenantId: 'tenant-1',
+          nativeDataScope: { kind: 'tenant', tenantId: 'tenant-1' },
+          checkpointer,
+        },
         erasureDeps,
       );
       expect(
@@ -586,6 +595,11 @@ describe('createAdminUsersHandlers', () => {
       await handlers.deleteUser(req, res);
 
       expect(status).toHaveBeenCalledWith(500);
+      expect(deps.beginAgentTriggerUserDeletion).not.toHaveBeenCalled();
+      expect(deps.drainAgentTriggerDeliveriesForUser).not.toHaveBeenCalled();
+      expect(deps.cancelSubagentTasks).not.toHaveBeenCalled();
+      expect(deps.quiesceUserSchedules).not.toHaveBeenCalled();
+      expect(deps.generationJobs.getAccountCleanupJobIdsForUser).not.toHaveBeenCalled();
       expect(eraseUserData).not.toHaveBeenCalled();
       expect(deps.purgeAgentTriggerDeliveriesForUser).not.toHaveBeenCalled();
       expect(deps.deleteConfig).not.toHaveBeenCalled();

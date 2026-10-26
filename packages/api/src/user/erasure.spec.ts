@@ -5,13 +5,14 @@ import {
   createModels,
   createMethods,
   getTenantId,
+  getNativeDataScope,
   SYSTEM_TENANT_ID,
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
 } from '@librechat/data-schemas';
 import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
 import type { CheckpointDeletion } from '~/agents/checkpoints/deletion';
-import type { UserErasureDeps } from './erasure';
+import type { UserErasureDeps, UserErasureParams } from './erasure';
 import { deleteAllSharedLinksWithCleanup } from '~/shared-links/service';
 import { createSkillDeletionService } from '../skills/deletionService';
 import { eraseUserData } from './erasure';
@@ -92,7 +93,13 @@ async function seedUser(userId: mongoose.Types.ObjectId, tenantId?: string) {
     { ...tenant, user: userId, file_id: `file-a-${user}`, filepath: '/uploads/a', source: 'local' },
     { ...tenant, user: userId, file_id: `file-b-${user}`, filepath: '/uploads/b', source: 's3' },
   ]);
-  await model('Conversation').insertOne({ ...tenant, user, conversationId: `convo-${user}` });
+  // Account erasure must remove server-owned Master rooms as well as ordinary chat data.
+  await model('Conversation').insertOne({
+    ...tenant,
+    user,
+    conversationId: `convo-${user}`,
+    workspaceRole: 'master',
+  });
   await model('Transaction').insertOne({
     ...tenant,
     user: userId,
@@ -179,10 +186,161 @@ async function finishSkillCleanup(skillId: mongoose.Types.ObjectId) {
 }
 
 describe('eraseUserData', () => {
-  it('runs the entire cascade in the target tenant instead of the caller tenant', async () => {
+  it('rejects missing target authority before cleanup even when an admin native scope exists in ALS', async () => {
+    const { deps } = createDeps();
+    const params: UserErasureParams = {
+      userId: new mongoose.Types.ObjectId().toString(),
+      tenantId: 'target-identity',
+      nativeDataScope: { kind: 'absent' },
+    };
+    Reflect.deleteProperty(params, 'nativeDataScope');
+    const deleteConvos = jest.spyOn(deps, 'deleteConvos');
+    const files = jest.spyOn(deps, 'getFiles');
+    await expect(
+      tenantStorage.run(
+        {
+          tenantId: 'admin-identity',
+          userId: 'admin',
+          nativeDataScope: { kind: 'tenant', tenantId: 'admin-native' },
+        },
+        async () => eraseUserData(params, deps),
+      ),
+    ).rejects.toThrow('USER_ERASURE_NATIVE_AUTHORITY_REQUIRED');
+    expect(deps.openCheckpointDeletion).not.toHaveBeenCalled();
+    expect(deleteConvos).not.toHaveBeenCalled();
+    expect(files).not.toHaveBeenCalled();
+    expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    null,
+    {},
+    { kind: 'system' },
+    { kind: 'tenant', tenantId: '' },
+    { kind: 'tenant', tenantId: ' native ' },
+    { kind: 'tenant', tenantId: SYSTEM_TENANT_ID },
+    { kind: 'absent', tenantId: 'ambiguous' },
+  ])('rejects invalid native authority before destructive work: %p', async (invalid) => {
+    const { deps } = createDeps();
+    const params: UserErasureParams = {
+      userId: new mongoose.Types.ObjectId().toString(),
+      nativeDataScope: { kind: 'absent' },
+    };
+    Reflect.set(params, 'nativeDataScope', invalid);
+    await expect(eraseUserData(params, deps)).rejects.toThrow(
+      'USER_ERASURE_NATIVE_AUTHORITY_INVALID',
+    );
+    expect(deps.openCheckpointDeletion).not.toHaveBeenCalled();
+    expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
+  });
+
+  it.each([{ kind: 'absent' }, { kind: 'tenant', tenantId: 'native-target' }] as const)(
+    'erases only the verified native namespace while retaining identity cleanup: %p',
+    async (nativeDataScope) => {
+      const userId = new mongoose.Types.ObjectId();
+      const otherId = new mongoose.Types.ObjectId();
+      const user = userId.toString();
+      const nativeTenant = nativeDataScope.kind === 'tenant' ? nativeDataScope.tenantId : undefined;
+      const targetTenantFilter =
+        nativeTenant === undefined ? { tenantId: { $exists: false } } : { tenantId: nativeTenant };
+      const namespaces = [undefined, 'identity-target', 'native-target', 'other-native'];
+      const rows = namespaces.map((tenantId, index) => ({
+        ...(tenantId !== undefined && { tenantId }),
+        user,
+        conversationId: 'master',
+        title: 'Master',
+        workspaceRole: 'master',
+        index,
+      }));
+      await model('Conversation').insertMany(rows.map(({ index: _index, ...row }) => row));
+      await model('AgentQueuedTurn').insertMany(
+        rows.map(({ index, tenantId }) => ({
+          user: userId,
+          conversationId: 'master',
+          queuedTurnId: `turn-${index}`,
+          clientRequestId: `request-${index}`,
+          status: 'dead',
+          ...(tenantId !== undefined && { tenantId }),
+        })),
+      );
+      await model('Conversation').insertOne({
+        user: otherId.toString(),
+        conversationId: 'master',
+        title: 'Other Master',
+        workspaceRole: 'master',
+      });
+      await model('Message').insertMany(
+        rows.map(({ index, tenantId }) => ({
+          user,
+          conversationId: 'master',
+          messageId: `message-${index}`,
+          text: 'history',
+          ...(tenantId !== undefined && { tenantId }),
+        })),
+      );
+      await model('ChatProject').insertMany(
+        rows.map(({ index, tenantId }) => ({
+          user,
+          name: `Project-${index}`,
+          ...(tenantId !== undefined && { tenantId }),
+        })),
+      );
+      await model('File').insertMany(
+        rows.map(({ index, tenantId }) => ({
+          user: userId,
+          file_id: `file-${index}`,
+          filepath: `/uploads/file-${index}`,
+          source: 'local',
+          ...(tenantId !== undefined && { tenantId }),
+        })),
+      );
+      await model('Session').insertMany(
+        [userId, otherId].map((owner) => ({
+          user: owner,
+          tenantId: 'identity-target',
+          refreshTokenHash: `hash-${owner.toString()}`,
+          expiration: new Date(Date.now() + 60000),
+        })),
+      );
+      const { deps } = createDeps();
+      const storedFileDeletion = jest.spyOn(deps, 'deleteStoredFiles');
+      await tenantStorage.run(
+        {
+          tenantId: 'admin-identity',
+          nativeDataScope: { kind: 'tenant', tenantId: 'admin-native' },
+        },
+        async () =>
+          eraseUserData({ userId: user, tenantId: 'identity-target', nativeDataScope }, deps),
+      );
+      expect(deps.openCheckpointDeletion).toHaveBeenCalledWith(
+        user,
+        nativeTenant,
+        undefined,
+        undefined,
+      );
+      for (const name of ['Conversation', 'Message', 'ChatProject']) {
+        expect(await count(name, { user, ...targetTenantFilter })).toBe(0);
+        expect(await count(name, { user })).toBe(3);
+      }
+      expect(await count('File', { user: userId, ...targetTenantFilter })).toBe(0);
+      expect(await count('File', { user: userId })).toBe(3);
+      expect(await count('AgentQueuedTurn', { user: userId, ...targetTenantFilter })).toBe(0);
+      expect(await count('AgentQueuedTurn', { user: userId })).toBe(3);
+      expect(await count('Conversation', { user: otherId.toString() })).toBe(1);
+      expect(await count('Session', { user: userId })).toBe(0);
+      expect(await count('Session', { user: otherId })).toBe(1);
+      const deleted = storedFileDeletion.mock.calls[0][0];
+      expect(deleted.map((file) => file.file_id)).toEqual([
+        `file-${namespaces.indexOf(nativeTenant)}`,
+      ]);
+    },
+  );
+
+  it('keeps target identity and verified native scope independent instead of inheriting the caller scopes', async () => {
     const userId = new mongoose.Types.ObjectId().toString();
     const { deps, checkpointDeletion } = createDeps();
     const observedTenantIds: Array<string | undefined> = [];
+    const observedNativeScopes: Array<ReturnType<typeof getNativeDataScope>> = [];
     const scopedDeps: UserErasureDeps = {
       ...deps,
       openCheckpointDeletion: jest.fn(async () => {
@@ -196,6 +354,7 @@ describe('eraseUserData', () => {
       }),
       getFiles: jest.fn(async () => {
         observedTenantIds.push(getTenantId());
+        observedNativeScopes.push(getNativeDataScope());
         return [];
       }),
       deleteStoredFiles: jest.fn(async (files: IMongoFile[]) => {
@@ -208,14 +367,34 @@ describe('eraseUserData', () => {
       }),
     };
 
-    await tenantStorage.run({ tenantId: 'caller-tenant' }, async () =>
-      eraseUserData({ userId, tenantId: 'target-tenant' }, scopedDeps),
+    await tenantStorage.run(
+      {
+        tenantId: 'caller-tenant',
+        userId: 'caller',
+        nativeDataScope: { kind: 'tenant', tenantId: 'caller-native' },
+      },
+      async () =>
+        eraseUserData(
+          {
+            nativeDataScope: { kind: 'tenant', tenantId: 'target-native' },
+            userId,
+            tenantId: 'target-tenant',
+          },
+          scopedDeps,
+        ),
     );
 
     expect(observedTenantIds).toEqual(Array(5).fill('target-tenant'));
+    expect(observedNativeScopes).toEqual([{ kind: 'tenant', tenantId: 'target-native' }]);
+    expect(scopedDeps.openCheckpointDeletion).toHaveBeenCalledWith(
+      userId,
+      'target-native',
+      undefined,
+      undefined,
+    );
   });
 
-  it('uses system scope for a tenantless user instead of inheriting the caller tenant', async () => {
+  it('uses explicit absent native scope for a tenantless user without entering system or caller scope', async () => {
     const userId = new mongoose.Types.ObjectId().toString();
     const { deps } = createDeps();
     let observedTenantId: string | undefined = 'not-called';
@@ -228,10 +407,10 @@ describe('eraseUserData', () => {
     };
 
     await tenantStorage.run({ tenantId: 'caller-tenant' }, async () =>
-      eraseUserData({ userId }, scopedDeps),
+      eraseUserData({ nativeDataScope: { kind: 'absent' }, userId }, scopedDeps),
     );
 
-    expect(observedTenantId).toBe(SYSTEM_TENANT_ID);
+    expect(observedTenantId).toBeUndefined();
   });
 
   it('clears skills, MCP servers, shared links, file objects and checkpoints', async () => {
@@ -246,7 +425,15 @@ describe('eraseUserData', () => {
     const { other } = seeded;
     const { deps, checkpointDeletion, order } = createDeps();
 
-    await eraseUserData({ userId: user, tenantId: 'tenant-1', checkpointer: { ttl: 60 } }, deps);
+    await eraseUserData(
+      {
+        nativeDataScope: { kind: 'tenant', tenantId: 'tenant-1' },
+        userId: user,
+        tenantId: 'tenant-1',
+        checkpointer: { ttl: 60 },
+      },
+      deps,
+    );
 
     expect(deps.openCheckpointDeletion).toHaveBeenCalledWith(user, 'tenant-1', undefined, {
       ttl: 60,
@@ -298,7 +485,10 @@ describe('eraseUserData', () => {
     await seedUser(userId);
     const { deps } = createDeps();
 
-    await eraseUserData({ userId: userId.toString(), keepTransactions: true }, deps);
+    await eraseUserData(
+      { nativeDataScope: { kind: 'absent' }, userId: userId.toString(), keepTransactions: true },
+      deps,
+    );
 
     expect(await count('Transaction', { user: userId })).toBe(1);
     expect(await count('Conversation', { user: userId.toString() })).toBe(0);
@@ -315,7 +505,10 @@ describe('eraseUserData', () => {
     const { deps } = createDeps();
 
     await tenantStorage.run({ tenantId: 'tenant-1' }, async () =>
-      eraseUserData({ userId: userId.toString(), tenantId: 'tenant-1' }, deps),
+      eraseUserData(
+        { nativeDataScope: { kind: 'absent' }, userId: userId.toString(), tenantId: 'tenant-1' },
+        deps,
+      ),
     );
 
     expect(await count('RefreshTokenBridge', { userId: userId.toString() })).toBe(0);
@@ -333,7 +526,10 @@ describe('eraseUserData', () => {
       },
     );
 
-    await eraseUserData({ userId: userId.toString(), tenantId: 'tenant-1' }, deps);
+    await eraseUserData(
+      { nativeDataScope: { kind: 'absent' }, userId: userId.toString(), tenantId: 'tenant-1' },
+      deps,
+    );
 
     expect(calls).toEqual([
       { userId: userId.toString(), tenantId: 'tenant-1' },
@@ -387,7 +583,7 @@ describe('eraseUserData', () => {
       }),
     };
 
-    await eraseUserData({ userId: userId.toString() }, deps);
+    await eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps);
 
     const expected = [userId.toString(), viewerId.toString()].sort();
     expect([...fenced].sort()).toEqual(expected);
@@ -420,7 +616,7 @@ describe('eraseUserData', () => {
       uninstallOAuthMCP: jest.fn(async () => undefined),
     };
 
-    await eraseUserData({ userId: userId.toString() }, deps);
+    await eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps);
 
     expect(touched).not.toContain(foreignId.toString());
     expect(await count('Token', { userId: foreignId })).toBe(1);
@@ -466,14 +662,14 @@ describe('eraseUserData', () => {
       }),
     };
 
-    await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow(
-      'MCP OAuth cleanup failed',
-    );
+    await expect(
+      eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps),
+    ).rejects.toThrow('MCP OAuth cleanup failed');
     expect(await count('MCPServer', { _id: mcpServerId })).toBe(1);
     expect(await count('AclEntry', { resourceId: mcpServerId })).toBe(2);
 
     outage = false;
-    await eraseUserData({ userId: userId.toString() }, deps);
+    await eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps);
 
     expect(uninstalled).toContain(viewerId.toString());
     expect(await count('MCPServer', { _id: mcpServerId })).toBe(0);
@@ -487,7 +683,10 @@ describe('eraseUserData', () => {
     (deps.deletePresets as jest.Mock) = jest.fn().mockRejectedValue(new Error('presets down'));
 
     await expect(
-      eraseUserData({ userId: userId.toString() }, { ...deps, onSessionsDeleted }),
+      eraseUserData(
+        { nativeDataScope: { kind: 'absent' }, userId: userId.toString() },
+        { ...deps, onSessionsDeleted },
+      ),
     ).rejects.toThrow('presets down');
 
     expect(onSessionsDeleted).toHaveBeenCalledTimes(1);
@@ -499,7 +698,9 @@ describe('eraseUserData', () => {
     const { deps, checkpointDeletion } = createDeps();
     (checkpointDeletion.cleanup as jest.Mock).mockRejectedValueOnce(new Error('store down'));
 
-    await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow('store down');
+    await expect(
+      eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps),
+    ).rejects.toThrow('store down');
 
     expect(checkpointDeletion.acknowledge).not.toHaveBeenCalled();
     expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
@@ -516,9 +717,12 @@ describe('eraseUserData', () => {
       findUserErasableMCPServers: jest.fn().mockRejectedValue(new Error('mongo down')),
     };
 
-    await expect(eraseUserData({ userId: userId.toString() }, failingDeps)).rejects.toThrow(
-      'mongo down',
-    );
+    await expect(
+      eraseUserData(
+        { nativeDataScope: { kind: 'absent' }, userId: userId.toString() },
+        failingDeps,
+      ),
+    ).rejects.toThrow('mongo down');
 
     expect(await count('MCPServer', { author: userId })).toBe(2);
     expect(await count('AclEntry', { principalId: userId })).toBeGreaterThan(0);
@@ -537,7 +741,10 @@ describe('eraseUserData', () => {
       }),
     };
 
-    await eraseUserData({ userId: userId.toString() }, orderedDeps);
+    await eraseUserData(
+      { nativeDataScope: { kind: 'absent' }, userId: userId.toString() },
+      orderedDeps,
+    );
 
     expect(order.indexOf('deleteStoredFiles')).toBeLessThan(order.indexOf('deleteUserKey'));
   });
@@ -567,9 +774,9 @@ describe('eraseUserData', () => {
     deps.deleteAclEntries = jest.fn().mockResolvedValue(undefined);
     (deps.deleteStoredFiles as jest.Mock).mockRejectedValueOnce(new Error('provider down'));
 
-    await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow(
-      'provider down',
-    );
+    await expect(
+      eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps),
+    ).rejects.toThrow('provider down');
 
     expect(deps.deleteStoredFiles).toHaveBeenCalledWith([storedFile]);
     expect(deps.deleteFiles).not.toHaveBeenCalled();
@@ -580,17 +787,17 @@ describe('eraseUserData', () => {
       deletedFileIds: [],
       failedFileIds: ['file-1'],
     });
-    await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow(
-      'Stored-file deletion did not complete',
-    );
+    await expect(
+      eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps),
+    ).rejects.toThrow('Stored-file deletion did not complete');
 
     (deps.deleteStoredFiles as jest.Mock).mockResolvedValueOnce({
       deletedFileIds: [],
       failedFileIds: [],
     });
-    await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow(
-      'Stored-file deletion did not complete',
-    );
+    await expect(
+      eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps),
+    ).rejects.toThrow('Stored-file deletion did not complete');
     expect(deps.deleteFiles).not.toHaveBeenCalled();
     expect(deps.deleteUserKey).not.toHaveBeenCalled();
     expect(deps.deleteAclEntries).not.toHaveBeenCalled();
@@ -603,9 +810,9 @@ describe('eraseUserData', () => {
     deps.deleteFiles = jest.fn();
     deps.deleteUserKey = jest.fn();
 
-    await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow(
-      'Could not load files for storage cleanup',
-    );
+    await expect(
+      eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps),
+    ).rejects.toThrow('Could not load files for storage cleanup');
 
     expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
     expect(deps.deleteFiles).not.toHaveBeenCalled();
@@ -622,9 +829,9 @@ describe('eraseUserData', () => {
       });
 
       try {
-        await expect(eraseUserData({ userId: userId.toString() }, deps)).rejects.toThrow(
-          `${modelName} store down`,
-        );
+        await expect(
+          eraseUserData({ nativeDataScope: { kind: 'absent' }, userId: userId.toString() }, deps),
+        ).rejects.toThrow(`${modelName} store down`);
       } finally {
         find.mockRestore();
       }

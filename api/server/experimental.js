@@ -418,11 +418,13 @@ if (cluster.isMaster) {
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
-    composeActionTerminalHandler(
-      createAgentEventTerminalHandler(agentEventMethods, {
-        resumeDetachedAction: resumeAgentEventDetachedAction,
-      }),
-      require('./services/leaf').whatsAppActionTerminalHandler,
+    require('./services/TodoWake').withTodoWakeTerminal(
+      composeActionTerminalHandler(
+        createAgentEventTerminalHandler(agentEventMethods, {
+          resumeDetachedAction: resumeAgentEventDetachedAction,
+        }),
+        require('./services/leaf').whatsAppActionTerminalHandler,
+      ),
     ),
   );
   GenerationJobManager.initialize();
@@ -746,6 +748,7 @@ if (cluster.isMaster) {
     app.use('/api/presets', routes.presets);
     app.use('/api/projects', routes.projects);
     app.use('/api/todos', routes.todos);
+    app.use('/api/workspace', routes.workspace);
     app.use('/api/notebook', routes.notebook);
     app.use('/api/prompts', routes.prompts);
     app.use('/api/skills', routes.skills);
@@ -845,6 +848,7 @@ if (cluster.isMaster) {
             baseAppConfig?.endpoints?.agents?.eventDriven?.deadLetterRetentionDays,
           idlePolling: baseAppConfig?.endpoints?.agents?.eventDriven?.idlePolling,
         });
+        await require('./services/TodoWake').initializeTodoWake();
         serverReady = true;
         if (typeof process.send === 'function') {
           process.send({ type: 'cluster-server-ready' });

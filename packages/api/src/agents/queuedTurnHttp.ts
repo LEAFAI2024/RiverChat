@@ -11,18 +11,19 @@ import {
   AgentQueuedTurnLaneRetiredError,
 } from '@librechat/data-schemas';
 import type {
+  AgentQueuedTurnActiveRecord,
+  AgentQueuedTurnMethods,
+  AgentQueuedTurnRecord,
+  WorkspaceHandoff,
+  IMongoFile,
+} from '@librechat/data-schemas';
+import type {
   CodeApprovalMode,
   TAgentQueuedTurnFileRef,
   TAgentQueuedTurnReceipt,
   TFile,
   TReasoningOverride,
 } from 'librechat-data-provider';
-import type {
-  AgentQueuedTurnActiveRecord,
-  AgentQueuedTurnMethods,
-  AgentQueuedTurnRecord,
-  IMongoFile,
-} from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { AgentQueuedTurnLifecycle } from './queuedTurns';
 import type { SteerFileFetcher } from './steering/request';
@@ -46,6 +47,8 @@ interface QueuedTurnHttpMethods extends AgentQueuedTurnMethods {
 }
 
 export interface AgentQueuedTurnHttpDeps {
+  /** Host-only Master provenance. Never read from the public request body. */
+  workspaceHandoff?: WorkspaceHandoff;
   protocolVersion?: 2;
   methods: QueuedTurnHttpMethods;
   lifecycle: Pick<AgentQueuedTurnLifecycle, 'schedule' | 'cancel'>;
@@ -134,6 +137,21 @@ function sameStrings(left: readonly string[] | undefined, right: readonly string
   const a = left ?? [];
   const b = right ?? [];
   return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function sameWorkspaceHandoff(
+  left: AgentQueuedTurnHttpDeps['workspaceHandoff'],
+  right: AgentQueuedTurnHttpDeps['workspaceHandoff'],
+): boolean {
+  if (left == null || right == null) return left === right;
+  return (
+    left.sourceConversationId === right.sourceConversationId &&
+    left.sourceAgentId === right.sourceAgentId &&
+    left.descriptionRevision === right.descriptionRevision &&
+    left.leafSessionHash === right.leafSessionHash &&
+    left.todo?.id === right.todo?.id &&
+    left.todo?.occurrenceId === right.todo?.occurrenceId
+  );
 }
 
 function uniqueStrings(values: readonly string[] | undefined): string[] | undefined {
@@ -314,7 +332,10 @@ export async function handleAgentQueuedTurnEnqueue(
     clientRequestId: input.clientRequestId,
   });
   if (existing != null) {
-    if (!matchesReplayIntent(existing, input, text, quotes)) {
+    if (
+      !matchesReplayIntent(existing, input, text, quotes) ||
+      !sameWorkspaceHandoff(existing.workspaceHandoff, deps.workspaceHandoff)
+    ) {
       return { status: 409, body: { code: 'QUEUED_TURN_IDEMPOTENCY_CONFLICT' } };
     }
     if (existing.status !== 'queued' && existing.status !== 'claimed') {
@@ -363,6 +384,7 @@ export async function handleAgentQueuedTurnEnqueue(
       ...(input.codeApprovalMode != null && { codeApprovalMode: input.codeApprovalMode }),
       ...(input.reasoningOverride != null && { reasoningOverride: input.reasoningOverride }),
       priority: false,
+      ...(deps.workspaceHandoff != null && { workspaceHandoff: deps.workspaceHandoff }),
       ...(input.expectedPredecessorCreatedAt != null && {
         expectedPredecessorCreatedAt: input.expectedPredecessorCreatedAt,
       }),

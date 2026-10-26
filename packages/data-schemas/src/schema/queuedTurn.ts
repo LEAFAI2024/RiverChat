@@ -36,6 +36,32 @@ const reasoningOverrideSchema = new Schema(
   { _id: false },
 );
 
+const workspaceHandoffSchema = new Schema(
+  {
+    sourceConversationId: { type: String, required: true, maxlength: 256 },
+    sourceAgentId: { type: String, required: true, maxlength: 256 },
+    leafSessionHash: { type: String, match: /^[a-f\d]{64}$/i, lowercase: true, default: undefined },
+    todo: {
+      type: new Schema(
+        {
+          id: { type: String, required: true, maxlength: 256 },
+          occurrenceId: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    descriptionRevision: {
+      type: Number,
+      required: true,
+      min: 0,
+      max: Number.MAX_SAFE_INTEGER,
+      validate: Number.isSafeInteger,
+    },
+  },
+  { _id: false },
+);
+
 const terminalReceiptSchema = new Schema(
   {
     outcome: {
@@ -88,6 +114,7 @@ const queuedTurnSchema: Schema<IAgentQueuedTurnDocument> = new Schema(
     manualSkills: { type: [String], default: undefined },
     codeApprovalMode: { type: String, enum: [...CODE_APPROVAL_MODES] },
     reasoningOverride: { type: reasoningOverrideSchema },
+    workspaceHandoff: { type: workspaceHandoffSchema, default: undefined },
     expectedPredecessorCreatedAt: { type: Number, min: 0 },
     attempts: { type: Number, required: true, default: 0, min: 0 },
     availableAt: { type: Date, required: true },

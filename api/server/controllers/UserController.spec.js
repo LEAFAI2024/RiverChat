@@ -1,4 +1,13 @@
 const mongoose = require('mongoose');
+const mockResolveUserErasureScope = jest.fn(async (_id, tenantId) =>
+  tenantId === undefined ? { kind: 'absent' } : { kind: 'tenant', tenantId },
+);
+jest.mock(
+  '~/server/services/UserErasureAuthority',
+  () =>
+    (...args) =>
+      mockResolveUserErasureScope(...args),
+);
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 const mockGetActiveJobIdsForUser = jest.fn().mockResolvedValue([]);
@@ -582,6 +591,21 @@ describe('deleteUserController', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockQuiesceUserSchedules.mockResolvedValue(true);
+  });
+
+  it('stops before deletion fences or cleanup if persisted target authority is unavailable', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    getUserById.mockResolvedValueOnce({ role: 'USER', twoFactorEnabled: false });
+    mockResolveUserErasureScope.mockRejectedValueOnce(new Error('target authority unavailable'));
+    await deleteUserController(
+      { user: { id: userId, role: 'USER', tenantId: 'identity' } },
+      mockRes,
+    );
+    expect(mockResolveUserErasureScope).toHaveBeenCalledWith(userId, 'identity');
+    expect(mockRes.status).toHaveBeenCalledWith(500);
+    expect(beginAgentTriggerUserDeletion).not.toHaveBeenCalled();
+    expect(deleteConvos).not.toHaveBeenCalled();
+    expect(deleteUserById).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -310,6 +310,32 @@ export class LeafLoginBridge {
     return (await this.sessionContext(riverUserId, sessionId, client)).context;
   }
 
+  /** Resolve only the original live session named by a host-proven handoff. Never select a newer login. */
+  async resolveSessionReference(riverUserId: string, sessionHash: string): Promise<string> {
+    requireId(riverUserId);
+    if (!/^[a-f0-9]{64}$/.test(sessionHash)) throw new FoundationError('SESSION_INVALID');
+    const result = await this.options.pool.query<BridgeRow>(
+      `SELECT b.tenant_id,b.river_user_id,b.leaf_user_id,b.verified_name,b.protected_session,b.expires_at
+       FROM leaf_foundation.bridge_sessions b
+       JOIN leaf_foundation.sessions s ON s.tenant_id=b.tenant_id
+         AND s.river_user_id=b.river_user_id AND s.session_hash=b.session_hash
+       WHERE b.tenant_id=$1 AND b.river_user_id=$2 AND b.session_hash=$3
+         AND b.revoked_at IS NULL AND b.expires_at>clock_timestamp()
+         AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp()`,
+      [this.options.tenantId, riverUserId, sessionHash],
+    );
+    if (result.rows.length !== 1) throw new FoundationError('SESSION_INVALID');
+    const session = this.unprotect(result.rows[0].protected_session);
+    if (hash(session.sessionId) !== sessionHash) {
+      throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+    }
+    const context = await this.context(riverUserId, session.sessionId);
+    if (context.leafUserId !== result.rows[0].leaf_user_id) {
+      throw new FoundationError('BRIDGE_SESSION_INTEGRITY_FAILED');
+    }
+    return session.sessionId;
+  }
+
   /** Hold the same session rows logout updates until the caller's batch commits. */
   async authorizeWrite(context: AuthContext, client: PoolClient): Promise<void> {
     if (context.tenantId !== this.options.tenantId || !/^[a-f0-9]{64}$/.test(context.sessionId))

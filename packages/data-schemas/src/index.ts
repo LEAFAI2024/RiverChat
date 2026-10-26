@@ -4,6 +4,20 @@ export * from './common';
 export * from './crypto';
 export * from './schema';
 export * from './utils';
+export { createWorkspaceMethods, workspaceMasterConversationId } from './methods/workspace';
+export { createTodoWakeMethods, createTodoWakeAgentLookup } from './methods/todoWake';
+export { createUserErasurePrincipalReader } from './methods/userErasure';
+export type { UserErasurePrincipal } from './methods/userErasure';
+export type { TodoWakeMethods, TodoWakeRecord, TodoWakePrincipal } from './methods/todoWake';
+export type {
+  WorkspaceScope,
+  WorkspaceMethods,
+  WorkspaceConversation,
+  WorkspaceListOptions,
+  WorkspaceConversationPage,
+  WorkspaceDescriptionResult,
+  WorkspaceHandoff,
+} from './methods/workspace';
 export {
   createOwnedNativeUserInstructionResolver,
   createOwnedNativeUserInstructionMethods,

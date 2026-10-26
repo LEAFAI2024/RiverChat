@@ -11,9 +11,10 @@ import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
+import { normalizeWorkspaceUserId, workspaceMasterConversationId } from './workspace';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
+import { getNativeTenantId, tenantStorage } from '~/config/tenantContext';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
-import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
@@ -1162,6 +1163,18 @@ export function createMessageMethods(
 
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
+      userId = normalizeWorkspaceUserId(userId);
+      const isMaster =
+        conversationId ===
+          workspaceMasterConversationId({
+            userId,
+            tenantId: getNativeTenantId(),
+          }) &&
+        (await (mongoose.models.Conversation as Model<IConversation>).exists({
+          conversationId,
+          user: userId,
+          workspaceRole: 'master',
+        })) != null;
       const update: Record<string, unknown> = {
         ...params,
         user: userId,
@@ -1182,7 +1195,10 @@ export function createMessageMethods(
       let retentionOnInsert: { expiredAt: Date; isTemporary: false } | undefined;
 
       const forcedTemporary = isForcedTemporaryRetention(interfaceConfig?.retentionMode);
-      if (expiredAt instanceof Date && !Number.isNaN(expiredAt.getTime())) {
+      if (isMaster) {
+        update.isTemporary = false;
+        update.expiredAt = null;
+      } else if (expiredAt instanceof Date && !Number.isNaN(expiredAt.getTime())) {
         if (forcedTemporary) {
           update.isTemporary = true;
         } else if (typeof isTemporary === 'boolean') {
@@ -1309,6 +1325,7 @@ export function createMessageMethods(
 
       /** Reuse the saved row's chat type when callers omit it, preserving existing deadlines. */
       if (
+        !isMaster &&
         interfaceConfig?.retentionMode === RetentionMode.ALL &&
         interfaceConfig.generalChatRetention !== undefined &&
         typeof isTemporary !== 'boolean' &&
@@ -4120,7 +4137,32 @@ export function createMessageMethods(
   async function deleteMessages(filter: FilterQuery<IMessage>) {
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
-      return await Message.deleteMany(filter);
+      const Conversation = mongoose.models.Conversation as Model<IConversation>;
+      if (typeof filter.user === 'string') {
+        filter = { ...filter, user: normalizeWorkspaceUserId(filter.user) };
+      }
+      const masters = await Conversation.find({
+        workspaceRole: 'master',
+        ...(filter.user !== undefined && { user: filter.user }),
+        ...(filter.tenantId !== undefined && { tenantId: filter.tenantId }),
+        ...(filter.conversationId !== undefined && { conversationId: filter.conversationId }),
+      })
+        .select('conversationId user tenantId')
+        .lean<Array<Pick<IConversation, 'conversationId' | 'user' | 'tenantId'>>>();
+      if (masters.length === 0) return await Message.deleteMany(filter);
+      // Account erasure deletes the roots first through its explicit authority, so its
+      // subsequent message cleanup remains complete without granting ordinary callers a bypass.
+      const protectedScopes = masters.map((master) => {
+        if (!master.user) throw new Error('WORKSPACE_MASTER_OWNER_MISSING');
+        return {
+          user: master.user,
+          conversationId: master.conversationId,
+          ...(master.tenantId === undefined
+            ? { tenantId: { $exists: false } }
+            : { tenantId: master.tenantId }),
+        };
+      });
+      return await Message.deleteMany({ $and: [filter, { $nor: protectedScopes }] });
     } catch (err) {
       logger.error('Error deleting messages:', err);
       throw err;

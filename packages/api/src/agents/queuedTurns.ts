@@ -13,6 +13,7 @@ import type {
   ConversationMethods,
   IMessage,
   MessageMethods,
+  WorkspaceMethods,
 } from '@librechat/data-schemas';
 import type {
   AgentContinuationAdmissionSource,
@@ -67,7 +68,8 @@ type GetGenerationAdmissionEvidence = (
 
 type QueuedTurnResolverMethods = AgentQueuedTurnMethods &
   Pick<ConversationMethods, 'getConvo'> &
-  Pick<MessageMethods, 'getMessages'>;
+  Pick<MessageMethods, 'getMessages'> &
+  Partial<Pick<WorkspaceMethods, 'reserveWorkspaceAdmission'>>;
 
 export interface AgentQueuedTurnResolverDeps {
   methods: QueuedTurnResolverMethods;
@@ -547,6 +549,53 @@ function createAgentQueuedTurnResolver({
     }
 
     const claim = claimed.claim;
+    if (claim.workspaceHandoff != null && claim.admissionStartedAt == null) {
+      let windows: [
+        Awaited<ReturnType<ConversationMethods['getConvo']>>,
+        Awaited<ReturnType<ConversationMethods['getConvo']>>,
+      ];
+      try {
+        windows = await Promise.all([
+          methods.getConvo(userId, claim.workspaceHandoff.sourceConversationId),
+          methods.getConvo(userId, envelope.target.conversationId),
+        ]);
+      } catch {
+        await releaseClaim(methods, envelope, claim);
+        throw executionError('Workspace visibility is temporarily unavailable.', {
+          code: 'WORKSPACE_PREPARATION_UNAVAILABLE',
+          retryable: true,
+          deferWithoutAttempt: true,
+        });
+      }
+      const [source, target] = windows;
+      if (
+        !source ||
+        !target ||
+        source.workspaceRole !== 'master' ||
+        source.agent_id !== claim.workspaceHandoff.sourceAgentId ||
+        !sameTenant(source.tenantId, envelope.principal.tenantId) ||
+        !sameTenant(target.tenantId, envelope.principal.tenantId) ||
+        source.isArchived ||
+        target.isArchived ||
+        (target.workspaceDescriptionRevision ?? 0) !== claim.workspaceHandoff.descriptionRevision
+      ) {
+        await deadClaim(
+          methods,
+          envelope,
+          claim,
+          'WORKSPACE_TARGET_CHANGED',
+          'The work window purpose or Master identity changed before execution.',
+        );
+        throw executionError(
+          'The work window purpose or Master identity changed before execution.',
+          {
+            code: 'WORKSPACE_TARGET_CHANGED',
+            retryable: false,
+            status: 409,
+          },
+        );
+      }
+    }
     let messages: IMessage[];
     try {
       messages = await methods.getMessages(
@@ -613,6 +662,49 @@ function createAgentQueuedTurnResolver({
       return { status: 'settled' };
     }
 
+    if (claim.workspaceHandoff != null && claim.admissionStartedAt == null) {
+      let reserved: boolean;
+      try {
+        if (!methods.reserveWorkspaceAdmission) {
+          throw executionError('Workspace admission is not configured.', {
+            code: 'WORKSPACE_ADMISSION_UNAVAILABLE',
+            retryable: false,
+            status: 503,
+          });
+        }
+        reserved = await methods.reserveWorkspaceAdmission(
+          { userId, tenantId: envelope.principal.tenantId },
+          {
+            conversationId: claim.conversationId,
+            queuedTurnId: claim.queuedTurnId,
+            claimId: claim.claimId,
+            descriptionRevision: claim.workspaceHandoff.descriptionRevision,
+          },
+        );
+      } catch (error) {
+        await releaseClaim(methods, envelope, claim);
+        if (error instanceof AgentTriggerExecutionError) throw error;
+        throw executionError('Workspace admission is temporarily unavailable.', {
+          code: 'WORKSPACE_PREPARATION_UNAVAILABLE',
+          retryable: true,
+          deferWithoutAttempt: true,
+        });
+      }
+      if (!reserved) {
+        await deadClaim(
+          methods,
+          envelope,
+          claim,
+          'WORKSPACE_TARGET_CHANGED',
+          'The work window changed before execution admission.',
+        );
+        throw executionError('The work window changed before execution admission.', {
+          code: 'WORKSPACE_TARGET_CHANGED',
+          retryable: false,
+          status: 409,
+        });
+      }
+    }
     const admission = await methods.beginAgentQueuedTurnAdmission({
       user: claim.user,
       ...(claim.tenantId != null && { tenantId: claim.tenantId }),

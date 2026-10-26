@@ -4,6 +4,7 @@ const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas'
 const {
   createActionGovernanceMethods,
   createOwnedNativeUserInstructionMethods,
+  createWorkspaceMethods,
 } = require('@librechat/data-schemas');
 const {
   createLeafRuntime,
@@ -13,6 +14,8 @@ const {
   invalidateCachedAuthUserDoc,
   GenerationJobManager,
   resolveNativeRequestTenantId,
+  createWorkspaceSessionResolver,
+  createLeafFeatureAuthorizer,
 } = require('@librechat/api');
 const {
   CacheKeys,
@@ -54,9 +57,23 @@ const { getAppConfig } = require('~/server/services/Config');
 const { loginController } = require('~/server/controllers/auth/LoginController');
 const getLogStores = require('~/cache/getLogStores');
 const middleware = require('~/server/middleware');
+const { createAgentAccessCheck } = require('~/server/controllers/agents/steer');
 
 module.exports = createLeafRuntime({
   getNativeTenantId: resolveNativeRequestTenantId,
+  resolveWorkspaceSession: createWorkspaceSessionResolver({
+    store: createWorkspaceMethods(mongoose),
+    getConversation: getConvo,
+    canUseAgent: (req, agentId) => createAgentAccessCheck(req)({ agentId, endpoint: 'agents' }),
+    getWorkspaceConfig: (req) => req.config?.config?.workspace,
+    canRunTodo: async (req) => {
+      await createLeafFeatureAuthorizer(req, { getRoleByName })(
+        PermissionTypes.LEAF_TODOS,
+        'CREATE',
+      );
+      return true;
+    },
+  }),
   actionGovernance: {
     store: createActionGovernanceMethods(mongoose),
     sources: createOwnedNativeUserInstructionMethods(mongoose),

@@ -10,6 +10,7 @@ import type {
   AgentQueuedTurnFailure,
   AgentQueuedTurnFileRef,
   AgentQueuedTurnRecord,
+  AgentQueuedTurnWorkspaceHandoff,
   IAgentQueuedTurn,
   IAgentQueuedTurnDocument,
   IAgentQueuedTurnSequence,
@@ -116,6 +117,8 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   /** Internal publication fence, committed with approval-bearing rows. */
   deliveryReservation?: { queuedTurnId: string; deliveryKey: string };
   reasoningOverride?: TReasoningOverride;
+  /** Injected by trusted server callers only; part of immutable replay intent. */
+  workspaceHandoff?: AgentQueuedTurnWorkspaceHandoff;
   expectedPredecessorCreatedAt?: number;
   priority?: boolean;
   availableAt?: Date;
@@ -332,7 +335,10 @@ export interface AgentQueuedTurnMethods {
     deliveryKey: string;
   }) => Promise<boolean>;
   markAgentQueuedTurnMissingDeliveryRetired: (input: { deliveryKey: string }) => Promise<boolean>;
-  deleteAllAgentQueuedTurnsForUser: (input: { user: Types.ObjectId }) => Promise<number>;
+  deleteAllAgentQueuedTurnsForUser: (input: {
+    user: Types.ObjectId;
+    tenantId?: string;
+  }) => Promise<number>;
 }
 
 function tenantScope(tenantId: string | undefined):
@@ -544,6 +550,43 @@ function requireCodeApprovalMode(mode: CodeApprovalMode): CodeApprovalMode {
   return mode;
 }
 
+function normalizeWorkspaceHandoff(
+  value: AgentQueuedTurnWorkspaceHandoff | undefined,
+): AgentQueuedTurnWorkspaceHandoff | undefined {
+  if (value === undefined) return undefined;
+  if (
+    value === null ||
+    typeof value !== 'object' ||
+    Array.isArray(value) ||
+    !Number.isSafeInteger(value.descriptionRevision) ||
+    value.descriptionRevision < 0
+  ) {
+    throw new TypeError('Agent queued turn workspace handoff is invalid');
+  }
+  if (
+    value.leafSessionHash !== undefined &&
+    (typeof value.leafSessionHash !== 'string' || !/^[a-f\d]{64}$/i.test(value.leafSessionHash))
+  ) {
+    throw new TypeError('Agent queued turn workspace session hash is invalid');
+  }
+  if (value.todo !== undefined && (!value.todo || !/^[a-f0-9]{64}$/.test(value.todo.occurrenceId)))
+    throw new TypeError('Agent queued turn To-Do provenance is invalid');
+  return {
+    sourceConversationId: requireBoundedString(value.sourceConversationId, 256),
+    sourceAgentId: requireBoundedString(value.sourceAgentId, 256),
+    descriptionRevision: value.descriptionRevision,
+    ...(value.leafSessionHash !== undefined && {
+      leafSessionHash: value.leafSessionHash.toLowerCase(),
+    }),
+    ...(value.todo !== undefined && {
+      todo: {
+        id: requireBoundedString(value.todo.id, 256),
+        occurrenceId: value.todo.occurrenceId,
+      },
+    }),
+  };
+}
+
 function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
   const normalized = {
     agentId: requireBoundedString(input.agentId, 256),
@@ -557,6 +600,7 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
       codeApprovalMode: requireCodeApprovalMode(input.codeApprovalMode),
     }),
     reasoningOverride: normalizeReasoningOverride(input.reasoningOverride),
+    workspaceHandoff: normalizeWorkspaceHandoff(input.workspaceHandoff),
     expectedPredecessorCreatedAt: normalizePredecessor(input.expectedPredecessorCreatedAt),
     priority: input.priority === true,
   };
@@ -631,6 +675,7 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     ...(turn.manualSkills != null && { manualSkills: turn.manualSkills }),
     ...(turn.codeApprovalMode != null && { codeApprovalMode: turn.codeApprovalMode }),
     ...(turn.reasoningOverride != null && { reasoningOverride: turn.reasoningOverride }),
+    ...(turn.workspaceHandoff != null && { workspaceHandoff: turn.workspaceHandoff }),
     ...(turn.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: turn.expectedPredecessorCreatedAt,
     }),
@@ -694,6 +739,7 @@ function toActiveRecord(turn: IAgentQueuedTurn): AgentQueuedTurnActiveRecord {
     ...(record.manualSkills != null && { manualSkills: record.manualSkills }),
     ...(record.codeApprovalMode != null && { codeApprovalMode: record.codeApprovalMode }),
     ...(record.reasoningOverride != null && { reasoningOverride: record.reasoningOverride }),
+    ...(record.workspaceHandoff != null && { workspaceHandoff: record.workspaceHandoff }),
     ...(record.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: record.expectedPredecessorCreatedAt,
     }),
@@ -2929,11 +2975,13 @@ export function createAgentQueuedTurnMethods(
 
   async function deleteAllAgentQueuedTurnsForUser(input: {
     user: Types.ObjectId;
+    tenantId?: string;
   }): Promise<number> {
-    const [turns] = await Promise.all([
-      Turn().deleteMany({ user: input.user }),
-      Sequence().deleteMany({ user: input.user }),
-    ]);
+    // An explicit undefined means native-absent, not all legacy namespaces.
+    const scope = Object.prototype.hasOwnProperty.call(input, 'tenantId')
+      ? ownerScope(input)
+      : { user: input.user };
+    const [turns] = await Promise.all([Turn().deleteMany(scope), Sequence().deleteMany(scope)]);
     return turns.deletedCount;
   }
 

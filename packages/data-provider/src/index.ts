@@ -130,4 +130,5 @@ export * from './approval';
 
 export * from './actionGovernance';
 export * from './nativeActionSource';
+export * from './workspace';
 export * from './actionConfig';

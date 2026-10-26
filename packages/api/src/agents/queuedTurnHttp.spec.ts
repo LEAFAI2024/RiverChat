@@ -44,6 +44,63 @@ function requestBody() {
 }
 
 describe('Agent queued-turn HTTP admission receipts', () => {
+  it('requires the exact host-authored To-Do occurrence on an idempotent receipt replay', async () => {
+    const handoff = {
+      sourceConversationId: 'master-room',
+      sourceAgentId: 'agent_master',
+      descriptionRevision: 0,
+      todo: { id: 'todo-1', occurrenceId: 'a'.repeat(64) },
+    };
+    const saved = { ...turn('admitted'), workspaceHandoff: handoff };
+    const methods = {
+      getConvo: jest.fn(),
+      getAgentQueuedTurnByClientRequestId: jest.fn(async () => saved),
+    };
+    const deps: AgentQueuedTurnHttpDeps = {
+      methods: methods as unknown as AgentQueuedTurnHttpDeps['methods'],
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+      workspaceHandoff: handoff,
+    };
+    expect((await handleAgentQueuedTurnEnqueue({ id: USER_ID }, requestBody(), deps)).status).toBe(
+      200,
+    );
+    for (const todo of [
+      { id: 'other-todo', occurrenceId: 'a'.repeat(64) },
+      { id: 'todo-1', occurrenceId: 'b'.repeat(64) },
+    ]) {
+      expect(
+        await handleAgentQueuedTurnEnqueue({ id: USER_ID }, requestBody(), {
+          ...deps,
+          workspaceHandoff: { ...handoff, todo },
+        }),
+      ).toMatchObject({ status: 409, body: { code: 'QUEUED_TURN_IDEMPOTENCY_CONFLICT' } });
+    }
+    expect(methods.getConvo).not.toHaveBeenCalled();
+    expect(deps.lifecycle.schedule).not.toHaveBeenCalled();
+  });
+  it('keeps public request fields from impersonating host-authored Master provenance', async () => {
+    const workspaceHandoff = {
+      sourceConversationId: 'master-room',
+      sourceAgentId: 'agent-master',
+      descriptionRevision: 3,
+    };
+    const saved = { ...turn('admitted'), workspaceHandoff };
+    const methods = {
+      getConvo: jest.fn(),
+      getAgentQueuedTurnByClientRequestId: jest.fn(async () => saved),
+    };
+    const deps = {
+      methods: methods as unknown as AgentQueuedTurnMethods & { getConvo: typeof methods.getConvo },
+      lifecycle: { schedule: jest.fn(), cancel: jest.fn() },
+    } satisfies AgentQueuedTurnHttpDeps;
+    await expect(
+      handleAgentQueuedTurnEnqueue({ id: USER_ID }, { ...requestBody(), workspaceHandoff }, deps),
+    ).resolves.toMatchObject({ status: 409, body: { code: 'QUEUED_TURN_IDEMPOTENCY_CONFLICT' } });
+    await expect(
+      handleAgentQueuedTurnEnqueue({ id: USER_ID }, requestBody(), { ...deps, workspaceHandoff }),
+    ).resolves.toMatchObject({ status: 200 });
+  });
+
   it('refuses snapshot writes on v1 before ownership lookup or persistence', async () => {
     const getConvo = jest.fn();
     const methods = { getConvo } as unknown as AgentQueuedTurnMethods & {

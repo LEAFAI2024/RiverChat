@@ -12,6 +12,10 @@ jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => (
 ));
 
 const create = jest.fn();
+jest.mock('~/data-provider/Workspace/hooks', () => ({
+  useWorkspaceSettings: () => ({ data: { todoWakeEnabled: true } }),
+  useWorkspaceWindows: () => ({ data: { pages: [{ items: [] }] } }),
+}));
 const update = jest.fn();
 const mockHook = jest.fn();
 let mockActionPermissions: Partial<Record<Permissions, boolean>>;
@@ -61,6 +65,31 @@ beforeEach(() => {
     create: { reset: jest.fn(), mutateAsync: create },
     update: { reset: jest.fn(), mutateAsync: update, mutate: update },
   });
+});
+
+it('saves an explicit Master wake with the instruction and scheduled time', async () => {
+  render(<Todos />);
+  fireEvent.click(screen.getByText('com_ui_todo_add'));
+  fireEvent.change(screen.getByLabelText('com_ui_todo_name'), { target: { value: 'Greeting' } });
+  fireEvent.change(screen.getByLabelText('com_ui_todo_purpose'), {
+    target: { value: 'Say hello' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_todo_time'), {
+    target: { value: '2026-10-28T09:00' },
+  });
+  fireEvent.change(screen.getByLabelText('com_ui_todo_wake_target'), {
+    target: { value: 'master' },
+  });
+  fireEvent.click(screen.getByText('com_ui_save'));
+  await waitFor(() =>
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Greeting',
+        purpose: 'Say hello',
+        wake: { target: 'master' },
+      }),
+    ),
+  );
 });
 
 it.each([{}, { CREATE: false, UPDATE: false }])(

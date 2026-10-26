@@ -1,14 +1,18 @@
 const express = require('express');
 const { createTodoHandlers, createLeafFeatureMiddleware } = require('@librechat/api');
-const { getRoleByName } = require('~/models');
+const db = require('~/models');
+const workspace = require('~/server/controllers/workspace');
+const { runAsSystem } = require('@librechat/data-schemas');
+const { resolveNativeRequestTenantId } = require('@librechat/api');
 const { requireJwtAuth } = require('~/server/middleware');
+const { strictConfigMiddleware } = require('~/server/middleware/config/app');
 
 const router = express.Router();
 let handlers;
-router.use(requireJwtAuth);
+router.use(requireJwtAuth, strictConfigMiddleware);
 router.use(
   typeof createLeafFeatureMiddleware === 'function'
-    ? createLeafFeatureMiddleware({ getRoleByName }, 'LEAF_TODOS')
+    ? createLeafFeatureMiddleware({ getRoleByName: db.getRoleByName }, 'LEAF_TODOS')
     : (_req, res) =>
         res.status(503).json({
           success: false,
@@ -22,7 +26,12 @@ router.use((_req, res, next) => {
   if (typeof createTodoHandlers !== 'function') {
     return res.status(503).json({ error: 'TODO_NOT_DEPLOYED' });
   }
-  if (!handlers) handlers = createTodoHandlers();
+  if (!handlers)
+    handlers = createTodoHandlers(db, {
+      bindExecution: workspace.bindTodoExecution,
+      getScope: (req) => ({ userId: req.user.id, tenantId: resolveNativeRequestTenantId(req) }),
+      runStorage: runAsSystem,
+    });
   next();
 });
 router.get('/', (req, res, next) => handlers.list(req, res, next));

@@ -29,7 +29,7 @@ describe('serializeTodo', () => {
   });
 
   it('projects only the strict To-Do response fields', () => {
-    const item = serializeTodo(row);
+    const item = serializeTodo({ ...row.toObject(), revision: row.__v });
 
     expect(todoItemResponseSchema.parse(item)).toEqual(item);
     expect(Object.keys(item).sort()).toEqual([
@@ -55,6 +55,6 @@ describe('serializeTodo', () => {
   it('fails serialization when a persisted item violates the strict contract', () => {
     const invalidRow = Todo.hydrate({ ...row.toObject(), status: 'unknown' });
 
-    expect(() => serializeTodo(invalidRow)).toThrow();
+    expect(() => serializeTodo({ ...invalidRow.toObject(), revision: invalidRow.__v })).toThrow();
   });
 });

@@ -49,10 +49,12 @@ import {
   updateChatProjectLastConversationForUser,
 } from './chatProject';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
+import { normalizeWorkspaceUserId, workspaceMasterConversationId } from './workspace';
 import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
+import { getNativeTenantId } from '~/config/tenantContext';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { decrementTagCounts } from './conversationTag';
 import logger from '~/config/winston';
@@ -79,6 +81,23 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
 
 /** Written only by the lane methods, so no save, unset or import may reach them. */
 const LANE_PRIVATE_FIELDS = ['laneGit', 'laneGitSeq', 'codeAttachmentEpoch'] as const;
+
+const WORKSPACE_PRIVATE_FIELDS = [
+  'workspaceRole',
+  'workspaceDescription',
+  'workspaceDescriptionRevision',
+  'workspaceAdmission',
+] as const;
+
+const MASTER_BOUND_FIELDS = [
+  'agent_id',
+  'endpoint',
+  'endpointType',
+  'tenantId',
+  'subagentThread',
+  'subagentThreadLease',
+  'agentEventBinding',
+] as const;
 
 /** The lane state a reader may see; the sequence number that fences writes stays private. */
 export type ConvoLaneGitView = Omit<NonNullable<IConversation['laneGit']>, 'seq'>;
@@ -643,6 +662,8 @@ export interface ConversationMethods {
     options?: {
       beforeDelete?: (conversationIds: string[]) => Promise<void>;
       allowEmpty?: boolean;
+      /** Server-only account/legal erasure authority; never copy from request input. */
+      purpose?: 'user_erasure';
     },
   ): Promise<DeleteResult & { messages: DeleteResult; conversationIds: string[] }>;
   archiveAllConvos(user: string): Promise<{ archivedCount: number }>;
@@ -2334,9 +2355,14 @@ export function createConversationMethods(
     if (!userId || !isForcedTemporaryRetention(interfaceConfig?.retentionMode)) {
       return;
     }
+    userId = normalizeWorkspaceUserId(userId);
 
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const stored = await Conversation.findOne({ conversationId, user: userId })
+    const stored = await Conversation.findOne({
+      conversationId,
+      user: userId,
+      workspaceRole: { $ne: 'master' },
+    })
       .select({ _id: 1, isTemporary: 1, expiredAt: 1, tags: 1 })
       .lean<{
         _id: Types.ObjectId;
@@ -2365,7 +2391,7 @@ export function createConversationMethods(
        * the released tags are cleared with it so a later delete cannot release them again.
        */
       const converted = await Conversation.updateOne(
-        { _id: stored._id, isTemporary: { $ne: true } },
+        { _id: stored._id, workspaceRole: { $ne: 'master' }, isTemporary: { $ne: true } },
         { $set: { isTemporary: true, expiredAt, tags: [] } },
         { timestamps: false },
       );
@@ -2375,7 +2401,7 @@ export function createConversationMethods(
       }
     } else if (stored.expiredAt == null) {
       const stamped = await Conversation.updateOne(
-        { _id: stored._id, expiredAt: null },
+        { _id: stored._id, workspaceRole: { $ne: 'master' }, expiredAt: null },
         { $set: { expiredAt } },
         { timestamps: false },
       );
@@ -2444,6 +2470,22 @@ export function createConversationMethods(
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       const { getMessages } = getMessageMethods();
 
+      // Ordinary rooms add no lookup. Only the reserved id needs its server-owned role checked.
+      userId = normalizeWorkspaceUserId(userId);
+      const isMaster =
+        conversationId ===
+          workspaceMasterConversationId({ userId, tenantId: getNativeTenantId() }) &&
+        (await Conversation.exists({ conversationId, user: userId, workspaceRole: 'master' })) !=
+          null;
+      if (
+        isMaster &&
+        ((convo.isArchived != null && convo.isArchived !== false) ||
+          (newConversationId && newConversationId !== conversationId))
+      ) {
+        // Preserve saveConvo's existing domain-error result shape with a stable safe code.
+        return { message: 'WORKSPACE_MASTER_PROTECTED' };
+      }
+
       if (metadata?.context) {
         logger.debug(`[saveConvo] ${metadata.context}`);
       }
@@ -2467,6 +2509,7 @@ export function createConversationMethods(
       /* Remembered tool approvals are granted only by a validated resume. */
       delete update.toolApprovalAllows;
       stripFields(update, LANE_PRIVATE_FIELDS);
+      stripFields(update, WORKSPACE_PRIVATE_FIELDS);
       /** Ordinary saves may seed a decision, but only an explicit move may replace it. */
       const decisionOnInsert = {
         ...(convo.codeEnvironmentMode != null && {
@@ -2478,6 +2521,9 @@ export function createConversationMethods(
       delete update.codeEnvironmentMode;
       delete update.codeWorkspaces;
       stripActorCheckpointFields(update);
+      if (isMaster) {
+        stripFields(update, MASTER_BOUND_FIELDS);
+      }
       if (appendMessageIds == null) {
         update.messages = await getMessages({ conversationId, user: userId }, '_id');
       } else {
@@ -2493,10 +2539,21 @@ export function createConversationMethods(
       delete unsetFields.titleRevision;
       delete unsetFields.toolApprovalAllows;
       stripFields(unsetFields, LANE_PRIVATE_FIELDS);
+      stripFields(unsetFields, WORKSPACE_PRIVATE_FIELDS);
       delete unsetFields.codeEnvironmentRevision;
       delete unsetFields.codeEnvironmentMode;
       delete unsetFields.codeWorkspaces;
       stripActorCheckpointFields(unsetFields);
+      if (isMaster) {
+        stripFields(unsetFields, [
+          'conversationId',
+          'expiredAt',
+          'isTemporary',
+          'isArchived',
+          'archivedAt',
+          ...MASTER_BOUND_FIELDS,
+        ]);
+      }
       let chatProjectIdOnInsert: string | undefined;
       // Turn saves may seed a new conversation, never move or detach an existing one.
       const candidate = update.chatProjectId;
@@ -2521,7 +2578,12 @@ export function createConversationMethods(
 
       let retentionOnInsert: { expiredAt: Date; isTemporary: false } | undefined;
       const forcedTemporary = isForcedTemporaryRetention(interfaceConfig?.retentionMode);
-      if (expiredAt instanceof Date && !Number.isNaN(expiredAt.getTime())) {
+      if (isMaster) {
+        // Master is a permanent root even when the host forces ordinary chats to expire.
+        update.isTemporary = false;
+        update.expiredAt = null;
+        delete update.archivedAt;
+      } else if (expiredAt instanceof Date && !Number.isNaN(expiredAt.getTime())) {
         if (forcedTemporary) {
           update.isTemporary = true;
         } else if (typeof isTemporary === 'boolean') {
@@ -2601,7 +2663,8 @@ export function createConversationMethods(
         timestampOptions.timestamps = false;
       }
 
-      const canUpsert = metadata?.noUpsert !== true && metadata?.titleSource !== 'generated';
+      const canUpsert =
+        !isMaster && metadata?.noUpsert !== true && metadata?.titleSource !== 'generated';
       const initialAgentId =
         canUpsert &&
         typeof metadata?.initialAgentId === 'string' &&
@@ -2653,6 +2716,9 @@ export function createConversationMethods(
       const baseFilter = {
         conversationId,
         user: userId,
+        ...(isMaster
+          ? { workspaceRole: 'master' }
+          : update.isArchived === true && { workspaceRole: { $ne: 'master' } }),
         ...(metadata?.titleSource === 'generated' && {
           titleSetByUser: { $ne: true },
           title: { $in: [null, '', 'New Chat'] },
@@ -2765,6 +2831,7 @@ export function createConversationMethods(
 
       /** Reuse the saved row's chat type when callers omit it, preserving existing deadlines. */
       if (
+        conversation.workspaceRole !== 'master' &&
         interfaceConfig?.retentionMode === RetentionMode.ALL &&
         interfaceConfig.generalChatRetention !== undefined &&
         typeof isTemporary !== 'boolean' &&
@@ -2777,6 +2844,7 @@ export function createConversationMethods(
         const result = await Conversation.updateOne(
           {
             _id: conversation._id,
+            workspaceRole: { $ne: 'master' },
             expiredAt: null,
             isTemporary: conversation.isTemporary === true ? true : { $ne: true },
           },
@@ -3459,6 +3527,7 @@ export function createConversationMethods(
         delete sanitized.initial_agent_id;
         delete sanitized.toolApprovalAllows;
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
+        stripFields(sanitized, WORKSPACE_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
         stripActorCheckpointFields(sanitized);
         if (typeof sanitized.user === 'string' && typeof sanitized.chatProjectId === 'string') {
@@ -3489,6 +3558,7 @@ export function createConversationMethods(
             filter: {
               conversationId: sanitized.conversationId,
               user: sanitized.user,
+              workspaceRole: { $ne: 'master' },
             },
             update: {
               $set: sanitized,
@@ -4028,12 +4098,18 @@ export function createConversationMethods(
       /** Idempotent destructive-recovery mode. An empty selection is success, while
        * query, cascade, reconciliation, and deletion failures still propagate. */
       allowEmpty?: boolean;
+      /** Server-only account/legal erasure authority; never copy from request input. */
+      purpose?: 'user_erasure';
     },
   ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       const { deleteMessages, getMessages } = getMessageMethods();
-      const userFilter = { ...filter, user };
+      user = normalizeWorkspaceUserId(user);
+      const masterFilter: FilterQuery<IConversation> =
+        options?.purpose === 'user_erasure' ? {} : { workspaceRole: { $ne: 'master' } };
+      // Keep Masters out of cleanup hooks as well as the final delete.
+      const userFilter = { user, $and: [filter, masterFilter] };
       type DeletionConversation = Pick<
         IConversation,
         'conversationId' | 'tenantId' | 'chatProjectId' | 'tags'
@@ -4057,6 +4133,12 @@ export function createConversationMethods(
         .lean<DeletionConversation[]>();
       const recoveryConversationIds: string[] = [];
       if (!conversations.length && typeof filter.conversationId === 'string') {
+        if (
+          options?.purpose !== 'user_erasure' &&
+          (await Conversation.exists({ user, $and: [filter, { workspaceRole: 'master' }] }))
+        ) {
+          throw new Error('WORKSPACE_MASTER_PROTECTED');
+        }
         /** A prior attempt may have deleted the root before a descendant read failed.
          * Resume from immutable root lineage and retain the root id for message,
          * checkpoint, and tool cleanup. The message probe distinguishes that partial
@@ -4065,6 +4147,7 @@ export function createConversationMethods(
           retryCascadeOperation(() =>
             Conversation.find({
               user,
+              ...masterFilter,
               'subagentThread.rootConversationId': filter.conversationId,
             })
               .select('conversationId tenantId chatProjectId tags')
@@ -4151,7 +4234,11 @@ export function createConversationMethods(
         );
         await options?.beforeDelete?.(waveIds);
         await deps?.prepareAgentTriggerConversationResultErasure?.(user, waveIds);
-        const result = await Conversation.deleteMany({ user, conversationId: { $in: waveIds } });
+        const result = await Conversation.deleteMany({
+          user,
+          ...masterFilter,
+          conversationId: { $in: waveIds },
+        });
         if (result.deletedCount > 0) {
           /** Result erasure is irreversible. Keep receipts intact when a
            * pre-delete hook or the conversation delete itself fails, so a
@@ -4172,6 +4259,7 @@ export function createConversationMethods(
         pending = await retryCascadeOperation(() =>
           Conversation.find({
             user,
+            ...masterFilter,
             'subagentThread.parentConversationId': { $in: waveIds },
           })
             .select('conversationId tenantId chatProjectId tags')
@@ -4242,6 +4330,7 @@ export function createConversationMethods(
    * chat list, so archiving them would only resurrect them in the archived view.
    */
   async function archiveAllConvos(user: string) {
+    user = normalizeWorkspaceUserId(user);
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const projectIds = new Set<string>();
     /** One stamp for the whole sweep so the archived view groups the run together
@@ -4258,6 +4347,7 @@ export function createConversationMethods(
     try {
       const filter = {
         user,
+        workspaceRole: { $ne: 'master' },
         $and: [
           { $or: [{ isArchived: false }, { isArchived: { $exists: false } }] },
           getVisibleConversationRetentionFilter(),

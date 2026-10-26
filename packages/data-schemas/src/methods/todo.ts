@@ -1,12 +1,13 @@
 import type { TodoEdit, TodoInput } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
-import type { ITodoDocument, TodoRecord } from '~/types/todo';
+import type { ITodoDocument, TodoRecord, TodoAgentExecution } from '~/types/todo';
 import { createTodoModel } from '~/models/todo';
 
 export type TodoOwnerScope = { userId: string; tenantId?: string };
 
 export type TodoUpdateResult =
-  { status: 'updated'; record: TodoRecord } | { status: 'not_found' | 'conflict' | 'running' };
+  | { status: 'updated'; record: TodoRecord }
+  | { status: 'not_found' | 'conflict' | 'running' };
 
 export type TodoMethods = {
   listTodos: (params: TodoOwnerScope & { cursor?: string }) => Promise<{
@@ -17,6 +18,7 @@ export type TodoMethods = {
     id: string;
     scope: TodoOwnerScope;
     input: TodoInput;
+    execution?: TodoAgentExecution;
   }) => Promise<TodoRecord>;
   updateTodo: (params: {
     scope: TodoOwnerScope;
@@ -32,8 +34,28 @@ function toTodoRecord(row: ITodoDocument): TodoRecord {
     title: row.title,
     purpose: row.purpose,
     status: row.status,
+    ...(row.wakeFailureCode !== undefined && { wakeFailureCode: row.wakeFailureCode }),
     ...(row.nextWakeAt != null ? { nextWakeAt: row.nextWakeAt } : {}),
     timezone: row.timezone,
+    ...(row.execution !== undefined && {
+      wake:
+        row.execution.assignment === undefined
+          ? { target: 'master' as const }
+          : {
+              target: 'window' as const,
+              conversationId: row.execution.assignment.conversationId,
+              descriptionRevision: row.execution.assignment.descriptionRevision,
+            },
+    }),
+    ...(row.wakeOccurrence !== undefined && {
+      wakeState: {
+        phase: row.wakeOccurrence.phase,
+        conversationId: row.wakeOccurrence.conversationId,
+        ...(row.wakeOccurrence.failureCode !== undefined && {
+          failureCode: row.wakeOccurrence.failureCode,
+        }),
+      },
+    }),
     source: {
       kind: row.source.kind,
       reference: row.source.reference,
@@ -62,7 +84,7 @@ export function createTodoMethods(mongoose: typeof import('mongoose')): TodoMeth
     const rows = await getModel()
       .find({
         user: params.userId,
-        tenantId: params.tenantId ?? { $exists: false },
+        $and: [{ tenantId: params.tenantId ?? { $exists: false } }],
         ...(params.cursor ? { _id: { $lt: params.cursor } } : {}),
       })
       .sort({ _id: -1 })
@@ -79,15 +101,20 @@ export function createTodoMethods(mongoose: typeof import('mongoose')): TodoMeth
     id: string;
     scope: TodoOwnerScope;
     input: TodoInput;
+    execution?: TodoAgentExecution;
   }): Promise<TodoRecord> {
+    const { wake, ...input } = params.input;
+    if (wake !== undefined && params.execution === undefined)
+      throw new Error('TODO_EXECUTION_BINDING_REQUIRED');
     const row = await getModel().create({
       id: params.id,
       user: params.scope.userId,
       ...(params.scope.tenantId !== undefined ? { tenantId: params.scope.tenantId } : {}),
-      ...params.input,
+      ...input,
       nextWakeAt: new Date(params.input.nextWakeAt),
       status: 'pending',
-      action: 'notify_user',
+      action: params.execution === undefined ? 'notify_user' : 'prepare_content',
+      ...(params.execution !== undefined && { execution: params.execution }),
       wakeMode: 'time',
       source: {
         kind: 'instruction',
@@ -107,14 +134,22 @@ export function createTodoMethods(mongoose: typeof import('mongoose')): TodoMeth
       .findOne({
         user: params.scope.userId,
         id: params.id,
-        tenantId: params.scope.tenantId ?? { $exists: false },
+        $and: [{ tenantId: params.scope.tenantId ?? { $exists: false } }],
       })
       .exec();
     if (!row) return { status: 'not_found' };
     if (row.__v !== params.input.revision) return { status: 'conflict' };
-    if (row.status === 'running') return { status: 'running' };
+    if (
+      row.status === 'running' ||
+      (row.wakeOccurrence != null &&
+        row.wakeOccurrence.phase !== 'completed' &&
+        row.wakeOccurrence.phase !== 'failed')
+    )
+      return { status: 'running' };
     const { revision: _revision, nextWakeAt, ...changes } = params.input;
     row.set(changes);
+    if (changes.purpose !== undefined) row.source.instruction = changes.purpose;
+    if (nextWakeAt !== undefined && changes.status === 'pending') row.wakeOccurrence = undefined;
     if (nextWakeAt) row.nextWakeAt = new Date(nextWakeAt);
     if (changes.status === 'completed') row.completedAt = new Date();
     else if (changes.status) row.completedAt = undefined;

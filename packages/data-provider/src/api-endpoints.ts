@@ -20,6 +20,7 @@ if (BASE_URL && BASE_URL.endsWith('/')) {
 }
 
 export const todos = (): string => `${BASE_URL}/api/todos`;
+export const workspace = (): string => `${BASE_URL}/api/workspace`;
 export const notebook = (): string => `${BASE_URL}/api/notebook`;
 export const actionLog = (): string => `${BASE_URL}/api/auth/leaf/actions`;
 

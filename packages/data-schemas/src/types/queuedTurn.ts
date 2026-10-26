@@ -33,6 +33,17 @@ export interface AgentQueuedTurnFailure {
   message: string;
 }
 
+/** Trusted server provenance for a same-owner workspace handoff; never accepted from HTTP input. */
+export interface AgentQueuedTurnWorkspaceHandoff {
+  sourceConversationId: string;
+  sourceAgentId: string;
+  descriptionRevision: number;
+  /** Opaque SHA-256 lookup key only; never a cookie, token or encrypted session payload. */
+  leafSessionHash?: string;
+  /** Only trusted To-Do producers set this; admission verifies the durable outbox. */
+  todo?: { id: string; occurrenceId: string };
+}
+
 export interface AgentQueuedTurnTerminalReceipt {
   outcome: 'admitted' | 'cancelled' | 'dead';
   settledAt: Date;
@@ -77,6 +88,7 @@ export interface IAgentQueuedTurn {
   /** Per-turn selection, absent on legacy queue rows. Not a permission grant. */
   codeApprovalMode?: CodeApprovalMode;
   reasoningOverride?: TReasoningOverride;
+  workspaceHandoff?: AgentQueuedTurnWorkspaceHandoff;
   expectedPredecessorCreatedAt?: number;
   attempts: number;
   availableAt: Date;
@@ -155,6 +167,7 @@ export type AgentQueuedTurnActiveRecord = Pick<
   | 'manualSkills'
   | 'codeApprovalMode'
   | 'reasoningOverride'
+  | 'workspaceHandoff'
   | 'expectedPredecessorCreatedAt'
   | 'attempts'
   | 'availableAt'

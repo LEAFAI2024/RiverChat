@@ -1,6 +1,31 @@
 import type { Document, Types } from 'mongoose';
 
+/** Server-bound authority; never accepted directly from a model or public request. */
+export interface TodoAgentExecution {
+  channel: 'chat';
+  masterAgentId?: string;
+  principalCreatedAt?: string;
+  identityTenantId?: string;
+  assignment?: { conversationId: string; descriptionRevision: number };
+  leafSessionHash?: string;
+}
+
+export interface TodoWakeOccurrence {
+  id: string;
+  sourceRevision: number;
+  dueAt: Date;
+  phase: 'reserved' | 'queued' | 'admitted' | 'waiting' | 'completed' | 'failed';
+  conversationId: string;
+  agentId: string;
+  descriptionRevision: number;
+  parentMessageId: string;
+  clientRequestId: string;
+  queuedTurnId?: string;
+  failureCode?: string;
+}
+
 export interface TodoRecord {
+  wakeFailureCode?: string;
   id: string;
   revision: number;
   title: string;
@@ -8,6 +33,18 @@ export interface TodoRecord {
   status: 'pending' | 'waiting' | 'running' | 'needs_attention' | 'completed' | 'cancelled';
   nextWakeAt?: Date;
   timezone: string;
+  wake?:
+    | { target: 'master' }
+    | {
+        target: 'window';
+        conversationId: string;
+        descriptionRevision: number;
+      };
+  wakeState?: {
+    phase: TodoWakeOccurrence['phase'];
+    conversationId: string;
+    failureCode?: string;
+  };
   source: {
     kind: 'work' | 'instruction' | 'memory' | 'meeting' | 'agent';
     reference: string;
@@ -22,6 +59,7 @@ export interface TodoRecord {
 }
 
 export interface ITodo {
+  wakeFailureCode?: string;
   id: string;
   user: Types.ObjectId;
   tenantId?: string;
@@ -47,6 +85,8 @@ export interface ITodo {
   waitingFor?: string;
   contextRefs?: string[];
   agentId?: string;
+  execution?: TodoAgentExecution;
+  wakeOccurrence?: TodoWakeOccurrence;
   lastResult?: string;
   completedAt?: Date;
   createdAt?: Date;

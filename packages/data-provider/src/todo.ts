@@ -1,5 +1,16 @@
 import { z } from 'zod';
 
+export const todoWakeInputSchema = z.discriminatedUnion('target', [
+  z.object({ target: z.literal('master') }).strict(),
+  z
+    .object({
+      target: z.literal('window'),
+      conversationId: z.string().uuid(),
+      descriptionRevision: z.number().int().nonnegative(),
+    })
+    .strict(),
+]);
+
 export const todoInputSchema = z
   .object({
     title: z.string().trim().min(1).max(256),
@@ -13,10 +24,12 @@ export const todoInputSchema = z
         return false;
       }
     }),
+    wake: todoWakeInputSchema.optional(),
   })
   .strict();
 
 export const todoEditSchema = todoInputSchema
+  .omit({ wake: true })
   .partial()
   .extend({
     revision: z.number().int().nonnegative(),
@@ -80,6 +93,10 @@ const todoWorkSchema = z
   });
 export const todoItemResponseSchema = z
   .object({
+    wakeFailureCode: z
+      .string()
+      .regex(/^[A-Z0-9_]{1,96}$/)
+      .optional(),
     id: z.string().min(1),
     revision: z.number().int().nonnegative(),
     title: z
@@ -93,6 +110,18 @@ export const todoItemResponseSchema = z
     status: z.enum(['pending', 'waiting', 'running', 'needs_attention', 'completed', 'cancelled']),
     nextWakeAt: z.string().datetime({ offset: true }).optional(),
     timezone: todoInputSchema.shape.timezone,
+    wake: todoWakeInputSchema.optional(),
+    wakeState: z
+      .object({
+        phase: z.enum(['reserved', 'queued', 'admitted', 'waiting', 'completed', 'failed']),
+        conversationId: z.string().min(1),
+        failureCode: z
+          .string()
+          .regex(/^[A-Z0-9_]{1,96}$/)
+          .optional(),
+      })
+      .strict()
+      .optional(),
     source: todoSourceSchema,
     work: todoWorkSchema.optional(),
   })
@@ -113,6 +142,7 @@ export const todoPageSchema = z
 export type TodoInput = z.infer<typeof todoInputSchema>;
 export type TodoEdit = z.infer<typeof todoEditSchema>;
 export interface TodoItem {
+  wakeFailureCode?: string;
   id: string;
   revision: number;
   title: string;
@@ -120,6 +150,12 @@ export interface TodoItem {
   status: 'pending' | 'waiting' | 'running' | 'needs_attention' | 'completed' | 'cancelled';
   nextWakeAt?: string;
   timezone: string;
+  wake?: z.infer<typeof todoWakeInputSchema>;
+  wakeState?: {
+    phase: 'reserved' | 'queued' | 'admitted' | 'waiting' | 'completed' | 'failed';
+    conversationId: string;
+    failureCode?: string;
+  };
   source: {
     kind: 'work' | 'instruction' | 'memory' | 'meeting' | 'agent';
     reference: string;

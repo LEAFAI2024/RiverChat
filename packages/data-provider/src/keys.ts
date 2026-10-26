@@ -1,4 +1,8 @@
 export enum QueryKeys {
+  workspaceMaster = 'workspaceMaster',
+  workspaceSettings = 'workspaceSettings',
+  workspaceWindows = 'workspaceWindows',
+  workspaceDispatch = 'workspaceDispatch',
   actionLog = 'actionLog',
   whatsappCompanySetup = 'whatsappCompanySetup',
   messagePageCursor = 'messagePageCursor',

@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { createModels, tenantStorage } from '@librechat/data-schemas';
+import { createMethods, createModels, tenantStorage } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import { createTodoHandlers } from './handlers';
 
@@ -39,7 +39,7 @@ it.each(['list', 'create', 'update'] as const)(
     const create = jest.spyOn(model, 'create').mockImplementation(() => {
       throw new Error('UNEXPECTED_TODO_DATABASE_WRITE');
     });
-    const handlers = createTodoHandlers(model);
+    const handlers = createTodoHandlers(createMethods(mongoose));
     const res = response();
     const action = handlers[method];
 

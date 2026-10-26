@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
-import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import { logger, SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
+import type { AllMethods, IMongoFile, NativeDataScope } from '@librechat/data-schemas';
 import type { TCheckpointerConfig, MCPOptions } from 'librechat-data-provider';
-import type { AllMethods, IMongoFile } from '@librechat/data-schemas';
 import type { CheckpointDeletion } from '~/agents/checkpoints/deletion';
 import type { OAuthAclSubject } from '../mcp/oauth/cleanup';
 import {
@@ -90,7 +90,11 @@ export interface MCPOAuthErasureHooks {
 
 export interface UserErasureParams {
   userId: string;
+  /** The target's identity tenant, independent of its native content namespace. */
   tenantId?: string;
+  /** Required target authority resolved by the server from the target principal.
+   * Never copy this from request input or the calling administrator's ALS. */
+  nativeDataScope: NativeDataScope;
   checkpointer?: TCheckpointerConfig;
   /** Operator option to keep the transaction ledger; account self-deletion always erases it. */
   keepTransactions?: boolean;
@@ -227,24 +231,54 @@ export async function eraseUserData(
   params: UserErasureParams,
   deps: UserErasureDeps,
 ): Promise<void> {
-  const { tenantId } = params;
-  const erase = async () => eraseUserDataInScope(params, deps);
-  if (tenantId) {
-    return tenantStorage.run({ tenantId }, erase);
+  const { tenantId, userId } = params;
+  const suppliedScope = params.nativeDataScope;
+  if (
+    !Object.prototype.hasOwnProperty.call(params, 'nativeDataScope') ||
+    suppliedScope === undefined
+  ) {
+    throw new Error('USER_ERASURE_NATIVE_AUTHORITY_REQUIRED');
   }
-  return runAsSystem(erase);
+  if (
+    suppliedScope === null ||
+    (suppliedScope.kind !== 'absent' && suppliedScope.kind !== 'tenant') ||
+    (suppliedScope.kind === 'absent' &&
+      Object.prototype.hasOwnProperty.call(suppliedScope, 'tenantId')) ||
+    (suppliedScope.kind === 'tenant' &&
+      (typeof suppliedScope.tenantId !== 'string' ||
+        suppliedScope.tenantId.trim() === '' ||
+        suppliedScope.tenantId.trim() !== suppliedScope.tenantId ||
+        suppliedScope.tenantId === SYSTEM_TENANT_ID)) ||
+    (tenantId !== undefined &&
+      (typeof tenantId !== 'string' ||
+        tenantId.trim() === '' ||
+        tenantId.trim() !== tenantId ||
+        tenantId === SYSTEM_TENANT_ID))
+  ) {
+    throw new Error('USER_ERASURE_NATIVE_AUTHORITY_INVALID');
+  }
+  const nativeDataScope: NativeDataScope =
+    suppliedScope.kind === 'absent'
+      ? { kind: 'absent' }
+      : { kind: 'tenant', tenantId: suppliedScope.tenantId };
+  Object.freeze(nativeDataScope);
+  // Snapshot target authority rather than inheriting the caller's identity/native scope.
+  // Never use system scope here: it takes precedence over nativeDataScope in model policy.
+  return tenantStorage.run({ tenantId, userId, nativeDataScope }, async () =>
+    eraseUserDataInScope({ ...params, userId, tenantId, nativeDataScope }, deps),
+  );
 }
 
 async function eraseUserDataInScope(
   params: UserErasureParams,
   deps: UserErasureDeps,
 ): Promise<void> {
-  const { userId, tenantId, checkpointer, keepTransactions = false } = params;
+  const { userId, tenantId, nativeDataScope, checkpointer, keepTransactions = false } = params;
   const userObjectId = new mongoose.Types.ObjectId(userId);
 
   const checkpointDeletion = await deps.openCheckpointDeletion(
     userId,
-    tenantId,
+    nativeDataScope.kind === 'tenant' ? nativeDataScope.tenantId : undefined,
     undefined,
     checkpointer,
   );
@@ -253,6 +287,7 @@ async function eraseUserDataInScope(
     {},
     {
       allowEmpty: true,
+      purpose: 'user_erasure',
       beforeDelete: (ids) => checkpointDeletion.remember(ids),
     },
   );
@@ -261,7 +296,19 @@ async function eraseUserDataInScope(
 
   await deps.deleteUserChatProjects(userId);
   await deps.deleteMessages({ user: userId });
-  await deps.deleteAllAgentQueuedTurnsForUser({ user: userObjectId });
+  // Queue rows are keyed by the content namespace, independently of the
+  // account's identity tenant. Do not erase another native namespace's rows.
+  await tenantStorage.run(
+    {
+      ...tenantStorage.getStore(),
+      tenantId: nativeDataScope.kind === 'tenant' ? nativeDataScope.tenantId : undefined,
+    },
+    async () =>
+      await deps.deleteAllAgentQueuedTurnsForUser({
+        user: userObjectId,
+        tenantId: nativeDataScope.kind === 'tenant' ? nativeDataScope.tenantId : undefined,
+      }),
+  );
   /** Before user keys: provider-stored files need the user's own assistants credentials. */
   const files = await deps.getFiles({ user: userId });
   if (files == null) {

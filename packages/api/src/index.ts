@@ -146,6 +146,10 @@ export {
 } from './leaf/login/namespace';
 export * from './leaf/features/permissions';
 export { createTodoHandlers } from './todo/handlers';
+export { createTodoExecutionRuntime } from './todo/runtime';
+export { createTodoWakeHost } from './todo/host';
+export { createUserErasureScopeResolver } from './user/erasureAuthority';
+export type { TodoWakeHostDependencies } from './todo/host';
 export { createNotebookHandlers } from './notebook/handlers';
 export { generateDailyLog, DailyLogError } from './notebook/daily';
 export {
@@ -181,3 +185,4 @@ export { createNotebookDailyRuntime } from './notebook/runtime';
 export * from './actionGovernance/turn';
 export * from './actionGovernance/approval';
 export * from './actionGovernance/terminal';
+export { createWorkspaceHandlers } from './workspace/handlers';

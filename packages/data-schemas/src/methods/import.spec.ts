@@ -157,11 +157,16 @@ describe('conversation import cleanup methods', () => {
   it('chunks every cleanup query while retaining its exact owner and tenant scope', async () => {
     const deleteMessages = jest.fn().mockResolvedValue(undefined);
     const findProjects = jest.fn().mockResolvedValue([]);
+    const findMasters = jest.fn().mockResolvedValue([]);
     const deleteConversations = jest.fn().mockResolvedValue(undefined);
     const cleanupMongoose = {
       models: {
         Message: { deleteMany: deleteMessages },
-        Conversation: { distinct: findProjects, deleteMany: deleteConversations },
+        Conversation: {
+          distinct: (field: string, filter: Record<string, unknown>) =>
+            field === 'conversationId' ? findMasters(filter) : findProjects(field, filter),
+          deleteMany: deleteConversations,
+        },
       },
     } as unknown as typeof mongoose;
     const methods = createConversationImportMethods(cleanupMongoose);
@@ -174,7 +179,7 @@ describe('conversation import cleanup methods', () => {
     await methods.deleteImportedMessages(scope);
     await methods.deleteImportedConversations(scope);
 
-    for (const cleanupMock of [deleteMessages, findProjects, deleteConversations]) {
+    for (const cleanupMock of [deleteMessages, findMasters, findProjects, deleteConversations]) {
       expect(cleanupMock).toHaveBeenCalledTimes(3);
       const filters = cleanupMock.mock.calls.map((call) => call.at(-1));
       expect(filters.flatMap((filter) => filter.conversationId.$in)).toEqual(conversationIds);

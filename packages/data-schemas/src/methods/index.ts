@@ -1,5 +1,18 @@
 import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { MemoryCoreMethods } from '~/types/memorycore';
+import type { WorkspaceMethods } from './workspace';
+import { getNativeDataScope, tenantStorage } from '~/config/tenantContext';
+import { createWorkspaceMethods } from './workspace';
+export { createWorkspaceMethods, workspaceMasterConversationId } from './workspace';
+export type {
+  WorkspaceScope,
+  WorkspaceMethods,
+  WorkspaceConversation,
+  WorkspaceListOptions,
+  WorkspaceConversationPage,
+  WorkspaceDescriptionResult,
+  WorkspaceHandoff,
+} from './workspace';
 import { createMemoryCoreMethods } from './memorycore';
 export { createMemoryCoreMethods } from './memorycore';
 import type {
@@ -344,6 +357,7 @@ export type AllMethods = ToolApprovalGrantStorage &
   ConversationImportMethods &
   MessageMethods &
   ConversationMethods &
+  WorkspaceMethods &
   ChatProjectMethods &
   TxMethods &
   TransactionMethods &
@@ -445,11 +459,37 @@ export function createMethods(
       }
       const owner = new mongoose.Types.ObjectId(user);
       const settledAt = new Date();
-      const deliveryKeys = await agentQueuedTurnMethods.prepareAgentQueuedTurnConversationDeletion({
-        user: owner,
-        targets: conversations,
-        settledAt,
-      });
+      const nativeScope = getNativeDataScope();
+      if (
+        nativeScope !== undefined &&
+        conversations.some(
+          (target) =>
+            target.allTenants === true ||
+            target.tenantId !== (nativeScope.kind === 'tenant' ? nativeScope.tenantId : undefined),
+        )
+      ) {
+        throw new Error('QUEUED_TURN_DELETION_NATIVE_SCOPE_MISMATCH');
+      }
+      // Conversations were selected under verified native authority. Only queue
+      // storage uses that namespace; delivery retirement keeps identity tenancy.
+      const queueStorage = async <T>(operation: () => Promise<T>): Promise<T> =>
+        nativeScope === undefined
+          ? operation()
+          : tenantStorage.run(
+              {
+                ...tenantStorage.getStore(),
+                tenantId: nativeScope.kind === 'tenant' ? nativeScope.tenantId : undefined,
+              },
+              operation,
+            );
+      const deliveryKeys = await queueStorage(
+        async () =>
+          await agentQueuedTurnMethods.prepareAgentQueuedTurnConversationDeletion({
+            user: owner,
+            targets: conversations,
+            settledAt,
+          }),
+      );
       await Promise.all(
         deliveryKeys.map(async (deliveryKey) => {
           const retirement = {
@@ -475,29 +515,40 @@ export function createMethods(
             /** Successful and dead delivery receipts have bounded retention.
              * A source in `published` proves the delivery existed, so a missing
              * receipt after both retirement attempts is terminal absence. */
-            const fenced =
-              await agentQueuedTurnMethods.beginAgentQueuedTurnMissingDeliveryRetirement({
-                deliveryKey,
-              });
+            const fenced = await queueStorage(
+              async () =>
+                await agentQueuedTurnMethods.beginAgentQueuedTurnMissingDeliveryRetirement({
+                  deliveryKey,
+                }),
+            );
             if (fenced) {
               const delivery =
                 await agentTriggerDeliveryMethods.getAgentTriggerDelivery(deliveryKey);
               if (delivery == null) {
-                retired = await agentQueuedTurnMethods.markAgentQueuedTurnMissingDeliveryRetired({
-                  deliveryKey,
-                });
+                retired = await queueStorage(
+                  async () =>
+                    await agentQueuedTurnMethods.markAgentQueuedTurnMissingDeliveryRetired({
+                      deliveryKey,
+                    }),
+                );
               }
             }
           }
           if (retired) {
-            await agentQueuedTurnMethods.markAgentQueuedTurnDeliveryRetired({ deliveryKey });
+            await queueStorage(
+              async () =>
+                await agentQueuedTurnMethods.markAgentQueuedTurnDeliveryRetired({ deliveryKey }),
+            );
           }
         }),
       );
-      await agentQueuedTurnMethods.deletePreparedAgentQueuedTurnConversations({
-        user: owner,
-        targets: conversations,
-      });
+      await queueStorage(
+        async () =>
+          await agentQueuedTurnMethods.deletePreparedAgentQueuedTurnConversations({
+            user: owner,
+            targets: conversations,
+          }),
+      );
     },
   });
 
@@ -558,6 +609,7 @@ export function createMethods(
   const agentMethods = createAgentMethods(mongoose, agentDeps);
   return {
     ...createUserMethods(mongoose, { getCache: deps.getCache }),
+    ...createWorkspaceMethods(mongoose),
     ...createToolApprovalGrantMethods(mongoose),
     ...createCompanyMailboxMethods(mongoose),
     ...createSessionMethods(mongoose),

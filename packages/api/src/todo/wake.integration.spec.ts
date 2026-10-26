@@ -32,7 +32,7 @@ function app() {
     Object.assign(req, { user: { id: scope.userId, tenantId: scope.tenantId } });
     tenantStorage.run(scope, next);
   });
-  api.patch('/todos/:id', createTodoHandlers(Todo).update);
+  api.patch('/todos/:id', createTodoHandlers(methods).update);
   return api;
 }
 

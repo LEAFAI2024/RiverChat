@@ -1,112 +1,27 @@
-# Todo wake integration gate
+# To-Do wake execution
 
-Status: blocked and unactivated. `wake.ts` prepares the existing durable trigger delivery
-shape and provides a source guard, but no production `TodoWakeSource`, enqueue caller,
-worker hook, runtime initialization, or completion writer has been installed.
+## Registered path
 
-Independent quality review found that a generic verifier exception is retryable in the
-delivery engine. The callback now has an explicit boolean contract: `false` denotes a
-permanent authorization denial and is mapped to a nonretryable coded error; exceptions
-remain retryable for transient verifier failures. This contract alone does not install
-or validate a production verifier.
+Both server entrypoints initialize the thin `services/TodoWake.js` adapter after the existing Agent trigger service is ready. Lifecycle, identity policy and terminal settlement live in `createTodoWakeHost` under `packages/api/src/todo/host.ts`. It uses `createTodoExecutionRuntime`, the existing idle-recovery loop and durable queued-turn lifecycle. It does not manipulate browser input or start a separate broker. Shutdown stops the producer before generation teardown.
 
-## Current source disposition
+Activation requires `workspace.enabled: true` and `workspace.todoWake.enabled: true`. Defaults remain disabled. The configured saved Master Agent and a started Master conversation are prerequisites; there is no guessed Agent or conversation. Deployment and authenticated acceptance are still required; source registration is not proof that the deployed server is running this version.
 
-- The recurring To-Do view uses the existing Schedule UI/service. The API initializes
-  that Schedule engine, and Schedule firing publishes through the existing durable
-  agent-trigger service. This execution path is for Schedule records; it does not read
-  or dispatch `leaf_todos`.
-- The one-time To-Do handler stores `action=notify_user`, does not explicitly bind an
-  `agentId` or `tenantId`, and does not enqueue a trigger. A tenant plugin may provide
-  ambient tenant context; the handler does not require it. A stored `pending` Todo is
-  therefore not evidence that a notification was delivered or agent work was scheduled.
-- After verifying the scoped Todo identity, the wake adapter rejects `notify_user` as
-  `TODO_WAKE_NOTIFICATION_PATH_UNAVAILABLE`, before requiring an agent binding. Without
-  an ambient tenant, the handler-created record fails the tenant-scope check first. The
-  action must not be mapped to `prepare_content` or `resume_work`; those actions dispatch
-  agent work and are not a notification contract.
-- No notification recipient/channel, persistence/acknowledgement contract, or production
-  Todo worker is defined in the inspected To-Do scope. Until those exist, delivery stays
-  unavailable; the API continues to support storing/listing/editing the one-time Todo
-  record only.
+## Creation and authority
 
-## Verified contracts
+A new one-time To-Do may explicitly select Master or an accessible saved-Agent window. The server binds the current native principal creation timestamp, identity tenant, native content namespace, original LEAF session reference and Master Agent. Public input cannot set these authority fields. Legacy `notify_user` records remain reminders; they are not silently converted to executable work.
 
-- `handlers.ts`: create fixes `action` to `notify_user`; input accepts only title,
-  purpose, time and timezone. There is no explicit agent binding. In the handler test
-  context there is also no tenant binding. This record is not enqueued by create.
-- `handlers.ts`: update reads the owner's Todo, compares `__v`, rejects `running`,
-  then saves. `schema/todo.ts` enables optimistic concurrency for competing saves.
-  A read is not a claim. The queue never transitions this Todo to `running`.
-- `agents/triggers/service.ts`: enqueue persists a prepared envelope; the worker's
-  dispatch checks the active principal and calls the existing host directly. There
-  is no source guard dependency. A Todo-only wrapper outside that worker is insufficient.
-- `methods/triggerDelivery.ts`: the delivery-key unique index plus fingerprint
-  comparison deduplicates identical ingress retries. Queue claim/settlement fences
-  operate on the delivery document, not the Todo document.
-- The service exposes user-wide drain/purge, not cancellation by Todo/revision.
-  The queue terminal statuses are `succeeded` and `dead`, not `cancelled`.
-- The host forwards source metadata and obtains current endpoint authorization,
-  but metadata itself neither revalidates nor fences the source.
-- The wake guard now requires an injected current Group authority verifier before
-  dispatching a work-linked Todo. With no verifier it rejects
-  `TODO_WAKE_WORK_AUTHORITY_UNAVAILABLE`; a verifier rejection propagates before
-  host admission. Its callback returns `true` for current authority, `false` for
-  permanent denial (`TODO_WAKE_WORK_DENIED`, nonretryable), and throws on a verifier
-  outage so the delivery engine can retry. No production verifier or worker
-  composition is installed.
+At each scan, the worker re-reads the principal, deletion fence, namespace authority, current role/config and exact original LEAF session. Native storage operations use explicit owner/tenant predicates; identity role checks stay in the identity tenant. Expired or revoked authority blocks execution, and the failure is logged with the To-Do ID. No replacement login/session is selected.
 
-## Concrete unsafe sequence
+## Reservation and recovery
 
-1. Worker reads an active Todo at revision N.
-2. A cancellation/reschedule saves revision N+1 successfully.
-3. A read-then-callback source still dispatches its revision-N envelope.
+A due timed record is atomically moved to running with a durable occurrence containing source revision, due time, selected window, description revision, parent branch and stable client request key. This CAS increments the document version and competes with HTTP edits. Active occurrences cannot be edited or manually marked complete; the user handles approvals in the work chat. The outbox is recovered after restart using the same key/branch. Queue acceptance followed by a failed source receipt save does not authorize a fresh key.
 
-The delivery lease, ordering lane, another source read, process-local mutex, or an
-uncommitted Mongo transaction around an HTTP call does not make that sequence atomic.
-An HTTP admission cannot be rolled back by aborting a database transaction.
+The destination and current permissions are revalidated at queued admission. A trusted To-Do provenance record permits waking Master itself only when the queue claim matches the durable source outbox; public request metadata cannot grant this exception. Ordinary Master self-dispatch stays forbidden.
 
-Using `status=running` alone is also insufficient: without occurrence identity,
-claim fencing and recovery rules, a crash strands the Todo, or a retry incorrectly
-rejects an already-admitted occurrence. Restoring the old status unconditionally
-would overwrite newer source decisions. No such substitute is implemented.
+## Progress
 
-## Required integration work before activation
+Queued, admitted, waiting-for-approval and terminal states are separate. Queue admission never means completion. The monitor compares the exact queued receipt generation ID/creation timestamp, owner, identity tenant and conversation against the generation manager. A complete AI turn completes the occurrence; approval waits in the same chat. Missing or replaced generation evidence becomes `needs_attention` with an explicit failure code, not fabricated completion or automatic duplicate execution. The To-Do shows a link to the actual work chat.
 
-1. Define a notification recipient and channel contract for `notify_user`, or separately
-   define explicit authenticated agent/action/tenant binding for agent execution. Keep
-   personal notifications separate from agent execution; do not guess a default agent,
-   tenant, recipient or conversation. Decide the treatment of tenantless existing records.
-2. Add durable occurrence admission state and a compare-and-set transition scoped by
-   tenant, user, Todo id, source revision, due time and exact occurrence identity.
-   Cancellation/rescheduling must contend with this same state and define which
-   decision wins at admission. Audit all writers, not only the HTTP handler.
-3. Define cross-replica claim recovery and ambiguous-admission handling. Reuse the
-   existing host idempotency key. Preserve ambiguous claims; compensate only when
-   non-admission is definite. Lease expiry alone must not authorize a stale dispatch.
-4. Implement the resulting source contract in data-schemas and opt-in guard composition
-   in the trigger service's actual worker dispatch path. Keep principal checks,
-   host authorization, tenant context and shutdown/abort behavior intact. The present
-   `withCurrentTodo` callback requires edit serialization through admission; a plain
-   `findOne` implementation is explicitly invalid.
-5. Add durable Todo-to-queue publication/reconciliation. Saving a Todo and then
-   enqueueing separately has a crash gap. Queue staging recovery only repairs rows
-   already inserted; it cannot reconstruct an occurrence never enqueued. Reschedule
-   must publish the replacement and reject/retire the superseded occurrence.
-6. Treat queue `succeeded` with host result `started` as admission evidence, not Todo
-   completion. Bind completion/failure to the exact occurrence and validated result.
+## Scope and verification
 
-This spans Todo types/schema/persistence, edit/input contracts, trigger service and
-potential host admission/lifecycle hooks. It is not a safe change confined to `wake*.ts`.
-
-## Verification gate
-
-`wake.integration.spec.ts` uses an isolated MongoMemoryServer, real Todo handlers and
-real queue persistence. It starts no worker and sends no agent HTTP request. It proves
-durable ingress deduplication and demonstrates that cancellation/rescheduling neither
-fence an acquired read nor automatically retire/publish queue occurrences.
-
-Before activation, require replica-backed tests for concurrent edit/admission, lease
-reclaim, restart between source-save/publication, ambiguous host acceptance, shutdown,
-scope/authorization denial and exact-occurrence completion. Reject rollout if any
-cancelled/superseded occurrence can be newly admitted after its edit wins.
+Recurring schedules retain the existing Schedule service. This change adds one-time timed To-Do execution; it does not add automatic WhatsApp/email sending or upgrade existing reminder-only rows. Feature activation, current-role/session scenarios, restart and real UI acceptance must be checked before release. Unit and data-store tests are source validation only; record the exact executed suites/counts in the owner handoff.

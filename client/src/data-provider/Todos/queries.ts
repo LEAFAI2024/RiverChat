@@ -19,6 +19,14 @@ export function useTodos(userId: string | undefined) {
     enabled: !!userId,
     getNextPageParam: (page) => page.nextCursor,
     staleTime: 30000,
+    refetchInterval: (data) =>
+      data?.pages.some((page) =>
+        page.items.some(
+          (item) => item.wake && item.status !== 'completed' && item.status !== 'cancelled',
+        ),
+      )
+        ? 5000
+        : false,
   });
   const refresh = () => client.invalidateQueries(queryKey);
   const ownedWrite = async <T>(execute: () => Promise<T>) => {

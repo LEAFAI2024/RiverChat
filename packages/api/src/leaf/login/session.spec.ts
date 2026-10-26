@@ -1,9 +1,19 @@
+import { Pool } from 'pg';
+import express from 'express';
+import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import type { TenantContext } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { LeafTenantContextStorage } from './session';
 import type { AuthContext } from '../foundation/types';
 import type { NativeLeafUser } from './provision';
+import { getLeafRequestSessionId, prepareLeafRequestSession as prepareSession } from './session';
 import { createLeafNativeSessionIssuer, createSystemScopedNativeUserLookup } from './session';
+import { nativePrincipalGuard, resolveNativeRequestTenantId } from '../../middleware/tenant';
+import { getIsolatedPostgresTestDatabaseURL } from './postgres-test-guard';
+import { LeafFoundation, hash } from '../foundation/service';
+import { LEAF_SESSION_COOKIE } from './http';
+import { LeafLoginBridge } from './bridge';
+import { LeafLoginClient } from './client';
 
 const tenantId = 'verified-tenant';
 const verifiedContext: AuthContext = {
@@ -214,5 +224,243 @@ describe('LEAF native session issue context', () => {
     ).rejects.toMatchObject({ code: 'NATIVE_CONTEXT_INVALID' });
     expect(findNativeUser).not.toHaveBeenCalled();
     expect(issueNativeSession).not.toHaveBeenCalled();
+  });
+});
+
+function request(trigger = true): Request {
+  const req: Request = Object.create(express.request);
+  Object.assign(req, {
+    _isAgentTrigger: trigger,
+    user: { id: '507f191e810c19729de860ea', provider: 'leaf', role: 'USER' },
+    cookies: {},
+    body: {
+      conversationId: randomUUID(),
+      agent_id: 'agent-target',
+      clientRequestId: 'admission',
+      agentContinuationAdmission: {
+        source: 'agent-queued-turn',
+        sourceId: 'queued',
+        claimId: 'claim',
+        claimBy: 'worker',
+      },
+    },
+  });
+  return req;
+}
+
+function prepareLeafRequestSession(req: Request, resolve: () => Promise<string | undefined>) {
+  return prepareSession(req, resolve, {
+    capturePrincipal: () => nativePrincipalGuard(req),
+    readNativeTenant: () => resolveNativeRequestTenantId(req),
+  });
+}
+
+describe('request-only LEAF session binding', () => {
+  const sessionId = 'a'.repeat(64);
+  it('does not consult a resolver for an ordinary request or replace an existing browser cookie', async () => {
+    let calls = 0;
+    const resolve = async () => {
+      calls++;
+      return sessionId;
+    };
+    const ordinary = request(false);
+    expect(await prepareLeafRequestSession(ordinary, resolve)).toBeUndefined();
+    const browser = request();
+    browser.cookies[LEAF_SESSION_COOKIE] = 'invalid-browser-session';
+    expect(await prepareLeafRequestSession(browser, resolve)).toBe('invalid-browser-session');
+    browser.cookies[LEAF_SESSION_COOKIE] = {};
+    expect(await prepareLeafRequestSession(browser, resolve)).toBeUndefined();
+    expect(calls).toBe(0);
+  });
+
+  it('keeps a proven session off cookies, body, serialized request data and other requests', async () => {
+    const req = request();
+    const before = JSON.stringify({ cookies: req.cookies, body: req.body, user: req.user });
+    expect(await prepareLeafRequestSession(req, async () => sessionId)).toBe(sessionId);
+    expect(getLeafRequestSessionId(req)).toBe(sessionId);
+    expect(JSON.stringify({ cookies: req.cookies, body: req.body, user: req.user })).toBe(before);
+    expect(getLeafRequestSessionId(request())).toBeUndefined();
+    req.cookies[LEAF_SESSION_COOKIE] = 'b'.repeat(64);
+    expect(getLeafRequestSessionId(req)).toBe('b'.repeat(64));
+  });
+
+  it.each(['principal', 'target', 'agent', 'admission', 'claim', 'trigger'])(
+    'invalidates a binding after %s changes',
+    async (change) => {
+      const req = request();
+      await prepareLeafRequestSession(req, async () => sessionId);
+      if (change === 'principal') Object.assign(req.user!, { id: 'other-owner' });
+      if (change === 'target') req.body.conversationId = randomUUID();
+      if (change === 'agent') req.body.agent_id = 'other-agent';
+      if (change === 'admission') req.body.clientRequestId = 'other-admission';
+      if (change === 'claim') req.body.agentContinuationAdmission.claimId = 'other-claim';
+      if (change === 'trigger') Object.assign(req, { _isAgentTrigger: false });
+      expect(getLeafRequestSessionId(req)).toBeUndefined();
+    },
+  );
+
+  it('does not bind after an identity change during asynchronous proof or a failed resolver', async () => {
+    const req = request();
+    const guard = nativePrincipalGuard(req);
+    await expect(
+      prepareLeafRequestSession(req, async () => {
+        Object.assign(req.user!, { tenantId: 'changed' });
+        return sessionId;
+      }),
+    ).rejects.toThrow('SESSION_INVALID');
+    expect(guard()).toBe(false);
+    expect(getLeafRequestSessionId(req)).toBeUndefined();
+    await expect(
+      prepareLeafRequestSession(request(), async () => {
+        throw new Error('proof store unavailable');
+      }),
+    ).rejects.toThrow('proof store unavailable');
+    expect(await prepareLeafRequestSession(request(), async () => undefined)).toBeUndefined();
+  });
+});
+
+const databaseURL = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
+const integration = databaseURL ? describe : describe.skip;
+integration('original bridge session reference in isolated PostgreSQL', () => {
+  const pool = new Pool({ connectionString: databaseURL });
+  const tenantId = `session-test-${randomUUID()}`;
+  const encryptionKey = randomBytes(32);
+  const foundation = new LeafFoundation({
+    pool,
+    accessClient: {
+      getUserAccess: async () => {
+        throw new Error('No external Access API is needed for session lookup');
+      },
+    },
+  });
+  const bridge = new LeafLoginBridge({
+    pool,
+    foundation,
+    tenantId,
+    encryptionKey,
+    sessionTtlMs: 60000,
+    loginClient: new LeafLoginClient({
+      baseUrl: 'https://example.invalid/api/',
+      getAppSecret: () => 'test-only',
+    }),
+    provisionUser: async () => {
+      throw new Error('Session reference must not provision users');
+    },
+  });
+  beforeAll(async () => {
+    await bridge.bootstrap();
+  });
+  afterAll(async () => {
+    await pool.end();
+  });
+
+  async function seed(owner?: { riverUserId: string; leafUserId: string }) {
+    const riverUserId = owner?.riverUserId ?? randomBytes(12).toString('hex');
+    const leafUserId = owner?.leafUserId ?? randomUUID();
+    const sessionId = randomBytes(32).toString('hex');
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', encryptionKey, iv);
+    const ciphertext = Buffer.concat([
+      cipher.update(JSON.stringify({ sessionId, leafToken: 'test-only-token' })),
+      cipher.final(),
+    ]);
+    const protectedSession = Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString(
+      'base64',
+    );
+    const expiresAt = new Date(Date.now() + 60000);
+    await foundation.bindSession(
+      { tenantId, riverUserId, leafUserId, sessionId },
+      {
+        leafUserId,
+        email: 'session@example.invalid',
+        name: 'Session test',
+        memberships: [],
+      },
+      expiresAt,
+    );
+    await pool.query(
+      'INSERT INTO leaf_foundation.login_bindings(tenant_id,leaf_user_id,river_user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
+      [tenantId, leafUserId, riverUserId],
+    );
+    await pool.query(
+      `INSERT INTO leaf_foundation.bridge_sessions
+      (tenant_id,river_user_id,leaf_user_id,session_hash,protected_session,expires_at,last_attempt_at)
+      VALUES($1,$2,$3,$4,$5,$6,clock_timestamp())`,
+      [tenantId, riverUserId, leafUserId, hash(sessionId), protectedSession, expiresAt],
+    );
+    return { riverUserId, leafUserId, sessionId, sessionHash: hash(sessionId) };
+  }
+
+  it('resolves the exact original reference and rejects another owner or unknown hash', async () => {
+    const original = await seed();
+    const another = await seed();
+    expect(await bridge.resolveSessionReference(original.riverUserId, original.sessionHash)).toBe(
+      original.sessionId,
+    );
+    await expect(
+      bridge.resolveSessionReference(another.riverUserId, original.sessionHash),
+    ).rejects.toThrow('SESSION_INVALID');
+    await expect(
+      bridge.resolveSessionReference(original.riverUserId, '0'.repeat(64)),
+    ).rejects.toThrow('SESSION_INVALID');
+    await expect(bridge.resolveSessionReference(original.riverUserId, 'raw-token')).rejects.toThrow(
+      'SESSION_INVALID',
+    );
+  });
+
+  it.each(['bridge-revoked', 'foundation-revoked', 'bridge-expired', 'foundation-expired'])(
+    'rejects %s without borrowing another live login',
+    async (state) => {
+      const original = await seed();
+      const newer = await seed(original);
+      expect(await bridge.resolveSessionReference(newer.riverUserId, newer.sessionHash)).toBe(
+        newer.sessionId,
+      );
+      const values = [tenantId, original.riverUserId, original.sessionHash];
+      if (state === 'bridge-revoked')
+        await pool.query(
+          'UPDATE leaf_foundation.bridge_sessions SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3',
+          values,
+        );
+      if (state === 'foundation-revoked')
+        await pool.query(
+          'UPDATE leaf_foundation.sessions SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3',
+          values,
+        );
+      if (state === 'bridge-expired')
+        await pool.query(
+          "UPDATE leaf_foundation.bridge_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3",
+          values,
+        );
+      if (state === 'foundation-expired')
+        await pool.query(
+          "UPDATE leaf_foundation.sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3",
+          values,
+        );
+      await expect(
+        bridge.resolveSessionReference(original.riverUserId, original.sessionHash),
+      ).rejects.toThrow('SESSION_INVALID');
+    },
+  );
+
+  it('rejects authenticated ciphertext that decrypts to a different session and corrupt ciphertext', async () => {
+    const original = await seed();
+    const other = await seed();
+    await pool.query(
+      `UPDATE leaf_foundation.bridge_sessions SET protected_session=(
+      SELECT protected_session FROM leaf_foundation.bridge_sessions WHERE tenant_id=$1 AND river_user_id=$4 AND session_hash=$5)
+      WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3`,
+      [tenantId, original.riverUserId, original.sessionHash, other.riverUserId, other.sessionHash],
+    );
+    await expect(
+      bridge.resolveSessionReference(original.riverUserId, original.sessionHash),
+    ).rejects.toThrow('BRIDGE_SESSION_INTEGRITY_FAILED');
+    await pool.query(
+      "UPDATE leaf_foundation.bridge_sessions SET protected_session='damaged' WHERE tenant_id=$1 AND river_user_id=$2 AND session_hash=$3",
+      [tenantId, original.riverUserId, original.sessionHash],
+    );
+    await expect(
+      bridge.resolveSessionReference(original.riverUserId, original.sessionHash),
+    ).rejects.toThrow('BRIDGE_SESSION_INTEGRITY_FAILED');
   });
 });

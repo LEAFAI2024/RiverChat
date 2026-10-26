@@ -1,9 +1,9 @@
 import type { Request, RequestHandler, Response } from 'express';
-import type { AuthContext } from '../foundation/types';
 import type { LeafConversationStore } from './conversations';
+import type { AuthContext } from '../foundation/types';
 import type { LeafLoginBridge } from './bridge';
 import { FoundationError } from '../foundation/types';
-import { LEAF_SESSION_COOKIE } from './http';
+import { getLeafRequestSessionId } from './session';
 
 interface HistoryLease {
   context: AuthContext;
@@ -11,6 +11,8 @@ interface HistoryLease {
 }
 
 export interface LeafHistory {
+  /** Request-scoped visibility for non-history consumers; undefined is native, [] is no access. */
+  readableIds?: (req: Request) => Promise<string[] | undefined>;
   prepare: RequestHandler;
   ids: (res: Response) => string[] | undefined;
   permits: (req: Request, res: Response, conversationId: string) => boolean;
@@ -29,7 +31,9 @@ interface HistoryOptions {
 const leases = new WeakMap<Response, HistoryLease>();
 
 function reject(res: Response, code: string): false {
-  const status = code === 'SESSION_INVALID' ? 401 : code === 'LEAF_HISTORY_FAILED' ? 503 : 403;
+  let status = 403;
+  if (code === 'SESSION_INVALID') status = 401;
+  else if (code === 'LEAF_HISTORY_FAILED') status = 503;
   res.status(status).json({
     success: false,
     error_code: code,
@@ -56,7 +60,7 @@ function reportFailureSafely(options: HistoryOptions, code: string): void {
 export function createLeafHistory(options: HistoryOptions): LeafHistory {
   const read = async (req: Request): Promise<HistoryLease> => {
     await options.ready;
-    const sessionId = req.cookies?.[LEAF_SESSION_COOKIE];
+    const sessionId = getLeafRequestSessionId(req);
     if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
     const context = await options.bridge.context(options.getNativeUserId(req), sessionId);
     return { context, conversationIds: await options.conversations.readableIds(context) };
@@ -67,6 +71,8 @@ export function createLeafHistory(options: HistoryOptions): LeafHistory {
     return reject(res, code);
   };
   return {
+    readableIds: async (req) =>
+      options.isLeafUser(req) ? (await read(req)).conversationIds : undefined,
     prepare: async (req, res, next) => {
       if (req.method !== 'GET' || !options.isLeafUser(req)) {
         next();

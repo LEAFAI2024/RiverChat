@@ -1,8 +1,9 @@
 import type { TenantContext } from '@librechat/data-schemas';
-import type { Request, Response } from 'express';
+import type { Request } from 'express';
 import type { NativeLeafUser } from './provision';
 import type { LeafHttpOptions } from './http';
 import { FoundationError } from '../foundation/types';
+import { LEAF_SESSION_COOKIE } from './http';
 
 type SystemScopeRunner = <T>(operation: () => Promise<T>) => Promise<T>;
 
@@ -61,4 +62,64 @@ export function createLeafNativeSessionIssuer(
       async () => await options.issueNativeSession(request, response, riverUserId, verifiedContext),
     );
   };
+}
+
+const sessions = new WeakMap<Request, { sessionId: string; unchanged: () => boolean }>();
+
+/** Browser credentials take precedence, including invalid cookies which must fail normal validation. */
+export function getLeafRequestSessionId(req: Request): string | undefined {
+  const cookie: unknown = req.cookies?.[LEAF_SESSION_COOKIE];
+  if (cookie !== undefined) return typeof cookie === 'string' ? cookie : undefined;
+  const binding = sessions.get(req);
+  if (!binding) return undefined;
+  if (binding.unchanged()) return binding.sessionId;
+  sessions.delete(req);
+  return undefined;
+}
+
+/** The resolver must prove a stored workspace admission and validate its original bridge session. */
+export async function prepareLeafRequestSession(
+  req: Request,
+  resolve: () => Promise<string | undefined>,
+  authority: {
+    capturePrincipal: () => () => boolean;
+    readNativeTenant: () => string | undefined;
+  },
+): Promise<string | undefined> {
+  if (req.cookies?.[LEAF_SESSION_COOKIE] !== undefined || sessions.has(req)) {
+    return getLeafRequestSessionId(req);
+  }
+  if (
+    !('_isAgentTrigger' in req) ||
+    req._isAgentTrigger !== true ||
+    req.body?.agentContinuationAdmission?.source !== 'agent-queued-turn'
+  ) {
+    return undefined;
+  }
+  const principalUnchanged = authority.capturePrincipal();
+  const tenantId = authority.readNativeTenant();
+  const body = req.body;
+  const conversationId: unknown = body?.conversationId;
+  const agentId: unknown = body?.agent_id;
+  const clientRequestId: unknown = body?.clientRequestId;
+  const admission: unknown = body?.agentContinuationAdmission;
+  const admissionIdentity = JSON.stringify(admission);
+  const unchanged = () =>
+    principalUnchanged() &&
+    authority.readNativeTenant() === tenantId &&
+    '_isAgentTrigger' in req &&
+    req._isAgentTrigger === true &&
+    req.body === body &&
+    req.body?.conversationId === conversationId &&
+    req.body?.agent_id === agentId &&
+    req.body?.clientRequestId === clientRequestId &&
+    req.body?.agentContinuationAdmission === admission &&
+    JSON.stringify(req.body?.agentContinuationAdmission) === admissionIdentity;
+  const sessionId = await resolve();
+  if (sessionId === undefined) return undefined;
+  if (!unchanged() || !/^[a-f0-9]{64}$/.test(sessionId)) {
+    throw new FoundationError('SESSION_INVALID');
+  }
+  sessions.set(req, { sessionId, unchanged });
+  return getLeafRequestSessionId(req);
 }

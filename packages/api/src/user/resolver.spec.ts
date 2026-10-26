@@ -1,4 +1,4 @@
-import { tenantStorage, runAsSystem } from '@librechat/data-schemas';
+import { tenantStorage, getNativeDataScope } from '@librechat/data-schemas';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { ErasureResolverDeps } from './resolver';
 import { createErasureResolver } from './resolver';
@@ -15,8 +15,9 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
     getMCPManager: jest.fn(() => ({ disconnectUserConnection })),
     openCheckpointDeletion: jest.fn(),
     deleteSharedLinks: jest.fn(),
-    withTenant: <T>(tenant: string | undefined, operation: () => Promise<T>) =>
-      tenant ? tenantStorage.run({ tenantId: tenant }, operation) : runAsSystem(operation),
+    resolveNativeScope: jest.fn(async (_id: string, tenantId?: string) =>
+      tenantId === undefined ? { kind: 'absent' as const } : { kind: 'tenant' as const, tenantId },
+    ),
     ...overrides,
   } as unknown as ErasureResolverDeps;
   return { deps, disconnectUserConnection };
@@ -25,6 +26,37 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
 const target = { id: 'user-1', role: 'USER', tenantId: 'tenant-1' };
 
 describe('createErasureResolver', () => {
+  it('keeps verified absent content scope independent of identity and the calling administrator', async () => {
+    const { deps } = createDeps({
+      resolveNativeScope: jest.fn(async () => ({ kind: 'absent' as const })),
+    });
+    let seen: unknown;
+    deps.processDeleteRequest = jest.fn(async () => {
+      seen = { identity: tenantStorage.getStore()?.tenantId, native: getNativeDataScope() };
+    });
+    await tenantStorage.run(
+      { tenantId: 'admin', nativeDataScope: { kind: 'tenant', tenantId: 'admin-content' } },
+      async () => {
+        const resolved = await createErasureResolver(deps)(target);
+        expect(resolved.nativeDataScope).toEqual({ kind: 'absent' });
+        await resolved.deps.deleteStoredFiles([]);
+        expect(seen).toEqual({ identity: 'tenant-1', native: { kind: 'absent' } });
+        expect(tenantStorage.getStore()?.tenantId).toBe('admin');
+      },
+    );
+  });
+
+  it('stops before configuration or storage when target authority cannot be resolved', async () => {
+    const failure = new Error('authority unavailable');
+    const { deps } = createDeps({
+      resolveNativeScope: jest.fn(async () => {
+        throw failure;
+      }),
+    });
+    await expect(createErasureResolver(deps)(target)).rejects.toBe(failure);
+    expect(deps.getAppConfig).not.toHaveBeenCalled();
+    expect(deps.processDeleteRequest).not.toHaveBeenCalled();
+  });
   it('resolves the target config and its checkpointer', async () => {
     const { deps } = createDeps();
     const result = await createErasureResolver(deps)(target);

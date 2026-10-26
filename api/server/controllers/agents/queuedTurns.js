@@ -65,6 +65,7 @@ const AgentQueuedTurnCancelController = async (req, res) => {
 };
 
 module.exports = {
+  getAgentQueuedTurnDependencies: dependencies,
   AgentQueuedTurnEnqueueController,
   AgentQueuedTurnEnqueueV2Controller,
   AgentQueuedTurnListController,

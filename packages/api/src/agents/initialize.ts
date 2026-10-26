@@ -71,6 +71,7 @@ import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
 import type { GetProjectFiles } from '../projects/resources';
 import type { MCPToolAlias } from '~/tools/classification';
+import type { WorkspacePort } from '../workspace/tools';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
 import {
@@ -130,6 +131,7 @@ import { createWhatsAppCompanyLineAssistantReadTools } from '../leaf/whatsapp/as
 import { extractAgentContent, extractSkillContent } from '../protection/adapters/submissions';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { createWorkspaceTools, masterWorkspaceInstructions } from '../workspace/tools';
 import { createLeafWorkAssistantTools } from '../leaf/work/assistant-tools';
 import { createWhatsAppActionTools } from '../leaf/whatsapp/action-tools';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
@@ -467,7 +469,8 @@ export function resolveResendToolResources({
 
 function getMaxCatalogSkills(runtime: AgentExecutionContext): number | undefined {
   const endpoints = runtime.appConfig?.endpoints as
-    Record<string, { skills?: { maxCatalogSkills?: number } } | undefined> | undefined;
+    | Record<string, { skills?: { maxCatalogSkills?: number } } | undefined>
+    | undefined;
   return endpoints?.[EModelEndpoint.agents]?.skills?.maxCatalogSkills;
 }
 
@@ -2384,6 +2387,15 @@ export async function initializeAgent(
 
   let toolDefinitions = loadedToolDefinitions;
 
+  const workspaceTools =
+    isInitialAgent && res != null && typeof res.locals.workspacePort === 'function'
+      ? createWorkspaceTools(res.locals.workspacePort as WorkspacePort, maxToolResultCharsResolved)
+      : [];
+  if (workspaceTools.length > 0) {
+    if (!isLeafRequest) structuredTools.push(...workspaceTools);
+    appendAdditionalInstructions(agent, masterWorkspaceInstructions);
+  }
+
   if (
     isInitialAgent &&
     res != null &&
@@ -2446,7 +2458,7 @@ export async function initializeAgent(
         appendAdditionalInstructions(agent, res.locals.leafWhatsAppCompanyLineContext);
       }
     }
-    workTools.push(...notebookTools);
+    workTools.push(...notebookTools, ...workspaceTools);
     if (
       typeof res.locals?.leafWorkToolPort === 'function' &&
       typeof res.locals.leafCommunityToolPort === 'function'

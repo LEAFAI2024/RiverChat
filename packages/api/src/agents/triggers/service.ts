@@ -27,15 +27,17 @@ import type {
   AgentTriggerExecutionResult,
 } from './host';
 import type { AgentTriggerEnqueueOptions, PreparedAgentTriggerDelivery } from './delivery';
+import type { TodoWakeSource, TodoWakeScope, TodoWakeSnapshot } from '../../todo/wake';
 import type { BoundAddress } from '../../app/origin';
 import { AgentTriggerDeliveryDeferredError, createAgentTriggerDeliveryEngine } from './engine';
+import { AgentTriggerExecutionError, createAgentTriggerExecutionHost } from './host';
 import { BACKGROUND_TOOL_COMPLETION_SOURCE } from '../backgroundCompletionWakeup';
 import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
+import { createTodoWakeDispatchGuard } from '../../todo/wake';
 import { generateAgentTriggerToken } from '../../crypto/jwt';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
-import { createAgentTriggerExecutionHost } from './host';
 import { parseAgentTriggerEnvelope } from './envelope';
 import { createIdleRecoveryLoop } from '../recovery';
 import { WAITING_RETRY_CAP_MS } from './backoff';
@@ -69,6 +71,15 @@ export type AgentTriggerCompletionExpedite =
   | { deliveryKeys: string[] };
 
 export interface AgentTriggerServiceDeps {
+  /** The source must serialize edits against admission across replicas. No read-only
+   * adapter may be supplied here; without it To-Do deliveries cannot execute. */
+  todoWake?: {
+    source: TodoWakeSource;
+    authorizeWork?: (
+      scope: TodoWakeScope,
+      work: NonNullable<TodoWakeSnapshot['work']>,
+    ) => Promise<boolean>;
+  };
   fetch?: AgentTriggerExecutionHostDeps['fetch'];
   getTimezone?: AgentTriggerExecutionHostDeps['getTimezone'];
   prepareContinue?: AgentTriggerExecutionHostDeps['prepareContinue'];
@@ -388,6 +399,14 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     }),
     ...(deps.timeoutMs != null && { timeoutMs: deps.timeoutMs }),
   });
+  const dispatchTodo = deps.todoWake
+    ? createTodoWakeDispatchGuard({
+        source: deps.todoWake.source,
+        authorizeWork: deps.todoWake.authorizeWork,
+        dispatch: host.dispatch,
+        now: () => new Date(),
+      })
+    : undefined;
 
   const requireMethods = (): AgentTriggerDeliveryPersistence => {
     if (deps.methods == null || !deliveryReady || isShutdownInProgress()) {
@@ -427,6 +446,17 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   ): Promise<AgentTriggerExecutionResult> => {
     const parsed = parseAgentTriggerEnvelope(envelope);
     await requireActivePrincipal(parsed.principal.userId);
+    if (parsed.event.source.type === 'todo') {
+      if (!dispatchTodo) {
+        throw new AgentTriggerExecutionError('To-Do wake source is not configured', {
+          mode: parsed.mode,
+          certainty: 'definite',
+          retryable: false,
+          code: 'TODO_WAKE_SOURCE_UNAVAILABLE',
+        });
+      }
+      return dispatchTodo(parsed, options);
+    }
     return host.dispatch(parsed, options);
   };
 

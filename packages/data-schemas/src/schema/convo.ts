@@ -32,6 +32,25 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
+    /** Server-owned workspace metadata; generic saves and imports must strip it. */
+    workspaceRole: { type: String, enum: ['master'], default: undefined },
+    workspaceDescription: { type: String, default: undefined },
+    workspaceDescriptionRevision: { type: Number, min: 0, default: undefined },
+    workspaceAdmission: {
+      type: {
+        queuedTurnId: { type: String, required: true },
+        claimId: { type: String, required: true },
+        descriptionRevision: {
+          type: Number,
+          required: true,
+          min: 0,
+          validate: Number.isSafeInteger,
+        },
+      },
+      _id: false,
+      default: undefined,
+      select: false,
+    },
     user: {
       type: String,
       index: true,

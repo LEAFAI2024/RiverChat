@@ -108,6 +108,44 @@ import * as sk from './types/skills';
 import * as f from './types/files';
 import * as config from './config';
 import request from './request';
+import type {
+  WorkspaceDispatchResult,
+  WorkspaceSettings,
+  WorkspaceDescriptionInput,
+  WorkspaceDispatchInput,
+  WorkspaceConversation,
+  WorkspaceMasterInput,
+  WorkspacePage,
+} from './workspace';
+
+export function getWorkspaceSettings(): Promise<WorkspaceSettings> {
+  return request.get(`${endpoints.workspace()}/settings`);
+}
+
+export function ensureWorkspaceMaster(
+  input: WorkspaceMasterInput = {},
+): Promise<{ conversation: WorkspaceConversation }> {
+  return request.post(`${endpoints.workspace()}/master`, input);
+}
+export function listWorkspaceWindows(
+  input: { search?: string; cursor?: string } = {},
+): Promise<WorkspacePage> {
+  const query = new URLSearchParams();
+  if (input.search) query.set('search', input.search);
+  if (input.cursor) query.set('cursor', input.cursor);
+  return request.get(`${endpoints.workspace()}/windows?${query.toString()}`);
+}
+export function updateWorkspaceDescription(
+  id: string,
+  input: WorkspaceDescriptionInput,
+): Promise<{ conversation: WorkspaceConversation }> {
+  return request.patch(`${endpoints.workspace()}/windows/${encodeURIComponent(id)}`, input);
+}
+export function dispatchWorkspaceWork(
+  input: WorkspaceDispatchInput,
+): Promise<WorkspaceDispatchResult> {
+  return request.post(`${endpoints.workspace()}/dispatch`, input);
+}
 
 export async function getWhatsAppCompanySetup(): Promise<WhatsAppCompanySetup> {
   const result = await request.get<WhatsAppCompanySetup>(endpoints.whatsappCompanySetup());

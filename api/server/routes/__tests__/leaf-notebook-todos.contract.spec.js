@@ -24,8 +24,23 @@ jest.mock('@librechat/api', () => ({
   createNotebookHandlers: jest.fn(() => mockNotebookHandlers),
   createTodoHandlers: jest.fn(() => mockTodoHandlers),
   createLeafFeatureMiddleware: mockFeatureMiddleware,
+  resolveNativeRequestTenantId: jest.fn(() => undefined),
 }));
-jest.mock('~/models', () => ({ getRoleByName: jest.fn() }));
+jest.mock('~/server/controllers/workspace', () => ({ bindTodoExecution: jest.fn() }));
+jest.mock('~/server/middleware/config/app', () => ({
+  strictConfigMiddleware: jest.fn((req, res, next) => {
+    if (req.headers['x-test-config'] === 'failed')
+      return res.status(503).json({ error: 'CONFIG_UNAVAILABLE' });
+    req.config = { config: { workspace: { enabled: true, todoWake: { enabled: true } } } };
+    next();
+  }),
+}));
+jest.mock('~/models', () => ({
+  getRoleByName: jest.fn(),
+  listTodos: jest.fn(),
+  createTodo: jest.fn(),
+  updateTodo: jest.fn(),
+}));
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: jest.fn((req, res, next) =>
     req.headers['x-test-auth'] === 'accepted'
@@ -65,6 +80,32 @@ describe('Notebook and To-Do route contracts', () => {
     await request(app).get('/api/notebook').set('x-test-auth', 'accepted');
     await request(app).get('/api/todos').set('x-test-auth', 'accepted');
     expect(mockFeatureKeys).toEqual(['LEAF_NOTEBOOK', 'LEAF_TODOS']);
+    expect(require('@librechat/api').createTodoHandlers).toHaveBeenCalledWith(require('~/models'), {
+      bindExecution: require('~/server/controllers/workspace').bindTodoExecution,
+      getScope: expect.any(Function),
+      runStorage: require('@librechat/data-schemas').runAsSystem,
+    });
+  });
+
+  it('loads strict user config before forwarding a wake creation and stops on config failure', async () => {
+    const input = { title: 'Wake Master', wake: { target: 'master' } };
+    await request(app).post('/api/todos').set('x-test-auth', 'accepted').send(input);
+    expect(mockTodoHandlers.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: input,
+        config: { config: { workspace: { enabled: true, todoWake: { enabled: true } } } },
+      }),
+      expect.anything(),
+      expect.anything(),
+    );
+    mockTodoHandlers.create.mockClear();
+    const failed = await request(app)
+      .post('/api/todos')
+      .set('x-test-auth', 'accepted')
+      .set('x-test-config', 'failed')
+      .send(input);
+    expect(failed.status).toBe(503);
+    expect(mockTodoHandlers.create).not.toHaveBeenCalled();
   });
 
   it.each([

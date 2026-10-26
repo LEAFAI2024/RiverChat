@@ -29,6 +29,7 @@ const { CacheKeys } = require('librechat-data-provider');
 const { getFlowStateManager } = require('~/config');
 const getLogStores = require('~/cache/getLogStores');
 const { getAppConfig } = require('~/server/services/Config');
+const resolveUserErasureScope = require('~/server/services/UserErasureAuthority');
 const { processDeleteRequest } = require('~/server/services/Files/process');
 const { invalidateCachedTools } = require('~/server/services/Config/getCachedTools');
 const { askQuestion, silentExit } = require('./helpers');
@@ -84,6 +85,7 @@ async function gracefulExit(code = 0) {
   const deleteTx = confirmTx.toLowerCase() === 'y';
 
   const uid = user._id.toString();
+  const nativeDataScope = await resolveUserErasureScope(uid, user.tenantId);
 
   // The CLI can coordinate live generation aborts only through the shared
   // Redis stream store. Without it, require an explicit offline assertion.
@@ -213,13 +215,14 @@ async function gracefulExit(code = 0) {
     /** ID-keyed cleanup (file metadata, MCP lookups) stays in the deleted user's tenant. */
     const runInUserTenant = (operation) =>
       user.tenantId
-        ? tenantStorage.run({ tenantId: user.tenantId, userId: uid }, operation)
-        : operation();
+        ? tenantStorage.run({ tenantId: user.tenantId, userId: uid, nativeDataScope }, operation)
+        : tenantStorage.run({ userId: uid, nativeDataScope }, operation);
     await runAsSystem(() =>
       eraseUserData(
         {
           userId: uid,
           tenantId: user.tenantId,
+          nativeDataScope,
           checkpointer: userAppConfig?.endpoints?.agents?.checkpointer,
           keepTransactions: !deleteTx,
         },

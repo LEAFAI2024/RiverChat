@@ -265,6 +265,14 @@ export interface IConversation extends Document {
   title?: string;
   titleSetByUser?: boolean;
   titleRevision?: number;
+  workspaceRole?: 'master';
+  workspaceDescription?: string;
+  workspaceDescriptionRevision?: number;
+  workspaceAdmission?: {
+    queuedTurnId: string;
+    claimId: string;
+    descriptionRevision: number;
+  };
   user?: string;
   messages?: Types.ObjectId[];
   isTemporary?: boolean;

@@ -151,11 +151,13 @@ const configureGenerationStreams = () => {
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
-    composeActionTerminalHandler(
-      createAgentEventTerminalHandler(agentEventMethods, {
-        resumeDetachedAction: resumeAgentEventDetachedAction,
-      }),
-      require('./services/leaf').whatsAppActionTerminalHandler,
+    require('./services/TodoWake').withTodoWakeTerminal(
+      composeActionTerminalHandler(
+        createAgentEventTerminalHandler(agentEventMethods, {
+          resumeDetachedAction: resumeAgentEventDetachedAction,
+        }),
+        require('./services/leaf').whatsAppActionTerminalHandler,
+      ),
     ),
   );
   GenerationJobManager.initialize();
@@ -462,6 +464,7 @@ const startServer = async () => {
   app.use('/api/presets', routes.presets);
   app.use('/api/projects', routes.projects);
   app.use('/api/todos', routes.todos);
+  app.use('/api/workspace', routes.workspace);
   app.use('/api/notebook', routes.notebook);
   app.use('/api/prompts', routes.prompts);
   app.use('/api/skills', routes.skills);
@@ -574,6 +577,7 @@ const startServer = async () => {
         idlePolling: appConfig?.endpoints?.agents?.eventDriven?.idlePolling,
       });
       const scheduleEngineArmed = (await initializeScheduleEngine()) != null;
+      await require('./services/TodoWake').initializeTodoWake();
       scheduleEngineState = scheduleEngineArmed ? 'armed' : 'unavailable';
       if (!scheduleEngineArmed) {
         // Terminal, not transient: arming is attempted once, so schedule writes are refused

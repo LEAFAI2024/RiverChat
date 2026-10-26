@@ -43,6 +43,7 @@ const {
   purgeAgentTriggerDeliveriesForUser,
 } = require('~/server/services/Agents/triggers');
 const { getAppConfig, invalidateCodeEnvironmentConfigCache } = require('~/server/services/Config');
+const resolveUserErasureScope = require('~/server/services/UserErasureAuthority');
 const { randomUUID } = require('node:crypto');
 const {
   quiesceUserSchedules,
@@ -394,6 +395,8 @@ const deleteUserController = async (req, res) => {
       }
     }
 
+    const nativeDataScope = await resolveUserErasureScope(user.id, tenantId);
+
     // Block new trigger admissions across replicas while preserving the user
     // principal so a transient cleanup failure remains retryable.
     triggerDeletionFence = new Date();
@@ -446,6 +449,7 @@ const deleteUserController = async (req, res) => {
       {
         userId: user.id,
         tenantId,
+        nativeDataScope,
         checkpointer: appConfig?.endpoints?.agents?.checkpointer,
       },
       {

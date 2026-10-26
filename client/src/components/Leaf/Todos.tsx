@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Button, Input, Label, Textarea } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { TodoItem } from 'librechat-data-provider';
+import { useWorkspaceSettings, useWorkspaceWindows } from '~/data-provider/Workspace/hooks';
 import SchedulePanel from '~/components/SidePanel/Schedules/SchedulePanel';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -39,6 +40,10 @@ function TodoWorkspace({ userId }: { userId?: string }) {
   const [title, setTitle] = useState('');
   const [purpose, setPurpose] = useState('');
   const [time, setTime] = useState('');
+  const [wakeTarget, setWakeTarget] = useState('');
+  const settings = useWorkspaceSettings();
+  const windows = useWorkspaceWindows('');
+  const choices = windows.data?.pages.flatMap((page) => page.items) ?? [];
   const [invalidTime, setInvalidTime] = useState(false);
   const [filter, setFilter] = useState<'active' | 'finished'>('active');
   const [view, setView] = useState<'once' | 'recurring'>('once');
@@ -51,6 +56,7 @@ function TodoWorkspace({ userId }: { userId?: string }) {
     create.reset();
     update.reset();
     setEditing(item);
+    setWakeTarget('');
     setInvalidTime(false);
     setTitle(item?.title ?? '');
     setPurpose(item?.purpose ?? '');
@@ -122,13 +128,30 @@ function TodoWorkspace({ userId }: { userId?: string }) {
                     nextWakeAt: date.toISOString(),
                     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                   };
+                  const destination = choices.find(
+                    (window) => window.conversationId === wakeTarget,
+                  );
+                  if (!editing && wakeTarget && wakeTarget !== 'master' && !destination) return;
                   try {
                     if (editing)
                       await update.mutateAsync({
                         id: editing.id,
                         input: { ...input, revision: editing.revision },
                       });
-                    else await create.mutateAsync(input);
+                    else
+                      await create.mutateAsync({
+                        ...input,
+                        ...(wakeTarget && {
+                          wake:
+                            wakeTarget === 'master'
+                              ? { target: 'master' as const }
+                              : {
+                                  target: 'window' as const,
+                                  conversationId: destination!.conversationId,
+                                  descriptionRevision: destination!.descriptionRevision,
+                                },
+                        }),
+                      });
                     setFormOpen(false);
                     setEditing(undefined);
                   } catch {
@@ -171,6 +194,41 @@ function TodoWorkspace({ userId }: { userId?: string }) {
                   />
                 </div>
                 {invalidTime && <p role="alert">{localize('com_ui_todo_invalid_time')}</p>}
+                {!editing && settings.data?.todoWakeEnabled && (
+                  <div className="space-y-2">
+                    <Label htmlFor="todo-wake">{localize('com_ui_todo_wake_target')}</Label>
+                    <select
+                      id="todo-wake"
+                      value={wakeTarget}
+                      disabled={busy || !canCreate}
+                      className="border-border-light bg-surface-primary w-full rounded border p-2"
+                      onChange={(event) => setWakeTarget(event.target.value)}
+                    >
+                      <option value="">{localize('com_ui_todo_wake_none')}</option>
+                      <option value="master">{localize('com_ui_workspace_master')}</option>
+                      {choices
+                        .filter((window) => !window.isMaster && window.agentId)
+                        .map((window) => (
+                          <option key={window.conversationId} value={window.conversationId}>
+                            {window.title}
+                          </option>
+                        ))}
+                    </select>
+                    {windows.hasNextPage && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={windows.isFetchingNextPage}
+                        onClick={() => windows.fetchNextPage()}
+                      >
+                        {localize('com_ui_todo_more')}
+                      </Button>
+                    )}
+                    <p className="text-text-secondary text-sm">
+                      {localize('com_ui_todo_wake_help')}
+                    </p>
+                  </div>
+                )}
                 <div className="flex gap-2">
                   <Button
                     type="submit"
@@ -236,8 +294,8 @@ function TodoWorkspace({ userId }: { userId?: string }) {
                 <li key={item.id} className="space-y-2 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
-                      <h2 className="break-words font-semibold">{item.title}</h2>
-                      <p className="text-text-secondary whitespace-pre-wrap break-words text-sm">
+                      <h2 className="font-semibold break-words">{item.title}</h2>
+                      <p className="text-text-secondary text-sm break-words whitespace-pre-wrap">
                         {item.purpose}
                       </p>
                     </div>
@@ -249,6 +307,26 @@ function TodoWorkspace({ userId }: { userId?: string }) {
                     <time dateTime={item.nextWakeAt} className="block text-sm">
                       {formatDisplayDateTime(new Date(item.nextWakeAt))}
                     </time>
+                  )}
+                  {item.wakeState && (
+                    <p className="text-sm">
+                      <Link
+                        className="underline"
+                        to={`/c/${encodeURIComponent(item.wakeState.conversationId)}`}
+                      >
+                        {localize('com_ui_todo_wake_open')}
+                      </Link>
+                      {' · '}
+                      {localize(`com_ui_todo_wake_${item.wakeState.phase}`)}
+                      {item.wakeState.failureCode && (
+                        <span role="alert"> · {item.wakeState.failureCode}</span>
+                      )}
+                    </p>
+                  )}
+                  {item.wakeFailureCode && (
+                    <p role="alert" className="text-sm">
+                      {item.wakeFailureCode}
+                    </p>
                   )}
                   {item.work?.taskId && (
                     <Link

@@ -67,6 +67,53 @@ const todoSchema: Schema<ITodoDocument> = new Schema(
     waitingFor: text,
     contextRefs: { type: [String], default: undefined },
     agentId: identifier,
+    wakeFailureCode: { type: String, match: /^[A-Z0-9_]{1,96}$/ },
+    execution: {
+      type: new Schema(
+        {
+          channel: { type: String, enum: ['chat'], required: true },
+          masterAgentId: identifier,
+          principalCreatedAt: text,
+          identityTenantId: text,
+          assignment: {
+            type: new Schema(
+              {
+                conversationId: { ...identifier, required: true },
+                descriptionRevision: { type: Number, min: 0, required: true },
+              },
+              { _id: false },
+            ),
+            default: undefined,
+          },
+          leafSessionHash: { type: String, match: /^[a-f0-9]{64}$/ },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    wakeOccurrence: {
+      type: new Schema(
+        {
+          id: { ...identifier, required: true },
+          sourceRevision: { type: Number, min: 0, required: true },
+          dueAt: { type: Date, required: true },
+          phase: {
+            type: String,
+            enum: ['reserved', 'queued', 'admitted', 'waiting', 'completed', 'failed'],
+            required: true,
+          },
+          conversationId: { ...identifier, required: true },
+          agentId: { ...identifier, required: true },
+          descriptionRevision: { type: Number, min: 0, required: true },
+          parentMessageId: { ...identifier, required: true },
+          clientRequestId: { ...identifier, required: true },
+          queuedTurnId: identifier,
+          failureCode: { type: String, match: /^[A-Z0-9_]{1,96}$/ },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     lastResult: { ...text, maxlength: 16000 },
     completedAt: Date,
   },
