@@ -1,0 +1,128 @@
+/* Test host geometry only. This does not replace the app theme or ship in its entry. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font: 14px system-ui;
+  color: #222;
+  background: #fff;
+}
+button {
+  font: inherit;
+  margin: 4px;
+  padding: 6px;
+}
+header {
+  padding: 8px;
+  border-bottom: 1px solid #aaa;
+}
+main {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.viewport {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.message-render {
+  box-sizing: border-box;
+  padding: 12px;
+  border-bottom: 1px solid #ddd;
+  overflow-wrap: anywhere;
+  min-height: 80px;
+}
+.message-render p {
+  white-space: pre-wrap;
+}
+.message-render img {
+  display: block;
+  width: 400px;
+  max-width: 100%;
+}
+.relative {
+  position: relative;
+}
+.absolute {
+  position: absolute;
+}
+.flex-1 {
+  flex: 1 1 0%;
+}
+.overflow-hidden {
+  overflow: hidden;
+}
+.overflow-y-auto {
+  overflow-y: auto;
+}
+.h-full {
+  height: 100%;
+}
+.flex {
+  display: flex;
+}
+.flex-col {
+  flex-direction: column;
+}
+.w-full {
+  width: 100%;
+}
+.left-0 {
+  left: 0;
+}
+.top-0 {
+  top: 0;
+}
+.pt-14 {
+  padding-top: 56px;
+}
+.pb-9 {
+  padding-bottom: 36px;
+}
+.latest {
+  position: absolute;
+  bottom: 10px;
+  right: 20px;
+  z-index: 5;
+}
+output {
+  display: block;
+  white-space: pre-wrap;
+  font: 12px monospace;
+  max-height: 100px;
+  overflow: auto;
+}
+.status {
+  padding: 8px;
+}
+.sidebar {
+  width: 300px;
+  flex-shrink: 0;
+  background: #eee;
+}
+.narrow {
+  max-width: 520px;
+}
+.composer {
+  height: 60px;
+  flex-shrink: 0;
+  border-top: 1px solid #888;
+}
+.error {
+  color: #b00;
+}
+.z-20 {
+  z-index: 20;
+}
+.top-16 {
+  top: 64px;
+}
+.left-1\/2 {
+  left: 50%;
+}
+.-translate-x-1\/2 {
+  transform: translateX(-50%);
+}
