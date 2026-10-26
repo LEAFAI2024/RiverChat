@@ -33,7 +33,7 @@ function Harness({
   });
   return (
     <div>
-      <button onClick={() => scrollToRef?.()}>{followLabel}</button>
+      <button onClick={() => scrollToRef()}>{followLabel}</button>
       <button onClick={handleSmoothToRef}>{jumpLabel}</button>
       <button onClick={cancelSmoothToRef}>{interruptLabel}</button>
       <div ref={useScrollable ? scrollableRef : undefined} data-testid="scrollable">

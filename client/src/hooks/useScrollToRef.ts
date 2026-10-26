@@ -17,7 +17,7 @@ type ThrottledFunction = (() => void) & {
 };
 
 type ScrollToRefReturn = {
-  scrollToRef?: ThrottledFunction;
+  scrollToRef: ThrottledFunction;
   handleSmoothToRef: React.MouseEventHandler<HTMLButtonElement>;
   cancelSmoothToRef: () => void;
 };
