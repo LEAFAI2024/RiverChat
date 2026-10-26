@@ -140,10 +140,11 @@ function InlineWorkReferenceLink({
     work_order: 'com_ui_leaf_work_type_work_order',
   }[kind];
   if (!reference || !workSelection) return <span>{children}</span>;
+  // Prose's unlayered bold color otherwise overrides the button's themed accent.
   return (
     <button
       type="button"
-      className="text-accent-primary hover:text-accent-primary-hover focus-visible:ring-focus-control cursor-pointer underline decoration-dotted underline-offset-2 focus-visible:ring-2 focus-visible:outline-none"
+      className="text-accent-primary hover:text-accent-primary-hover focus-visible:ring-focus-control cursor-pointer underline decoration-dotted underline-offset-2 **:text-inherit! focus-visible:ring-2 focus-visible:outline-none"
       aria-label={`${localize('com_ui_view')} ${localize(labelKey)} #${reference.id}`}
       onClick={() => workSelection.openForEditing(reference)}
     >
