@@ -35,7 +35,7 @@ Final-oracle bundle: `assets/index-hXyGGwJ4.js`; manifest:
 | Initial load                       | IDs 9960–9999, 40 cached bodies, 7 mounted rows, bottom gap −0.260 px                                                                                                                        |
 | First complete traversal           | 10,000 unique IDs, 498 older pages, 19,523 ms, maximum 120 bodies sampled after page completion                                                                                              |
 | Second complete traversal          | 10,000 unique IDs, 498 older pages, 8,060 ms, maximum 120 bodies sampled after page completion                                                                                               |
-| Latest HTTP 503                    | Existing 120 bodies retained; explicit failure alert visible                                                                                                                                 |
+| Latest HTTP 503                    | Explicit failure alert visible; no independent post-failure cache snapshot in oracle receipt                                                                                                 |
 | Keyboard retry                     | `acceptedLatest=1`, latest IDs 9960–9999, 40 cached bodies, bottom gap −0.229 px                                                                                                             |
 | Pending latest interrupted         | Real upward input while `latest=true`; after the delayed response `acceptedLatest` stayed 1, old IDs 0–119 remained; scrollTop stayed exactly 39340.7421875 and first mounted row stayed 112 |
 | Explicit latest after cancellation | Latest 40 restored; bottom gap +0.096 px                                                                                                                                                     |
@@ -105,6 +105,13 @@ because its configured roots exclude `e2e`; this is not described as a successfu
 of these files. No full application build/typecheck or Lighthouse success is claimed.
 Earlier application client typecheck OOM is still not a passing typecheck.
 
+After the QA commit, `node --max-old-space-size=768 scripts/static-checks.mts --against
+16fccfd23b09e7586d473a17effd56c1db6edebd` exited 0; all configured groups reported this
+e2e/docs-only diff as **not affected**. This does not replace the separately executed
+fixture ESLint/Prettier/oracle checks or constitute a TypeScript pass. The managed checkout
+has no generated `.husky/_/pre-commit`; normal `git commit` ran without that absent hook.
+No hook setting was disabled and no hook bypass flag was used.
+
 ## Independent review and remaining application findings
 
 Nash reviewed the actual imported source and fixture. The fixture's initial completion,
@@ -136,6 +143,14 @@ no successful receipt or integration is inferred from those failures.
 Final pointer-smoke Node PID 28872, its children and port 33126 were also confirmed gone;
 own Chrome tab 1574548271 was closed and checked absent. No browser process was created.
 
+The old positioning tip `5d00afadefbe5f85a64990185a582e80a53a4dcc` was verified as an
+ancestor of the tested integration source, with its recovery bundle verified. Its own
+temporary branch `codex/chat-position-clean-20261025` was deleted using ordinary `git branch
+-d`; the source checkout was already missing and no parent/marker directory was deleted.
+The new QA branch remains until integration is confirmed. No other owner's branch was
+deleted. Nash's final QC approved the QA-only delivery and independently confirmed that
+the BB send tool also rejected its one handoff attempt. There is still no BB acknowledgement.
+
 ## Code integrity
 
 Skill: `code-integrity-no-fabrication`. No runtime source or real records modified; no
@@ -143,3 +158,10 @@ fallback masks failures. Earlier failed/inconclusive attempts remain in external
 Source/fixture hashes distinguish runs. Synthetic transport is not represented as real
 service integration. No physical deletion of application code occurred in this batch.
 Only this owner's temporary resources may be cleaned up after their data is preserved.
+
+Required fields and failures: the driver fails on missing IDs, unmounted renderer,
+unexpected progress and timeouts; it does not synthesize passing results. Inspection and
+search covered the actual controller, paging/retention, ShareButton full-fetch, mutation
+response retention and cursor paths. No runtime cleanup/deletion is claimed by this batch.
+Release decision: QA fixture delivery is reviewable; live app acceptance and integration
+remain blocked. Private-memory integration is outside this batch and was not enabled.
