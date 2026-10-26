@@ -338,21 +338,6 @@ function Bar({
     dictationButtonIcon = <Square className="size-4 fill-current" aria-hidden="true" />;
   }
 
-  /* Spoken rather than shown: the recording state is otherwise carried only by
-     two buttons quietly changing their names, which a reader will not re-read
-     for a control that already has focus. The elapsed seconds stay out of it,
-     since a region that changes every second is read every second. */
-  let dictationStatus = '';
-  if (dictation.transcribing) {
-    dictationStatus = localize('com_ui_transcribing');
-  } else if (dictation.starting) {
-    dictationStatus = localize('com_ui_microphone_requesting');
-  } else if (dictation.restarting) {
-    dictationStatus = localize('com_ui_microphone_reconnecting');
-  } else if (dictating) {
-    dictationStatus = localize('com_ui_listening');
-  }
-
   /* The arrangement is frozen for the length of a recording. The controls
      shrink to just the elapsed time while one runs, which would otherwise let
      chips qualify for the bottom row and re-mount there mid-animation: a chip
@@ -551,9 +536,6 @@ function Bar({
             </div>
           </div>
           {approvalSlot}
-          <span role="status" aria-live="polite" className="sr-only">
-            {dictationStatus}
-          </span>
           {showSpeech && (
             <RoundButton
               label={dictationButtonLabel}

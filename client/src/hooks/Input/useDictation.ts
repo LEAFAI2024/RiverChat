@@ -18,6 +18,8 @@ export interface Dictation {
   /** The composer is free, but a discarded external request still owns STT. */
   startDisabled: boolean;
   elapsed: number;
+  /** Recognition preview only; it does not own the editable composer draft. */
+  transcript: string;
   captureStream?: MediaStream | null;
   start: () => void;
   /** Drop the take without changing text typed into the composer. */
@@ -78,6 +80,7 @@ export default function useDictation({
   const autoSendEnabled = autoSendText > -1;
 
   const latestTranscriptRef = useRef('');
+  const [transcript, setTranscript] = useState('');
   const transcriptMergedRef = useRef(false);
   const takeIdRef = useRef(0);
   const isSubmittingRef = useRef(isSubmitting);
@@ -111,6 +114,7 @@ export default function useDictation({
       const combined = appendTranscript(draft, text);
       transcriptMergedRef.current = true;
       setValue('text', combined, { shouldValidate: true });
+      setTranscript('');
       return combined;
     },
     [getValues, setValue],
@@ -163,6 +167,7 @@ export default function useDictation({
       if (mode === 'cancel' || spentRef.current) return;
       if (!text.trim()) {
         latestTranscriptRef.current = '';
+        setTranscript('');
         heardRef.current = false;
         return;
       }
@@ -186,9 +191,10 @@ export default function useDictation({
     if (takeId != null && takeId !== takeIdRef.current) {
       return;
     }
-    if (modeRef.current === 'cancel' || spentRef.current) return;
+    if (modeRef.current === 'cancel' || spentRef.current || transcriptMergedRef.current) return;
     latestTranscriptRef.current = text;
     heardRef.current = Boolean(text.trim());
+    setTranscript(text);
   }, []);
 
   const [settling, setSettling] = useState(false);
@@ -268,6 +274,7 @@ export default function useDictation({
     heardRef.current = false;
     transcriptMergedRef.current = false;
     latestTranscriptRef.current = '';
+    setTranscript('');
     setDiscarded(false);
     setPendingSend(false);
     startRecording(takeId);
@@ -316,6 +323,7 @@ export default function useDictation({
     setPendingSend(false);
     abortRecording();
     latestTranscriptRef.current = '';
+    setTranscript('');
   }, [abortRecording]);
 
   const stopToComposer = useCallback(() => stopWith('compose'), [stopWith]);
@@ -356,6 +364,7 @@ export default function useDictation({
       transcribing: !discarded && ((isLoading === true && !starting) || settling),
       startDisabled: disabled || isLoading === true || settling,
       elapsed,
+      transcript,
       captureStream,
       start,
       cancel,
@@ -371,6 +380,7 @@ export default function useDictation({
       isLoading,
       settling,
       elapsed,
+      transcript,
       captureStream,
       start,
       cancel,

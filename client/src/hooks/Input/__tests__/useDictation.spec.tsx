@@ -10,7 +10,7 @@ import useDictation from '../useDictation';
  * request, sent by the setting, or thrown away, against both engines.
  */
 
-let mockSetTextCallback: (text: string) => void;
+let mockSetTextCallback: (text: string, takeId?: number) => void;
 let mockOnTranscriptionComplete: (text: string) => void;
 let mockOnTranscriptionSettled: () => void;
 const mockStart = jest.fn();
@@ -24,7 +24,7 @@ let mockCaptureStream: MediaStream | null;
 jest.mock('../useSpeechToText', () => ({
   __esModule: true,
   default: (
-    setText: (text: string) => void,
+    setText: (text: string, takeId?: number) => void,
     complete: (text: string) => void,
     settled: () => void,
   ) => {
@@ -140,6 +140,42 @@ describe('useDictation', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('previews recognition revisions without replacing typed edits, then merges once', async () => {
+    const { result, rerender, currentText, methods } = setup({ draft: 'typed draft' });
+    act(() => result.current.start());
+    mockIsListening = true;
+    act(() => rerender());
+    act(() => mockSetTextCallback('interim words'));
+    expect(result.current.transcript).toBe('interim words');
+    expect(currentText()).toBe('typed draft');
+
+    act(() => methods.setValue('text', 'edited draft'));
+    act(() => mockSetTextCallback('final words'));
+    expect(result.current.transcript).toBe('final words');
+    expect(currentText()).toBe('edited draft');
+    act(() => result.current.stopToComposer());
+    await settle(rerender);
+    expect(currentText()).toBe('edited draft final words');
+    expect(result.current.transcript).toBe('');
+    act(() => methods.setValue('text', 'corrected after stop'));
+    act(() => mockOnTranscriptionSettled());
+    expect(currentText()).toBe('corrected after stop');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('discards the preview on cancel and ignores late results from that take', () => {
+    const { result, methods, currentText } = setup({ draft: 'typed draft' });
+    act(() => result.current.start());
+    const takeId = mockStart.mock.calls.at(-1)?.[0];
+    act(() => mockSetTextCallback('discard these words', takeId));
+    expect(result.current.transcript).toBe('discard these words');
+    act(() => result.current.cancel());
+    act(() => mockSetTextCallback('late words', takeId));
+    expect(result.current.transcript).toBe('');
+    expect(currentText()).toBe('typed draft');
+    expect(methods.setValue).not.toHaveBeenCalled();
   });
 
   it('passes the capture identity to the composer and clears it after stop', () => {

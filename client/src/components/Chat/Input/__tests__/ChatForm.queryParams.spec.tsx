@@ -448,7 +448,6 @@ describe('ChatForm native draft provenance', () => {
     }
   });
 
-
   it.each([true, false])(
     'waits for the saved conversation binding before reading persisted provenance (admitted=%s)',
     async (admitted) => {
@@ -498,6 +497,7 @@ describe('ChatForm native draft provenance', () => {
           {
             room: input.room,
             slot: input.slot,
+            ...(input.clientId ? { clientId: input.clientId } : {}),
             state: input.state,
             revision: input.expectedRevision + 1,
           },
@@ -509,12 +509,14 @@ describe('ChatForm native draft provenance', () => {
           {
             room: input.from.room,
             slot: input.from.slot,
+            ...(input.from.clientId ? { clientId: input.from.clientId } : {}),
             revision: input.from.expectedRevision + 1,
             state: { text: '', files: { fileIds: [], pendingPastes: {} } },
           },
           {
             room: input.to.room,
             slot: input.to.slot,
+            ...(input.to.clientId ? { clientId: input.to.clientId } : {}),
             revision: input.to.expectedRevision + 1,
             state: nativeComposer.read(
               nativeComposer.capture({ room: input.from.room, slot: input.from.slot }),
@@ -855,15 +857,18 @@ describe('ChatForm URL submission', () => {
     expect(transport.steer).not.toHaveBeenCalled();
   });
 
-  it('disables the microphone while URL settings are preparing and re-enables it on timeout', async () => {
+  it('shows Send instead of the microphone for the URL draft and restores the mic after clearing it', async () => {
     mountComposer(initialConversation, { speechSettingsInitialized: true });
     expect(screen.getByRole('button', { name: 'Use microphone' })).not.toBeDisabled();
     await act(async () => jest.advanceTimersByTime(100));
-    expect(screen.getByRole('button', { name: 'Use microphone' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Use microphone' })).not.toBeInTheDocument();
     expect(screen.getByText('Sending...')).toBeInTheDocument();
     await act(async () => jest.advanceTimersByTime(3000));
-    expect(screen.getByRole('button', { name: 'Use microphone' })).not.toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Use microphone' })).not.toBeInTheDocument();
     expect(screen.getByTestId('text-input')).toHaveValue('hi');
+    expect(screen.getByTestId('text-input')).toBeEnabled();
+    fireEvent.change(screen.getByTestId('text-input'), { target: { value: '' } });
+    expect(screen.getByRole('button', { name: 'Use microphone' })).toBeEnabled();
     expect(ask).not.toHaveBeenCalled();
   });
 
@@ -895,7 +900,7 @@ describe('ChatForm URL submission', () => {
       }
 
       createMediaStreamSource() {
-        return { connect: () => undefined };
+        return { connect: () => undefined, disconnect: () => undefined };
       }
 
       createAnalyser() {

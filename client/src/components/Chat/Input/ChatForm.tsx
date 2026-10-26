@@ -88,9 +88,9 @@ import { submitFromComposer } from './submit';
 import SkillsCommand from './SkillsCommand';
 import AutoPlayAudio from './AutoPlayAudio';
 import composerClearance from './clearance';
-import Waveform from './Composer/Waveform';
 import { mainTextareaId } from '~/common';
 import CollapseChat from './CollapseChat';
+import Capture from './Composer/Capture';
 import QuoteButton from './QuoteButton';
 import ToolDialogs from './ToolDialogs';
 import StopButton from './StopButton';
@@ -621,6 +621,7 @@ const ChatForm = memo(function ChatForm({
   const speechDisabled =
     !speechSettingsInitialized ||
     disableInputs ||
+    recoveryPending ||
     isNotAppendable ||
     answerMode.composerLocked ||
     isPreparingFromUrl;
@@ -670,8 +671,6 @@ const ChatForm = memo(function ChatForm({
     setNativeBusy?.(dictationBusy);
   }, [dictationBusy, setNativeBusy]);
   useEffect(() => () => setNativeBusy?.(false), [setNativeBusy]);
-  /** Keep the recording waveform visible while the editable draft is empty. */
-  const listening = dictation.active && (textValue?.trim() ?? '') === '';
   const uploadingCount = useMemo(() => {
     let count = 0;
     for (const file of files.values()) {
@@ -1035,8 +1034,6 @@ const ChatForm = memo(function ChatForm({
                   <div
                     className={cn(
                       'relative flex-1',
-                      listening &&
-                        '[&_textarea]:caret-transparent [&_textarea]:placeholder:text-transparent',
                       /* Locked behind a question: the placeholder is a notice, not text. */
                       answerMode.composerLocked && '[&_textarea]:select-none',
                     )}
@@ -1099,15 +1096,6 @@ const ChatForm = memo(function ChatForm({
                         'scrollbar-hover transition-[max-height] duration-200 disabled:cursor-not-allowed',
                       )}
                     />
-                    {listening && dictation.captureStream && (
-                      /* The waveform occupies only the empty draft; typing stays
-                         available throughout capture. */
-                      <Waveform
-                        active={dictation.active}
-                        stream={dictation.captureStream}
-                        className={cn('pointer-events-none absolute inset-x-5 inset-y-2')}
-                      />
-                    )}
                     {/* Sits over the fade scrim in the corner of the input
                         rather than in its own column beside it, so a long draft
                         does not push an orphaned control off to the side. */}
@@ -1135,6 +1123,7 @@ const ChatForm = memo(function ChatForm({
                   {localize('com_error_code_workspace_required')}
                 </p>
               )}
+              <Capture dictation={dictation} />
               {/* The composer is what keeps MCP connection and authorization state
                   current wherever its ephemeral tools apply; the Agent Builder's
                   tool library reads the same cache, so without this a server it
