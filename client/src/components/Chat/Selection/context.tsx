@@ -4,12 +4,13 @@ import { atom, useAtom } from 'jotai';
 import { ContentTypes } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { SelectedReference, WorkReference } from './work';
+import type { SelectedReference, WorkReference, WorkReferenceEvidence } from './work';
 import {
   MAX_WHATSAPP_REPLY_RECIPIENTS,
   mergeWorkReferences,
   referenceKey,
   referencesFromMessages,
+  selectableWorkReferences,
 } from './work';
 import { InlineWorkReferencesProvider } from './inlineReferences';
 
@@ -220,8 +221,8 @@ function selectionForAssistant(
 type WorkSelection = {
   workDraftMessages: TMessage[];
   references: SelectedReference[];
-  workReferences: WorkReference[];
-  registerPreviewReferences: (key: string, references: WorkReference[]) => void;
+  workReferenceEvidence: WorkReferenceEvidence;
+  registerPreviewReferences: (key: string, evidence: WorkReferenceEvidence) => void;
   accountId: string;
   activeEditorReference: WorkReference | null;
   activeEditorKey: string | null;
@@ -293,7 +294,7 @@ export function WorkSelectionProvider({
   const aiAssistRequestId = useRef(0);
   const [selectionEdited, setSelectionEdited] = useState(false);
   const [hydratedReferenceState, setHydratedReferenceState] = useState<
-    Record<string, WorkReference[]>
+    Record<string, WorkReferenceEvidence>
   >({});
   const sourceMessages = useMemo(
     () => new Map(messages.map((message) => [message.messageId, message])),
@@ -310,21 +311,25 @@ export function WorkSelectionProvider({
     }
     return branch.reverse();
   }, [sourceMessages, draftMessageId]);
-  const registerPreviewReferences = useCallback((key: string, loaded: WorkReference[]) => {
+  const registerPreviewReferences = useCallback((key: string, loaded: WorkReferenceEvidence) => {
     setHydratedReferenceState((current) => {
-      if (JSON.stringify(current[key] ?? []) === JSON.stringify(loaded)) return current;
+      if (JSON.stringify(current[key]) === JSON.stringify(loaded)) return current;
       const next = { ...current, [key]: loaded };
       const keys = Object.keys(next);
       if (keys.length > 100) delete next[keys[0]];
       return next;
     });
   }, []);
-  const workReferences = useMemo(() => {
+  const workReferenceEvidence = useMemo(() => {
     return mergeWorkReferences(
       referencesFromMessages(messages),
       ...Object.values(hydratedReferenceState),
     );
   }, [messages, hydratedReferenceState]);
+  const workReferences = useMemo(
+    () => selectableWorkReferences(workReferenceEvidence),
+    [workReferenceEvidence],
+  );
   const exactChats = useCallback(
     (parentMessageId: string | null | undefined, assistantMessageId: string | null | undefined) => {
       if (
@@ -352,7 +357,7 @@ export function WorkSelectionProvider({
     () => ({
       workDraftMessages,
       references,
-      workReferences,
+      workReferenceEvidence,
       registerPreviewReferences,
       accountId,
       activeEditorReference,
@@ -570,7 +575,7 @@ export function WorkSelectionProvider({
     [
       workDraftMessages,
       references,
-      workReferences,
+      workReferenceEvidence,
       registerPreviewReferences,
       accountId,
       activeEditorReference,

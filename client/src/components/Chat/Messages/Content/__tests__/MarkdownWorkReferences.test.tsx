@@ -5,11 +5,14 @@ import { ContentTypes, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
-import type { WorkReference } from '~/components/Chat/Selection/work';
+import type { WorkReference, WorkReferenceEvidence } from '~/components/Chat/Selection/work';
+import {
+  referencesFromMessages as messageEvidence,
+  selectableWorkReferences,
+} from '~/components/Chat/Selection/work';
 import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
 import PreviewReferenceLoader from '~/components/Chat/Selection/PreviewReferenceLoader';
 import { WorkSelectionProvider } from '~/components/Chat/Selection/context';
-import { referencesFromMessages } from '~/components/Chat/Selection/work';
 import { a as MarkdownAnchor } from '../MarkdownComponents';
 import remarkWorkReferences from '../remarkWorkReferences';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -18,6 +21,8 @@ import MarkdownBlocks from '../MarkdownBlocks';
 
 const mockOpenForEditing = jest.fn();
 const mockUseHasAccess = jest.mocked(useHasAccess);
+const referencesFromMessages = (...args: Parameters<typeof messageEvidence>) =>
+  selectableWorkReferences(messageEvidence(...args));
 
 jest.mock('~/components/Messages/Content/Mermaid', () => ({
   __esModule: true,
@@ -98,6 +103,73 @@ function renderMarkdown(content: string, references: readonly WorkReference[]) {
   );
 }
 
+test('opens a typed parent Task from historical Subtask evidence without guessing a Work Order', () => {
+  const messages: TMessage[] = [
+    {
+      messageId: 'historical-subtasks',
+      conversationId: 'chat',
+      parentMessageId: null,
+      text: '',
+      isCreatedByUser: false,
+      content: [
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            name: 'leaf_query_local_work_sql',
+            output: legacyWorkOutput(
+              JSON.stringify({
+                success: true,
+                data: {
+                  scope: 'authorized_group_system_captures',
+                  groupId: '764',
+                  selectableReferences: [
+                    {
+                      kind: 'subtask',
+                      groupId: '764',
+                      id: 9512,
+                      taskId: 2124,
+                      sourceId: 'system:subtask:2124:9512',
+                      label: 'Contact contractor',
+                    },
+                  ],
+                },
+              }),
+            ),
+          },
+        },
+      ],
+    },
+  ];
+  render(
+    <WorkSelectionProvider messages={messages}>
+      <MarkdownBlocks
+        content="Parent task **2124**. Subtask #9512. WO #2124 is unverified."
+        streaming={false}
+        remarkPlugins={[remarkGfm, remarkWorkReferences]}
+        rehypePlugins={[]}
+        components={{ a: MarkdownAnchor }}
+      />
+    </WorkSelectionProvider>,
+  );
+  const parent = screen.getByRole('button', {
+    name: 'com_ui_view com_ui_leaf_work_type_task #2124',
+  });
+  fireEvent.click(parent);
+  expect(mockOpenForEditing).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      kind: 'task',
+      groupId: '764',
+      id: 2124,
+      scope: 'authorized_group_system_captures',
+    }),
+  );
+  expect(
+    screen.queryByRole('button', {
+      name: 'com_ui_view com_ui_leaf_work_type_work_order #2124',
+    }),
+  ).not.toBeInTheDocument();
+});
+
 test('links repeated work identifiers across emphasis boundaries to the same typed target', () => {
   const order: WorkReference = {
     ...task,
@@ -129,6 +201,84 @@ test('links repeated work identifiers across emphasis boundaries to the same typ
   expect(orders[1].querySelector('strong')).toHaveTextContent('#1201');
   expect(screen.getByText('9459').closest('button')).toBeInTheDocument();
   expect(screen.getAllByText('#1201', { selector: 'strong' }).at(-1)?.closest('button')).toBeNull();
+});
+
+test('does not render a parent button after conversation sources conflict', () => {
+  const taskMessage = (capture: string): TMessage => ({
+    messageId: capture,
+    conversationId: 'chat',
+    parentMessageId: null,
+    text: '',
+    isCreatedByUser: false,
+    content: [
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          name: 'leaf_get_captured_task',
+          output: JSON.stringify({
+            success: true,
+            data: {
+              capture_id: capture,
+              group_id: '764',
+              task_id: 2124,
+              name: 'Parent',
+            },
+          }),
+        },
+      },
+    ],
+  });
+  const subtaskMessage: TMessage = {
+    ...taskMessage('subtasks'),
+    content: [
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          name: 'leaf_query_local_work_sql',
+          output: JSON.stringify({
+            success: true,
+            data: {
+              scope: 'authorized_group_system_captures',
+              groupId: '764',
+              selectableReferences: [
+                {
+                  kind: 'subtask',
+                  groupId: '764',
+                  id: 9512,
+                  taskId: 2124,
+                  sourceId: 'system:subtask:2124:9512',
+                  label: 'Contact contractor',
+                },
+              ],
+            },
+          }),
+        },
+      },
+    ],
+  };
+  render(
+    <WorkSelectionProvider
+      messages={[taskMessage('capture-a'), taskMessage('capture-b'), subtaskMessage]}
+    >
+      <MarkdownBlocks
+        content="Parent task 2124. Subtask #9512."
+        streaming={false}
+        remarkPlugins={[remarkGfm, remarkWorkReferences]}
+        rehypePlugins={[]}
+        components={{ a: MarkdownAnchor }}
+      />
+    </WorkSelectionProvider>,
+  );
+  expect(
+    screen.queryByRole('button', {
+      name: 'com_ui_view com_ui_leaf_work_type_task #2124',
+    }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole('button', {
+      name: 'com_ui_view com_ui_leaf_work_type_subtask #9512',
+    }),
+  ).toBeInTheDocument();
 });
 
 test('first render links a historical table from exact preview metadata without scrolling or full-part requests', () => {
@@ -563,6 +713,13 @@ test.each([false, true])(
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    const oldCacheKey = [
+      QueryKeys.toolCallPart,
+      'conversation-1',
+      'assistant-1',
+      'inline-work-references',
+    ];
+    queryClient.setQueryData(oldCacheKey, []);
     const targetRef = React.createRef<HTMLDivElement>();
     const previousObserver = Object.getOwnPropertyDescriptor(globalThis, 'IntersectionObserver');
     let observedTarget: Element | undefined;
@@ -653,16 +810,19 @@ test.each([false, true])(
         expect.objectContaining({ kind: 'task', groupId: '764', id: 2124 }),
       ),
     );
-    const [, cachedReferences] = queryClient.getQueriesData<WorkReference[]>([
-      QueryKeys.toolCallPart,
-    ])[0];
-    expect(cachedReferences).toEqual(
+    const cachedEntry = queryClient
+      .getQueriesData<WorkReferenceEvidence>([QueryKeys.toolCallPart])
+      .find(([key]) => key.includes('inline-work-reference-evidence-v1'));
+    const cachedEvidence = cachedEntry?.[1];
+    expect(cachedEvidence?.references).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ kind: 'task', id: 2124 }),
         expect.objectContaining({ kind: 'subtask', id: 9512 }),
       ]),
     );
-    expect(cachedReferences).not.toHaveProperty('tool_call');
+    expect(cachedEvidence?.conflicts).toEqual([]);
+    expect(cachedEvidence).not.toHaveProperty('tool_call');
+    expect(queryClient.getQueryData(oldCacheKey)).toEqual([]);
     expect(getPart).toHaveBeenCalledWith({
       conversationId: 'conversation-1',
       messageId: 'assistant-1',

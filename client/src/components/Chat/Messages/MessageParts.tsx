@@ -4,15 +4,16 @@ import { useRecoilValue } from 'recoil';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import type { TMessageProps, TMessageIcon } from '~/common';
 import {
+  mergeWorkReferences,
+  referencesFromAssistantMessage,
+  selectableWorkReferences,
+} from '~/components/Chat/Selection/work';
+import {
   cn,
   getMessageAriaLabel,
   areMessageRowPropsEqual,
   getHeaderPrefixForScreenReader,
 } from '~/utils';
-import {
-  mergeWorkReferences,
-  referencesFromAssistantMessage,
-} from '~/components/Chat/Selection/work';
 import { useLocalize, useAttachments, useMessageHelpers, useContentMetadata } from '~/hooks';
 import ResumeAuthorHeader from '~/components/Chat/Messages/Content/Parts/ResumeAuthorHeader';
 import { InlineWorkReferencesProvider } from '~/components/Chat/Selection/inlineReferences';
@@ -117,12 +118,14 @@ function MessageParts(props: TMessageProps) {
     return null;
   }
 
-  const inlineWorkReferences = mergeWorkReferences(
-    workSelection?.workReferences ?? [],
-    referencesFromAssistantMessage(
-      message.isCreatedByUser,
-      message.isUserSubmitted,
-      message.content?.filter((part): part is TMessageContentParts => part !== undefined),
+  const inlineWorkReferences = selectableWorkReferences(
+    mergeWorkReferences(
+      workSelection?.workReferenceEvidence ?? { references: [], conflicts: [] },
+      referencesFromAssistantMessage(
+        message.isCreatedByUser,
+        message.isUserSubmitted,
+        message.content?.filter((part): part is TMessageContentParts => part !== undefined),
+      ),
     ),
   );
 

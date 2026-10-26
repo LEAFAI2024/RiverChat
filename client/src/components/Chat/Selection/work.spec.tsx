@@ -2,15 +2,26 @@ import React from 'react';
 import { ContentTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { WorkReference } from './work';
 import {
   withSelectedReferences,
   referencesFromTool,
-  referencesFromAssistantMessage,
-  referencesFromMessages,
-  mergeWorkReferences,
+  referencesFromAssistantMessage as assistantEvidence,
+  referencesFromMessages as messageEvidence,
+  mergeWorkReferences as mergeEvidence,
+  selectableWorkReferences,
 } from './work';
 import { WorkSelectionProvider, useWorkSelection } from './context';
 import { legacyWorkOutput } from 'test/workLegacy';
+
+const referencesFromAssistantMessage = (...args: Parameters<typeof assistantEvidence>) =>
+  assistantEvidence(...args).references;
+const referencesFromMessages = (...args: Parameters<typeof messageEvidence>) =>
+  messageEvidence(...args).references;
+const mergeWorkReferences = (...groups: WorkReference[][]) =>
+  selectableWorkReferences(
+    mergeEvidence(...groups.map((references) => ({ references, conflicts: [] }))),
+  );
 
 const task = {
   capture_id: 'capture-2032',
@@ -259,6 +270,166 @@ test('keeps verified references from the current message when conversation refer
     label: 'Inspect, document, and clear the boxes.',
   };
   expect(mergeWorkReferences([], [currentMessageReference])).toEqual([currentMessageReference]);
+});
+
+const verifiedSubtask: WorkReference = {
+  kind: 'subtask',
+  scope: 'authorized_group_system_captures',
+  groupId: '764',
+  id: 9512,
+  taskId: 2124,
+  sourceId: 'system:subtask:2124:9512',
+  label: 'Contact the contractor',
+};
+
+test('makes a historical SQL subtask parent selectable before viewport hydration', () => {
+  const references = referencesFromAssistantMessage(false, false, [
+    {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        name: 'leaf_query_local_work_sql',
+        output: legacyWorkOutput(legacyReferences),
+      },
+    },
+  ] as TMessageContentParts[]);
+  expect(mergeWorkReferences(references)).toEqual([
+    verifiedSubtask,
+    {
+      kind: 'task',
+      scope: 'authorized_group_system_captures',
+      groupId: '764',
+      id: 2124,
+      sourceId: 'system:task:2124',
+      label: 'Task #2124',
+    },
+  ]);
+});
+
+test('preserves an explicit parent source and does not confuse a same-number Work Order', () => {
+  const parent: WorkReference = {
+    kind: 'task',
+    groupId: '764',
+    id: 2124,
+    sourceId: 'system:task:2124',
+    label: 'Verified parent title',
+  };
+  const order: WorkReference = {
+    ...parent,
+    kind: 'work_order',
+    sourceId: 'system:work_order:2124',
+    label: 'A different work order',
+  };
+  expect(mergeWorkReferences([verifiedSubtask], [parent, order])).toEqual([
+    verifiedSubtask,
+    parent,
+    order,
+  ]);
+});
+
+test('deduplicates a parent shared by multiple subtasks while keeping Groups separate', () => {
+  const second: WorkReference = {
+    ...verifiedSubtask,
+    id: 9513,
+    sourceId: 'system:subtask:2124:9513',
+  };
+  const otherGroup = { ...verifiedSubtask, groupId: '765' };
+  const parents = mergeWorkReferences([verifiedSubtask, second, otherGroup]).filter(
+    (reference) => reference.kind === 'task',
+  );
+  expect(parents).toMatchObject([
+    { groupId: '764', id: 2124 },
+    { groupId: '765', id: 2124 },
+  ]);
+});
+
+test.each<Partial<WorkReference>>([
+  { scope: undefined },
+  { taskId: undefined },
+  { taskId: 0 },
+  { taskId: Number.MAX_SAFE_INTEGER + 1 },
+  { groupId: 'invalid' },
+  { sourceId: 'system:subtask:9999:9512' },
+  { sourceId: 'system:unverified' },
+])('does not infer a parent without a canonical shared association (%#)', (change) => {
+  expect(
+    mergeWorkReferences([{ ...verifiedSubtask, ...change }]).some(
+      (reference) => reference.kind === 'task',
+    ),
+  ).toBe(false);
+});
+
+test('never restores parents from conflicting subtask or Task provenance', () => {
+  expect(
+    mergeWorkReferences(
+      [verifiedSubtask],
+      [{ ...verifiedSubtask, taskId: 9999, sourceId: 'system:subtask:9999:9512' }],
+    ),
+  ).toEqual([]);
+  const parent: WorkReference = {
+    kind: 'task',
+    groupId: '764',
+    id: 2124,
+    sourceId: 'system:task:2124',
+    label: 'Parent',
+  };
+  expect(
+    mergeWorkReferences([verifiedSubtask, parent], [{ ...parent, sourceId: 'another-capture' }]),
+  ).toEqual([verifiedSubtask]);
+});
+
+test('retains historical Task conflicts through message, conversation and hydration merges', () => {
+  const parent: WorkReference = {
+    kind: 'task',
+    groupId: '764',
+    id: 2124,
+    sourceId: 'system:task:2124',
+    label: 'Parent',
+  };
+  const part = (references: WorkReference[]): TMessageContentParts => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      name: 'leaf_query_local_work_sql',
+      output: JSON.stringify({
+        success: true,
+        data: {
+          scope: 'authorized_group_system_captures',
+          groupId: '764',
+          selectableReferences: references,
+        },
+      }),
+    },
+  });
+  const conflict = { ...parent, sourceId: 'system:other-capture' };
+  for (const messages of [
+    [{ isCreatedByUser: false, content: [part([parent, conflict, verifiedSubtask])] }],
+    [
+      { isCreatedByUser: false, content: [part([parent, verifiedSubtask])] },
+      { isCreatedByUser: false, content: [part([conflict])] },
+    ],
+  ]) {
+    const history = messageEvidence(messages);
+    expect(history.conflicts).toContain('task:764:2124');
+    const merged = mergeEvidence(history, { references: [verifiedSubtask, parent], conflicts: [] });
+    expect(selectableWorkReferences(merged)).toEqual([verifiedSubtask]);
+  }
+});
+
+test('projects parents only at the UI boundary and retains a later explicit capture source', () => {
+  const hydrated = mergeEvidence({ references: [verifiedSubtask], conflicts: [] });
+  expect(hydrated.references).toEqual([verifiedSubtask]);
+  expect(selectableWorkReferences(hydrated).some((reference) => reference.kind === 'task')).toBe(
+    true,
+  );
+  const explicit: WorkReference = {
+    kind: 'task',
+    groupId: '764',
+    id: 2124,
+    sourceId: 'capture-original',
+    label: 'Verified explicit Task',
+  };
+  const merged = mergeEvidence(hydrated, { references: [explicit], conflicts: [] });
+  expect(merged.conflicts).toEqual([]);
+  expect(selectableWorkReferences(merged)).toEqual([verifiedSubtask, explicit]);
 });
 
 test('drops conflicting references instead of choosing the first source', () => {

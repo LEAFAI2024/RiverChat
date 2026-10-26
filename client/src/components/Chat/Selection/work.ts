@@ -19,6 +19,10 @@ export type WhatsAppChatReference = {
   label: string;
 };
 export type SelectedReference = WorkReference | WhatsAppChatReference;
+export type WorkReferenceEvidence = {
+  references: WorkReference[];
+  conflicts: string[];
+};
 
 export const MAX_WHATSAPP_REPLY_RECIPIENTS = 20;
 const MAX_WORK_REFERENCE_OUTPUT_LENGTH = 4 * 1024 * 1024;
@@ -461,11 +465,10 @@ export function referencesFromAssistantMessage(
   isCreatedByUser: boolean | null | undefined,
   isUserSubmitted: boolean | undefined,
   content: TMessageContentParts[] | undefined,
-): WorkReference[] {
-  if (isCreatedByUser !== false || isUserSubmitted === true) return [];
-
-  const byKey = new Map<string, WorkReference>();
-  const conflicts = new Set<string>();
+): WorkReferenceEvidence {
+  if (isCreatedByUser !== false || isUserSubmitted === true)
+    return { references: [], conflicts: [] };
+  const references: WorkReference[] = [];
   for (const part of content ?? []) {
     if (part?.type !== ContentTypes.TOOL_CALL) continue;
     const call = part.tool_call;
@@ -487,18 +490,10 @@ export function referencesFromAssistantMessage(
         reference.kind !== 'work_order'
       )
         continue;
-      const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
-      const previous = byKey.get(key);
-      if (previous) {
-        if (!sameVerifiedReference(previous, reference)) conflicts.add(key);
-      } else {
-        byKey.set(key, reference);
-      }
+      references.push(reference);
     }
   }
-  return [...byKey.entries()]
-    .filter(([key]) => !conflicts.has(key))
-    .map(([, reference]) => reference);
+  return mergeWorkReferences({ references, conflicts: [] });
 }
 
 /** Use source evidence from the loaded conversation so older replies survive reloads. */
@@ -508,15 +503,25 @@ export function referencesFromMessages(
     isUserSubmitted?: boolean;
     content?: TMessageContentParts[];
   }>,
-): WorkReference[] {
+): WorkReferenceEvidence {
+  return mergeWorkReferences(
+    ...messages.map((message) =>
+      referencesFromAssistantMessage(
+        message.isCreatedByUser,
+        message.isUserSubmitted,
+        message.content,
+      ),
+    ),
+  );
+}
+
+/** Merge conversation and current-message evidence without allowing conflicts to resolve by order. */
+export function mergeWorkReferences(...groups: WorkReferenceEvidence[]): WorkReferenceEvidence {
   const byKey = new Map<string, WorkReference>();
   const conflicts = new Set<string>();
-  for (const message of messages) {
-    for (const reference of referencesFromAssistantMessage(
-      message.isCreatedByUser,
-      message.isUserSubmitted,
-      message.content,
-    )) {
+  for (const group of groups) {
+    for (const key of group.conflicts) conflicts.add(key);
+    for (const reference of group.references) {
       const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
       const previous = byKey.get(key);
       if (previous) {
@@ -526,25 +531,44 @@ export function referencesFromMessages(
       }
     }
   }
-  return [...byKey.entries()]
-    .filter(([key]) => !conflicts.has(key))
-    .map(([, reference]) => reference);
+  return {
+    references: [...byKey.entries()]
+      .filter(([key]) => !conflicts.has(key))
+      .map(([, reference]) => reference),
+    conflicts: [...conflicts],
+  };
 }
 
-/** Merge conversation and current-message evidence without allowing conflicts to resolve by order. */
-export function mergeWorkReferences(...groups: Array<readonly WorkReference[]>): WorkReference[] {
-  const byKey = new Map<string, WorkReference>();
-  const conflicts = new Set<string>();
-  for (const group of groups) {
-    for (const reference of group) {
-      const key = `${reference.kind}:${reference.groupId}:${reference.id}`;
-      const previous = byKey.get(key);
-      if (previous) {
-        if (!sameVerifiedReference(previous, reference)) conflicts.add(key);
-      } else {
-        byKey.set(key, reference);
-      }
-    }
+/** Project parent links only after all message and hydration conflicts are merged. */
+export function selectableWorkReferences(evidence: WorkReferenceEvidence): WorkReference[] {
+  const conflicts = new Set(evidence.conflicts);
+  const byKey = new Map(
+    evidence.references.map((reference) => [
+      `${reference.kind}:${reference.groupId}:${reference.id}`,
+      reference,
+    ]),
+  );
+  for (const [key, reference] of byKey) {
+    if (
+      conflicts.has(key) ||
+      reference.kind !== 'subtask' ||
+      reference.scope !== 'authorized_group_system_captures' ||
+      !groupId(reference.groupId) ||
+      !positiveId(reference.id) ||
+      !positiveId(reference.taskId) ||
+      reference.sourceId !== `system:subtask:${reference.taskId}:${reference.id}`
+    )
+      continue;
+    const parentKey = `task:${reference.groupId}:${reference.taskId}`;
+    if (byKey.has(parentKey) || conflicts.has(parentKey)) continue;
+    byKey.set(parentKey, {
+      kind: 'task',
+      scope: reference.scope,
+      groupId: reference.groupId,
+      id: reference.taskId,
+      sourceId: `system:task:${reference.taskId}`,
+      label: `Task #${reference.taskId}`,
+    });
   }
   return [...byKey.entries()]
     .filter(([key]) => !conflicts.has(key))

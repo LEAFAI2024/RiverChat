@@ -55,7 +55,25 @@ test('hydrates every work result while limiting each batch to two concurrent req
 
   expect(fetchPart).toHaveBeenCalledTimes(5);
   expect(maximumActive).toBe(2);
-  expect(result.map(({ id }) => id)).toEqual([100, 101, 102, 103, 104]);
+  expect(result.references.map(({ id }) => id)).toEqual([100, 101, 102, 103, 104]);
+  expect(result.conflicts).toEqual([]);
+});
+
+test('keeps hydration conflicts available for the later conversation merge', async () => {
+  const first = toolResult(parts(1)[0]);
+  const output = first.tool_call.output;
+  if (typeof output !== 'string') throw new Error('Invalid test tool output');
+  const conflict = {
+    ...first,
+    tool_call: {
+      ...first.tool_call,
+      output: output.replace('system:task:100', 'system:other:100'),
+    },
+  };
+  const fetchPart = jest.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(conflict);
+  const result = await hydrateWorkReferences(parts(2), fetchPart, () => true);
+  expect(result.references).toEqual([]);
+  expect(result.conflicts).toEqual(['task:764:100']);
 });
 
 test('limits requests across simultaneously visible messages to two globally', async () => {
@@ -118,10 +136,12 @@ test('drains cancelled queued messages so a later visible message still complete
   cancelledMessageTwo = false;
   activeResolvers.forEach((resolve) => resolve());
 
-  await expect(active).resolves.toHaveLength(2);
+  await expect(active.then((evidence) => evidence.references)).resolves.toHaveLength(2);
+  await expect(active.then((evidence) => evidence.conflicts)).resolves.toEqual([]);
   await expect(cancelledOne).resolves.toBe('Work reference hydration paused');
   await expect(cancelledTwo).resolves.toBe('Work reference hydration paused');
-  await expect(visible).resolves.toHaveLength(1);
+  await expect(visible.then((evidence) => evidence.references)).resolves.toHaveLength(1);
+  await expect(visible.then((evidence) => evidence.conflicts)).resolves.toEqual([]);
   expect(fetchPart).toHaveBeenCalledTimes(3);
 });
 

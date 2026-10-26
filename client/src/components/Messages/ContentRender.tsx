@@ -5,16 +5,17 @@ import { Constants } from 'librechat-data-provider';
 import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { TMessageProps, TMessageIcon, TMessageChatContext } from '~/common';
 import {
+  mergeWorkReferences,
+  referencesFromAssistantMessage,
+  selectableWorkReferences,
+} from '~/components/Chat/Selection/work';
+import {
   cn,
   isSameTailRelation,
   getMessageAriaLabel,
   areMessageFieldsEqual,
   getHeaderPrefixForScreenReader,
 } from '~/utils';
-import {
-  mergeWorkReferences,
-  referencesFromAssistantMessage,
-} from '~/components/Chat/Selection/work';
 import { revealOnRowHoverClasses, messageFooterClasses } from '~/components/Chat/Messages/styles';
 import { useLocalize, useAttachments, useMessageActions, useContentMetadata } from '~/hooks';
 import ResumeAuthorHeader from '~/components/Chat/Messages/Content/Parts/ResumeAuthorHeader';
@@ -170,11 +171,18 @@ const ContentRender = memo(function ContentRender({
   const { hasParallelContent } = useContentMetadata(msg);
   const inlineWorkReferences = useMemo(
     () =>
-      mergeWorkReferences(
-        workSelection?.workReferences ?? [],
-        referencesFromAssistantMessage(msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content),
+      selectableWorkReferences(
+        mergeWorkReferences(
+          workSelection?.workReferenceEvidence ?? { references: [], conflicts: [] },
+          referencesFromAssistantMessage(msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content),
+        ),
       ),
-    [msg?.isCreatedByUser, msg?.isUserSubmitted, msg?.content, workSelection?.workReferences],
+    [
+      msg?.isCreatedByUser,
+      msg?.isUserSubmitted,
+      msg?.content,
+      workSelection?.workReferenceEvidence,
+    ],
   );
 
   if (!msg) {
