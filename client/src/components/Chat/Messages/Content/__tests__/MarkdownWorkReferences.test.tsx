@@ -193,12 +193,16 @@ test('links repeated work identifiers across emphasis boundaries to the same typ
     name: 'com_ui_view com_ui_leaf_work_type_work_order #1201',
   });
   expect(orders).toHaveLength(2);
+  // Markdown's prose-bold color must not override the reference's theme accent.
+  for (const button of orders)
+    expect(button).toHaveClass('**:text-inherit!', 'text-accent-primary');
   for (const button of orders) fireEvent.click(button);
   expect(mockOpenForEditing.mock.calls.slice(-2).map(([reference]) => reference)).toEqual([
     order,
     order,
   ]);
   expect(orders[1].querySelector('strong')).toHaveTextContent('#1201');
+  expect(screen.getByText('9459').closest('button')).toHaveClass('**:text-inherit!');
   expect(screen.getByText('9459').closest('button')).toBeInTheDocument();
   expect(screen.getAllByText('#1201', { selector: 'strong' }).at(-1)?.closest('button')).toBeNull();
 });
