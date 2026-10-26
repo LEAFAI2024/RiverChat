@@ -268,6 +268,59 @@ describe('hydrated native composer persistence with real AES cache and session r
     expect(await cache.read('A', 'composer-v1')).toEqual(envelope);
   });
 
+  test('invalid cloud records report only a safe stage and schema summary while retaining local drafts', async () => {
+    await login();
+    const envelope = {
+      version: 1,
+      records: [{ ...target, revision: 1, state }],
+      operations: [],
+    };
+    await cache.write('A', 'composer-v1', envelope);
+    const originalCiphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+    const fixture = serverFixture();
+    const privatePasteKey = 'private-file-id-should-not-be-logged';
+    const privatePasteText = 'private paste body should not be logged';
+    fixture.transport.list = jest.fn(
+      async () =>
+        [
+          {
+            ...target,
+            revision: 1,
+            state: {
+              text: 'private cloud draft should not be logged',
+              files: {
+                fileIds: [],
+                pendingPastes: {
+                  [privatePasteKey]: { text: privatePasteText, selectionStart: 'invalid' },
+                },
+              },
+            },
+          },
+        ] as unknown as LeafComposerRecord[],
+    );
+    const controller = new LeafComposerController(cache, fixture.transport);
+    const failureLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(controller.initialize(context('A'))).rejects.toThrow();
+      expect(failureLog).toHaveBeenCalledTimes(1);
+      expect(failureLog.mock.calls[0]).toEqual([
+        'LEAF_COMPOSER_FAILURE {"stage":"cloud-validation","kind":"schema","issueCount":1,"issueCodes":["invalid_type"],"fields":["state.files.pendingPastes.selectionStart"],"revisionConflict":false}',
+      ]);
+      expect(JSON.stringify(failureLog.mock.calls)).not.toContain(privatePasteKey);
+      expect(JSON.stringify(failureLog.mock.calls)).not.toContain(privatePasteText);
+      expect(JSON.stringify(failureLog.mock.calls)).not.toContain(
+        'private cloud draft should not be logged',
+      );
+      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(originalCiphertext);
+      expect(await cache.read('A', 'composer-v1')).toEqual(envelope);
+      expect(fixture.save).not.toHaveBeenCalled();
+      expect(fixture.transport.move).not.toHaveBeenCalled();
+    } finally {
+      failureLog.mockRestore();
+    }
+  });
+
   test('a failed conflict-marker write reports failure without discarding the original outbox', async () => {
     await login();
     const operation = {
@@ -543,12 +596,25 @@ describe('hydrated native composer persistence with real AES cache and session r
     await cache.unlock('A', keyB);
     const { transport } = serverFixture();
     jest.spyOn(cache, 'preserveUnreadable').mockImplementation(() => {
-      throw new Error('QuotaExceededError');
+      throw new DOMException('private preservation detail', 'OperationError');
     });
     const controller = new LeafComposerController(cache, transport);
-    await expect(controller.initialize(context('A'))).rejects.toThrow('QuotaExceededError');
-    expect(controller.getStatus()).toBe('failed');
-    expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+    const failureLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(controller.initialize(context('A'))).rejects.toThrow(
+        'private preservation detail',
+      );
+      expect(controller.getStatus()).toBe('failed');
+      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+      expect(failureLog).toHaveBeenCalledTimes(1);
+      expect(failureLog.mock.calls[0]).toEqual([
+        'LEAF_COMPOSER_FAILURE {"stage":"cache-preservation","kind":"exception","errorName":"OperationError","revisionConflict":false}',
+      ]);
+      expect(JSON.stringify(failureLog.mock.calls)).not.toContain('private preservation detail');
+    } finally {
+      failureLog.mockRestore();
+    }
   });
 
   test('requires hydration and excludes ownerless legacy data', async () => {

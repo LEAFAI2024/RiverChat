@@ -23,7 +23,155 @@ import { captureLeafSession, isLeafSessionCurrent, lockActiveLeafSession } from 
 import { validateLocalRoom } from './context';
 
 export type ComposerStatus =
-  'loading' | 'pending' | 'local' | 'cloud-confirmed' | 'failed' | 'conflict' | 'locked';
+  | 'loading'
+  | 'pending'
+  | 'local'
+  | 'cloud-confirmed'
+  | 'failed'
+  | 'conflict'
+  | 'locked';
+type ComposerFailureStage =
+  | 'operation'
+  | 'cache-read'
+  | 'cache-envelope-validation'
+  | 'cloud-fetch'
+  | 'cloud-validation'
+  | 'session-check'
+  | 'recovery-validation'
+  | 'legacy-migration'
+  | 'cache-preservation'
+  | 'cache-persistence'
+  | 'operation-replay';
+
+const SAFE_COMPOSER_SCHEMA_FIELDS = new Set([
+  'version',
+  'records',
+  'operations',
+  'recoveries',
+  'revisionConflicts',
+  'id',
+  'choice',
+  'operationIds',
+  'candidates',
+  'cloud',
+  'local',
+  'kind',
+  'input',
+  'room',
+  'type',
+  'groupIds',
+  'slot',
+  'clientId',
+  'conversationId',
+  'actionId',
+  'index',
+  'revision',
+  'state',
+  'text',
+  'files',
+  'fileIds',
+  'pendingPastes',
+  'pendingUploadIds',
+  'selectionStart',
+  'selectionEnd',
+  'replacedText',
+  'sequence',
+  'replacedApplied',
+  'anchorBefore',
+  'anchorAfter',
+  'expectedRevision',
+  'operationId',
+]);
+const SAFE_COMPOSER_SCHEMA_ISSUE_CODES = new Set([
+  'invalid_type',
+  'invalid_literal',
+  'custom',
+  'invalid_union',
+  'invalid_union_discriminator',
+  'invalid_enum_value',
+  'unrecognized_keys',
+  'invalid_arguments',
+  'invalid_return_type',
+  'invalid_date',
+  'invalid_string',
+  'too_small',
+  'too_big',
+  'invalid_intersection_types',
+  'not_multiple_of',
+  'not_finite',
+]);
+const SAFE_COMPOSER_ERROR_NAMES = new Set(['OperationError', 'QuotaExceededError']);
+const SAFE_COMPOSER_ERROR_CODES = new Set([
+  'LEAF_CACHE_INVALID',
+  'LEAF_CACHE_LOCKED',
+  'LEAF_CACHE_PRESERVATION_FAILED',
+  'LEAF_COMPOSER_CACHE_ROTATION_FAILED',
+  'LEAF_COMPOSER_CANDIDATE_MISSING',
+  'LEAF_COMPOSER_CONFLICT_INVALID',
+  'LEAF_COMPOSER_RECOVERY_INVALID',
+  'LEAF_COMPOSER_RETIRED',
+]);
+
+function safeComposerSchemaIssuePath(path: (string | number)[]): string {
+  const fields: string[] = [];
+  let skipPendingPasteKey = false;
+  for (const part of path) {
+    if (skipPendingPasteKey) {
+      skipPendingPasteKey = false;
+      continue;
+    }
+    if (typeof part !== 'string' || !SAFE_COMPOSER_SCHEMA_FIELDS.has(part)) continue;
+    fields.push(part);
+    if (part === 'pendingPastes') skipPendingPasteKey = true;
+  }
+  return fields.length ? fields.join('.') : '<root>';
+}
+
+function safeComposerFailureDetails(error: unknown, stage: ComposerFailureStage) {
+  let kind: 'schema' | 'http' | 'network' | 'exception' | 'unknown';
+  if (error instanceof z.ZodError) kind = 'schema';
+  else if (isAxiosError(error)) kind = error.response ? 'http' : 'network';
+  else if (error instanceof Error) kind = 'exception';
+  else kind = 'unknown';
+
+  let errorName: string | undefined;
+  if (typeof error === 'object' && error !== null) {
+    try {
+      if (
+        'name' in error &&
+        typeof error.name === 'string' &&
+        SAFE_COMPOSER_ERROR_NAMES.has(error.name)
+      )
+        errorName = error.name;
+    } catch {
+      // Diagnostics must not turn an unreadable error into a new failure.
+    }
+  }
+  const errorCode =
+    error instanceof Error && SAFE_COMPOSER_ERROR_CODES.has(error.message)
+      ? error.message
+      : undefined;
+  const safeError = {
+    ...(errorName ? { errorName } : {}),
+    ...(errorCode ? { errorCode } : {}),
+  };
+
+  if (!(error instanceof z.ZodError)) return { stage, kind, ...safeError };
+
+  const issueCodes = [
+    ...new Set(
+      error.issues
+        .map((issue) => issue.code)
+        .filter((code) => SAFE_COMPOSER_SCHEMA_ISSUE_CODES.has(code)),
+    ),
+  ].slice(0, 8);
+  const fields = [
+    ...new Set(error.issues.map((issue) => safeComposerSchemaIssuePath(issue.path))),
+  ].slice(0, 12);
+
+  return { stage, kind, issueCount: error.issues.length, issueCodes, fields };
+}
+
 export type ComposerLease = {
   session: LeafSessionLifetime;
   target: LeafComposerTarget;
@@ -330,13 +478,19 @@ export class LeafComposerController {
     this.assertLifetime(lifetime);
   }
 
-  private failure(error: unknown, lifetime: number): void {
+  private failure(
+    error: unknown,
+    lifetime: number,
+    stage: ComposerFailureStage = 'operation',
+  ): void {
     if (this.lifetime !== lifetime || !this.session || !isLeafSessionCurrent(this.session)) return;
     const failure = error instanceof Error ? error : new Error('LEAF_COMPOSER_PERSISTENCE_FAILED');
-    console.error('LEAF_COMPOSER_FAILURE', {
+    const details = {
+      ...safeComposerFailureDetails(error, stage),
       httpStatus: isAxiosError(error) ? error.response?.status : undefined,
       revisionConflict: isRevisionConflict(error),
-    });
+    };
+    console.error(`LEAF_COMPOSER_FAILURE ${JSON.stringify(details)}`);
     if (
       isAxiosError(error) &&
       error.response &&
@@ -373,6 +527,7 @@ export class LeafComposerController {
     this.context = context;
     this.cacheName = composerCacheName(context.composerTabId);
     const lifetime = this.lifetime;
+    let failureStage: ComposerFailureStage = 'cache-read';
     this.notify('loading');
     try {
       this.assertLifetime(lifetime);
@@ -414,19 +569,25 @@ export class LeafComposerController {
       if (raw === null && unreadableName === null && this.cacheName !== LEGACY_CACHE_NAME)
         raw = await readCache(LEGACY_CACHE_NAME);
       this.assertLifetime(lifetime);
+      failureStage = 'cache-envelope-validation';
       const cached = raw === null ? null : envelopeSchema.parse(raw);
       let cloud: LeafComposerRecord[] | null = null;
       try {
-        cloud = z
-          .array(composerRecordSchema)
-          .max(1000)
-          .parse(await this.transport.list());
+        failureStage = 'cloud-fetch';
+        const response = await this.transport.list();
+        failureStage = 'cloud-validation';
+        cloud = z.array(composerRecordSchema).max(1000).parse(response);
+        failureStage = 'session-check';
         this.assertLifetime(lifetime);
       } catch (error) {
+        const failedStage = failureStage;
+        failureStage = 'session-check';
         this.assertLifetime(lifetime);
+        failureStage = failedStage;
         // Only transport failure can use previously encrypted state, not an explicit rejection.
         if (!isAxiosError(error) || error.response || !cached) throw error;
       }
+      failureStage = 'recovery-validation';
       this.records = new Map(
         (cloud ?? cached!.records).map((record) => [composerTargetKey(record), record]),
       );
@@ -459,6 +620,7 @@ export class LeafComposerController {
             }
       const migratedOperationIds = new Set<string>();
       if (context.composerTabId) {
+        failureStage = 'legacy-migration';
         // A legacy shared outbox is copied into every new tab. Isolate saves before replay so
         // each tab writes the snapshot under its own revisioned target.
         const pendingMoves = this.operations.filter(
@@ -518,7 +680,11 @@ export class LeafComposerController {
           });
         }
       }
-      if (unreadableName) this.cache.preserveUnreadable(context.accountId, unreadableName);
+      failureStage = 'recovery-validation';
+      if (unreadableName) {
+        failureStage = 'cache-preservation';
+        this.cache.preserveUnreadable(context.accountId, unreadableName);
+      }
       for (const id of cached?.revisionConflicts ?? []) {
         const operation = this.operations.find((entry) => entry.input.operationId === id);
         if (!operation) {
@@ -529,6 +695,7 @@ export class LeafComposerController {
           this.blockConflict(operation, new Error('LEAF_COMPOSER_REVISION_CONFLICT'));
       }
       this.hydrated = true;
+      failureStage = 'cache-persistence';
       await this.persist(lifetime);
       let status: ComposerStatus = 'cloud-confirmed';
       if (cloud === null) status = 'local';
@@ -548,6 +715,7 @@ export class LeafComposerController {
         )
       ) {
         try {
+          failureStage = 'operation-replay';
           await this.replay();
         } catch (error) {
           if (error !== this.conflictError || !this.conflicts.length) throw error;
@@ -557,7 +725,7 @@ export class LeafComposerController {
       }
     } catch (error) {
       if (this.lifetime === lifetime) this.hydrated = false;
-      this.failure(error, lifetime);
+      this.failure(error, lifetime, failureStage);
       throw error;
     }
   }
@@ -804,17 +972,19 @@ export class LeafComposerController {
       for (const operationId of operationIds) this.resolvedOperations.add(operationId);
       for (const record of choice === 'cloud' ? current : local)
         this.records.set(composerTargetKey(record), record);
-      const migrationOperations = migrated.map((record, index): Operation => ({
-        kind: 'save',
-        input: composerMutationSchema.parse({
-          ...canonicalComposerTarget(record),
-          // New tab-specific records start at zero; an already isolated record
-          // advances from the server version observed during conflict recovery.
-          expectedRevision: candidates[index].clientId ? current[index].revision : 0,
-          operationId: crypto.randomUUID(),
-          state: record.state,
+      const migrationOperations = migrated.map(
+        (record, index): Operation => ({
+          kind: 'save',
+          input: composerMutationSchema.parse({
+            ...canonicalComposerTarget(record),
+            // New tab-specific records start at zero; an already isolated record
+            // advances from the server version observed during conflict recovery.
+            expectedRevision: candidates[index].clientId ? current[index].revision : 0,
+            operationId: crypto.randomUUID(),
+            state: record.state,
+          }),
         }),
-      }));
+      );
       if (migrationOperations.length) {
         this.operations.push(...migrationOperations);
         for (const operation of migrationOperations) this.apply(operation);
