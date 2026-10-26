@@ -26,6 +26,24 @@ import {
 } from './voice';
 import { FoundationError } from '../foundation/types';
 
+interface WhatsAppApprovalReference {
+  kind: 'task' | 'subtask' | 'work_order' | 'unit' | 'resident' | 'group_user';
+  groupId: string;
+  id: number;
+  taskId?: number;
+  houseId?: number;
+  sourceId: string;
+  label: string;
+}
+
+type WhatsAppApprovalShape = {
+  conversationId: z.ZodType<string>;
+  assistantMessageId: z.ZodType<string>;
+  text: z.ZodType<string>;
+  recipients: z.ZodType<string[]>;
+  references: z.ZodType<WhatsAppApprovalReference[]>;
+};
+
 const isTrimmedWithoutControlCharacters = (value: string): boolean =>
   value === value.trim() &&
   Array.from(value).every((character) => {
@@ -50,7 +68,7 @@ const workReference = z
   })
   .strict();
 
-export const whatsappApprovalInputSchema = z
+export const whatsappApprovalInputSchema: z.ZodObject<WhatsAppApprovalShape, 'strict'> = z
   .object({
     conversationId: replyIdentity,
     assistantMessageId: replyIdentity,
@@ -68,7 +86,7 @@ export const whatsappApprovalInputSchema = z
   })
   .strict();
 
-export const whatsappSendInputSchema = z
+export const whatsappSendInputSchema: z.ZodType<WhatsAppSendRequest> = z
   .object({
     chatId: recipientChatId,
     text: z

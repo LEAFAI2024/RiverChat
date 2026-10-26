@@ -382,7 +382,7 @@ export function resolveActionApproval(
 ): ActionApprovalReceipt {
   return resolveReceipt(response, input, false);
 }
-/** Server review replay may carry the original proposal; execution must use resolveActionApproval. */
+/** Review replay may read rejected receipts and the original proposal; execution uses resolveActionApproval. */
 export function resolveActionApprovalForReview(
   response: object,
   input: ActionApprovalScope & { toolCallId: string; toolName: string; arguments: unknown },
@@ -411,6 +411,7 @@ function resolveReceipt(
       (!reviewing || receipt.proposedArgumentsDigest !== argumentsDigest))
   )
     throw new ActionApprovalError('ACTION_APPROVAL_CONFLICT');
-  if (receipt.decision === 'reject') throw new ActionApprovalError('ACTION_APPROVAL_REJECTED');
+  if (!reviewing && receipt.decision === 'reject')
+    throw new ActionApprovalError('ACTION_APPROVAL_REJECTED');
   return receipt;
 }

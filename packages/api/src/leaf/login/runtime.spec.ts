@@ -193,6 +193,7 @@ interface WorkRuntimeFixture {
   workOperationOrder: string[];
   shutdownTasks: Array<() => void | Promise<void>>;
   dispose: () => Promise<void>;
+  workPushBootstrap: jest.SpyInstance;
 }
 
 async function createWorkRuntimeFixture(
@@ -241,6 +242,9 @@ async function createWorkRuntimeFixture(
   track(jest.spyOn(LeafConversationStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafComposerStore.prototype, 'bootstrap').mockResolvedValue(undefined));
   track(jest.spyOn(LeafWorkStore.prototype, 'bootstrap').mockResolvedValue(undefined));
+  const workPushBootstrap = track(
+    jest.spyOn(LeafWorkIdPushService.prototype, 'bootstrap').mockResolvedValue(undefined),
+  );
   track(
     jest
       .spyOn(VoiceSettingsStore.prototype, 'bootstrap')
@@ -550,6 +554,7 @@ async function createWorkRuntimeFixture(
     workOperationOrder,
     shutdownTasks,
     dispose,
+    workPushBootstrap,
   };
 }
 
@@ -1448,17 +1453,25 @@ describe('LEAF runtime WhatsApp agent query surface', () => {
 });
 
 describe('LEAF work ID push bootstrap configuration', () => {
-  it('does not initialize the push ledger when its token is missing, while work queries remain ready', async () => {
-    const pushBootstrap = jest
-      .spyOn(LeafWorkIdPushService.prototype, 'bootstrap')
-      .mockRejectedValue(new Error('push ledger DDL must not run'));
-    let fixture: WorkRuntimeFixture | undefined;
-
+  it('initializes native refresh but keeps the external push route unavailable without its token', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false);
+    const app = express();
+    app.use('/', fixture.runtime.workIdPushRouter);
+    const server = createHttpServer(app);
     try {
-      fixture = await createWorkRuntimeFixture(() => false);
       await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(pushBootstrap).not.toHaveBeenCalled();
+      expect(fixture.workPushBootstrap).toHaveBeenCalledTimes(1);
       expect(fixture.runtime.getReadiness()).toBe('ready');
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (address == null || typeof address === 'string')
+        throw new Error('RUNTIME_PUSH_TEST_ADDRESS_UNAVAILABLE');
+      const response = await fetch(`http://127.0.0.1:${address.port}/`, { method: 'POST' });
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({
+        success: false,
+        code: 'WORK_SOURCE_UNAVAILABLE',
+      });
       const workTool = fixture.response.locals.leafWorkToolPort as LeafWorkToolPort | undefined;
       if (!workTool) throw new Error('RUNTIME_WORK_SQL_PORT_NOT_INSTALLED');
       await workTool({
@@ -1468,8 +1481,14 @@ describe('LEAF work ID push bootstrap configuration', () => {
       });
       expect(fixture.executeSql).toHaveBeenCalledTimes(1);
     } finally {
-      await fixture?.dispose();
-      pushBootstrap.mockRestore();
+      try {
+        if (server.listening)
+          await new Promise<void>((resolve, reject) =>
+            server.close((error) => (error ? reject(error) : resolve())),
+          );
+      } finally {
+        await fixture.dispose();
+      }
     }
   });
 });

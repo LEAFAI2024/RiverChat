@@ -28,6 +28,7 @@ import type { WhatsAppUploadTypeDetector } from '../whatsapp/uploadSecurity';
 import type { AuthContext, VerifiedIdentity } from '../foundation/types';
 import type { WorkHandoffRuntimeDependencies } from '../handoff/runtime';
 import type { LeafFeatureDependencies } from '../features/permissions';
+import type { WhatsAppSendProvider } from '../whatsapp/sendProvider';
 import type { VoiceConversationIdentity } from '../../voice/http';
 import type { CommunityToolPort } from '../work/community-tools';
 import type { LeafWorkAssistantSummary } from '../work/service';
@@ -124,6 +125,12 @@ type WhatsAppCompanyLineAdminRuntimeOptions = Omit<
   | 'listEnrollments'
   | 'enrollLine'
   | 'recordMutationIntent'
+  | 'registryStore'
+  | 'listProviderAccounts'
+  | 'persistMigrationSnapshot'
+  | 'listMigrationLedger'
+  | 'resolveIdentityConfirmation'
+  | 'ensureReady'
 >;
 
 /** Tracks native initialization only; external account connectivity is not readiness. */
@@ -220,6 +227,7 @@ export interface LeafRuntimeOptions
   invalidateNativeUser: (id: string) => Promise<void>;
   findOwnedComposerFiles?: ComposerFileLookup;
   detectWhatsAppUploadType?: WhatsAppUploadTypeDetector;
+  whatsappSendProvider?: WhatsAppSendProvider;
   whatsappCompanyLineAdmin?: WhatsAppCompanyLineAdminRuntimeOptions;
   actionGovernance?: ActionGovernanceDependencies;
   getNativeTenantId?: (request: Request) => string | undefined;
@@ -547,6 +555,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     env: options.env,
     isGovernedAiEnabled,
     detectUploadType: options.detectWhatsAppUploadType,
+    sendProvider: options.whatsappSendProvider,
     findNativeUser: options.findNativeUser,
     canPairCompanyUser: async (owner) => {
       const native = await options.findNativeUser(owner.riverUserId);

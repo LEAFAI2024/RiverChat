@@ -526,30 +526,41 @@ test('read tools never permit EDIT even when a manufactured review config lists 
   expect(recordDecision).not.toHaveBeenCalled();
 });
 
-test('review lookup preserves exact native identity and does not authorize rejected actions', async () => {
+test('review lookup replays rejection without authorizing execution or accepting changed identity or arguments', async () => {
   const { response } = setup();
   await bindConsumedActionApprovals(
     response,
     { ...input(), decisions: { 'call-1': { type: 'reject' } } },
     async () => claim(),
   );
-  expect(() =>
+  expect(
     resolveActionApprovalForReview(response, {
       ...scope,
       toolName,
       toolCallId: 'call-1',
       arguments: args,
     }),
-  ).toThrow('ACTION_APPROVAL_REJECTED');
-  expect(() =>
-    resolveActionApprovalForReview(response, {
-      ...scope,
-      tenantId: undefined,
-      toolName,
-      toolCallId: 'call-1',
-      arguments: args,
-    }),
-  ).toThrow('ACTION_APPROVAL_CONFLICT');
+  ).toMatchObject({ decision: 'reject', ...scope });
+  expect(() => lookup(response)).toThrow('ACTION_APPROVAL_REJECTED');
+  for (const change of [
+    { tenantId: undefined },
+    { generationTenantId: 'other' },
+    { userId: 'other' },
+    { conversationId: 'other' },
+    { runEpoch: 999 },
+    { assistantMessageId: 'other' },
+    { toolName: 'other' },
+    { arguments: { ...args, text: 'Changed text' } },
+  ])
+    expect(() =>
+      resolveActionApprovalForReview(response, {
+        ...scope,
+        toolName,
+        toolCallId: 'call-1',
+        arguments: args,
+        ...change,
+      }),
+    ).toThrow('ACTION_APPROVAL_CONFLICT');
 });
 
 test.each(whatsappActionToolNames.filter((name) => name !== toolName))(

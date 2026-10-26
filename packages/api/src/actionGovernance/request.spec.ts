@@ -141,6 +141,7 @@ function setup(unscoped = false) {
     name = 'leaf_company_whatsapp_messages',
     resumedResponse: object = response,
     updatedInput?: Record<string, unknown>,
+    decision: 'approve' | 'reject' = 'approve',
   ) => {
     await bindConsumedActionApprovals(
       resumedResponse,
@@ -173,7 +174,7 @@ function setup(unscoped = false) {
         },
         decisions: updatedInput
           ? { call: { type: 'edit', updatedInput } }
-          : { call: { type: 'approve' } },
+          : { call: { type: decision } },
       },
       async () => ({
         ...generation,
@@ -379,6 +380,68 @@ it('allows a complete trusted low CRS assessment to send without a draft confirm
   );
   expect(state.send).toHaveBeenCalledTimes(1);
 });
+it.each([
+  ['send', 'leaf_company_whatsapp_send', false],
+  ['send', 'leaf_company_whatsapp_send', true],
+  ['messages', 'leaf_company_whatsapp_messages', false],
+  ['messages', 'leaf_company_whatsapp_messages', true],
+] as const)(
+  'replays rejected %s (%s) without execution or another terminal, aborted=%s',
+  async (operation, name, aborted) => {
+    const state = setup();
+    const input = operation === 'send' ? { ...raw, text: 'Rejected draft' } : raw;
+    const proposed = await state.review(name, input);
+    await state.approve(proposed, name, state.response, undefined, 'reject');
+    const controller = new AbortController();
+    if (aborted) controller.abort();
+    const replay = await state.hooks[0].hook(
+      {
+        hook_event_name: 'PreToolUse',
+        toolName: name,
+        toolUseId: state.call.toolCallId,
+        toolInput: proposed,
+        runId: generation.assistantMessageId,
+        executingAgentId: 'agent',
+      },
+      controller.signal,
+    );
+    expect(replay).toMatchObject({ decision: aborted ? 'deny' : 'allow' });
+    if (operation === 'send' || aborted) expect(replay).not.toHaveProperty('updatedInput');
+    const onDenied = state.hooks[0].onDenied;
+    if (!onDenied) throw new Error('Missing denial hook');
+    await onDenied(
+      {
+        hook_event_name: 'PermissionDenied',
+        toolName: name,
+        toolUseId: state.call.toolCallId,
+        toolInput: proposed,
+        runId: generation.assistantMessageId,
+        reason: 'Human rejected the exact tool proposal',
+      },
+      controller.signal,
+    );
+    await expect(
+      state.invoke(
+        operation,
+        whatsappActionInputs[operation].parse(proposed),
+        { ...state.call, toolName: name },
+        10000,
+      ),
+    ).rejects.toMatchObject({ code: 'ACTION_APPROVAL_REJECTED' });
+    expect(state.read).not.toHaveBeenCalled();
+    expect(state.send).not.toHaveBeenCalled();
+    expect(state.dependencies.outbox.settleAction).toHaveBeenCalledTimes(1);
+    expect(
+      [...state.events.values()].filter((event) => event.eventType === 'action_cancelled'),
+    ).toEqual([expect.objectContaining({ status: 'cancelled', approvalStatus: 'rejected' })]);
+    expect([...state.events.values()].some((event) => event.eventType === 'action_blocked')).toBe(
+      false,
+    );
+    expect(
+      [...state.events.values()].filter((event) => event.eventType === 'report_recorded'),
+    ).toHaveLength(1);
+  },
+);
 it('records human edits and approval before sending the exact final text, without CRS re-veto', async () => {
   const state = setup(true);
   const name = 'leaf_company_whatsapp_send';

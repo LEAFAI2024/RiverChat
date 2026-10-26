@@ -185,7 +185,12 @@ export function bindWhatsAppActionRequest(
     recordDecision: (receipt) => execution.recordDecision(receipt, options.tenantId),
     onDenied: async (input) => {
       const plan = planned.get(input.toolUseId);
-      if (!plan || plan.identity.toolName !== input.toolName) return {};
+      if (
+        !plan ||
+        plan.identity.toolName !== input.toolName ||
+        plan.approval?.decision === 'reject'
+      )
+        return {};
       await execution.recordTerminal(
         plan,
         'blocked',
@@ -213,6 +218,8 @@ export function bindWhatsAppActionRequest(
         true,
       );
       if (signal.aborted) {
+        if (plan.approval?.decision === 'reject')
+          return { decision: 'deny', reason: 'WHATSAPP_ACTION_CANCELLED' };
         await execution.recordTerminal(
           plan,
           'cancelled',
