@@ -1,3 +1,10 @@
+export function isWhatsAppBatch(requests: readonly { name: string }[]): boolean {
+  return (
+    requests.length > 0 &&
+    requests.every((request) => request.name === 'leaf_company_whatsapp_send')
+  );
+}
+
 /** Exact pending arguments remain authoritative; only the message text is editable. */
 export function whatsappDraft(
   toolName: string | undefined,
@@ -27,4 +34,10 @@ export function whatsappDraft(
 /** Matches the existing manual-send text boundary; content itself is not filtered. */
 export function validWhatsAppDraftText(text: string): boolean {
   return text.trim().length > 0 && text.length <= 65536 && !text.includes('\0');
+}
+
+/** Display the recipient without changing the authoritative chat identifier. */
+export function whatsappRecipient(chatId: string): string {
+  const phone = /^(\d+)@s\.whatsapp\.net$/.exec(chatId);
+  return phone ? `+${phone[1]}` : chatId;
 }

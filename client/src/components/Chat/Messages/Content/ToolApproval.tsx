@@ -1,4 +1,5 @@
 import { useId, useContext, useEffect, useMemo } from 'react';
+import { useAtom, useAtomValue } from 'jotai';
 import { Button, TextareaAutosize } from '@librechat/client';
 import {
   X,
@@ -11,10 +12,16 @@ import {
 } from 'lucide-react';
 import type { Agents } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import {
+  approvalPanelOpenFamily,
+  pendingApprovalActionFamily,
+  useComposerPresentsApproval,
+  whatsappReviewActionFamily,
+} from '~/components/Chat/approval/state';
 import { whatsappDraft, validWhatsAppDraftText } from '~/components/Chat/approval/whatsapp';
-import { useComposerPresentsApproval } from '~/components/Chat/approval/state';
 import { boundApprovalLabel } from '~/components/Chat/approval/preview';
 import { useApprovalContext, useResumeSubmit } from './ApprovalContext';
+import WhatsAppMark from '~/components/Chat/approval/Mark';
 import { ChatContext } from '~/Providers/ChatContext';
 import { useLocalize } from '~/hooks';
 import { cn, logger } from '~/utils';
@@ -102,6 +109,9 @@ export default function ToolApproval({
     background: 'com_ui_tool_approval_background_unavailable',
   };
   const conversationId = useContext(ChatContext)?.conversation?.conversationId;
+  const [, setPanelOpen] = useAtom(approvalPanelOpenFamily(conversationId ?? ''));
+  const [, setOpenedWhatsAppAction] = useAtom(whatsappReviewActionFamily(conversationId ?? ''));
+  const pendingAction = useAtomValue(pendingApprovalActionFamily(conversationId ?? ''));
   const composerPresents = useComposerPresentsApproval(conversationId, actionId);
   const deferToComposer = surface === 'thread' && composerPresents;
   const canAllowAlways = approval.allow_always === true && allowedDecisions.includes('approve');
@@ -278,6 +288,31 @@ export default function ToolApproval({
     return null;
   }
 
+  if (
+    isWhatsApp &&
+    surface === 'thread' &&
+    pendingAction?.actionId === actionId &&
+    pendingAction.payload.type === 'tool_approval'
+  ) {
+    return (
+      <div className="my-2 flex flex-wrap items-center gap-2 text-sm" data-testid="tool-approval">
+        <WhatsAppMark />
+        <span className="text-text-primary">{localize('com_ui_whatsapp_draft_ready')}</span>
+        <Button
+          variant="hyperlink"
+          size="bare"
+          onClick={() => {
+            setOpenedWhatsAppAction(actionId);
+            setPanelOpen(true);
+          }}
+        >
+          {localize('com_ui_whatsapp_view_draft')}
+        </Button>
+        <span className="text-text-primary">{localize('com_ui_whatsapp_approval_needed')}</span>
+      </div>
+    );
+  }
+
   const descriptionNode = safeDescription != null && safeDescription.length > 0 && (
     <p className="text-text-secondary text-sm">{safeDescription}</p>
   );
@@ -300,7 +335,11 @@ export default function ToolApproval({
 
   return (
     <div
-      className="border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2 rounded-lg border p-3"
+      className={
+        isWhatsApp && surface === 'composer'
+          ? 'mt-3 flex w-full flex-col gap-2'
+          : 'border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2 rounded-lg border p-3'
+      }
       data-testid="tool-approval"
       data-tool-call-id={toolCallId}
     >

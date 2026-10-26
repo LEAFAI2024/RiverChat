@@ -8,16 +8,6 @@ import { composerOverlayCountFamily } from '~/components/Chat/Input/overlay';
 import ApprovalProvider from '../../Messages/Content/ApprovalContext';
 import { pendingApprovalActionFamily } from '../state';
 
-jest.mock('@librechat/client', () => ({
-  Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button {...props}>{children}</button>
-  ),
-  TextareaAutosize: (props: React.TextareaHTMLAttributes<HTMLTextAreaElement>) => (
-    <textarea {...props} />
-  ),
-  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
-}));
-
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string | number, string | number>) => {
     const labels: Record<string, string> = {
@@ -37,9 +27,22 @@ jest.mock('~/hooks', () => ({
       com_ui_reject: 'Reject',
       com_ui_continue: 'Continue',
       com_ui_collapse: 'Collapse',
+      com_ui_close: 'Close',
+      com_ui_whatsapp_view_draft: 'View WhatsApp draft',
+      com_ui_whatsapp_review_message: 'Review WhatsApp message',
+      com_ui_whatsapp_approval_text: 'Message text',
+      com_ui_whatsapp_recipient: `Recipient ${values?.[0]}`,
+      com_ui_whatsapp_edit_message: 'Edit message',
+      com_ui_whatsapp_send_message: 'Send message',
+      com_ui_whatsapp_cancel_message: 'Cancel message',
     };
     return labels[key] ?? key;
   },
+}));
+
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string) => (key === 'com_ui_close' ? 'Close' : key),
 }));
 
 jest.mock('~/data-provider', () => ({
@@ -87,7 +90,159 @@ const pendingAction: Agents.PendingAction = {
   },
 };
 
+function renderWhatsAppRequests(requests: Agents.ToolApprovalInterruptPayload['action_requests']) {
+  const action: Agents.PendingAction = {
+    ...pendingAction,
+    payload: {
+      type: 'tool_approval',
+      action_requests: requests,
+      review_configs: requests.map((request) => ({
+        action_name: request.name,
+        tool_call_id: request.tool_call_id,
+        allowed_decisions: ['approve', 'reject', 'edit'],
+      })),
+    },
+  };
+  const store = createStore();
+  store.set(pendingApprovalActionFamily('conversation-1'), action);
+  render(
+    <RecoilRoot>
+      <JotaiProvider store={store}>
+        <ApprovalProvider pendingAction={action}>
+          <PendingToolApprovalPanel conversationId="conversation-1" />
+          <PendingToolApprovalButton conversationId="conversation-1" />
+        </ApprovalProvider>
+      </JotaiProvider>
+    </RecoilRoot>,
+  );
+  return { store, action };
+}
+
+const whatsappRequest = {
+  name: 'leaf_company_whatsapp_send',
+  tool_call_id: 'call-wa',
+  arguments: { chatId: '60164154938@s.whatsapp.net', text: 'Draft text' },
+};
+
 describe('PendingToolApproval', () => {
+  test('allows rejection of unreadable WhatsApp arguments without enabling approval', () => {
+    renderWhatsAppRequests([
+      { ...whatsappRequest, arguments: { chatId: '60164154938@s.whatsapp.net' } },
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    expect(screen.getByRole('button', { name: 'Cancel message' })).toBeEnabled();
+  });
+
+  test('keeps multi-message approval closed and requires a decision on every message', () => {
+    renderWhatsAppRequests([
+      whatsappRequest,
+      {
+        ...whatsappRequest,
+        tool_call_id: 'call-wa-2',
+        arguments: { chatId: '60123456789@s.whatsapp.net', text: 'Second draft' },
+      },
+    ]);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
+    expect(screen.getByText('+60123456789')).toBeVisible();
+    const approve = screen.getAllByRole('button', { name: 'Approve' });
+    fireEvent.click(approve[0]);
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+    fireEvent.click(approve[1]);
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+  });
+
+  test('keeps WhatsApp drafts closed until clicked and preserves exact edits across popup close', () => {
+    const whatsappAction: Agents.PendingAction = {
+      ...pendingAction,
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          {
+            name: 'leaf_company_whatsapp_send',
+            tool_call_id: 'call-wa',
+            arguments: {
+              groupId: '764',
+              accountId: 'dcd09574-da15-4bf0-a97c-2afe58b7ff09',
+              chatId: '60164154938@s.whatsapp.net',
+              text: 'Original draft',
+            },
+          },
+        ],
+        review_configs: [
+          {
+            action_name: 'leaf_company_whatsapp_send',
+            tool_call_id: 'call-wa',
+            allowed_decisions: ['approve', 'reject', 'edit'],
+          },
+        ],
+      },
+    };
+    const store = createStore();
+    store.set(pendingApprovalActionFamily('conversation-1'), whatsappAction);
+    render(
+      <RecoilRoot>
+        <JotaiProvider store={store}>
+          <ApprovalProvider pendingAction={whatsappAction}>
+            <PendingToolApprovalPanel conversationId="conversation-1" />
+            <PendingToolApprovalButton conversationId="conversation-1" />
+          </ApprovalProvider>
+        </JotaiProvider>
+      </RecoilRoot>,
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(store.get(composerOverlayCountFamily('conversation-1'))).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
+    expect(screen.getByRole('dialog', { name: 'Review WhatsApp message' })).toBeInTheDocument();
+    expect(screen.getByText('+60164154938')).toBeInTheDocument();
+    expect(
+      screen.queryByText(/accountId|s\.whatsapp\.net|Proposed arguments/),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+    const editor = screen.getByRole('textbox', { name: 'Message text' });
+    fireEvent.change(editor, { target: { value: '' } });
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    fireEvent.change(editor, { target: { value: '  Human final text\nunchanged whitespace  ' } });
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(store.get(pendingApprovalActionFamily('conversation-1'))).toEqual(whatsappAction);
+    fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
+    expect(screen.getByRole('textbox', { name: 'Message text' })).toHaveValue(
+      '  Human final text\nunchanged whitespace  ',
+    );
+  });
+  test('shows message text without WhatsApp transport arguments in a mixed batch', async () => {
+    const args = {
+      ...whatsappRequest.arguments,
+      accountId: 'private-account-id',
+      groupId: '764',
+    };
+    const { store, action } = renderWhatsAppRequests([
+      { ...whatsappRequest, arguments: args },
+      {
+        name: 'bash_tool',
+        source: 'librechat_code',
+        tool_call_id: 'call-bash',
+        arguments: { command: 'npm test -- new' },
+      },
+    ]);
+
+    expect(await screen.findByRole('region', { name: 'Review 2 actions' })).toBeVisible();
+    expect(screen.getByText('Draft text')).toBeVisible();
+    expect(screen.getByText('Recipient +60164154938')).toBeVisible();
+    expect(screen.getByText('npm test -- new')).toBeVisible();
+    expect(screen.getByText('Proposed command')).toBeVisible();
+    expect(
+      screen.queryByText(/accountId|private-account-id|s\.whatsapp\.net/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(JSON.stringify(args))).not.toBeInTheDocument();
+    expect(store.get(pendingApprovalActionFamily('conversation-1'))).toEqual(action);
+    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  });
   test('reviews the authoritative batch beside the composer and can be collapsed', async () => {
     const jotaiStore = createStore();
     jotaiStore.set(pendingApprovalActionFamily('conversation-1'), pendingAction);

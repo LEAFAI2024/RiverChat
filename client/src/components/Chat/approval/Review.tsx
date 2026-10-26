@@ -5,18 +5,21 @@ import { ChevronDown, ChevronUp, ShieldQuestion, TriangleAlert } from 'lucide-re
 import type { Agents } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import {
+  approvalPanelOpenFamily,
+  pendingApprovalActionFamily,
+  whatsappReviewActionFamily,
+} from '~/components/Chat/approval/state';
+import {
   useApprovalContext,
   useResumeSubmit,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
-import {
-  approvalPanelOpenFamily,
-  pendingApprovalActionFamily,
-} from '~/components/Chat/approval/state';
 import { buildApprovalPreview, buildApprovalPreviews } from '~/components/Chat/approval/preview';
+import { isWhatsAppBatch, whatsappDraft, whatsappRecipient } from './whatsapp';
 import ToolApproval from '~/components/Chat/Messages/Content/ToolApproval';
 import { useComposerOverlay } from '~/components/Chat/Input/overlay';
-import { whatsappDraft } from './whatsapp';
 import { useLocalize } from '~/hooks';
+import WhatsAppDraft from './Draft';
+import WhatsAppMark from './Mark';
 
 function usePendingToolApproval(conversationId: string) {
   const pendingAction = useAtomValue(pendingApprovalActionFamily(conversationId));
@@ -60,17 +63,20 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
   const localize = useLocalize();
   const pendingAction = usePendingToolApproval(conversationId);
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
+  const openedWhatsAppAction = useAtomValue(whatsappReviewActionFamily(conversationId));
   const { getDecisions, getStatus, isReady } = useApprovalContext();
   const { submitToolApproval } = useResumeSubmit();
   const actionId = pendingAction?.actionId;
+  const isWhatsApp =
+    pendingAction != null && isWhatsAppBatch(pendingAction.payload.action_requests);
 
   useEffect(() => {
-    if (actionId != null) {
+    if (actionId != null && !isWhatsApp) {
       setOpen(true);
     }
-  }, [actionId, setOpen]);
+  }, [actionId, isWhatsApp, setOpen]);
 
-  useComposerOverlay(conversationId, open && pendingAction != null);
+  useComposerOverlay(conversationId, !isWhatsApp && open && pendingAction != null);
 
   const reviews = useMemo(() => {
     if (pendingAction == null) return [];
@@ -86,8 +92,16 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
     }));
   }, [pendingAction]);
 
-  if (!open || pendingAction == null) {
+  if (
+    !open ||
+    pendingAction == null ||
+    (isWhatsApp && openedWhatsAppAction !== pendingAction.actionId)
+  ) {
     return null;
+  }
+
+  if (isWhatsApp) {
+    return <WhatsAppDraft action={pendingAction} onClose={() => setOpen(false)} />;
   }
 
   const decisions = getDecisions(pendingAction.actionId);
@@ -119,9 +133,8 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
               <Button
                 type="button"
                 variant="quiet"
-                size="icon"
+                size="icon-xs"
                 aria-label={localize('com_ui_collapse')}
-                className="size-auto rounded-md p-1"
                 onClick={() => setOpen(false)}
               >
                 <ChevronDown className="size-4" aria-hidden="true" />
@@ -156,7 +169,9 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
               {request.name === 'leaf_company_whatsapp_send' && whatsapp != null && (
                 <div className="space-y-2">
                   <p className="text-text-secondary text-xs break-all">
-                    {localize('com_ui_whatsapp_recipient', { 0: whatsapp.chatId })}
+                    {localize('com_ui_whatsapp_recipient', {
+                      0: whatsappRecipient(whatsapp.chatId),
+                    })}
                   </p>
                   <p className="border-border-light bg-surface-tertiary text-text-primary max-h-52 overflow-auto rounded-lg border p-3 text-sm break-words whitespace-pre-wrap">
                     {whatsapp.text}
@@ -244,32 +259,49 @@ export const PendingToolApprovalButton = memo(function PendingToolApprovalButton
   const localize = useLocalize();
   const pendingAction = usePendingToolApproval(conversationId);
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
+  const [, setOpenedWhatsAppAction] = useAtom(whatsappReviewActionFamily(conversationId));
 
   if (pendingAction == null) {
     return null;
   }
 
   const count = pendingAction.payload.action_requests.length;
+  const isWhatsApp = isWhatsAppBatch(pendingAction.payload.action_requests);
+  let label: TranslationKeys = count === 1 ? 'com_ui_review_action' : 'com_ui_review_actions';
+  if (isWhatsApp) label = 'com_ui_whatsapp_view_draft';
   return (
-    <Button
-      type="button"
-      variant="quiet"
-      size="sm"
-      aria-expanded={open}
-      aria-controls="pending-tool-approval-panel"
-      onClick={() => setOpen((current) => !current)}
-      className="h-8 gap-1.5 rounded-full px-2"
-      data-testid="pending-tool-approval-button"
-    >
-      <ShieldQuestion className="size-4" aria-hidden="true" />
-      <span>
-        {localize(count === 1 ? 'com_ui_review_action' : 'com_ui_review_actions', { 0: count })}
-      </span>
-      {open ? (
-        <ChevronDown className="size-3.5" aria-hidden="true" />
-      ) : (
-        <ChevronUp className="size-3.5" aria-hidden="true" />
+    <span className={isWhatsApp ? 'inline-flex flex-wrap items-center gap-2' : undefined}>
+      <Button
+        type="button"
+        variant={isWhatsApp ? 'hyperlink' : 'quiet'}
+        size={isWhatsApp ? 'bare' : 'sm'}
+        aria-expanded={isWhatsApp ? undefined : open}
+        aria-controls={isWhatsApp ? undefined : 'pending-tool-approval-panel'}
+        aria-haspopup={isWhatsApp ? 'dialog' : undefined}
+        onClick={() => {
+          if (isWhatsApp) {
+            setOpenedWhatsAppAction(pendingAction.actionId);
+            setOpen(true);
+          } else setOpen((current) => !current);
+        }}
+        data-testid="pending-tool-approval-button"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          {isWhatsApp ? <WhatsAppMark /> : <ShieldQuestion className="size-4" aria-hidden="true" />}
+          <span>{localize(label, { 0: count })}</span>
+          {!isWhatsApp &&
+            (open ? (
+              <ChevronDown className="size-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronUp className="size-3.5" aria-hidden="true" />
+            ))}
+        </span>
+      </Button>
+      {isWhatsApp && (
+        <span className="text-text-primary text-xs">
+          {localize('com_ui_whatsapp_awaiting_approval')}
+        </span>
       )}
-    </Button>
+    </span>
   );
 });
