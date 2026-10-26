@@ -10,9 +10,8 @@ import {
   TableHeader,
   TableRow,
 } from '@librechat/client';
-import type { Components } from 'react-markdown';
+import type { Components, ExtraProps } from 'react-markdown';
 import type { Nodes, Root } from 'mdast';
-import type { Element } from 'hast';
 
 export type LiteralLink = { start: number; end: number; href: string };
 
@@ -67,7 +66,7 @@ export default function Format({
     [end, text],
   );
   const components = useMemo<Components>(() => {
-    const original = (node: Element | undefined) => {
+    const original = (node: ExtraProps['node']) => {
       const start = node?.position?.start.offset;
       const end = node?.position?.end.offset;
       if (start === undefined || end === undefined) return undefined;
