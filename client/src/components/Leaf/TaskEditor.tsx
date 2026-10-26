@@ -406,6 +406,7 @@ function TaskEditorSurface({
   if (floating) {
     return open ? (
       <InteractionPanel
+        surfaceKey="work"
         title={title}
         target={`${localize(isSubtask ? 'com_ui_leaf_work_type_subtask' : 'com_ui_leaf_work_type_task')} #${subtaskId ?? task.task_id}`}
         onClose={closeEditor}

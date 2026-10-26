@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Sparkles, X } from 'lucide-react';
 import { Button, DialogLayer, usePopoverZIndex } from '@librechat/client';
 import type { ReactNode } from 'react';
+import { InteractionTabs, useInteractionSurface } from './InteractionHost';
 import useLocalize from '~/hooks/useLocalize';
 
 /** A non-modal chat-side surface that keeps the message composer interactive. */
@@ -13,6 +14,8 @@ export default function InteractionPanel({
   onClose,
   dirty = false,
   onAskAI,
+  surfaceKey,
+  activateOnMount = true,
 }: {
   title: string;
   target: string;
@@ -20,10 +23,18 @@ export default function InteractionPanel({
   onClose: () => void;
   dirty?: boolean;
   onAskAI?: () => void;
+  surfaceKey?: string;
+  activateOnMount?: boolean;
 }) {
   const localize = useLocalize();
   const zIndex = usePopoverZIndex();
   const instanceId = useId();
+  const surface = useInteractionSurface({
+    surfaceKey: surfaceKey ?? instanceId,
+    label: `${title} · ${target}`,
+    dirty,
+    activateOnMount,
+  });
   const titleId = `chat-interaction-panel-title-${instanceId}`;
   const targetId = `chat-interaction-panel-target-${instanceId}`;
   const [composerClearance, setComposerClearance] = useState(160);
@@ -56,13 +67,16 @@ export default function InteractionPanel({
       aria-labelledby={titleId}
       aria-describedby={targetId}
       data-chat-interaction-panel="true"
+      hidden={!surface.visible}
+      aria-hidden={!surface.visible}
       style={{
         zIndex,
         bottom: composerClearance,
         maxHeight: `max(0px, calc(100dvh - ${composerClearance + 16}px))`,
       }}
-      className="bg-surface-dialog border-border-medium fixed right-4 flex w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-lg"
+      className={`bg-surface-dialog border-border-medium fixed right-4 w-[min(42rem,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border shadow-lg ${surface.visible ? 'flex' : 'hidden'}`}
     >
+      <InteractionTabs surface={surface} />
       <header className="border-border-medium flex shrink-0 items-start justify-between gap-4 border-b px-4 py-3">
         <div className="min-w-0">
           <h2 id={titleId} className="text-text-primary truncate font-semibold">
@@ -112,6 +126,6 @@ export default function InteractionPanel({
   );
   // Register this non-modal surface with the shared layering system so child
   // selects and popovers portal above it without trapping the chat composer.
-  const surface = <DialogLayer>{panel}</DialogLayer>;
-  return typeof document === 'undefined' ? surface : createPortal(surface, document.body);
+  const layer = <DialogLayer>{panel}</DialogLayer>;
+  return typeof document === 'undefined' ? layer : createPortal(layer, document.body);
 }
