@@ -598,19 +598,23 @@ it('retries reconnect listener cleanup after a synchronous Off failure', async (
   expect(ownListenerRemovals()).toHaveLength(2);
   expect(disconnect).toHaveBeenCalledTimes(1);
 });
-it('does not let a stale cancellation clear a newer request PCM correlation', async () => {
+it('correlates remote and playback PCM across pauses, reconnects and stale cancellations', async () => {
   const originalContext = window.AudioContext;
   const originalStream = window.MediaStream;
   const originalFrame = window.requestAnimationFrame;
   const originalCancel = window.cancelAnimationFrame;
   let nextFrame: FrameRequestCallback | undefined;
-  let amplitude = 0;
+  const amplitudes = [0, 0, 0];
   const source = { connect: jest.fn(), disconnect: jest.fn() };
-  const analyser = {
-    fftSize: 512,
-    connect: jest.fn(),
-    disconnect: jest.fn(),
-    getFloatTimeDomainData: jest.fn((buffer: Float32Array) => buffer.fill(amplitude)),
+  let analyserIndex = 0;
+  const createAnalyser = () => {
+    const index = analyserIndex++ % amplitudes.length;
+    return {
+      fftSize: 512,
+      connect: jest.fn(),
+      disconnect: jest.fn(),
+      getFloatTimeDomainData: jest.fn((buffer: Float32Array) => buffer.fill(amplitudes[index])),
+    };
   };
   const gain = { gain: { value: 1 }, connect: jest.fn(), disconnect: jest.fn() };
   const audioContext = {
@@ -619,14 +623,25 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
     onstatechange: null,
     createGain: jest.fn(() => gain),
     createMediaStreamSource: jest.fn(() => source),
-    createAnalyser: jest.fn(() => analyser),
+    createAnalyser: jest.fn(createAnalyser),
     close: jest.fn().mockResolvedValue(undefined),
   };
+  class ProbeStream {
+    constructor(private tracks: Pick<MediaStreamTrack, 'readyState' | 'stop'>[] = []) {}
+
+    getAudioTracks() {
+      return this.tracks;
+    }
+
+    getTracks() {
+      return this.tracks;
+    }
+  }
   Object.defineProperty(window, 'AudioContext', {
     configurable: true,
     value: jest.fn(() => audioContext),
   });
-  Object.defineProperty(window, 'MediaStream', { configurable: true, value: jest.fn() });
+  Object.defineProperty(window, 'MediaStream', { configurable: true, value: ProbeStream });
   window.requestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
     nextFrame = callback;
     return 1;
@@ -635,6 +650,12 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
 
   const fixture = setup();
   const info = jest.spyOn(console, 'info').mockImplementation(() => undefined);
+  const persisted = jest.spyOn(journal, 'persistVoiceEvent');
+  const capturedTrack = { readyState: 'live' as const, stop: jest.fn() };
+  Object.defineProperty(fixture.element, 'captureStream', {
+    configurable: true,
+    value: () => new ProbeStream([capturedTrack]),
+  });
   let handler!: TextStreamHandler;
   jest.spyOn(fixture.room, 'registerTextStreamHandler').mockImplementation((_topic, callback) => {
     handler = callback;
@@ -674,6 +695,11 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
     );
     jest.spyOn(track, 'attach').mockImplementation((element?: HTMLMediaElement) => {
       if (!element) throw new Error('TEST_REQUIRES_AUDIO_ELEMENT');
+      Object.defineProperty(element, 'srcObject', {
+        configurable: true,
+        writable: true,
+        value: new ProbeStream([track.mediaStreamTrack]),
+      });
       return element;
     });
     jest.spyOn(track, 'detach').mockImplementation((element: HTMLMediaElement) => element);
@@ -688,22 +714,38 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
 
     expect(nextFrame).toBeDefined();
     nextFrame!(0);
-    amplitude = 0.1;
+    amplitudes.fill(0.1);
     nextFrame!(16);
-    amplitude = 0;
+    const newerRequestId = crypto.randomUUID();
+    fixture.voice.setActiveRequestId(newerRequestId);
+    amplitudes.fill(0);
     nextFrame!(32);
 
     const outputEvents = info.mock.calls
       .filter(([label]) => label === '[NaturalVoice] Media event')
       .map(([, payload]) => JSON.parse(payload as string))
-      .filter((entry) => ['benchmark.remote_start', 'benchmark.remote_end'].includes(entry.event));
+      .filter((entry) =>
+        [
+          'benchmark.remote_start',
+          'benchmark.remote_end',
+          'benchmark.output_start',
+          'benchmark.output_end',
+          'benchmark.output_input_start',
+          'benchmark.output_input_end',
+        ].includes(entry.event),
+      );
     expect(outputEvents).toMatchObject([
       { event: 'benchmark.remote_start', request_id: requestId },
+      { event: 'benchmark.output_input_start', request_id: requestId },
+      { event: 'benchmark.output_start', request_id: requestId },
       { event: 'benchmark.remote_end', request_id: requestId },
+      { event: 'benchmark.output_input_end', request_id: requestId },
+      { event: 'benchmark.output_end', request_id: requestId },
     ]);
+    expect(persisted).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'benchmark.output_start', request_id: requestId }),
+    );
 
-    const newerRequestId = crypto.randomUUID();
-    fixture.voice.setActiveRequestId(newerRequestId);
     fixture.room.emit(RoomEvent.Reconnecting);
     expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({
       event: 'room.reconnecting',
@@ -722,7 +764,7 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
       event: 'playback.waiting',
       request_id: requestId,
     });
-    amplitude = 0.1;
+    amplitudes.fill(0.1);
     nextFrame!(40);
     const resumedStart = info.mock.calls
       .filter(([label]) => label === '[NaturalVoice] Media event')
@@ -730,24 +772,104 @@ it('does not let a stale cancellation clear a newer request PCM correlation', as
       .filter((entry) => entry.event === 'benchmark.remote_start')
       .at(-1);
     expect(resumedStart).toMatchObject({ request_id: requestId });
+    const resumedOutput = info.mock.calls
+      .filter(([label]) => label === '[NaturalVoice] Media event')
+      .map(([, payload]) => JSON.parse(payload as string))
+      .filter((entry) => entry.event === 'benchmark.output_start')
+      .at(-1);
+    expect(resumedOutput).toMatchObject({ request_id: requestId });
     fixture.element.dispatchEvent(new Event('waiting'));
     expect(JSON.parse(info.mock.calls.at(-1)?.[1] as string)).toMatchObject({
       event: 'playback.waiting',
       request_id: requestId,
     });
-    amplitude = 0;
+    amplitudes.fill(0);
     nextFrame!(44);
 
-    fixture.voice.setActiveRequestId(undefined, requestId);
+    // The decoded and captureStream probes drain independently of remote PCM.
+    expect(audioContext.createAnalyser).toHaveBeenCalledTimes(3);
+    fixture.voice.setActiveRequestId(requestId);
+    amplitudes.fill(0.1);
+    nextFrame!(60);
+    fixture.voice.setActiveRequestId(newerRequestId);
+    amplitudes[0] = 0;
+    nextFrame!(64);
+    amplitudes[0] = 0.1;
+    nextFrame!(68);
+    amplitudes[1] = 0;
+    nextFrame!(72);
+    amplitudes[2] = 0;
+    nextFrame!(76);
+    const lastEvent = (event: string) =>
+      info.mock.calls
+        .filter(([label]) => label === '[NaturalVoice] Media event')
+        .map(([, payload]) => JSON.parse(payload as string))
+        .filter((entry) => entry.event === event)
+        .at(-1);
+    expect(lastEvent('benchmark.remote_start')).toMatchObject({ request_id: newerRequestId });
+    expect(lastEvent('benchmark.output_input_end')).toMatchObject({ request_id: requestId });
+    expect(lastEvent('benchmark.output_end')).toMatchObject({ request_id: requestId });
+
+    amplitudes.fill(0.1);
+    nextFrame!(80);
+    expect(lastEvent('benchmark.output_start')).toMatchObject({ request_id: newerRequestId });
+    fixture.voice.setActiveRequestId(undefined, newerRequestId);
+    amplitudes.fill(0);
+    nextFrame!(84);
+    // Cancellation clears future associations, not the identity of a draining segment.
+    expect(lastEvent('benchmark.output_input_end')).toMatchObject({ request_id: newerRequestId });
+    expect(lastEvent('benchmark.output_end')).toMatchObject({ request_id: newerRequestId });
     const priorCallCount = info.mock.calls.length;
-    amplitude = 0.1;
-    nextFrame!(48);
+    amplitudes.fill(0.1);
+    nextFrame!(88);
     const uncorrelatedStart = info.mock.calls
       .slice(priorCallCount)
       .filter(([label]) => label === '[NaturalVoice] Media event')
       .map(([, payload]) => JSON.parse(payload as string))
       .find((entry) => entry.event === 'benchmark.remote_start');
     expect(uncorrelatedStart).not.toHaveProperty('request_id');
+    const uncorrelatedOutput = info.mock.calls
+      .slice(priorCallCount)
+      .filter(([label]) => label === '[NaturalVoice] Media event')
+      .map(([, payload]) => JSON.parse(payload as string))
+      .find((entry) => entry.event === 'benchmark.output_start');
+    expect(uncorrelatedOutput).toBeDefined();
+    expect(uncorrelatedOutput).not.toHaveProperty('request_id');
+    expect(lastEvent('benchmark.output_input_start')).not.toHaveProperty('request_id');
+    // A known next request cannot retroactively label an unassociated segment.
+    fixture.voice.setActiveRequestId(requestId);
+    amplitudes.fill(0);
+    nextFrame!(92);
+    expect(lastEvent('benchmark.output_input_end')).not.toHaveProperty('request_id');
+    expect(lastEvent('benchmark.output_end')).not.toHaveProperty('request_id');
+    amplitudes.fill(0.1);
+    nextFrame!(96);
+    fixture.room.emit(RoomEvent.TrackUnsubscribed, track, publication, participant);
+    // Remote removal clears its latch before the output probes are removed.
+    expect(lastEvent('benchmark.output_input_track_removed')).toMatchObject({
+      request_id: requestId,
+    });
+    expect(lastEvent('benchmark.output_track_removed')).toMatchObject({ request_id: requestId });
+    fixture.room.emit(RoomEvent.TrackSubscribed, track, publication, participant);
+    fixture.voice.setActiveRequestId(requestId);
+    nextFrame!(100);
+    const failSample = () => {
+      throw new Error('PCM sample unavailable');
+    };
+    audioContext.createAnalyser.mock.results[5].value.getFloatTimeDomainData.mockImplementationOnce(
+      failSample,
+    );
+    nextFrame!(104);
+    expect(lastEvent('benchmark.output_unavailable')).toMatchObject({ request_id: requestId });
+    expect(lastEvent('benchmark.output_track_removed')).not.toHaveProperty('request_id');
+    audioContext.createAnalyser.mock.results[4].value.getFloatTimeDomainData.mockImplementationOnce(
+      failSample,
+    );
+    nextFrame!(108);
+    expect(lastEvent('benchmark.output_input_unavailable')).toMatchObject({
+      request_id: requestId,
+    });
+    expect(lastEvent('benchmark.output_input_track_removed')).not.toHaveProperty('request_id');
     await fixture.voice.ports.disposeMedia();
   } finally {
     Object.defineProperty(window, 'AudioContext', { configurable: true, value: originalContext });

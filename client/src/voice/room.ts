@@ -30,7 +30,8 @@ export function createVoiceRoom(
   let media: ReturnType<typeof createVoiceMedia> | undefined;
   let audioLevel: ReturnType<typeof createVoiceAudioLevelChannel> | undefined;
   let activeSpeakersHandler:
-    ((speakers: Array<{ sid: string; audioLevel: number }>) => void) | undefined;
+    | ((speakers: Array<{ sid: string; audioLevel: number }>) => void)
+    | undefined;
   let reconnectingHandler: (() => void) | undefined;
   let reconnectedHandler: (() => void) | undefined;
   let closed = false;
@@ -39,12 +40,14 @@ export function createVoiceRoom(
   let identity: { voice_session_id: string; conversation_id: string } | undefined;
   let activeRequestId: string | undefined;
   let outputRequestId: string | undefined;
+  const outputProbeRequests = new Map<'output' | 'output_input', string | undefined>();
   let began = 0;
   let recording: ReturnType<typeof createVoiceRecording> | undefined;
   let benchmark: ReturnType<typeof createVoicePcmBenchmark> | undefined;
   let recordingDestination: MediaStreamAudioDestinationNode | undefined;
   let openingStream:
-    { identity: string; reader: TextStreamReader; receive: () => void } | undefined;
+    | { identity: string; reader: TextStreamReader; receive: () => void }
+    | undefined;
   let disposingMedia: Promise<void> | undefined;
   const senderSnapshots = new Set<'ready' | 'before_close'>();
   const disconnectingRooms = new WeakMap<Room, Promise<void>>();
@@ -126,6 +129,19 @@ export function createVoiceRoom(
     } else if (event === 'benchmark.remote_unavailable') {
       outputRequestId = activeRequestId;
       correlatedRequestId = outputRequestId;
+    } else if (event.startsWith('benchmark.output_')) {
+      const probe = event.startsWith('benchmark.output_input_') ? 'output_input' : 'output';
+      // Each probe can drain after the next remote onset. Keep its own onset ID,
+      // including an unassociated onset, until that segment ends or is removed.
+      if (event.endsWith('_start')) outputProbeRequests.set(probe, outputRequestId);
+      correlatedRequestId = outputProbeRequests.get(probe);
+      if (
+        event.endsWith('_end') ||
+        event.endsWith('_unavailable') ||
+        event.endsWith('_track_removed')
+      ) {
+        outputProbeRequests.delete(probe);
+      }
     }
     const entry = {
       ...identity,
