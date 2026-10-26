@@ -17,7 +17,7 @@ import { InlineWorkReferencesProvider } from './inlineReferences';
 
 const submittedSelections = new Map<string, SelectedReference[]>();
 const invalidSubmittedSelections = new Set<string>();
-const MAX_SELECTED_REFERENCES = 100;
+export const MAX_SELECTED_REFERENCES = 100;
 const unchangedText = (value: string) =>
   value === value.trim() &&
   Array.from(value).every((character) => {

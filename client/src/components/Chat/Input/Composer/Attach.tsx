@@ -1,14 +1,9 @@
 import { useRef, useState, useEffect } from 'react';
-import { X } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
-import {
-  AttachmentIcon,
-  DropdownPopup,
-  FileUpload,
-  IconButton,
-  TooltipAnchor,
-} from '@librechat/client';
+import { Plus, Search, X } from 'lucide-react';
+import { DropdownPopup, FileUpload, IconButton, TooltipAnchor } from '@librechat/client';
 import { SharePointPickerDialog } from '~/components/SharePoint';
+import SearchAndAttachDialog from './SearchAndAttachDialog';
 import useAttachItems from '~/hooks/Input/useAttachItems';
 import { isUnifiedUploadMode } from '~/utils';
 import { useLocalize } from '~/hooks';
@@ -35,6 +30,7 @@ export default function Attach({
 }: AttachProps) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const sharePointTriggerRef = useRef<HTMLElement | null>(null);
   const attach = useAttachItems({
     ...params,
@@ -43,23 +39,19 @@ export default function Attach({
   useEffect(() => {
     if (open) onOpened?.();
   }, [open, onOpened]);
-  const label = localize(dictating ? 'com_ui_cancel' : 'com_ui_upload_files');
-  const trigger = dictating ? (
-    <IconButton label={label} onClick={onCancel} disabled={disabled}>
-      <X className="size-5" aria-hidden="true" />
-    </IconButton>
-  ) : (
+  const label = localize('com_ui_add_or_search');
+  const trigger = (
     <TooltipAnchor
       description={label}
       render={
         <Ariakit.MenuButton
-          disabled={disabled || !canAttach}
+          disabled={disabled}
           aria-label={label}
           data-testid="composer-palette-button"
           data-upload-shortcut="true"
           className="hover:bg-surface-composer-hover focus-visible:ring-text-primary size-theme-control rounded-theme-control-round flex items-center justify-center p-1 focus-visible:ring-2 focus-visible:outline-none"
         >
-          <AttachmentIcon />
+          <Plus className="size-5" aria-hidden="true" />
         </Ariakit.MenuButton>
       }
     />
@@ -68,38 +60,49 @@ export default function Attach({
   return (
     <>
       <FileUpload ref={attach.inputRef} handleFileChange={attach.onFileChange}>
-        {dictating ? (
-          trigger
-        ) : (
-          <DropdownPopup
-            menuId={`composer-attach-menu-${index}`}
-            isOpen={open}
-            setIsOpen={setOpen}
-            modal={false}
-            portal
-            portalElement={getMainLandmark}
-            unmountOnHide
-            trigger={trigger}
-            items={attach.entries.map((entry) => ({
-              id: entry.id,
-              label: entry.label,
-              icon: entry.icon,
-              onClick: entry.onSelect,
-              ...(entry.id.startsWith('sharepoint:')
-                ? {
-                    hideOnClick: false,
-                    ref: sharePointTriggerRef,
-                    onClick: (event) => {
-                      sharePointTriggerRef.current = event.currentTarget;
-                      entry.onSelect();
-                    },
-                    render: (props) => <button {...props} />,
-                  }
-                : {}),
-            }))}
-          />
-        )}
+        <DropdownPopup
+          menuId={`composer-attach-menu-${index}`}
+          isOpen={open}
+          setIsOpen={setOpen}
+          modal={false}
+          portal
+          portalElement={getMainLandmark}
+          unmountOnHide
+          trigger={trigger}
+          items={[
+            {
+              id: 'search-and-attach',
+              label: localize('com_ui_leaf_search_attach'),
+              icon: <Search className="size-4" aria-hidden="true" />,
+              onClick: () => setSearchOpen(true),
+            },
+            ...(canAttach
+              ? attach.entries.map((entry) => ({
+                  id: entry.id,
+                  label: entry.label,
+                  icon: entry.icon,
+                  onClick: entry.onSelect,
+                  ...(entry.id.startsWith('sharepoint:')
+                    ? {
+                        hideOnClick: false,
+                        ref: sharePointTriggerRef,
+                        onClick: (event) => {
+                          sharePointTriggerRef.current = event.currentTarget;
+                          entry.onSelect();
+                        },
+                        render: (props) => <button {...props} />,
+                      }
+                    : {}),
+                }))
+              : []),
+          ]}
+        />
       </FileUpload>
+      {dictating && (
+        <IconButton label={localize('com_ui_cancel')} onClick={onCancel} disabled={disabled}>
+          <X className="size-5" aria-hidden="true" />
+        </IconButton>
+      )}
       <SharePointPickerDialog
         isOpen={attach.isSharePointDialogOpen}
         onOpenChange={attach.setIsSharePointDialogOpen}
@@ -107,6 +110,11 @@ export default function Attach({
         isDownloading={attach.isProcessing}
         downloadProgress={attach.downloadProgress}
         maxSelectionCount={attach.maxSelectionCount}
+      />
+      <SearchAndAttachDialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        conversationId={params.conversationId}
       />
     </>
   );
