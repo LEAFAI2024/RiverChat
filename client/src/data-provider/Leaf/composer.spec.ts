@@ -616,6 +616,107 @@ describe('hydrated native composer persistence with real AES cache and session r
     expect(() => controller.capture(target)).toThrow('LEAF_COMPOSER_REVISION_CONFLICT');
   });
 
+  test.each([undefined, 500])(
+    'scoped replay and writes isolate an unrelated transport failure (HTTP %s)',
+    async (status) => {
+      await login();
+      const fixture = serverFixture();
+      const controller = new LeafComposerController(cache, fixture.transport);
+      await controller.initialize(context('A'));
+      const failure = status === undefined ? new AxiosError('Synthetic outage') : rejection(status);
+      const originalSave = fixture.save.getMockImplementation()!;
+      fixture.save.mockImplementation(async (input) => {
+        if (composerTargetKey(input) === composerTargetKey(target)) throw failure;
+        return originalSave(input);
+      });
+      await expect(controller.write(controller.capture(target), state)).rejects.toBe(failure);
+      const failedOperation = fixture.save.mock.calls[0][0];
+      const retained = await cache.read('A', 'composer-v1');
+      const current = { ...target, slot: { kind: 'new' as const, index: 1 } };
+
+      await expect(controller.replay([current])).resolves.toBeUndefined();
+      expect(fixture.save).toHaveBeenCalledTimes(1);
+      expect(await cache.read('A', 'composer-v1')).toEqual(retained);
+      expect(controller.getStatus()).toBe('local');
+      await expect(controller.write(controller.capture(current), state)).resolves.toBeUndefined();
+      expect(controller.getStatus()).toBe('local');
+      expect(controller.read(controller.capture(current))).toEqual(state);
+      const cached = await cache.read<{ operations: { input: LeafComposerMutation }[] }>(
+        'A',
+        'composer-v1',
+      );
+      expect(cached?.operations.map((operation) => operation.input)).toEqual([failedOperation]);
+      await expect(controller.replay([target])).rejects.toBe(failure);
+      await expect(controller.replay()).rejects.toBe(failure);
+      fixture.save.mockImplementation(originalSave);
+      await controller.replay();
+      expect(fixture.save.mock.calls.at(-1)?.[0]).toEqual(failedOperation);
+      expect(controller.getStatus()).toBe('cloud-confirmed');
+    },
+  );
+
+  test('scoped replay includes both endpoints of an atomic move and retains its operation identity', async () => {
+    await login();
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    await controller.write(controller.capture(target), state);
+    const destination = { ...target, slot: { kind: 'pending' as const, index: 0 } };
+    const move = jest.spyOn(fixture.transport, 'move');
+    move.mockRejectedValueOnce(new AxiosError('Synthetic move outage'));
+    await expect(
+      controller.move(controller.capture(target), controller.capture(destination)),
+    ).rejects.toThrow();
+    const operation = move.mock.calls[0][0];
+    await controller.replay([destination]);
+    expect(move).toHaveBeenCalledTimes(2);
+    expect(move.mock.calls[1][0]).toEqual(operation);
+    expect(controller.read(controller.capture(target)).text).toBe('');
+    expect(controller.read(controller.capture(destination))).toEqual(state);
+    expect(controller.getStatus()).toBe('cloud-confirmed');
+  });
+
+  test('scoped replay retains transitive move dependencies and rejects their failed source save', async () => {
+    await login();
+    const middle = { ...target, slot: { kind: 'pending' as const, index: 0 } };
+    const destination = {
+      ...target,
+      slot: { kind: 'conversation' as const, id: crypto.randomUUID() },
+    };
+    const save = {
+      kind: 'save' as const,
+      input: { ...target, state, expectedRevision: 0, operationId: crypto.randomUUID() },
+    };
+    const move = (from: LeafComposerTarget, to: LeafComposerTarget) => ({
+      kind: 'move' as const,
+      input: {
+        operationId: crypto.randomUUID(),
+        from: { ...from, expectedRevision: 1 },
+        to: { ...to, expectedRevision: 0 },
+      },
+    });
+    const operations = [save, move(target, middle), move(middle, destination)];
+    await cache.write('A', 'composer-v1', {
+      version: 1,
+      records: [target, middle, destination].map((entry) => ({ ...entry, revision: 1, state })),
+      operations,
+    });
+    const fixture = serverFixture();
+    fixture.transport.list = jest.fn(async () => {
+      throw new AxiosError('Synthetic offline');
+    });
+    const failure = new AxiosError('Synthetic source save failure');
+    fixture.save.mockRejectedValue(failure);
+    const controller = new LeafComposerController(cache, fixture.transport);
+    await controller.initialize(context('A'));
+    await expect(controller.replay([destination])).rejects.toBe(failure);
+    expect(fixture.save).toHaveBeenCalledWith(save.input);
+    expect(fixture.transport.move).not.toHaveBeenCalled();
+    expect(
+      (await cache.read<{ operations: typeof operations }>('A', 'composer-v1'))?.operations,
+    ).toEqual(operations);
+  });
+
   test('a read-only reload with no pending operations never posts or moves its draft', async () => {
     await login();
     const cloud = { ...target, revision: 4, state };
