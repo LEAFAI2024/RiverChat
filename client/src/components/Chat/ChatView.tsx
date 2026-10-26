@@ -33,6 +33,7 @@ import { QueuedTurnPortalProvider } from './Steering/QueuedTurnPortal';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ApprovalProvider from './Messages/Content/ApprovalContext';
 import ConversationStarters from './Input/ConversationStarters';
+import { InteractionHost } from '~/components/InteractionHost';
 import { pendingApprovalActionFamily } from './approval/state';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { composerLiftFamily } from './Input/Composer/state';
@@ -209,14 +210,16 @@ function ChatView({
   );
 
   if (!isLandingPage) {
-    content =
-      isError && messages == null ? (
+    if (isError && messages == null) {
+      content = (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4" role="alert">
           {messageReadError}
         </div>
-      ) : isLoading && messages == null && conversationId !== Constants.NEW_CONVO ? (
-        <LoadingSpinner />
-      ) : (
+      );
+    } else if (isLoading && messages == null && conversationId !== Constants.NEW_CONVO) {
+      content = <LoadingSpinner />;
+    } else {
+      content = (
         <>
           {isError && (
             <div
@@ -235,6 +238,7 @@ function ChatView({
           />
         </>
       );
+    }
   } else {
     content = <Landing centerFormOnLanding={centerFormOnLanding} />;
   }
@@ -259,58 +263,59 @@ function ChatView({
   const isSubagentThreadReadOnly = activeSubagentThread != null;
 
   return (
-    <WorkSelectionProvider
-      key={`${user?.id ?? ''}:${conversationId ?? 'new'}`}
-      userId={user?.id ?? ''}
-      messages={messages}
-      draftMessageId={latestMessage?.messageId}
-    >
-      <ReplySheetHost userId={user?.id ?? ''} conversationId={conversationId ?? ''} />
-      <AskAnswerHostProvider saveDrafts={saveDrafts}>
-        <ChatFormProvider {...methods}>
-          <ComposerRestoreProvider>
-            <QueuedTurnPortalProvider>
-              <ChatContext.Provider value={chatHelpers}>
-                <AddedChatContext.Provider value={addedChatHelpers}>
-                  <ApprovalProvider pendingAction={pendingAction}>
-                    <Presentation routePending={routePending}>
-                      <TraceSurface conversationId={conversationId}>
-                        <div className="relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
-                          <h1 className="sr-only">{pageHeading}</h1>
-                          {/* Marks the header's controls as this pane's, so a pane-scoped
+    <InteractionHost key={`${user?.id ?? ''}:${conversationId ?? 'new'}`}>
+      <WorkSelectionProvider
+        key={`${user?.id ?? ''}:${conversationId ?? 'new'}`}
+        userId={user?.id ?? ''}
+        messages={messages}
+        draftMessageId={latestMessage?.messageId}
+      >
+        <ReplySheetHost userId={user?.id ?? ''} conversationId={conversationId ?? ''} />
+        <AskAnswerHostProvider saveDrafts={saveDrafts}>
+          <ChatFormProvider {...methods}>
+            <ComposerRestoreProvider>
+              <QueuedTurnPortalProvider>
+                <ChatContext.Provider value={chatHelpers}>
+                  <AddedChatContext.Provider value={addedChatHelpers}>
+                    <ApprovalProvider pendingAction={pendingAction}>
+                      <Presentation routePending={routePending}>
+                        <TraceSurface conversationId={conversationId}>
+                          <div className="relative flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden">
+                            <h1 className="sr-only">{pageHeading}</h1>
+                            {/* Marks the header's controls as this pane's, so a pane-scoped
                         shortcut pressed from them acts here, not on the first pane. */}
-                          <div data-chat-pane-portal={index} className="contents">
-                            <Header
-                              parentConversationId={parentConversationId}
-                              readOnly={isSubagentThreadReadOnly}
-                            />
-                          </div>
-                          {index === 0 && (
-                            <GroupSwitch workOpen={workOpen} onWorkOpenChange={setWorkOpen} />
-                          )}
-                          {!isLandingPage && chatProjectId && (
-                            <ProjectBadge projectId={chatProjectId} />
-                          )}
-                          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
-                            {!isLandingPage && (
-                              <FloatingAssistant
-                                index={index}
-                                latestMessage={latestMessage}
-                                isComposerFocused={isComposerFocused}
+                            <div data-chat-pane-portal={index} className="contents">
+                              <Header
+                                parentConversationId={parentConversationId}
+                                readOnly={isSubagentThreadReadOnly}
                               />
+                            </div>
+                            {index === 0 && (
+                              <GroupSwitch workOpen={workOpen} onWorkOpenChange={setWorkOpen} />
                             )}
-                            <div
-                              data-chat-pane={index}
-                              style={
-                                isLandingPage && composerLift > 0
-                                  ? { transform: `translateY(-${composerLift}px)` }
-                                  : undefined
-                              }
-                              className={cn(
-                                'flex min-h-0 min-w-0 flex-1 flex-col',
-                                isLandingPage && 'relative',
-                                isLandingPage
-                                  ? /* The gutter is reserved once per state, wherever the
+                            {!isLandingPage && chatProjectId && (
+                              <ProjectBadge projectId={chatProjectId} />
+                            )}
+                            <div className="relative flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
+                              {!isLandingPage && (
+                                <FloatingAssistant
+                                  index={index}
+                                  latestMessage={latestMessage}
+                                  isComposerFocused={isComposerFocused}
+                                />
+                              )}
+                              <div
+                                data-chat-pane={index}
+                                style={
+                                  isLandingPage && composerLift > 0
+                                    ? { transform: `translateY(-${composerLift}px)` }
+                                    : undefined
+                                }
+                                className={cn(
+                                  'flex min-h-0 min-w-0 flex-1 flex-col',
+                                  isLandingPage && 'relative',
+                                  isLandingPage
+                                    ? /* The gutter is reserved once per state, wherever the
                                centring happens. A conversation centres the composer
                                inside the band below, against a message column that
                                holds the scrollbar band back; the landing page centres
@@ -318,88 +323,89 @@ function ChatView({
                                together, so it holds the same band back here. Without
                                it the composer lands 4px right of where a conversation
                                puts it and slides sideways on the way in. */
-                                    'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
-                                  : 'overflow-y-auto',
-                                !isLandingPage && chatProjectId && 'pt-9',
-                              )}
-                            >
-                              <OwnerTextProvider
-                                messages={messages ?? null}
-                                conversationId={conversationId}
-                                isSubmitting={isSubmitting}
+                                      'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
+                                    : 'overflow-y-auto',
+                                  !isLandingPage && chatProjectId && 'pt-9',
+                                )}
                               >
-                                {content}
-                              </OwnerTextProvider>
-                              {/* Named + opaque so a view transition (the ask_user_question
+                                <OwnerTextProvider
+                                  messages={messages ?? null}
+                                  conversationId={conversationId}
+                                  isSubmitting={isSubmitting}
+                                >
+                                  {content}
+                                </OwnerTextProvider>
+                                {/* Named + opaque so a view transition (the ask_user_question
                         popover ⇄ chat-card morph) paints the whole composer band
                         over the travelling card instead of letting it show
                         through below the composer. The background matches the
                         page, so normal rendering is unchanged. The named surface
                         is a stacking context; keep it above positioned tool glyphs
                         so they cannot paint through the approval preview. */}
-                              <div
-                                ref={composerBandRef}
-                                data-chat-composer-band={index}
-                                className={cn(
-                                  'bg-surface-canvas relative z-10 w-full min-w-0 shrink-0 [view-transition-name:chat-form]',
-                                  !isLandingPage && 'scrollbar-gutter-spacer',
-                                  isLandingPage &&
-                                    'max-w-3xl transition-all duration-200 xl:max-w-4xl',
-                                )}
-                              >
-                                {isLandingPage && <ConversationStarters />}
-                                {isSubagentThreadReadOnly ? (
-                                  <div
-                                    className="text-text-secondary mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm xl:max-w-4xl"
-                                    role="note"
-                                  >
-                                    {localize('com_ui_subagent_thread_read_only')}
-                                  </div>
-                                ) : (
-                                  <ChatForm
-                                    index={index}
-                                    routePending={routePending}
-                                    placeholder={chatFormPlaceholder}
-                                    project={isProjectLandingPage ? project : undefined}
-                                    isLandingPage={isLandingPage}
-                                    enterToSend={enterToSend}
-                                    autoSendText={autoSendText}
-                                    speechSettingsInitialized={speechSettingsInitialized}
-                                    footerBelow={footerBelow}
-                                    centerFormOnLanding={centerFormOnLanding}
-                                    onComposerFocusChange={setIsComposerFocused}
-                                  />
-                                )}
-                                {/* The generic disclaimer and the policy links are the
+                                <div
+                                  ref={composerBandRef}
+                                  data-chat-composer-band={index}
+                                  className={cn(
+                                    'bg-surface-canvas relative z-10 w-full min-w-0 shrink-0 [view-transition-name:chat-form]',
+                                    !isLandingPage && 'scrollbar-gutter-spacer',
+                                    isLandingPage &&
+                                      'max-w-3xl transition-all duration-200 xl:max-w-4xl',
+                                  )}
+                                >
+                                  {isLandingPage && <ConversationStarters />}
+                                  {isSubagentThreadReadOnly ? (
+                                    <div
+                                      className="text-text-secondary mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm xl:max-w-4xl"
+                                      role="note"
+                                    >
+                                      {localize('com_ui_subagent_thread_read_only')}
+                                    </div>
+                                  ) : (
+                                    <ChatForm
+                                      index={index}
+                                      routePending={routePending}
+                                      placeholder={chatFormPlaceholder}
+                                      project={isProjectLandingPage ? project : undefined}
+                                      isLandingPage={isLandingPage}
+                                      enterToSend={enterToSend}
+                                      autoSendText={autoSendText}
+                                      speechSettingsInitialized={speechSettingsInitialized}
+                                      footerBelow={footerBelow}
+                                      centerFormOnLanding={centerFormOnLanding}
+                                      onComposerFocusChange={setIsComposerFocused}
+                                    />
+                                  )}
+                                  {/* The generic disclaimer and the policy links are the
                               welcome screen's; a deployment's own footer stays
                               with the conversation that always showed it. */}
-                                {!fullFooter && configuredFooter && <Footer configuredOnly />}
+                                  {!fullFooter && configuredFooter && <Footer configuredOnly />}
+                                </div>
+                                <Lia
+                                  bandRef={composerBandRef}
+                                  landing={isLandingPage}
+                                  submission={rootSubmission}
+                                />
+                                {fullFooter && <Footer />}
                               </div>
-                              <Lia
-                                bandRef={composerBandRef}
-                                landing={isLandingPage}
-                                submission={rootSubmission}
-                              />
-                              {fullFooter && <Footer />}
+                              {index === 0 &&
+                                workOpen &&
+                                conversationId &&
+                                conversationId !== Constants.NEW_CONVO && (
+                                  <WorkPanel onClose={() => setWorkOpen(false)} />
+                                )}
                             </div>
-                            {index === 0 &&
-                              workOpen &&
-                              conversationId &&
-                              conversationId !== Constants.NEW_CONVO && (
-                                <WorkPanel onClose={() => setWorkOpen(false)} />
-                              )}
                           </div>
-                        </div>
-                      </TraceSurface>
-                    </Presentation>
-                  </ApprovalProvider>
-                </AddedChatContext.Provider>
-              </ChatContext.Provider>
-            </QueuedTurnPortalProvider>
-          </ComposerRestoreProvider>
-        </ChatFormProvider>
-      </AskAnswerHostProvider>
-    </WorkSelectionProvider>
+                        </TraceSurface>
+                      </Presentation>
+                    </ApprovalProvider>
+                  </AddedChatContext.Provider>
+                </ChatContext.Provider>
+              </QueuedTurnPortalProvider>
+            </ComposerRestoreProvider>
+          </ChatFormProvider>
+        </AskAnswerHostProvider>
+      </WorkSelectionProvider>
+    </InteractionHost>
   );
 }
 

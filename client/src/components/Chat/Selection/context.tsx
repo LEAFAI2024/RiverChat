@@ -12,6 +12,7 @@ import {
   referencesFromMessages,
   selectableWorkReferences,
 } from './work';
+import { useInteractionNavigation } from '~/components/InteractionHost';
 import { InlineWorkReferencesProvider } from './inlineReferences';
 
 const submittedSelections = new Map<string, SelectedReference[]>();
@@ -275,6 +276,7 @@ export function WorkSelectionProvider({
   accountId?: string;
   draftMessageId?: string;
 }) {
+  const activateSurface = useInteractionNavigation();
   const [references, setReferences] = useState<SelectedReference[]>([]);
   const [editorAtom] = useState(() => atom<WorkReference | null>(null));
   const [activeEditorReference, setActiveEditorReference] = useAtom(editorAtom);
@@ -532,6 +534,7 @@ export function WorkSelectionProvider({
           return false;
         }
         setEditorChangeBlocked(false);
+        activateSurface('work');
         // Another occurrence of the same entity must not replace its mounted
         // draft or change the read source while the user is editing it.
         if (activeEditorKey === key) return true;
@@ -581,6 +584,7 @@ export function WorkSelectionProvider({
       activeEditorReference,
       activeEditorKey,
       setActiveEditorReference,
+      activateSurface,
       editorDirty,
       editorChangeBlocked,
       replyDraft,

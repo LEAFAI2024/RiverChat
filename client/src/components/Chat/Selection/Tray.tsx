@@ -127,6 +127,7 @@ function RequestedWorkOrderEditor({
   }
   return (
     <InteractionPanel
+      surfaceKey="work"
       title={localize(editing ? 'com_ui_edit' : 'com_ui_wo_view')}
       target={`${localize('com_ui_leaf_work_type_work_order')} #${reference.id}`}
       onClose={onClose}
