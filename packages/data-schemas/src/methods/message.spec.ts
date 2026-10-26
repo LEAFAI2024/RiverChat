@@ -108,8 +108,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await mongoose.disconnect();
-  await mongoServer.stop();
+  try {
+    await mongoose.disconnect();
+  } finally {
+    if (mongoServer) await mongoServer.stop();
+  }
 });
 
 describe('Message Operations', () => {
@@ -4901,6 +4904,80 @@ describe('Message Operations', () => {
         expect(seen).toHaveLength(5);
         expect(new Set(seen)).toEqual(new Set(ids));
         expect(cursor).toBeNull();
+      },
+    );
+
+    it.each([
+      ['createdAt', 1],
+      ['createdAt', -1],
+      ['updatedAt', 1],
+      ['updatedAt', -1],
+    ] as const)(
+      'preserves millisecond boundaries for %s order %s',
+      async (sortField, sortOrder) => {
+        const conversationId = uuidv4();
+        const records = [100, 100, 200, 250, 300, 350].map((milliseconds) => {
+          const createdAt = new Date(Date.UTC(2026, 0, 1, 12, 0, 0, milliseconds));
+          return {
+            messageId: uuidv4(),
+            conversationId,
+            user: 'user123',
+            text: 'Cursor precision regression',
+            createdAt,
+            updatedAt: new Date(Date.UTC(2026, 0, 1, 12, 0, 0, 1000 - milliseconds)),
+          };
+        });
+        await Message.collection.insertMany(records);
+        const expected = [...records].sort((a, b) => {
+          const time = a[sortField].getTime() - b[sortField].getTime();
+          return sortOrder * (time || (a.messageId < b.messageId ? -1 : 1));
+        });
+        const seen: string[] = [];
+        const boundaries: Array<{ token: string; expected: string }> = [];
+        let cursor: string | null = null;
+        for (let index = 0; index < 4; index++) {
+          const result = await getMessagesByCursor(
+            { conversationId, user: 'user123' },
+            { sortField, sortOrder, limit: 2, cursor },
+          );
+          seen.push(...result.messages.map((row) => row.messageId));
+          if (result.oppositeCursor) {
+            boundaries.push({
+              token: result.oppositeCursor,
+              expected: expected[index * 2][sortField].toISOString(),
+            });
+            const reverse = await getMessagesByCursor(
+              { conversationId, user: 'user123' },
+              {
+                sortField,
+                sortOrder: sortOrder === 1 ? -1 : 1,
+                limit: records.length,
+                cursor: result.oppositeCursor,
+              },
+            );
+            expect(reverse.messages.map((row) => row.messageId)).toEqual(
+              expected
+                .slice(0, index * 2)
+                .reverse()
+                .map((row) => row.messageId),
+            );
+          }
+          cursor = result.nextCursor;
+          if (!cursor) break;
+          boundaries.push({
+            token: cursor,
+            expected:
+              expected[Math.min((index + 1) * 2, expected.length) - 1][sortField].toISOString(),
+          });
+        }
+        expect(seen).toEqual(expected.map((row) => row.messageId));
+        expect(new Set(seen).size).toBe(records.length);
+        expect(cursor).toBeNull();
+        for (const boundary of boundaries) {
+          expect(
+            JSON.parse(Buffer.from(boundary.token.slice(3), 'base64url').toString('utf8')),
+          ).toMatchObject({ value: boundary.expected });
+        }
       },
     );
 

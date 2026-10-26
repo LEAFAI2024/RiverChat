@@ -2198,7 +2198,8 @@ export function createMessageMethods(
       const terminal = task?.status === 'completed' || task?.status === 'error';
       const wakeupEligible = kind !== 'wakeup' || task?.completionWakeup === true;
       const resultClaim = task?.resultClaim as
-        { kind?: unknown; claimId?: unknown; batchId?: unknown } | undefined;
+        | { kind?: unknown; claimId?: unknown; batchId?: unknown }
+        | undefined;
       const replay =
         resultClaim?.kind === kind &&
         resultClaim.claimId === claimId &&
@@ -4221,7 +4222,8 @@ export function createMessageMethods(
         JSON.stringify({
           field: sortField,
           order: sortOrder,
-          value: String(cursorValue ?? ''),
+          value:
+            cursorValue instanceof Date ? cursorValue.toISOString() : String(cursorValue ?? ''),
           id: last.messageId,
         }),
       ).toString('base64url')}`;
@@ -4235,7 +4237,8 @@ export function createMessageMethods(
         JSON.stringify({
           field: sortField,
           order: sortOrder === 1 ? -1 : 1,
-          value: String(cursorValue ?? ''),
+          value:
+            cursorValue instanceof Date ? cursorValue.toISOString() : String(cursorValue ?? ''),
           id: first.messageId,
         }),
       ).toString('base64url')}`;
