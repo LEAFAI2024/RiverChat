@@ -18,14 +18,19 @@ import List from '../List';
 // Only row bodies, surrounding app services and browser measurement boundaries are replaced.
 jest.mock('../Row', () => ({
   __esModule: true,
-  default: ({ row }: { row: ThreadRow }) => (
-    <div
-      data-testid={row.message.messageId}
-      data-row-height={row.message.text === 'tall' ? 480 : 320}
-    >
-      {row.message.text}
-    </div>
-  ),
+  default: ({ row }: { row: ThreadRow }) => {
+    let height = 320;
+    if (row.message.text === 'tall') height = 480;
+    if (row.message.text === 'short') height = 80;
+    if (row.message.text === 'fractional') height = 80.4;
+    if (row.message.text === 'compact') height = 54.6;
+    if (row.message.text === 'brief') height = 92.2;
+    return (
+      <div data-testid={row.message.messageId} data-row-height={height}>
+        {row.message.text}
+      </div>
+    );
+  },
 }));
 jest.mock('../flag', () => ({ FLAT_THREAD: true }));
 jest.mock('librechat-data-provider', () => ({ Constants: { NEW_CONVO: 'new' } }));
@@ -71,7 +76,7 @@ jest.mock('../../MessageNav', () => ({ __esModule: true, default: () => null }))
 jest.mock('../../ScrollButton', () => ({
   __esModule: true,
   default: ({ scrollHandler }: { scrollHandler: () => void }) => (
-    <button onClick={scrollHandler}>Latest</button>
+    <button onClick={scrollHandler}>{'com_ui_scroll_to_bottom'}</button>
   ),
 }));
 jest.mock('~/utils', () => ({
@@ -139,35 +144,63 @@ function rect(top: number, height: number): DOMRect {
 class BoundaryResizeObserver implements ResizeObserver {
   static instances = new Set<BoundaryResizeObserver>();
   private targets = new Set<Element>();
+  private pending = new Set<Element>();
+  private frame: number | null = null;
 
   constructor(private callback: ResizeObserverCallback) {
     BoundaryResizeObserver.instances.add(this);
   }
 
   observe(target: Element) {
+    if (this.targets.has(target)) return;
     this.targets.add(target);
+    this.pending.add(target);
+    if (this.frame !== null) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = null;
+      const entries = [...this.pending]
+        .filter((element) => element.isConnected && this.targets.has(element))
+        .map(BoundaryResizeObserver.entry);
+      this.pending.clear();
+      if (entries.length) this.callback(entries, this);
+    });
   }
+
   unobserve(target: Element) {
     this.targets.delete(target);
+    this.pending.delete(target);
   }
+
   disconnect() {
+    if (this.frame !== null) cancelAnimationFrame(this.frame);
+    this.frame = null;
+    this.pending.clear();
     this.targets.clear();
     BoundaryResizeObserver.instances.delete(this);
   }
 
-  static resize(target: Element) {
+  private static entry(target: Element): ResizeObserverEntry {
     const contentRect = target.getBoundingClientRect();
     const size = { inlineSize: contentRect.width, blockSize: contentRect.height };
-    const entry: ResizeObserverEntry = {
+    return {
       target,
       contentRect,
       borderBoxSize: [size],
       contentBoxSize: [size],
       devicePixelContentBoxSize: [size],
     };
+  }
+
+  static resize(target: Element) {
+    const entry = BoundaryResizeObserver.entry(target);
+    let delivered = 0;
     for (const observer of BoundaryResizeObserver.instances) {
-      if (observer.targets.has(target)) observer.callback([entry], observer);
+      if (observer.targets.has(target)) {
+        observer.callback([entry], observer);
+        delivered++;
+      }
     }
+    return delivered;
   }
 }
 
@@ -272,6 +305,11 @@ beforeEach(() => {
   ) {
     return isScroller(this) ? 800 : 0;
   });
+  jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return Math.round(this.getBoundingClientRect().height);
+  });
   jest.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (
     this: HTMLElement,
   ) {
@@ -361,6 +399,100 @@ describe('List with the real TanStack virtualizer (controlled DOM geometry)', ()
     expect(wrapper.getBoundingClientRect().top).toBeCloseTo(before, 0);
     expect(wrapper.getBoundingClientRect().height).toBe(480);
     expect(view.scrollable.scrollTop - beforeScroll).toBeCloseTo(10 * 320, 0);
+  });
+
+  it.each([
+    [0, 1],
+    [1, 1],
+    [HEADER, 1],
+    [HEADER + 1, 1],
+    [0, 6],
+    [1, 6],
+    [HEADER, 6],
+    [HEADER + 1, 6],
+  ])(
+    'keeps the first retained message stable at offset %i with %i short prepended rows',
+    (offset, shortCount) => {
+      const initial = makeRows(20, 40);
+      initial[0] = { ...initial[0], message: { ...initial[0].message, text: 'short' } };
+      const prefix = makeRows(0, 20);
+      for (let index = 20 - shortCount; index < 20; index++) {
+        prefix[index] = { ...prefix[index], message: { ...prefix[index].message, text: 'short' } };
+      }
+      const view = mountList({ rows: initial });
+      readAt(view.scrollable, offset);
+      act(() => view.scrollControlRef.current!.cancel());
+      const anchor = screen.getByTestId('message-20');
+      const wrapper = anchor.parentElement!;
+      const before = wrapper.getBoundingClientRect().top;
+      const beforeHeight = listHeight(view.scrollable);
+      expect(wrapper.getBoundingClientRect().bottom).toBeGreaterThan(0);
+      expect(before).toBeLessThan(HEIGHT);
+
+      view.update({ rows: [...prefix, ...initial] });
+
+      expect(screen.getByTestId('message-19').parentElement!.getBoundingClientRect().height).toBe(
+        80,
+      );
+      expect(listHeight(view.scrollable)).toBe(beforeHeight + 20 * 320 - shortCount * 240);
+      expect(screen.getByTestId('message-20')).toBe(anchor);
+      expect(wrapper.getBoundingClientRect().bottom).toBeGreaterThan(0);
+      expect(wrapper.getBoundingClientRect().top).toBeLessThan(HEIGHT);
+      expect(wrapper.getBoundingClientRect().top).toBeCloseTo(before, 0);
+    },
+  );
+
+  it('preserves the first visible short row when a full short history page mounts above it', () => {
+    const compact = (row: ThreadRow) => ({
+      ...row,
+      message: { ...row.message, text: 'short' },
+    });
+    const initial = makeRows(20, 40).map(compact);
+    const prefix = makeRows(1, 19).map(compact);
+    const view = mountList({ rows: initial });
+    readAt(view.scrollable, 0);
+    act(() => view.scrollControlRef.current!.cancel());
+    const anchor = screen.getByTestId('message-20');
+    const wrapper = anchor.parentElement!;
+    const before = wrapper.getBoundingClientRect().top;
+    const beforeHeight = listHeight(view.scrollable);
+    expect(wrapper.getBoundingClientRect().height).toBe(80);
+    expect(wrapper.getBoundingClientRect().bottom).toBeGreaterThan(0);
+    expect(before).toBeLessThan(HEIGHT);
+
+    view.update({ rows: [...prefix, ...initial] });
+
+    expect(screen.getByTestId('message-20')).toBe(anchor);
+    expect(wrapper.getBoundingClientRect().top).toBeCloseTo(before, 0);
+    expect(listHeight(view.scrollable)).toBeLessThan(beforeHeight + 19 * 320);
+  });
+
+  it('preserves a stopped top anchor when consecutive first measurements cross the scroll margin', () => {
+    const initial = makeRows(20, 40);
+    initial[0] = { ...initial[0], message: { ...initial[0].message, text: 'compact' } };
+    const prefix = makeRows(1, 19);
+    prefix[17] = { ...prefix[17], message: { ...prefix[17].message, text: 'compact' } };
+    prefix[18] = { ...prefix[18], message: { ...prefix[18].message, text: 'brief' } };
+    const view = mountList({ rows: initial });
+    readAt(view.scrollable, 0);
+    act(() => view.scrollControlRef.current!.cancel());
+    frames();
+    const anchor = screen.getByTestId('message-20');
+    const wrapper = anchor.parentElement!;
+    const before = wrapper.getBoundingClientRect().top;
+    const beforeHeight = listHeight(view.scrollable);
+
+    view.update({ rows: [...prefix, ...initial] });
+
+    expect(screen.getByTestId('message-20')).toBe(anchor);
+    expect(screen.getByTestId('message-18').parentElement!.getBoundingClientRect().height).toBe(
+      54.6,
+    );
+    expect(screen.getByTestId('message-19').parentElement!.getBoundingClientRect().height).toBe(
+      92.2,
+    );
+    expect(listHeight(view.scrollable)).toBeCloseTo(beforeHeight + 17 * 320 + 54.6 + 92.2, 0);
+    expect(wrapper.getBoundingClientRect().top).toBeCloseTo(before, 0);
   });
 
   it('forwards explicit toLatest and retargets an outstanding command when the end grows', () => {
@@ -467,9 +599,17 @@ describe('List with the real TanStack virtualizer (controlled DOM geometry)', ()
   it('does not follow measured row growth when auto-scroll is disabled', () => {
     const view = mountList({}, false);
     const top = view.scrollable.scrollTop;
+    const height = listHeight(view.scrollable);
     const rows = makeRows();
     rows[29] = { ...rows[29], message: { ...rows[29].message, text: 'tall' } };
     view.update({ rows });
+    act(() => {
+      expect(
+        BoundaryResizeObserver.resize(screen.getByTestId('message-29').parentElement!),
+      ).toBeGreaterThan(0);
+    });
+    frames();
+    expect(listHeight(view.scrollable)).toBe(height + 160);
     expect(view.scrollable.scrollTop).toBe(top);
   });
 
@@ -478,12 +618,43 @@ describe('List with the real TanStack virtualizer (controlled DOM geometry)', ()
     readAt(view.scrollable, view.scrollable.scrollTop - 60);
     act(() => view.scrollControlRef.current!.cancel());
     const top = view.scrollable.scrollTop;
+    const height = listHeight(view.scrollable);
     const rows = makeRows();
     rows[29] = { ...rows[29], message: { ...rows[29].message, text: 'tall' } };
     view.update({ rows });
+    act(() => {
+      expect(
+        BoundaryResizeObserver.resize(screen.getByTestId('message-29').parentElement!),
+      ).toBeGreaterThan(0);
+    });
+    frames();
+    expect(listHeight(view.scrollable)).toBe(height + 160);
     expect(view.scrollable.scrollTop).toBe(top);
     act(() => view.scrollControlRef.current!.followIfPinned());
     expect(view.scrollable.scrollTop).toBe(top);
+  });
+
+  it('preserves fractional row sizes and follows a real pinned resize', () => {
+    const rows = makeRows(0, 12).map((row) => ({
+      ...row,
+      message: { ...row.message, text: 'fractional' },
+    }));
+    const view = mountList({ rows }, true);
+    expect(screen.getByTestId('message-11').parentElement!.getBoundingClientRect().height).toBe(
+      80.4,
+    );
+    expect(listHeight(view.scrollable)).toBeCloseTo(12 * 80.4, 5);
+    expectEnd(view.scrollable);
+    rows[11] = { ...rows[11], message: { ...rows[11].message, text: 'tall' } };
+    view.update({ rows: [...rows] });
+    act(() => {
+      expect(
+        BoundaryResizeObserver.resize(screen.getByTestId('message-11').parentElement!),
+      ).toBeGreaterThan(0);
+    });
+    frames();
+    expect(listHeight(view.scrollable)).toBeCloseTo(11 * 80.4 + 480, 5);
+    expectEnd(view.scrollable);
   });
 
   it('does not land a delayed latest command after a reader gesture', () => {
@@ -519,6 +690,7 @@ describe('reader input through the actual MessagesView → List → virtualizer'
     fireEvent.wheel(scrollable, { deltaY: 40 });
     act(() => jest.advanceTimersByTime(300));
     readAt(scrollable, scrollable.scrollHeight - scrollable.clientHeight);
+    const height = listHeight(scrollable);
     mockHostRows = mockHostRows.map((row, index) =>
       index === mockHostRows.length - 1
         ? { ...row, message: { ...row.message, text: 'tall' } }
@@ -526,6 +698,13 @@ describe('reader input through the actual MessagesView → List → virtualizer'
     );
     view.rerender(content());
     frames();
+    act(() => {
+      expect(
+        BoundaryResizeObserver.resize(screen.getByTestId('message-29').parentElement!),
+      ).toBeGreaterThan(0);
+    });
+    frames();
+    expect(listHeight(scrollable)).toBe(height + 160);
     expectEnd(scrollable);
   });
   function mountMessages() {
@@ -544,7 +723,7 @@ describe('reader input through the actual MessagesView → List → virtualizer'
     readAt(scrollable, 901);
     applyScrollWrites = false;
     scrollWrites.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'Latest' }));
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_scroll_to_bottom' }));
     expect(scrollWrites).toHaveBeenCalled();
     expect(scrollable.scrollTop).toBe(901);
     return scrollable;
@@ -584,7 +763,7 @@ describe('reader input through the actual MessagesView → List → virtualizer'
     footerHeight += 200;
     applyScrollWrites = true;
     frames();
-    expectEnd(scrollable);
+    expect(scrollable.scrollTop).toBeCloseTo(scrollable.scrollHeight - scrollable.clientHeight, 0);
     input.remove();
   });
 });

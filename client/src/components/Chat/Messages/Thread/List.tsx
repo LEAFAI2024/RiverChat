@@ -57,7 +57,6 @@ function List({
     getScrollElement,
     estimateSize: () => 320,
     getItemKey,
-    measureElement: (element) => element.getBoundingClientRect().height,
     overscan: 6,
     anchorTo: 'end',
     followOnAppend: autoScroll && followOutput && followAllowed.current,
@@ -66,6 +65,12 @@ function List({
     scrollEndThreshold: autoScroll && followOutput && followAllowed.current ? 8 : -1,
     useAnimationFrameWithResizeObserver: true,
     scrollMargin,
+    measureElement: (element, _entry, instance) => {
+      // Ref measurements can run before core refreshes the preceding row's cached start.
+      // Refresh cached starts before comparing the next row with the adjusted offset.
+      instance.getTotalSize();
+      return element.getBoundingClientRect().height;
+    },
   });
   const setFollowing = useCallback(
     (following: boolean) => {
@@ -218,7 +223,7 @@ function List({
             key={virtualItem.key}
             data-index={virtualItem.index}
             ref={captureAll ? undefined : virtualizer.measureElement}
-            className={captureAll ? 'w-full' : 'absolute left-0 top-0 w-full'}
+            className={captureAll ? 'w-full' : 'absolute top-0 left-0 w-full'}
             style={
               captureAll
                 ? undefined
