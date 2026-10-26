@@ -292,11 +292,6 @@
       "count": 2
     }
   },
-  "client/src/components/Chat/Messages/Content/MessageContent.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/Chat/Messages/Content/Parts/ArtifactRow.tsx": {
     "shadcn/no-restyle": {
       "count": 7
@@ -378,7 +373,7 @@
   },
   "client/src/components/Chat/Messages/Content/ToolApproval.tsx": {
     "shadcn/no-restyle": {
-      "count": 26
+      "count": 1
     }
   },
   "client/src/components/Chat/Messages/Content/ToolCall.tsx": {
@@ -506,6 +501,9 @@
   "client/src/components/Chat/Messages/ui/MessageRow.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
+    },
+    "shadcn/no-unknown-classes": {
+      "count": 1
     }
   },
   "client/src/components/Chat/ProjectLandingChip.tsx": {
@@ -565,11 +563,6 @@
   "client/src/components/Chat/Trace/Viewer.tsx": {
     "shadcn/no-restyle": {
       "count": 2
-    }
-  },
-  "client/src/components/Chat/approval/Review.tsx": {
-    "shadcn/no-restyle": {
-      "count": 5
     }
   },
   "client/src/components/Conversations/ChatFilterMenu.tsx": {
@@ -1272,7 +1265,7 @@
   },
   "client/src/components/SidePanel/Schedules/ScheduleDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 14
+      "count": 16
     }
   },
   "client/src/components/Skills/buttons/ShareSkill.tsx": {
@@ -1402,9 +1395,6 @@
     }
   },
   "client/src/components/ui/AdminSettingsDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    },
     "shadcn/require-static-classes": {
       "count": 1
     }
@@ -1412,11 +1402,6 @@
   "client/src/components/ui/LocalizedDateRangePicker.tsx": {
     "shadcn/no-restyle": {
       "count": 1
-    }
-  },
-  "client/src/routes/Root.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 2
     }
   },
   "client/src/routes/RouteErrorBoundary.tsx": {

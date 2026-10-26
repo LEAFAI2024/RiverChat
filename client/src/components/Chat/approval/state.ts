@@ -2,6 +2,7 @@ import { atomFamily } from 'jotai/utils';
 import { atom, useAtomValue } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
+import { isWhatsAppBatch } from './whatsapp';
 
 /**
  * The server-owned pending action for one conversation.
@@ -17,6 +18,11 @@ export const pendingApprovalActionFamily = atomFamily((_conversationId: string) 
 /** Whether the composer's review panel is expanded for one conversation. */
 export const approvalPanelOpenFamily = atomFamily((_conversationId: string) => atom(false));
 
+/** A view opened by the user must never carry over to a newly generated WA action. */
+export const whatsappReviewActionFamily = atomFamily((_conversationId: string) =>
+  atom<string | null>(null),
+);
+
 /**
  * True while the composer's review panel is open on this tool-approval action.
  * The panel then owns the decisions and the batch submit, and it overlays the
@@ -31,10 +37,15 @@ export function useComposerPresentsApproval(
   const key = conversationId ?? Constants.NEW_CONVO;
   const pendingAction = useAtomValue(pendingApprovalActionFamily(key));
   const open = useAtomValue(approvalPanelOpenFamily(key));
+  const openedWhatsAppAction = useAtomValue(whatsappReviewActionFamily(key));
+  const isWhatsApp =
+    pendingAction?.payload.type === 'tool_approval' &&
+    isWhatsAppBatch(pendingAction.payload.action_requests);
   return (
     conversationId != null &&
     open &&
     pendingAction?.actionId === actionId &&
+    (!isWhatsApp || openedWhatsAppAction === actionId) &&
     pendingAction.payload.type === 'tool_approval'
   );
 }
