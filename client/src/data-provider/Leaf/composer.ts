@@ -874,10 +874,8 @@ export class LeafComposerController {
     return this.schedule(() => this.drain(lifetime, requiredTargets), lifetime);
   }
 
-  private blockConflict(operation: Operation, error: Error): void {
-    const targets = new Map(
-      operationTargets(operation).map((target) => [composerTargetKey(target), target]),
-    );
+  private linkedTargets(initial: LeafComposerTarget[]): Map<string, LeafComposerTarget> {
+    const targets = new Map(initial.map((target) => [composerTargetKey(target), target]));
     let changed = true;
     while (changed) {
       changed = false;
@@ -894,6 +892,11 @@ export class LeafComposerController {
         }
       }
     }
+    return targets;
+  }
+
+  private blockConflict(operation: Operation, error: Error): void {
+    const targets = this.linkedTargets(operationTargets(operation));
     this.conflicts = this.conflicts.filter(
       (conflict) => !conflict.targets.some((target) => targets.has(composerTargetKey(target))),
     );
@@ -1030,11 +1033,16 @@ export class LeafComposerController {
   }
 
   private async drain(lifetime: number, requiredTargets?: LeafComposerTarget[]): Promise<void> {
+    // A scoped restore must not depend on another pane's transport availability.
+    // Include linked move endpoints so their preceding saves still run in outbox order.
+    const scope = requiredTargets ? this.linkedTargets(requiredTargets) : undefined;
     while (true) {
       this.assertLifetime(lifetime);
       const index = this.operations.findIndex(
         (operation) =>
           !this.resolvedOperations.has(operation.input.operationId) &&
+          (!scope ||
+            operationTargets(operation).some((target) => scope.has(composerTargetKey(target)))) &&
           !operationTargets(operation).some((target) =>
             this.blockedTargets.has(composerTargetKey(target)),
           ),
@@ -1117,6 +1125,13 @@ export class LeafComposerController {
         requiredTargets.some((target) => this.blockedTargets.has(composerTargetKey(target)))
       )
         throw this.conflictError;
-    } else this.notify(this.hasUnpublishedLocalRecovery() ? 'local' : 'cloud-confirmed');
+    } else
+      this.notify(
+        this.operations.some(
+          (operation) => !this.resolvedOperations.has(operation.input.operationId),
+        ) || this.hasUnpublishedLocalRecovery()
+          ? 'local'
+          : 'cloud-confirmed',
+      );
   }
 }

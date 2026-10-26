@@ -475,6 +475,60 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
     }
   });
 
+  test('pending-to-chat restoration leaves another pane failed save in the encrypted outbox', async () => {
+    const id = crypto.randomUUID();
+    const fixture = mount(<Composer id={id} submitting />);
+    const failure = new Error('TEST_OTHER_PANE_SAVE_FAILURE');
+    const originalSave = mockSave.getMockImplementation()!;
+    try {
+      await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+      fireEvent.input(screen.getByLabelText('Composer 0'), {
+        target: { value: 'Complete pending draft' },
+      });
+      await waitFor(() => expect(getDraft(getPendingDraftId())).toBe('Complete pending draft'));
+      await waitFor(() => expect(nativeComposer.getStatus()).toBe('cloud-confirmed'));
+      const other = nativeComposer.capture({
+        room: { type: 'single', groupIds: ['1'] },
+        slot: { kind: 'new', index: 1 },
+      });
+      mockSave.mockImplementation(async (input) => {
+        if (composerTargetKey(input) === composerTargetKey(other.target)) throw failure;
+        return originalSave(input);
+      });
+      await act(async () => {
+        await expect(
+          nativeComposer.write(other, {
+            text: 'Other pane retained draft',
+            files: { fileIds: [], pendingPastes: {} },
+          }),
+        ).rejects.toBe(failure);
+      });
+      const calls = mockSave.mock.calls.length;
+      fixture.rerender(
+        <QueryClientProvider client={fixture.client}>
+          <Fixture view={context()}>
+            <Composer id={id} />
+          </Fixture>
+        </QueryClientProvider>,
+      );
+      await waitFor(() => expect(mockMove).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
+      expect(screen.getByLabelText('Composer 0')).toHaveValue('Complete pending draft');
+      expect(screen.queryByRole('button', { name: 'com_ui_leaf_retry' })).not.toBeInTheDocument();
+      expect(mockSave).toHaveBeenCalledTimes(calls);
+      const retained = await leafCache.read<{
+        operations: { input: LeafComposerMutation }[];
+      }>('A', tabComposerCacheName);
+      expect(retained?.operations).toHaveLength(1);
+      expect(retained?.operations[0].input.state.text).toBe('Other pane retained draft');
+      expect(nativeComposer.getStatus()).toBe('local');
+    } finally {
+      mockSave.mockImplementation(originalSave);
+      fixture.unmount();
+      fixture.client.clear();
+    }
+  });
+
   test('Tasks-style chat unmount and same-chat return reuse hydration and retain the encrypted outbox while a save is pending', async () => {
     const id = crypto.randomUUID();
     const binding = jest.spyOn(dataService, 'getLeafConversationRoom');
