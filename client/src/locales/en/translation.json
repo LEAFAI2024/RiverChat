@@ -4844,5 +4844,11 @@
   "com_ui_action_log_detail_delay": "Delay impact",
   "com_ui_action_log_detail_legal": "Legal and reputation",
   "com_ui_action_log_actor_id": "User or agent ID",
-  "com_ui_action_log_related": "Related record"
+  "com_ui_action_log_related": "Related record",
+  "com_ui_work_calendar_open": "Choose date",
+  "com_ui_work_calendar_previous": "Previous month",
+  "com_ui_work_calendar_next": "Next month",
+  "com_ui_work_calendar_clear": "Clear date",
+  "com_ui_work_calendar_invalid": "Enter a valid date as YYYY-MM-DD, or choose a date from the calendar.",
+  "com_ui_work_calendar_format": "YYYY-MM-DD"
 }

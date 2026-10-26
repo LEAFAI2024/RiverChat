@@ -49,6 +49,7 @@ import useLocalize from '~/hooks/useLocalize';
 import { sortLeafGroups } from '../groupSort';
 import CreateHandoff from './CreateHandoff';
 import SentHandoffs from './SentHandoffs';
+import DateInput from '../DateInput';
 import TaskLinks from './TaskLinks';
 import WorkDate from '../WorkDate';
 import Handoffs from './Handoffs';
@@ -929,20 +930,20 @@ function WorkOrderEditorForm({
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-1">
                   <Label htmlFor="wo-date">{localize('com_ui_wo_start')}</Label>
-                  <Input
+                  <DateInput
                     id="wo-date"
-                    type="date"
+                    label={localize('com_ui_wo_start')}
                     value={values.date}
-                    onChange={(event) => change('date', event.target.value)}
+                    onChange={(value) => change('date', value)}
                   />
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="wo-due">{localize('com_ui_wo_due')}</Label>
-                  <Input
+                  <DateInput
                     id="wo-due"
-                    type="date"
+                    label={localize('com_ui_wo_due')}
                     value={values.due_date}
-                    onChange={(event) => change('due_date', event.target.value)}
+                    onChange={(value) => change('due_date', value)}
                   />
                 </div>
               </div>
