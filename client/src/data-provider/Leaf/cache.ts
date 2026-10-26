@@ -14,6 +14,190 @@ interface CipherRecord {
 }
 type CacheStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
 
+export interface ComposerRecordStorage {
+  read(key: string): Promise<string | null>;
+  write(key: string, value: string): Promise<void>;
+  writeIfCurrent(key: string, expected: string | null, value: string): Promise<boolean>;
+}
+
+class StorageComposerRecordStorage implements ComposerRecordStorage {
+  constructor(private readonly storage: () => CacheStorage) {}
+
+  async read(key: string): Promise<string | null> {
+    return this.storage().getItem(key);
+  }
+
+  async write(key: string, value: string): Promise<void> {
+    this.storage().setItem(key, value);
+  }
+
+  async writeIfCurrent(key: string, expected: string | null, value: string): Promise<boolean> {
+    const storage = this.storage();
+    if (storage.getItem(key) !== expected) return false;
+    storage.setItem(key, value);
+    return true;
+  }
+}
+
+class IndexedDbComposerRecordStorage implements ComposerRecordStorage {
+  private database: Promise<IDBDatabase> | null = null;
+
+  private open(): Promise<IDBDatabase> {
+    if (this.database) return this.database;
+    if (typeof indexedDB === 'undefined')
+      return Promise.reject(new Error('LEAF_COMPOSER_STORAGE_UNAVAILABLE'));
+
+    const opening = new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('leaf-encrypted-composer-v1', 1);
+      let settled = false;
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains('records'))
+          request.result.createObjectStore('records');
+      };
+      request.onsuccess = () => {
+        const database = request.result;
+        if (settled) {
+          database.close();
+          return;
+        }
+        settled = true;
+        database.onversionchange = () => {
+          database.close();
+          this.database = null;
+        };
+        resolve(database);
+      };
+      request.onerror = () => {
+        if (settled) return;
+        settled = true;
+        reject(request.error ?? new Error('LEAF_COMPOSER_STORAGE_FAILED'));
+      };
+      request.onblocked = () => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('LEAF_COMPOSER_STORAGE_BLOCKED'));
+      };
+    });
+    this.database = opening.catch((error: unknown) => {
+      this.database = null;
+      throw error;
+    });
+    return this.database;
+  }
+
+  async read(key: string): Promise<string | null> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction('records', 'readonly');
+      const records = transaction.objectStore('records');
+      const valueRequest = records.get(key);
+      const keyRequest = records.getKey(key);
+      let value: unknown;
+      let exists = false;
+      valueRequest.onsuccess = () => {
+        value = valueRequest.result;
+      };
+      keyRequest.onsuccess = () => {
+        exists = keyRequest.result !== undefined;
+      };
+      transaction.oncomplete = () => {
+        if (!exists) {
+          resolve(null);
+        } else if (typeof value !== 'string') {
+          reject(new Error('LEAF_COMPOSER_STORAGE_INVALID'));
+        } else {
+          resolve(value);
+        }
+      };
+      transaction.onabort = () =>
+        reject(
+          transaction.error ??
+            valueRequest.error ??
+            keyRequest.error ??
+            new Error('LEAF_COMPOSER_STORAGE_FAILED'),
+        );
+      transaction.onerror = () =>
+        reject(
+          transaction.error ??
+            valueRequest.error ??
+            keyRequest.error ??
+            new Error('LEAF_COMPOSER_STORAGE_FAILED'),
+        );
+    });
+  }
+
+  async write(key: string, value: string): Promise<void> {
+    const database = await this.open();
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction('records', 'readwrite');
+      transaction.objectStore('records').put(value, key);
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('LEAF_COMPOSER_STORAGE_FAILED'));
+      transaction.onerror = () =>
+        reject(transaction.error ?? new Error('LEAF_COMPOSER_STORAGE_FAILED'));
+    });
+  }
+
+  async writeIfCurrent(key: string, expected: string | null, value: string): Promise<boolean> {
+    const database = await this.open();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction('records', 'readwrite');
+      const records = transaction.objectStore('records');
+      const valueRequest = records.get(key);
+      const keyRequest = records.getKey(key);
+      let valueReady = false;
+      let keyReady = false;
+      let currentValue: unknown;
+      let currentExists = false;
+      let matched = false;
+      let invalid = false;
+      let checked = false;
+      const compareAndWrite = () => {
+        if (checked || !valueReady || !keyReady) return;
+        checked = true;
+        if (currentExists && typeof currentValue !== 'string') {
+          invalid = true;
+          return;
+        }
+        matched = (currentExists ? currentValue : null) === expected;
+        if (matched) records.put(value, key);
+      };
+      valueRequest.onsuccess = () => {
+        currentValue = valueRequest.result;
+        valueReady = true;
+        compareAndWrite();
+      };
+      keyRequest.onsuccess = () => {
+        currentExists = keyRequest.result !== undefined;
+        keyReady = true;
+        compareAndWrite();
+      };
+      transaction.oncomplete = () => {
+        if (invalid) reject(new Error('LEAF_COMPOSER_STORAGE_INVALID'));
+        else resolve(matched);
+      };
+      transaction.onabort = () =>
+        reject(
+          transaction.error ??
+            valueRequest.error ??
+            keyRequest.error ??
+            new Error('LEAF_COMPOSER_STORAGE_FAILED'),
+        );
+      transaction.onerror = () =>
+        reject(
+          transaction.error ??
+            valueRequest.error ??
+            keyRequest.error ??
+            new Error('LEAF_COMPOSER_STORAGE_FAILED'),
+        );
+    });
+  }
+}
+
+const isComposerCacheName = (name: string) =>
+  name === 'composer-v1' || name.startsWith('composer-v1:');
+
 function encode(bytes: Uint8Array): string {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 8192)
@@ -29,9 +213,14 @@ export class LeafCache {
   private accountId: string | null = null;
   private key: CryptoKey | null = null;
   private epoch = 0;
+  private indexedDbComposerStorage: ComposerRecordStorage | null = null;
+  private storageComposerFallback: ComposerRecordStorage | null = null;
+  private readonly legacyComposerSnapshots = new Map<string, string | null>();
+  private readonly composerRecordSnapshots = new Map<string, string | null>();
   constructor(
     private readonly storage?: CacheStorage,
     private readonly webCrypto?: Crypto,
+    private readonly composerStorage?: ComposerRecordStorage,
   ) {}
 
   private get crypto(): Crypto {
@@ -40,6 +229,34 @@ export class LeafCache {
 
   private get store(): CacheStorage {
     return this.storage ?? globalThis.localStorage;
+  }
+
+  private get composerRecords(): ComposerRecordStorage {
+    if (this.composerStorage) return this.composerStorage;
+    if (typeof indexedDB !== 'undefined') {
+      this.indexedDbComposerStorage ??= new IndexedDbComposerRecordStorage();
+      return this.indexedDbComposerStorage;
+    }
+    // Non-browser environments and older test DOMs retain the existing storage contract.
+    // Browsers with IndexedDB always use it, so a full localStorage cannot block composer startup.
+    this.storageComposerFallback ??= new StorageComposerRecordStorage(() => this.store);
+    return this.storageComposerFallback;
+  }
+
+  private get composerRecordsShareLegacyStorage(): boolean {
+    return !this.composerStorage && typeof indexedDB === 'undefined';
+  }
+
+  private removeLegacyRecord(storageKey: string, expected: string | null): boolean {
+    if (this.composerRecordsShareLegacyStorage) return true;
+    try {
+      if (this.store.getItem(storageKey) !== expected) return false;
+      if (expected === null) return true;
+      this.store.removeItem(storageKey);
+      return true;
+    } catch {
+      throw new Error('LEAF_COMPOSER_STORAGE_FAILED');
+    }
   }
 
   private prefix(accountId: string): string {
@@ -76,6 +293,8 @@ export class LeafCache {
     this.epoch += 1;
     this.key = null;
     this.accountId = null;
+    this.legacyComposerSnapshots.clear();
+    this.composerRecordSnapshots.clear();
   }
 
   get generation(): number {
@@ -108,34 +327,140 @@ export class LeafCache {
       iv: encode(iv),
       ciphertext: encode(new Uint8Array(ciphertext)),
     };
-    this.store.setItem(storageKey, JSON.stringify(record));
+    const serialized = JSON.stringify(record);
+    if (isComposerCacheName(name)) {
+      const legacyRecord = this.store.getItem(storageKey);
+      const expectedLegacy = this.legacyComposerSnapshots.get(storageKey);
+      if (
+        (expectedLegacy === undefined && legacyRecord !== null) ||
+        (expectedLegacy !== undefined && legacyRecord !== expectedLegacy)
+      ) {
+        throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
+      }
+      let expectedRecord = this.composerRecordSnapshots.get(storageKey);
+      if (expectedRecord === undefined) {
+        expectedRecord = await this.composerRecords.read(storageKey);
+        this.check(accountId, token.epoch);
+        if (expectedRecord !== null) throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
+      }
+      if (!(await this.composerRecords.writeIfCurrent(storageKey, expectedRecord, serialized)))
+        throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
+      this.check(accountId, token.epoch);
+      this.composerRecordSnapshots.set(storageKey, serialized);
+      if (!this.removeLegacyRecord(storageKey, legacyRecord))
+        throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
+      this.legacyComposerSnapshots.set(
+        storageKey,
+        this.composerRecordsShareLegacyStorage ? serialized : null,
+      );
+    } else {
+      this.store.setItem(storageKey, serialized);
+    }
   }
 
   async read<T>(accountId: string, name: string): Promise<T | null> {
     const token = this.token(accountId);
     const storageKey = `${this.prefix(accountId)}${name}`;
-    const serialized = this.store.getItem(storageKey);
-    if (serialized === null) return null;
-    const record = JSON.parse(serialized) as CipherRecord;
-    if (
-      record.version !== 1 ||
-      record.accountId !== accountId ||
-      typeof record.iv !== 'string' ||
-      typeof record.ciphertext !== 'string'
-    ) {
-      throw new Error('LEAF_CACHE_INVALID');
+    const composer = isComposerCacheName(name);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const composerRecord = composer ? await this.composerRecords.read(storageKey) : null;
+      this.check(accountId, token.epoch);
+      if (composerRecord !== null && typeof composerRecord !== 'string')
+        throw new Error('LEAF_COMPOSER_STORAGE_INVALID');
+      const legacyRecord = composer ? this.store.getItem(storageKey) : null;
+      const previousRecord = this.composerRecordSnapshots.get(storageKey);
+      const previousLegacy = this.legacyComposerSnapshots.get(storageKey);
+      let useLegacyRecord = false;
+      let removeStaleLegacy = false;
+      if (composer && legacyRecord !== null && legacyRecord !== composerRecord) {
+        if (composerRecord === null) {
+          useLegacyRecord = true;
+        } else {
+          const legacyChanged = previousLegacy !== undefined && legacyRecord !== previousLegacy;
+          const recordChanged = previousRecord !== undefined && composerRecord !== previousRecord;
+          if (legacyChanged && !recordChanged) useLegacyRecord = true;
+          else if (!legacyChanged && recordChanged) removeStaleLegacy = true;
+          else throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
+        }
+      }
+      let serialized = this.store.getItem(storageKey);
+      if (composer) serialized = composerRecord ?? legacyRecord;
+      if (useLegacyRecord) serialized = legacyRecord;
+      if (serialized === null) {
+        if (composer) {
+          if (
+            (await this.composerRecords.read(storageKey)) !== composerRecord ||
+            this.store.getItem(storageKey) !== legacyRecord
+          )
+            continue;
+          this.composerRecordSnapshots.set(storageKey, composerRecord);
+          this.legacyComposerSnapshots.set(storageKey, legacyRecord);
+        }
+        return null;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(serialized) as unknown;
+      } catch {
+        throw new Error('LEAF_CACHE_INVALID');
+      }
+      if (typeof parsed !== 'object' || parsed === null) throw new Error('LEAF_CACHE_INVALID');
+      const record = parsed as CipherRecord;
+      if (
+        record.version !== 1 ||
+        record.accountId !== accountId ||
+        typeof record.iv !== 'string' ||
+        typeof record.ciphertext !== 'string'
+      ) {
+        throw new Error('LEAF_CACHE_INVALID');
+      }
+      const plaintext = await this.crypto.subtle.decrypt(
+        {
+          name: 'AES-GCM',
+          iv: decode(record.iv),
+          additionalData: new TextEncoder().encode(storageKey),
+        },
+        token.key,
+        decode(record.ciphertext),
+      );
+      this.check(accountId, token.epoch);
+      let value: T;
+      try {
+        value = JSON.parse(new TextDecoder().decode(plaintext)) as T;
+      } catch {
+        throw new Error('LEAF_CACHE_INVALID');
+      }
+      if (composer) {
+        if (useLegacyRecord) {
+          if (!(await this.composerRecords.writeIfCurrent(storageKey, composerRecord, serialized)))
+            continue;
+          this.check(accountId, token.epoch);
+          this.composerRecordSnapshots.set(storageKey, serialized);
+          this.legacyComposerSnapshots.set(storageKey, legacyRecord);
+          if (!this.removeLegacyRecord(storageKey, legacyRecord)) continue;
+          this.legacyComposerSnapshots.set(storageKey, null);
+        } else if (removeStaleLegacy) {
+          if (
+            (await this.composerRecords.read(storageKey)) !== composerRecord ||
+            this.store.getItem(storageKey) !== legacyRecord ||
+            !this.removeLegacyRecord(storageKey, legacyRecord)
+          )
+            continue;
+          this.composerRecordSnapshots.set(storageKey, composerRecord);
+          this.legacyComposerSnapshots.set(storageKey, null);
+        } else {
+          if (
+            (await this.composerRecords.read(storageKey)) !== composerRecord ||
+            this.store.getItem(storageKey) !== legacyRecord
+          )
+            continue;
+          this.composerRecordSnapshots.set(storageKey, composerRecord);
+          this.legacyComposerSnapshots.set(storageKey, legacyRecord);
+        }
+      }
+      return value;
     }
-    const plaintext = await this.crypto.subtle.decrypt(
-      {
-        name: 'AES-GCM',
-        iv: decode(record.iv),
-        additionalData: new TextEncoder().encode(storageKey),
-      },
-      token.key,
-      decode(record.ciphertext),
-    );
-    this.check(accountId, token.epoch);
-    return JSON.parse(new TextDecoder().decode(plaintext)) as T;
+    throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
   }
 
   async saveContext(context: LeafContext): Promise<CachedLeafContext> {
@@ -162,22 +487,55 @@ export class LeafCache {
   }
 
   /** Keep the original ciphertext and AES additional-data key before replacing an unreadable cache. */
-  preserveUnreadable(accountId: string, name: string): void {
-    this.token(accountId);
+  async preserveUnreadable(accountId: string, name: string): Promise<void> {
+    const token = this.token(accountId);
     const storageKey = `${this.prefix(accountId)}${name}`;
-    const serialized = this.store.getItem(storageKey);
+    const composer = isComposerCacheName(name);
+    const originalRecord = composer ? await this.composerRecords.read(storageKey) : null;
+    const serialized = originalRecord ?? this.store.getItem(storageKey);
+    this.check(accountId, token.epoch);
     if (serialized === null) throw new Error('LEAF_CACHE_PRESERVATION_FAILED');
     const archiveKey = `${storageKey}:preserved:${this.crypto.randomUUID()}`;
     const archive = JSON.stringify({ storageKey, serialized });
-    this.store.setItem(archiveKey, archive);
-    if (this.store.getItem(archiveKey) !== archive)
-      throw new Error('LEAF_CACHE_PRESERVATION_FAILED');
-    this.store.setItem(`${storageKey}:preserved`, 'true');
+    if (composer) {
+      await this.composerRecords.write(archiveKey, archive);
+      this.check(accountId, token.epoch);
+      if ((await this.composerRecords.read(archiveKey)) !== archive)
+        throw new Error('LEAF_CACHE_PRESERVATION_FAILED');
+      this.check(accountId, token.epoch);
+      await this.composerRecords.write(`${storageKey}:preserved`, 'true');
+      this.check(accountId, token.epoch);
+      if ((await this.composerRecords.read(`${storageKey}:preserved`)) !== 'true')
+        throw new Error('LEAF_CACHE_PRESERVATION_FAILED');
+      this.check(accountId, token.epoch);
+      const legacyRecord = this.store.getItem(storageKey);
+      if (legacyRecord !== null && !this.removeLegacyRecord(storageKey, serialized))
+        throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
+      this.legacyComposerSnapshots.set(
+        storageKey,
+        this.composerRecordsShareLegacyStorage ? serialized : null,
+      );
+      if ((await this.composerRecords.read(storageKey)) !== originalRecord)
+        throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
+      this.composerRecordSnapshots.set(storageKey, originalRecord);
+      this.check(accountId, token.epoch);
+    } else {
+      this.store.setItem(archiveKey, archive);
+      if (this.store.getItem(archiveKey) !== archive)
+        throw new Error('LEAF_CACHE_PRESERVATION_FAILED');
+      this.store.setItem(`${storageKey}:preserved`, 'true');
+    }
   }
 
-  hasPreserved(accountId: string, name: string): boolean {
-    this.token(accountId);
-    return this.store.getItem(`${this.prefix(accountId)}${name}:preserved`) === 'true';
+  async hasPreserved(accountId: string, name: string): Promise<boolean> {
+    const token = this.token(accountId);
+    const storageKey = `${this.prefix(accountId)}${name}`;
+    if (isComposerCacheName(name)) {
+      const marker = await this.composerRecords.read(`${storageKey}:preserved`);
+      this.check(accountId, token.epoch);
+      return marker === 'true' || this.store.getItem(`${storageKey}:preserved`) === 'true';
+    }
+    return this.store.getItem(`${storageKey}:preserved`) === 'true';
   }
 }
 

@@ -789,7 +789,7 @@ describe('actual Leaf autosave, React Query, native utilities and encrypted cach
       </>,
     );
     await waitFor(() => expect(screen.getByLabelText('Composer 0')).toBeEnabled());
-    expect(leafCache.hasPreserved('A', 'composer-v1')).toBe(true);
+    await expect(leafCache.hasPreserved('A', 'composer-v1')).resolves.toBe(true);
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_leaf_composer_preserved');
     expect(screen.queryByText('com_ui_leaf_composer_saved')).toBeNull();
     act(() => lockActiveLeafSession());

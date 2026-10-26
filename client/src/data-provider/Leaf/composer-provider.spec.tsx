@@ -132,6 +132,61 @@ describe('composer hydration failure visibility at the provider boundary', () =>
     );
   }
 
+  test('shows a recovery warning instead of treating a failed preservation lookup as empty', async () => {
+    jest.spyOn(composerTransport, 'list').mockResolvedValue([]);
+    jest
+      .spyOn(leafCache, 'hasPreserved')
+      .mockRejectedValue(new Error('LEAF_COMPOSER_STORAGE_FAILED'));
+    const fixture = mount(true, false);
+
+    try {
+      await waitFor(() =>
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          'com_ui_leaf_composer_preserved_status_failed',
+        ),
+      );
+      expect(screen.queryByText('com_ui_leaf_composer_preserved')).toBeNull();
+    } finally {
+      fixture.unmount();
+    }
+  });
+
+  test('ignores a preservation lookup that finishes after the active account changes', async () => {
+    let context = view();
+    const list = jest.spyOn(composerTransport, 'list').mockResolvedValue([]);
+    const pendingA: ((value: boolean) => void)[] = [];
+    const hasPreserved = jest.spyOn(leafCache, 'hasPreserved').mockImplementation((accountId) => {
+      if (accountId !== 'composer-test') return Promise.resolve(false);
+      return new Promise((resolve) => pendingA.push(resolve));
+    });
+    const page = () => (
+      <QueryClientProvider client={client}>
+        <LeafComposerProvider context={context}>
+          <LeafComposerStatus />
+        </LeafComposerProvider>
+      </QueryClientProvider>
+    );
+    const fixture = render(page());
+
+    try {
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(pendingA.length).toBeGreaterThan(0));
+      act(() => beginLeafSession('other-composer-account'));
+      await leafCache.unlock('other-composer-account', Buffer.alloc(32, 19).toString('base64'));
+      context = { ...context, accountId: 'other-composer-account' };
+      fixture.rerender(page());
+
+      await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(hasPreserved).toHaveBeenCalledWith('other-composer-account', expect.any(String)),
+      );
+      await act(async () => pendingA.forEach((resolve) => resolve(true)));
+      expect(screen.queryByText('com_ui_leaf_composer_preserved')).toBeNull();
+    } finally {
+      fixture.unmount();
+    }
+  });
+
   async function retainScopeConflicts(records: LeafComposerRecord[]) {
     const envelope = {
       version: 1,

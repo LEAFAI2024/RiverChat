@@ -75,6 +75,54 @@ export function LeafComposerStatus({
   const owner = useContext(OwnerContext);
   const status = useSyncExternalStore(nativeComposer.subscribe, nativeComposer.getStatus);
   const locked = owner && status === 'locked' && !leafCache.isUnlocked(owner.context.accountId);
+  const [preserved, setPreserved] = useState(false);
+  const [preservedLookupFailed, setPreservedLookupFailed] = useState(false);
+  useEffect(() => {
+    const accountId = owner?.context.accountId;
+    if (
+      !owner?.ready ||
+      !accountId ||
+      !leafCache.isUnlocked(accountId) ||
+      !isLeafSessionCurrent(captureLeafSession(accountId))
+    ) {
+      setPreserved(false);
+      setPreservedLookupFailed(false);
+      return;
+    }
+
+    let active = true;
+    const session = captureLeafSession(accountId);
+    const generation = leafCache.generation;
+    const names = owner.context.composerTabId
+      ? [`composer-v1:${owner.context.composerTabId}`, 'composer-v1']
+      : ['composer-v1'];
+    void Promise.all(names.map((name) => leafCache.hasPreserved(accountId, name)))
+      .then((results) => {
+        if (
+          active &&
+          leafCache.generation === generation &&
+          leafCache.isUnlocked(accountId) &&
+          isLeafSessionCurrent(session)
+        ) {
+          setPreserved(results.some(Boolean));
+          setPreservedLookupFailed(false);
+        }
+      })
+      .catch(() => {
+        if (
+          active &&
+          leafCache.generation === generation &&
+          leafCache.isUnlocked(accountId) &&
+          isLeafSessionCurrent(session)
+        ) {
+          setPreserved(false);
+          setPreservedLookupFailed(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [owner?.ready, owner?.context.accountId, owner?.context.composerTabId, status]);
   let preparationKey:
     | keyof typeof statusKeys
     | 'com_ui_leaf_session_locked'
@@ -112,21 +160,14 @@ export function LeafComposerStatus({
       </div>
     );
   const failed = status === 'failed' || status === 'conflict';
-  const preserved =
-    owner?.ready &&
-    leafCache.isUnlocked(owner.context.accountId) &&
-    isLeafSessionCurrent(captureLeafSession(owner.context.accountId)) &&
-    (leafCache.hasPreserved(
-      owner.context.accountId,
-      owner.context.composerTabId ? `composer-v1:${owner.context.composerTabId}` : 'composer-v1',
-    ) ||
-      (owner.context.composerTabId &&
-        leafCache.hasPreserved(owner.context.accountId, 'composer-v1')));
   const showStatus = !criticalOnly || status !== 'cloud-confirmed';
-  if (!showStatus && !preserved) return null;
+  if (!showStatus && !preserved && !preservedLookupFailed) return null;
   return (
     <div className={`text-text-secondary min-w-0 text-xs break-words ${className}`}>
       {preserved && <p role="alert">{localize('com_ui_leaf_composer_preserved')}</p>}
+      {preservedLookupFailed && (
+        <p role="alert">{localize('com_ui_leaf_composer_preserved_status_failed')}</p>
+      )}
       {showStatus && <p role={failed ? 'alert' : 'status'}>{localize(statusKeys[status])}</p>}
     </div>
   );

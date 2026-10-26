@@ -8,8 +8,8 @@ import type {
   LeafComposerMutation,
   LeafComposerState,
 } from '../../../../packages/data-provider/src/leaf-composer';
+import type { CachedLeafContext, ComposerRecordStorage } from './cache';
 import type { ComposerTransport } from './composer';
-import type { CachedLeafContext } from './cache';
 import {
   canonicalComposerTarget,
   composerTargetKey,
@@ -98,13 +98,84 @@ function serverFixture() {
   };
   return { transport, save };
 }
+
+class MemoryComposerRecordStorage implements ComposerRecordStorage {
+  readonly records = new Map<string, string>();
+  nextWriteError: Error | null = null;
+  writeErrorForKey: string | null = null;
+  afterWrite: ((key: string, value: string) => void) | null = null;
+
+  private checkWrite(key: string): void {
+    if (key === this.writeErrorForKey) {
+      this.writeErrorForKey = null;
+      throw new Error('LEAF_COMPOSER_STORAGE_FAILED');
+    }
+    if (this.nextWriteError) {
+      const error = this.nextWriteError;
+      this.nextWriteError = null;
+      throw error;
+    }
+  }
+
+  async read(key: string): Promise<string | null> {
+    return this.records.get(key) ?? null;
+  }
+
+  async write(key: string, value: string): Promise<void> {
+    this.checkWrite(key);
+    this.records.set(key, value);
+    this.afterWrite?.(key, value);
+  }
+
+  async writeIfCurrent(key: string, expected: string | null, value: string): Promise<boolean> {
+    if ((this.records.get(key) ?? null) !== expected) return false;
+    this.checkWrite(key);
+    this.records.set(key, value);
+    this.afterWrite?.(key, value);
+    return true;
+  }
+}
+
+async function storeLegacyComposerSnapshot(
+  accountId: string,
+  rawKey: string,
+  snapshot: unknown,
+  persist = true,
+): Promise<{ storageKey: string; serialized: string }> {
+  const storageKey = `leaf:v1:${encodeURIComponent(accountId)}:composer-v1`;
+  const key = await webcrypto.subtle.importKey(
+    'raw',
+    Buffer.from(rawKey, 'base64'),
+    'AES-GCM',
+    false,
+    ['encrypt'],
+  );
+  const iv = webcrypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new TextEncoder().encode(JSON.stringify(snapshot));
+  const ciphertext = await webcrypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(storageKey) },
+    key,
+    plaintext,
+  );
+  const serialized = JSON.stringify({
+    version: 1,
+    accountId,
+    iv: Buffer.from(iv).toString('base64'),
+    ciphertext: Buffer.from(ciphertext).toString('base64'),
+  });
+  if (persist) localStorage.setItem(storageKey, serialized);
+  return { storageKey, serialized };
+}
+
 describe('hydrated native composer persistence with real AES cache and session registry', () => {
   const keyA = Buffer.from(webcrypto.getRandomValues(new Uint8Array(32))).toString('base64');
   const keyB = Buffer.from(webcrypto.getRandomValues(new Uint8Array(32))).toString('base64');
   let cache: LeafCache;
+  let composerStorage: MemoryComposerRecordStorage;
   beforeEach(() => {
     localStorage.clear();
-    cache = new LeafCache(localStorage, webcrypto as Crypto);
+    composerStorage = new MemoryComposerRecordStorage();
+    cache = new LeafCache(localStorage, webcrypto as Crypto, composerStorage);
   });
   afterEach(() => {
     lockActiveLeafSession();
@@ -114,6 +185,340 @@ describe('hydrated native composer persistence with real AES cache and session r
     beginLeafSession(id);
     await cache.unlock(id, id === 'A' ? keyA : keyB);
   }
+
+  test('migrates encrypted legacy snapshots and initializes when localStorage writes hit quota', async () => {
+    await login();
+    const legacy = { version: 1, records: [], operations: [] };
+    const { storageKey, serialized } = await storeLegacyComposerSnapshot('A', keyA, legacy);
+
+    expect(await cache.read('A', 'composer-v1')).toEqual(legacy);
+    expect(composerStorage.records.get(storageKey)).toBe(serialized);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+
+    const originalSetItem = localStorage.setItem;
+    const setItem = jest.fn(() => {
+      throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
+    });
+    Object.defineProperty(localStorage, 'setItem', { value: setItem, configurable: true });
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    try {
+      await expect(controller.initialize(context('A'))).resolves.toBeUndefined();
+      expect(controller.getStatus()).toBe('cloud-confirmed');
+      expect(setItem).not.toHaveBeenCalled();
+      expect(await cache.read('A', 'composer-v1')).toEqual(legacy);
+    } finally {
+      Object.defineProperty(localStorage, 'setItem', {
+        value: originalSetItem,
+        configurable: true,
+      });
+    }
+  });
+
+  test('retains legacy ciphertext when composer storage migration fails and retries it intact', async () => {
+    await login();
+    const legacy = { version: 1, records: [], operations: [] };
+    const { storageKey, serialized } = await storeLegacyComposerSnapshot('A', keyA, legacy);
+    composerStorage.nextWriteError = new DOMException(
+      'Storage quota exceeded',
+      'QuotaExceededError',
+    );
+
+    await expect(cache.read('A', 'composer-v1')).rejects.toMatchObject({
+      name: 'QuotaExceededError',
+    });
+    expect(localStorage.getItem(storageKey)).toBe(serialized);
+    expect(composerStorage.records.has(storageKey)).toBe(false);
+
+    expect(await cache.read('A', 'composer-v1')).toEqual(legacy);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    expect(composerStorage.records.get(storageKey)).toBe(serialized);
+  });
+
+  test('keeps a legacy tab update made during migration and migrates the new ciphertext', async () => {
+    await login();
+    const { storageKey } = await storeLegacyComposerSnapshot('A', keyA, {
+      version: 1,
+      records: [],
+      operations: [],
+    });
+    const newer = await storeLegacyComposerSnapshot(
+      'A',
+      keyA,
+      { version: 1, records: [], operations: [], note: 'new legacy update' },
+      false,
+    );
+    composerStorage.afterWrite = (key) => {
+      if (key !== storageKey) return;
+      composerStorage.afterWrite = null;
+      localStorage.setItem(storageKey, newer.serialized);
+    };
+
+    await expect(cache.read('A', 'composer-v1')).resolves.toEqual({
+      version: 1,
+      records: [],
+      operations: [],
+      note: 'new legacy update',
+    });
+    expect(composerStorage.records.get(storageKey)).toBe(newer.serialized);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  test('does not let a delayed stale migration overwrite a newer tab snapshot', async () => {
+    await login();
+    const oldSnapshot = await storeLegacyComposerSnapshot('A', keyA, {
+      version: 1,
+      records: [],
+      operations: [],
+      note: 'old tab snapshot',
+    });
+    const newerSnapshot = await storeLegacyComposerSnapshot(
+      'A',
+      keyA,
+      { version: 1, records: [], operations: [], note: 'new tab snapshot' },
+      false,
+    );
+    const decryptStarted = deferred<void>();
+    const releaseDecrypt = deferred<void>();
+    const delayedSubtle = new Proxy(webcrypto.subtle, {
+      get(target, property) {
+        if (property === 'decrypt') {
+          return async (...args: Parameters<SubtleCrypto['decrypt']>) => {
+            decryptStarted.resolve();
+            await releaseDecrypt.promise;
+            return Reflect.apply(target.decrypt, target, args);
+          };
+        }
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const delayedCrypto = {
+      subtle: delayedSubtle,
+      getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
+    } as unknown as Crypto;
+    const staleCache = new LeafCache(localStorage, delayedCrypto, composerStorage);
+    const newerCache = new LeafCache(localStorage, webcrypto as Crypto, composerStorage);
+    await staleCache.unlock('A', keyA);
+    await newerCache.unlock('A', keyA);
+
+    try {
+      const delayedRead = staleCache.read('A', 'composer-v1');
+      await decryptStarted.promise;
+      localStorage.setItem(oldSnapshot.storageKey, newerSnapshot.serialized);
+      await expect(newerCache.read('A', 'composer-v1')).resolves.toEqual({
+        version: 1,
+        records: [],
+        operations: [],
+        note: 'new tab snapshot',
+      });
+
+      releaseDecrypt.resolve();
+      await expect(delayedRead).resolves.toEqual({
+        version: 1,
+        records: [],
+        operations: [],
+        note: 'new tab snapshot',
+      });
+      expect(composerStorage.records.get(oldSnapshot.storageKey)).toBe(newerSnapshot.serialized);
+      expect(localStorage.getItem(oldSnapshot.storageKey)).toBeNull();
+    } finally {
+      releaseDecrypt.resolve();
+      staleCache.lock();
+      newerCache.lock();
+    }
+  });
+
+  test('rejects a stale composer write after another tab commits a newer snapshot', async () => {
+    await login();
+    const otherCache = new LeafCache(localStorage, webcrypto as Crypto, composerStorage);
+    await otherCache.unlock('A', keyA);
+    const original = { version: 1, records: [], operations: [], note: 'original' };
+    await cache.write('A', 'composer-v1', original);
+    await cache.read('A', 'composer-v1');
+    await otherCache.read('A', 'composer-v1');
+
+    const newer = { ...original, note: 'newer tab write' };
+    const stale = { ...original, note: 'stale tab write' };
+    try {
+      await cache.write('A', 'composer-v1', newer);
+      await expect(otherCache.write('A', 'composer-v1', stale)).rejects.toThrow(
+        'LEAF_COMPOSER_STORAGE_CONFLICT',
+      );
+      await expect(cache.read('A', 'composer-v1')).resolves.toEqual(newer);
+    } finally {
+      otherCache.lock();
+    }
+  });
+
+  test('does not replace a legacy update that arrives while preserving unreadable ciphertext', async () => {
+    await login();
+    const { storageKey } = await storeLegacyComposerSnapshot('A', keyA, {
+      version: 1,
+      records: [],
+      operations: [],
+    });
+    const newer = await storeLegacyComposerSnapshot(
+      'A',
+      keyA,
+      { version: 1, records: [], operations: [], note: 'new legacy update' },
+      false,
+    );
+    await cache.unlock('A', keyB);
+    composerStorage.afterWrite = (key) => {
+      if (!key.startsWith(`${storageKey}:preserved:`)) return;
+      composerStorage.afterWrite = null;
+      localStorage.setItem(storageKey, newer.serialized);
+    };
+
+    await expect(cache.preserveUnreadable('A', 'composer-v1')).rejects.toThrow(
+      'LEAF_COMPOSER_STORAGE_CONFLICT',
+    );
+    expect(localStorage.getItem(storageKey)).toBe(newer.serialized);
+  });
+
+  test('retains and rehydrates a legacy update that races a new composer write', async () => {
+    await login();
+    await cache.read('A', 'composer-v1');
+    const newer = await storeLegacyComposerSnapshot(
+      'A',
+      keyA,
+      { version: 1, records: [], operations: [], note: 'new legacy update' },
+      false,
+    );
+    composerStorage.afterWrite = (key) => {
+      if (key !== newer.storageKey) return;
+      composerStorage.afterWrite = null;
+      localStorage.setItem(newer.storageKey, newer.serialized);
+    };
+
+    await expect(
+      cache.write('A', 'composer-v1', { version: 1, records: [], operations: [], note: 'stale' }),
+    ).rejects.toThrow('LEAF_COMPOSER_STORAGE_CONFLICT');
+    expect(localStorage.getItem(newer.storageKey)).toBe(newer.serialized);
+    await expect(cache.read('A', 'composer-v1')).resolves.toEqual({
+      version: 1,
+      records: [],
+      operations: [],
+      note: 'new legacy update',
+    });
+    expect(localStorage.getItem(newer.storageKey)).toBeNull();
+  });
+
+  test('does not delete the active composer record when IndexedDB is unavailable', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
+    Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: undefined });
+    const fallbackCache = new LeafCache(localStorage, webcrypto as Crypto);
+    try {
+      await fallbackCache.unlock('A', keyA);
+      const snapshot = { version: 1, records: [], operations: [] };
+      await fallbackCache.write('A', 'composer-v1', snapshot);
+      expect(localStorage.getItem('leaf:v1:A:composer-v1')).not.toBeNull();
+      await expect(fallbackCache.read('A', 'composer-v1')).resolves.toEqual(snapshot);
+      expect(localStorage.getItem('leaf:v1:A:composer-v1')).not.toBeNull();
+    } finally {
+      fallbackCache.lock();
+      if (descriptor) Object.defineProperty(globalThis, 'indexedDB', descriptor);
+      else Reflect.deleteProperty(globalThis, 'indexedDB');
+    }
+  });
+
+  test('keeps the preserved warning marker in durable composer storage across cache reloads', async () => {
+    await login();
+    const { storageKey, serialized } = await storeLegacyComposerSnapshot('A', keyA, {
+      version: 1,
+      records: [],
+      operations: [],
+    });
+    await cache.unlock('A', keyB);
+
+    await cache.preserveUnreadable('A', 'composer-v1');
+
+    expect(composerStorage.records.get(`${storageKey}:preserved`)).toBe('true');
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    const archiveKey = [...composerStorage.records.keys()].find((key) =>
+      key.startsWith(`${storageKey}:preserved:`),
+    );
+    expect(JSON.parse(composerStorage.records.get(archiveKey!)!)).toEqual({
+      storageKey,
+      serialized,
+    });
+
+    const reloadedCache = new LeafCache(localStorage, webcrypto as Crypto, composerStorage);
+    await reloadedCache.unlock('A', keyB);
+    await expect(reloadedCache.hasPreserved('A', 'composer-v1')).resolves.toBe(true);
+  });
+
+  test('retains the legacy source if the durable preserved marker cannot be committed', async () => {
+    await login();
+    const { storageKey, serialized } = await storeLegacyComposerSnapshot('A', keyA, {
+      version: 1,
+      records: [],
+      operations: [],
+    });
+    await cache.unlock('A', keyB);
+    composerStorage.writeErrorForKey = `${storageKey}:preserved`;
+
+    await expect(cache.preserveUnreadable('A', 'composer-v1')).rejects.toThrow(
+      'LEAF_COMPOSER_STORAGE_FAILED',
+    );
+
+    expect(localStorage.getItem(storageKey)).toBe(serialized);
+    expect(composerStorage.records.has(`${storageKey}:preserved`)).toBe(false);
+    expect(
+      [...composerStorage.records.keys()].some((key) => key.startsWith(`${storageKey}:preserved:`)),
+    ).toBe(true);
+  });
+
+  test('fails closed on an invalid persistent record instead of falling back to the legacy snapshot', async () => {
+    await login();
+    const { storageKey, serialized } = await storeLegacyComposerSnapshot('A', keyA, {
+      version: 1,
+      records: [],
+      operations: [],
+    });
+    composerStorage.records.set(storageKey, { corrupt: true } as unknown as string);
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+    const failureLog = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await expect(controller.initialize(context('A'))).rejects.toThrow(
+        'LEAF_COMPOSER_STORAGE_INVALID',
+      );
+      expect(fixture.transport.list).not.toHaveBeenCalled();
+      expect(localStorage.getItem(storageKey)).toBe(serialized);
+      expect(failureLog.mock.calls[0]).toEqual([
+        'LEAF_COMPOSER_FAILURE {"stage":"cache-read","kind":"exception","errorCode":"LEAF_COMPOSER_STORAGE_INVALID","revisionConflict":false}',
+      ]);
+      expect(JSON.stringify(failureLog.mock.calls)).not.toContain('corrupt');
+    } finally {
+      failureLog.mockRestore();
+    }
+  });
+
+  test('reports composer storage quota failure without replacing the previous snapshot and retries', async () => {
+    await login();
+    const original = { version: 1, records: [], operations: [] };
+    await cache.write('A', 'composer-v1', original);
+    composerStorage.nextWriteError = new DOMException(
+      'Storage quota exceeded',
+      'QuotaExceededError',
+    );
+    const fixture = serverFixture();
+    const controller = new LeafComposerController(cache, fixture.transport);
+
+    await expect(controller.initialize(context('A'))).rejects.toMatchObject({
+      name: 'QuotaExceededError',
+    });
+    expect(controller.getStatus()).toBe('failed');
+    expect(await cache.read('A', 'composer-v1')).toEqual(original);
+    expect(fixture.save).not.toHaveBeenCalled();
+
+    await expect(controller.initialize(context('A'))).resolves.toBeUndefined();
+    expect(controller.getStatus()).toBe('cloud-confirmed');
+    expect(fixture.save).not.toHaveBeenCalled();
+  });
 
   function rejection(status = 409, code = 'COMPOSER_REVISION_CONFLICT') {
     return new AxiosError('Synthetic rejected operation', undefined, undefined, undefined, {
@@ -276,7 +681,7 @@ describe('hydrated native composer persistence with real AES cache and session r
       operations: [],
     };
     await cache.write('A', 'composer-v1', envelope);
-    const originalCiphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+    const originalCiphertext = composerStorage.records.get('leaf:v1:A:composer-v1');
     const fixture = serverFixture();
     const privatePasteKey = 'private-file-id-should-not-be-logged';
     const privatePasteText = 'private paste body should not be logged';
@@ -312,7 +717,7 @@ describe('hydrated native composer persistence with real AES cache and session r
       expect(JSON.stringify(failureLog.mock.calls)).not.toContain(
         'private cloud draft should not be logged',
       );
-      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(originalCiphertext);
+      expect(composerStorage.records.get('leaf:v1:A:composer-v1')).toBe(originalCiphertext);
       expect(await cache.read('A', 'composer-v1')).toEqual(envelope);
       expect(fixture.save).not.toHaveBeenCalled();
       expect(fixture.transport.move).not.toHaveBeenCalled();
@@ -542,9 +947,11 @@ describe('hydrated native composer persistence with real AES cache and session r
         },
       ],
     };
-    await cache.write('A', 'composer-v1', original);
-    const storageKey = 'leaf:v1:A:composer-v1';
-    const ciphertext = localStorage.getItem(storageKey);
+    const { storageKey, serialized: ciphertext } = await storeLegacyComposerSnapshot(
+      'A',
+      keyA,
+      original,
+    );
     await cache.unlock('A', keyB);
     const { transport } = serverFixture();
     const controller = new LeafComposerController(cache, transport);
@@ -553,9 +960,11 @@ describe('hydrated native composer persistence with real AES cache and session r
     expect(transport.list).toHaveBeenCalledTimes(1);
     expect(transport.save).not.toHaveBeenCalled();
     expect(transport.move).not.toHaveBeenCalled();
-    expect(cache.hasPreserved('A', 'composer-v1')).toBe(true);
-    const archiveKey = cache.names('A', 'composer-v1:preserved:')[0];
-    expect(JSON.parse(localStorage.getItem(`leaf:v1:A:${archiveKey}`)!)).toEqual({
+    await expect(cache.hasPreserved('A', 'composer-v1')).resolves.toBe(true);
+    const archiveKey = [...composerStorage.records.keys()].find((key) =>
+      key.startsWith(`${storageKey}:preserved:`),
+    );
+    expect(JSON.parse(composerStorage.records.get(archiveKey!)!)).toEqual({
       storageKey,
       serialized: ciphertext,
     });
@@ -565,17 +974,20 @@ describe('hydrated native composer persistence with real AES cache and session r
       operations: [],
     });
     // The retained bytes remain decryptable with the original key and original AES additional data.
-    localStorage.setItem(storageKey, ciphertext!);
+    composerStorage.records.set(storageKey, ciphertext!);
     await cache.unlock('A', keyA);
     expect(await cache.read('A', 'composer-v1')).toEqual(original);
     await cache.unlock('B', keyB);
-    expect(() => cache.hasPreserved('A', 'composer-v1')).toThrow('LEAF_CACHE_LOCKED');
+    await expect(cache.hasPreserved('A', 'composer-v1')).rejects.toThrow('LEAF_CACHE_LOCKED');
   });
 
   test('unreadable local cache is untouched when cloud explicitly rejects recovery', async () => {
     await login();
-    await cache.write('A', 'composer-v1', { version: 1, records: [], operations: [] });
-    const ciphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+    const { storageKey, serialized: ciphertext } = await storeLegacyComposerSnapshot('A', keyA, {
+      version: 1,
+      records: [],
+      operations: [],
+    });
     await cache.unlock('A', keyB);
     const { transport } = serverFixture();
     transport.list = jest.fn(async () => {
@@ -585,14 +997,19 @@ describe('hydrated native composer persistence with real AES cache and session r
     });
     const controller = new LeafComposerController(cache, transport);
     await expect(controller.initialize(context('A'))).rejects.toThrow('Denied');
-    expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
-    expect(cache.names('A', 'composer-v1:preserved:')).toEqual([]);
+    expect(localStorage.getItem(storageKey)).toBe(ciphertext);
+    expect([...composerStorage.records.keys()].some((key) => key.includes(':preserved:'))).toBe(
+      false,
+    );
   });
 
   test('failed preservation never replaces unreadable ciphertext', async () => {
     await login();
-    await cache.write('A', 'composer-v1', { version: 1, records: [], operations: [] });
-    const ciphertext = localStorage.getItem('leaf:v1:A:composer-v1');
+    const { storageKey, serialized: ciphertext } = await storeLegacyComposerSnapshot('A', keyA, {
+      version: 1,
+      records: [],
+      operations: [],
+    });
     await cache.unlock('A', keyB);
     const { transport } = serverFixture();
     jest.spyOn(cache, 'preserveUnreadable').mockImplementation(() => {
@@ -606,7 +1023,7 @@ describe('hydrated native composer persistence with real AES cache and session r
         'private preservation detail',
       );
       expect(controller.getStatus()).toBe('failed');
-      expect(localStorage.getItem('leaf:v1:A:composer-v1')).toBe(ciphertext);
+      expect(localStorage.getItem(storageKey)).toBe(ciphertext);
       expect(failureLog).toHaveBeenCalledTimes(1);
       expect(failureLog.mock.calls[0]).toEqual([
         'LEAF_COMPOSER_FAILURE {"stage":"cache-preservation","kind":"exception","errorName":"OperationError","revisionConflict":false}',

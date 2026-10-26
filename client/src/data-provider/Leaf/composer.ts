@@ -110,6 +110,11 @@ const SAFE_COMPOSER_ERROR_CODES = new Set([
   'LEAF_COMPOSER_CONFLICT_INVALID',
   'LEAF_COMPOSER_RECOVERY_INVALID',
   'LEAF_COMPOSER_RETIRED',
+  'LEAF_COMPOSER_STORAGE_BLOCKED',
+  'LEAF_COMPOSER_STORAGE_FAILED',
+  'LEAF_COMPOSER_STORAGE_INVALID',
+  'LEAF_COMPOSER_STORAGE_UNAVAILABLE',
+  'LEAF_COMPOSER_STORAGE_CONFLICT',
 ]);
 
 function safeComposerSchemaIssuePath(path: (string | number)[]): string {
@@ -683,7 +688,7 @@ export class LeafComposerController {
       failureStage = 'recovery-validation';
       if (unreadableName) {
         failureStage = 'cache-preservation';
-        this.cache.preserveUnreadable(context.accountId, unreadableName);
+        await this.cache.preserveUnreadable(context.accountId, unreadableName);
       }
       for (const id of cached?.revisionConflicts ?? []) {
         const operation = this.operations.find((entry) => entry.input.operationId === id);
