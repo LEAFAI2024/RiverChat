@@ -29,6 +29,7 @@ import {
 } from './reveal';
 import { useLocalize, useExpandCollapse, scheduleMessageContentLayoutReconcile } from '~/hooks';
 import { ASK_USER_QUESTION, getSubmittedAskAnswer } from '~/utils/approval';
+import { isCompanyWhatsAppTool } from '~/components/Chat/approval/whatsapp';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import { ToolAuthWarning, ToolAuthWarningContext } from './auth';
 import { LoneGroupContext, SoleToolContext } from './disclosure';
@@ -633,6 +634,50 @@ export default function ToolCallGroup({
       setIsExpanded(true);
     }
   }, [hasActiveToolCall, userOverride, suppressAutoExpand]);
+
+  const channelOnly =
+    !groupAttachments?.length &&
+    !sourceAttachments?.length &&
+    !hasPendingAuthRequest &&
+    toolMetadata.some((tool) => isCompanyWhatsAppTool(tool.name)) &&
+    parts.every(({ part }) => {
+      // Generated reasoning/activity labels are engineering trace, not message content.
+      if (part.type === ContentTypes.THINK || part.type === ContentTypes.ACTIVITY_LABEL)
+        return true;
+      if (part.type !== ContentTypes.TOOL_CALL) return false;
+      const call = part[ContentTypes.TOOL_CALL];
+      if (!('name' in call) || call.auth || call.backgroundTask) return false;
+      if (call.name === 'tool_search') return true;
+      if (!isCompanyWhatsAppTool(call.name)) return false;
+      // A separately gated query must keep its original mandatory review UI.
+      return (
+        call.name === 'leaf_company_whatsapp_send' ||
+        call.approval == null ||
+        (call.output?.length ?? 0) > 0
+      );
+    });
+  if (channelOnly) {
+    return (
+      <div className="space-y-2" ref={rootRef}>
+        {(activityFailed ||
+          activityLabel?.status === 'partial' ||
+          toolMetadata.some(
+            (tool) => tool.name === 'tool_search' && (tool.failed || tool.cancelled),
+          )) && (
+          <p role="alert" className="text-text-warning text-sm">
+            {localize('com_ui_whatsapp_result_incomplete')}
+          </p>
+        )}
+        {parts.map(({ part, idx }) => {
+          const call = part.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : null;
+          if (call && 'name' in call && isCompanyWhatsAppTool(call.name)) {
+            return renderPart(part, idx, isLast && idx === lastContentIdx);
+          }
+          return null;
+        })}
+      </div>
+    );
+  }
 
   return (
     <div className="mt-1 mb-2" ref={rootRef} data-fold-root="">

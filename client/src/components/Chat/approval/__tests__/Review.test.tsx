@@ -6,6 +6,7 @@ import type { Agents } from 'librechat-data-provider';
 import { PendingToolApprovalButton, PendingToolApprovalPanel } from '../Review';
 import { composerOverlayCountFamily } from '~/components/Chat/Input/overlay';
 import ApprovalProvider from '../../Messages/Content/ApprovalContext';
+import { InteractionHost } from '~/components/InteractionHost';
 import { pendingApprovalActionFamily } from '../state';
 
 jest.mock('~/hooks', () => ({
@@ -35,6 +36,9 @@ jest.mock('~/hooks', () => ({
       com_ui_whatsapp_edit_message: 'Edit message',
       com_ui_whatsapp_send_message: 'Send message',
       com_ui_whatsapp_cancel_message: 'Cancel message',
+      com_ui_whatsapp_send_all: 'Approve and send all included messages',
+      com_ui_whatsapp_cancel_all: 'Cancel all messages',
+      com_ui_whatsapp_exclude_draft: 'Exclude this message from sending',
     };
     return labels[key] ?? key;
   },
@@ -108,10 +112,12 @@ function renderWhatsAppRequests(requests: Agents.ToolApprovalInterruptPayload['a
   render(
     <RecoilRoot>
       <JotaiProvider store={store}>
-        <ApprovalProvider pendingAction={action}>
-          <PendingToolApprovalPanel conversationId="conversation-1" />
-          <PendingToolApprovalButton conversationId="conversation-1" />
-        </ApprovalProvider>
+        <InteractionHost>
+          <ApprovalProvider pendingAction={action}>
+            <PendingToolApprovalPanel conversationId="conversation-1" />
+            <PendingToolApprovalButton conversationId="conversation-1" />
+          </ApprovalProvider>
+        </InteractionHost>
       </JotaiProvider>
     </RecoilRoot>,
   );
@@ -130,12 +136,11 @@ describe('PendingToolApproval', () => {
       { ...whatsappRequest, arguments: { chatId: '60164154938@s.whatsapp.net' } },
     ]);
     fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
-    expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Cancel message' })).toBeEnabled();
   });
 
-  test('keeps multi-message approval closed and requires a decision on every message', () => {
+  test('keeps multi-message approval closed and offers an explicit complete-batch send', () => {
     renderWhatsAppRequests([
       whatsappRequest,
       {
@@ -147,11 +152,14 @@ describe('PendingToolApproval', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /View WhatsApp draft/ }));
     expect(screen.getByText('+60123456789')).toBeVisible();
-    const approve = screen.getAllByRole('button', { name: 'Approve' });
-    fireEvent.click(approve[0]);
-    expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
-    fireEvent.click(approve[1]);
-    expect(screen.getByRole('button', { name: 'Continue' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument();
+    expect(
+      screen.getAllByRole('checkbox', { name: 'Exclude this message from sending' }),
+    ).toHaveLength(2);
+    expect(
+      screen.getByRole('button', { name: 'Approve and send all included messages' }),
+    ).toBeEnabled();
   });
 
   test('keeps WhatsApp drafts closed until clicked and preserves exact edits across popup close', () => {
@@ -185,10 +193,12 @@ describe('PendingToolApproval', () => {
     render(
       <RecoilRoot>
         <JotaiProvider store={store}>
-          <ApprovalProvider pendingAction={whatsappAction}>
-            <PendingToolApprovalPanel conversationId="conversation-1" />
-            <PendingToolApprovalButton conversationId="conversation-1" />
-          </ApprovalProvider>
+          <InteractionHost>
+            <ApprovalProvider pendingAction={whatsappAction}>
+              <PendingToolApprovalPanel conversationId="conversation-1" />
+              <PendingToolApprovalButton conversationId="conversation-1" />
+            </ApprovalProvider>
+          </InteractionHost>
         </JotaiProvider>
       </RecoilRoot>,
     );
@@ -200,7 +210,7 @@ describe('PendingToolApproval', () => {
     expect(
       screen.queryByText(/accountId|s\.whatsapp\.net|Proposed arguments/),
     ).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
     const editor = screen.getByRole('textbox', { name: 'Message text' });
     fireEvent.change(editor, { target: { value: '' } });

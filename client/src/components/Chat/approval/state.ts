@@ -23,6 +23,11 @@ export const whatsappReviewActionFamily = atomFamily((_conversationId: string) =
   atom<string | null>(null),
 );
 
+/** Hide an unavailable reminder only; never changes a server action or its audit history. */
+export const whatsappDismissedReviewFamily = atomFamily((_conversationId: string) =>
+  atom<string | null>(null),
+);
+
 /**
  * True while the composer's review panel is open on this tool-approval action.
  * The panel then owns the decisions and the batch submit, and it overlays the

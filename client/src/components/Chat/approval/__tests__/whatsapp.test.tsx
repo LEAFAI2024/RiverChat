@@ -1,13 +1,19 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { Provider, createStore } from 'jotai';
+import { Provider, createStore, useAtomValue } from 'jotai';
 import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { Agents } from 'librechat-data-provider';
-import { isWhatsAppBatch, whatsappDraft, validWhatsAppDraftText } from '../whatsapp';
+import {
+  isWhatsAppBatch,
+  whatsappDraft,
+  validWhatsAppDraftText,
+  whatsappSurfaceKey,
+} from '../whatsapp';
 import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../state';
 import { PendingToolApprovalPanel, PendingToolApprovalButton } from '../Review';
 import ApprovalProvider from '../../Messages/Content/ApprovalContext';
+import { InteractionHost } from '~/components/InteractionHost';
 import ToolApproval from '../../Messages/Content/ToolApproval';
 import InteractionPanel from '~/components/InteractionPanel';
 import { ChatContext } from '~/Providers/ChatContext';
@@ -38,6 +44,16 @@ const original = {
   policyVersion: 7,
   source: { conversationId: 'original-conversation', instructionMessageId: 'human-1' },
 };
+function LiveApprovalProvider({
+  conversationId,
+  children,
+}: {
+  conversationId: string;
+  children: React.ReactNode;
+}) {
+  const pending = useAtomValue(pendingApprovalActionFamily(conversationId));
+  return <ApprovalProvider pendingAction={pending}>{children}</ApprovalProvider>;
+}
 function setup(
   args: Record<string, unknown> | string = original,
   name = 'leaf_company_whatsapp_send',
@@ -88,17 +104,22 @@ function setup(
             } as React.ContextType<typeof ChatContext>
           }
         >
-          <React.Fragment key={conversationId}>
+          <InteractionHost key={conversationId}>
             {options.work && (
               <>
                 <input aria-label="Chat composer" />
-                <InteractionPanel title="Edit work" target="WO #1201" onClose={jest.fn()}>
+                <InteractionPanel
+                  title="Edit work"
+                  target="WO #1201"
+                  surfaceKey="work"
+                  onClose={jest.fn()}
+                >
                   <input aria-label="Work draft" defaultValue="Unsaved repair" />
                   <input aria-label="Work evidence" type="file" />
                 </InteractionPanel>
               </>
             )}
-            <ApprovalProvider pendingAction={pending}>
+            <LiveApprovalProvider conversationId={conversationId}>
               {thread && (
                 <div data-testid="thread-approval">
                   <ToolApproval
@@ -111,8 +132,8 @@ function setup(
               )}
               <PendingToolApprovalPanel conversationId={conversationId} />
               <PendingToolApprovalButton conversationId={conversationId} />
-            </ApprovalProvider>
-          </React.Fragment>
+            </LiveApprovalProvider>
+          </InteractionHost>
         </ChatContext.Provider>
       </Provider>
     </RecoilRoot>,
@@ -202,7 +223,9 @@ test('multi-call drafts survive close and reopen and submit only complete native
   fireEvent.change(within(firstSection).getByRole('textbox', { name: 'Message text' }), {
     target: { value: 'First edited exactly' },
   });
-  expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  expect(
+    screen.getByRole('button', { name: 'Approve and send all included messages' }),
+  ).toBeEnabled();
   const panel = screen.getByRole('dialog', { name: 'WhatsApp draft' });
   fireEvent.click(within(panel).getByRole('button', { name: 'Close' }));
   fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
@@ -211,9 +234,11 @@ test('multi-call drafts survive close and reopen and submit only complete native
   expect(within(reopenedFirst).getByRole('textbox', { name: 'Message text' })).toHaveValue(
     'First edited exactly',
   );
-  fireEvent.click(within(reopenedSecond).getByRole('button', { name: 'Reject' }));
+  fireEvent.click(
+    within(reopenedSecond).getByRole('checkbox', { name: 'Exclude this message from sending' }),
+  );
   expect(mockSubmit).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Approve and send all included messages' }));
   expect(mockSubmit).toHaveBeenCalledTimes(1);
   expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
     {
@@ -230,7 +255,6 @@ test('friendly draft displays exact recipient and plain text, approval uses nati
   expect(screen.getByText('123@g.us')).toBeInTheDocument();
   expect(screen.getByText('Original draft')).toBeInTheDocument();
   expect(screen.queryByText(/"policyVersion"/)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
   fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
   expect(mockSubmit).toHaveBeenCalledTimes(1);
   expect(mockSubmit.mock.calls[0][0]).toMatchObject({
@@ -287,11 +311,14 @@ test('server disallowing edit never offers a text editing capability', () => {
 
 test('malformed WhatsApp draft fails closed instead of offering JSON edits or guessed identity', () => {
   setup({ text: 'draft without recipient' });
-  expect(screen.getByRole('button', { name: 'Approve' })).toBeDisabled();
-  expect(screen.getByRole('button', { name: 'Edit message' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Edit message' })).not.toBeInTheDocument();
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
-  expect(screen.getByRole('button', { name: 'Cancel message' })).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel message' }));
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+  expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
+    { tool_call_id: 'call-1', decision: 'reject' },
+  ]);
 });
 
 test('non-WhatsApp retains existing JSON edit resolution', () => {
@@ -318,7 +345,7 @@ test('next action does not inherit a previous human edit', () => {
   expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
-  expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
   expect(screen.getByRole('textbox', { name: 'Message text' })).toHaveValue(original.text);
 });
@@ -388,4 +415,256 @@ test('simultaneous thread and composer keep one plain-text decision while collap
   expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
     { tool_call_id: 'call-1', decision: 'edit', editedArguments: { ...original, text: finalText } },
   ]);
+});
+
+test('full server identities produce distinct stable surface keys without truncation', () => {
+  const actionId = 'full-action-id-' + 'a'.repeat(100);
+  const requests = [{ tool_call_id: 'full-tool-call-1' }, { tool_call_id: 'full-tool-call-2' }];
+  const key = whatsappSurfaceKey(actionId, requests);
+  expect(JSON.parse(key)).toEqual([
+    'whatsapp-draft',
+    actionId,
+    ...requests.map((r) => r.tool_call_id),
+  ]);
+  expect(key).not.toBe(whatsappSurfaceKey(actionId + 'x', requests));
+  expect(key).not.toBe(whatsappSurfaceKey(actionId, [...requests, { tool_call_id: 'third' }]));
+});
+
+test('native WhatsApp editor shares work tabs and preserves drafts/files without implicit approval', () => {
+  setup(original, 'leaf_company_whatsapp_send', ['approve', 'reject', 'edit'], true, {
+    work: true,
+    autoOpen: false,
+  });
+  expect(screen.getByRole('dialog', { name: 'Edit work' })).toBeVisible();
+  expect(screen.queryByRole('dialog', { name: 'WhatsApp draft' })).toBeNull();
+  const workDraft = screen.getByLabelText('Work draft');
+  const evidence = screen.getByLabelText('Work evidence') as HTMLInputElement;
+  const composer = screen.getByLabelText('Chat composer');
+  const file = new File(['test evidence'], 'evidence.txt', { type: 'text/plain' });
+  fireEvent.change(workDraft, { target: { value: 'Keep edited repair' } });
+  fireEvent.change(evidence, { target: { files: [file] } });
+  fireEvent.change(composer, { target: { value: 'Continue chatting' } });
+  fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
+  const whatsapp = screen.getByRole('dialog', { name: 'WhatsApp draft' });
+  expect(whatsapp).toBeVisible();
+  expect(whatsapp.querySelector('[data-channel="whatsapp"]')).toBeInTheDocument();
+  expect(composer).toBeVisible();
+  fireEvent.change(composer, { target: { value: 'Still chatting beside WhatsApp' } });
+  fireEvent.click(within(whatsapp).getByRole('button', { name: 'Edit message' }));
+  const editor = screen.getByRole('textbox', { name: 'Message text' });
+  fireEvent.change(editor, { target: { value: '  Exact human draft\nPreserved  ' } });
+  fireEvent.click(within(whatsapp).getByRole('button', { name: /WO #1201/ }));
+  expect(workDraft).toBeVisible();
+  expect(editor).not.toBeVisible();
+  expect(editor.isConnected).toBe(true);
+  expect(workDraft).toHaveValue('Keep edited repair');
+  expect(evidence.files?.[0]).toBe(file);
+  expect(composer).toHaveValue('Still chatting beside WhatsApp');
+  fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
+  expect(screen.getByRole('textbox', { name: 'Message text' })).toBe(editor);
+  expect(editor).toHaveValue('  Exact human draft\nPreserved  ');
+  fireEvent.click(within(whatsapp).getByRole('button', { name: /WO #1201/ }));
+  fireEvent.click(
+    within(screen.getByTestId('thread-approval')).getByRole('button', {
+      name: /View WhatsApp draft/,
+    }),
+  );
+  expect(screen.getByRole('textbox', { name: 'Message text' })).toBe(editor);
+  expect(editor).toHaveValue('  Exact human draft\nPreserved  ');
+  expect(mockSubmit).not.toHaveBeenCalled();
+  fireEvent.click(within(whatsapp).getByRole('button', { name: 'Close' }));
+  expect(workDraft).toBeVisible();
+  expect(mockSubmit).not.toHaveBeenCalled();
+});
+
+test('multi-call drafts survive tab switching and submit only the complete native decisions once', () => {
+  const second = { ...original, chatId: '60123456789@s.whatsapp.net', text: 'Second draft' };
+  setup(original, 'leaf_company_whatsapp_send', ['approve', 'reject', 'edit'], false, {
+    work: true,
+    additional: [{ name: 'leaf_company_whatsapp_send', tool_call_id: 'call-2', arguments: second }],
+  });
+  const firstSection = screen.getByRole('heading', { name: '123@g.us' }).parentElement!;
+  const secondSection = screen.getByRole('heading', { name: '+60123456789' }).parentElement!;
+  fireEvent.click(within(firstSection).getByRole('button', { name: 'Edit message' }));
+  fireEvent.change(within(firstSection).getByRole('textbox', { name: 'Message text' }), {
+    target: { value: 'First edited exactly' },
+  });
+  expect(
+    screen.getByRole('button', { name: 'Approve and send all included messages' }),
+  ).toBeEnabled();
+  const panel = screen.getByRole('dialog', { name: 'WhatsApp draft' });
+  fireEvent.click(within(panel).getByRole('button', { name: /WO #1201/ }));
+  fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
+  expect(within(firstSection).getByRole('textbox', { name: 'Message text' })).toHaveValue(
+    'First edited exactly',
+  );
+  fireEvent.click(
+    within(secondSection).getByRole('checkbox', { name: 'Exclude this message from sending' }),
+  );
+  expect(mockSubmit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Approve and send all included messages' }));
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+  expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
+    {
+      tool_call_id: 'call-1',
+      decision: 'edit',
+      editedArguments: { ...original, text: 'First edited exactly' },
+    },
+    { tool_call_id: 'call-2', decision: 'reject' },
+  ]);
+});
+
+test('single send is one explicit click and a second click cannot submit again', () => {
+  setup(original, 'leaf_company_whatsapp_send', ['approve', 'reject', 'edit', 'respond'], true);
+  expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Respond' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument();
+  const send = screen.getByRole('button', { name: 'Send message' });
+  fireEvent.click(send);
+  fireEvent.click(send);
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+  expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
+    { tool_call_id: 'call-1', decision: 'approve' },
+  ]);
+});
+
+test('single cancellation submits one rejection immediately without sending or a second Submit', () => {
+  setup();
+  const cancel = screen.getByRole('button', { name: 'Cancel message' });
+  fireEvent.click(cancel);
+  fireEvent.click(cancel);
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+  expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
+    { tool_call_id: 'call-1', decision: 'reject' },
+  ]);
+});
+
+test('close only folds the popout and leaves the bottom reminder and human draft available', () => {
+  const { store, pending } = setup(
+    original,
+    'leaf_company_whatsapp_send',
+    ['approve', 'reject', 'edit'],
+    true,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message text' }), {
+    target: { value: 'Keep me until I decide' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.getByTestId('pending-tool-approval-button')).toBeVisible();
+  expect(store.get(pendingApprovalActionFamily('conversation-1'))).toEqual(pending);
+  expect(mockSubmit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
+  expect(screen.getByRole('textbox', { name: 'Message text' })).toHaveValue(
+    'Keep me until I decide',
+  );
+});
+
+test('cancel all sends the complete native rejection map once', () => {
+  setup(original, 'leaf_company_whatsapp_send', ['approve', 'reject', 'edit'], false, {
+    additional: [
+      {
+        name: 'leaf_company_whatsapp_send',
+        tool_call_id: 'call-2',
+        arguments: { ...original, text: 'Second draft' },
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel all messages' }));
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+  expect(mockSubmit.mock.calls[0][0].decisions).toEqual([
+    { tool_call_id: 'call-1', decision: 'reject' },
+    { tool_call_id: 'call-2', decision: 'reject' },
+  ]);
+});
+
+test('a terminal pending-envelope removal cannot revive generic approval controls in the thread', () => {
+  const { store } = setup(
+    original,
+    'leaf_company_whatsapp_send',
+    ['approve', 'reject', 'edit', 'respond'],
+    true,
+  );
+  act(() => store.set(pendingApprovalActionFamily('conversation-1'), null));
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Respond' })).not.toBeInTheDocument();
+  const staleLink = within(screen.getByTestId('thread-approval')).getByRole('button', {
+    name: 'View WhatsApp draft',
+  });
+  expect(staleLink).toBeDisabled();
+  fireEvent.click(staleLink);
+  expect(mockSubmit).not.toHaveBeenCalled();
+});
+
+test('an expired envelope stays unsendable and its reminder can be dismissed without a false cancellation', () => {
+  const { store, pending } = setup();
+  act(() =>
+    store.set(pendingApprovalActionFamily('conversation-1'), {
+      ...pending,
+      expiresAt: Date.now() - 1,
+    }),
+  );
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Cancel message' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss reminder' }));
+  expect(screen.queryByTestId('pending-tool-approval-button')).not.toBeInTheDocument();
+  expect(store.get(pendingApprovalActionFamily('conversation-1'))?.actionId).toBe(pending.actionId);
+  expect(mockSubmit).not.toHaveBeenCalled();
+});
+
+test('a server-terminal response can be dismissed while its human wording stays in context history', () => {
+  const { store, pending } = setup();
+  fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message text' }), {
+    target: { value: 'Retain this after the failure' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  act(() => mockSubmit.mock.calls[0][1].onError({ response: { status: 409 } }));
+  expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Dismiss reminder' }));
+  expect(mockSubmit).toHaveBeenCalledTimes(1);
+  expect(store.get(pendingApprovalActionFamily('conversation-1'))).toEqual(pending);
+});
+
+test('a transient submission failure still allows an explicit native cancellation', () => {
+  setup();
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }));
+  act(() => mockSubmit.mock.calls[0][1].onError({ response: { status: 503 } }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel message' }));
+  expect(mockSubmit).toHaveBeenCalledTimes(2);
+  expect(mockSubmit.mock.calls[1][0].decisions).toEqual([
+    { tool_call_id: 'call-1', decision: 'reject' },
+  ]);
+});
+
+test('a server-owned 24-hour deadline keeps the reminder until expiry and never auto-sends', () => {
+  jest.useFakeTimers();
+  try {
+    const { store, pending } = setup(
+      original,
+      'leaf_company_whatsapp_send',
+      ['approve', 'reject', 'edit'],
+      false,
+      { autoOpen: false },
+    );
+    act(() =>
+      store.set(pendingApprovalActionFamily('conversation-1'), {
+        ...pending,
+        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+      }),
+    );
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    act(() => jest.advanceTimersByTime((24 * 60 - 1) * 60 * 1000));
+    expect(screen.getByTestId('pending-tool-approval-button')).toBeVisible();
+    fireEvent.click(screen.getByTestId('pending-tool-approval-button'));
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    act(() => jest.advanceTimersByTime(60 * 1000));
+    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Dismiss reminder' })).toBeVisible();
+    expect(mockSubmit).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
 });

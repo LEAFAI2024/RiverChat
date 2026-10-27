@@ -2,7 +2,7 @@ import { useState } from 'react';
 import i18next from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { request } from 'librechat-data-provider';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { WhatsAppChatReference, WorkReference } from './work';
 import {
   useWhatsAppConnection,
@@ -11,6 +11,8 @@ import {
 import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
 import ReplySheet, { parseStoredApproval } from './ReplySheet';
+import { InteractionHost } from '~/components/InteractionHost';
+import InteractionPanel from '~/components/InteractionPanel';
 import translation from '~/locales/en/translation.json';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 
@@ -242,7 +244,7 @@ function recordKey(userId = 'owner-1', messageId = 'answer-1') {
 test('reopening the same assistant message is read-only and never dispatches again', async () => {
   const firstOpen = renderSheet([first]);
   await approveSend();
-  expect(send).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
   expect(lastSendOptions).toEqual({
     approvedReply: { approvalId, conversationId: 'convo-1', assistantMessageId: 'answer-1' },
   });
@@ -501,7 +503,7 @@ test('a stored approval with valid fields but cross-Group references is rejected
 
 test('reviews exact recipients and work, edits draft, and sends only selected recipient after approval', async () => {
   renderSheet();
-  expect(screen.getByRole('dialog')).toHaveClass('max-h-[90dvh]');
+  expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'false');
   expect(screen.getByText('Inspect pump', { exact: false })).toBeInTheDocument();
   expect(screen.getAllByText(accountId, { exact: false }).length).toBeGreaterThanOrEqual(2);
   expect(screen.getAllByText('first@s.whatsapp.net', { exact: false }).length).toBeGreaterThan(0);
@@ -884,3 +886,88 @@ test('native governed mode offers only the chat instruction and close, never leg
   fireEvent.click(screen.getByRole('button', { name: 'Close' }));
   expect(view.onDismiss).toHaveBeenCalledTimes(1);
 });
+
+test('switching the actual reply sheet and work panel preserves edits without approving or sending', async () => {
+  const closeWork = jest.fn();
+  const dismissReply = jest.fn();
+  render(
+    <I18nextProvider i18n={i18n}>
+      <InteractionHost>
+        <input aria-label="Chat composer" />
+        <InteractionPanel title="Work editor" target="WO #1201" onClose={closeWork}>
+          <input aria-label="Work draft" defaultValue="Unchanged repair" />
+        </InteractionPanel>
+        <ReplySheet
+          userId="owner-1"
+          conversationId="convo-1"
+          messageId="answer-1"
+          draft="Original assistant draft"
+          chats={[first, second]}
+          references={[work]}
+          onDismiss={dismissReply}
+        />
+      </InteractionHost>
+    </I18nextProvider>,
+  );
+  const reply = screen.getByRole('dialog', { name: i18n.t('com_ui_whatsapp_reply') });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Agree and send' })).toBeEnabled());
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), {
+    target: { value: 'Keep this exact edited reply' },
+  });
+  fireEvent.click(screen.getByRole('checkbox', { name: /Bo, Account/ }));
+  fireEvent.click(within(reply).getByRole('button', { name: /WO #1201/ }));
+  const workPanel = screen.getByRole('dialog', { name: 'Work editor' });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Work draft' }), {
+    target: { value: 'Keep the work edit too' },
+  });
+  fireEvent.change(screen.getByRole('textbox', { name: 'Chat composer' }), {
+    target: { value: 'Continue chatting' },
+  });
+  fireEvent.click(
+    within(workPanel).getByRole('button', { name: new RegExp(i18n.t('com_ui_whatsapp_reply')) }),
+  );
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue(
+    'Keep this exact edited reply',
+  );
+  expect(screen.getByRole('checkbox', { name: /Bo, Account/ })).not.toBeChecked();
+  expect(screen.getByLabelText('Work draft')).toHaveValue('Keep the work edit too');
+  expect(screen.getByRole('textbox', { name: 'Chat composer' })).toHaveValue('Continue chatting');
+  expect(closeWork).not.toHaveBeenCalled();
+  expect(dismissReply).not.toHaveBeenCalled();
+  expect(request.post).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test.each(['text', 'recipient'] as const)(
+  'closing a reply with a %s edit asks before discarding and never approves or sends',
+  async (edit) => {
+    const view = renderSheet();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Agree and send' })).toBeEnabled(),
+    );
+    if (edit === 'text')
+      fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), {
+        target: { value: 'Unsaved message edit' },
+      });
+    else fireEvent.click(screen.getByRole('checkbox', { name: /Bo, Account/ }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(view.onDismiss).not.toHaveBeenCalled();
+    expect(screen.getByText(i18n.t('com_ui_leaf_work_editor_unsaved_message'))).toBeVisible();
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('com_ui_leaf_work_editor_continue') }),
+    );
+    expect(view.onDismiss).not.toHaveBeenCalled();
+    if (edit === 'text')
+      expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Unsaved message edit');
+    else expect(screen.getByRole('checkbox', { name: /Bo, Account/ })).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('com_ui_leaf_work_editor_discard') }),
+    );
+    expect(view.onDismiss).toHaveBeenCalledTimes(1);
+    expect(request.post).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  },
+);

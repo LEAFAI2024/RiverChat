@@ -4930,5 +4930,14 @@
   "com_ui_workspace_master_ready": "Master is configured. Use the assistant entry to open your Master window.",
   "com_ui_workspace_reprepare": "Edit and prepare again",
   "com_ui_workspace_dispatch_rejected": "This instruction was not accepted. Refresh the target purpose to edit and prepare a new request. Your text is kept.",
-  "com_ui_workspace_reprepare_error": "Cannot refresh the target purpose. Your text and rejected request are kept. Retry preparing before submitting a new request."
+  "com_ui_workspace_reprepare_error": "Cannot refresh the target purpose. Your text and rejected request are kept. Retry preparing before submitting a new request.",
+  "com_ui_whatsapp_cancel_all": "Cancel all messages",
+  "com_ui_whatsapp_dismiss_reminder": "Dismiss reminder",
+  "com_ui_whatsapp_exclude_draft": "Exclude this message from sending",
+  "com_ui_whatsapp_read_error": "Could not read the WhatsApp messages.",
+  "com_ui_whatsapp_result_incomplete": "Some WhatsApp results could not be confirmed.",
+  "com_ui_whatsapp_send_all": "Approve and send all included messages",
+  "com_ui_whatsapp_send_cancelled": "You cancelled this message. It was not sent.",
+  "com_ui_whatsapp_working": "I'm working on your WhatsApp request."
 }
+

@@ -81,6 +81,8 @@ interface ApprovalContextValue {
   isReady: (actionId: string) => boolean;
   /** Lifecycle status for an action (so cards can disable / show messages). */
   getStatus: (actionId: string) => AskAnswerStatus;
+  /** Whether the server's current pending envelope still owns this review. */
+  isActionCurrent: (actionId: string) => boolean;
   /** Set an action's submission status (driven by the cards' submit via `useResumeSubmit`). */
   setStatus: (actionId: string, status: AskAnswerStatus) => void;
   /** Atomically claim submission for an action across every rendered review surface. */
@@ -124,6 +126,7 @@ const FALLBACK: ApprovalContextValue = {
   getRegisteredCount: () => 0,
   isReady: () => false,
   getStatus: () => 'idle',
+  isActionCurrent: () => false,
   setStatus: () => undefined,
   beginToolSubmission: () => false,
   endToolSubmission: () => undefined,
@@ -191,6 +194,25 @@ function ApprovalStateProvider({
   const [version, bump] = useState(0);
   const rerender = useCallback(() => bump((v) => v + 1), []);
   const [statusByAction, setStatusByAction] = useState<Record<string, AskAnswerStatus>>({});
+
+  useEffect(() => {
+    const expiresAt = pendingAction?.expiresAt;
+    if (expiresAt == null || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refreshAtExpiry = () => {
+      const remaining = expiresAt - Date.now();
+      if (remaining <= 0) {
+        rerender();
+        return;
+      }
+      // Browser timers use a signed 32-bit delay; preserve longer server deadlines.
+      timer = setTimeout(refreshAtExpiry, Math.min(remaining, 2_147_483_647));
+    };
+    refreshAtExpiry();
+    return () => {
+      if (timer != null) clearTimeout(timer);
+    };
+  }, [pendingAction?.actionId, pendingAction?.expiresAt, rerender]);
 
   useEffect(() => {
     if (pendingAction?.payload.type !== 'tool_approval') {
@@ -338,6 +360,14 @@ function ApprovalStateProvider({
     [statusByAction],
   );
 
+  const isActionCurrent = useCallback(
+    (actionId: string) =>
+      pendingAction?.payload.type === 'tool_approval' &&
+      pendingAction.actionId === actionId &&
+      (pendingAction.expiresAt == null || pendingAction.expiresAt > Date.now()),
+    [pendingAction],
+  );
+
   const setStatus = useCallback((actionId: string, status: AskAnswerStatus) => {
     setStatusByAction((prev) => ({ ...prev, [actionId]: status }));
   }, []);
@@ -381,6 +411,7 @@ function ApprovalStateProvider({
       getRegisteredCount,
       isReady,
       getStatus,
+      isActionCurrent,
       setStatus,
       beginToolSubmission,
       endToolSubmission,
@@ -400,6 +431,7 @@ function ApprovalStateProvider({
       getRegisteredCount,
       isReady,
       getStatus,
+      isActionCurrent,
       setStatus,
       beginToolSubmission,
       endToolSubmission,
@@ -431,8 +463,14 @@ export function useResumeSubmit() {
   const { getEphemeralAgent } = useChatSettings();
   const approvalMutation = useSubmitToolApprovalMutation();
   const askMutation = useSubmitAskAnswerMutation();
-  const { getDecisions, isReady, setStatus, beginToolSubmission, endToolSubmission } =
-    useApprovalContext();
+  const {
+    getDecisions,
+    isReady,
+    isActionCurrent,
+    setStatus,
+    beginToolSubmission,
+    endToolSubmission,
+  } = useApprovalContext();
   const submittingAskActionIdsRef = useRef(new Set<string>());
   /** Ask status lives in Jotai so it works from the composer (outside the
    *  provider); tool-approval status stays on the context. */
@@ -466,10 +504,15 @@ export function useResumeSubmit() {
   }, [conversation, getEphemeralAgent, activeGenerationCreatedAt]);
 
   const submitToolApproval = useCallback(
-    (actionId: string) => {
+    (actionId: string, options?: { requirePendingAction: boolean }) => {
       const fields = buildResumeFields();
       const decisions = getDecisions(actionId);
-      if (!fields || decisions.length === 0 || !isReady(actionId)) {
+      if (
+        !fields ||
+        decisions.length === 0 ||
+        !isReady(actionId) ||
+        (options?.requirePendingAction === true && !isActionCurrent(actionId))
+      ) {
         return;
       }
       if (!beginToolSubmission(actionId)) {
@@ -504,6 +547,7 @@ export function useResumeSubmit() {
       endToolSubmission,
       getDecisions,
       isReady,
+      isActionCurrent,
       jotaiStore,
       setStatus,
     ],

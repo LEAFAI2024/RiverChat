@@ -5,6 +5,7 @@ import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-pr
 import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
 import { LoneGroupContext, SoleToolContext, useToolAutoExpand } from '../disclosure';
 import { FailedRevealContext, useFailedReveal } from '../reveal';
+import WhatsAppReceipt from '~/components/Chat/approval/Receipt';
 import { scheduleMessageContentLayoutReconcile } from '~/hooks';
 import ToolCallGroup from '../ToolCallGroup';
 import { FoldHeaderContext } from '../rail';
@@ -127,6 +128,7 @@ jest.mock('../ToolOutput', () => ({
 }));
 
 jest.mock('lucide-react', () => ({
+  ...jest.requireActual('lucide-react'),
   ChevronDown: ({ className }: { className?: string }) => (
     <span data-testid="group-chevron" className={className}>
       {'chevron'}
@@ -2104,4 +2106,186 @@ describe('ToolCallGroup sole tool', () => {
     expect(screen.getByTestId('probe-0')).toHaveTextContent('false');
     expect(screen.getByTestId('probe-1')).toHaveTextContent('false');
   });
+});
+
+describe('native WhatsApp channel-only presentation', () => {
+  const channelParts = [
+    { part: makePart('search', '{"tools":["leaf_company_whatsapp_send"]}', 'tool_search'), idx: 0 },
+    {
+      part: makePart(
+        'send',
+        JSON.stringify({ status: 'sent', finalText: 'Exact approved wording' }),
+        'leaf_company_whatsapp_send',
+      ),
+      idx: 1,
+    },
+  ];
+  const props: React.ComponentProps<typeof ToolCallGroup> = {
+    parts: channelParts,
+    isSubmitting: false,
+    isLast: true,
+    showThinking: false,
+    lastContentIdx: 1,
+    initialExpansionState: { isExpanded: true, userOverride: true },
+    renderPart: (part, idx) => {
+      if (part.type !== ContentTypes.TOOL_CALL) return null;
+      const call = part[ContentTypes.TOOL_CALL];
+      return (
+        <WhatsAppReceipt
+          key={idx}
+          output={'output' in call && typeof call.output === 'string' ? call.output : undefined}
+        />
+      );
+    },
+  };
+
+  it('shows the human-readable receipt without the action-count header, search row or JSON', () => {
+    const renderPart = jest.fn(props.renderPart);
+    renderGroup({ ...props, renderPart });
+    expect(
+      screen.queryByText(/Ran \d+ actions|tool_search|leaf_company_whatsapp/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/\{"tools"|\{"status"/)).not.toBeInTheDocument();
+    expect(screen.getByText('Exact approved wording')).toBeVisible();
+    expect(screen.getByText('com_ui_whatsapp_send_accepted')).toBeVisible();
+    expect(renderPart).toHaveBeenCalledTimes(1);
+    expect(renderPart).toHaveBeenCalledWith(channelParts[1].part, 1, true);
+  });
+
+  it('does not leave generated engineering intent beside a pure WhatsApp group', () => {
+    const reasoning = {
+      type: ContentTypes.THINK,
+      think: 'mechanical routing intent',
+    } as TMessageContentParts;
+    const renderPart = jest.fn(props.renderPart);
+    renderGroup({ ...props, parts: [{ part: reasoning, idx: 2 }, ...channelParts], renderPart });
+    expect(screen.queryByText('mechanical routing intent')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('compact-reasoning')).not.toBeInTheDocument();
+    expect(renderPart).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a channel callout unique rather than adding a search or generic preparation row', () => {
+    const label = 'Open WhatsApp draft';
+    const renderPart = jest.fn((_part: TMessageContentParts, idx: number) => (
+      <button key={idx}>{label}</button>
+    ));
+    renderGroup({
+      ...props,
+      isSubmitting: true,
+      parts: [
+        channelParts[0],
+        { part: makePart('send', '', 'leaf_company_whatsapp_send'), idx: 1 },
+      ],
+      renderPart,
+    });
+    expect(screen.getAllByRole('button', { name: 'Open WhatsApp draft' })).toHaveLength(1);
+    expect(
+      screen.queryByText(/tool_search|Running \d+ actions|Ran \d+ actions/),
+    ).not.toBeInTheDocument();
+    expect(renderPart).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows an unsuccessful preparation as an incomplete channel result instead of hiding the failure', () => {
+    const search = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'search',
+        name: 'tool_search',
+        args: '{}',
+        output: '',
+        runStepStatus: 'failed',
+      },
+    } as TMessageContentParts;
+    renderGroup({ ...props, parts: [{ part: search, idx: 0 }, channelParts[1]] });
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_whatsapp_result_incomplete');
+    expect(screen.queryByText(/tool_search|Ran \d+ actions/)).not.toBeInTheDocument();
+  });
+
+  it('leaves unrelated mixed tools on their original disclosure path', () => {
+    const mixed = [
+      ...channelParts,
+      { part: makePart('file', 'File created', 'create_file'), idx: 2 },
+    ];
+    renderGroup({
+      ...props,
+      parts: mixed,
+      lastContentIdx: 2,
+      renderPart: (_part, idx) => {
+        const label = `Mixed row ${idx}`;
+        return <p key={idx}>{label}</p>;
+      },
+    });
+    expect(screen.getByText('Ran 3 actions')).toBeInTheDocument();
+    expect(screen.getByText('Mixed row 2')).toBeVisible();
+  });
+
+  it.each(['groupAttachments', 'sourceAttachments'] as const)(
+    'does not simplify away %s',
+    (field) => {
+      renderGroup({ ...props, [field]: [fileAttachment] });
+      expect(screen.getByText('Ran 2 actions')).toBeInTheDocument();
+      if (field === 'groupAttachments')
+        expect(screen.getByTestId('attachment-group')).toHaveAttribute('data-count', '1');
+    },
+  );
+
+  it('retains the OAuth trust warning even for a native-looking WhatsApp name', () => {
+    renderGroup({
+      ...props,
+      parts: [
+        channelParts[0],
+        { part: makeAuthPart('auth', 'leaf_company_whatsapp_send'), idx: 1 },
+      ],
+      renderPart: (_part, idx) => <ToolAuthWarning key={idx} />,
+    });
+    expect(screen.getByText('Only allow sites you trust')).toBeInTheDocument();
+  });
+
+  it('does not hide a separately gated WhatsApp lookup review', () => {
+    const query = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: {
+        id: 'query',
+        name: 'leaf_company_whatsapp_messages',
+        args: '{}',
+        output: '',
+        approval: { actionId: 'query-review', allowed_decisions: ['approve', 'reject'] },
+      },
+    } as TMessageContentParts;
+    renderGroup({
+      ...props,
+      parts: [channelParts[0], { part: query, idx: 1 }],
+      renderPart: (_part, idx) => {
+        const label = `Required review ${idx}`;
+        return <p key={idx}>{label}</p>;
+      },
+    });
+    expect(screen.getByText('Required review 1')).toBeVisible();
+  });
+});
+
+test('a channel-only failed send keeps its human-readable failure outside any action-count header', () => {
+  renderGroup({
+    parts: [
+      { part: makePart('search', 'prepared', 'tool_search'), idx: 0 },
+      {
+        part: makePart(
+          'send',
+          JSON.stringify({ status: 'rejected' }),
+          'leaf_company_whatsapp_send',
+        ),
+        idx: 1,
+      },
+    ],
+    isSubmitting: false,
+    isLast: true,
+    showThinking: false,
+    lastContentIdx: 1,
+    renderPart: (_part, idx) => (
+      <WhatsAppReceipt key={idx} output={JSON.stringify({ status: 'rejected' })} />
+    ),
+  });
+  expect(screen.getByText('com_ui_whatsapp_send_error')).toBeVisible();
+  expect(screen.queryByText(/Ran \d+ actions|tool_search/)).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_whatsapp_send_accepted')).not.toBeInTheDocument();
 });

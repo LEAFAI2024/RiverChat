@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { Tools, Constants, ContentTypes, ToolCallTypes } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { TMessageContentParts, TAttachment } from 'librechat-data-provider';
 import Part from '../Part';
 
 function mockStub(testId: string) {
@@ -58,6 +58,25 @@ jest.mock('../ToolCall', () => ({ __esModule: true, default: mockStub('tool-call
 jest.mock('../Image', () => ({ __esModule: true, default: mockStub('image') }));
 jest.mock('../Container', () => ({ __esModule: true, default: mockPassthrough }));
 jest.mock('../preparation', () => ({ ToolPreparation: mockPassthrough }));
+jest.mock('~/components/Chat/approval/Receipt', () => ({
+  __esModule: true,
+  default: ({
+    failed,
+    approvalDecision,
+    readOnly,
+  }: {
+    failed?: boolean;
+    approvalDecision?: string;
+    readOnly?: boolean;
+  }) => (
+    <div
+      data-testid="whatsapp-receipt"
+      data-failed={String(failed)}
+      data-decision={approvalDecision}
+      data-read-only={String(readOnly)}
+    />
+  ),
+}));
 
 /** What `Part` drew: the stubbed component's test id, or the text of an inline element. */
 const drawn = (part: TMessageContentParts): string | null => {
@@ -212,4 +231,95 @@ test('pending thread approval receives its actual tool name for the shared text-
     />,
   );
   expect(screen.getByTestId('tool-approval')).toHaveAttribute('data-tool-name', toolCall.name);
+  expect(screen.getAllByTestId('tool-approval')).toHaveLength(1);
+  expect(screen.queryByTestId('tool-call')).not.toBeInTheDocument();
+});
+
+test('a failed native WhatsApp call routes to a readable receipt, not an engineering tool row', () => {
+  render(
+    <Part
+      part={asPart({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'failed-send',
+          name: 'leaf_company_whatsapp_send',
+          args: '{}',
+          output: '',
+          runStepStatus: 'failed',
+          approval: { actionId: 'old-action', allowed_decisions: ['approve', 'reject'] },
+        },
+      })}
+      isSubmitting={false}
+      showCursor={false}
+      isCreatedByUser={false}
+    />,
+  );
+  expect(screen.getByTestId('whatsapp-receipt')).toHaveAttribute('data-failed', 'true');
+  expect(screen.queryByTestId('tool-call')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('tool-approval')).not.toBeInTheDocument();
+});
+
+test('a typed human rejection is projected without inferring it from a cancelled step', () => {
+  render(
+    <Part
+      part={asPart({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'rejected-send',
+          name: 'leaf_company_whatsapp_send',
+          args: '{}',
+          output: '',
+          progress: 1,
+          approval: {
+            actionId: 'action',
+            decision: 'reject',
+            allowed_decisions: ['approve', 'reject'],
+          },
+        },
+      })}
+      isSubmitting={false}
+      showCursor={false}
+      isCreatedByUser={false}
+    />,
+  );
+  expect(screen.getByTestId('whatsapp-receipt')).toHaveAttribute('data-decision', 'reject');
+  expect(screen.queryByTestId('tool-approval')).not.toBeInTheDocument();
+});
+
+test.each<{ auth?: string; attachments?: TAttachment[] }>([
+  { auth: 'https://provider.example/oauth' },
+  {
+    attachments: [
+      {
+        toolCallId: 'send',
+        messageId: 'message',
+        conversationId: 'conversation',
+        filename: 'evidence.pdf',
+        filepath: '/files/evidence.pdf',
+      },
+    ],
+  },
+])('native WhatsApp does not bypass attachment or authentication presentation: %s', (extra) => {
+  const { attachments, ...callExtra } = extra;
+  render(
+    <Part
+      part={asPart({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'send',
+          name: 'leaf_company_whatsapp_send',
+          args: '{}',
+          output: 'done',
+          progress: 1,
+          ...callExtra,
+        },
+      })}
+      attachments={attachments}
+      isSubmitting={false}
+      showCursor={false}
+      isCreatedByUser={false}
+    />,
+  );
+  expect(screen.getByTestId('tool-call')).toBeInTheDocument();
+  expect(screen.queryByTestId('whatsapp-receipt')).not.toBeInTheDocument();
 });

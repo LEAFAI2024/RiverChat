@@ -18,7 +18,12 @@ import {
   useComposerPresentsApproval,
   whatsappReviewActionFamily,
 } from '~/components/Chat/approval/state';
-import { whatsappDraft, validWhatsAppDraftText } from '~/components/Chat/approval/whatsapp';
+import {
+  whatsappDraft,
+  validWhatsAppDraftText,
+  whatsappSurfaceKey,
+} from '~/components/Chat/approval/whatsapp';
+import { useInteractionNavigation } from '~/components/InteractionHost';
 import { boundApprovalLabel } from '~/components/Chat/approval/preview';
 import { useApprovalContext, useResumeSubmit } from './ApprovalContext';
 import WhatsAppMark from '~/components/Chat/approval/Mark';
@@ -109,6 +114,7 @@ export default function ToolApproval({
     background: 'com_ui_tool_approval_background_unavailable',
   };
   const conversationId = useContext(ChatContext)?.conversation?.conversationId;
+  const navigate = useInteractionNavigation();
   const [, setPanelOpen] = useAtom(approvalPanelOpenFamily(conversationId ?? ''));
   const [, setOpenedWhatsAppAction] = useAtom(whatsappReviewActionFamily(conversationId ?? ''));
   const pendingAction = useAtomValue(pendingApprovalActionFamily(conversationId ?? ''));
@@ -124,6 +130,7 @@ export default function ToolApproval({
     setDecisionDraft,
     isReady,
     getStatus,
+    isActionCurrent,
     getLeadToolCallId,
     getRegisteredCount,
   } = useApprovalContext();
@@ -174,6 +181,8 @@ export default function ToolApproval({
   /** Recompute and store this card's decision whenever inputs change. A null
    *  resolution (e.g. invalid edit JSON) clears it so submit stays disabled. */
   useEffect(() => {
+    // WhatsApp's thread is a callout, never a second decision form.
+    if (isWhatsApp && surface === 'thread') return;
     if (locked) {
       return;
     }
@@ -256,6 +265,7 @@ export default function ToolApproval({
     setDecision,
     actionId,
     toolCallId,
+    surface,
   ]);
 
   const editIsValid = useMemo(() => {
@@ -288,12 +298,11 @@ export default function ToolApproval({
     return null;
   }
 
-  if (
-    isWhatsApp &&
-    surface === 'thread' &&
-    pendingAction?.actionId === actionId &&
-    pendingAction.payload.type === 'tool_approval'
-  ) {
+  if (isWhatsApp && surface === 'thread') {
+    const current =
+      pendingAction?.actionId === actionId &&
+      pendingAction.payload.type === 'tool_approval' &&
+      isActionCurrent(actionId);
     return (
       <div className="my-2 flex flex-wrap items-center gap-2 text-sm" data-testid="tool-approval">
         <WhatsAppMark />
@@ -301,14 +310,25 @@ export default function ToolApproval({
         <Button
           variant="hyperlink"
           size="bare"
+          disabled={!current || locked}
           onClick={() => {
+            if (
+              !current ||
+              locked ||
+              pendingAction == null ||
+              pendingAction.payload.type !== 'tool_approval'
+            )
+              return;
             setOpenedWhatsAppAction(actionId);
             setPanelOpen(true);
+            navigate(whatsappSurfaceKey(actionId, pendingAction.payload.action_requests));
           }}
         >
           {localize('com_ui_whatsapp_view_draft')}
         </Button>
-        <span className="text-text-primary">{localize('com_ui_whatsapp_approval_needed')}</span>
+        <span className="text-text-primary">
+          {localize(current ? 'com_ui_whatsapp_approval_needed' : 'com_ui_approval_unavailable')}
+        </span>
       </div>
     );
   }

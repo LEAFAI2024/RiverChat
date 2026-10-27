@@ -1,8 +1,33 @@
+/** Exact native channel tools only; MCP names and unrelated actions keep their own UI. */
+export function isCompanyWhatsAppTool(name: string | undefined): boolean {
+  return (
+    name != null &&
+    [
+      'leaf_company_whatsapp_send',
+      'leaf_company_whatsapp_lines',
+      'leaf_company_whatsapp_chats',
+      'leaf_company_whatsapp_messages',
+    ].includes(name)
+  );
+}
+
 export function isWhatsAppBatch(requests: readonly { name: string }[]): boolean {
   return (
     requests.length > 0 &&
     requests.every((request) => request.name === 'leaf_company_whatsapp_send')
   );
+}
+
+/** Keep the complete server action and call identities in the conversation-scoped host. */
+export function whatsappSurfaceKey(
+  actionId: string,
+  requests: readonly { tool_call_id: string }[],
+): string {
+  return JSON.stringify([
+    'whatsapp-draft',
+    actionId,
+    ...requests.map((request) => request.tool_call_id),
+  ]);
 }
 
 /** Exact pending arguments remain authoritative; only the message text is editable. */

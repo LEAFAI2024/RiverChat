@@ -1,9 +1,10 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { act, renderHook } from '@testing-library/react';
-import { Provider as JotaiProvider, createStore } from 'jotai';
 import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
+import { Provider as JotaiProvider, createStore, useAtomValue } from 'jotai';
 import ApprovalProvider, { useApprovalContext, useResumeSubmit } from '../ApprovalContext';
+import { pendingApprovalActionFamily } from '~/components/Chat/approval/state';
 import { ChatContext } from '~/Providers/ChatContext';
 
 const mockApprovalMutate = jest.fn();
@@ -264,5 +265,89 @@ describe('useResumeSubmit', () => {
       result.current.submitAskAnswer('ask-1', 'answer');
     });
     expect(mockAskMutate).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('native WhatsApp pending-envelope submission guard', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  const setupNative = () => {
+    const store = createStore();
+    store.set(activeGenerationCreatedAtByConvoId('conversation-1'), 1000);
+    store.set(pendingApprovalActionFamily('conversation-1'), pendingAction);
+    function PendingProvider({ children }: { children: React.ReactNode }) {
+      const current = useAtomValue(pendingApprovalActionFamily('conversation-1'));
+      return <ApprovalProvider pendingAction={current}>{children}</ApprovalProvider>;
+    }
+    function Wrapper({ children }: { children: React.ReactNode }) {
+      return (
+        <RecoilRoot>
+          <JotaiProvider store={store}>
+            <ChatContext.Provider value={chatContextValue}>
+              <PendingProvider>{children}</PendingProvider>
+            </ChatContext.Provider>
+          </JotaiProvider>
+        </RecoilRoot>
+      );
+    }
+    const hook = renderHook(() => ({ approval: useApprovalContext(), resume: useResumeSubmit() }), {
+      wrapper: Wrapper,
+    });
+    act(() => {
+      hook.result.current.approval.setDecision('action-1', 'call-1', {
+        tool_call_id: 'call-1',
+        decision: 'approve',
+      });
+      hook.result.current.approval.setDecision('action-1', 'call-2', {
+        tool_call_id: 'call-2',
+        decision: 'reject',
+      });
+    });
+    return { ...hook, store };
+  };
+
+  test('the native one-click path reads synchronous complete decisions and claims only once', () => {
+    const { result } = setupNative();
+    act(() => {
+      result.current.resume.submitToolApproval('action-1', { requirePendingAction: true });
+      result.current.resume.submitToolApproval('action-1', { requirePendingAction: true });
+    });
+    expect(mockApprovalMutate).toHaveBeenCalledTimes(1);
+    expect(mockApprovalMutate.mock.calls[0][0].decisions).toEqual([
+      { tool_call_id: 'call-1', decision: 'approve' },
+      { tool_call_id: 'call-2', decision: 'reject' },
+    ]);
+  });
+
+  test('losing the current envelope blocks native submission without calling it a human cancellation', () => {
+    const { result, store } = setupNative();
+    act(() =>
+      result.current.approval.setDecisionDraft('action-1', 'call-1', {
+        active: 'edit',
+        editText: 'Preserve the human draft',
+        responseText: '',
+        reason: '',
+      }),
+    );
+    act(() => store.set(pendingApprovalActionFamily('conversation-1'), null));
+    expect(result.current.approval.isActionCurrent('action-1')).toBe(false);
+    expect(result.current.approval.getStatus('action-1')).toBe('idle');
+    expect(result.current.approval.getDecisionDraft('action-1', 'call-1')?.editText).toBe(
+      'Preserve the human draft',
+    );
+    act(() => result.current.resume.submitToolApproval('action-1', { requirePendingAction: true }));
+    expect(mockApprovalMutate).not.toHaveBeenCalled();
+  });
+
+  test('an expired envelope is not a valid native submission even when all decisions exist', () => {
+    const { result, store } = setupNative();
+    act(() =>
+      store.set(pendingApprovalActionFamily('conversation-1'), {
+        ...pendingAction,
+        expiresAt: Date.now() - 1,
+      }),
+    );
+    act(() => result.current.resume.submitToolApproval('action-1', { requirePendingAction: true }));
+    expect(mockApprovalMutate).not.toHaveBeenCalled();
   });
 });

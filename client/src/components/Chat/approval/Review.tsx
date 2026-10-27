@@ -8,14 +8,16 @@ import {
   approvalPanelOpenFamily,
   pendingApprovalActionFamily,
   whatsappReviewActionFamily,
+  whatsappDismissedReviewFamily,
 } from '~/components/Chat/approval/state';
 import {
   useApprovalContext,
   useResumeSubmit,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
+import { isWhatsAppBatch, whatsappDraft, whatsappRecipient, whatsappSurfaceKey } from './whatsapp';
 import { buildApprovalPreview, buildApprovalPreviews } from '~/components/Chat/approval/preview';
-import { isWhatsAppBatch, whatsappDraft, whatsappRecipient } from './whatsapp';
 import ToolApproval from '~/components/Chat/Messages/Content/ToolApproval';
+import { useInteractionNavigation } from '~/components/InteractionHost';
 import { useComposerOverlay } from '~/components/Chat/Input/overlay';
 import { useLocalize } from '~/hooks';
 import WhatsAppDraft from './Draft';
@@ -64,17 +66,28 @@ export const PendingToolApprovalPanel = memo(function PendingToolApprovalPanel({
   const pendingAction = usePendingToolApproval(conversationId);
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
   const openedWhatsAppAction = useAtomValue(whatsappReviewActionFamily(conversationId));
+  const navigate = useInteractionNavigation();
   const { getDecisions, getStatus, isReady } = useApprovalContext();
   const { submitToolApproval } = useResumeSubmit();
   const actionId = pendingAction?.actionId;
   const isWhatsApp =
     pendingAction != null && isWhatsAppBatch(pendingAction.payload.action_requests);
+  const surfaceKey = pendingAction
+    ? whatsappSurfaceKey(pendingAction.actionId, pendingAction.payload.action_requests)
+    : undefined;
 
   useEffect(() => {
     if (actionId != null && !isWhatsApp) {
       setOpen(true);
     }
   }, [actionId, isWhatsApp, setOpen]);
+
+  // The child registers without activating; only the user's explicit open intent activates it.
+  useEffect(() => {
+    if (isWhatsApp && open && openedWhatsAppAction === actionId && surfaceKey) {
+      navigate(surfaceKey);
+    }
+  }, [actionId, isWhatsApp, navigate, open, openedWhatsAppAction, surfaceKey]);
 
   useComposerOverlay(conversationId, !isWhatsApp && open && pendingAction != null);
 
@@ -260,6 +273,9 @@ export const PendingToolApprovalButton = memo(function PendingToolApprovalButton
   const pendingAction = usePendingToolApproval(conversationId);
   const [open, setOpen] = useAtom(approvalPanelOpenFamily(conversationId));
   const [, setOpenedWhatsAppAction] = useAtom(whatsappReviewActionFamily(conversationId));
+  const navigate = useInteractionNavigation();
+  const { getStatus, isActionCurrent } = useApprovalContext();
+  const [dismissed, setDismissed] = useAtom(whatsappDismissedReviewFamily(conversationId));
 
   if (pendingAction == null) {
     return null;
@@ -267,6 +283,10 @@ export const PendingToolApprovalButton = memo(function PendingToolApprovalButton
 
   const count = pendingAction.payload.action_requests.length;
   const isWhatsApp = isWhatsAppBatch(pendingAction.payload.action_requests);
+  const unavailable =
+    isWhatsApp &&
+    (!isActionCurrent(pendingAction.actionId) || getStatus(pendingAction.actionId) === 'expired');
+  if (unavailable && dismissed === pendingAction.actionId) return null;
   let label: TranslationKeys = count === 1 ? 'com_ui_review_action' : 'com_ui_review_actions';
   if (isWhatsApp) label = 'com_ui_whatsapp_view_draft';
   return (
@@ -282,6 +302,9 @@ export const PendingToolApprovalButton = memo(function PendingToolApprovalButton
           if (isWhatsApp) {
             setOpenedWhatsAppAction(pendingAction.actionId);
             setOpen(true);
+            navigate(
+              whatsappSurfaceKey(pendingAction.actionId, pendingAction.payload.action_requests),
+            );
           } else setOpen((current) => !current);
         }}
         data-testid="pending-tool-approval-button"
@@ -299,8 +322,23 @@ export const PendingToolApprovalButton = memo(function PendingToolApprovalButton
       </Button>
       {isWhatsApp && (
         <span className="text-text-primary text-xs">
-          {localize('com_ui_whatsapp_awaiting_approval')}
+          {localize(
+            unavailable ? 'com_ui_approval_unavailable' : 'com_ui_whatsapp_awaiting_approval',
+          )}
         </span>
+      )}
+      {unavailable && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setDismissed(pendingAction.actionId);
+            setOpen(false);
+          }}
+        >
+          {localize('com_ui_whatsapp_dismiss_reminder')}
+        </Button>
       )}
     </span>
   );

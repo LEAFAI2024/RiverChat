@@ -75,3 +75,97 @@ test('excludes successful query payloads from the receipt instead of showing JSO
   expect(screen.queryByText(/synthetic-account/)).not.toBeInTheDocument();
   expect(screen.queryByText('com_ui_whatsapp_send_accepted')).not.toBeInTheDocument();
 });
+
+test('a failed native step has a readable failure without showing provider JSON or a false cancellation', () => {
+  render(
+    <WhatsAppReceipt
+      failed
+      output={JSON.stringify({
+        status: 'rejected',
+        code: 'FORBIDDEN',
+        providerPayload: 'private-payload',
+      })}
+    />,
+  );
+  expect(screen.getByText('com_ui_whatsapp_send_error')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_send_cancelled')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_whatsapp_send_accepted')).not.toBeInTheDocument();
+  expect(screen.queryByText(/private-payload/)).not.toBeInTheDocument();
+  expect(screen.getByText('FORBIDDEN')).not.toBeVisible();
+});
+
+test('only an actual typed human reject can produce the cancellation receipt', () => {
+  render(<WhatsAppReceipt approvalDecision="reject" output="" />);
+  expect(screen.getByText('com_ui_whatsapp_send_cancelled')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_send_accepted')).not.toBeInTheDocument();
+});
+
+test('an empty terminal output without a human decision stays unconfirmed', () => {
+  render(<WhatsAppReceipt output="" />);
+  expect(screen.getByText('com_ui_whatsapp_send_unconfirmed')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_send_cancelled')).not.toBeInTheDocument();
+});
+
+test('actual provider acceptance remains distinct from a later failed tool step', () => {
+  render(
+    <WhatsAppReceipt
+      failed
+      output={JSON.stringify({ status: 'sent', finalText: 'Accepted wording' })}
+    />,
+  );
+  expect(screen.getByText('com_ui_whatsapp_send_accepted')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_send_error')).not.toBeInTheDocument();
+});
+
+test('pending channel work does not pretend to have sent or cancelled a message', () => {
+  render(<WhatsAppReceipt pending />);
+  expect(screen.getByText('com_ui_whatsapp_working')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_send_accepted')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_whatsapp_send_cancelled')).not.toBeInTheDocument();
+});
+
+test('a completed tool returning a known send failure is not disguised as an unknown result', () => {
+  render(
+    <WhatsAppReceipt
+      output={JSON.stringify({
+        success: false,
+        code: 'WHATSAPP_ACTION_FORBIDDEN',
+        message: 'private submitted content',
+      })}
+    />,
+  );
+  expect(screen.getByText('com_ui_whatsapp_send_error')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_send_unconfirmed')).not.toBeInTheDocument();
+  expect(screen.queryByText(/private submitted content/)).not.toBeInTheDocument();
+});
+
+test('a completed lookup returning a known failure is not disguised as an unknown result', () => {
+  render(
+    <WhatsAppReceipt
+      readOnly
+      output={JSON.stringify({ success: false, code: 'WHATSAPP_SESSION_UNAVAILABLE' })}
+    />,
+  );
+  expect(screen.getByText('com_ui_whatsapp_read_error')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_read_unconfirmed')).not.toBeInTheDocument();
+});
+
+test.each(['WHATSAPP_SEND_UNCERTAIN', 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN'])(
+  'an uncertain provider outcome remains unconfirmed even when the tool failed: %s',
+  (code) => {
+    render(<WhatsAppReceipt failed output={JSON.stringify({ success: false, code })} />);
+    expect(screen.getByText('com_ui_whatsapp_send_unconfirmed')).toBeVisible();
+    expect(screen.queryByText('com_ui_whatsapp_send_error')).not.toBeInTheDocument();
+  },
+);
+
+test('provider acceptance remains visible if a later projection still marks the step pending', () => {
+  render(
+    <WhatsAppReceipt
+      pending
+      output={JSON.stringify({ status: 'sent', finalText: 'Accepted wording' })}
+    />,
+  );
+  expect(screen.getByText('com_ui_whatsapp_send_accepted')).toBeVisible();
+  expect(screen.queryByText('com_ui_whatsapp_working')).not.toBeInTheDocument();
+});

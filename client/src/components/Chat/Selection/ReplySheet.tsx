@@ -1,17 +1,8 @@
-import { useCallback, useRef, useState, useEffect } from 'react';
+import { useCallback, useRef, useState, useEffect, useId } from 'react';
 import { z } from 'zod';
 import { request } from 'librechat-data-provider';
+import { Button, Checkbox, Textarea } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import {
-  Button,
-  Checkbox,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  Textarea,
-} from '@librechat/client';
 import type { WhatsAppChatReference, WorkReference } from './work';
 import {
   useWhatsAppConnection,
@@ -21,6 +12,7 @@ import { MAX_WHATSAPP_REPLY_RECIPIENTS, referenceKey, workTypeLabel } from './wo
 import { whatsappAccountUrl } from '~/data-provider/Leaf/whatsappConnection';
 import { useWhatsAppSend } from '~/data-provider/Leaf/whatsappSend';
 import { useFeatureAccess } from '~/components/Leaf/FeatureAccess';
+import InteractionPanel from '~/components/InteractionPanel';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -481,6 +473,7 @@ function RecipientStatus({
 /** Mount a new sheet for a new assistant draft; the source props are captured on first render. */
 export default function ReplySheet(props: ReplySheetProps) {
   const localize = useLocalize();
+  const instanceId = useId();
   const [source] = useState(() => ({
     userId: props.userId,
     draft: props.draft,
@@ -751,212 +744,203 @@ export default function ReplySheet(props: ReplySheetProps) {
 
   const displayReferences = approval?.references ?? source.references;
   const displayChats = approval?.recipients ?? source.chats;
+  const surfaceKey = `whatsapp-reply:${props.conversationId}:${props.messageId}:${instanceId}`;
+  const dirty =
+    !approval &&
+    (draft !== source.draft || source.chats.some((chat) => !selected.has(referenceKey(chat))));
 
   if (nativeReply)
     return (
-      <Dialog open onOpenChange={(open) => !open && props.onDismiss()}>
-        <DialogContent showCloseButton={false} className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{localize('com_ui_whatsapp_reply')}</DialogTitle>
-            <DialogDescription>{localize('com_ui_whatsapp_native_reply')}</DialogDescription>
-          </DialogHeader>
-          <Button type="button" variant="outline" onClick={props.onDismiss}>
-            {localize('com_ui_close')}
-          </Button>
-        </DialogContent>
-      </Dialog>
+      <InteractionPanel
+        title={localize('com_ui_whatsapp_reply')}
+        target={localize('com_ui_whatsapp_message')}
+        surfaceKey={surfaceKey}
+        onClose={props.onDismiss}
+      >
+        <p className="text-text-secondary text-sm">{localize('com_ui_whatsapp_native_reply')}</p>
+      </InteractionPanel>
     );
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) props.onDismiss();
-      }}
+    <InteractionPanel
+      title={localize('com_ui_whatsapp_reply')}
+      target={localize('com_ui_whatsapp_message')}
+      surfaceKey={surfaceKey}
+      dirty={dirty}
+      onClose={props.onDismiss}
     >
-      <DialogContent showCloseButton={false} className="max-h-[90dvh] max-w-lg overflow-y-auto">
-        <DialogHeader>
-          <div className="flex items-center justify-between gap-2">
-            <DialogTitle>{localize('com_ui_whatsapp_reply')}</DialogTitle>
-            <Button type="button" variant="ghost" size="sm" onClick={props.onDismiss}>
-              {localize('com_ui_close')}
-            </Button>
-          </div>
-          <DialogDescription>{localize('com_ui_whatsapp_message')}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-4 px-6 pb-4 text-sm">
-          <Textarea
-            value={approval?.text ?? draft}
-            disabled={!!approval}
-            maxLength={10000}
-            onChange={(event) => setDraft(event.target.value)}
-            aria-label={localize('com_ui_whatsapp_message')}
-          />
-          {displayReferences.length > 0 && (
-            <div>
-              <p className="text-text-secondary text-xs font-medium">
-                {localize('com_ui_leaf_selected_work_references')}
-              </p>
-              <ul className="space-y-1">
-                {displayReferences.map((reference) => (
-                  <li key={referenceKey(reference)} className="text-text-primary break-words">
-                    {localize(workTypeLabel(reference))} #{reference.id}: {reference.label} ·{' '}
-                    {localize('com_ui_leaf_group_id', { id: reference.groupId })}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          <fieldset disabled={!!approval || !valid} className="space-y-2">
-            <legend className="text-text-secondary text-xs font-medium">
-              {localize('com_ui_leaf_reply_recipients')}
-            </legend>
-            {displayChats.map((chat) => {
-              const key = referenceKey(chat);
-              return (
-                <label key={key} className="text-text-primary flex items-start gap-2">
-                  <Checkbox
-                    checked={historical || selected.has(key)}
-                    disabled={!!approval || !valid}
-                    onCheckedChange={(checked) => {
-                      setEligibleRecipients((current) => {
-                        const next = { ...current };
-                        delete next[key];
-                        return next;
-                      });
-                      setSelected((current) => {
-                        const next = new Set(current);
-                        if (checked === true) next.add(key);
-                        else next.delete(key);
-                        return next;
-                      });
-                    }}
-                    aria-label={`${chat.label}, ${localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })}, ${localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}`}
-                  />
-                  <span className="min-w-0 break-words">
-                    {chat.label}
-                    <span className="text-text-secondary block text-xs break-all">
-                      {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
-                      {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
-                    </span>
-                  </span>
-                </label>
-              );
-            })}
-          </fieldset>
-          {!approval &&
-            valid &&
-            source.chats
-              .filter((chat) => selected.has(referenceKey(chat)))
-              .map((chat) => (
-                <RecipientPreflight
-                  key={referenceKey(chat)}
-                  userId={source.userId}
-                  chat={chat}
-                  onEligibility={onEligibility}
-                />
+      <div className="space-y-4 text-sm">
+        <Textarea
+          value={approval?.text ?? draft}
+          disabled={!!approval}
+          maxLength={10000}
+          onChange={(event) => setDraft(event.target.value)}
+          aria-label={localize('com_ui_whatsapp_message')}
+        />
+        {displayReferences.length > 0 && (
+          <div>
+            <p className="text-text-secondary text-xs font-medium">
+              {localize('com_ui_leaf_selected_work_references')}
+            </p>
+            <ul className="space-y-1">
+              {displayReferences.map((reference) => (
+                <li key={referenceKey(reference)} className="text-text-primary break-words">
+                  {localize(workTypeLabel(reference))} #{reference.id}: {reference.label} ·{' '}
+                  {localize('com_ui_leaf_group_id', { id: reference.groupId })}
+                </li>
               ))}
-          {!approval &&
-            source.chats
-              .filter((chat) => selected.has(referenceKey(chat)))
-              .map((chat) => (
-                <div
+            </ul>
+          </div>
+        )}
+        <fieldset disabled={!!approval || !valid} className="space-y-2">
+          <legend className="text-text-secondary text-xs font-medium">
+            {localize('com_ui_leaf_reply_recipients')}
+          </legend>
+          {displayChats.map((chat) => {
+            const key = referenceKey(chat);
+            return (
+              <label key={key} className="text-text-primary flex items-start gap-2">
+                <Checkbox
+                  checked={historical || selected.has(key)}
+                  disabled={!!approval || !valid}
+                  onCheckedChange={(checked) => {
+                    setEligibleRecipients((current) => {
+                      const next = { ...current };
+                      delete next[key];
+                      return next;
+                    });
+                    setSelected((current) => {
+                      const next = new Set(current);
+                      if (checked === true) next.add(key);
+                      else next.delete(key);
+                      return next;
+                    });
+                  }}
+                  aria-label={`${chat.label}, ${localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })}, ${localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}`}
+                />
+                <span className="min-w-0 break-words">
+                  {chat.label}
+                  <span className="text-text-secondary block text-xs break-all">
+                    {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
+                    {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
+                  </span>
+                </span>
+              </label>
+            );
+          })}
+        </fieldset>
+        {!approval &&
+          valid &&
+          source.chats
+            .filter((chat) => selected.has(referenceKey(chat)))
+            .map((chat) => (
+              <RecipientPreflight
+                key={referenceKey(chat)}
+                userId={source.userId}
+                chat={chat}
+                onEligibility={onEligibility}
+              />
+            ))}
+        {!approval &&
+          source.chats
+            .filter((chat) => selected.has(referenceKey(chat)))
+            .map((chat) => (
+              <div
+                key={referenceKey(chat)}
+                className="border-border-light text-text-primary rounded-lg border p-3"
+              >
+                <p>{localize('com_ui_whatsapp_forward_to', { name: chat.label })}</p>
+                <p className="text-text-secondary text-xs break-all">
+                  {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
+                  {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
+                </p>
+              </div>
+            ))}
+        {!valid && <p role="alert">{localize('com_ui_whatsapp_send_unavailable')}</p>}
+        {storageBlocked && <p role="alert">{localize('com_ui_whatsapp_send_unavailable')}</p>}
+        {approvalError && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
+        {statusCheckFailed && <p role="alert">{localize('com_ui_whatsapp_send_error')}</p>}
+        {statusCheckError && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
+        {valid && (!access || !canCreate) && (
+          <p role="alert">{localize('com_ui_leaf_feature_denied')}</p>
+        )}
+        {valid && access && canCreate && !ready && (
+          <p role={features.isError || connection.isError ? 'alert' : 'status'}>
+            {readinessMessage}
+          </p>
+        )}
+        {!approval && (
+          <Button
+            type="button"
+            disabled={
+              storageBlocked ||
+              props.recoveredFromStorage ||
+              !approvalChecked ||
+              registering ||
+              !ready ||
+              !recipientsReady ||
+              !draft.trim() ||
+              draft.length > 10000 ||
+              selected.size === 0
+            }
+            onClick={approve}
+          >
+            {localize('com_ui_leaf_agree_and_send')}
+          </Button>
+        )}
+        {approval && historical && (
+          <ul className="space-y-2" aria-label={localize('com_ui_whatsapp_send_uncertain')}>
+            {approval.recipients.map((chat, index) => {
+              const outcome = approval.outcomes[index];
+              return (
+                <li
                   key={referenceKey(chat)}
-                  className="border-border-light text-text-primary rounded-lg border p-3"
+                  className="border-border-light space-y-1 border-t pt-2 text-sm"
                 >
-                  <p>{localize('com_ui_whatsapp_forward_to', { name: chat.label })}</p>
+                  <p className="text-text-primary break-words">{chat.label}</p>
                   <p className="text-text-secondary text-xs break-all">
                     {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
                     {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
                   </p>
-                </div>
-              ))}
-          {!valid && <p role="alert">{localize('com_ui_whatsapp_send_unavailable')}</p>}
-          {storageBlocked && <p role="alert">{localize('com_ui_whatsapp_send_unavailable')}</p>}
-          {approvalError && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
-          {statusCheckFailed && <p role="alert">{localize('com_ui_whatsapp_send_error')}</p>}
-          {statusCheckError && <p role="alert">{localize('com_ui_whatsapp_error')}</p>}
-          {valid && (!access || !canCreate) && (
-            <p role="alert">{localize('com_ui_leaf_feature_denied')}</p>
-          )}
-          {valid && access && canCreate && !ready && (
-            <p role={features.isError || connection.isError ? 'alert' : 'status'}>
-              {readinessMessage}
-            </p>
-          )}
-          {!approval && (
-            <Button
-              type="button"
-              disabled={
-                storageBlocked ||
-                props.recoveredFromStorage ||
-                !approvalChecked ||
-                registering ||
-                !ready ||
-                !recipientsReady ||
-                !draft.trim() ||
-                draft.length > 10000 ||
-                selected.size === 0
-              }
-              onClick={approve}
-            >
-              {localize('com_ui_leaf_agree_and_send')}
-            </Button>
-          )}
-          {approval && historical && (
-            <ul className="space-y-2" aria-label={localize('com_ui_whatsapp_send_uncertain')}>
-              {approval.recipients.map((chat, index) => {
-                const outcome = approval.outcomes[index];
-                return (
-                  <li
-                    key={referenceKey(chat)}
-                    className="border-border-light space-y-1 border-t pt-2 text-sm"
-                  >
-                    <p className="text-text-primary break-words">{chat.label}</p>
-                    <p className="text-text-secondary text-xs break-all">
-                      {localize('com_ui_leaf_whatsapp_account', { id: chat.accountId })} ·{' '}
-                      {localize('com_ui_leaf_whatsapp_chat', { id: chat.chatId })}
-                    </p>
-                    <p role="status">{localize(historicalStatusKey(outcome.status))}</p>
-                    {outcome.requestId && (
-                      <code className="text-text-secondary text-xs break-all">
-                        {outcome.requestId}
-                      </code>
+                  <p role="status">{localize(historicalStatusKey(outcome.status))}</p>
+                  {outcome.requestId && (
+                    <code className="text-text-secondary text-xs break-all">
+                      {outcome.requestId}
+                    </code>
+                  )}
+                  {outcome.requestId &&
+                    outcome.status !== 'acknowledged' &&
+                    outcome.status !== 'rejected' && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={checking !== null}
+                        onClick={() => void checkStoredOutcome(chat, outcome)}
+                      >
+                        {localize('com_ui_whatsapp_send_check')}
+                      </Button>
                     )}
-                    {outcome.requestId &&
-                      outcome.status !== 'acknowledged' &&
-                      outcome.status !== 'rejected' && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={checking !== null}
-                          onClick={() => void checkStoredOutcome(chat, outcome)}
-                        >
-                          {localize('com_ui_whatsapp_send_check')}
-                        </Button>
-                      )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {approval && !historical && (
-            <ul className="space-y-2" aria-label={localize('com_ui_whatsapp_send_pending')}>
-              {approval.recipients.map((chat) => (
-                <RecipientStatus
-                  key={referenceKey(chat)}
-                  approval={approval}
-                  chat={chat}
-                  enabled={ready}
-                  claimed={claimed}
-                  onOutcome={onOutcome}
-                />
-              ))}
-            </ul>
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {approval && !historical && (
+          <ul className="space-y-2" aria-label={localize('com_ui_whatsapp_send_pending')}>
+            {approval.recipients.map((chat) => (
+              <RecipientStatus
+                key={referenceKey(chat)}
+                approval={approval}
+                chat={chat}
+                enabled={ready}
+                claimed={claimed}
+                onOutcome={onOutcome}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
+    </InteractionPanel>
   );
 }

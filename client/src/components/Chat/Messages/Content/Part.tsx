@@ -42,6 +42,8 @@ import {
   getActivityLabelText,
   getPartKeyIndex,
 } from '~/utils';
+import { isCompanyWhatsAppTool } from '~/components/Chat/approval/whatsapp';
+import WhatsAppReceipt from '~/components/Chat/approval/Receipt';
 import BackgroundTaskCall from './Parts/BackgroundTaskCall';
 import { getAskUserQuestionPart } from '~/utils/approval';
 import AskUserQuestionCall from './AskUserQuestionCall';
@@ -424,7 +426,45 @@ const matchTool = ({ name, args }: AgentToolCall): ToolRenderer | undefined => {
  * still surfaces approve/reject/edit/respond. Only while the call is unresolved
  * (no output yet).
  */
-const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps) => {
+const wrapTool = (card: ReactNode, { toolCall, isSubmitting, attachments }: ToolRenderProps) => {
+  const noOutput = (toolCall.output?.length ?? 0) === 0;
+  const terminal =
+    toolCall.runStepStatus === 'failed' ||
+    toolCall.runStepStatus === 'cancelled' ||
+    toolCall.runStepStatus === 'completed' ||
+    toolCall.progress === 1;
+  const send = toolCall.name === 'leaf_company_whatsapp_send';
+  const pendingApproval =
+    toolCall.approval != null && toolCall.approval.decision == null && noOutput && !terminal;
+  // Keep attachments, background controls and authentication on their existing
+  // path. Native channel-only results need no engineering preparation/tool row.
+  if (
+    isCompanyWhatsAppTool(toolCall.name) &&
+    !attachments?.length &&
+    !toolCall.auth &&
+    !toolCall.backgroundTask &&
+    (send || !pendingApproval)
+  ) {
+    if (send && pendingApproval && toolCall.approval) {
+      return (
+        <ToolApproval
+          approval={toolCall.approval}
+          toolCallId={toolCall.id ?? ''}
+          toolName={toolCall.name}
+          args={toolCall.args}
+        />
+      );
+    }
+    return (
+      <WhatsAppReceipt
+        output={toolCall.output}
+        readOnly={!send}
+        approvalDecision={toolCall.approval?.decision}
+        failed={toolCall.runStepStatus === 'failed'}
+        pending={noOutput && !terminal && isSubmitting}
+      />
+    );
+  }
   const preparedCard = (
     <ToolPreparation call={toolCall} isSubmitting={isSubmitting}>
       {card}

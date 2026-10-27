@@ -1,3 +1,4 @@
+import type { Agents } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { formatDisplayDateTime } from '~/utils/date';
 import { useLocalize } from '~/hooks';
@@ -27,12 +28,32 @@ function receiptRecord(output: string | null | undefined): Record<string, unknow
 export default function WhatsAppReceipt({
   output,
   readOnly = false,
+  approvalDecision,
+  failed = false,
+  pending = false,
 }: {
   output?: string | null;
   readOnly?: boolean;
+  approvalDecision?: Agents.ToolApprovalDecisionType;
+  failed?: boolean;
+  pending?: boolean;
 }) {
   const localize = useLocalize();
   const result = receiptRecord(output);
+  const uncertainSend =
+    result?.code === 'WHATSAPP_SEND_UNCERTAIN' ||
+    result?.code === 'WHATSAPP_SEND_DUPLICATE_UNCERTAIN' ||
+    result?.status === 'uncertain';
+  let outcome: TranslationKeys = 'com_ui_whatsapp_send_unconfirmed';
+  if (!readOnly && result?.status === 'sent') outcome = 'com_ui_whatsapp_send_accepted';
+  else if (pending) outcome = 'com_ui_whatsapp_working';
+  else if (readOnly) {
+    if (result?.success === true) outcome = 'com_ui_whatsapp_read_complete';
+    else if (failed || result?.success === false) outcome = 'com_ui_whatsapp_read_error';
+    else outcome = 'com_ui_whatsapp_read_unconfirmed';
+  } else if (approvalDecision === 'reject') outcome = 'com_ui_whatsapp_send_cancelled';
+  else if (!uncertainSend && (failed || result?.success === false || result?.status === 'rejected'))
+    outcome = 'com_ui_whatsapp_send_error';
   const details = detailFields.flatMap(([field, label]) => {
     const value = result?.[field];
     if (typeof value !== 'string') return [];
@@ -43,23 +64,13 @@ export default function WhatsAppReceipt({
   });
   return (
     <div className="space-y-2 p-3 text-sm">
-      <div className="flex items-center gap-2 text-text-primary">
+      <div className="text-text-primary flex items-center gap-2">
         <WhatsAppMark />
         <span className="font-medium">
           {localize(readOnly ? 'com_ui_whatsapp_tool_messages' : 'com_ui_whatsapp_tool_send')}
         </span>
       </div>
-      <p className="text-text-primary">
-        {localize(
-          readOnly
-            ? result?.success === true
-              ? 'com_ui_whatsapp_read_complete'
-              : 'com_ui_whatsapp_read_unconfirmed'
-            : result?.status === 'sent'
-              ? 'com_ui_whatsapp_send_accepted'
-              : 'com_ui_whatsapp_send_unconfirmed',
-        )}
-      </p>
+      <p className="text-text-primary">{localize(outcome)}</p>
       {!readOnly && typeof result?.finalText === 'string' && (
         <p className="text-text-primary break-words whitespace-pre-wrap">{result.finalText}</p>
       )}
