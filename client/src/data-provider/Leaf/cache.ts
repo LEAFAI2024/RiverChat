@@ -213,6 +213,7 @@ export class LeafCache {
   private accountId: string | null = null;
   private key: CryptoKey | null = null;
   private epoch = 0;
+  private bindingGeneration = 0;
   private indexedDbComposerStorage: ComposerRecordStorage | null = null;
   private storageComposerFallback: ComposerRecordStorage | null = null;
   private readonly legacyComposerSnapshots = new Map<string, string | null>();
@@ -263,9 +264,9 @@ export class LeafCache {
     return `leaf:v1:${encodeURIComponent(accountId)}:`;
   }
 
-  private token(accountId: string): { key: CryptoKey; epoch: number } {
+  private token(accountId: string): { key: CryptoKey; epoch: number; bindingGeneration: number } {
     if (this.accountId !== accountId || !this.key) throw new Error('LEAF_CACHE_LOCKED');
-    return { key: this.key, epoch: this.epoch };
+    return { key: this.key, epoch: this.epoch, bindingGeneration: this.bindingGeneration };
   }
 
   private check(accountId: string, epoch: number): void {
@@ -299,6 +300,7 @@ export class LeafCache {
   }
 
   lock(): void {
+    this.bindingGeneration += 1;
     this.retireKey();
     this.legacyComposerSnapshots.clear();
     this.composerRecordSnapshots.clear();
@@ -352,8 +354,15 @@ export class LeafCache {
       }
       if (!(await this.composerRecords.writeIfCurrent(storageKey, expectedRecord, serialized)))
         throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
+      // The CAS has committed even if a same-account key rotation interrupts its acknowledgement.
+      if (this.bindingGeneration === token.bindingGeneration) {
+        this.composerRecordSnapshots.set(storageKey, serialized);
+        this.legacyComposerSnapshots.set(
+          storageKey,
+          this.composerRecordsShareLegacyStorage ? serialized : legacyRecord,
+        );
+      }
       this.check(accountId, token.epoch);
-      this.composerRecordSnapshots.set(storageKey, serialized);
       if (!this.removeLegacyRecord(storageKey, legacyRecord))
         throw new Error('LEAF_COMPOSER_STORAGE_CONFLICT');
       this.legacyComposerSnapshots.set(
@@ -441,9 +450,11 @@ export class LeafCache {
         if (useLegacyRecord) {
           if (!(await this.composerRecords.writeIfCurrent(storageKey, composerRecord, serialized)))
             continue;
+          if (this.bindingGeneration === token.bindingGeneration) {
+            this.composerRecordSnapshots.set(storageKey, serialized);
+            this.legacyComposerSnapshots.set(storageKey, legacyRecord);
+          }
           this.check(accountId, token.epoch);
-          this.composerRecordSnapshots.set(storageKey, serialized);
-          this.legacyComposerSnapshots.set(storageKey, legacyRecord);
           if (!this.removeLegacyRecord(storageKey, legacyRecord)) continue;
           this.legacyComposerSnapshots.set(storageKey, null);
         } else if (removeStaleLegacy) {

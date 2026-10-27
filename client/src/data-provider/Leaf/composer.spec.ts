@@ -136,6 +136,25 @@ class MemoryComposerRecordStorage implements ComposerRecordStorage {
   }
 }
 
+function pauseComposerCommit(storage: MemoryComposerRecordStorage, ordinal = 1) {
+  const committed = deferred<void>();
+  const released = deferred<void>();
+  const writeIfCurrent = storage.writeIfCurrent.bind(storage);
+  const spy = jest.spyOn(storage, 'writeIfCurrent').mockImplementation(async (...args) => {
+    const matched = await writeIfCurrent(...args);
+    if (matched && --ordinal === 0) {
+      committed.resolve();
+      await released.promise;
+    }
+    return matched;
+  });
+  return {
+    committed: committed.promise,
+    release: () => released.resolve(),
+    restore: () => spy.mockRestore(),
+  };
+}
+
 async function storeLegacyComposerSnapshot(
   accountId: string,
   rawKey: string,
@@ -195,6 +214,150 @@ describe('hydrated native composer persistence with real AES cache and session r
     await expect(cache.write('A', 'composer-v1', updated)).resolves.toBeUndefined();
     await expect(cache.read('A', 'composer-v1')).resolves.toEqual(updated);
   });
+
+  test('retains its committed CAS across a same-account refresh before acknowledgement', async () => {
+    await login();
+    const initial = { version: 1, records: [state], operations: [] };
+    const candidate = {
+      ...initial,
+      records: [state, { ...state, text: 'Synthetic second record' }],
+    };
+    await cache.write('A', 'composer-v1', initial);
+    const gate = pauseComposerCommit(composerStorage);
+    const interrupted = cache.write('A', 'composer-v1', candidate);
+    try {
+      await gate.committed;
+      const committed = composerStorage.records.get('leaf:v1:A:composer-v1');
+      await cache.unlock('A', keyA);
+      gate.release();
+      await expect(interrupted).rejects.toThrow('LEAF_CACHE_LOCKED');
+      expect(composerStorage.records.get('leaf:v1:A:composer-v1')).toBe(committed);
+      // No intervening read may rebase the observed version before this retry.
+      await expect(cache.write('A', 'composer-v1', candidate)).resolves.toBeUndefined();
+      await expect(cache.read('A', 'composer-v1')).resolves.toEqual(candidate);
+    } finally {
+      gate.release();
+      gate.restore();
+    }
+  });
+
+  test.each(['lock', 'other-account', 'account-roundtrip'] as const)(
+    'does not adopt an old committed CAS after a %s binding change',
+    async (change) => {
+      await login();
+      const initial = { version: 1, records: [state], operations: [] };
+      await cache.write('A', 'composer-v1', initial);
+      const gate = pauseComposerCommit(composerStorage);
+      const interrupted = cache.write('A', 'composer-v1', initial);
+      try {
+        await gate.committed;
+        const committed = composerStorage.records.get('leaf:v1:A:composer-v1');
+        if (change === 'lock') {
+          cache.lock();
+          await cache.unlock('A', keyA);
+        } else {
+          await cache.unlock('B', keyB);
+          await cache.write('B', 'composer-v1', { account: 'Synthetic B record' });
+          if (change === 'account-roundtrip') await cache.unlock('A', keyA);
+        }
+        const otherAccount = composerStorage.records.get('leaf:v1:B:composer-v1');
+        gate.release();
+        await expect(interrupted).rejects.toThrow('LEAF_CACHE_LOCKED');
+        expect(composerStorage.records.get('leaf:v1:B:composer-v1')).toBe(otherAccount);
+        if (change === 'other-account') await cache.unlock('A', keyA);
+        await expect(cache.write('A', 'composer-v1', initial)).rejects.toThrow(
+          'LEAF_COMPOSER_STORAGE_CONFLICT',
+        );
+        expect(composerStorage.records.get('leaf:v1:A:composer-v1')).toBe(committed);
+        await expect(cache.read('A', 'composer-v1')).resolves.toEqual(initial);
+      } finally {
+        gate.release();
+        gate.restore();
+      }
+    },
+  );
+
+  test('does not overwrite an external writer after its own CAS and same-account refresh', async () => {
+    await login();
+    const initial = { version: 1, records: [state], operations: [] };
+    await cache.write('A', 'composer-v1', initial);
+    const otherCache = new LeafCache(localStorage, webcrypto as Crypto, composerStorage);
+    const gate = pauseComposerCommit(composerStorage);
+    const interrupted = cache.write('A', 'composer-v1', initial);
+    try {
+      await gate.committed;
+      await cache.unlock('A', keyA);
+      await otherCache.unlock('A', keyA);
+      await otherCache.read('A', 'composer-v1');
+      const winner = { ...initial, records: [{ ...state, text: 'Synthetic external winner' }] };
+      await otherCache.write('A', 'composer-v1', winner);
+      const committed = composerStorage.records.get('leaf:v1:A:composer-v1');
+      gate.release();
+      await expect(interrupted).rejects.toThrow('LEAF_CACHE_LOCKED');
+      await expect(cache.write('A', 'composer-v1', initial)).rejects.toThrow(
+        'LEAF_COMPOSER_STORAGE_CONFLICT',
+      );
+      expect(composerStorage.records.get('leaf:v1:A:composer-v1')).toBe(committed);
+      await expect(cache.read('A', 'composer-v1')).resolves.toEqual(winner);
+    } finally {
+      gate.release();
+      gate.restore();
+      otherCache.lock();
+    }
+  });
+
+  test('retains a committed legacy migration interrupted by a same-account refresh', async () => {
+    await login();
+    const legacy = { version: 1, records: [state], operations: [] };
+    const { storageKey, serialized } = await storeLegacyComposerSnapshot('A', keyA, legacy);
+    const gate = pauseComposerCommit(composerStorage);
+    const interrupted = cache.read('A', 'composer-v1');
+    try {
+      await gate.committed;
+      await cache.unlock('A', keyA);
+      gate.release();
+      await expect(interrupted).rejects.toThrow('LEAF_CACHE_LOCKED');
+      expect(composerStorage.records.get(storageKey)).toBe(serialized);
+      expect(localStorage.getItem(storageKey)).toBe(serialized);
+      await expect(cache.read('A', 'composer-v1')).resolves.toEqual(legacy);
+      await expect(cache.write('A', 'composer-v1', legacy)).resolves.toBeUndefined();
+      expect(localStorage.getItem(storageKey)).toBeNull();
+    } finally {
+      gate.release();
+      gate.restore();
+    }
+  });
+
+  test.each([1, 2])(
+    'retries a same-account refresh after committed controller persistence %i without duplicating ACKs',
+    async (ordinal) => {
+      await login();
+      const fixture = serverFixture();
+      const controller = new LeafComposerController(cache, fixture.transport);
+      await controller.initialize(context('A'));
+      const gate = pauseComposerCommit(composerStorage, ordinal);
+      const written = controller.write(controller.capture(target), state);
+      try {
+        await gate.committed;
+        await cache.unlock('A', keyA);
+        controller.updateContext(context('A'));
+        gate.release();
+        await written;
+        expect(fixture.save).toHaveBeenCalledTimes(1);
+        expect(controller.read(controller.capture(target))).toEqual(state);
+        expect(controller.getStatus()).toBe('cloud-confirmed');
+        const retained = await cache.read<{ operations: { kind: 'save' | 'move' }[] }>(
+          'A',
+          'composer-v1',
+        );
+        expect(retained?.operations).toEqual([]);
+      } finally {
+        gate.release();
+        gate.restore();
+        controller.lock();
+      }
+    },
+  );
 
   test('a new authenticated lifetime must read an existing durable version before overwriting it', async () => {
     await login();
