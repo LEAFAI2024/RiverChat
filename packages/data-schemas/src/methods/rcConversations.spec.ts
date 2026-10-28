@@ -57,7 +57,7 @@ it('binds a fresh server-generated conversation and single project in one transa
     sql.includes('INSERT INTO leaf_foundation.rc_conversation_bindings'),
   );
   expect(binding?.[1]).toEqual(['tenant', result?.conversationId, 'RC-003', 'site', 'B']);
-  expect(f.query.mock.calls.at(-1)?.[0]).toBe('COMMIT');
+  expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('COMMIT');
   expect(f.release).toHaveBeenCalledTimes(1);
 });
 
@@ -66,7 +66,7 @@ it('returns unavailable without creating scope or binding if the current RC/sess
   f.query.mockResolvedValue({ rows: [] });
   expect(await f.store.createNew(actor, 'RC-003', 2)).toBeNull();
   expect(f.query.mock.calls.some(([sql]) => sql.startsWith('INSERT'))).toBe(false);
-  expect(f.query.mock.calls.at(-1)?.[0]).toBe('ROLLBACK');
+  expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
 });
 
 it('rolls back native scope when provenance insert fails', async () => {
@@ -78,7 +78,7 @@ it('rolls back native scope when provenance insert fails', async () => {
     return previous!(sql);
   });
   await expect(f.store.createNew(actor, 'RC-003', 2)).rejects.toThrow('synthetic failure');
-  expect(f.query.mock.calls.at(-1)?.[0]).toBe('ROLLBACK');
+  expect(f.query.mock.calls[f.query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
   expect(f.release).toHaveBeenCalledTimes(1);
 });
 
