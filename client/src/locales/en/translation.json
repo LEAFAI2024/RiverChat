@@ -3947,6 +3947,16 @@
   "com_ui_todo_status_completed": "Completed",
   "com_ui_todo_status_cancelled": "Cancelled",
   "com_ui_leaf_session_locked": "LEAF access is locked. Sign in again to restore authorized access.",
+  "com_ui_rc_preview_title": "RC access preview",
+  "com_ui_rc_preview_note": "Preview only. This does not change your chat or grant access to resources.",
+  "com_ui_rc_preview_choice": "Select an RC",
+  "com_ui_rc_preview_empty": "No RC accounts are available to you.",
+  "com_ui_rc_preview_signin": "Your session could not be verified. Sign in to view RC accounts.",
+  "com_ui_rc_preview_denied": "You cannot view this RC account.",
+  "com_ui_rc_preview_unavailable": "RC account information is unavailable. Try again.",
+  "com_ui_rc_preview_conflict": "Assignments changed. Refresh and select again.",
+  "com_ui_rc_preview_selection_unavailable": "The previous selection is unavailable or changed. Select again.",
+  "com_ui_rc_preview_checked": "RC details verified for this moment. Your chat has not changed.",
   "com_ui_leaf_workspace": "LEAF workspace",
   "com_ui_leaf_state_ready": "Ready",
   "com_ui_leaf_state_revoked": "Access revoked",
@@ -4978,4 +4988,3 @@
   "com_ui_nextcloud_data_not_connected": "Data connection is not available",
   "com_ui_nextcloud_empty_data_explanation": "This is an empty state, not a live mailbox or file listing. Connect the Nextcloud API to load real data here."
 }
-
