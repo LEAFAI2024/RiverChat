@@ -1,5 +1,11 @@
+import {
+  FRESH_AGE_MS,
+  MAX_CACHE_AGE_MS,
+  LeafFoundation,
+  payloadHash,
+  snapshotGroup,
+} from './service';
 import { accessFixture } from './fixtures';
-import { FRESH_AGE_MS, MAX_CACHE_AGE_MS, payloadHash, snapshotGroup } from './service';
 
 const capturedAt = new Date('2026-09-28T00:00:00Z');
 function row(groupId: string) {
@@ -19,6 +25,22 @@ function row(groupId: string) {
 }
 
 describe('persisted group snapshot isolation', () => {
+  test('transactional RC snapshot check uses the configured expiry and integrity rules', async () => {
+    let current = row('1');
+    const connection = { query: jest.fn(async () => ({ rows: [current] })), release: jest.fn() };
+    const foundation = new LeafFoundation({
+      pool: { connect: jest.fn() },
+      accessClient: { getUserAccess: jest.fn() },
+      now: () => new Date(+capturedAt + 1000),
+      cacheMaxAgeMs: 2000,
+    });
+    const actor = { tenantId: 't', riverUserId: 'r', leafUserId: '1' };
+    expect(await foundation.selectedSnapshotUsable(connection, actor, '1')).toBe(true);
+    current = { ...row('1'), payload_hash: 'corrupt' };
+    expect(await foundation.selectedSnapshotUsable(connection, actor, '1')).toBe(false);
+    current = { ...row('1'), captured_at: new Date(+capturedAt - 1000) };
+    expect(await foundation.selectedSnapshotUsable(connection, actor, '1')).toBe(false);
+  });
   test('a corrupt unselected group does not prevent reading a valid group', () => {
     const groups = [row('1'), { ...row('2'), payload_hash: 'corrupt' }].map((entry) =>
       snapshotGroup(entry, '1', capturedAt, MAX_CACHE_AGE_MS),

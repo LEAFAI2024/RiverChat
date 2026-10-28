@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import type { RcConnection } from '@librechat/data-schemas';
 import type {
   IdentityFence,
   AuthContext,
@@ -432,6 +433,26 @@ export class LeafFoundation {
     );
     const now = this.now();
     return rows.rows.map((row) => snapshotGroup(row, context.leafUserId, now, this.cacheMaxAgeMs));
+  }
+
+  /** Caller must hold the foundation lock for this actor in the same transaction. */
+  async selectedSnapshotUsable(
+    connection: RcConnection,
+    actor: { tenantId: string; riverUserId: string; leafUserId: string },
+    projectId: string,
+  ): Promise<boolean> {
+    const result = await connection.query<GroupRow>(
+      `SELECT m.group_id,m.name,m.roles,m.revoked_at AS membership_revoked_at,
+       s.payload,s.payload_hash,s.version,s.captured_at,s.status,s.last_error
+       FROM leaf_foundation.memberships m JOIN leaf_foundation.snapshots s
+         USING (tenant_id,river_user_id,group_id)
+       WHERE m.tenant_id=$1 AND m.river_user_id=$2 AND m.group_id=$3
+       FOR SHARE OF m,s`,
+      [actor.tenantId, actor.riverUserId, projectId],
+    );
+    if (result.rows.length !== 1) return false;
+    const group = snapshotGroup(result.rows[0], actor.leafUserId, this.now(), this.cacheMaxAgeMs);
+    return !!group.snapshot && ['FRESH', 'CACHED'].includes(group.state);
   }
 
   /** Verify an offline recipient's current Group read right without borrowing the sender's session. */

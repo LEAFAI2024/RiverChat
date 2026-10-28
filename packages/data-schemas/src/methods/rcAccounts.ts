@@ -47,7 +47,14 @@ const toAccount = (row: RcRow): RcAccount => ({
 });
 
 /** Reads RC assignment metadata scoped to the supplied tenant. */
-export function createRcAccountStore(pool: RcPool) {
+export function createRcAccountStore(
+  pool: RcPool,
+  verifySelectedSnapshot?: (
+    connection: RcConnection,
+    actor: { tenantId: string; riverUserId: string; leafUserId: string },
+    projectId: string,
+  ) => Promise<boolean>,
+) {
   return {
     /** Idempotently provisions one distinct RC for each eligible project membership. */
     async ensureForHolderProjects(
@@ -67,14 +74,18 @@ export function createRcAccountStore(pool: RcPool) {
             projectIds[0] !== selectedProjectId))
       )
         throw new Error('INVALID_RC_PROVISION_CONTEXT');
+      if (projectIds.length > 0 && !verifySelectedSnapshot)
+        throw new Error('RC_PROVISION_SNAPSHOT_NOT_USABLE');
       const connection = await pool.connect();
       try {
         await connection.query('BEGIN');
-        if (selectedProjectId !== undefined) {
-          // Same lock as workspace selection: its room cannot change during this transaction.
+        if (selectedProjectId !== undefined || verifySelectedSnapshot) {
+          // Synchronize with foundation selection and snapshot updates for this actor.
           await connection.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
             JSON.stringify(['leaf-foundation', tenantId, holderId]),
           ]);
+        }
+        if (selectedProjectId !== undefined) {
           const selected = await connection.query<{
             definition: { type?: unknown; groupIds?: unknown };
           }>(
@@ -113,6 +124,20 @@ export function createRcAccountStore(pool: RcPool) {
             authorityParams,
           );
           if (session.rows.length !== 1) throw new Error('RC_PROVISION_SESSION_INVALID');
+          if (selectedProjectId !== undefined && !verifySelectedSnapshot)
+            throw new Error('RC_PROVISION_SNAPSHOT_NOT_USABLE');
+          if (verifySelectedSnapshot) {
+            for (const projectId of projectIds) {
+              if (
+                !(await verifySelectedSnapshot(
+                  connection,
+                  { tenantId, riverUserId: holderId, leafUserId },
+                  projectId,
+                ))
+              )
+                throw new Error('RC_PROVISION_SNAPSHOT_NOT_USABLE');
+            }
+          }
         };
         await checkAuthority();
         const identity = await connection.query<{ leaf_user_id: string }>(

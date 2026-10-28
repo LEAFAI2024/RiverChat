@@ -411,7 +411,9 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       };
     },
   };
-  const rcStore = createRcAccountStore(rcPool);
+  const rcStore = createRcAccountStore(rcPool, (connection, actor, projectId) =>
+    foundation.selectedSnapshotUsable(connection, actor, projectId),
+  );
   const rcAdminRouter = Router();
   rcAdminRouter.use(
     createRcAdminReadRouter({

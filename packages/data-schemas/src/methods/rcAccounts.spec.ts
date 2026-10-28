@@ -40,7 +40,7 @@ describe('RC metadata store', () => {
               ? { rows: [{ leaf_user_id: 'leaf' }] }
               : { rows: [] },
     );
-    await createRcAccountStore(pool).ensureForHolderProjects(
+    await createRcAccountStore(pool, async () => true).ensureForHolderProjects(
       'tenant',
       'holder',
       'leaf',
@@ -73,9 +73,13 @@ describe('RC metadata store', () => {
       return { rows: [] };
     });
     await expect(
-      createRcAccountStore(pool).ensureForHolderProjects('tenant', 'holder', 'leaf', 'session', [
-        'site',
-      ]),
+      createRcAccountStore(pool, async () => true).ensureForHolderProjects(
+        'tenant',
+        'holder',
+        'leaf',
+        'session',
+        ['site'],
+      ),
     ).rejects.toThrow('RC_PROVISION_MEMBERSHIP_NOT_CONFIRMED');
     expect(query.mock.calls[query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
     expect(release).toHaveBeenCalledTimes(1);
@@ -88,12 +92,25 @@ describe('RC metadata store', () => {
       .mockRejectedValueOnce(failure)
       .mockResolvedValueOnce({ rows: [] });
     await expect(
-      createRcAccountStore(pool).ensureForHolderProjects('tenant', 'holder', 'leaf', 'session', [
-        'site',
-      ]),
+      createRcAccountStore(pool, async () => true).ensureForHolderProjects(
+        'tenant',
+        'holder',
+        'leaf',
+        'session',
+        ['site'],
+      ),
     ).rejects.toBe(failure);
     expect(query.mock.calls[query.mock.calls.length - 1]?.[0]).toBe('ROLLBACK');
     expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects provisioning without a snapshot verifier', async () => {
+    await expect(
+      createRcAccountStore(pool).ensureForHolderProjects('tenant', 'holder', 'leaf', 'session', [
+        'site',
+      ]),
+    ).rejects.toThrow('RC_PROVISION_SNAPSHOT_NOT_USABLE');
+    expect(query).not.toHaveBeenCalled();
   });
 
   it('returns null only when the requested assignment is absent', async () => {
