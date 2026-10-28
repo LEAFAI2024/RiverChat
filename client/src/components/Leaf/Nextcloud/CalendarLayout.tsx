@@ -84,12 +84,15 @@ export default function CalendarLayout({
           {localize('com_ui_nextcloud_today')}
         </Button>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col p-4 sm:p-6">
-        <div className="grid grid-cols-7 border-l border-t border-border-light">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6">
+        <div className="mb-4">
+          <ConnectionNotice message={connectionMessage} variant={connectionVariant} />
+        </div>
+        <div className="border-border-light grid grid-cols-7 border-t border-l">
           {weekdays.map((weekday) => (
             <div
               key={weekday}
-              className="bg-surface-secondary text-text-secondary border-border-light border-b border-r px-2 py-2 text-center text-xs font-medium sm:text-sm"
+              className="bg-surface-secondary text-text-secondary border-border-light border-r border-b px-2 py-2 text-center text-xs font-medium sm:text-sm"
             >
               {localize(weekday)}
             </div>
@@ -97,7 +100,7 @@ export default function CalendarLayout({
           {days.map(({ day, outside }, index) => (
             <div
               key={`${index}-${day}`}
-              className={`border-border-light min-h-16 border-b border-r p-2 text-sm sm:min-h-24 ${
+              className={`border-border-light min-h-16 border-r border-b p-2 text-sm sm:min-h-24 ${
                 outside
                   ? 'bg-surface-secondary text-text-secondary'
                   : 'bg-surface-primary text-text-primary'
@@ -106,9 +109,6 @@ export default function CalendarLayout({
               <span>{day}</span>
             </div>
           ))}
-        </div>
-        <div className="mt-4">
-          <ConnectionNotice message={connectionMessage} variant={connectionVariant} />
         </div>
       </div>
     </div>

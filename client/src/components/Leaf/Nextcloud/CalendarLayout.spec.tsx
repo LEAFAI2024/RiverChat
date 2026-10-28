@@ -35,5 +35,12 @@ it('does not fabricate connected calendar events or embed Nextcloud', () => {
   );
   expect(screen.getAllByText(/^com_ui_nextcloud_weekday_/)).toHaveLength(7);
   expect(screen.getByRole('alert')).toHaveTextContent('com_ui_nextcloud_data_not_connected');
+  expect(
+    screen
+      .getByRole('alert')
+      .compareDocumentPosition(screen.getByText('com_ui_nextcloud_weekday_mon')) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.getByRole('alert').closest('.overflow-y-auto')).not.toBeNull();
   expect(document.querySelector('iframe')).toBeNull();
 });
