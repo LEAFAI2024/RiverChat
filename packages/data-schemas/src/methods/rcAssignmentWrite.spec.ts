@@ -16,13 +16,18 @@ const intent = {
 };
 
 function fixture() {
-  const query = jest.fn(async (sql: string, _values?: readonly (string | number | null)[]) => {
-    if (sql.includes('FROM leaf_foundation.projects')) return { rows: [{ group_id: 'site' }] };
-    if (sql.includes('FROM leaf_foundation.identities'))
-      return { rows: [{ leaf_user_id: 'leaf-B' }] };
-    if (sql.includes('UPDATE leaf_foundation.rc_accounts')) return { rows: [{ version: 3 }] };
-    return { rows: [] };
-  });
+  const query = jest.fn(
+    async (
+      sql: string,
+      _values?: readonly (string | number | null)[],
+    ): Promise<{ rows: object[] }> => {
+      if (sql.includes('FROM leaf_foundation.projects')) return { rows: [{ group_id: 'site' }] };
+      if (sql.includes('FROM leaf_foundation.identities'))
+        return { rows: [{ leaf_user_id: 'leaf-B' }] };
+      if (sql.includes('UPDATE leaf_foundation.rc_accounts')) return { rows: [{ version: 3 }] };
+      return { rows: [] };
+    },
+  );
   const release = jest.fn();
   const pool: RcPool = { connect: async () => ({ query, release }) as RcConnection };
   return { writer: createRcAssignmentWriter(pool), query, release };

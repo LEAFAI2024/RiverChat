@@ -476,11 +476,13 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
         const user = (request as ServerRequest).user;
         const admin = options.handoffAdmin;
         if (!admin || !user?.id || !user.role || user.id !== context.actorUserId) return false;
+        const actor = {
+          id: user.id,
+          role: user.role,
+          ...(user.tenantId ? { tenantId: user.tenantId } : {}),
+        };
         return withFreshCapability(() =>
-          admin.hasCapability(
-            { id: user.id, role: user.role, ...(user.tenantId ? { tenantId: user.tenantId } : {}) },
-            SystemCapabilities.MANAGE_RC_ACCOUNTS,
-          ),
+          admin.hasCapability(actor, SystemCapabilities.MANAGE_RC_ACCOUNTS),
         );
       },
       get: (tenantId, id) => rcStore.getById(tenantId, id),
