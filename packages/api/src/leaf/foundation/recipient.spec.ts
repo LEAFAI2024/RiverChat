@@ -55,6 +55,52 @@ it('looks up candidate bindings by exact tenant, Group and source IDs', async ()
 });
 
 describe('offline recipient Group read verification', () => {
+  it('denies a session whose LEAF identity differs from the current binding', async () => {
+    const f = setup();
+    await expect(
+      f.foundation.verifyUserGroupAccess({ ...recipient, leafUserId: 'former' }, groupId),
+    ).resolves.toBe(false);
+    expect(f.getUserAccess).not.toHaveBeenCalled();
+    await expect(
+      f.foundation.verifyUserGroupAccess({ ...recipient, leafUserId: '202' }, groupId),
+    ).resolves.toBe(true);
+    expect(f.getUserAccess).toHaveBeenCalledWith('202', groupId);
+  });
+
+  it('rejects an invalid expected LEAF identity before contacting Access Right', async () => {
+    const f = setup();
+    await expect(
+      f.foundation.verifyUserGroupAccess({ ...recipient, leafUserId: '' }, groupId),
+    ).rejects.toThrow('INVALID_ID');
+    expect(f.getUserAccess).not.toHaveBeenCalled();
+  });
+
+  it('uses the original expected identity if the caller mutates its object during lookup', async () => {
+    const f = setup();
+    const sessionRecipient = { ...recipient, leafUserId: 'former' };
+    f.connection.query.mockImplementation(async (statement) => {
+      if (statement.includes('SELECT i.leaf_user_id FROM leaf_foundation.identities')) {
+        sessionRecipient.leafUserId = '202';
+        return { rows: [{ leaf_user_id: '202' }] };
+      }
+      return { rows: [] };
+    });
+    await expect(f.foundation.verifyUserGroupAccess(sessionRecipient, groupId)).resolves.toBe(
+      false,
+    );
+    expect(f.getUserAccess).not.toHaveBeenCalled();
+  });
+
+  it('denies when the session identity binding changes during the LEAF read', async () => {
+    const f = setup();
+    f.getUserAccess.mockImplementationOnce(async (userId, selectedGroup) => {
+      f.setLeafUserId('203');
+      return accessFixture(userId, selectedGroup);
+    });
+    await expect(
+      f.foundation.verifyUserGroupAccess({ ...recipient, leafUserId: '202' }, groupId),
+    ).resolves.toBe(false);
+  });
   it('checks current group eligibility without granting a resource operation', async () => {
     const f = setup();
     await expect(f.foundation.verifyUserGroupAccess(recipient, groupId)).resolves.toBe(true);

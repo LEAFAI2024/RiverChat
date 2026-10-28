@@ -459,14 +459,16 @@ export class LeafFoundation {
     return this.verifyUserGroupAccess(recipient, groupId, permission);
   }
 
-  /** Verifies current site membership against LEAF. This grants no resource operation. */
+  /** Verifies site membership; a supplied LEAF identity must match the current binding. */
   async verifyUserGroupAccess(
-    recipient: { tenantId: string; userId: string },
+    recipient: { tenantId: string; userId: string; leafUserId?: string },
     groupId: string,
     permission?: PermissionRequest,
   ): Promise<boolean> {
-    requireId(recipient.tenantId);
-    requireId(recipient.userId);
+    const { tenantId, userId, leafUserId: expectedLeafUserId } = recipient;
+    requireId(tenantId);
+    requireId(userId);
+    if (expectedLeafUserId !== undefined) requireId(expectedLeafUserId);
     requireId(groupId);
     const lookup = async (): Promise<string | null> =>
       this.readOnlyTransaction(async (connection) => {
@@ -479,13 +481,14 @@ export class LeafFoundation {
               SELECT 1 FROM leaf_foundation.identities other
               WHERE other.leaf_user_id=i.leaf_user_id AND other.tenant_id<>i.tenant_id
             )`,
-          [recipient.tenantId, recipient.userId, groupId],
+          [tenantId, userId, groupId],
         );
         if (result.rows.length > 1) throw new FoundationError('AMBIGUOUS_IDENTITY');
         return result.rows[0]?.leaf_user_id ?? null;
       });
     const leafUserId = await lookup();
-    if (!leafUserId) return false;
+    if (!leafUserId || (expectedLeafUserId !== undefined && leafUserId !== expectedLeafUserId))
+      return false;
     const payload = parseAccess(
       await this.options.accessClient.getUserAccess(leafUserId, groupId),
       leafUserId,

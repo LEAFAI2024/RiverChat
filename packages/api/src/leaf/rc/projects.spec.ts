@@ -10,7 +10,23 @@ describe('RC project verification', () => {
       'verifyUserGroupAccess'
     >;
     expect(await verifyRcProjects(foundation, actor, ['site'])).toEqual(['site']);
-    expect(verifyUserGroupAccess).toHaveBeenCalledWith({ tenantId: 't', userId: 'b' }, 'site');
+    expect(verifyUserGroupAccess).toHaveBeenCalledWith(
+      { tenantId: 't', userId: 'b', leafUserId: 'leaf-b' },
+      'site',
+    );
+  });
+  it('rejects an absent or invalid session LEAF identity before checking any group', async () => {
+    const verifyUserGroupAccess = jest.fn().mockResolvedValue(true);
+    const foundation = { verifyUserGroupAccess } as unknown as Pick<
+      LeafFoundation,
+      'verifyUserGroupAccess'
+    >;
+    for (const leafUserId of [undefined, null, '']) {
+      await expect(
+        verifyRcProjects(foundation, { ...actor, leafUserId } as typeof actor, ['site']),
+      ).rejects.toThrow('INVALID_ID');
+    }
+    expect(verifyUserGroupAccess).not.toHaveBeenCalled();
   });
   it('fails closed if group access is unavailable or not verified', async () => {
     const verifyUserGroupAccess = jest
