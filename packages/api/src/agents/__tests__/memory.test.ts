@@ -255,7 +255,7 @@ describe('createMemoryTool', () => {
                 {
                   id: 'organization-token',
                   label: 'secret token',
-                  regex: 'ORG-[A-Z]+',
+                  regex: 'ORG-[A-Z]+|org_key',
                 },
               ],
             },
@@ -279,12 +279,12 @@ describe('createMemoryTool', () => {
       expect(mockSetMemory).not.toHaveBeenCalled();
       expect(onWrite).not.toHaveBeenCalled();
 
-      await tool.func({ key: 'ORG-KEY', value: 'Prefers concise answers' });
+      await tool.func({ key: 'org_key', value: 'Prefers concise answers' });
 
       expect(mockSetMemory).toHaveBeenCalledTimes(1);
       expect(mockSetMemory).toHaveBeenCalledWith(
         expect.objectContaining({
-          key: 'ORG-KEY',
+          key: 'org_key',
           value: 'Prefers concise answers',
         }),
       );
@@ -370,6 +370,7 @@ describe('processMemory - GPT-5+ handling', () => {
       messageId: 'msg-123',
       conversationId: 'conv-123',
       instructions: 'Test instructions',
+      authorizeWrite: jest.fn().mockResolvedValue(true),
       filters: {
         memories: {
           pii: {

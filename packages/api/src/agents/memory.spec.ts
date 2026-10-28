@@ -20,6 +20,7 @@ import {
   formatMemoryContext,
   createMemoryProcessor,
   createMemoryTool,
+  getMemoryToolDefinitions,
   getMemoryAgentId,
   getRequestMemories,
   buildInlineMemoryTool,
@@ -665,6 +666,64 @@ describe('Memory Agent Header Resolution', () => {
 });
 
 describe('createMemoryTool tokenLimit enforcement', () => {
+  it('describes the key format to inline agents even when keys are configured', () => {
+    const [definition] = getMemoryToolDefinitions(['Invalid-Key']);
+    expect(definition.parameters).toEqual(
+      expect.objectContaining({
+        properties: expect.objectContaining({
+          key: expect.objectContaining({
+            description: expect.stringContaining('lowercase letters and underscores'),
+          }),
+        }),
+      }),
+    );
+  });
+
+  it.each(['', 'Invalid', 'contains1', 'with space', 'with-dash', '中文'])(
+    'rejects invalid memory key %p before writing even if it is allowlisted',
+    async (key) => {
+      const setMemory = jest.fn();
+      const onWrite = jest.fn();
+      const memoryTool = createMemoryTool({
+        userId: 'user-1',
+        setMemory,
+        onWrite,
+        validKeys: [key],
+      });
+      const result = await memoryTool.func({ key, value: 'example' });
+      expect(result[0]).toContain('only lowercase letters and underscores');
+      expect(result[1]).toBeUndefined();
+      expect(setMemory).not.toHaveBeenCalled();
+      expect(onWrite).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts a valid key after rejecting an invalid one', async () => {
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    const memoryTool = createMemoryTool({ userId: 'user-1', setMemory });
+    await memoryTool.invoke({ key: 'Invalid', value: 'example' });
+    await memoryTool.invoke({ key: 'valid_key', value: 'example' });
+    expect(setMemory).toHaveBeenCalledTimes(1);
+    expect(setMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'valid_key' }));
+  });
+
+  it('continues to allow deletion of a legacy key', async () => {
+    const deleteMemory = jest.fn().mockResolvedValue({ ok: true });
+    const deleteTool = createDeleteMemoryTool({ userId: 'user-1', deleteMemory });
+    await deleteTool.invoke({ key: 'Legacy-Key' });
+    expect(deleteMemory).toHaveBeenCalledWith(expect.objectContaining({ key: 'Legacy-Key' }));
+  });
+
+  it.each([
+    { validKeys: ['Legacy-Key'], allowed: true },
+    { validKeys: ['other_key'], allowed: false },
+  ])('retains allowlist behavior for legacy deletion: %p', async ({ validKeys, allowed }) => {
+    const deleteMemory = jest.fn().mockResolvedValue({ ok: true });
+    const deleteTool = createDeleteMemoryTool({ userId: 'user-1', deleteMemory, validKeys });
+    await deleteTool.invoke({ key: 'Legacy-Key' });
+    expect(deleteMemory).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  });
+
   it('enforces the configured character limit in automatic memory processing', async () => {
     const setMemory = jest.fn().mockResolvedValue({ ok: true });
     const [, runMemory] = await createMemoryProcessor({
@@ -692,6 +751,9 @@ describe('createMemoryTool tokenLimit enforcement', () => {
     const memoryTool = (Run.create as jest.Mock).mock.calls[0][0].graphConfig.tools[0];
     const rejected = await memoryTool.invoke({ key: 'preference', value: 'eleven chars' });
     expect(rejected).toContain('Value exceeds maximum length of 10 characters');
+    expect(await memoryTool.invoke({ key: 'Invalid-Key', value: 'example' })).toContain(
+      'only lowercase letters and underscores',
+    );
     expect(setMemory).not.toHaveBeenCalled();
     const accepted = await memoryTool.invoke({ key: 'preference', value: '0123456789' });
     expect(accepted).toContain('Memory set for key');
@@ -712,7 +774,10 @@ describe('createMemoryTool tokenLimit enforcement', () => {
       totalTokens: 0,
     });
 
-    await Promise.all([tool.invoke({ key: 'k1', value }), tool.invoke({ key: 'k2', value })]);
+    await Promise.all([
+      tool.invoke({ key: 'first_key', value }),
+      tool.invoke({ key: 'second_key', value }),
+    ]);
 
     /** Only the first write is committed; the second is rejected against the
      *  updated running total instead of the stale construction-time total. */
@@ -729,8 +794,8 @@ describe('createMemoryTool tokenLimit enforcement', () => {
       totalTokens: 0,
     });
 
-    await tool.invoke({ key: 'k1', value });
-    await tool.invoke({ key: 'k2', value });
+    await tool.invoke({ key: 'first_key', value });
+    await tool.invoke({ key: 'second_key', value });
 
     expect(setMemory).toHaveBeenCalledTimes(2);
   });
@@ -739,7 +804,7 @@ describe('createMemoryTool tokenLimit enforcement', () => {
     const setMemory = jest.fn().mockResolvedValue({ ok: true });
     const tool = createMemoryTool({ userId: 'user-1', setMemory, charLimit: 10 });
 
-    await tool.invoke({ key: 'k1', value: 'this value is far longer than ten characters' });
+    await tool.invoke({ key: 'first_key', value: 'this value is far longer than ten characters' });
 
     expect(setMemory).not.toHaveBeenCalled();
   });
@@ -756,8 +821,8 @@ describe('createMemoryTool tokenLimit enforcement', () => {
       totalTokens: 0,
     });
 
-    await tool.invoke({ key: 'k1', value });
-    await tool.invoke({ key: 'k1', value });
+    await tool.invoke({ key: 'first_key', value });
+    await tool.invoke({ key: 'first_key', value });
 
     expect(setMemory).toHaveBeenCalledTimes(2);
   });
@@ -773,17 +838,17 @@ describe('createMemoryTool tokenLimit enforcement', () => {
       tokenLimit: 150,
     });
 
-    await firstTool.invoke({ key: 'k1', value });
+    await firstTool.invoke({ key: 'first_key', value });
 
     const secondTool = createMemoryTool({
       userId: 'user-1',
       setMemory,
       tokenLimit: 150,
       totalTokens: 100,
-      tokenCountsByKey: new Map([['k1', 100]]),
+      tokenCountsByKey: new Map([['first_key', 100]]),
     });
 
-    await secondTool.invoke({ key: 'k1', value });
+    await secondTool.invoke({ key: 'first_key', value });
 
     expect(setMemory).toHaveBeenCalledTimes(2);
   });
@@ -795,7 +860,7 @@ describe('createMemoryTool tokenLimit enforcement', () => {
       setMemory: jest.fn().mockResolvedValue({ ok: true }),
       onWrite,
     });
-    await okTool.invoke({ key: 'k1', value: 'a fact' });
+    await okTool.invoke({ key: 'first_key', value: 'a fact' });
     expect(onWrite).toHaveBeenCalledTimes(1);
 
     onWrite.mockClear();
@@ -804,7 +869,7 @@ describe('createMemoryTool tokenLimit enforcement', () => {
       setMemory: jest.fn().mockResolvedValue({ ok: false }),
       onWrite,
     });
-    await failTool.invoke({ key: 'k1', value: 'a fact' });
+    await failTool.invoke({ key: 'first_key', value: 'a fact' });
     expect(onWrite).not.toHaveBeenCalled();
   });
 
@@ -816,7 +881,7 @@ describe('createMemoryTool tokenLimit enforcement', () => {
       onWrite,
     });
 
-    await tool.invoke({ key: 'k1' });
+    await tool.invoke({ key: 'first_key' });
 
     expect(onWrite).toHaveBeenCalledTimes(1);
   });
@@ -1067,6 +1132,9 @@ describe('buildInlineMemoryTool content filtering', () => {
     });
 
     expect(memoryTool).not.toBeNull();
+    const invalid = await memoryTool?.func({ key: 'Invalid-Key', value: 'valid value' });
+    expect(invalid?.[0]).toContain('only lowercase letters and underscores');
+    expect(setMemory).not.toHaveBeenCalled();
     await memoryTool?.func({ key: 'preferences', value: 'Keep ORG-SECRET' });
 
     expect(setMemory).toHaveBeenCalledTimes(1);

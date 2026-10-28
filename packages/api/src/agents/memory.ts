@@ -1,6 +1,6 @@
 /** Memories */
 import { z } from 'zod';
-import { logger } from '@librechat/data-schemas';
+import { logger, isValidMemoryKey } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import { Run, Providers, GraphEvents } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
@@ -196,6 +196,10 @@ export const createMemoryTool = ({
             return [JSON.stringify(contentFilterModelBoundBlockResponse(finding)), undefined];
           }
 
+          if (!isValidMemoryKey(key)) {
+            return ['Memory key must contain only lowercase letters and underscores.', undefined];
+          }
+
           if (validKeys && validKeys.length > 0 && !validKeys.includes(key)) {
             logger.warn('Memory Agent rejected an invalid memory key', {
               keyLength: key.length,
@@ -293,8 +297,8 @@ export const createMemoryTool = ({
           .string()
           .describe(
             validKeys && validKeys.length > 0
-              ? `The key of the memory value. Must be one of: ${validKeys.join(', ')}`
-              : 'The key identifier for this memory',
+              ? `The key of the memory value. Use lowercase letters and underscores; must be one of: ${validKeys.join(', ')}`
+              : 'The key identifier for this memory; use only lowercase letters and underscores',
           ),
         value: z
           .string()
@@ -405,8 +409,8 @@ export function getMemoryToolDefinitions(validKeys?: string[]): LCTool[] {
           key: {
             type: 'string',
             description: hasValidKeys
-              ? `The key of the memory value. Must be one of: ${validKeys!.join(', ')}`
-              : 'The key identifier for this memory',
+              ? `The key of the memory value. Use lowercase letters and underscores; must be one of: ${validKeys!.join(', ')}`
+              : 'The key identifier for this memory; use only lowercase letters and underscores',
           },
           value: {
             type: 'string',
