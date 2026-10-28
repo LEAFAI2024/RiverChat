@@ -51,6 +51,14 @@ it('does not fetch a list when provisioning is denied', async () => {
   await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('forbidden'));
   expect(request).toHaveBeenCalledTimes(1);
 });
+
+it('does not treat an unexpected successful provisioning body as a list', async () => {
+  request.mockResolvedValueOnce({ status: 200, body: { ok: true, value: [] } });
+  render(<RcAccountPreview accountId="account" />);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
+  await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('unavailable'));
+  expect(request).toHaveBeenCalledTimes(1);
+});
 it('does not read the list if the session changes during provisioning', async () => {
   let resolve!: (value: { status: number; body: unknown }) => void;
   request.mockReturnValueOnce(

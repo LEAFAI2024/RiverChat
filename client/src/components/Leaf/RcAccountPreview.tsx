@@ -88,7 +88,7 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
       )
         return;
       if (ensured.status !== 204) {
-        publishState(parseRcAccountsResponse(ensured.status, ensured.body, captured));
+        publishState(parseRcAccountsResponse(ensured.status, null, captured));
         return;
       }
       const response = await requestRcPreview(
