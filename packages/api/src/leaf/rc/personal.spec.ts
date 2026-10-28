@@ -1,0 +1,103 @@
+import express from 'express';
+import request from 'supertest';
+import { createRcPersonalRouter } from './personal';
+
+describe('personal RC accounts', () => {
+  const actor = {
+    tenantId: 'tenant',
+    riverUserId: 'b',
+    leafUserId: 'leaf-b',
+    sessionId: 'session',
+  };
+  const account = {
+    id: 'RC-003',
+    tenantId: 'tenant',
+    projectId: 'site',
+    projectName: 'Site',
+    holderId: 'b',
+    version: 2,
+  };
+  const setup = () => {
+    const context = jest.fn().mockResolvedValue(actor);
+    const list = jest.fn().mockResolvedValue([account]);
+    const verifyProjects = jest.fn().mockResolvedValue(['site']);
+    const app = express();
+    app.use(
+      '/rc',
+      createRcPersonalRouter({
+        requireAuth: (_req, _res, next) => next(),
+        context,
+        list,
+        verifyProjects,
+      }),
+    );
+    return { app, context, list, verifyProjects };
+  };
+
+  it('uses the server session and checks B project before returning metadata', async () => {
+    const f = setup();
+    const result = await request(f.app).get('/rc/accounts?userId=a&tenantId=other');
+    expect(result.status).toBe(200);
+    expect(result.headers['cache-control']).toBe('no-store');
+    expect(result.body).toEqual({
+      ok: true,
+      value: [{ id: 'RC-003', projectId: 'site', projectName: 'Site', version: 2 }],
+    });
+    expect(f.list).toHaveBeenCalledWith('tenant', 'b');
+    expect(f.verifyProjects).toHaveBeenCalledWith(actor, ['site']);
+  });
+
+  it('returns a genuine empty list without making an authority call', async () => {
+    const f = setup();
+    f.list.mockResolvedValueOnce([]);
+    expect((await request(f.app).get('/rc/accounts')).body).toEqual({ ok: true, value: [] });
+    expect(f.verifyProjects).not.toHaveBeenCalled();
+  });
+
+  it('never shows an assignment outside B project access', async () => {
+    const f = setup();
+    f.verifyProjects.mockResolvedValueOnce([]);
+    expect((await request(f.app).get('/rc/accounts')).body).toEqual({
+      ok: false,
+      error: 'RC_ACCESS_UNAVAILABLE',
+    });
+  });
+
+  it('does not return results if authority is unavailable or a tenant is wrong', async () => {
+    const f = setup();
+    f.verifyProjects.mockRejectedValueOnce(new Error('private details'));
+    expect((await request(f.app).get('/rc/accounts')).body).toEqual({
+      ok: false,
+      error: 'RC_ACCESS_UNAVAILABLE',
+    });
+    f.list.mockResolvedValueOnce([{ ...account, tenantId: 'other' }]);
+    expect((await request(f.app).get('/rc/accounts')).status).toBe(503);
+  });
+
+  it('reports a conflict if an assignment changes during verification', async () => {
+    const f = setup();
+    f.list.mockResolvedValueOnce([account]).mockResolvedValueOnce([{ ...account, version: 3 }]);
+    const result = await request(f.app).get('/rc/accounts');
+    expect(result.status).toBe(409);
+    expect(result.body).toEqual({ ok: false, error: 'RC_ASSIGNMENT_CHANGED' });
+  });
+
+  it('rejects an invalid session', async () => {
+    const f = setup();
+    f.context.mockRejectedValueOnce(
+      Object.assign(new Error('bad session'), { code: 'SESSION_INVALID' }),
+    );
+    expect((await request(f.app).get('/rc/accounts')).status).toBe(401);
+    expect(f.list).not.toHaveBeenCalled();
+  });
+
+  it('rejects a session changed while LEAF access was checked', async () => {
+    const f = setup();
+    f.context
+      .mockResolvedValueOnce(actor)
+      .mockResolvedValueOnce({ ...actor, sessionId: 'different' });
+    const result = await request(f.app).get('/rc/accounts');
+    expect(result.status).toBe(401);
+    expect(result.body).toEqual({ ok: false, error: 'UNAUTHENTICATED' });
+  });
+});

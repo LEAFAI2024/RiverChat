@@ -1,5 +1,5 @@
-import { createRcAccountStore } from './rcAccounts';
 import type { RcConnection, RcPool } from './rcAccounts';
+import { createRcAccountStore } from './rcAccounts';
 
 describe('RC metadata store', () => {
   let query: jest.Mock;
@@ -10,6 +10,35 @@ describe('RC metadata store', () => {
     query = jest.fn();
     release = jest.fn();
     pool = { connect: async () => ({ query, release }) as RcConnection };
+  });
+
+  it('scopes personal accounts to the current tenant and holder', async () => {
+    query.mockResolvedValueOnce({
+      rows: [
+        {
+          id: 'rc',
+          tenant_id: 't',
+          project_id: 'p',
+          holder_id: 'b',
+          version: 1,
+          project_name: 'Site',
+        },
+      ],
+    });
+    expect(await createRcAccountStore(pool).listForHolder('t', 'b')).toEqual([
+      {
+        id: 'rc',
+        tenantId: 't',
+        projectId: 'p',
+        holderId: 'b',
+        version: 1,
+        holderName: null,
+        projectName: 'Site',
+      },
+    ]);
+    expect(query.mock.calls[0][0]).toContain('rc.tenant_id=$1 AND rc.holder_id=$2');
+    expect(query.mock.calls[0][1]).toEqual(['t', 'b']);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 
   it('looks up holder names only in the same tenant and preserves missing identities', async () => {

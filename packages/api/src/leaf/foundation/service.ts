@@ -456,6 +456,18 @@ export class LeafFoundation {
     ) {
       throw new FoundationError('INVALID_PERMISSION');
     }
+    return this.verifyUserGroupAccess(recipient, groupId, permission);
+  }
+
+  /** Verifies current site membership against LEAF. This grants no resource operation. */
+  async verifyUserGroupAccess(
+    recipient: { tenantId: string; userId: string },
+    groupId: string,
+    permission?: PermissionRequest,
+  ): Promise<boolean> {
+    requireId(recipient.tenantId);
+    requireId(recipient.userId);
+    requireId(groupId);
     const lookup = async (): Promise<string | null> =>
       this.readOnlyTransaction(async (connection) => {
         const result = await connection.query<{ leaf_user_id: string }>(
@@ -479,7 +491,7 @@ export class LeafFoundation {
       leafUserId,
       groupId,
     );
-    if (!hasPermission(payload, permission)) return false;
+    if (permission && !hasPermission(payload, permission)) return false;
     return (await lookup()) === leafUserId;
   }
 

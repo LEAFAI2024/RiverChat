@@ -55,6 +55,13 @@ it('looks up candidate bindings by exact tenant, Group and source IDs', async ()
 });
 
 describe('offline recipient Group read verification', () => {
+  it('checks current group eligibility without granting a resource operation', async () => {
+    const f = setup();
+    await expect(f.foundation.verifyUserGroupAccess(recipient, groupId)).resolves.toBe(true);
+    expect(f.getUserAccess).toHaveBeenCalledWith('202', groupId);
+    f.setLeafUserId(null);
+    await expect(f.foundation.verifyUserGroupAccess(recipient, groupId)).resolves.toBe(false);
+  });
   it('uses exact tenant, recipient and Group, then checks live Access Right', async () => {
     const f = setup();
     await expect(

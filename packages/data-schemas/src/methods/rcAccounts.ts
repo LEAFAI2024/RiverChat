@@ -44,6 +44,26 @@ const toAccount = (row: RcRow): RcAccount => ({
 /** Reads RC assignment metadata scoped to the supplied tenant. */
 export function createRcAccountStore(pool: RcPool) {
   return {
+    async listForHolder(tenantId: string, holderId: string): Promise<RcManagementAccount[]> {
+      const connection = await pool.connect();
+      try {
+        const result = await connection.query<RcRow & { project_name: string | null }>(
+          `SELECT rc.id,rc.tenant_id,rc.project_id,rc.holder_id,rc.version,p.source_name AS project_name
+           FROM leaf_foundation.rc_accounts rc
+           LEFT JOIN leaf_foundation.projects p
+             ON p.tenant_id=rc.tenant_id AND p.group_id=rc.project_id
+           WHERE rc.tenant_id=$1 AND rc.holder_id=$2 ORDER BY rc.id`,
+          [tenantId, holderId],
+        );
+        return result.rows.map((row) => ({
+          ...toAccount(row),
+          holderName: null,
+          projectName: row.project_name,
+        }));
+      } finally {
+        connection.release();
+      }
+    },
     async listForManagement(tenantId: string): Promise<RcManagementAccount[]> {
       const connection = await pool.connect();
       try {

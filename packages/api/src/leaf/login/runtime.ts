@@ -106,6 +106,7 @@ import { VoiceAdmissionsStore } from '../../voice/admissions';
 import { WorkOrderSearchService } from '../workorders/search';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { createVoiceAdminRouter } from '../../voice/admin';
+import { createRcAdminReadRouter } from '../rc/readRouter';
 import { registerShutdownTask } from '../../app/shutdown';
 import { VoiceSettingsStore } from '../../voice/settings';
 import { createActionPrincipalGuard } from './principal';
@@ -113,12 +114,13 @@ import { AccessRightClient } from '../foundation/client';
 import { LeafSystemWorkSync } from '../work/system-sync';
 import { WorkOrderService } from '../workorders/service';
 import { LeafConversationStore } from './conversations';
-import { createRcAdminReadRouter } from '../rc/readRouter';
+import { createRcPersonalRouter } from '../rc/personal';
 import { createContactsRouter } from '../contacts/http';
 import { LeafFoundation } from '../foundation/service';
 import { executeAuthorizedWorkSql } from '../work/sql';
 import { FoundationError } from '../foundation/types';
 import { createVoiceRouter } from '../../voice/http';
+import { verifyRcProjects } from '../rc/projects';
 import { LeafWorkService } from '../work/service';
 import { LeafWorkClient } from '../work/client';
 import { allowLeafGeneration } from './guards';
@@ -1549,6 +1551,21 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
   };
   const router = Router();
   router.use(createLeafFeatureRouteGate(requireAuth, options));
+  router.use(
+    '/rc',
+    createRcPersonalRouter({
+      requireAuth,
+      context: async (request) => {
+        await ready;
+        if (!options.isLeafUser(request)) throw new FoundationError('SESSION_INVALID');
+        const sessionId = getLeafRequestSessionId(request);
+        if (typeof sessionId !== 'string') throw new FoundationError('SESSION_INVALID');
+        return bridge.context(options.getNativeUserId(request), sessionId);
+      },
+      list: (tenantId, userId) => rcStore.listForHolder(tenantId, userId),
+      verifyProjects: (actor, projectIds) => verifyRcProjects(foundation, actor, projectIds),
+    }),
+  );
   router.use(
     '/voice',
     createVoiceRouter({
