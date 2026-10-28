@@ -3950,6 +3950,7 @@
   "com_ui_rc_preview_title": "RC access preview",
   "com_ui_rc_preview_note": "Preview only. This does not change your chat or grant access to resources.",
   "com_ui_rc_preview_choice": "Select an RC",
+  "com_ui_rc_setup_pending": "Automatic RC setup is not available yet. Existing assigned accounts are listed below.",
   "com_ui_rc_sync_required": "Project permissions cannot be confirmed right now. Please try again later.",
   "com_ui_rc_preview_empty": "No RC accounts are available to you.",
   "com_ui_rc_preview_signin": "Your session could not be verified. Sign in to view RC accounts.",

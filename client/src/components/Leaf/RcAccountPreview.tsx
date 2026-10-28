@@ -1,13 +1,7 @@
 import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@librechat/client';
-import {
-  QueryKeys,
-  apiBaseUrl,
-  getTokenHeader,
-  rcAccountsEndpoint,
-  rcEnsureEndpoint,
-} from 'librechat-data-provider';
+import { QueryKeys, apiBaseUrl, getTokenHeader, rcAccountsEndpoint } from 'librechat-data-provider';
 import {
   captureLeafSession,
   isLeafSessionCurrent,
@@ -37,14 +31,6 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
   const generation = useSyncExternalStore(
     subscribeLeafSession,
     () => captureLeafSession(accountId).generation,
-  );
-  const ensureAccounts = useMutation(
-    ({ session, signal }: { session: RcSession; signal: AbortSignal }) => {
-      if (signal.aborted || !isLeafSessionCurrent(session))
-        return Promise.resolve({ status: 401, body: null });
-      return requestRcPreview(rcEnsureEndpoint(), getTokenHeader(), signal, undefined, 'POST');
-    },
-    { mutationKey: [QueryKeys.leafRcEnsure, accountId, generation], cacheTime: 0 },
   );
   const session = { accountId, generation };
   const currentSession = isLeafSessionCurrent(session) ? session : null;
@@ -90,28 +76,6 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
     activeRequest.current = controller;
     publishState({ status: 'loading' });
     try {
-      const ensured = await ensureAccounts.mutateAsync({
-        session: captured,
-        signal: controller.signal,
-      });
-      if (
-        controller.signal.aborted ||
-        epoch.current !== requestId ||
-        !isLeafSessionCurrent(captured)
-      )
-        return;
-      if (ensured.status !== 204) {
-        if (
-          ensured.status === 503 &&
-          typeof ensured.body === 'object' &&
-          ensured.body !== null &&
-          'error' in ensured.body &&
-          ensured.body.error === 'RC_PROJECT_AUTHORITY_UNAVAILABLE'
-        )
-          publishState({ status: 'syncRequired' });
-        else publishState(parseRcAccountsResponse(ensured.status, null, captured));
-        return;
-      }
       const key = [QueryKeys.leafRcAccounts, captured.accountId, captured.generation];
       await queryClient.invalidateQueries(key);
       if (
@@ -209,6 +173,11 @@ export default function RcAccountPreview({ accountId }: { accountId: string }) {
       {open && (
         <div className="border-border-medium mt-2 rounded-lg border p-3">
           <p className="text-text-secondary mb-2">{localize('com_ui_rc_preview_note')}</p>
+          {state.status === 'ready' && (
+            <p role="status" className="text-text-secondary mb-2">
+              {localize('com_ui_rc_setup_pending')}
+            </p>
+          )}
           <RcAccountSelector
             state={state}
             selection={selection}

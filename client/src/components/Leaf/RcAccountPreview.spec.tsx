@@ -47,44 +47,31 @@ beforeEach(() => {
   request.mockReset();
   mockSessionCurrent = true;
 });
-it('creates eligible accounts before reading the list', async () => {
-  request
-    .mockResolvedValueOnce({ status: 204, body: null })
-    .mockResolvedValueOnce({ status: 200, body: { ok: true, value: [] } });
-  renderPreview();
+it('reads assigned accounts without creating any RC', async () => {
+  request.mockResolvedValueOnce({
+    status: 200,
+    body: {
+      ok: true,
+      value: [{ id: 'rc-existing', projectId: 'site', projectName: 'Site', version: 1 }],
+    },
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderPreview(client);
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
   await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('ready'));
-  expect(request.mock.calls[0][0]).toContain('/rc/accounts/ensure');
-  expect(request.mock.calls[0][4]).toBe('POST');
-  expect(request.mock.calls[1][0]).toContain('/rc/accounts');
+  expect(screen.getByRole('status').textContent).toBe('com_ui_rc_setup_pending');
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).toBe('/api/auth/leaf/rc/accounts');
+  expect(request.mock.calls[0][4]).toBeUndefined();
+  expect(client.getMutationCache().getAll()).toHaveLength(0);
 });
-it('does not fetch a list when provisioning is denied', async () => {
+it('reports an unauthorized list request without exposing accounts', async () => {
   request.mockResolvedValueOnce({ status: 403, body: null });
   renderPreview();
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
   await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('forbidden'));
-  expect(request).toHaveBeenCalledTimes(1);
 });
-
-it('reports project permissions awaiting synchronization', async () => {
-  request.mockResolvedValueOnce({
-    status: 503,
-    body: { ok: false, error: 'RC_PROJECT_AUTHORITY_UNAVAILABLE' },
-  });
-  renderPreview();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
-  await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('syncRequired'));
-  expect(request).toHaveBeenCalledTimes(1);
-});
-
-it('does not treat an unexpected successful provisioning body as a list', async () => {
-  request.mockResolvedValueOnce({ status: 200, body: { ok: true, value: [] } });
-  renderPreview();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
-  await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('unavailable'));
-  expect(request).toHaveBeenCalledTimes(1);
-});
-it('does not read the list if the session changes during provisioning', async () => {
+it('does not publish a response after the session changes', async () => {
   let resolve!: (value: { status: number; body: unknown }) => void;
   request.mockReturnValueOnce(
     new Promise((done) => {
@@ -96,49 +83,15 @@ it('does not read the list if the session changes during provisioning', async ()
   await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
   mockSessionCurrent = false;
   await act(async () => {
-    resolve({ status: 204, body: null });
+    resolve({ status: 200, body: { ok: true, value: [] } });
   });
-  expect(request).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('state').textContent).not.toBe('ready');
 });
-
-it('does not retain the authorization token in mutation variables', async () => {
-  let resolve!: (value: { status: number; body: unknown }) => void;
-  request.mockReturnValueOnce(
-    new Promise((done) => {
-      resolve = done;
-    }),
-  );
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
-  renderPreview(client);
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
-  expect(request.mock.calls[0][1]).toBe('token');
-  expect(JSON.stringify(client.getMutationCache().getAll()[0].state.variables)).not.toContain(
-    'token',
-  );
-  await act(async () => {
-    resolve({ status: 403, body: null });
-  });
-});
-
-it('does not send a request if the session changes before the mutation executes', async () => {
-  renderPreview();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
-  mockSessionCurrent = false;
-  await act(async () => {});
-  expect(request).not.toHaveBeenCalled();
-});
-
 it('does not reuse the previous account response after switching accounts', async () => {
   request
-    .mockResolvedValueOnce({ status: 204, body: null })
     .mockResolvedValueOnce({ status: 200, body: { ok: true, value: [] } })
     .mockResolvedValueOnce({ status: 403, body: null });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
-  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
       <RcAccountPreview accountId="first" />
@@ -153,5 +106,5 @@ it('does not reuse the previous account response after switching accounts', asyn
   );
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_rc_preview_title' }));
   await waitFor(() => expect(screen.getByTestId('state').textContent).toBe('forbidden'));
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(2);
 });
