@@ -49,7 +49,10 @@ import type {
   WorkOrderUsersResponse,
   WorkOrderAssigneesResponse,
   WorkOrderAssignRequest,
+  WorkOrderSearchInput,
+  WorkOrderSearchResponse,
 } from './workorders';
+import { workOrderSearchInputSchema, workOrderSearchResponseSchema } from './workorders';
 import type {
   AdminGroupMemberPage,
   AdminGroupPage,
@@ -176,6 +179,39 @@ export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResp
 
 export const getWorkOrders = (groupId: string): Promise<WorkOrderListResponse> =>
   request.get(endpoints.workOrders(groupId));
+
+export const searchWorkOrders = async (
+  groupId: string,
+  input: WorkOrderSearchInput,
+): Promise<WorkOrderSearchResponse> => {
+  const parsed = workOrderSearchInputSchema.parse(input);
+  const result = workOrderSearchResponseSchema.parse(
+    await request.get(
+      endpoints.searchWorkOrders(
+        groupId,
+        parsed.query,
+        parsed.limit,
+        parsed.offset,
+        parsed.snapshotToken,
+      ),
+    ),
+  );
+  if (
+    result.groupId !== groupId ||
+    result.query !== parsed.query ||
+    result.page.limit !== parsed.limit ||
+    result.page.offset !== parsed.offset ||
+    (parsed.offset > 0 &&
+      (!parsed.snapshotToken || result.page.snapshotToken !== parsed.snapshotToken)) ||
+    result.orders.length !==
+      Math.min(parsed.limit, Math.max(0, result.page.total - parsed.offset)) ||
+    result.page.hasMore !== parsed.offset + parsed.limit < result.page.total ||
+    new Set(result.orders.map((order) => order.id)).size !== result.orders.length ||
+    result.orders.some((order) => order.groupId !== groupId)
+  )
+    throw new Error('WORK_ORDER_SOURCE_INVALID');
+  return result;
+};
 export const getWorkOrderDetail = (groupId: string, id: number): Promise<WorkOrderDetailResponse> =>
   request.get(endpoints.workOrderDetail(groupId, id));
 export const getWorkOrderCategories = (groupId: string): Promise<WorkOrderCategoriesResponse> =>

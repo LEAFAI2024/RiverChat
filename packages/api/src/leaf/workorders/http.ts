@@ -1,16 +1,44 @@
 import { Router } from 'express';
 import type { Request, RequestHandler, Response } from 'express';
 import type { AuthContext } from '../foundation/types';
+import type { WorkOrderSearchService } from './search';
 import type { WorkOrderService } from './service';
+import { sendBoundedWorkJson } from '../work/response';
+import { FoundationError } from '../foundation/types';
 
 export function createWorkOrderRouter(options: {
   service: WorkOrderService;
+  search?: WorkOrderSearchService;
   requireAuth: RequestHandler;
   context: (req: Request) => Promise<AuthContext>;
   handle: (run: (req: Request, res: Response) => Promise<void>) => RequestHandler;
 }): Router {
   const router = Router();
   router.use(options.requireAuth);
+  router.get(
+    '/:groupId/search',
+    options.handle(async (req, res) => {
+      if (!options.search) throw new FoundationError('WORK_ORDER_SOURCE_UNAVAILABLE');
+      const { query, limit, offset, snapshotToken, ...extra } = req.query;
+      if (
+        Object.keys(extra).length > 0 ||
+        typeof query !== 'string' ||
+        (snapshotToken !== undefined && typeof snapshotToken !== 'string') ||
+        (limit !== undefined && (typeof limit !== 'string' || !/^\d+$/.test(limit))) ||
+        (offset !== undefined && (typeof offset !== 'string' || !/^\d+$/.test(offset)))
+      )
+        throw new FoundationError('WORK_ORDER_INVALID_FILTERS');
+      sendBoundedWorkJson(
+        res,
+        await options.search.search(await options.context(req), String(req.params.groupId), {
+          query,
+          ...(limit !== undefined ? { limit: Number(limit) } : {}),
+          ...(offset !== undefined ? { offset: Number(offset) } : {}),
+          ...(snapshotToken !== undefined ? { snapshotToken } : {}),
+        }),
+      );
+    }),
+  );
   router.get(
     '/:groupId/categories',
     options.handle(async (req, res) => {

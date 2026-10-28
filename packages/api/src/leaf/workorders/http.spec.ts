@@ -16,6 +16,7 @@ import { LeafFoundation } from '../foundation/service';
 import { FoundationError } from '../foundation/types';
 import { LeafLoginBridge } from '../login/bridge';
 import { LeafLoginClient } from '../login/client';
+import { WorkOrderSearchService } from './search';
 import { LeafDraftStore } from '../login/drafts';
 import { createLeafRouter } from '../login/http';
 import { LeafRemoteClient } from '../mcp/tools';
@@ -77,6 +78,7 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
   let responseTexts: string[];
   let sent: string[];
   let deniesGroup = false;
+  let searchError: string | undefined;
 
   beforeAll(async () => {
     const source = new LeafRemoteClient(
@@ -112,6 +114,29 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
         drafts: new LeafDraftStore(pool, foundation),
         conversations: new LeafConversationStore(pool, foundation),
         workOrders: new WorkOrderService(source, foundation, bridge),
+        workOrderSearch: new WorkOrderSearchService(foundation, async () => {
+          if (searchError) throw new FoundationError(searchError);
+          return {
+            rows: [
+              {
+                source: 'work_orders',
+                id: orderFixture.id_work_order,
+                groupId: '764',
+                title: orderFixture.title,
+                status: orderFixture.status,
+                entryDate: '2026-10-07',
+                sourceReadAt: '2026-10-26T12:00:00.000Z',
+                sourceJson: JSON.stringify({ item: orderFixture }),
+              },
+            ],
+            sourceCompleteness: 'not_established',
+            syncStatus: {
+              lastAttemptStatus: 'partial',
+              lastAttemptAt: null,
+              lastCompletedAt: null,
+            },
+          };
+        }),
         ready: Promise.resolve(),
         loginReady: Promise.resolve(),
         publicOrigin: origin,
@@ -141,6 +166,7 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
     responseTexts = [];
     sent = [];
     deniesGroup = false;
+    searchError = undefined;
     jest.spyOn(bridge, 'context').mockImplementation(async (nativeId, sessionId) => {
       if (nativeId !== owner.riverUserId || sessionId !== owner.sessionId)
         throw new FoundationError('SESSION_INVALID');
@@ -235,6 +261,69 @@ describe('WorkOrders loopback HTTP with explicit external auth/DB/PMS unit fixtu
       order: { id: 1016, content: 'Inspect the fixture', entryDate: '2026-10-07 09:30:00' },
     });
     expect(sent).toEqual(['get_work_orders', 'get_work_orders']);
+  });
+
+  test('search route is not interpreted as an exact ID and preserves capture metadata', async () => {
+    const response = await call('/search?query=INSPECT&limit=25&offset=0');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toMatchObject({
+      completeness: 'captured_work_orders',
+      groupId: '764',
+      sourceCompleteness: 'not_established',
+      orders: [{ kind: 'work_order', id: 1016 }],
+      page: { total: 1, hasMore: false },
+    });
+    expect(sent).toEqual([]);
+  });
+
+  test.each([
+    'STORED_WORK_PAYLOAD_HASH_MISMATCH',
+    'INVALID_STORED_WORK_PAYLOAD',
+    'STORED_WORK_REFERENCE_IDENTITY_MISMATCH',
+    'INVALID_STORED_WORK',
+  ])('reports stored data corruption as server failure: %s', async (code) => {
+    searchError = code;
+    const response = await call('/search?query=inspection');
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ error_code: code, write_allowed: false });
+  });
+
+  test('reports a changed search snapshot as a conflict', async () => {
+    searchError = 'WORK_ORDER_SEARCH_SNAPSHOT_CHANGED';
+    const response = await call('/search?query=inspection');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error_code: searchError, write_allowed: false });
+  });
+
+  test('reports an oversized work snapshot as unavailable', async () => {
+    searchError = 'WORK_SQL_SNAPSHOT_TOO_LARGE';
+    const response = await call('/search?query=inspection');
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error_code: searchError, write_allowed: false });
+  });
+
+  test('search checks authentication, session, Group read access and strict parameters', async () => {
+    expect(
+      (await call('/search?query=fixture', 'GET', undefined, { authorization: '' })).status,
+    ).toBe(401);
+    expect((await call('/search?query=fixture', 'GET', undefined, { cookie: '' })).status).toBe(
+      401,
+    );
+    deniesGroup = true;
+    expect((await call('/search?query=fixture')).status).toBe(403);
+    deniesGroup = false;
+    for (const suffix of [
+      '?query=',
+      '?query=x&limit=-1',
+      '?query=x&limit=51',
+      '?query=x&offset=1.5',
+      '?query=x&query=y',
+      '?query=x&groupId=765',
+    ]) {
+      expect((await call(`/search${suffix}`)).status).toBe(400);
+    }
+    expect(sent).toEqual([]);
   });
 
   test('the list route accepts and forwards a source cursor', async () => {

@@ -101,6 +101,7 @@ import { createLeafRouter, LEAF_SESSION_COOKIE } from './http';
 import { LeafCompanyFormClient } from '../company-data/client';
 import { createLeafNativeUserProvisioner } from './provision';
 import { VoiceAdmissionsStore } from '../../voice/admissions';
+import { WorkOrderSearchService } from '../workorders/search';
 import { createWhatsAppRuntime } from '../whatsapp/runtime';
 import { createVoiceAdminRouter } from '../../voice/admin';
 import { registerShutdownTask } from '../../app/shutdown';
@@ -1561,6 +1562,24 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
     foundation,
     bridge,
   );
+  const workOrderSearch = new WorkOrderSearchService(
+    foundation,
+    async (owner, groupId, authorizedVersion, exactWorkOrderId) => {
+      if (!systemWork) throw new FoundationError('WORK_ORDER_SOURCE_UNAVAILABLE');
+      return workStore.withAuthorizedGroupRead(
+        owner,
+        groupId,
+        async (db) => {
+          const [snapshot, syncStatus] = await Promise.all([
+            systemWork.exportForSql(groupId, ['work_orders'], db, false, exactWorkOrderId),
+            systemWork.syncStatus(groupId, db),
+          ]);
+          return { ...snapshot, syncStatus };
+        },
+        authorizedVersion,
+      );
+    },
+  );
   const handoffs = options.handoff
     ? createWorkHandoffServiceResolver(options.handoff, workOrders, foundation)
     : undefined;
@@ -1593,6 +1612,7 @@ export function createLeafRuntime(options: LeafRuntimeOptions): {
       work,
       workStore,
       workOrders,
+      workOrderSearch,
       taskMutations,
       handoffs,
       handoffAdminControls,

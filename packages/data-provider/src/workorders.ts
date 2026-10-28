@@ -35,6 +35,37 @@ export interface WorkOrderDetailResponse {
   completeness?: 'full';
 }
 
+/** Same bounded pagination as the existing captured Task search. */
+export const workOrderSearchInputSchema = z
+  .object({
+    query: z.string().trim().min(1).max(200),
+    limit: z.number().int().min(1).max(50).default(25),
+    offset: z.number().int().min(0).max(1_000_000).default(0),
+    snapshotToken: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+  })
+  .strict();
+
+export type WorkOrderSearchInput = z.input<typeof workOrderSearchInputSchema>;
+
+export interface WorkOrderSearchResponse {
+  groupId: string;
+  query: string;
+  scope: 'authorized_group_system_captures';
+  completeness: 'captured_work_orders';
+  sourceCompleteness: 'complete' | 'not_established';
+  syncStatus: {
+    lastAttemptStatus: 'running' | 'completed' | 'partial' | 'failed' | null;
+    lastAttemptAt: string | null;
+    lastCompletedAt: string | null;
+  };
+  orders: Array<WorkOrderRecord & { kind: 'work_order'; sourceReadAt: string }>;
+  /** Total matches in the captured snapshot, not the PMS inventory total. */
+  page: { limit: number; offset: number; total: number; hasMore: boolean; snapshotToken: string };
+}
+
 export interface WorkOrderUpdateRequest {
   title?: string;
   content?: string | null;
@@ -165,6 +196,33 @@ export const workOrderDetailResponseSchema: z.ZodType<WorkOrderDetailResponse> =
   order: workOrderRecordSchema,
   sourceReadAt: z.string().datetime(),
   completeness: z.literal('full').optional(),
+});
+
+export const workOrderSearchResponseSchema: z.ZodType<WorkOrderSearchResponse> = z.object({
+  groupId: z.string().regex(/^[1-9]\d*$/),
+  query: z.string().min(1).max(200),
+  scope: z.literal('authorized_group_system_captures'),
+  completeness: z.literal('captured_work_orders'),
+  sourceCompleteness: z.enum(['complete', 'not_established']),
+  syncStatus: z.object({
+    lastAttemptStatus: z.enum(['running', 'completed', 'partial', 'failed']).nullable(),
+    lastAttemptAt: z.string().datetime().nullable(),
+    lastCompletedAt: z.string().datetime().nullable(),
+  }),
+  orders: z
+    .array(
+      workOrderRecordSchema.and(
+        z.object({ kind: z.literal('work_order'), sourceReadAt: z.string().datetime() }),
+      ),
+    )
+    .max(50),
+  page: z.object({
+    limit: z.number().int().min(1).max(50),
+    offset: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative().safe(),
+    hasMore: z.boolean(),
+    snapshotToken: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
 });
 
 export const workOrderMutationResponseSchema: z.ZodType<WorkOrderMutationResponse> = z.object({

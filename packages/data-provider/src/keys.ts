@@ -10,6 +10,7 @@ export enum QueryKeys {
   messageRecentIds = 'messageRecentIds',
   messagePageState = 'messagePageState',
   workOrders = 'workOrders',
+  workOrderSearch = 'workOrderSearch',
   leafReceivedHandoffs = 'leafReceivedHandoffs',
   leafReceivedHandoffDetail = 'leafReceivedHandoffDetail',
   leafSentHandoffs = 'leafSentHandoffs',

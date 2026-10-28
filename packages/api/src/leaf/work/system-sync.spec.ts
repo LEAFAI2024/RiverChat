@@ -208,6 +208,22 @@ describe('system-owned work sync', () => {
     expect(query).toHaveBeenCalledTimes(2);
   });
 
+  it('restricts an exact Work Order export at the database boundary', async () => {
+    const query = jest.fn(async (_sql: string, _params: unknown[]) => ({ rows: [] }));
+    const sync = new LeafSystemWorkSync(
+      { query } as unknown as Pool,
+      'tenant',
+      {} as LeafWorkClient,
+      {} as LeafWorkOrderMcpReader,
+    );
+    await sync.exportForSql('764', ['work_orders'], undefined, false, 1201);
+    expect(query.mock.calls[0][0]).toContain('work_order_id=$3');
+    expect(query.mock.calls[0][1]).toEqual(['tenant', '764', 1201]);
+    await expect(sync.exportForSql('764', ['tasks'], undefined, false, 1201)).rejects.toThrow(
+      'INVALID_WORK_REQUEST',
+    );
+  });
+
   it('rejects wrong-Group and altered payloads before SQL export', async () => {
     const source = JSON.stringify({
       ai_tasks: { ai_tasks_id: 2032, id_group: 999 },

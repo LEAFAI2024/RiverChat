@@ -536,3 +536,35 @@ Release Decision: extension source/contracts frozen; local scoped verification
 passes (401 tests / 1 skip). Live write-success text, deployment/visible acceptance
 and the separately documented broad Login regression remain unresolved gates.
 Do not relabel this as a verified production submission or an all-green repository.
+
+# Captured Work Order keyword search
+
+`GET /api/auth/leaf/work-orders/:groupId/search?query=leak&limit=25&offset=0`
+is a read-only search of the same verified Group system Work Order captures used
+by the AI SQL reader. It never searches Task records or per-user legacy captures,
+does not trigger synchronization, and does not send guessed keyword arguments to PMS.
+
+`dataService.searchWorkOrders(groupId, { query, limit?, offset?, snapshotToken? })` returns
+`WorkOrderSearchResponse`. Text matches Work Order title/content literally and
+case-insensitively; a positive numeric query matches only the exact Work Order ID
+and reads that ID directly instead of exporting the entire Group snapshot.
+Pagination uses the existing captured-search bounds (25 default, 50 maximum).
+Use `page.snapshotToken` from the first response in each later page request. If
+the snapshot changes, the server returns 409; restart from the first page. Text
+searches still have the existing 10,000-record and 32 MiB export limits.
+Each result has `kind: 'work_order'`, numeric `id`, `groupId` and `sourceReadAt`.
+G can map it to the existing `WorkReference` with
+`sourceId: system:work_order:<id>` and an explicit `WO #<id>` label.
+The response omits full descriptions, source JSON, and assignee/contact data.
+
+`completeness: captured_work_orders` and `page.total` describe matches in the
+captured snapshot, never the live PMS inventory. Preserve `sourceCompleteness`
+and `syncStatus` in the UI, including a failed/partial attempt or absent completed
+sync. An empty match set does not prove that PMS contains no matching work orders.
+
+Authentication, the exact single Group, and the normal PMS Work Order list/read
+permission are required before accessing captures. The runtime reuses the
+authorized Group snapshot transaction, which rechecks tenant, identity, session
+and membership. Source type/Group/ID/hash validation is preserved; Task rows,
+duplicate IDs, mismatched source metadata and operational failures fail closed.
+No schema migration or background worker is introduced.

@@ -313,6 +313,14 @@ export const leafReviseSentHandoff = (id: string) =>
   `${BASE_URL}/api/auth/leaf/handoffs/sent/${encodeURIComponent(id)}/instruction`;
 export const workOrders = (groupId: string) =>
   `${BASE_URL}/api/auth/leaf/work-orders/${encodeURIComponent(groupId)}`;
+export const searchWorkOrders = (
+  groupId: string,
+  query: string,
+  limit: number,
+  offset: number,
+  snapshotToken?: string,
+) =>
+  `${workOrders(groupId)}/search?query=${encodeURIComponent(query)}&limit=${limit}&offset=${offset}${snapshotToken ? `&snapshotToken=${encodeURIComponent(snapshotToken)}` : ''}`;
 export const workOrderDetail = (groupId: string, id: number) =>
   `${workOrders(groupId)}/${encodeURIComponent(String(id))}`;
 export const workOrderCategories = (groupId: string) => `${workOrders(groupId)}/categories`;

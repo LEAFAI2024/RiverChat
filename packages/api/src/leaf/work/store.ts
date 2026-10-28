@@ -1,24 +1,24 @@
+import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { Pool, PoolClient } from 'pg';
-import { z } from 'zod';
 import type {
   LeafStoredWorkOrderSnapshot,
   LeafWorkObject,
   LeafWorkPage,
   LeafWorkTask,
 } from 'librechat-data-provider';
+import type { Pool, PoolClient } from 'pg';
 import type { AuthContext } from '../foundation/types';
-import { FoundationError, requireId } from '../foundation/types';
-import { hash, MAX_CACHE_AGE_MS, type LeafFoundation } from '../foundation/service';
-import { preflightWorkJson, validateLosslessJsonNumbers } from './payload';
-import { isWorkCalendarDate } from './dates';
 import {
   maxWorkCapturePayloadBytes,
   maxWorkPayloadDepth,
   maxWorkPayloadProperties,
   maxWorkResponseBytes,
 } from './limits';
+import { hash, MAX_CACHE_AGE_MS, type LeafFoundation } from '../foundation/service';
+import { preflightWorkJson, validateLosslessJsonNumbers } from './payload';
+import { FoundationError, requireId } from '../foundation/types';
+import { isWorkCalendarDate } from './dates';
 
 const sourceId = z.number().int().positive();
 const positiveId = z
@@ -248,10 +248,8 @@ interface CapturedWorkOrderRow {
   reference_total: string | number;
 }
 
-interface CapturedWorkOrderTaskRow extends Omit<
-  CapturedTaskRow,
-  'task_payload' | 'source_payload' | 'subtasks'
-> {
+interface CapturedWorkOrderTaskRow
+  extends Omit<CapturedTaskRow, 'task_payload' | 'source_payload' | 'subtasks'> {
   task_payload_json: string;
   source_payload_json: string | null;
 }
@@ -1035,8 +1033,9 @@ export class LeafWorkStore {
     context: AuthContext,
     groupId: string,
     read: (db: PoolClient) => Promise<T>,
+    authorizedVersion?: string,
   ): Promise<T> {
-    return this.guarded(context, groupId, read, true);
+    return this.guarded(context, groupId, read, true, authorizedVersion);
   }
 
   /** Only Work Order IDs referenced by this user's latest captured Tasks in this Group. */
@@ -1451,8 +1450,11 @@ export class LeafWorkStore {
     groupId: string,
     run: (db: PoolClient) => Promise<T>,
     consistentSnapshot = false,
+    authorizedVersion?: string,
   ): Promise<T> {
     const version = await this.authorize(context, groupId);
+    if (authorizedVersion !== undefined && authorizedVersion !== version)
+      throw new FoundationError('WORK_SCOPE_CHANGED');
     const db = await this.pool.connect();
     try {
       await db.query(consistentSnapshot ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');

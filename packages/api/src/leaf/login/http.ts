@@ -7,6 +7,7 @@ import {
 import type { Request, RequestHandler, Response } from 'express';
 import type { LeafTaskMutationService } from '../work/task-mutations';
 import type { LeafWorkStore, WorkPageRequest } from '../work/store';
+import type { WorkOrderSearchService } from '../workorders/search';
 import type { WorkOrderService } from '../workorders/service';
 import type { WorkHandoffService } from '../handoff/service';
 import type { LeafConversationStore } from './conversations';
@@ -82,6 +83,7 @@ export interface LeafHttpOptions {
   work?: LeafWorkService;
   workStore?: LeafWorkStore;
   workOrders?: WorkOrderService;
+  workOrderSearch?: WorkOrderSearchService;
   taskMutations?: LeafTaskMutationService;
   handoffs?: WorkHandoffService | (() => Promise<WorkHandoffService>);
   handoffAdminControls?: (req: Request) => Parameters<WorkHandoffService['readAdministrative']>[2];
@@ -245,7 +247,18 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
               ].includes(code)
             )
               statusCode = 502;
-            if (code === 'WORK_ORDER_SOURCE_UNAVAILABLE') statusCode = 503;
+            if (code === 'WORK_ORDER_SOURCE_UNAVAILABLE' || code === 'WORK_SQL_SNAPSHOT_TOO_LARGE')
+              statusCode = 503;
+            if (code === 'WORK_ORDER_SEARCH_SNAPSHOT_CHANGED') statusCode = 409;
+            if (
+              [
+                'STORED_WORK_PAYLOAD_HASH_MISMATCH',
+                'INVALID_STORED_WORK_PAYLOAD',
+                'STORED_WORK_REFERENCE_IDENTITY_MISMATCH',
+                'INVALID_STORED_WORK',
+              ].includes(code)
+            )
+              statusCode = 500;
           }
           if (req.baseUrl.endsWith('/handoffs')) {
             if (code === 'WORK_HANDOFF_NOT_FOUND' || code === 'WORK_HANDOFF_DISABLED')
@@ -351,6 +364,7 @@ export function createLeafRouter(options: LeafHttpOptions): Router {
       '/work-orders',
       createWorkOrderRouter({
         service: options.workOrders,
+        search: options.workOrderSearch,
         requireAuth: options.requireAuth,
         context,
         handle,

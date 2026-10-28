@@ -585,8 +585,17 @@ export class LeafSystemWorkSync {
     sources: readonly ('tasks' | 'work_orders')[],
     db: Pool | PoolClient = this.pool,
     includeAssignees = false,
+    exactWorkOrderId?: number,
   ): Promise<{ rows: WorkSqlRow[]; sourceCompleteness: 'complete' | 'not_established' }> {
     if (!groupIdSchema.safeParse(groupId).success || sources.length < 1 || sources.length > 2)
+      throw new FoundationError('INVALID_WORK_REQUEST');
+    if (
+      exactWorkOrderId !== undefined &&
+      (!Number.isSafeInteger(exactWorkOrderId) ||
+        exactWorkOrderId < 1 ||
+        sources.length !== 1 ||
+        sources[0] !== 'work_orders')
+    )
       throw new FoundationError('INVALID_WORK_REQUEST');
     const rows: WorkSqlRow[] = [];
     let bytes = 0;
@@ -610,9 +619,11 @@ export class LeafSystemWorkSync {
         `SELECT ${idColumn}::text AS id,entry_date::text AS entry_date,
            ${titleColumn} AS title,status,source_read_at,source_json,source_hash${!isTask && includeAssignees ? ',assignees_source_json,assignees_source_hash' : ''}
          FROM leaf_foundation.${table}
-         WHERE tenant_id=$1 AND group_id=$2 AND active=true
+         WHERE tenant_id=$1 AND group_id=$2 AND active=true${exactWorkOrderId === undefined ? '' : ` AND ${idColumn}=$3`}
          ORDER BY ${idColumn} LIMIT 10001`,
-        [this.tenantId, groupId],
+        exactWorkOrderId === undefined
+          ? [this.tenantId, groupId]
+          : [this.tenantId, groupId, exactWorkOrderId],
       );
       if (result.rows.length > 10000) throw new FoundationError('WORK_SQL_SNAPSHOT_TOO_LARGE');
       for (const row of result.rows) {

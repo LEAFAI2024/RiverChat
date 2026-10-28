@@ -1,8 +1,8 @@
 import type { Pool } from 'pg';
 import type { LeafFoundation } from '../foundation/service';
-import { hash } from '../foundation/service';
 import type { AuthContext } from '../foundation/types';
 import { LeafWorkStore, type ExactWorkOrderCapture } from './store';
+import { hash } from '../foundation/service';
 
 const context: AuthContext = {
   tenantId: 'tenant-a',
@@ -136,6 +136,56 @@ test('authorized SQL snapshot uses one repeatable-read transaction through expor
   expect(query.mock.calls.some(([sql]) => sql === 'COMMIT')).toBe(true);
 });
 
+test('feature-authorized snapshot version remains fenced through the actual Group read', async () => {
+  const { store, query } = fixture();
+  const read = jest.fn(async () => 'exported');
+  await expect(store.withAuthorizedGroupRead(context, '764', read, 'version-a')).resolves.toBe(
+    'exported',
+  );
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(query.mock.calls.some(([sql]) => sql === 'COMMIT')).toBe(true);
+});
+
+test('rejects a newer module-only authorization after Work Order feature access was revoked', async () => {
+  const { store, query, createScope } = fixture();
+  createScope.mockResolvedValue({
+    scopeId: 'new-module-scope',
+    type: 'single',
+    groupIds: ['764'],
+    snapshotVersions: [{ groupId: '764', version: 'version-b' }],
+  });
+  const read = jest.fn(async () => 'must not read');
+  await expect(store.withAuthorizedGroupRead(context, '764', read, 'version-a')).rejects.toThrow(
+    'WORK_SCOPE_CHANGED',
+  );
+  expect(read).not.toHaveBeenCalled();
+  expect(query).not.toHaveBeenCalled();
+});
+test('rejects a changed snapshot locked after module authorization before reading Work Orders', async () => {
+  const { store, query } = fixture();
+  query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+  query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+  query.mockResolvedValueOnce({
+    rows: [
+      {
+        leaf_user_id: context.leafUserId,
+        expires_at: new Date('2027-01-01'),
+        session_revoked_at: null,
+        membership_revoked_at: null,
+        status: 'ready',
+        version: 'version-b',
+        captured_at: new Date(),
+      },
+    ],
+    rowCount: 1,
+  });
+  const read = jest.fn(async () => 'must not read');
+  await expect(store.withAuthorizedGroupRead(context, '764', read, 'version-a')).rejects.toThrow(
+    'WORK_SCOPE_CHANGED',
+  );
+  expect(read).not.toHaveBeenCalled();
+  expect(query.mock.calls.some(([sql]) => sql === 'ROLLBACK')).toBe(true);
+});
 function capturedReadFixture(tamper: 'task-source-hash' | 'subtask-hash' | null = null) {
   const base = fixture();
   const taskPayload = {
