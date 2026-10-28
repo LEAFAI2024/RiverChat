@@ -171,9 +171,13 @@ export function createRcAccountStore(
                  AND NOT EXISTS (SELECT 1 FROM existing)
                  AND NOT EXISTS (
                    SELECT 1 FROM leaf_foundation.rc_assignment_events e
+                   JOIN leaf_foundation.rc_auto_origins prior
+                     ON prior.tenant_id=e.tenant_id AND prior.account_id=e.account_id
                    WHERE e.tenant_id=rc.tenant_id AND e.account_id=rc.id
                      AND e.project_id=rc.project_id AND e.operation='assign'
                      AND e.to_user_id=$4 AND e.resulting_version=rc.version
+                     AND e.from_user_id IS NOT NULL AND e.from_user_id<>$4
+                     AND prior.user_id<>$4 AND prior.project_id=rc.project_id
                  )
              ), inserted AS (
                INSERT INTO leaf_foundation.rc_accounts (tenant_id,id,project_id,holder_id,version)
@@ -183,7 +187,6 @@ export function createRcAccountStore(
              ), recorded AS (
                INSERT INTO leaf_foundation.rc_auto_origins (tenant_id,project_id,user_id,account_id)
                SELECT $1,$3,$4,id FROM inserted
-               ON CONFLICT (tenant_id,project_id,user_id) DO UPDATE SET account_id=EXCLUDED.account_id
                RETURNING account_id AS id
              )
              SELECT id, false AS ambiguous FROM recorded

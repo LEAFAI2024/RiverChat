@@ -94,6 +94,42 @@ integration('RC provisioning and handover in PostgreSQL', () => {
       ).rows,
     ).toEqual([{ account_id: 'kept' }]);
   });
+  it('rejects the older owner-key schema rather than silently accepting it', async () => {
+    const client = await pool.connect();
+    try {
+      await client.query(`CREATE SCHEMA rc_old_schema;
+        CREATE TABLE rc_old_schema.rc_accounts (tenant_id text, id text, PRIMARY KEY(tenant_id,id));
+        CREATE TABLE rc_old_schema.rc_auto_origins (tenant_id text,project_id text,user_id text,account_id text,PRIMARY KEY(tenant_id,project_id,user_id),UNIQUE(tenant_id,account_id));`);
+      const migration = readFileSync(join(__dirname, 'rcAutoOrigins.sql'), 'utf8').replaceAll(
+        'leaf_foundation.',
+        'rc_old_schema.',
+      );
+      await expect(client.query(migration)).rejects.toThrow('RC_AUTO_ORIGINS_SCHEMA_MISMATCH');
+      await client.query('ROLLBACK');
+      const result = await client.query(
+        "SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint WHERE conrelid='rc_old_schema.rc_auto_origins'::regclass AND contype='p'",
+      );
+      expect(result.rows[0].definition).toBe('PRIMARY KEY (tenant_id, project_id, user_id)');
+    } finally {
+      client.release();
+    }
+  });
+  it('rejects an account-key schema that still enforces the old unique owner key', async () => {
+    const client = await pool.connect();
+    try {
+      await client.query(`CREATE SCHEMA rc_hybrid_schema;
+        CREATE TABLE rc_hybrid_schema.rc_accounts (tenant_id text, id text, PRIMARY KEY(tenant_id,id));
+        CREATE TABLE rc_hybrid_schema.rc_auto_origins (tenant_id text,project_id text,user_id text,account_id text,PRIMARY KEY(tenant_id,account_id),UNIQUE(tenant_id,project_id,user_id));`);
+      const migration = readFileSync(join(__dirname, 'rcAutoOrigins.sql'), 'utf8').replaceAll(
+        'leaf_foundation.',
+        'rc_hybrid_schema.',
+      );
+      await expect(client.query(migration)).rejects.toThrow('RC_AUTO_ORIGINS_SCHEMA_MISMATCH');
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+  });
   it('rechecks the selected room after waiting for a concurrent room change', async () => {
     const digest = createHash('sha256').update('session-I').digest('hex');
     await pool.query(`INSERT INTO leaf_foundation.identities VALUES ('t','I','leaf-I');
@@ -232,6 +268,7 @@ integration('RC provisioning and handover in PostgreSQL', () => {
     await pool.query(`INSERT INTO leaf_foundation.identities VALUES ('t','F','leaf-F');
       INSERT INTO leaf_foundation.memberships VALUES ('t','F','p',NULL);
       INSERT INTO leaf_foundation.rc_accounts VALUES ('t','inherited-F','p','F',1);
+      INSERT INTO leaf_foundation.rc_auto_origins VALUES ('t','p','old-F','inherited-F');
       INSERT INTO leaf_foundation.rc_assignment_events VALUES ('t','F-incoming','assign','inherited-F','p','admin','A','F',0,1,'handover');`);
     await pool.query(
       "INSERT INTO leaf_foundation.sessions VALUES ('t','F',$1,clock_timestamp() + interval '1 hour',NULL)",
@@ -262,7 +299,8 @@ integration('RC provisioning and handover in PostgreSQL', () => {
     const digest = createHash('sha256').update('session-G').digest('hex');
     await pool.query(`INSERT INTO leaf_foundation.identities VALUES ('t','G','leaf-G');
       INSERT INTO leaf_foundation.memberships VALUES ('t','G','p',NULL);
-      INSERT INTO leaf_foundation.rc_accounts VALUES ('t','legacy-G','p','G',0);`);
+      INSERT INTO leaf_foundation.rc_accounts VALUES ('t','legacy-G','p','G',1);
+      INSERT INTO leaf_foundation.rc_assignment_events VALUES ('t','G-incoming','assign','legacy-G','p','admin','A','G',0,1,'handover');`);
     await pool.query(
       "INSERT INTO leaf_foundation.sessions VALUES ('t','G',$1,clock_timestamp() + interval '1 hour',NULL)",
       [digest],
@@ -284,6 +322,88 @@ integration('RC provisioning and handover in PostgreSQL', () => {
       "SELECT id FROM leaf_foundation.rc_accounts WHERE tenant_id='t' AND holder_id='G'",
     );
     expect(result.rows).toEqual([{ id: 'legacy-G' }]);
+  });
+  it('does not create a duplicate after a first assignment with unknown origin', async () => {
+    const digest = createHash('sha256').update('session-L').digest('hex');
+    await pool.query(`INSERT INTO leaf_foundation.identities VALUES ('t','L','leaf-L');
+      INSERT INTO leaf_foundation.memberships VALUES ('t','L','p',NULL);
+      INSERT INTO leaf_foundation.rc_accounts VALUES ('t','initial-L','p','L',1);
+      INSERT INTO leaf_foundation.rc_assignment_events VALUES ('t','L-initial','assign','initial-L','p','admin',NULL,'L',0,1,'initial assignment');`);
+    await pool.query(
+      "INSERT INTO leaf_foundation.sessions VALUES ('t','L',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    await pool.query(
+      "INSERT INTO leaf_foundation.bridge_sessions VALUES ('t','L','leaf-L',$1,clock_timestamp() + interval '1 hour',NULL)",
+      [digest],
+    );
+    await expect(
+      createRcAccountStore(pool, async () => true).ensureForHolderProjects(
+        't',
+        'L',
+        'leaf-L',
+        'session-L',
+        ['p'],
+      ),
+    ).rejects.toThrow('RC_PROVISION_ORIGIN_UNKNOWN');
+    expect(
+      (await pool.query("SELECT id FROM leaf_foundation.rc_accounts WHERE holder_id='L'")).rows,
+    ).toEqual([{ id: 'initial-L' }]);
+  });
+  it('preserves each RC origin when A creates a replacement before B and C take over', async () => {
+    for (const user of ['M', 'N', 'P']) {
+      const digest = createHash('sha256').update(`session-${user}`).digest('hex');
+      await pool.query("INSERT INTO leaf_foundation.identities VALUES ('t',$1,$2)", [
+        user,
+        `leaf-${user}`,
+      ]);
+      await pool.query("INSERT INTO leaf_foundation.memberships VALUES ('t',$1,'p',NULL)", [user]);
+      await pool.query(
+        "INSERT INTO leaf_foundation.sessions VALUES ('t',$1,$2,clock_timestamp() + interval '1 hour',NULL)",
+        [user, digest],
+      );
+      await pool.query(
+        "INSERT INTO leaf_foundation.bridge_sessions VALUES ('t',$1,$2,$3,clock_timestamp() + interval '1 hour',NULL)",
+        [user, `leaf-${user}`, digest],
+      );
+    }
+    const store = createRcAccountStore(pool, async () => true);
+    const writer = createRcAssignmentWriter(pool);
+    await store.ensureForHolderProjects('t', 'M', 'leaf-M', 'session-M', ['p']);
+    const original = (
+      await pool.query("SELECT id FROM leaf_foundation.rc_accounts WHERE holder_id='M'")
+    ).rows[0].id;
+    const transfer = async (from: string, to: string, version: number) =>
+      writer.write({
+        tenantId: 't',
+        requestId: `origin-${from}-${to}`,
+        operation: 'assign',
+        accountId: original,
+        projectId: 'p',
+        actorId: 'admin',
+        fromUserId: from,
+        toUserId: to,
+        toLeafUserId: `leaf-${to}`,
+        expectedVersion: version,
+        reason: 'handover',
+      });
+    expect((await transfer('M', 'N', 0)).ok).toBe(true);
+    await store.ensureForHolderProjects('t', 'M', 'leaf-M', 'session-M', ['p']);
+    await store.ensureForHolderProjects('t', 'N', 'leaf-N', 'session-N', ['p']);
+    expect(
+      (await pool.query("SELECT id FROM leaf_foundation.rc_accounts WHERE holder_id='N'")).rows,
+    ).toHaveLength(2);
+    expect((await transfer('N', 'P', 1)).ok).toBe(true);
+    await store.ensureForHolderProjects('t', 'P', 'leaf-P', 'session-P', ['p']);
+    expect(
+      (await pool.query("SELECT id FROM leaf_foundation.rc_accounts WHERE holder_id='P'")).rows,
+    ).toHaveLength(2);
+    const origins = await pool.query(
+      "SELECT user_id,account_id FROM leaf_foundation.rc_auto_origins WHERE tenant_id='t' AND user_id IN ('M','N','P') ORDER BY user_id,account_id",
+    );
+    expect(origins.rows).toHaveLength(4);
+    expect(origins.rows.filter((row) => row.user_id === 'M')).toHaveLength(2);
+    expect(origins.rows).toContainEqual({ user_id: 'M', account_id: original });
   });
   afterAll(async () => {
     await pool.end();

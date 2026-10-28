@@ -51,7 +51,7 @@ integration('RC provisioning with real foundation snapshots', () => {
     await foundation.bootstrap();
     await pool.query(`CREATE TABLE leaf_foundation.bridge_sessions (tenant_id text,river_user_id text,leaf_user_id text,session_hash text,expires_at timestamptz,revoked_at timestamptz);
       CREATE TABLE leaf_foundation.rc_accounts (tenant_id text,id text,project_id text,holder_id text,version integer NOT NULL DEFAULT 0,PRIMARY KEY(tenant_id,id));
-      CREATE TABLE leaf_foundation.rc_assignment_events (tenant_id text,operation text,account_id text,project_id text,to_user_id text,resulting_version integer);`);
+      CREATE TABLE leaf_foundation.rc_assignment_events (tenant_id text,operation text,account_id text,project_id text,from_user_id text,to_user_id text,resulting_version integer);`);
     await pool.query(
       readFileSync(
         join(__dirname, '../../../../data-schemas/src/methods/rcAutoOrigins.sql'),
