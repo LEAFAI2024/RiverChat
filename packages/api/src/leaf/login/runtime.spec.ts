@@ -1492,6 +1492,137 @@ describe('LEAF work ID push bootstrap configuration', () => {
     }
   });
 });
+describe('RC selection runtime wiring', () => {
+  it('routes through the authenticated bridge, tenant-scoped store and LEAF project check', async () => {
+    const fixture = await createWorkRuntimeFixture(() => false);
+    const query = jest.fn(async (sql: string, values: readonly string[]) => {
+      if (!sql.includes('FROM leaf_foundation.rc_accounts')) {
+        throw new Error('UNEXPECTED_TEST_QUERY');
+      }
+      if (values[0] !== 'runtime-test-tenant' || values[1] !== 'RC-003') {
+        throw new Error('UNEXPECTED_TEST_SCOPE');
+      }
+      return {
+        rows: [
+          {
+            tenant_id: 'runtime-test-tenant',
+            id: 'RC-003',
+            project_id: '901',
+            holder_id: 'authenticated-river-user-42',
+            version: 2,
+          },
+        ],
+      };
+    });
+    const release = jest.fn();
+    // DB, LEAF access, bridge sessionContext and requireAuth are mocked by this test/fixture.
+    // This checks runtime wiring and SQL parameters, not real authentication or authorization.
+    const poolConnect = jest
+      .spyOn(Pool.prototype, 'connect')
+      .mockImplementation((async () => ({ query, release })) as never);
+    const projectAccess = jest
+      .spyOn(LeafFoundation.prototype, 'verifyUserGroupAccess')
+      .mockResolvedValue(true);
+    const app = express();
+    app.use(cookieParser());
+    app.use((req, _res, next) => {
+      req.user = {
+        ...fixture.request.user,
+        provider: req.get('x-synthetic-provider') ?? 'leaf',
+      } as typeof fixture.request.user;
+      next();
+    });
+    app.use('/leaf', fixture.runtime.router);
+    const server = createHttpServer(app);
+    fixture.sessionContext.mockClear();
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (address == null || typeof address === 'string')
+        throw new Error('RC_TEST_ADDRESS_UNAVAILABLE');
+      const url = `http://127.0.0.1:${address.port}/leaf/rc/accounts/RC-003/context?version=2`;
+      const cookie = `${LEAF_SESSION_COOKIE}=${'b'.repeat(64)}`;
+      const response = await fetch(url, { headers: { Cookie: cookie } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        ok: true,
+        value: { id: 'RC-003', projectId: '901', version: 2 },
+      });
+      expect(fixture.sessionContext).toHaveBeenCalledTimes(2);
+      expect(fixture.sessionContext).toHaveBeenCalledWith(
+        'authenticated-river-user-42',
+        'b'.repeat(64),
+        undefined,
+      );
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(
+        query.mock.calls.every(
+          ([, values]) => values[0] === 'runtime-test-tenant' && values[1] === 'RC-003',
+        ),
+      ).toBe(true);
+      expect(projectAccess).toHaveBeenCalledTimes(2);
+      expect(projectAccess).toHaveBeenCalledWith(
+        {
+          tenantId: 'runtime-test-tenant',
+          userId: 'authenticated-river-user-42',
+          leafUserId: '00061',
+        },
+        '901',
+      );
+      projectAccess.mockRejectedValueOnce(new FoundationError('ACCESS_NO_GROUP_ACCESS'));
+      const denied = await fetch(url, { headers: { Cookie: cookie } });
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ ok: false, error: 'FORBIDDEN' });
+      projectAccess.mockResolvedValueOnce(false);
+      const refused = await fetch(url, { headers: { Cookie: cookie } });
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ ok: false, error: 'FORBIDDEN' });
+      projectAccess.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+      const revoked = await fetch(url, { headers: { Cookie: cookie } });
+      expect(revoked.status).toBe(403);
+      expect(await revoked.json()).toEqual({ ok: false, error: 'FORBIDDEN' });
+      projectAccess.mockRejectedValueOnce(new Error('private LEAF failure'));
+      const unavailable = await fetch(url, { headers: { Cookie: cookie } });
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.json()).toEqual({ ok: false, error: 'RC_ACCESS_UNAVAILABLE' });
+      query.mockRejectedValueOnce(new Error('private DB failure'));
+      const databaseUnavailable = await fetch(url, { headers: { Cookie: cookie } });
+      expect(databaseUnavailable.status).toBe(503);
+      expect(await databaseUnavailable.json()).toEqual({
+        ok: false,
+        error: 'RC_ACCESS_UNAVAILABLE',
+      });
+      fixture.sessionContext.mockRejectedValueOnce(new FoundationError('SESSION_INVALID'));
+      const invalidSession = await fetch(url, { headers: { Cookie: cookie } });
+      expect(invalidSession.status).toBe(401);
+      expect(await invalidSession.json()).toEqual({ ok: false, error: 'UNAUTHENTICATED' });
+      query.mockClear();
+      fixture.sessionContext.mockClear();
+      const noSession = await fetch(url);
+      expect(noSession.status).toBe(401);
+      expect(noSession.headers.get('cache-control')).toBe('no-store');
+      const nonLeaf = await fetch(url, {
+        headers: { Cookie: cookie, 'x-synthetic-provider': 'local' },
+      });
+      expect(nonLeaf.status).toBe(401);
+      expect(nonLeaf.headers.get('cache-control')).toBe('no-store');
+      expect(query).not.toHaveBeenCalled();
+      expect(fixture.sessionContext).not.toHaveBeenCalled();
+    } finally {
+      try {
+        if (server.listening)
+          await new Promise<void>((resolve, reject) =>
+            server.close((error) => (error ? reject(error) : resolve())),
+          );
+      } finally {
+        projectAccess.mockRestore();
+        poolConnect.mockRestore();
+        await fixture.dispose();
+      }
+    }
+  });
+});
 const testDatabaseURL = getIsolatedPostgresTestDatabaseURL(process.env.LEAF_TEST_DATABASE_URL);
 const integration = testDatabaseURL ? describe : describe.skip;
 
