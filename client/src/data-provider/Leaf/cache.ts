@@ -310,6 +310,10 @@ export class LeafCache {
     return this.epoch;
   }
 
+  get binding(): number {
+    return this.bindingGeneration;
+  }
+
   get activeAccountId(): string | null {
     return this.accountId;
   }
@@ -594,10 +598,19 @@ export class LeafOutbox {
   }
 
   async upload(accountId: string, send: (entry: LeafDraft) => Promise<LeafDraft>): Promise<number> {
+    const binding = this.cache.binding;
+    const assertCurrent = () => {
+      if (!this.cache.isUnlocked(accountId) || this.cache.binding !== binding)
+        throw new Error('LEAF_CACHE_LOCKED');
+    };
+    assertCurrent();
     let count = 0;
-    for (const pending of await this.pending(accountId)) {
-      if (!this.cache.isUnlocked(accountId)) throw new Error('LEAF_CACHE_LOCKED');
+    const entries = await this.pending(accountId);
+    assertCurrent();
+    for (const pending of entries) {
+      assertCurrent();
       const saved = await send(pending.draft);
+      assertCurrent();
       if (
         saved.id !== pending.draft.id ||
         saved.text !== pending.draft.text ||

@@ -148,4 +148,53 @@ describe('real browser encryption and account-bound immutable outbox', () => {
     await cache.unlock('A', keyA);
     expect((await outbox.pending('A')).length).toBe(1);
   });
+  test('a late acknowledgement cannot delete the draft after the same account signs in again', async () => {
+    await cache.unlock('A', keyA);
+    const outbox = new LeafOutbox(cache);
+    const queued = await outbox.enqueue('A', draft());
+    await expect(
+      outbox.upload('A', async (entry) => {
+        cache.lock();
+        await cache.unlock('A', keyA);
+        return entry;
+      }),
+    ).rejects.toThrow('LEAF_CACHE_LOCKED');
+    expect(await outbox.pending('A')).toEqual([queued]);
+    expect(
+      await outbox.upload('A', async (entry) => {
+        expect(entry).toEqual(queued.draft);
+        return entry;
+      }),
+    ).toBe(1);
+    expect(await outbox.pending('A')).toEqual([]);
+  });
+  test('an ordinary same-account key refresh does not retire a pending acknowledgement', async () => {
+    await cache.unlock('A', keyA);
+    const outbox = new LeafOutbox(cache);
+    await outbox.enqueue('A', draft());
+    expect(
+      await outbox.upload('A', async (entry) => {
+        await cache.unlock('A', keyA);
+        return entry;
+      }),
+    ).toBe(1);
+    expect(await outbox.pending('A')).toEqual([]);
+  });
+  test('retired upload does not send later drafts after a new login', async () => {
+    await cache.unlock('A', keyA);
+    const outbox = new LeafOutbox(cache);
+    const first = await outbox.enqueue('A', draft());
+    const second = await outbox.enqueue('A', {
+      ...draft(),
+      updatedAt: '2026-09-28T00:00:01Z',
+    });
+    const send = jest.fn(async (entry: LeafDraft) => {
+      cache.lock();
+      await cache.unlock('A', keyA);
+      return entry;
+    });
+    await expect(outbox.upload('A', send)).rejects.toThrow('LEAF_CACHE_LOCKED');
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await outbox.pending('A')).toEqual([first, second]);
+  });
 });
